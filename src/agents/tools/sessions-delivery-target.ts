@@ -28,8 +28,6 @@ export async function resolveSessionsSendReplyTarget(params: {
     const plugin = normalized ? getChannelPlugin(normalized) : null;
     const route =
       parseSessionDeliveryRoute(params.sessionKey) ?? parseSessionDeliveryRoute(params.displayKey);
-    // Stored DM delivery context carries the authoritative account and thread;
-    // use the parsed address only when that exact session has no saved route.
     const isDirectRoute = route?.peerKind === "direct" || route?.peerKind === "dm";
     if (!isDirectRoute && !plugin?.meta?.preferSessionLookupForAnnounceTarget) {
       return fallback;

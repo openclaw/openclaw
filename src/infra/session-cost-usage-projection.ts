@@ -25,7 +25,7 @@ import type {
 } from "./session-cost-usage.types.js";
 
 const formatUtcDayKey = (date: Date): string =>
-  `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
+  `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
 
 type UsageDayKeyFormatter = (date: Date) => string;
 
@@ -33,11 +33,9 @@ export type UsageCostRollupRowSource = {
   readRow: (filePath: string) => SessionCostUsageRollupRow | undefined;
   readBody: (row: SessionCostUsageRollupRow) => Uint8Array | null | Promise<Uint8Array | null>;
   onInvalidBody: (key: string) => void;
-  /** Null defers a valid row whose exact projection exceeded the report budget. */
   readEntry?: (row: SessionCostUsageRollupRow) => Promise<UsageCostRollupEntry | null | undefined>;
-  /** Snapshot rows whose keys are absent from the resolved files. */
+  readDirectEntry?: (filePath: string) => UsageCostRollupEntry | undefined;
   remainingRows: Iterable<SessionCostUsageRollupRow>;
-  /** Cache payloads omitted before materialization because of the report allowance. */
   deferredPaths?: ReadonlySet<string>;
   deferredMetadata?: ReadonlyMap<string, SessionCostUsageDeferredMetadata>;
 };
@@ -54,10 +52,8 @@ export const createUsageDayKeyFormatter = (dayBucket?: UsageDailyBucket): UsageD
   return createTimeZoneDayKeyFormatter(timeZone);
 };
 
-// Wider, open-ended ranges stay sparse instead of generating years of empty buckets.
 const MAX_ZERO_FILL_DAYS = 366;
 
-// UTC timestamps enumerate labels; usage timestamps remain in the requested calendar zone.
 const parseDayKeyToUtcMs = (dayKey: string): number | null => {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
   if (!match) {
@@ -75,7 +71,6 @@ const parseDayKeyToUtcMs = (dayKey: string): number | null => {
     : null;
 };
 
-// Match the request's calendar zone so the UI does not discard boundary-day usage.
 const fillMissingDays = (
   dailyMap: Map<string, CostUsageTotals>,
   startMs: number,
@@ -91,7 +86,6 @@ const fillMissingDays = (
   const startDayMs = parseDayKeyToUtcMs(startKey);
   const endDayMs = parseDayKeyToUtcMs(endKey);
   if (startDayMs === null || endDayMs === null) {
-    // Preserve the endpoints if locale data produces an unexpected day-key format.
     if (!dailyMap.has(startKey)) {
       dailyMap.set(startKey, emptyTotals());
     }
@@ -100,8 +94,6 @@ const fillMissingDays = (
     }
     return;
   }
-  // Bound the fill by calendar labels, not elapsed milliseconds: DST days can
-  // contain 23 or 25 hours. Wider ranges keep their sparse activity-only shape.
   const spanDays = Math.floor((endDayMs - startDayMs) / dayMs) + 1;
   if (spanDays > MAX_ZERO_FILL_DAYS) {
     return;
@@ -149,13 +141,36 @@ function createRollupProjectionReader(
       requests: readonly Request[],
       freshnessFile?: UsageCostTranscriptFile,
     ) {
+      const direct = params.readDirectEntry?.(filePath);
+      if (direct) {
+        const row = params.readRow(filePath);
+        latestScan = Math.max(latestScan, direct.scannedAt);
+        const fresh = freshnessFile
+          ? isUsageCostRollupFresh({ checkpoint: direct.checkpoint, file: freshnessFile })
+          : undefined;
+        const usable = requests.filter(({ file }) =>
+          canUseUsageCostRollupForPartial({ checkpoint: direct.checkpoint, file }),
+        );
+        const entry =
+          usable.length > 0
+            ? row && params.readEntry
+              ? await params.readEntry(row)
+              : direct
+            : undefined;
+        return {
+          fresh,
+          checkpoint: direct.checkpoint,
+          entry,
+          requests: usable,
+          invalidBody: false,
+        };
+      }
       const row = params.readRow(filePath);
       const envelope = readEnvelope(row);
       const metadata = envelope ?? params.deferredMetadata?.get(filePath);
       if (metadata) {
         latestScan = Math.max(latestScan, metadata.scannedAt);
       }
-      // Aggregate freshness precedes body reads; session freshness follows decoding.
       const fresh = freshnessFile
         ? isUsageCostRollupFresh({ checkpoint: metadata?.checkpoint, file: freshnessFile })
         : undefined;
@@ -209,7 +224,6 @@ export async function projectCostUsageSummary(
   let staleFiles = 0;
   let deferredFiles = 0;
   const reader = createRollupProjectionReader(params);
-  // Keep file order and per-bucket additions: folding per-file totals changes rounding.
   for (const file of params.files) {
     const { fresh, entry, invalidBody } = await reader.read(file.filePath, [{ file }], file);
     if (entry === null && fresh) {
@@ -223,6 +237,7 @@ export async function projectCostUsageSummary(
     cachedFiles += 1;
     addRollupToCostUsageSummary({
       rollup: entry.rollup,
+      civilDays: params.dayBucket?.civilDays,
       startMs: params.startMs,
       endMs: params.endMs,
       formatDay,
@@ -251,7 +266,6 @@ export async function projectCostUsageSummary(
   });
 }
 
-/** Zero-fill the requested calendar and order daily totals for `usage.cost`. */
 export function finishUsageCostSummary(params: {
   daily: Map<string, CostUsageTotals>;
   totals: CostUsageTotals;
@@ -277,7 +291,6 @@ export async function projectSessionCostSummaries(
   params: UsageCostRollupRowSource & {
     sessions: ReadonlyArray<{ sessionId?: string; sessionFile: string }>;
     files: ReadonlyArray<UsageCostTranscriptFile | undefined>;
-    /** Current mutation facts for SQLite files whose replay bounds came from a cached snapshot. */
     sqliteMutationTimes?: ReadonlyMap<string, number>;
     pricingFingerprint: string;
     startMs?: number;
@@ -341,6 +354,7 @@ export async function projectSessionCostSummaries(
       summaries[index] = {
         ...buildSessionCostSummaryFromRollup({
           rollup: entry.rollup,
+          civilDays: params.dayBucket?.civilDays,
           sessionId: session.sessionId,
           sessionFile: session.sessionFile,
           startMs,

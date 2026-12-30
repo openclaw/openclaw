@@ -22,7 +22,6 @@ const MAX_BACKEND_OPTION_VALUE_LENGTH = 512;
 const MAX_BACKEND_EXTRAS = 32;
 
 const SAFE_OPTION_KEY_RE = /^[a-z0-9][a-z0-9._:-]*$/i;
-// User-facing config aliases accepted by ACP clients and normalized to session runtime options.
 const RUNTIME_CONFIG_OPTION_ALIASES = {
   model: ["model"],
   thinking: ["thinking", "effort", "reasoning_effort", "thought_level"],
@@ -142,7 +141,6 @@ export function validateRuntimeOptionPatch(
     key: K,
     validate: (value: unknown) => AcpSessionRuntimeOptions[K],
   ): void {
-    // Own undefined clears an option; missing and inherited fields leave it unchanged.
     if (Object.hasOwn(rawPatch, key)) {
       next[key] = rawPatch[key] === undefined ? undefined : validate(rawPatch[key]);
     }
@@ -201,7 +199,6 @@ export function normalizeRuntimeOptions(
   return normalized;
 }
 
-/** Inputs have already passed manager validation and metadata normalization. */
 export function mergeRuntimeOptions({
   current = {},
   patch = {},
@@ -223,7 +220,6 @@ export function isThinkingConfigKey(key: string): boolean {
   return RUNTIME_CONFIG_OPTION_ALIASES.thinking.some((alias) => alias === normalizedKey);
 }
 
-/** Reconcile only selected thinking; backend defaults must not become new session overrides. */
 export function reconcileAcceptedRuntimeOptions(
   options: AcpSessionRuntimeOptions,
   result: AcpRuntimeConfigOptionResult | void,
@@ -235,7 +231,6 @@ export function reconcileAcceptedRuntimeOptions(
   const thinking = result.configOptions.find(
     (option) => option.category === "thought_level" || isThinkingConfigKey(option.id),
   );
-  // Automatic model replay precedes thinking; a still-valid pending selection must survive it.
   if (
     pendingThinking &&
     (thinking?.currentValue === pendingThinking ||

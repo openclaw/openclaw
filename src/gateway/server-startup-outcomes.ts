@@ -1,5 +1,3 @@
-// Fixed-vocabulary Gateway startup outcomes keep normal boot logs useful
-// without exposing configuration values, paths, or startup errors.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 
@@ -42,7 +40,6 @@ function skipped(
   return { subsystem, status: "skipped", reason };
 }
 
-/** Create the complete initial outcome set; awaited startup work may replace entries later. */
 export function createGatewayStartupOutcomeRecorder(params: {
   cfg: OpenClawConfig;
   gatewayStartHooks: boolean;
@@ -88,7 +85,6 @@ export function createGatewayStartupOutcomeRecorder(params: {
   };
 }
 
-/** Format outcomes in canonical order regardless of collection order. */
 export function formatGatewayStartupOutcomes(outcomes: readonly GatewayStartupOutcome[]): string {
   const bySubsystem = new Map(outcomes.map((outcome) => [outcome.subsystem, outcome]));
   const entries = GATEWAY_STARTUP_SUBSYSTEMS.flatMap((subsystem) => {

@@ -97,7 +97,6 @@ export function createTelegramTextSender(config: {
     };
 
     const start = sender.parts.length;
-    let acceptedReplyToMessageId: number | undefined;
     const deliveryResults: TelegramSendResult[] = [];
     const buildReceipt = () => {
       if (deliveryResults.length < 2) {
@@ -106,12 +105,12 @@ export function createTelegramTextSender(config: {
       const receipt = createMessageReceiptFromOutboundResults({
         results: deliveryResults,
         kind: "text",
-        ...(typeof acceptedReplyToMessageId === "number"
-          ? { replyToId: String(acceptedReplyToMessageId) }
-          : {}),
       });
       receipt.parts.forEach((part, index) => {
         part.index = index;
+        if (part.replyToId) {
+          receipt.replyToId ??= part.replyToId;
+        }
       });
       return receipt;
     };
@@ -145,8 +144,6 @@ export function createTelegramTextSender(config: {
         finalPart,
       );
       if (keyboardError !== undefined) {
-        // Finalization routes this through sender.fail(), which preserves the
-        // accepted message IDs in a partial-delivery error.
         throw keyboardError instanceof Error
           ? keyboardError
           : new Error(formatErrorMessage(keyboardError));
@@ -163,7 +160,6 @@ export function createTelegramTextSender(config: {
 
     const record = async (params: Omit<PendingChunk, "reportChatId">) => {
       const { messageId } = params;
-      acceptedReplyToMessageId ??= resolveAcceptedReplyToMessageId(params.acceptedParams);
       if (sender.parts.length === start + 1) {
         await options.beforeFirstAccepted?.();
       }
@@ -173,6 +169,7 @@ export function createTelegramTextSender(config: {
       });
       await reportDelivery({
         messageId,
+        acceptedReplyToMessageId: resolveAcceptedReplyToMessageId(params.acceptedParams) ?? null,
         fallbackChatId: params.result?.chat?.id ?? chatId,
         message: params.result,
         meta: {
@@ -265,9 +262,6 @@ export function createTelegramTextSender(config: {
         ...(finalMeta ? { meta: finalMeta } : {}),
       };
     } catch (error) {
-      // Terminal/ambiguous failures escape chunk rejection before its invalidate
-      // branch; the projection cursor must not claim clean custody for pages
-      // that never landed (main's pre-centralization outer-catch contract).
       if (isChannelPartialDeliveryError(error) || !isTelegramEmptyContentError(error)) {
         opts.promptContextProjectionPlan?.cursor.invalidate();
       }

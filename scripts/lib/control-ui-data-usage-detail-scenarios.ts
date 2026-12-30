@@ -23,7 +23,6 @@ const logs = `${panel} .session-logs-compact`;
 const detailMethods = ["sessions.usage", "sessions.usage.timeseries", "sessions.usage.logs"];
 
 function createDetailHandlers(roundTripMs: 0 | 100) {
-  // Yesterday is inside the default local 30-day range on either side of UTC midnight.
   const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   const start = Date.parse(`${day}T09:00:00Z`);
   const series: SessionUsageTimeSeries = {

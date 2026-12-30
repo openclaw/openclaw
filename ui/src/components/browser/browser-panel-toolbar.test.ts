@@ -62,9 +62,10 @@ async function mount(embedded = true, tabsInHeader = true) {
       running: true,
       tabs: [
         createBrowserPanelTestTab("remote:a", "https://example.test/a", "  Example  "),
-        createBrowserPanelTestTab("remote:c", "about:blank", ""),
+        { ...createBrowserPanelTestTab("remote:c", "about:blank", ""), muted: true },
       ],
     },
+    "/tabs/mute": { ok: true, muted: false, audible: true },
     "/screenshot": { path: "/fresh.png", targetId: "raw-remote:a", url: "https://example.test/a" },
     "/act": createBrowserPanelTestMetrics("https://example.test/a", "Example"),
   };
@@ -78,7 +79,7 @@ async function mount(embedded = true, tabsInHeader = true) {
   };
   mountSolid(() => panel);
   await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
-  return { panel };
+  return { panel, request: gateway.request };
 }
 
 it.each([
@@ -124,6 +125,26 @@ it("renders tab labels and keeps simultaneous panels' DOM associations separate"
     const activeTab = query(browser, '.tabstrip-tab[aria-selected="true"]')!;
     expect(viewport.getAttribute("aria-labelledby")).toBe(activeTab.id);
   }
+});
+
+it("unmutes the background tab without selecting it and updates the hosted strip", async () => {
+  const { panel, request } = await mount(true, false);
+  query(panel, 'button[aria-label="Unmute tab: New tab"]')!.click();
+  await waitForSolid(() =>
+    expect(query(panel, 'button[aria-label="Mute tab: New tab"]')).not.toBeNull(),
+  );
+  expect(request).toHaveBeenCalledWith(
+    "browser.request",
+    expect.objectContaining({
+      path: "/tabs/mute",
+      body: { targetId: "raw-remote:c", muted: false },
+    }),
+  );
+  expect(panel.activeHostedTabId).toBe("remote:a");
+  expect(panel.hostedTabs.find((tab) => tab.id === "remote:c")?.audio).toMatchObject({
+    muted: false,
+    audible: true,
+  });
 });
 
 it("publishes selection, title and favicon-only changes but not unrelated renders", async () => {
@@ -213,6 +234,85 @@ describe("Browser toolbar", () => {
     toolbarFavicon(panel)!.dispatchEvent(new Event("error"));
     await waitForSolid(() => expect(toolbarFavicon(panel)).toBeNull());
     expect(panel.querySelector(".bp-toolbar-favicon svg")).not.toBeNull();
+  });
+
+  it("explains address input it can neither open nor search", async () => {
+    const panel = await mountToolbar();
+    const input = panel.querySelector<HTMLInputElement>(".bp-url")!;
+    input.focus();
+    input.value = "fixture:unsupported";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await panel.updateComplete;
+    const hint = panel.querySelector(".bp-toolbar-hint");
+    expect(hint?.textContent).toBe(
+      "Couldn’t open that address. Enter an HTTP or HTTPS address, or type a search.",
+    );
+    expect(input.value).toBe("fixture:unsupported");
+    expect(input.getAttribute("aria-describedby")).toBe(hint?.id);
+    expect(document.activeElement).toBe(input);
+
+    input.value = "openclaw docs";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await panel.updateComplete;
+    expect(panel.querySelector(".bp-toolbar-hint")).toBeNull();
+  });
+
+  it("offers the address a bare name used to open while Enter still searches", async () => {
+    stubScreenshotMedia();
+    const page = createBrowserPageClient("asset", "https://assets.test/a.png");
+    const panel = panelFor(page.client);
+    mountSolid(() => panel);
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    const input = panel.querySelector<HTMLInputElement>(".bp-url")!;
+    input.focus();
+    input.value = "devbox";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await panel.updateComplete;
+    const option = panel.querySelector<HTMLButtonElement>(".bp-toolbar-go")!;
+    expect(option.textContent).toBe("Go to https://devbox/");
+
+    option.click();
+    const navigated = () =>
+      page.request.mock.calls
+        .map(([, params]) => params as { path: string; body?: { url?: string } })
+        .filter((params) => params.path === "/navigate")
+        .map((params) => params.body?.url);
+    await waitForSolid(() => expect(navigated()).toEqual(["https://devbox/"]));
+
+    input.focus();
+    input.value = "devbox";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitForSolid(() =>
+      expect(navigated()).toEqual(["https://devbox/", "https://www.google.com/search?q=devbox"]),
+    );
+  });
+
+  it("opens a typed Chrome settings page in a new tab instead of searching", async () => {
+    stubScreenshotMedia();
+    const page = createBrowserPageClient("asset", "https://assets.test/a.png");
+    const panel = panelFor(page.client);
+    mountSolid(() => panel);
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    const input = panel.querySelector<HTMLInputElement>(".bp-url")!;
+    input.focus();
+    input.value = "chrome://settings/payments";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const requests = () =>
+      page.request.mock.calls
+        .map(([, params]) => params as { path: string; body?: { url?: string } })
+        .filter((params) => params.path === "/tabs/open" || params.path === "/navigate");
+    await waitForSolid(() =>
+      expect(requests()).toEqual([
+        expect.objectContaining({
+          path: "/tabs/open",
+          body: { url: "chrome://settings/payments" },
+        }),
+      ]),
+    );
+    expect(panel.querySelector(".bp-toolbar-hint")).toBeNull();
   });
 
   it("renders the download's Gateway error and HTTP status", async () => {

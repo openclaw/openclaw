@@ -145,7 +145,7 @@ it("loads lazily, retries failed initialization, and reuses the installed API be
         assert.ok(dispatchers.every((dispatcher) => dispatcher.destroyed));
       }
       `,
-    { imports: ["tsx"] },
+    { imports: ["tsx/esm"] },
   );
 
   expect(output.trim()).toBe("ok");

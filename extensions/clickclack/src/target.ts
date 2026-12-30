@@ -1,10 +1,8 @@
+import { stripChannelTargetPrefix } from "openclaw/plugin-sdk/channel-core";
 import type { ClickClackTarget } from "./types.js";
 
-/**
- * Parses `channel:name`, `thread:msg_id`, `dm:usr_id`, or a bare channel name.
- */
 export function parseClickClackTarget(raw: string): ClickClackTarget {
-  const value = raw.trim();
+  const value = stripChannelTargetPrefix(raw, "clickclack", "cc");
   if (!value) {
     throw new Error("ClickClack target is required");
   }

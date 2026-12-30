@@ -72,6 +72,33 @@ afterEach(async () => {
 });
 
 describe("subagent maintenance protection", () => {
+  it.each(["pending", "dispatching", "correction"] as const)(
+    "protects requester work after child cleanup, including restored rows (%s)",
+    async (status) => {
+      const run = createRun({
+        cleanupCompletedAt: 3,
+        ...(status === "correction"
+          ? {
+              completionTarget: "parent",
+              delivery: { status: "delivered" },
+              lateExecCompletion: { runId: "continued", pendingMessage: "Task completed" },
+            }
+          : { requesterSettleWake: { status, attemptCount: 1 } }),
+      });
+      saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+      expect(await protectedKeys()).toEqual([run.childSessionKey]);
+      subagentRuns.set(run.runId, run);
+      expect(await protectedKeys()).toEqual([run.childSessionKey]);
+      subagentRuns.set(run.runId, {
+        ...run,
+        requesterSettleWake: undefined,
+        lateExecCompletion: run.lateExecCompletion && { runId: "continued", settled: true },
+        delivery: { status: "delivered" },
+      });
+      expect(await protectedKeys()).toEqual([]);
+    },
+  );
+
   it("does not revisit settled live facts while capturing current protection", async () => {
     const pending = createRun();
     const rows = new Map([[pending.runId, pending]]);
@@ -98,7 +125,6 @@ describe("subagent maintenance protection", () => {
       expect(prepared.capture().providerKeys).toEqual([pending.childSessionKey]);
       expect(prepared.capture().providerKeys).toEqual([pending.childSessionKey]);
       expect(settledFactReads).toBe(0);
-      // A live replacement vetoes durable protection, and deleting it exposes durable facts again.
       subagentRuns.set(pending.runId, { ...pending, cleanupCompletedAt: 4 });
       expect(prepared.capture().providerKeys).toEqual([]);
       subagentRuns.delete(pending.runId);
@@ -179,8 +205,8 @@ describe("subagent maintenance protection", () => {
       ["no completion expected", payload({ expectsCompletionMessage: false }), false],
       ["pending without expectation", payload({ expectsCompletionMessage: undefined }), true],
       ["suspended", suspended(0), true],
-      ["suspended without timestamp", suspended(), false],
-      ["suspended string timestamp", suspended("1"), false],
+      ["suspended without timestamp", suspended(), true],
+      ["suspended string timestamp", suspended("1"), true],
       [
         "kill reconciliation after cleanup",
         afterCleanup({ killReconciliation: { killedAt: 0 } }),
@@ -294,7 +320,6 @@ describe("subagent maintenance protection", () => {
     expect(await protectedKeys()).toEqual([run.childSessionKey]);
     subagentRuns.clear();
     const changed = createRun({ expectsCompletionMessage: false });
-    // The runtime owner installs live rows before publishing its acknowledged write.
     subagentRuns.set(changed.runId, changed);
     persistRegistryFixture(new Map([[changed.runId, changed]]), [changed.runId]);
     expect(await protectedKeys()).toEqual([run.childSessionKey]);

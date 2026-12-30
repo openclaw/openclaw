@@ -9,7 +9,6 @@ export const SESSION_PROCESS_NAME_MAX_CHARS = 160;
 export const SESSION_PROCESS_TAIL_MAX_CHARS = 2000;
 export const SESSION_PROCESSES_MAX_BYTES = 48 * 1024;
 
-/** An observation reference identifies one process incarnation, never grants access. */
 export const SessionProcessSummarySchema = closedObject({
   processId: NonEmptyString,
   instanceId: NonEmptyString,

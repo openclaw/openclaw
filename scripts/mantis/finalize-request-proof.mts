@@ -1,9 +1,13 @@
 #!/usr/bin/env node
-// Fresh trusted job only; never import or execute anything from the evidence ZIP.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import {
+  hasUnjoinedWork,
+  runManagedCommand,
+  signalExitCode,
+} from "../lib/managed-child-process.mts";
 import {
   createRequestReceipt,
   requestEvidenceDigest,
@@ -86,7 +90,6 @@ if (
   run.run_attempt !== identity.run.attempt ||
   run.event !== "workflow_dispatch" ||
   run.head_sha !== identity.workflow.sha ||
-  // Only the current trusted workflow branch may qualify GitHub's run path.
   (run.path !== identity.workflow.path &&
     (!workflowBranch || run.path !== `${identity.workflow.path}@${workflowBranch}`)) ||
   run.display_title !== `${definition.runName} [${identity.request_id}]` ||
@@ -148,6 +151,7 @@ const root = path.resolve(".artifacts/mantis-request-finalizer");
 mkdirSync(root, { recursive: true });
 let evidence: RequestEvidence | null = null;
 let files: unknown;
+let interruptedBy: NodeJS.Signals | undefined;
 try {
   const name = `${definition.artifact}-${identity.run.id}-${identity.run.attempt}`;
   const artifactSchema = z.object({
@@ -204,7 +208,6 @@ try {
     ) {
       throw new Error("Unexpected artifact storage");
     }
-    // Never forward GitHub authorization to artifact storage or redirects.
     response = await fetch(location, {
       redirect: "error",
       credentials: "omit",
@@ -220,27 +223,55 @@ try {
   const archivePath = path.join(root, "evidence.zip");
   const filesPath = path.join(root, "files.json");
   writeFileSync(archivePath, archive, { flag: "wx" });
-  execFileSync(
-    "python3",
-    [
-      "-I",
-      "-S",
-      "scripts/mantis/read-request-archive.py",
-      definition.archive,
-      archivePath,
-      filesPath,
-    ],
-    { timeout: 30_000, stdio: "pipe" },
-  );
-  files = JSON.parse(readFileSync(filesPath, "utf8"));
+  const stage = mkdtempSync(path.join(root, "read-"));
+  const stagedFiles = path.join(stage, "files.json");
+  let joined = true;
+  try {
+    const status = await runManagedCommand({
+      bin: process.execPath,
+      args: [
+        fileURLToPath(new URL("./read-request-evidence.mts", import.meta.url)),
+        definition.archive,
+        archivePath,
+        stagedFiles,
+      ],
+      cwd: stage,
+      env: { PATH: "" },
+      stdio: "ignore",
+      timeoutMs: 30_000,
+      timeoutKillGraceMs: 0,
+      requireProcessTreeExit: process.platform !== "win32",
+      onSignal(signal) {
+        interruptedBy ??= signal;
+      },
+    });
+    if (status !== 0) {
+      throw new Error("Evidence reader failed");
+    }
+    const parsed: unknown = JSON.parse(readFileSync(stagedFiles, "utf8"));
+    linkSync(stagedFiles, filesPath);
+    files = parsed;
+  } catch (error) {
+    joined = !hasUnjoinedWork(error);
+    throw error;
+  } finally {
+    if (joined) {
+      rmSync(stage, { recursive: true, force: true });
+    }
+  }
 } catch {
   reason ??=
     "Evidence archive is unavailable, ambiguous, expired, malformed, unsafe, partial, or does not match its authoritative identity/digest.";
 }
-const receipt = createRequestReceipt(identity, execution, evidence, files, reason);
-writeFileSync(path.join(root, "receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`, {
-  flag: "wx",
-});
-console.log(
-  `Mantis request assertion: ${receipt.assertion_outcome}; execution: ${receipt.execution_outcome}`,
-);
+// Preserve a caller interruption through cleanup. A canceled run cannot publish a proof receipt.
+if (interruptedBy) {
+  process.exitCode = signalExitCode(interruptedBy);
+} else {
+  const receipt = createRequestReceipt(identity, execution, evidence, files, reason);
+  writeFileSync(path.join(root, "receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`, {
+    flag: "wx",
+  });
+  console.log(
+    `Mantis request assertion: ${receipt.assertion_outcome}; execution: ${receipt.execution_outcome}`,
+  );
+}

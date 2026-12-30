@@ -18,7 +18,6 @@ function countUserInputSlots(input: readonly unknown[]): number {
   );
 }
 
-/** Acknowledgment decorates one request; later tool calls retain ordinary transport behavior. */
 export function wrapStreamFnWithProviderReviewContinuation(params: {
   streamFn: StreamFn;
   acknowledgment?: ProviderReviewAcknowledgment;
@@ -98,9 +97,7 @@ export function wrapStreamFnWithProviderReviewContinuation(params: {
         if (inputIndex < 0) {
           throw new Error("Provider continuation payload changed its next user input");
         }
-        // Hooks may rewrite history, but the acknowledged turn must keep its carrier tail.
         const inputSuffix = structuredClone(payload.input.slice(inputIndex + 1));
-        // Hooks may mutate the input array itself, so capture its user slots before awaiting them.
         const userInputSlots = countUserInputSlots(payload.input);
         const replacement = await options?.onPayload?.(payload, payloadModel);
         await assertWorkStart();

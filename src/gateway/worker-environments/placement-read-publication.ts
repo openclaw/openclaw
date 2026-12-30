@@ -7,7 +7,6 @@ const publications = new WeakMap<
   { identity: DatabasePathIdentity; projection: WorkerSessionPlacementProjection }
 >();
 
-/** Receipt facts last only through their committed notification, never as turn authority. */
 export function preparePlacementProjectionPublication(
   identity: DatabasePathIdentity,
   projection: WorkerSessionPlacementProjection,

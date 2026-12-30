@@ -43,6 +43,7 @@ import {
   type TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
 import { resolveTelegramToken } from "./token.js";
+import { buildTelegramConversationId } from "./topic-conversation.js";
 
 const DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_THREAD_BINDING_MAX_AGE_MS = 0;
@@ -85,8 +86,6 @@ async function initializeThreadBindingManager(
     return existing;
   }
 
-  // Adapter calls can run in another plugin's instance (for example `/codex detach`),
-  // so persistence keeps the runtime of the Telegram instance that owns this manager.
   const runtime = getTelegramRuntime();
   const persist = params.persist ?? true;
   const idleTimeoutMs = resolveNonNegativeIntegerOption(
@@ -273,7 +272,6 @@ async function initializeThreadBindingManager(
         const existingManager = state.managersByAccountId.get(accountId);
         if (existingManager === manager) {
           state.managersByAccountId.delete(accountId);
-          // Live bindings belong to this manager generation; persisted rows reload on restart.
           for (const binding of listBindingsForAccount(accountId)) {
             state.bindingsByAccountConversation.delete(
               resolveBindingKey({ accountId, conversationId: binding.conversationId }),
@@ -369,7 +367,10 @@ async function initializeThreadBindingManager(
               accountId,
               ...(assertCurrent ? { assertPlatformSendAuthorized: assertCurrent } : {}),
             });
-            conversationId = `${result.chatId}:topic:${result.topicId}`;
+            conversationId = buildTelegramConversationId({
+              chatId: result.chatId,
+              thread: { scope: "forum", id: result.topicId },
+            });
             nativeTopicCreated = true;
           } catch (err) {
             logVerbose(
@@ -399,7 +400,6 @@ async function initializeThreadBindingManager(
           assertCurrent?.();
         }
         mutation.prepare(record);
-        // Memory-only publication must not yield after checking command authority.
         const committed =
           manager.shouldPersistMutations() &&
           (await persistBindingMutation({
@@ -430,7 +430,6 @@ async function initializeThreadBindingManager(
       });
     },
     project: projectSessionBinding,
-    // Reads consume only facts published by this manager after worker commits.
     listBySessionKeyAsync: async (key) => manager.listBySessionKey(key),
     getByConversationAsync: async (ref) => manager.getByConversationId(ref.conversationId),
     inspectByConversationAsync: async (ref) => manager.getByConversationId(ref.conversationId),

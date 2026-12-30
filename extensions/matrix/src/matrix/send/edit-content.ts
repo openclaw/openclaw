@@ -29,8 +29,6 @@ export async function resolveMatrixEditContent(params: {
     return embedded;
   }
 
-  // Query every wire type even without cached room encryption state. Pages are
-  // topological; Matrix chooses the latest edit by timestamp, then event ID.
   let latest: MatrixRawEvent | undefined;
   let latestReplacement: ReturnType<typeof resolveMatrixReplacement>;
   let from: string | undefined;
@@ -65,6 +63,5 @@ export async function resolveMatrixEditContent(params: {
     }
     seenCursors.add(from);
   }
-  // Never send a notification delta computed from an incomplete edit history.
   throw new Error("Matrix edit history could not be fully read; send a new message instead.");
 }

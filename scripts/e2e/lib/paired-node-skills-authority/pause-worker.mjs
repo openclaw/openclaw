@@ -1,13 +1,9 @@
-// Fault injection only: pause the second publication checkpoint after backup
-// displacement, before it is sent through the unchanged Gateway/node transport.
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
 const barrier = process.env.SKILL_AUTHORITY_BARRIER;
 if (barrier) {
-  // Workspace workers intentionally receive a minimal environment. Inject the
-  // preload only into this fixture's native Skill workers, never product code.
   const spawn = childProcess.spawn;
   childProcess.spawn = (file, args, options) => {
     let injectedOptions = options;

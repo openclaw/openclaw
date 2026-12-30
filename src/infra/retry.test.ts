@@ -1,5 +1,5 @@
-// Scheduler policy lives in packages/retry; core owns entropy and failure history.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearAndRestoreTimers } from "../test-utils/mock-cleanup.js";
 import { getRetryAttemptErrors } from "./retry-attempt-errors.js";
 import { retryAsync } from "./retry.js";
 
@@ -7,10 +7,7 @@ const generateSecureFraction = vi.hoisted(() => vi.fn());
 // mock-isolation: Fixed entropy makes retry jitter assertions deterministic.
 vi.mock("./secure-random.js", () => ({ generateSecureFraction }));
 
-afterEach(() => {
-  vi.clearAllTimers();
-  vi.useRealTimers();
-});
+afterEach(clearAndRestoreTimers);
 
 beforeEach(() => {
   generateSecureFraction.mockReset();

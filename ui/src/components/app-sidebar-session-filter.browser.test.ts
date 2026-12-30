@@ -40,7 +40,7 @@ function nativeOcclusion() {
   const values: boolean[] = [];
   onTestFinished(
     subscribeNativeOverlayOcclusion(
-      (value) => values.push(value),
+      (value) => values.push(value !== "live"),
       () => new DOMRect(0, 0, innerWidth, innerHeight),
     ),
   );
@@ -59,8 +59,6 @@ async function mountFilters(width: number, teammates = 0, otherOwner = "Bob") {
   const role = (kind: Parameters<typeof page.getByRole>[0], name: string | RegExp) =>
     page.getByRole(kind, { name, exact: true });
   await page.viewport(width, 560);
-  // Park before mounting: a previous case's pointer can otherwise reveal a
-  // tooltip while the new sidebar settles, before keyboard actions begin.
   await page.elementLocator(document.body).hover({ position: { x: 0, y: 0 } });
   document.body.classList.toggle("shell--mobile-nav", width < 900);
   onTestFinished(() => document.body.classList.remove("shell--mobile-nav"));
@@ -166,7 +164,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     async ({ width, direction }) => {
       mockNative();
       const { sidebar, page, userEvent, role, query, tabTo } = await mountFilters(width);
-      // A retained pointer can open the rail tooltip when the layout switches to RTL.
       await page.elementLocator(document.body).hover({ position: { x: 0, y: 0 } });
       sidebar.dir = direction;
       const occlusion = nativeOcclusion();
@@ -177,7 +174,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
         const menu = query(".sidebar-session-filter-panel")!;
         await expect.element(menu).toBeVisible();
         await finishAnimations(menu);
-        // A late native entry must settle before measuring unscaled row geometry.
         await expect.poll(() => getComputedStyle(menu).scale).toBe("1");
         const bounds = menu.getBoundingClientRect();
         expect(bounds.height).toBeGreaterThan(0);
@@ -209,7 +205,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await expect.element(role("listbox", "Owners")).toBeVisible();
       expect(ownerOptions(sidebar)).toEqual(["All owners", "Involving me", "My sessions", "Bob"]);
       const ownersSurface = role("listbox", "Owners").element().closest(".picker-select__menu")!;
-      // Native overlap can change during the sheet's slide-in; sample close/open edges after entry.
       await finishAnimations(ownersSurface);
       await expect.poll(() => occlusion.at(-1)).toBe(true);
       const occlusionAfterOpening = occlusion.length;
@@ -220,9 +215,8 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await expect.poll(() => ownerOptions(sidebar)).toEqual(["Bob"]);
       await expect.element(role("combobox", "Search")).toHaveFocus();
       await userEvent.keyboard("{Escape}");
-      expect(query(".picker-select__search")).toBeNull();
+      await expect.element(role("combobox", "Search")).toHaveValue("");
       await expect.poll(() => ownerOptions(sidebar)).toHaveLength(4);
-      // Focus returns before the closing frame releases native occlusion.
       const ownersHidden = new Promise<void>((resolve) => {
         ownersSurface.addEventListener("overlay-after-hide", () => resolve(), { once: true });
       });
@@ -256,11 +250,16 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await expect.element(role("button", "Group by: Custom groups")).toHaveFocus();
       await userEvent.keyboard("{Enter}{ArrowDown}{Enter}");
       await expect.poll(loadStoredSidebarSessionsGrouping).toBe("project");
+      await tabTo("switch", "Nest custom groups");
+      await expect
+        .element(role("switch", "Nest custom groups"))
+        .toHaveAttribute("aria-checked", "false");
       await tabTo("button", "Sort by: Last updated");
       await userEvent.keyboard("{Enter}{ArrowUp}{Enter}");
       await expect.poll(loadStoredSidebarSessionSortMode).toBe("created");
       await tabTo("button", "Hide empty groups: When filtering");
       await tabTo("switch", "Show message preview");
+      await tabTo("link", "View all sessions");
       await tabTo("link", "Session sources");
       await userEvent.keyboard("{Escape}");
       await expect.element(trigger).toHaveFocus();
@@ -269,9 +268,10 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await trigger.click();
       await expect.element(role("radio", "Archived")).toHaveFocus();
       await expect.poll(occlusionTail).toEqual([false, true, false, true]);
-      // The phone sheet covers the toolbar; its backdrop dismisses it instead.
       if (width < 560) {
+        const panel = query(".sidebar-session-filter-panel");
         query(".sidebar-session-filter-panel__backdrop")!.click();
+        await finishAnimations(panel);
       } else {
         await trigger.click();
       }
@@ -309,7 +309,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       expect(bounds.bottom).toBeLessThanOrEqual(groupBounds.bottom);
       expect(bounds.right).toBeLessThanOrEqual(groupBounds.right);
     }
-    // The control takes the full row below its label and the next row starts after it.
     expect(groupBounds.top).toBeGreaterThan(row.firstElementChild!.getBoundingClientRect().top);
     expect(groupBounds.bottom).toBeLessThanOrEqual(rowBounds.bottom);
     expect(row.nextElementSibling!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
@@ -345,8 +344,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
 
   it("presents a bottom sheet with choice pages on phones", async () => {
     const { provider, role, query, tabTo, userEvent } = await mountFilters(390);
-    // The real mobile drawer is focusable. Unfocusable sheet content must not
-    // send focus back to that ancestor and dismiss the panel before click.
     provider.tabIndex = -1;
     const trigger = role("button", /^Filter & sort · /);
     await trigger.click();
@@ -377,7 +374,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     expect(query(".sidebar-session-sort-menu")).not.toBeNull();
     await expect.element(query(".sidebar-session-filter-panel")!).toBeVisible();
 
-    // A closed Solid picker must not shrink the outer sheet's Tab boundary to itself.
     const grouping = query("#sidebar-sessions-group")!;
     grouping.focus();
     await tabTo("button", "Sort by: Last updated");
@@ -449,7 +445,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     const { sidebar, role, query, choose } = await mountFilters(width);
     await role("button", /^Filter & sort · /).click();
     const menu = query(".sidebar-session-sort-menu");
-    // The entering phone sheet can move a picker between pointerdown and pointerup.
     await expect
       .element(query(".sidebar-session-filter-panel"))
       .toHaveAttribute("data-phase", "open");
@@ -563,7 +558,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     });
     await expect.element(role("button", "Group by: Person")).toBeVisible();
     await expect.poll(sectionIds).toEqual(["person:profile:profile-ada"]);
-    // The section settles before its window finishes placing the moved rows.
     await expect
       .poll(() =>
         Array.from(
@@ -591,7 +585,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       sessions.list.mockResolvedValue({
         ...sessions.sessions.state.result!,
         sessions: [],
-        // An unresolved facet keeps the explicit owner selected without inventing a name.
         owners: ownerId === "profile-ada" ? [] : undefined,
       });
       await role("radio", "Archived").click();
@@ -605,6 +598,78 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       expect(ownerOptions(sidebar)).toEqual(["All owners", "Involving me", label]);
     },
   );
+
+  it("keeps Last updated pin-neutral across list refreshes without reordering personal pins", async () => {
+    const { sidebar, sessions, role, choose } = await mountFilters(1280);
+    const base = sessions.result;
+    const seed = base.sessions[0]!;
+    const rows = [
+      {
+        ...seed,
+        key: "agent:main:stored-a",
+        label: "Earlier stored pin",
+        category: undefined,
+        lastActivityAt: 300,
+        pinned: true,
+        pinnedAt: 20,
+      },
+      {
+        ...seed,
+        key: "agent:main:stored-b",
+        label: "Oldest stored pin",
+        category: undefined,
+        lastActivityAt: 200,
+        pinned: true,
+        pinnedAt: 40,
+      },
+      {
+        ...seed,
+        key: "agent:main:recent",
+        label: "Latest conversation",
+        category: undefined,
+        lastActivityAt: 400,
+      },
+      { ...seed, key: "agent:main:personal-a", category: undefined, lastActivityAt: 50 },
+      { ...seed, key: "agent:main:personal-b", category: undefined, lastActivityAt: 60 },
+      { ...seed, key: "agent:main:grouped", category: "Research", lastActivityAt: 500 },
+    ];
+    const publish = async (entries = rows) => {
+      sessions.publishList({ result: { ...base, sessions: entries } });
+      await sidebar.updateComplete;
+    };
+    await publish();
+    sidebar.sidebarEntries = ["session:agent:main:personal-a", "session:agent:main:personal-b"];
+    await sidebar.updateComplete;
+    await role("button", /^Filter & sort · /).click();
+    await choose(/^Sort by:/, "Last updated");
+    const order = (section: string) =>
+      [
+        ...sidebar.querySelectorAll<HTMLElement>(
+          '[data-session-section="' + section + '"] .sidebar-recent-session',
+        ),
+      ].map((row) => row.dataset.sessionKey);
+    const expected = ["agent:main:recent", "agent:main:stored-a", "agent:main:stored-b"];
+    await expect.poll(() => order("ungrouped")).toEqual(expected);
+    expect(order("pinned")).toEqual(["agent:main:personal-a", "agent:main:personal-b"]);
+    expect(order("category:Research")).toEqual(["agent:main:grouped"]);
+    await publish(rows.toReversed());
+    await expect.poll(() => order("ungrouped")).toEqual(expected);
+    const metadataChanged = structuredClone(rows);
+    Object.assign(metadataChanged[1]!, {
+      updatedAt: (seed.updatedAt ?? 0) + 9_000,
+      pinnedAt: 10_000,
+    });
+    await publish(metadataChanged);
+    await expect.poll(() => order("ungrouped")).toEqual(expected);
+    const activityChanged = structuredClone(rows);
+    activityChanged[0]!.lastActivityAt = 600;
+    await publish(activityChanged);
+    await expect
+      .poll(() => order("ungrouped"))
+      .toEqual(["agent:main:stored-a", "agent:main:recent", "agent:main:stored-b"]);
+    expect(order("pinned")).toEqual(["agent:main:personal-a", "agent:main:personal-b"]);
+    expect(sessions.row("agent:main:stored-a").pinned).toBe(true);
+  });
 
   it("applies every preference instantly and resets filters and display", async () => {
     const { sidebar, page, role, query, choose } = await mountFilters(1440);

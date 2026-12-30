@@ -172,6 +172,7 @@ export type ClawHubPackageListItem = {
   icon?: string | null;
   ownerHandle?: string | null;
   ownerOfficial?: boolean;
+  categories?: string[] | null;
   createdAt: number;
   updatedAt: number;
   latestVersion?: string | null;
@@ -380,15 +381,22 @@ export async function fetchClawHubPackageDetail(
   });
 }
 
-/** An older registry can decline the bounded overview without hiding upstream failures. */
+export type ClawHubTemplatesOverviewOptions = ClawHubFetchOptions & {
+  limit?: number;
+  includeCategoryEntries?: boolean;
+};
+
 export async function fetchClawHubTemplatesOverview(
-  params: ClawHubFetchOptions & { limit?: number },
+  params: ClawHubTemplatesOverviewOptions,
 ): Promise<unknown> {
   try {
     return await fetchClawHubJson<unknown>({
       ...params,
       path: "/api/v1/templates/overview",
-      search: { limit: String(params.limit ?? 8) },
+      search: {
+        limit: String(params.limit ?? 8),
+        include: params.includeCategoryEntries === true ? "categoryEntries" : undefined,
+      },
     });
   } catch (error) {
     if (error instanceof ClawHubRequestError && error.status === 404) {
@@ -430,6 +438,36 @@ export async function listClawHubPackages(
     (result.nextCursor !== null && typeof result.nextCursor !== "string")
   ) {
     throw new Error("Malformed ClawHub package list response.");
+  }
+  return result;
+}
+
+export type ClawHubPackageVersionListResponse = {
+  items: Array<{ version: string }>;
+  nextCursor: string | null;
+};
+
+export async function listClawHubPackageVersions(
+  params: ClawHubFetchOptions & { name: string; limit?: number; cursor?: string },
+): Promise<ClawHubPackageVersionListResponse> {
+  const result = await fetchClawHubJson<ClawHubPackageVersionListResponse>({
+    baseUrl: params.baseUrl,
+    path: `/api/v1/packages/${encodeURIComponent(params.name)}/versions`,
+    token: params.token,
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+    search: {
+      limit: params.limit === undefined ? undefined : String(params.limit),
+      cursor: params.cursor,
+    },
+  });
+  if (
+    !isJsonObject(result) ||
+    !Array.isArray(result.items) ||
+    !result.items.every((item) => isJsonObject(item) && typeof item.version === "string") ||
+    (result.nextCursor !== null && typeof result.nextCursor !== "string")
+  ) {
+    throw new Error("Malformed ClawHub package version list response.");
   }
   return result;
 }

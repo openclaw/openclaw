@@ -22,7 +22,6 @@ export function truncateUtf16WithEllipsis(value: string, maxLength: number): str
   return truncateWithMarker(value, maxLength, { marker: "…", reserve: 1, trimEnd: false });
 }
 
-/** Compacts normalized text; callers can reuse their bounded character prefix. */
 export function compactProgressText(
   text: string,
   maxChars: number,
@@ -34,7 +33,6 @@ export function compactProgressText(
   if (maxChars <= 1) {
     return "…";
   }
-  // Include the first omitted code point so a complete final word is retained.
   const boundary = chars.slice(0, maxChars).findLastIndex((char) => /\s/u.test(char));
   const end = boundary > Math.floor(maxChars * 0.6) ? boundary : maxChars - 1;
   return `${chars.slice(0, end).join("").trimEnd()}…`;

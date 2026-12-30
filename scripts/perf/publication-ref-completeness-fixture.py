@@ -84,7 +84,6 @@ for layer in range(3):
     git(repo, "update-ref", "refs/heads/graph", parent)
     git(repo, "commit-graph", "write", "--reachable", "--split=no-merge")
 
-# Write graphs before adding the many local histories and shallow boundaries.
 process = subprocess.Popen(["git", "-C", str(repo), "fast-import", "--quiet"],
                            stdin=subprocess.PIPE, env=env)
 assert process.stdin is not None
@@ -255,8 +254,6 @@ log({"graphChanged": original_graph != {
 for index in range(5):
     sample(f"graph-{index}")
 
-# This measures only hypothetical pruning in the disposable fixture. Production
-# refs require their owning lifecycle's liveness rules, not a blanket deletion.
 pruned_refs = "# pack-refs with: peeled fully-peeled sorted\n" + "".join(
     line for line in original_refs.decode().splitlines(True)
     if line.endswith(" refs/heads/main\n") or line.endswith(" refs/remotes/origin/main\n")

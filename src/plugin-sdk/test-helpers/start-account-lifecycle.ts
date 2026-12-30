@@ -1,6 +1,3 @@
-/**
- * Shared assertions for channel account startup lifecycle behavior.
- */
 import { expect, vi } from "vitest";
 import type { ChannelGatewayContext } from "../../channels/plugins/types.adapters.js";
 import type { ChannelAccountSnapshot } from "../../channels/plugins/types.public.js";
@@ -70,7 +67,6 @@ export async function expectPendingUntilAbort(params: {
     expect(params.isSettled()).toBe(false);
     params.assertBeforeAbort?.();
   } finally {
-    // Failed assertions must still join late startup before another test can begin.
     await abortStartedAccount({ abort: params.abort, task: params.task });
   }
   params.assertAfterAbort?.();

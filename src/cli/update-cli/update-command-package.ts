@@ -6,10 +6,12 @@ import {
 import { resolveConfigPath } from "../../config/paths.js";
 import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
 import { resolveInstallWorkTimeoutMs } from "../../infra/install-mode-options.js";
+import { resolvePackageReleaseSlotForRootSync } from "../../infra/package-release-slot-path.js";
 import { runGlobalPackageUpdateSteps } from "../../infra/package-update-steps.js";
 import type {
   PackageActivationOptions,
   PackageUpdateTransaction,
+  StagedPackageSwapParams,
 } from "../../infra/package-update-swap-contract.js";
 import { PackageUpdateActivationError } from "../../infra/package-update-swap-contract.js";
 import { deferPackageStateVerification } from "../../infra/package-update-verification-step.js";
@@ -19,10 +21,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../infra/runtime-worker-url.js";
 import type { UpdateDatabaseBackup } from "../../infra/update-database-backup.js";
-import {
-  getUpdateDoctorConfigFailureReason,
-  type UpdateDoctorConfigChange,
-} from "../../infra/update-doctor-config.js";
+import { getUpdateDoctorConfigFailureReason } from "../../infra/update-doctor-config.js";
 import { createDoctorServiceInspectionBudget } from "../../infra/update-doctor-deadline.js";
 import {
   consumeUpdatePostInstallDoctorResult,
@@ -34,7 +33,6 @@ import { readBuiltGatewayBuildId } from "../../infra/update-git-runtime.js";
 import {
   createGlobalInstallEnv,
   resolveGlobalInstallSpec,
-  verifyPackageUpdateRecovery,
   type ResolvedGlobalInstallTarget,
 } from "../../infra/update-global.js";
 import type { UpdateRecoveryBaselineRef } from "../../infra/update-recovery-baseline-capture.js";
@@ -77,7 +75,6 @@ type PackageDoctorContext = {
   executorFence: UpdateRecoveryFence;
   requester?: Readonly<UpdateRequester>;
   inputHash: string;
-  changes: UpdateDoctorConfigChange[];
   databaseBackup?: UpdateDatabaseBackup;
   originalRecoveryCapture?: UpdateRecoveryBaselineRef;
   assertCurrent: () => void;
@@ -90,7 +87,6 @@ type PackageDoctorOptions = {
   fullIntegrityCheck?: boolean;
   restart?: boolean;
   timeoutMs?: number;
-  /** Null leaves forward work unbounded; omission retains the caller's timeout. */
   workTimeoutMs?: number | null;
   progress: UpdateStepProgress;
   assertCurrent?: () => void;
@@ -122,13 +118,10 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
     serviceEnv: params.managedServiceEnv,
     invocationCwd: params.invocationCwd,
   });
-  // Backup and Doctor must select the same installation before Doctor can rewrite it.
   await createUpdateConfigSnapshot(doctorEnv);
   const candidateHostVersion = await readPackageVersion(params.root);
   const doctorResultPath = createUpdatePostInstallDoctorResultPath();
   const sectionTiming = createUpdateDoctorSectionTiming(process.env, createUpdateDoctorProgress());
-  // Service ownership stays with the finalizer while the retained package
-  // transaction protects this migration and the later restart verification.
   const doctorPolicy = resolveUpdateDoctorExecutionPolicy({
     targetVersion: candidateHostVersion,
   });
@@ -159,7 +152,6 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
           { cwd: params.root, baseEnv: doctorEnv, timeoutMs: params.timeoutMs },
         )
       ).has("--full-integrity-check");
-    // Older candidates already check fully and reject the new option.
     const invocation = resolveOpenClawCliInvocation({
       execPath: params.nodeRunner ?? resolveNodeRunner(),
       entryPath,
@@ -223,7 +215,6 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
         }),
         ...sectionTiming.env,
         [UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]: doctorResultPath,
-        // finishUpdate runs the deferred inspections once the restarted Gateway is ready.
         [UPDATE_PARENT_RUNS_POST_ACTIVATION_INSPECTIONS_ENV]:
           params.restart === false ? "0" : UPDATE_POST_ACTIVATION_INSPECTIONS_REPORT_MODE,
       },
@@ -275,7 +266,6 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
     outcome = { error };
   }
   try {
-    // An uncertain child may still write its receipt and cannot report completion.
     if ("error" in outcome && hasCommandProcessCleanupError(outcome.error)) {
       throw outcome.error;
     }
@@ -312,61 +302,6 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
   return outcome.step;
 }
 
-/** Keep package staging open until its source owner publishes the validated checkout. */
-export async function prepareGitPackageExposure(
-  params: Omit<Parameters<typeof runGlobalPackageUpdateSteps>[0], "beforeActivate">,
-) {
-  const prepared = createDeferredCore();
-  const activation = createDeferredCore<boolean>();
-  const cancellation = new Error("Source activation cancelled before global exposure");
-  const completed = runGlobalPackageUpdateSteps({
-    ...params,
-    beforeActivate: async () => {
-      prepared.resolve();
-      if (!(await activation.promise)) {
-        throw cancellation;
-      }
-    },
-  });
-  const outcome = await Promise.race([prepared.promise.then(() => null), completed]);
-  if (outcome) {
-    const failure = outcome.failedStep;
-    throw new UpdatePreMutationError(
-      outcome.reason ??
-        (failure
-          ? normalizeFallbackFailureReason(failure.name)
-          : "source-exposure-preparation-failed"),
-      failure?.stderrTail ?? "Global source exposure did not reach the activation gate",
-      {
-        failureFacts: failure?.failureFacts,
-        stepResult: { steps: outcome.steps, failedStep: failure ?? undefined },
-      },
-    );
-  }
-  return {
-    activate: () => {
-      activation.resolve(true);
-      return completed;
-    },
-    cancel: async () => {
-      activation.resolve(false);
-      try {
-        return await completed;
-      } catch (error) {
-        if (error !== cancellation) {
-          throw error;
-        }
-        // Only this gate's cancellation leaves the package untouched. Recheck
-        // it after staging cleanup without masking the source owner's failure.
-        return {
-          steps: [],
-          recovery: await verifyPackageUpdateRecovery(params.installTarget.packageRoot),
-        };
-      }
-    },
-  };
-}
-
 export type PackageInstallUpdateParams = Omit<PackageDoctorOptions, "results"> & {
   reapplyLocalOverrides?: boolean;
   requirePackageReplacement?: boolean;
@@ -384,9 +319,9 @@ export type PackageInstallUpdateParams = Omit<PackageDoctorOptions, "results"> &
   reserveInstallSlot?: (root: string) => void;
   onTransaction: (transaction: PackageUpdateTransaction) => void | Promise<void>;
   getActivation?: () => PackageActivationOptions | undefined;
+  onPackageRelease?: StagedPackageSwapParams["onPackageRelease"];
 };
 
-/** Retain one staged target while its runtime initializes a fresh profile. */
 export async function stagePackageInstallUpdate(
   params: Omit<
     PackageInstallUpdateParams,
@@ -414,9 +349,6 @@ export async function stagePackageInstallUpdate(
   const completed = runPackageInstallUpdate(
     {
       ...params,
-      // Admission pauses before the no-op decision, so its resumed caller can
-      // preserve an identical installation. Fresh-profile staging pauses later
-      // and must retain the candidate through initialization.
       get requirePackageReplacement() {
         return !params.pauseBeforeVerification || requireActive().requirePackageReplacement;
       },
@@ -451,6 +383,7 @@ export async function stagePackageInstallUpdate(
       reserveInstallSlot: (root) => requireActive().reserveInstallSlot?.(root),
       getActivation: () => requireActive().getActivation?.(),
       onTransaction: (transaction) => requireActive().onTransaction(transaction),
+      onPackageRelease: (release) => requireActive().onPackageRelease?.(release),
       onConfigSnapshot: (snapshot) => requireActive().onConfigSnapshot?.(snapshot),
     },
     () => requireActive(),
@@ -489,7 +422,6 @@ export async function stagePackageInstallUpdate(
       try {
         await completed;
       } catch (error) {
-        // Closing joins the same operation; a delivered refusal is not a new cleanup failure.
         if (
           !deliveredFailure ||
           deliveredFailure.error !== error ||
@@ -539,14 +471,15 @@ export async function runPackageInstallUpdate(
     reserveInstallSlot: params.reserveInstallSlot,
     onTransaction: params.onTransaction,
     getActivation: params.getActivation,
+    releaseLayout: true,
+    onPackageRelease: params.onPackageRelease,
     installTarget,
     installSpec,
     installCwd: params.invocationCwd,
     packageName,
     packageRoot: pkgRoot,
-    // Artifact equality cannot skip a method switch or retained-runtime staging.
     get requirePackageReplacement() {
-      return params.requirePackageReplacement === true || params.installKind === "git";
+      return params.requirePackageReplacement === true;
     },
     runCommand: runCommandWithTimeout,
     timeoutMs: params.timeoutMs,
@@ -583,7 +516,10 @@ export async function runPackageInstallUpdate(
           ? "error"
           : "ok",
     mode: installTarget.manager,
-    root: packageUpdate.activePackageRoot ?? undefined,
+    root: packageUpdate.activePackageRoot
+      ? (resolvePackageReleaseSlotForRootSync(packageUpdate.activePackageRoot) ??
+        packageUpdate.activePackageRoot)
+      : undefined,
     reason:
       getUpdateDoctorConfigFailureReason(packageUpdate.failedStep?.configWriteRefusal) ??
       packageUpdate.reason ??

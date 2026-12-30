@@ -15,8 +15,6 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
 import { buildStalledTurnRecoveryRun } from "./stalled-turn-recovery.js";
 
-// A deterministic stand-in for a remote operation: it finishes on the third status
-// check. Real tools and a real model run below; no mock interprets the prompt.
 const operationScript = `const fs = require("node:fs");
 const stateFile = "operation.json";
 const action = process.argv[2];
@@ -74,7 +72,6 @@ describe.skipIf(!isLiveTestEnabled(["OPENAI_LIVE_TEST"]))(
             ),
             fs.writeFile(path.join(state.workspaceDir, "operation.cjs"), operationScript),
           ]);
-          // Seed the interrupted turn after its real start command has executed once.
           const pending = execFileSync(process.execPath, ["operation.cjs", "start"], {
             cwd: state.workspaceDir,
             encoding: "utf8",

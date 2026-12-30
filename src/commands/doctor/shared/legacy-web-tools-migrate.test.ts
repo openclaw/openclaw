@@ -69,44 +69,96 @@ it("strips empty search records without mutating input or inventing a change", (
   expect(input.tools.web.search).toEqual({ provider: "grok", grok: {} });
 });
 
-it.each([false, true])(
-  "removes the Firecrawl switch and migrates its payload (empty=%s)",
-  (empty) => {
-    const firecrawl = empty
-      ? { enabled: false }
-      : { enabled: false, apiKey: "dummy", onlyMainContent: false };
-    const result = migrateLegacyWebFetchConfig({
-      tools: { web: { fetch: { timeoutSeconds: 15, firecrawl } } },
-    });
-    expect(result.config.tools.web.fetch).toEqual({ timeoutSeconds: 15 });
-    if (empty) {
-      expect(result.config).not.toHaveProperty("plugins");
-    } else {
-      expect(result.config).toHaveProperty("plugins.entries.firecrawl", {
-        enabled: true,
-        config: { webFetch: { apiKey: "dummy", onlyMainContent: false } },
+it.each([undefined, true, false])(
+  "reports the old fetch opt-out with Firecrawl enabled=%s",
+  (enabled) => {
+    const plugins =
+      enabled === undefined ? {} : { plugins: { entries: { firecrawl: { enabled } } } };
+    const migrate = (firecrawl: Record<string, unknown>) =>
+      migrateLegacyWebFetchConfig({
+        ...plugins,
+        tools: { web: { fetch: { timeoutSeconds: 15, firecrawl } } },
       });
-    }
+    const empty = migrate({});
+    expect(empty.config).toEqual({ ...plugins, tools: { web: { fetch: { timeoutSeconds: 15 } } } });
+    expect(empty.changes).toEqual(["Removed empty tools.web.fetch.firecrawl."]);
+
+    const disabled = migrate({ enabled: false });
+    expect(disabled.config).toEqual(empty.config);
+    expect(disabled.changes).toEqual([
+      expect.stringContaining("tools.web.fetch.firecrawl.enabled=false"),
+    ]);
+
+    expect(disabled.changes[0]).toContain(
+      enabled === undefined
+        ? "The fetch migration left plugins.entries.firecrawl.enabled unset"
+        : `plugins.entries.firecrawl.enabled=${enabled}`,
+    );
+
+    const result = migrate({ enabled: false, apiKey: "dummy", onlyMainContent: false });
+    expect(result.config.tools.web.fetch).toEqual({ timeoutSeconds: 15 });
+    expect(result.config).toHaveProperty("plugins.entries.firecrawl", {
+      enabled: enabled ?? true,
+      config: { webFetch: { apiKey: "dummy", onlyMainContent: false } },
+    });
+    const message = result.changes.at(-1);
+    expect(message).toContain("tools.web.fetch.firecrawl.enabled=false");
+    expect(message).toContain(`plugins.entries.firecrawl.enabled=${enabled ?? true}`);
+    expect(result.changes.join(" ")).not.toContain("dummy");
+    expect(migrateLegacyWebFetchConfig(result.config)).toEqual({
+      config: result.config,
+      changes: [],
+    });
   },
 );
 
 it.each([
-  [{ model: "grok-3" }, undefined, { x_search: { model: "grok-3" } }],
-  [{}, undefined, {}],
-  [{ cacheTtlMinutes: 5 }, "test-token", { x_search: { cacheTtlMinutes: 5 } }],
-] as const)("moves X auth without replacing plugin auth: %j, %s", (rest, existing, web) => {
+  [{ model: "grok-3" }, undefined],
+  [{}, undefined],
+  [{ cacheTtlMinutes: 5 }, "test-token"],
+] as const)("keeps X Search options separate from plugin auth: %j, %s", (settings, existing) => {
   const result = migrateLegacyXSearchConfig({
-    tools: { web: { x_search: { apiKey: "placeholder", ...rest } } },
+    tools: { web: { x_search: { apiKey: "placeholder", ...settings } } },
     plugins: existing ? { entries: { xai: pluginSearch({ apiKey: existing }) } } : undefined,
   });
-  expect(result.config.tools.web).toEqual(web);
-  expect(result.config).toHaveProperty(
-    "plugins.entries.xai.config.webSearch.apiKey",
-    existing ?? "placeholder",
-  );
+  expect(result.config.tools.web).toEqual({});
+  expect(result.config).toHaveProperty("plugins.entries.xai.config", {
+    webSearch: { apiKey: existing ?? "placeholder" },
+    ...(Object.keys(settings).length ? { xSearch: settings } : {}),
+  });
+  expect(result.changes.join("\n")).not.toContain("placeholder");
+  expect(migrateLegacyXSearchConfig(result.config).changes).toEqual([]);
 });
 
-it("preserves model-only selections without creating plugin config", () => {
-  const input = { tools: { web: { x_search: { enabled: true, model: "grok-code-fast-1" } } } };
-  expect(migrateLegacyXSearchConfig(input)).toEqual({ config: input, changes: [] });
+it("keeps X Search preferences without forcing plugin activation or promoting unknown fields", () => {
+  const settings = { enabled: true, model: "grok-code-fast-1" };
+  const unknown = { baseUrl: "https://example.invalid" };
+  const input = { tools: { web: { x_search: { ...settings, ...unknown } } } };
+  const result = migrateLegacyXSearchConfig(input);
+  expect(result.config).toEqual({
+    plugins: { entries: { xai: { config: { xSearch: settings } } } },
+    tools: { web: { x_search: unknown } },
+  });
+  expect(input.tools.web.x_search).toEqual({ ...settings, ...unknown });
+  expect(migrateLegacyXSearchConfig(result.config).changes).toEqual([]);
+});
+
+it.each([
+  ["plugins", false],
+  ["plugins.entries", { entries: [] }],
+  ["plugins.entries.xai", { entries: { xai: 1 } }],
+  ["plugins.entries.xai.config", { entries: { xai: { config: null } } }],
+  ["plugins.entries.xai.config.xSearch", { entries: { xai: { config: { xSearch: [] } } } }],
+  ["plugins.entries.xai.config.webSearch", { entries: { xai: { config: { webSearch: false } } } }],
+] as const)("refuses to replace malformed %s when migrating X Search", (path, plugins) => {
+  const input = { tools: { web: { x_search: { apiKey: "fixture", enabled: false } } }, plugins };
+  const before = structuredClone(input);
+  expect(() => migrateLegacyXSearchConfig(input)).toThrow(path);
+  expect(input).toEqual(before);
+});
+
+it("removes an empty X Search block without adding a plugin", () => {
+  const result = migrateLegacyXSearchConfig({ tools: { web: { x_search: {} } } });
+  expect(result.config).toEqual({ tools: { web: {} } });
+  expect(result.changes).toEqual(["Removed empty tools.web.x_search."]);
 });

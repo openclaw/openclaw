@@ -14,7 +14,6 @@ type CodexAppServerPreparedAuthBinding = {
   fingerprint: string;
 };
 
-/** Resolves one forwarded profile once so attestation and execution share exact material. */
 export async function prepareCodexAppServerAuthBinding(
   params: AgentHarnessAuthBindingFingerprintParams,
 ): Promise<CodexAppServerPreparedAuthBinding | undefined> {
@@ -36,8 +35,6 @@ export async function prepareCodexAppServerAuthBinding(
         authProfileStore: store,
       };
     }
-    // The ChatGPT workspace can change under the same profile/email. Rotating
-    // tokens for that same workspace must not invalidate a live process binding.
     const fingerprint = fingerprintResolvedAuthProfileCredential({
       profileId: params.authProfileId,
       credential: {

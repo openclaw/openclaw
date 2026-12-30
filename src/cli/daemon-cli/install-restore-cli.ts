@@ -52,7 +52,6 @@ const restoreServiceCliSchema = z.strictObject({
   sqliteLibrary: serviceFile.nullable(),
 });
 
-/** Validate recovery before config preparation; SQLite selection changes only the service env. */
 export async function resolveRestoreServiceCli(
   raw: string,
   opts: DaemonInstallOptions,

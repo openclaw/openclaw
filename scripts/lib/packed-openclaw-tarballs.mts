@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+export const DEFAULT_PACKAGE_PACK_TIMEOUT_MS = 15 * 60 * 1000;
+
 export function validatePackedTarballOutputName(value: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.t(?:ar\.)?gz$/u.test(value)) {
     throw new Error(`--output-name must be a tarball filename, not a path: ${value}`);

@@ -1,30 +1,3 @@
-/**
- * Sandbox run-start owner proof with real session/worktree storage, Git checkouts,
- * workspace reconciliation and skill delivery. Only the container executable is a
- * synthetic process: --cli-delay-ms models engine latency without a daemon.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/sandbox-setup-waits-measure.ts \
- *   --output .local/sandbox-setup-candidate.json --agents 32 --worktrees 320 \
- *   --iterations 5 --cli-delay-ms 200
- * Repeat on baseline/candidate in counterbalanced order; add --allocations for a
- * separate sampled-allocation pass. --iterations counts warm starts after one cold
- * creation. --expired-runtimes (default 32) exercises first-start pruning. Setup,
- * seeding, and cleanup are outside measurements. No forced GC. Requires Python 3.
- * --backend podman uses a synthetic local rootless Podman engine (default: docker).
- * After each setup sample, drain housekeeping separately and report its remaining
- * duration/CPU plus cumulative subprocess counts, before resetting counters. Setup
- * measurements include any housekeeping already running in that same window.
- * A production-owned skill snapshot is prepared before the measured starts.
- * --registry-iterations 2000 also compares the eliminated runtime-ID query with
- * a no-query loop on the same seeded state. This is deleted-work cost, not a
- * whole-setup speedup; use a separate --allocations run for allocation numbers.
- *
- * All state is synthetic and removed on exit. No Gateway, model turns, real engine,
- * browser or credentials are used. This isolates setup awaits; it does not prove
- * whole-Gateway latency or production filesystem/daemon latency. Background
- * worktrees are real tiny Git checkouts, not production-size repositories.
- * Spans are inclusive and may overlap; do not sum nested span totals.
- */
 import assert from "node:assert/strict";
 import { hash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -349,8 +322,6 @@ try {
   assert.equal(skillsSnapshot.skills.length, 40, "Expected the prepared 40-skill snapshot");
   inspector?.connect();
   for (let index = 0; index <= iterations; index++) {
-    // The same session permits a direct cold-versus-warm comparison. Other
-    // registered worktrees exercise the production roster/registry query shape.
     await fs.writeFile(callsFile, "");
     await fs.writeFile(gitTraceFile, "");
     const spans: Record<string, { count: number; totalMs: number }> = {};

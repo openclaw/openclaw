@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -61,7 +62,6 @@ async function startProbeServer() {
     beforeToken: async () => {},
   };
   const server = await startMcpHttpFixture(async (request, response) => {
-    // Minimal authorization server so an expired requester token must refresh.
     const origin = `http://${request.headers.host}`;
     const oauth = request.url?.startsWith("/.well-known/oauth-protected-resource")
       ? { resource: `${origin}/mcp`, authorization_servers: [origin] }
@@ -168,14 +168,49 @@ describe("configured MCP servers on CLI turns", () => {
   });
 
   afterEach(async () => {
-    await fixture.settle();
+    await fixture.cleanup();
     clearRuntimeConfigSnapshot();
     resetCliRunnerPrepareTestDeps();
     cliBackendsTesting.resetDepsForTest();
   });
 
+  it("keeps a CLI tool selected by two overlapping allowlists", async () => {
+    const { sessionTarget } = fixture.session;
+    const prepared = await fixture.prepare({
+      sessionKey: sessionTarget.sessionKey,
+      provider: "claude-cli",
+      config: { session: { store: sessionTarget.storePath }, plugins: { enabled: false } },
+      toolsAllow: intersectSessionEventToolsAllow(["r*", "write"], ["*ead", "exec"]),
+    });
+    try {
+      const approved = mintGrant.mock.lastCall?.[0].context.toolsAllow;
+      expect(approved).toContain("read");
+      expect(approved).not.toContain("write");
+      expect(approved).not.toContain("exec");
+    } finally {
+      await prepared.preparedBackend.cleanup?.();
+    }
+  });
+
+  it("mints only literal MCP tool names for an exact CLI run", async () => {
+    const { sessionTarget } = fixture.session;
+    const prepared = await fixture.prepare({
+      sessionKey: sessionTarget.sessionKey,
+      sessionId: sessionTarget.sessionId,
+      provider: "claude-cli",
+      model: "opus",
+      config: { session: { store: sessionTarget.storePath }, plugins: { enabled: false } },
+      toolsAllow: { mode: "exact", allow: ["read", "bash"] },
+    });
+    try {
+      expect(mintGrant.mock.lastCall?.[0].context.toolsAllow).toEqual(["read"]);
+    } finally {
+      await prepared.preparedBackend.cleanup?.();
+    }
+  });
+
   it.each(["config", "run"] as const)(
-    "bridges configured MCP with a %s-selected node exec host without restricting native tools",
+    "bridges configured MCP with a %s-selected node exec host through guarded tools",
     async (source) => {
       const { sessionTarget } = fixture.session;
       const probeServer = await startProbeServer();
@@ -211,7 +246,10 @@ describe("configured MCP servers on CLI turns", () => {
           ...(source === "run" ? { execOverrides: { host: "node" as const } } : {}),
         });
         try {
-          expect(context.params.cliToolAvailability).toBeUndefined();
+          expect(context.params.cliToolAvailability).toMatchObject({
+            native: [],
+            openClaw: expect.arrayContaining(["exec", "probe__echo"]),
+          });
           expect(context.hostOwnedTools).toBeUndefined();
           const args = context.preparedBackend.backend.args ?? [];
           expect(args[args.indexOf("--disallowedTools") + 1]?.split(",")).toContain("WebSearch");
@@ -306,7 +344,6 @@ describe("configured MCP servers on CLI turns", () => {
             const bundle = JSON.parse(
               fs.readFileSync(args[args.indexOf("--mcp-config") + 1] ?? "", "utf-8"),
             ) as { mcpServers: Record<string, unknown> };
-            // The CLI never reaches the configured server directly.
             expect(Object.keys(bundle.mcpServers)).toEqual(["openclaw"]);
             const scoped = minted
               ? await resolveMcpLoopbackScopedTools({
@@ -347,13 +384,9 @@ describe("configured MCP servers on CLI turns", () => {
       expect(turns[0]).toEqual({
         toolsAllow: expectedTools,
         listed: expectedTools,
-        // Native Claude saw the server's guidance; the bridge keeps it, unless
-        // the server has no listed tools.
         instructions: deny.length > 0 ? undefined : `## probe\n${PROBE_SERVER_INSTRUCTIONS}`,
         result: deny.length > 0 ? undefined : "probe:pong",
       });
-      // One catalog for ordinary and completion turns keeps the Claude prefix stable.
-      // A capped completion keeps the definition but refuses the call before the server.
       expect(turns[1]).toEqual(
         childAllow
           ? {
@@ -384,7 +417,6 @@ describe("configured MCP servers on CLI turns", () => {
         resolver: { transport: "streamable-http" as const },
       }[mode];
       if (mode === "resolver") {
-        // The resolver hands out each requester's own credential; bob has none.
         registry.apiFor("notes-plugin").registerMcpServerConnectionResolver({
           serverName: "notes",
           resolve: async ({ requesterSenderId }) =>
@@ -411,7 +443,6 @@ describe("configured MCP servers on CLI turns", () => {
       try {
         await setSessionMcpRuntimeScheduler(scheduler);
         await withPluginRuntimeRegistryScope(registry.registry, async () => {
-          // alice, a senderless turn (completion or automation), bob, alice again.
           for (const senderId of ["alice", undefined, "bob", "alice"]) {
             const context = await fixture.prepare({
               sessionKey: sessionTarget.sessionKey,
@@ -445,7 +476,6 @@ describe("configured MCP servers on CLI turns", () => {
               await context.preparedBackend.cleanup?.();
             }
           }
-          // The embedded runner acquires the same owner with the turn's sender.
           const embedded = await materializeBundleMcpToolsForRun(
             await acquireSessionMcpRuntime({
               sessionId: "embedded",
@@ -469,7 +499,6 @@ describe("configured MCP servers on CLI turns", () => {
         await scheduler.stop();
         await server.close();
       }
-      // Every turn lists the same definitions, so Claude's cached prefix survives.
       for (const turn of turns) {
         expect(turn.listed).toEqual(turns[0]?.listed);
       }
@@ -481,7 +510,6 @@ describe("configured MCP servers on CLI turns", () => {
       }
       expect(turns[0]?.result).toBe("probe:hi");
       expect(turns[3]?.result).toBe("probe:hi");
-      // No turn borrows another requester's credential.
       expect(turns[1]?.result).toContain("this turn has no verified user");
       expect(turns[2]?.result).toMatch(/not connected|needs requester sign-in/);
       expect(server.authorizations).toEqual(Array(3).fill("Bearer alice"));
@@ -502,7 +530,6 @@ describe("configured MCP servers on CLI turns", () => {
       mcp: { servers: { notes: { ...notes, oauth: { identity: "per-requester" } } } },
     };
     const requester = { messageChannel: "telegram", agentAccountId: "bot", senderId: "alice" };
-    // alice signs in through the real OAuth flow, so her refresh needs no new registration.
     const identity = requesterIdentity("notes", server.url, "alice");
     const oauthConfig = resolveMcpTransportConfig("notes", config.mcp!.servers!.notes);
     const redirectUrl = "http://127.0.0.1/oauth/mcp/callback";
@@ -530,10 +557,8 @@ describe("configured MCP servers on CLI turns", () => {
           admittedRunContext: context.params.admittedRunContext,
           ...(minted!.bundledTools ? { bundledTools: minted!.bundledTools } : {}),
         });
-        // An expired access token makes the next call refresh before any MCP request.
-        await saveMcpOAuthAccessTokenForTest(identity, "expired", -60);
+        await saveMcpOAuthAccessTokenForTest(identity, "expired", -60, new URL(server.url).origin);
         let grantCurrent = true;
-        // The grant ends while the token request is in flight.
         server.state.beforeToken = async () => {
           grantCurrent = false;
         };
@@ -563,7 +588,6 @@ describe("configured MCP servers on CLI turns", () => {
     }
     expect(server.state.tokenRequests).toBe(2);
     expect(JSON.stringify(results[0])).toContain("Tool call authorization expired");
-    // The refused call never reached the server; the next current grant uses the new token.
     expect(JSON.stringify(results[1])).toContain("probe:hi");
     expect(server.authorizations).toEqual(["Bearer refreshed"]);
   });

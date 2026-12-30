@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { matchCronStreamLines } from "./cron-stream-matcher.js";
 
 const pool = new WorkerTaskPool<{ pattern: string; lines: string[] }, boolean>({
@@ -28,8 +28,7 @@ describe("cron stream matcher", () => {
 
   it("expires delayed matching instead of returning a nonmatch", async () => {
     vi.useFakeTimers();
-    const release = createDeferredCore();
-    const entered = createDeferredCore();
+    const gate = createEnteredGate();
     const delayed = vi.spyOn(WorkerTaskPool.prototype, "run");
     delayed.mockImplementationOnce(function (
       this: WorkerTaskPool<unknown, unknown>,
@@ -38,8 +37,7 @@ describe("cron stream matcher", () => {
     ) {
       delayed.mockRestore();
       return this.run(async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return input;
       }, options);
     });
@@ -47,11 +45,11 @@ describe("cron stream matcher", () => {
       const result = expect(matchCronStreamLines("^ready$", ["ready"])).rejects.toMatchObject({
         code: "timeout",
       });
-      await entered.promise;
+      await gate.entered;
       await vi.advanceTimersByTimeAsync(3_000);
       await result;
     } finally {
-      release.resolve();
+      gate.release();
       delayed.mockRestore();
       vi.useRealTimers();
     }

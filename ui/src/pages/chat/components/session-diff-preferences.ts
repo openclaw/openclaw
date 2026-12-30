@@ -47,7 +47,5 @@ export function loadSessionDiffPreferences(): SessionDiffPreferences {
 export function saveSessionDiffPreferences(preferences: SessionDiffPreferences) {
   try {
     getSafeLocalStorage()?.setItem(PREFERENCES_KEY, JSON.stringify(preferences));
-  } catch {
-    // Restricted storage must not break the viewer.
-  }
+  } catch {}
 }

@@ -182,14 +182,19 @@ review_guard() {
 review_artifacts_init() {
   local pr="$1"
   enter_worktree "$pr" false || return 1
-  require_artifact .local/pr-meta.env
-  require_artifact .local/pr-meta.json
+  init_review_artifacts_for_checkout "$pr"
+}
 
-  mark_pr_operation_side_effects_started
+init_review_artifacts_for_checkout() {
+  local pr="$1"
+  require_artifact .local/pr-meta.env || return 1
+  require_artifact .local/pr-meta.json || return 1
+
+  mark_pr_operation_side_effects_started || return 1
 
   local meta_number head_sha
-  meta_number=$(jq -r '.number' .local/pr-meta.json)
-  head_sha=$(jq -r '.headRefOid' .local/pr-meta.json)
+  meta_number=$(jq -r '.number' .local/pr-meta.json) || return 1
+  head_sha=$(jq -r '.headRefOid' .local/pr-meta.json) || return 1
   # Bash regex, not rg: this guard runs inside fork-PR CI test harnesses on
   # GitHub-hosted runners without ripgrep, where a missing rg (exit 127) would
   # misreport a valid head SHA as an identity mismatch.
@@ -207,6 +212,10 @@ review_artifacts_init() {
     return 0
   fi
 
+  local helper template
+  helper=$(review_artifacts_helper_path) || return 1
+  template=$(node "$helper" template "$meta_number" "$head_sha") || return 1
+
   # Artifacts on disk were authored for another PR or a superseded head. Keep them
   # instead of deleting: a mid-review head change is legitimate and the prose is
   # worth salvaging, but only a freshly stamped template may gate this landing.
@@ -216,14 +225,22 @@ review_artifacts_init() {
   for ext in json md; do
     [ -f ".local/review.$ext" ] || continue
     if [ -z "$superseded_dir" ]; then
-      mkdir -p .local/superseded
-      superseded_dir=$(mktemp -d ".local/superseded/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+      mkdir -p .local/superseded || return 1
+      superseded_dir=$(mktemp -d ".local/superseded/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || return 1
     fi
-    mv ".local/review.$ext" "$superseded_dir/review.$ext"
+    mv ".local/review.$ext" "$superseded_dir/review.$ext" || return 1
     echo "moved aside .local/review.$ext -> $superseded_dir/review.$ext (not authored for PR #$meta_number at $head_sha)"
   done
 
-  node "$(review_artifacts_helper_path)" template "$meta_number" "$head_sha" > .local/review.json
+  # A failed write must leave no partially stamped template for retry.
+  local stamp
+  stamp=$(mktemp ".local/.review-json.XXXXXX") || return 1
+  if ! printf '%s\n' "$template" > "$stamp" ||
+    [ -d .local/review.json ] ||
+    ! mv -f -- "$stamp" .local/review.json; then
+    rm -f -- "$stamp"
+    return 1
+  fi
 
   echo "review artifact templates are ready"
   echo "file=.local/review.json (rendered summary: review-validate-artifacts)"
@@ -292,6 +309,21 @@ run_prepared_correction_review() (
     return 1
   fi
   validate_review_artifact_data || return 1
+  local acceptance=.local/pending-proof-acceptance.json
+  if { [ "$command" = validate ] || [ "$command" = validate-preflight ]; } &&
+    { [ -e "$acceptance" ] || [ -L "$acceptance" ]; }; then
+    local PUSH_PREP_HEAD_SHA="" PUSH_LOCAL_PREP_HEAD_SHA="" PUSH_PURPOSE=""
+    local PR_HEAD_SHA_AFTER_PUSH="" PUSHED_FROM_SHA="" PUSH_REPLACED_HOSTED_ANCESTRY=""
+    local PUSH_REVIEW_OID="" PUSH_PENDING_FINDINGS=""
+    if [ ! -f "$acceptance" ] || [ -L "$acceptance" ] ||
+      ! read_prep_publication_result .local/prepare-push-result.env ||
+      [ "$PUSH_PURPOSE" != proof ] || [ "$PUSH_PREP_HEAD_SHA" != "$head" ]; then
+      echo "Pending proof acceptance requires a regular acceptance file and the exact native proof publication receipt." >&2
+      return 1
+    fi
+    set -- "$pr" "$command" "${PR_WORKFLOW_SOURCE_REVISION:-}" "${PR_WORKFLOW_BINDING_OID:-}" \
+      "$PUSH_REVIEW_OID" "$PUSH_PENDING_FINDINGS"
+  fi
   OPENCLAW_PR_CAPTURED_MAIN="${PR_MAIN_SHA:-}" node "$(dirname "$(review_artifacts_helper_path)")/correction-review.mjs" \
     "$command" "$pr" "$PR_HEAD_SHA_BEFORE" "$head" \
     "$PREP_INCOMING_JSON_OID" "$PREP_BASELINE_REFRESH_HEAD" "$PREP_BASELINE_REFRESH_OID" "${@:3}"
@@ -350,6 +382,7 @@ correction_review_snapshot() (
     .local/review.json \
     .local/correction-review.json \
     .local/correction-incoming-review.json \
+    .local/pending-proof-acceptance.json \
     .local/prepare-baseline.json \
     .local/prep.env .local/prepare-push-result.env .local/prepare-sync-result.env; do
     oid=absent
@@ -358,12 +391,67 @@ correction_review_snapshot() (
       oid=$(pr_git hash-object --no-filters -- "$receipt") || return 1
     else
       case "$receipt" in
+        # Preserve the fixed snapshot inventory for ordinary baseline admission.
+        .local/pending-proof-acceptance.json) continue ;;
         .local/prep.env|.local/prepare-push-result.env|.local/prepare-sync-result.env|.local/prepare-baseline.json) ;;
         *) return 1 ;;
       esac
     fi
     printf '%s %s\n' "$receipt" "$oid"
   done
+)
+
+# Incoming succession validates retained review bytes without review_guard:
+# that guard can recover a journal or change the checkout through enter_worktree.
+incoming_workflow_review_snapshot() (
+  local pr="$1" head="$2" tree="$3" review="$4" snapshot
+  local PR_NUMBER="" PR_HEAD_SHA="" REVIEW_MODE=""
+  snapshot=$(pr_batch_wrapper_git workflow-ready-snapshot "$canonical_repo_root" "$pr" "$PWD" "$head" "$tree" "$review" incoming) || return 1
+  source .local/pr-meta.env || return 1
+  source .local/review-mode.env || return 1
+  [ "$PR_NUMBER" = "$pr" ] && [ "$PR_HEAD_SHA" = "$head" ] && [ "$REVIEW_MODE" = pr ] || {
+    echo "Incoming workflow succession requires the exact ordinary PR review." >&2; return 1;
+  }
+  validate_review_artifact_data && require_ready_review_recommendation || return 1
+  printf '%s\n' "$snapshot"
+)
+
+# READY succession is deliberately narrower than ordinary preparation: no
+# incoming-only review, local/hosted alias, correction or pending-proof authority.
+ready_workflow_review_snapshot() (
+  local pr="$1" head="$2" tree="$3" review="$4"
+  local PR_NUMBER="" PR_HEAD="" PR_HEAD_SHA_BEFORE="" PREP_BRANCH="" PREP_REVIEW_MODE=""
+  local PREP_INCOMING_JSON_OID="" PREP_BASELINE_REFRESH_HEAD="" PREP_BASELINE_REFRESH_OID=""
+  local REVIEW_MODE="" PR_HEAD_SHA="" prepared_branch
+  for receipt in prep-context.env pr-meta.env review-mode.env prep.env; do
+    [ -f ".local/$receipt" ] && [ ! -L ".local/$receipt" ] || return 1
+  done
+  source .local/prep-context.env || return 1
+  [ "$PR_NUMBER" = "$pr" ] && [ "$PREP_REVIEW_MODE" = ready ] &&
+    [ "$PR_HEAD_SHA_BEFORE" = "$head" ] &&
+    [ -z "$PREP_INCOMING_JSON_OID$PREP_BASELINE_REFRESH_HEAD$PREP_BASELINE_REFRESH_OID" ] || {
+    echo "READY workflow succession requires exact ordinary preparation identity." >&2; return 1;
+  }
+  prepared_branch="$PR_HEAD"
+  PR_NUMBER="" PR_HEAD=""
+  source .local/pr-meta.env || return 1
+  source .local/review-mode.env || return 1
+  [ "$PR_NUMBER" = "$pr" ] && [ "$PR_HEAD_SHA" = "$head" ] &&
+    [ "$PR_HEAD" = "$prepared_branch" ] && [ "$REVIEW_MODE" = pr ] &&
+    [ "$(pr_git rev-parse HEAD)" = "$head" ] &&
+    [ "$(pr_git branch --show-current)" = "$PREP_BRANCH" ] || {
+    echo "READY workflow succession requires the same reviewed, prepared and hosted candidate." >&2; return 1;
+  }
+  pr_git verify-commit "$head" >/dev/null 2>&1 || return 1
+  (
+    local PR_NUMBER="" PR_HEAD="" PR_HEAD_SHA_BEFORE="" PREP_HEAD_SHA="" LOCAL_PREP_HEAD_SHA=""
+    source .local/prep.env || return 1
+    [ "$PR_NUMBER" = "$pr" ] && [ "$PR_HEAD" = "$prepared_branch" ] &&
+      [ "$PR_HEAD_SHA_BEFORE" = "$head" ] && [ "$PREP_HEAD_SHA" = "$head" ] &&
+      [ "$LOCAL_PREP_HEAD_SHA" = "$head" ]
+  ) || { echo "READY succession requires exact completed preparation, without commit aliases." >&2; return 1; }
+  validate_review_artifact_data && require_ready_review_recommendation || return 1
+  pr_batch_wrapper_git workflow-ready-snapshot "$canonical_repo_root" "$pr" "$PWD" "$head" "$tree" "$review"
 )
 
 correction_review_snapshot_with_publication() {
@@ -508,13 +596,16 @@ review_tests() {
 }
 
 review_init() {
-  local pr="$1"
-  local json pr_url
+  local pr="$1" review_target="${2:-main}"
+  local json pr_url reset_to_main=true
+  if [ "$review_target" = pr ]; then
+    reset_to_main=false
+  fi
   # Metadata reads are read-only, so fetching before the side-effect marker keeps a
   # transient GitHub failure inside the lock's auto-release window.
   json=$(pr_meta_json "$pr" false) || return 1
 
-  enter_worktree "$pr" true || return 1
+  enter_worktree "$pr" "$reset_to_main" || return 1
   if [ "$(printf '%s\n' "$json" | jq -r .baseRefOid)" != "$PR_MAIN_SHA" ]; then
     # Cold provisioning can outlive the metadata's base. Collect a new snapshot
     # before acquisition rather than compare files from different main states.
@@ -522,21 +613,44 @@ review_init() {
   fi
   pr_url=$(printf '%s\n' "$json" | jq -r .url)
 
-  local expected_sha
+  local expected_sha detached_sha=""
   expected_sha=$(pr_view_string_field "$json" headRefOid "$pr") || return 1
+  if [ "$review_target" = pr ]; then
+    local source_ref
+    source_ref=$(pr_git rev-parse --symbolic-full-name HEAD) || return 1
+    if [ "$source_ref" = "refs/heads/pr-$pr" ]; then
+      # Fetch cannot update a checked-out PR branch. Detach in place through
+      # the recovered transition so setup does not have to visit main.
+      checkout_pr_worktree_target "$pr" HEAD || return 1
+      detached_sha=$(pr_git rev-parse --verify HEAD) || return 1
+    fi
+  fi
   fetch_pr_head "$pr" "$expected_sha" "refs/heads/pr-$pr" "$json" || return 1
   verify_pr_metadata_identity "$pr" "$json" "$PR_HEAD_OBSERVATION" || return 1
-  write_pr_meta_files "$json" || return 1
+  if [ "$review_target" = pr ]; then
+    if [ "$detached_sha" != "$expected_sha" ]; then
+      checkout_pr_worktree_target "$pr" "$expected_sha" || return 1
+    fi
+    # Checkout can wait on missing objects. Check live identity again before
+    # publishing metadata and artifacts for the candidate we just checked out.
+    local live_observation
+    live_observation=$(read_pr_observation "$pr") || return 1
+    verify_pr_metadata_identity "$pr" "$json" "$live_observation" || return 1
+  fi
   local mb
-  mb=$(pr_git merge-base "$PR_MAIN_SHA" "refs/heads/pr-$pr")
+  mb=$(pr_git merge-base "$PR_MAIN_SHA" "$expected_sha") || return 1
+  write_pr_meta_files "$json" || return 1
 
   # Security: shell-escape values to prevent command injection when sourced.
   printf '%s=%q\n' \
     PR_NUMBER "$pr" \
     MERGE_BASE "$mb" \
     REVIEW_STARTED_AT "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    > .local/review-context.env
-  set_review_mode main "$pr" "$PR_MAIN_SHA" || return 1
+    > .local/review-context.env || return 1
+  set_review_mode "$review_target" "$pr" "$PR_MAIN_SHA" || return 1
+  if [ "$review_target" = pr ]; then
+    init_review_artifacts_for_checkout "$pr" || return 1
+  fi
 
   printf '%s\n' "$json" | jq '{number,title,url,state,isDraft,author:.author.login,base:.baseRefName,head:.headRefName,headSha:.headRefOid,headRepo:.headRepository.nameWithOwner,additions,deletions,files:.changedFiles}'
   echo "worktree=$PWD"
@@ -544,6 +658,11 @@ review_init() {
   echo "merge_base=$mb"
   echo "branch=$(pr_git branch --show-current)"
   echo "wrote=.local/pr-meta.json .local/pr-meta.env .local/review-context.env .local/review-mode.env"
+  if [ "$review_target" = pr ]; then
+    echo "Candidate is checked out. Run scripts/pr review-checkout-main $pr only to inspect the baseline in the worktree."
+    echo "Guard before writeout: scripts/pr review-guard $pr"
+    return 0
+  fi
   cat <<EOF_GUIDE
 Review guidance:
 - Inspect main baseline: scripts/pr review-checkout-main $pr

@@ -1,6 +1,8 @@
-// Control UI tests cover customizable sidebar navigation and persistence.
+import path from "node:path";
+import { withTimeout } from "@openclaw/fs-safe/advanced";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import {
   controlUiBundledGatewayUrl,
@@ -21,7 +23,6 @@ import { expandSidebarSessions } from "./sidebar-session-pagination.test-support
 const suite = createControlUiE2eSuite({
   name: "Control UI sidebar customization mocked Gateway E2E",
   startServerBeforeBrowser: true,
-  // Pointer coverage needs visible native scrollbars with a measurable gutter.
   browserLaunchOptions: {
     ignoreDefaultArgs: ["--hide-scrollbars"],
     args: ["--disable-features=OverlayScrollbar,OverlayScrollbars"],
@@ -86,7 +87,6 @@ suite.define(() => {
           const bounds = await body.boundingBox();
           expect(bounds).not.toBeNull();
           const width = await roundedWidth(nav);
-          // The center of a 16px folding control at the content edge stays clickable.
           expect(
             await page.locator("main.content").evaluate((element, pageDirection) => {
               const rect = element.getBoundingClientRect();
@@ -123,7 +123,6 @@ suite.define(() => {
           const resizeX = resizeBounds!.x + resizeBounds!.width / 2;
           await page.mouse.move(resizeX, y);
           await page.mouse.down();
-          // Preserve the existing physical-delta resize contract in both directions.
           await page.mouse.move(resizeX + 60, y, { steps: 6 });
           await page.mouse.up();
           await expect.poll(() => roundedWidth(nav)).toBe(width + 60);
@@ -157,6 +156,7 @@ suite.define(() => {
             railShortcuts: [
               "route:sessions",
               "route:systems",
+              "person:ada",
               "plugin:workboard/workboard",
               "route:cron",
             ],
@@ -171,8 +171,21 @@ suite.define(() => {
             { entry: "plugin:workboard/workboard", label: "Workboard" },
           ]) {
             if (label === "Workboard") {
-              const pages = await openSidebarPages(page);
-              await pages.getByRole("link", { name: "Operations", exact: true }).click();
+              await sidebar
+                .locator('.sidebar-rail__pin[data-sidebar-entry="plugin:workboard/workboard"] a')
+                .first()
+                .click();
+              await expect.poll(() => new URL(page.url()).pathname).toBe("/workboard");
+              if (
+                width < 900 &&
+                (await navigationDrawerToggle(page).getAttribute("aria-expanded")) === "false"
+              ) {
+                await navigationDrawerToggle(page).click();
+              }
+              await sidebar
+                .locator(".sidebar-plugin-section")
+                .getByRole("link", { name: "Operations", exact: true })
+                .click();
               await expect.poll(() => new URL(page.url()).pathname).toBe("/workboard/ops");
               await page.locator(".workboard-page-title", { hasText: "Operations" }).waitFor();
               if (
@@ -213,19 +226,15 @@ suite.define(() => {
               Math.abs(iconBox!.x + iconBox!.width / 2 - (linkBox!.x + linkBox!.width / 2)),
             ).toBeLessThanOrEqual(1);
             if (label === "Workboard") {
-              const pages = await openSidebarPages(page);
-              const operationsEntry = pages.locator(
+              const section = sidebar.locator(".sidebar-plugin-section");
+              const operationsEntry = section.locator(
                 '[data-sidebar-entry="plugin:workboard/board-ops"]',
               );
               await operationsEntry
                 .getByRole("link", { name: "Operations", exact: true })
                 .waitFor();
-              // Pages owns a flat entry for every registration, including plugin children.
               expect(
-                await pages.getByRole("link", { name: "Operations", exact: true }).count(),
-              ).toBe(1);
-              expect(
-                await pages
+                await section
                   .locator('[data-sidebar-entry^="plugin:workboard/"] a')
                   .evaluateAll((links) =>
                     links
@@ -233,24 +242,32 @@ suite.define(() => {
                       .toSorted((left, right) => (left ?? "").localeCompare(right ?? "")),
                   ),
               ).toEqual(["/workboard", "/workboard/default", "/workboard/ops"]);
-              expect(await pages.locator(".nav-item--child").count()).toBe(0);
+              const pages = await openSidebarPages(page);
+              expect(
+                await pages.getByRole("link", { name: "Workboard", exact: true }).count(),
+              ).toBe(1);
+              expect(
+                await pages.getByRole("link", { name: "Operations", exact: true }).count(),
+              ).toBe(0);
+              await page.keyboard.press("Escape");
               expect(await row.locator(".nav-item--child").count()).toBe(0);
               if (width === 1440) {
-                const operationsPage = pages.locator(".sidebar-pages__entry").filter({
+                const operationsPage = section.locator(".sidebar-pages__entry").filter({
                   has: page.locator('[data-sidebar-entry="plugin:workboard/board-ops"]'),
                 });
+                await operationsPage.hover();
                 await operationsPage.getByRole("button", { name: "Pin", exact: true }).click();
                 const shortcut = sidebar.locator(
                   '.sidebar-rail__pin[data-sidebar-entry="plugin:workboard/board-ops"]',
                 );
                 await shortcut.getByRole("link", { name: "Operations", exact: true }).waitFor();
-                await pages.locator('a[href="/workboard/default"]').click();
+                await section.locator('a[href="/workboard/default"]').click();
                 await expect.poll(() => new URL(page.url()).pathname).toBe("/workboard/default");
                 await shortcut.getByRole("link", { name: "Operations", exact: true }).click();
                 await expect.poll(() => new URL(page.url()).pathname).toBe("/workboard/ops");
-                await openSidebarPages(page);
-                await pages.getByRole("link", { name: "Workboard", exact: true }).click();
+                await section.getByRole("link", { name: "Workboard", exact: true }).click();
                 await expect.poll(() => new URL(page.url()).pathname).toBe("/workboard");
+                await operationsPage.hover();
                 await operationsPage.getByRole("button", { name: "Unpin", exact: true }).click();
                 await expect.poll(() => shortcut.count()).toBe(0);
                 expect(await operationsEntry.getByRole("link").count()).toBe(1);
@@ -363,15 +380,45 @@ suite.define(() => {
       },
     });
 
+    const visitChat = async (visit: "initial" | "from-custodian" | "from-usage") => {
+      await context.tracing.start({ title: `Sidebar pinning: /chat (${visit})`, snapshots: true });
+      try {
+        await page.goto(`${suite.server.baseUrl}chat`);
+      } catch (error) {
+        console.error(`[sidebar-pinning] /chat navigation failed: ${visit}`);
+        try {
+          const dir = createControlUiE2eArtifactDir(
+            `failure-sidebar-pinning-${visit}`,
+            process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR,
+          );
+          await withTimeout(
+            context.tracing.stop({ path: path.join(dir, "sidebar-pinning.trace.zip") }),
+            5_000,
+            "sidebar pinning trace capture",
+          );
+        } catch (captureError) {
+          console.error("[sidebar-pinning] trace capture failed:", captureError);
+        }
+        throw error;
+      }
+      await context.tracing.stop();
+    };
+
     try {
-      await page.goto(`${suite.server.baseUrl}chat`);
+      await visitChat("initial");
 
       const sidebar = page.locator("openclaw-app-sidebar");
       const pinnedItems = sidebar.locator(
         '.sidebar-rail__pin[data-sidebar-entry^="route:"] .nav-item',
       );
+      await expect
+        .poll(() => trimmedTextContents(pinnedItems))
+        .toEqual(["Automations", "Customize", "Usage"]);
+      for (const entry of ["route:cron", "route:plugins", "route:usage"]) {
+        const menu = await openSidebarPinMenu(page, entry);
+        await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+      }
       await expect.poll(() => trimmedTextContents(pinnedItems)).toEqual([]);
-      // Desktop renders no topbar row: the sidebar owns navigation.
       await expect.poll(() => page.locator(".topbar").isVisible()).toBe(false);
       const shellNav = page.locator(".shell-nav");
       const sidebarResizer = page.getByRole("separator", { name: "Resize sidebar" });
@@ -396,13 +443,18 @@ suite.define(() => {
       await page.mouse.down();
       await expect.poll(() => sidebarResizer.getAttribute("class")).toContain("dragging");
       await page.mouse.move(resizerX + 100, resizerY);
+      await expect.poll(() => roundedWidth(shellNav)).toBe(410);
+      expect(
+        await page
+          .locator(".shell")
+          .evaluate((shell) => getComputedStyle(shell).transitionProperty),
+      ).toBe("none");
       await page.mouse.up();
       await expect.poll(() => roundedWidth(shellNav)).toBe(410);
       await expect.poll(() => sidebarResizer.getAttribute("aria-valuetext")).toBe("410 pixels");
 
       await page.reload();
       await expect.poll(() => roundedWidth(shellNav)).toBe(410);
-      // Persisted shell width is restored before the reloaded chat route commits.
       await waitForControlUiRoute(page, { pathnamePrefix: "/chat", routeId: "chat" });
       await page.setViewportSize({ height: 900, width: 1300 });
       await expect.poll(() => roundedWidth(shellNav)).toBe(410);
@@ -411,9 +463,6 @@ suite.define(() => {
       await expect.poll(() => roundedWidth(shellNav)).toBe(292);
       await page.keyboard.press("End");
       await expect.poll(() => roundedWidth(shellNav)).toBe(452);
-      // Settings takes over the whole app: the regular sidebar yields to the
-      // settings sidebar until "Back to app" (or Escape) exits. Settings opens
-      // through the footer identity card's account utility menu.
       const identityCard = sidebar.locator(".sidebar-identity-card");
       const openSettingsFromIdentity = async () => {
         await identityCard.click();
@@ -425,11 +474,11 @@ suite.define(() => {
       await expect.poll(() => identityCard.isVisible()).toBe(true);
       await openSettingsFromIdentity();
       const { search: settingsSearch, sidebar: settingsSidebar } =
-        await waitForControlUiSettingsTakeover(page);
+        await waitForControlUiSettingsTakeover(page, "profile");
       await expect
         .poll(() =>
           settingsSidebar
-            .getByRole("link", { name: "Appearance" })
+            .getByRole("link", { name: "Profile" })
             .first()
             .getAttribute("aria-current"),
         )
@@ -462,8 +511,6 @@ suite.define(() => {
       await expect.poll(() => browserResult.isVisible()).toBe(true);
       await browserResult.click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/infrastructure");
-      // Browser is an advanced-tier section (#112538): search navigation
-      // carries the advanced=1 reveal intent.
       await expect.poll(() => new URL(page.url()).search).toBe("?section=browser&advanced=1");
       await expect.poll(() => new URL(page.url()).hash).toBe("#config-section-browser");
       await expect.poll(() => page.locator("#config-section-browser").isVisible()).toBe(true);
@@ -510,7 +557,7 @@ suite.define(() => {
       await settingsSidebar.getByRole("link", { name: "Agents", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/agents");
       const agentDefaultsRow = page.getByRole("button", {
-        name: "Agent defaults Defaults every agent inherits unless overridden.",
+        name: "Agent defaults",
       });
       await expect.poll(() => agentDefaultsRow.isVisible()).toBe(true);
       await agentDefaultsRow.click();
@@ -549,14 +596,13 @@ suite.define(() => {
       await expect
         .poll(() => page.locator(".shell").getAttribute("class"))
         .not.toContain("shell--onboarding");
-      // Settings replaces the session panel while retaining the desktop navigation rail.
       await expect.poll(() => settingsSidebar.isVisible()).toBe(true);
       await expect.poll(() => sidebar.locator(".sidebar-shell").isVisible()).toBe(false);
       await expect.poll(() => sidebar.locator(".sidebar-rail").isVisible()).toBe(true);
       await expect
         .poll(() => page.getByRole("button", { name: "Exit setup" }).isVisible())
         .toBe(false);
-      await page.goto(`${suite.server.baseUrl}chat`);
+      await visitChat("from-custodian");
 
       const pagesButton = sidebar.getByRole("button", { name: "Pages", exact: true });
       let pages = await openSidebarPages(page);
@@ -571,8 +617,6 @@ suite.define(() => {
         .filter({ has: page.getByRole("link", { name: "Usage", exact: true }) });
       await usage.getByRole("button", { name: "Pin", exact: true }).click();
       await expect.poll(() => trimmedTextContents(pinnedItems)).toEqual(["Usage"]);
-      // A pinned page keeps a filled pin at rest, and hovering the pin keeps the
-      // whole entry, pin included, inside the row highlight.
       const usagePin = usage.getByRole("button", { name: "Unpin", exact: true });
       await page.mouse.move(900, 600);
       await expect
@@ -590,19 +634,18 @@ suite.define(() => {
       const railUsage = pinnedItems.first();
       await railUsage.click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/usage");
-      await page.goto(`${suite.server.baseUrl}chat`);
+      await visitChat("from-usage");
       await page.reload();
       await expect.poll(() => trimmedTextContents(pinnedItems)).toEqual(["Usage"]);
-      // The transient selected view resets, but saved personal pins do not.
-      await expect.poll(() => pagesButton.getAttribute("aria-pressed")).toBe("false");
+      await expect.poll(() => pagesButton.getAttribute("aria-expanded")).toBe("false");
       pages = await openSidebarPages(page);
       expect(await pages.getByRole("link", { name: "Usage", exact: true }).isVisible()).toBe(true);
       const pinMenu = await openSidebarPinMenu(page, "route:usage");
       await pinMenu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
       await expect.poll(() => trimmedTextContents(pinnedItems)).toEqual([]);
+      pages = await openSidebarPages(page);
       expect(await pages.getByRole("link", { name: "Usage", exact: true }).isVisible()).toBe(true);
 
-      // The rail search button is the command palette entry point.
       const searchButton = page.locator(".sidebar-brand__search");
       await searchButton.click();
       const paletteInput = page.locator("#cmd-palette-input");
@@ -610,9 +653,7 @@ suite.define(() => {
       await page.keyboard.press("Escape");
       await expect.poll(() => paletteInput.isVisible()).toBe(false);
 
-      // Collapsing the list retains the personal icon rail; its view buttons
-      // provide the matching expand controls.
-      const collapseButton = page.locator('[data-navigation-view][aria-pressed="true"]');
+      const collapseButton = sidebar.getByRole("button", { name: "Collapse sidebar", exact: true });
       await collapseButton.click();
       await expect
         .poll(() => page.locator(".shell").getAttribute("class"))
@@ -630,7 +671,6 @@ suite.define(() => {
       await expect.poll(() => sidebar.locator(".sidebar-rail").isVisible()).toBe(true);
       await expect.poll(() => pagesButton.isVisible()).toBe(true);
       await page.reload();
-      // Sidebar visibility is tab-local and intentionally not persisted; width is.
       await expect.poll(() => collapseButton.isVisible()).toBe(true);
       await expect
         .poll(() => page.locator(".shell").getAttribute("class"))
@@ -664,11 +704,8 @@ suite.define(() => {
           page.locator(".shell-nav").evaluate((element) => element.getBoundingClientRect().left),
         )
         .toBe(0);
-      // Narrow Chat merges navigation controls into its title bar.
       await expect.poll(() => page.locator(".agent-chat__header--mobile").isVisible()).toBe(true);
 
-      // Widening with the drawer open must not leave its stale state blocking
-      // the desktop collapse control.
       await page.setViewportSize({ height: 900, width: 1440 });
       await collapseButton.click();
       await expect
@@ -699,7 +736,7 @@ suite.define(() => {
     }
   });
 
-  it("keeps Home activity and unsent attention stable while rail controls appear", async () => {
+  it("keeps Home activity centered without outbox badges while rail controls appear", async () => {
     await suite.withPage(
       {
         locale: "en-US",
@@ -712,7 +749,6 @@ suite.define(() => {
             { hasActiveRun: true, key: "main", kind: "direct", status: "running", updatedAt: 100 },
           ],
         });
-        // Seed the outbox owner; shell commits replace direct sidebar property assignments.
         await page.addInitScript((gatewayOwner) => {
           const recoveryScope = "e2e-recovery-scope";
           const sessionKey = "agent:main:main";
@@ -744,24 +780,18 @@ suite.define(() => {
 
         await page.goto(`${suite.server.baseUrl}chat`);
         const sidebar = page.locator("openclaw-app-sidebar");
-        const pages = await openSidebarPages(page);
-        await pages
-          .locator(".sidebar-pages__entry")
-          .filter({ has: page.getByRole("link", { name: "Sessions", exact: true }) })
-          .getByRole("button", { name: "Pin", exact: true })
-          .click();
-        await sidebar.getByRole("button", { name: "Sessions", exact: true }).click();
+        await sidebar.locator('[data-navigation-view="sessions"]').click();
         const home = sidebar.locator(".sidebar-footer-bar__home");
         await expect.poll(() => home.isVisible()).toBe(true);
 
         const activity = home.locator(".session-glyph");
         const shortcut = sidebar
-          .locator('.sidebar-rail__pin[data-sidebar-entry="route:sessions"]')
-          .getByRole("link", { name: "Sessions", exact: true });
+          .locator('.sidebar-rail__pin[data-sidebar-entry="route:usage"]')
+          .getByRole("link", { name: "Usage", exact: true });
         await expect
           .poll(() => home.locator(".session-glyph--running .session-glyph__ring").count())
           .toBe(1);
-        await expect.poll(() => home.locator(".session-row-badge--attention").count()).toBe(1);
+        expect(await home.locator(".session-row-badges").count()).toBe(0);
 
         await page.mouse.move(900, 400);
         const restingActivity = await activity.boundingBox();
@@ -863,11 +893,17 @@ suite.define(() => {
         const sidebarUpdate = sidebar.locator(
           'openclaw-sidebar-update-card[data-attention-kind="updateAvailable"]',
         );
-        const sidebarAutomation = sidebar.locator('[data-attention-kind="cronFailed"]');
+        const automationDot = sidebar.locator(".sidebar-rail .sidebar-automations__failed");
         await expect.poll(() => sidebar.locator(".sidebar-issues-button__count").count()).toBe(1);
+        await automationDot.waitFor();
         await sidebar.locator(".sidebar-issues-button").click();
         await expect.poll(() => sidebarUpdate.count()).toBe(1);
-        await expect.poll(() => sidebarAutomation.count()).toBe(1);
+        expect(
+          await sidebar
+            .locator("#sidebar-issues-panel")
+            .getByText("Release digest", { exact: true })
+            .count(),
+        ).toBe(0);
         await sidebar.locator(".sidebar-issues-button").click();
 
         await page.setViewportSize({ height: 852, width: 393 });
@@ -892,7 +928,13 @@ suite.define(() => {
           .toContain("shell--nav-drawer-open");
         await sidebar.locator(".sidebar-issues-button").click();
         await expect.poll(() => sidebarUpdate.isVisible()).toBe(true);
-        await expect.poll(() => sidebarAutomation.isVisible()).toBe(true);
+        await automationDot.waitFor();
+        expect(
+          await sidebar
+            .locator("#sidebar-issues-panel")
+            .getByText("Release digest", { exact: true })
+            .count(),
+        ).toBe(0);
 
         expect(floatingKinds).toEqual([]);
       },

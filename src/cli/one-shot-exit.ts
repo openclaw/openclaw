@@ -1,6 +1,5 @@
 import { ChildProcess } from "node:child_process";
 import { writeSync } from "node:fs";
-import { TLSSocket } from "node:tls";
 import { drainProcessOutput } from "../process/output-drain.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime, ExitError, restoreRuntimeTerminalState } from "../runtime.js";
@@ -8,7 +7,13 @@ import { waitForPendingCliDisposers } from "./runtime-cleanup.js";
 import { waitForCliSignalExit } from "./signal-exit-barrier.js";
 
 let requestedExitCode: number | "process" | undefined;
-let settledExitWatchdog: { delayMs: number; terminateFailedExit: boolean } | undefined;
+let settledExitWatchdog:
+  | {
+      delayMs: number;
+      failedExitSignal?: "SIGTERM" | "SIGUSR2";
+      flushLogs?: () => Promise<void>;
+    }
+  | undefined;
 
 function resolveProcessExitCode(fallback = 0): number {
   const value = process.exitCode;
@@ -24,7 +29,6 @@ function resolveProcessExitCode(fallback = 0): number {
 export async function runCliWithExitFinalization(params: {
   run: () => Promise<void>;
   onError: (error: unknown) => void | Promise<void>;
-  /** Join caller-owned state after command cleanup and before process completion. */
   finalize?: () => Promise<void>;
   runtime?: RuntimeEnv;
 }): Promise<void> {
@@ -44,8 +48,6 @@ export async function runCliWithExitFinalization(params: {
   } finally {
     let signalExitCode = await waitForCliSignalExit();
     if (runtime === defaultRuntime) {
-      // A disposer warning is not completion. Native writers must settle before
-      // finalizers close their databases, and before Node tears down the isolate.
       await waitForPendingCliDisposers();
     }
     if (params.finalize) {
@@ -73,14 +75,13 @@ export async function runCliWithExitFinalization(params: {
         process.exitCode = requestedCode === "process" ? resolveProcessExitCode() : requestedCode;
       }
       if (signalExitCode !== undefined || requestedCode !== undefined) {
-        // Explicit exits retain runtime.exit's terminal contract after owned cleanup.
-        // Ordinary command completion must not add ANSI bytes to its output.
         restoreRuntimeTerminalState("CLI exit", { resumeStdinIfPaused: false });
       }
-      // Final disposers can log after the Gateway's earlier flush. Join those writes before
-      // bounding leftover handles; natural exit still avoids forcing V8 compiler teardown.
       if (settledExitWatchdog !== undefined) {
-        await (await import("../logging/logger.js")).flushLogger();
+        await (
+          settledExitWatchdog.flushLogs ??
+          (async () => (await import("../logging/logger.js")).flushLogger())
+        )();
         await new Promise<void>((resolve) => {
           drainProcessOutput(resolve);
         });
@@ -89,13 +90,11 @@ export async function runCliWithExitFinalization(params: {
       }
     }
   }
-  // A cleanup failure must not replace an embedded runtime's original exit.
   if (finalizationFailure) {
     throw finalizationFailure.error;
   }
 }
 
-/** Unwind an already-reported CLI outcome before shared cleanup and output draining. */
 export function exitCliAfterOutput(runtime: RuntimeEnv, exitCode: number): never {
   if (runtime !== defaultRuntime) {
     runtime.exit(exitCode);
@@ -114,26 +113,22 @@ export function requestExitAfterOneShotOutput(
   return true;
 }
 
-/**
- * Long-lived owners retire their deadline watchdogs once shutdown settles. Ask the CLI to bound
- * a referenced handle nobody closed after every command-owned job, disposer and finalizer ends.
- */
-export function requestSettledExitWatchdog(delayMs: number): void {
-  settledExitWatchdog = { delayMs, terminateFailedExit: false };
+export function requestSettledExitWatchdog(
+  delayMs: number,
+  failedExitSignal?: "SIGTERM" | "SIGUSR2",
+  flushLogs?: () => Promise<void>,
+): void {
+  settledExitWatchdog = { delayMs, failedExitSignal, flushLogs };
 }
 
-/**
- * Finite maintenance commands have no supervisor restart status to preserve, and a shell is
- * waiting on them, so a referenced handle nobody closed cannot hold a failed outcome open either.
- */
 export function requestOneShotSettledExitWatchdog(delayMs = 10_000): void {
-  settledExitWatchdog = { delayMs, terminateFailedExit: true };
+  requestSettledExitWatchdog(delayMs, "SIGTERM");
 }
 
-function armSettledExitWatchdog(params: { delayMs: number; terminateFailedExit: boolean }): void {
-  const { delayMs, terminateFailedExit } = params;
-  // Unref'd: a natural exit is never delayed.
+function armSettledExitWatchdog(params: NonNullable<typeof settledExitWatchdog>): void {
+  const { delayMs, failedExitSignal } = params;
   setTimeout(() => {
+    const { TLSSocket } = process.getBuiltinModule("node:tls");
     const summarize = (names: string[]) => {
       const counts = new Map<string, number>();
       for (const name of names) {
@@ -158,25 +153,19 @@ function armSettledExitWatchdog(params: { delayMs: number; terminateFailedExit: 
       }
       return handle.constructor.name;
     });
-    // Only a clean POSIX outcome is ended here unless the caller opted out; a non-zero status
-    // can be a supervisor's restart instruction that no signal can carry, so it stays with the
-    // supervisor.
-    const terminate =
-      process.platform !== "win32" && (terminateFailedExit || resolveProcessExitCode() === 0);
+    const signal = resolveProcessExitCode() === 0 ? "SIGTERM" : failedExitSignal;
+    const terminate = process.platform !== "win32" && signal !== undefined;
     writeSync(
       2,
       `command settled but the process is still alive after ${delayMs}ms; active resources: ${resources}; active handles: ${handleTypes}; handle details: ${JSON.stringify(handleDetails ?? [])}${terminate ? "; terminating" : ""}\n`,
     );
     if (terminate) {
-      // Re-raise the stop signal with its default action: no Node exit teardown
-      // (process.exit is banned) and supervisors record a clean stop.
-      process.removeAllListeners("SIGTERM");
-      process.kill(process.pid, "SIGTERM");
+      process.removeAllListeners(signal);
+      process.kill(process.pid, signal);
     }
   }, delayMs).unref();
 }
 
-/** Report unsettled cleanup without bypassing its native resource owner. */
 export function watchCliExitAfterOutput(onStall: () => void): void {
   setTimeout(onStall, 10_000).unref();
 }

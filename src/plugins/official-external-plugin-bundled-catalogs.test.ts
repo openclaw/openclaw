@@ -13,7 +13,6 @@ import type { OfficialExternalPluginCatalogEntry } from "./official-external-plu
 
 const embedding = "embeddingProviders";
 const fixtures = vi.hoisted(() => {
-  // Plugin-lane setup can import the real catalog before this file's JSON mocks.
   vi.resetModules();
   const winner = {
     name: " @fixture/Shared ",

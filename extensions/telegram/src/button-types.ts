@@ -1,5 +1,6 @@
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
+  agentControlText,
   legacyInteractiveReplyToPresentation,
   isMessagePresentationInteractiveBlock,
   normalizeMessagePresentation,
@@ -41,6 +42,7 @@ type TelegramInlineButton = {
   callback_data?: string;
   url?: string;
   web_app?: { url: string };
+  disabled?: Record<string, never>;
   style?: TelegramButtonStyle;
 };
 
@@ -54,6 +56,7 @@ export type TelegramDroppedControl = {
   label: string;
   reason:
     | "callback_data_too_long"
+    | "disabled_unsupported"
     | "invalid_action"
     | "question_context_unavailable"
     | "web_app_unavailable";
@@ -62,6 +65,7 @@ export type TelegramDroppedControl = {
 
 export type TelegramButtonBuildOptions = {
   allowWebAppButtons?: boolean;
+  supportsDisabled?: boolean;
   onDroppedControl?: (control: TelegramDroppedControl) => void;
   questionOptionIndices?: AskUserQuestionOptionIndices;
 };
@@ -115,6 +119,11 @@ function toTelegramInlineButton(
   if (!action) {
     return recordDroppedControl(button, options, "invalid_action");
   }
+  if (button.disabled === true) {
+    return options?.supportsDisabled === true
+      ? { text: button.label, disabled: {}, style }
+      : recordDroppedControl(button, options, "disabled_unsupported");
+  }
   if (action.type === "url") {
     return { text: button.label, url: action.url, style };
   }
@@ -150,7 +159,6 @@ function toTelegramInlineButton(
     if (optionIndex === undefined) {
       return recordDroppedControl(button, options, "question_context_unavailable");
     }
-    // Presentation order is not authoritative; only Gateway-owned option order can choose an index.
     return callbackButton(
       buildTelegramQuestionCallbackData({ questionId: action.questionId, optionIndex }),
     );
@@ -161,20 +169,17 @@ function toTelegramInlineButton(
     const nativeCallbackData = nativeCandidate
       ? sanitizeTelegramCallbackData(nativeCandidate)
       : undefined;
-    // Historical approval commands may consume the full callback budget. Preserve
-    // their authorized raw-command path when tgcmd: is the only overflow.
     const callbackData =
       nativeCallbackData ??
       (parseExecApprovalCommandText(command) ? sanitizeTelegramCallbackData(command) : undefined);
     return callbackButton(callbackData, "invalid_action", nativeCandidate);
   }
-  // Reserve the full approval prefix, including malformed values, so legacy
-  // plugin callbacks cannot be consumed by the approval handler.
   const normalizedCallbackValue = action.value.trim();
   const needsOpaqueEnvelope =
-    Boolean(button.action) ||
-    hasTelegramApprovalCallbackPrefix(normalizedCallbackValue) ||
-    hasTelegramQuestionCallbackPrefix(normalizedCallbackValue);
+    !agentControlText(normalizedCallbackValue) &&
+    (Boolean(button.action) ||
+      hasTelegramApprovalCallbackPrefix(normalizedCallbackValue) ||
+      hasTelegramQuestionCallbackPrefix(normalizedCallbackValue));
   const callbackDataCandidate = needsOpaqueEnvelope
     ? buildTelegramOpaqueCallbackData(action.value)
     : action.value;
@@ -230,7 +235,6 @@ export function buildTelegramPresentationButtons(
   return rows.length > 0 ? rows : undefined;
 }
 
-/** Resolve Telegram inline buttons, preserving explicit and legacy button precedence. */
 export function resolveTelegramInlineButtons(
   params: {
     buttons?: TelegramInlineButtons;
@@ -257,13 +261,7 @@ export function resolveTelegramButtonsFromParams(
   presentation = normalizeMessagePresentation(params.presentation),
   options?: TelegramButtonBuildOptions,
 ) {
-  return resolveTelegramInlineButtons(
-    {
-      presentation,
-      interactive: params.interactive,
-    },
-    options,
-  );
+  return resolveTelegramInlineButtons({ presentation, interactive: params.interactive }, options);
 }
 export function buildTelegramControlDegradation(
   controls: readonly TelegramDroppedControl[],

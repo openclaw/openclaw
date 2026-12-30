@@ -1,4 +1,3 @@
-// Resolves canonical group policy scopes prepared by channel plugins.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ChannelId } from "../channels/plugins/channel-id.types.js";
 import { resolveChannelGroups } from "./channel-groups.js";
@@ -15,9 +14,6 @@ export type ScopeNode = {
 
 export type ScopeTree = {
   defaults?: ScopeNode;
-  // Flat keys preserve channel-defined precedence: channels emit broad-to-narrow paths.
-  // Nested trees cannot model Telegram, where a wildcard-group topic outranks
-  // an exact-group scalar requireMention.
   scopes: Record<string, ScopeNode>;
 };
 
@@ -34,10 +30,7 @@ export function buildChannelGroupsScopeTree(
   channel: ChannelId,
   accountId?: string | null,
 ): ScopeTree {
-  // 13+ channels share the flat `groups` config shape; richer channels such as
-  // Discord, Telegram, and Microsoft Teams ship their own builders.
   const groups = resolveChannelGroups(cfg, channel, accountId) ?? {};
-  // The wildcard config is the fallback node, not a matchable exact scope.
   const { "*": defaults, ...scopes } = groups;
   return { defaults, scopes };
 }
@@ -49,8 +42,6 @@ export function resolveScopeKeyCaseInsensitive(
   if (!key) {
     return undefined;
   }
-  // Exact scope identity wins; keys are matched untrimmed for parity with the
-  // legacy resolver. Wildcard never matches: builders move it to `defaults`.
   if (Object.hasOwn(tree.scopes, key)) {
     return key;
   }
@@ -89,7 +80,6 @@ export function resolveScopeRequireMention(params: {
   overrideOrder?: "before-config" | "after-config";
   configuredScopeDefaultsToNoMention?: boolean;
 }): boolean {
-  // Runtime overrides stay in resolver parameters because channels derive them per message.
   const { requireMentionOverride, overrideOrder = "after-config" } = params;
   const configuredMention = resolveFromScopes({
     tree: params.tree,
@@ -130,6 +120,7 @@ export function resolveScopeToolsPolicy(
         : resolveToolsBySender({
             toolsBySender: node.toolsBySender,
             senderId: params.senderId,
+            senderAliases: params.senderAliases,
             senderName: params.senderName,
             senderUsername: params.senderUsername,
             senderE164: params.senderE164,

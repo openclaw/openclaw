@@ -5,6 +5,7 @@ import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedSlackAccount } from "../../accounts.js";
+import { resolveSlackMessageText } from "../block-text.js";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
@@ -56,7 +57,7 @@ export async function resolveSlackDmHistoryContext(params: {
         if (params.currentMessageTs && message.ts === params.currentMessageTs) {
           return [];
         }
-        const body = normalizeOptionalString(message.text);
+        const body = resolveSlackMessageText(message);
         return body ? [{ message, body }] : [];
       })
       .slice(0, maxMessages)
@@ -77,7 +78,6 @@ export async function resolveSlackDmHistoryContext(params: {
         ),
       ),
     ];
-    // Match thread history's bounded lookups; repeated authors share one request.
     const users = await runTasksWithConcurrency({
       tasks: userIds.map((userId) => async () => {
         const user = await params.ctx.resolveUserName(userId, params.eventScope);

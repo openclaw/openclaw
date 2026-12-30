@@ -104,7 +104,7 @@ it("keeps settled section polling independent while a later active-run read is p
   );
   const { text, query, step, open } = mountOverlay(createDebugApplicationContext(request));
   await open();
-  expect(text(".debug-overlay__count")).toContain("0 active");
+  expect(text(".debug-overlay__count")).toContain("0 working");
   expect(text(".gateway-vital--cpu")).toContain("0.10 cores");
 
   for (const cpuCoreRatio of [0.2, 0.3, 0.4]) {
@@ -305,7 +305,6 @@ it.each([
   };
   const { overlay, query, text, step } = mountOverlay({ ...context, gateway });
   overlay.toggle();
-  // The bridge commit precedes the lazy content and its first sample.
   await overlay.updateComplete;
   await vi.dynamicImportSettled();
   await waitForSolid(() => expect(query(".gateway-vital--disk")?.samples).toHaveLength(1));

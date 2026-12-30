@@ -108,6 +108,24 @@ it("rejects malformed declared triggers without changing persisted jobs", async 
   expect(await cron.list()).toEqual([expect.objectContaining({ trigger: validTrigger })]);
 });
 
+it("keeps an existing create-only declaration byte-for-byte without granting visibility", async () => {
+  const { cron, storePath } = await setup();
+  const owner = { agentId: "ops", sessionKey: "agent:ops:main", accountId: "default" };
+  const first = await add(cron, declaration({ owner, enabled: false }));
+  const before = await storedJob(storePath, first.id);
+  const proposed = declaration({ owner, name: "rewritten", enabled: true });
+  const policy = { keepDeclarationFor: owner, enabledExplicit: true };
+  await expect(add(cron, proposed, { ...policy, matchesExisting: () => false })).rejects.toThrow(
+    "cron declarationKey is unavailable in the current scope",
+  );
+  expect(await add(cron, proposed, { ...policy, matchesExisting: () => true })).toMatchObject({
+    created: false,
+    updated: false,
+    id: first.id,
+  });
+  expect((await loadCronStore(storePath)).jobs).toEqual([before]);
+});
+
 it("creates, no-ops, and converges in place while preserving state and enablement", async () => {
   const { cron } = await setup();
   const created = await add(cron, declaration({ declarationKey: "  agent:ops:daily-report  " }), {
@@ -159,6 +177,26 @@ it("creates, no-ops, and converges in place while preserving state and enablemen
     enabled: true,
   });
   expect(await cron.update(created.id, { displayName: null })).not.toHaveProperty("displayName");
+});
+
+it("keeps fixed-hour declarations stable without a stagger window", async () => {
+  const { cron } = await setup();
+  const schedule = { kind: "cron", expr: "0 9 * * 1-5", tz: "America/New_York" } as const;
+  async function expectStable(input: CronJobCreate["schedule"], updatedAtMs: number) {
+    const { snapshotRevision } = await cron.listPage();
+    vi.advanceTimersByTime(1_000);
+    const repeated = await add(cron, declaration({ schedule: input }));
+    expect.soft(repeated.updated).toBe(false);
+    expect.soft(repeated.job.updatedAtMs).toBe(updatedAtMs);
+    expect.soft((await cron.listPage()).snapshotRevision).toBe(snapshotRevision);
+  }
+
+  const created = await add(cron, declaration({ schedule }));
+  await expectStable(schedule, created.job.updatedAtMs);
+  const daily = { ...schedule, expr: "30 8 * * *", staggerMs: undefined };
+  const changed = await add(cron, declaration({ schedule: daily }));
+  expectUpdate(changed, created.id);
+  await expectStable(daily, changed.job.updatedAtMs);
 });
 
 it.each(["auto-disabled", "stream-exhausted"] as const)(
@@ -315,8 +353,8 @@ it.each(["ordinary update", "declarative convergence"] as const)(
       ["same condition", "condition", "condition", { sameOwnerEdit: true }],
       ["same script", "script", "script", { sameOwnerEdit: true }],
       ["same absent owner", "none", "none", { sameOwnerEdit: true }],
-      ["once made explicit false", "condition", "condition", { once: false }],
-      ["once enabled", "condition", "condition", { once: true }],
+      ["once made explicit false", "condition", "condition", { once: false, sameOwnerEdit: true }],
+      ["once enabled", "condition", "condition", { once: true, sameOwnerEdit: true }],
       ["explicit null state", "condition", "condition", { script, state: nullState }],
       ["explicit timestamps", "condition", "script", { state: timestamps }],
     ];

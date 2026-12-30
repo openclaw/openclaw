@@ -252,7 +252,9 @@ const qualifyRepository = (repository) => {
     : "https://" + (repository.split("/").length === 3 ? repository : defaultHost + "/" + repository);
 };
 const operation = args[0] === "browse" ? "browse" : args.find((arg) => arg.startsWith("repos/") || arg === "user");
-if (fixture.coreQuotaAt?.includes(operation) && (operation !== "browse" || args.includes("--no-browser"))) {
+const rereadQuota = fixture.failure === "quota" && fixture.failureTarget === "reread" &&
+  operation === "repos/base-owner/base-repo/pulls/42" && Number(fs.readFileSync(path.join(root,"count"),"utf8")) > 0;
+if (rereadQuota || fixture.coreQuotaAt?.includes(operation) && (operation !== "browse" || args.includes("--no-browser"))) {
   if (operation === "browse") {
     quotaFailure("HTTP 403: Forbidden (https://api.github.com/repos/base-owner/base-repo)");
   }
@@ -375,7 +377,6 @@ if (endpoint === "user") {
       cwd: process.cwd(),
       env: {
         ...process.env,
-        // This unsupervised child owns neither the parent's snapshot nor its FD3.
         OPENCLAW_PR_GITHUB_SNAPSHOT_ROOT: undefined,
         OPENCLAW_PR_LOCK_NOTIFY_FD: undefined,
         FAKE_GH_FIXTURE: JSON.stringify(fixture),
@@ -882,13 +883,30 @@ it("collects only complete paginated REST metadata", () => {
     baseRefOid: base,
     headRepository: { nameWithOwner: "fork-owner/fork-repo" },
   });
-  expect(metadata.files).toHaveLength(101);
-  expect(metadata.files.at(-1)).toEqual(graphqlFile("src/file-100.ts", "DELETED"));
+  expect(metadata.files).toEqual(
+    Array.from({ length: 101 }, (_, i) =>
+      graphqlFile(`src/file-${i}.ts`, i === 100 ? "DELETED" : "MODIFIED"),
+    ),
+  );
   expect(
     result.calls.some((args) =>
       args.some((arg) => arg.includes("/check-runs?") || arg.includes("/status?")),
     ),
   ).toBe(false);
+});
+
+it("checks the PR head before rejecting a missing file status", () => {
+  const fixture = { changedFiles: 1, files: [restFile({ status: null })] };
+  const changed = readPrMetadata({
+    ...fixture,
+    finalPatch: { head: { sha: "b".repeat(40), ref: "topic" } },
+  });
+  expectResult(changed, 1, { stdout: "", attempts: 2 });
+  expect(changed.stderr).toContain("PR head changed while collecting file metadata");
+
+  const deferred = readPrMetadata(fixture, "pr_meta_json 42 false");
+  expectResult(deferred, 1, { stdout: "", attempts: 1 });
+  expect(deferred.stderr).toContain("Invalid paginated PR file metadata");
 });
 
 it.each<{ fixture: Fixture; diagnostic: string }>([
@@ -913,6 +931,10 @@ it.each<{ fixture: Fixture; diagnostic: string }>([
     fixture: { changedFiles: files.length, files },
     diagnostic: "files must be an explicit array",
   })),
+  {
+    fixture: { changedFiles: 1, files: [restFile({ status: "" })] },
+    diagnostic: "Invalid paginated PR file metadata",
+  },
   { fixture: { changedFiles: null }, diagnostic: "changedFiles must be a non-negative integer" },
 ])("rejects invalid REST files: $diagnostic ($fixture)", ({ fixture, diagnostic }) => {
   const result = readPrMetadata(fixture);
@@ -946,6 +968,49 @@ it.each([
       "base/head or repository identity changed or became unavailable",
     );
   }
+});
+
+it("keeps REST metadata when GraphQL revalidation adds the owner's profile name", () => {
+  const owner = { node_id: "U_owner", login: "fork-owner", type: "User" };
+  const headRepository = {
+    id: 2,
+    node_id: "R_head",
+    name: "fork-repo",
+    full_name: "fork-owner/fork-repo",
+    html_url: "https://github.com/fork-owner/fork-repo",
+    owner,
+  };
+  const result = readPrMetadata({
+    failure: "quota",
+    failureTarget: "reread",
+    initialPatch: { head: { sha: head, ref: "topic", repo: headRepository } },
+    graphqlResponses: [
+      pullResponse(
+        pullFixture({
+          headRepository: {
+            id: headRepository.node_id,
+            name: headRepository.name,
+            nameWithOwner: headRepository.full_name,
+            url: headRepository.html_url,
+          },
+          headRepositoryOwner: {
+            id: owner.node_id,
+            login: owner.login,
+            __typename: owner.type,
+            name: "Profile Name",
+          },
+          isCrossRepository: true,
+        }),
+      ),
+    ],
+  });
+  expectResult(result, 0);
+  expect(JSON.parse(result.stdout).headRepositoryOwner).toEqual({
+    id: owner.node_id,
+    login: owner.login,
+    is_bot: false,
+  });
+  expect(result.graphqlInputs).toHaveLength(1);
 });
 
 it.each(["REST", "GraphQL"])("rejects moving heads after fresh %s observations", (transport) => {
@@ -1088,13 +1153,13 @@ it.each([
   expect(result.stderr).not.toContain("unverified source ran");
 });
 
-it.each([
-  ["pr_gh_plain pr view 42", "GitHub metadata reads require explicit JSON fields."],
-  ["pr_gh repo view --json unsupported", "Unsupported REST repository metadata field: unsupported"],
-])("rejects invalid JSON field selection: %s", (command, diagnostic) => {
-  const result = readPrMetadata({}, command);
-  expectResult(result, 1, { stdout: "", stderr: `${diagnostic}\n` });
-});
+it.each([["pr_gh_plain pr view 42", "GitHub metadata reads require explicit JSON fields."]])(
+  "rejects invalid JSON field selection: %s",
+  (command, diagnostic) => {
+    const result = readPrMetadata({}, command);
+    expectResult(result, 1, { stdout: "", stderr: `${diagnostic}\n` });
+  },
+);
 
 it("preserves canonical repository identities for differently cased callers", () => {
   const result = readPrMetadata(

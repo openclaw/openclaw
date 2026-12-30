@@ -9,8 +9,8 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { cleanupStartupPluginSourceCaptures } from "../commands/startup-plugin-source-captures.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
-import * as census from "../infra/openclaw-process-census.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { acquireSqliteStagingToken } from "../infra/sqlite-staging-token.js";
 import {
   createGatewaySchedulerClock,
@@ -27,7 +27,10 @@ import {
   prunePluginNativeCaptureDirectories,
   retainPluginSourceCaptureInstance,
 } from "./plugin-source-capture-directory.js";
-import { sweepPluginSourceCapturesForTest } from "./plugin-source-capture-directory.test-support.js";
+import {
+  interceptPluginCaptureReclamation,
+  sweepPluginSourceCapturesForTest,
+} from "./plugin-source-capture-directory.test-support.js";
 import { pluginProcessRuntimeEntrypoints } from "./process-runtime.test-support.js";
 
 const temp = createTempDirTracker();
@@ -55,7 +58,6 @@ beforeEach(() => {
 afterEach(async () => {
   const failures: unknown[] = [];
   try {
-    // Release capture owners before removing their state or restoring environment/mocks.
     while (cleanups.length) {
       try {
         await cleanups.pop()!();
@@ -100,6 +102,27 @@ function captureFixture() {
   fs.writeFileSync(payload, capturedSource);
   return { instance, capture, root, payload };
 }
+
+it("keeps a capture claimed while its last owner retires", async () => {
+  let onRollback = () => {};
+  const open = nodeSqlite.openNodeSqliteDatabase;
+  vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementationOnce((...args) => {
+    const db = open(...args);
+    const exec = db.exec.bind(db);
+    vi.spyOn(db, "exec").mockImplementation((sql) => {
+      exec(sql);
+      if (sql === "ROLLBACK") {
+        onRollback();
+      }
+    });
+    return db;
+  });
+  const { instance, root } = captureFixture();
+  // Let a real reclaimer take any gap between the creator's transactions.
+  onRollback = () => cleanups.push(acquireSqliteStagingToken(root, "reclaim"));
+  await instance.releaseAsync();
+  exists(root);
+});
 
 it("keeps update source copies in TMPDIR without relocating retained native captures", () => {
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
@@ -168,7 +191,29 @@ function runChild(
   return result;
 }
 
-// Forced WeakRef collection needs V8; JSC may retain dead objects through conservative stack roots.
+it("retains a loaded addon token after completed source and cache close until host exit", async () => {
+  const result = runChild(`
+    const { captureLoadedAddonThroughSourceClose } = await import(${moduleSpecifier("loadedAddon")});
+    console.log(JSON.stringify(await captureLoadedAddonThroughSourceClose(process.env.OPENCLAW_STATE_DIR)));
+  `);
+  const { instance, captured } = JSON.parse(result.stdout.trim());
+  await expect
+    .poll(() => {
+      try {
+        const release = acquireSqliteStagingToken(instance, "reclaim");
+        release();
+        return true;
+      } catch (error) {
+        if (!isSqliteLockError(error)) {
+          throw error;
+        }
+        return false;
+      }
+    })
+    .toBe(true);
+  expect(fs.existsSync(captured)).toBe(true);
+});
+
 it("does not retain the caller that first imports source capture storage", () => {
   runChild(
     `
@@ -262,7 +307,6 @@ it("releases failed native loads only when their source capture is disposed", ()
 function capturePaths(boundaryRoot: string, capturedFile: string, worker = false) {
   const captureRoot = worker ? path.dirname(boundaryRoot) : boundaryRoot;
   const instanceRoot = path.dirname(path.dirname(captureRoot));
-  // Check ownership before aging a path derived from a child or an older implementation.
   expect(path.dirname(instanceRoot)).toBe(path.join(stateDir, "tmp", "plugin-captures"));
   return { boundaryRoot, capturedFile, captureRoot, instanceRoot };
 }
@@ -284,7 +328,6 @@ const childCapture = `
   fs.writeSync(1, artifact.boundaryRoot + "\\n" + capturedFile + "\\n");
 `;
 
-// eb377ac59e6c captures held an empty MEMORY-journal database for their process lifetime.
 const legacyChildCapture = `
   import fs from "node:fs";
   import path from "node:path";
@@ -294,6 +337,7 @@ const legacyChildCapture = `
   const instance = fs.mkdtempSync(path.join(parent, "legacy-"));
   const owner = new DatabaseSync(path.join(instance, "owner.sqlite"));
   owner.exec("PRAGMA busy_timeout=0; PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE;");
+  process.on("exit", () => owner.close());
   fs.mkdirSync(path.join(instance, "captures"));
   const boundaryRoot = fs.mkdtempSync(path.join(instance, "captures", "openclaw-plugin-build-"));
   const capturedFile = path.join(boundaryRoot, "index.cjs");
@@ -390,7 +434,6 @@ it("retains mapped addons through exit; reclaims at startup", async () => {
   expect(observed.warnings[0]).toContain("retained-by-loaded-module");
   expect(result.stderr).not.toContain("cleanup failed");
   expect(observed.directories.every((directory) => fs.existsSync(directory))).toBe(true);
-  // A new process has no mapped image and acquires released custody; no one-hour wait.
   const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
   await cleanupStartupPluginSourceCaptures({
     ...process.env,
@@ -546,8 +589,7 @@ async function startCliCapture(worker: boolean, legacy = false, signal = false) 
   }
 }
 
-it("metadata boot preserves recent and other producers' legacy captures", async () => {
-  vi.spyOn(census, "inspectOtherOpenClawProcesses").mockReturnValue({ pids: [12345] });
+it("metadata boot reclaims old captures and preserves recent and legacy files", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   const active = artifactFixture();
   cleanups.unshift(() => sweepPluginSourceCapturesForTest(stateDir));
@@ -642,14 +684,16 @@ it.each(["payload", "instance"])(
         inspected.mockRestore();
       }
     }
-    const remove = fsPromises.rm.bind(fsPromises);
-    const failure = Object.assign(new Error("Fixture cleanup cannot finish"), { code: "EACCES" });
-    const fault = vi.spyOn(fsPromises, "rm").mockImplementation(async (target, options) => {
-      if (target === (stage === "payload" ? captures : orphan.instanceRoot)) {
-        throw failure;
-      }
-      await remove(target, options);
-    });
+    const fault = interceptPluginCaptureReclamation(`
+      import promises from 'node:fs/promises';
+      const remove = promises.rm.bind(promises);
+      promises.rm = async (target, options) => {
+        if (target === ${JSON.stringify(stage === "payload" ? captures : orphan.instanceRoot)}) {
+          throw Object.assign(new Error('Fixture cleanup cannot finish'), { code: 'EACCES' });
+        }
+        return remove(target, options);
+      };
+    `);
     try {
       await sweepPluginSourceCapturesForTest(stateDir);
       exists(path.join(orphan.instanceRoot, "owner.sqlite"), true);
@@ -681,15 +725,28 @@ it("metadata retirement joins its sweep, not sibling schedules", async () => {
   acquireSqliteStagingToken(orphan, "create")();
   age(orphan);
   const entered = createDeferred();
-  const release = createDeferred();
-  const remove = fsPromises.rm.bind(fsPromises);
-  const removal = vi.spyOn(fsPromises, "rm").mockImplementation(async (target, options) => {
-    if (path.dirname(String(target)) === root) {
-      entered.resolve();
-      await release.promise;
-    }
-    await remove(target, options);
-  });
+  const barrier = temp.make("capture-sweep-exit-");
+  const release = () => fsPromises.writeFile(path.join(barrier, "release"), "exit");
+  const removal = interceptPluginCaptureReclamation(
+    `
+    import { access } from 'node:fs/promises';
+    import { setTimeout as delay } from 'node:timers/promises';
+    const deadline = Date.now() + 60_000;
+    void (async () => {
+      while (Date.now() < deadline) {
+        try {
+          await access(${JSON.stringify(path.join(barrier, "release"))});
+          return;
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+        await delay(10);
+      }
+      throw new Error('Fixture release was not published');
+    })();
+  `,
+    () => entered.resolve(),
+  );
   const sweep = time.advanceBy(hour);
   let closing: ReturnType<typeof metadata.close> | undefined;
   try {
@@ -706,13 +763,13 @@ it("metadata retirement joins its sweep, not sibling schedules", async () => {
     expect(closed).toBe(false);
     expect(sibling).toHaveBeenCalledOnce();
     expect(scheduler.signal.aborted).toBe(false);
-    release.resolve();
+    await release();
     await Promise.all([sweep, closing]);
     expect(closed).toBe(true);
     expect(fs.readdirSync(root)).toEqual([]);
     expect(scheduler.nextWakeAtMs).toBeNull();
   } finally {
-    release.resolve();
+    await release();
     await Promise.allSettled([sweep, closing]);
     removal.mockRestore();
     await metadata.close();

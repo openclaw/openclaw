@@ -1,6 +1,3 @@
-// Contract for full-message eligibility: the Gateway marks every display-
-// capped projection; pending inputs share assistant expansion without gaining
-// transcript mutation actions.
 import { For } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 /* @vitest-environment jsdom */
@@ -19,12 +16,72 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { prepareGroupedMessage } from "./chat-message-bubble-presentation.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
-import { resolveMessageActionDetails } from "./chat-message-markdown-view.tsx";
+import {
+  hasMessageActionButtons,
+  resolveMessageActionDetails,
+} from "./chat-message-markdown-view.tsx";
 import { MessageMarkdown } from "./chat-message-text-view.tsx";
 
 const cappedMeta = { id: "msg-1", truncated: true, reason: "display-cap" };
 
 describe("message action projections", () => {
+  it.each(["activity", "details"])(
+    "keeps the reply copyable when only %s was shortened",
+    (truncatedField) => {
+      const details = resolveMessageActionDetails(
+        prepareChatMessageRender({
+          role: "assistant",
+          content: "Complete reply",
+          __openclaw: { ...cappedMeta, truncatedField },
+        }),
+        {
+          messageId: cappedMeta.id,
+          senderLabel: "North",
+          canFetchFullMessage: true,
+          getAssistantMessageExpansion: () => ({ status: "loading", revision: 1 }),
+        },
+      );
+      expect(details?.copyMarkdown).toBe("Complete reply");
+    },
+  );
+
+  it("keeps the oversized notice copyable while full text is loading", () => {
+    const details = resolveMessageActionDetails(
+      prepareChatMessageRender({
+        role: "assistant",
+        content: "[chat.history omitted: message too large]",
+        __openclaw: { ...cappedMeta, reason: "oversized" },
+      }),
+      {
+        messageId: cappedMeta.id,
+        senderLabel: "North",
+        canFetchFullMessage: true,
+        getAssistantMessageExpansion: () => ({ status: "loading", revision: 1 }),
+      },
+    );
+    expect(details?.copyMarkdown).toBe("This message is too large to display here.");
+    expect(hasMessageActionButtons(details, {})).toBe(true);
+  });
+
+  it("keeps Read Aloud on an earlier preview with no reply or reaction picker", () => {
+    const details = resolveMessageActionDetails(
+      prepareChatMessageRender({
+        role: "assistant",
+        content: "Preview",
+        __openclaw: cappedMeta,
+      }),
+      {
+        messageId: cappedMeta.id,
+        senderLabel: "North",
+        canFetchFullMessage: true,
+        getAssistantMessageExpansion: () => ({ status: "loading", revision: 1 }),
+      },
+    );
+    expect(details?.copyMarkdown).toBeUndefined();
+    expect(details?.readAloudText).toBe("Preview");
+    expect(hasMessageActionButtons(details, {})).toBe(true);
+  });
+
   it("reuses prepared assistant text but sanitizes newly loaded action text", () => {
     const strip = vi.spyOn(thinking, "stripThinkingTags");
     onTestFinished(() => strip.mockRestore());
@@ -37,6 +94,7 @@ describe("message action projections", () => {
     const options = {
       messageId: "msg-1",
       canFetchFullMessage: true,
+      getAssistantMessageExpansion: () => ({ status: "loading" as const, revision: 1 }),
       onReply: () => {},
       senderLabel: "Assistant",
     };
@@ -44,7 +102,7 @@ describe("message action projections", () => {
     expect(strip).not.toHaveBeenCalled();
     expect(details).toMatchObject({
       markdown: "Visible reply",
-      copyMarkdown: "Visible reply",
+      copyMarkdown: undefined,
       readAloudText: "Visible reply",
       replyTarget: { text: "Visible reply" },
     });
@@ -338,10 +396,18 @@ describe("user message disclosure", () => {
     }
   });
 
+  const fortyLines = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`);
   it.each([
-    { name: "exactly 1200 UTF-16 code units", markdown: "a".repeat(1_200) },
-    { name: "forty short lines", markdown: Array(40).fill("a").join("\n") },
-  ])("keeps $name fully visible", ({ markdown }) => {
+    { name: "exactly 1200 UTF-16 code units", markdown: "a".repeat(1_200), folded: false },
+    { name: "forty LF lines", markdown: fortyLines.join("\n"), folded: false },
+    { name: "forty CRLF lines", markdown: fortyLines.join("\r\n"), folded: false },
+    {
+      name: "forty-one bare CR lines",
+      markdown: ["first", ...fortyLines].join("\r"),
+      folded: true,
+    },
+    { name: "forty-one mixed lines", markdown: `first\r${fortyLines.join("\n")}`, folded: true },
+  ])("applies the disclosure threshold to $name", ({ markdown, folded }) => {
     const container = document.createElement("div");
 
     mountSolid(
@@ -355,8 +421,8 @@ describe("user message disclosure", () => {
       container,
     );
 
-    expect(container.querySelector(".chat-message-disclosure")).toBeNull();
-    for (const line of markdown.split("\n").filter(Boolean)) {
+    expect(container.querySelector(".chat-message-disclosure") !== null).toBe(folded);
+    for (const line of markdown.split(/[\r\n]+/)) {
       expect(container.textContent).toContain(line);
     }
   });
@@ -445,30 +511,21 @@ it.each(["annotation only", "additional prompt", "additional file"])(
   async (scenario) => {
     const quote = "<strong>Selected text</strong>\nSecond selected line.";
     const payload = `Selected text:\n${quote}\n\nUser comment:\nKeep the full context.\n\nSource session: agent:main:fixture\nSelected text UTF-16 length: ${quote.length}\nDOM text UTF-16 range: [0, ${quote.length})`;
-    const content: unknown[] = [
-      {
-        type: "attachment",
-        attachment: {
-          kind: "document",
-          label: "selection-comment.txt",
-          mimeType: "text/plain",
-          url: `data:text/plain;base64,${btoa(payload)}`,
-        },
+    const textAttachment = (label: string, text: string) => ({
+      type: "attachment",
+      attachment: {
+        kind: "document",
+        label,
+        mimeType: "text/plain",
+        url: `data:text/plain;base64,${btoa(text)}`,
       },
-    ];
+    });
+    const content: unknown[] = [textAttachment("selection-comment.txt", payload)];
     if (scenario === "additional prompt") {
       content.push({ type: "text", text: "Please explain this." });
     }
     if (scenario === "additional file") {
-      content.push({
-        type: "attachment",
-        attachment: {
-          kind: "document",
-          label: "notes.txt",
-          mimeType: "text/plain",
-          url: `data:text/plain;base64,${btoa("File contents")}`,
-        },
-      });
+      content.push(textAttachment("notes.txt", "File contents"));
     }
     const host = document.createElement("div");
     mountSolid(

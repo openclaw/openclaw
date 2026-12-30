@@ -1,16 +1,11 @@
-// Make reachable's claw name check: which address Discovery assigns the link code's
-// account for a claw name ("<name>-<account tag>.<loader domain>") and whether it is
-// free. Signed with K_gw, and only for the operator on this machine.
 import type { Channel } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import type { AuthorityRefusal } from "./authority-result.js";
 import type { createServiceGatewayKey } from "./service-gateway-key.js";
 
-/** The owner's choice for "Make reachable": a one-time link code and a claw name. */
 export type ClawNameRequest = { enrollmentCode?: string; name?: string };
 
-/** The address Discovery assigns for a claw name, and whether it is free. */
 export type ClawNameCheck = {
   name: string;
   accountTag: string;
@@ -20,7 +15,6 @@ export type ClawNameCheck = {
 
 const refusal = (code: string, detail: string): AuthorityRefusal => ({ ok: false, code, detail });
 
-/** Asks Discovery about a claw name; `signal` is the remote-access lifetime it runs in. */
 export async function checkClawName(params: {
   channel: Channel | undefined;
   request: ClawNameRequest;
@@ -53,7 +47,6 @@ export async function checkClawName(params: {
   });
   try {
     const checked = await client.checkClawName(request.enrollmentCode, request.name);
-    // The binding is only usable on a single label under the loader domain.
     if (checked.hostname !== `${checked.name}-${checked.account_tag}.${config.loaderDomain}`) {
       return refusal("wrong_domain", `Discovery offered ${checked.hostname}`);
     }

@@ -7,7 +7,6 @@ import { normalizeFsSafeNativeEnv } from "../infra/fs-safe-env.js";
 import type { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
-/** Only the internal command owns the early read-only boundary; help follows normal startup. */
 export function isUpdateAdmissionInvocation(
   invocation: ReturnType<typeof resolveCliArgvInvocation>,
 ): boolean {
@@ -19,14 +18,12 @@ export function isUpdateAdmissionInvocation(
   );
 }
 
-/** Reject inherited update authority before general CLI startup can write diagnostics. */
 export async function tryRunUpdateAdmissionBeforeStartup(
   invocation: ReturnType<typeof resolveCliArgvInvocation>,
 ): Promise<boolean> {
   if (!isUpdateAdmissionInvocation(invocation)) {
     return false;
   }
-  // The supervisor parses stdout as one verdict; raised console levels must not prefix it.
   const { routeLogsToStderr } = await import("../logging/console.js");
   routeLogsToStderr();
   const preflight = invocation.commandPath[1] === "preflight";
@@ -37,7 +34,7 @@ export async function tryRunUpdateAdmissionBeforeStartup(
         `${JSON.stringify({
           protocol: 1,
           mode: "preflight",
-          coverage: "isolated-core-startup",
+          coverage: "candidate-runtime",
           candidateVersion: null,
           status: "unverified",
           reason: "preflight-execution-failed",
@@ -52,7 +49,6 @@ export async function tryRunUpdateAdmissionBeforeStartup(
     return reject(profile.error);
   }
   const args = getCommandArgsWithRootOptions(profile.argv, {
-    // Preserve the parent timeout together with the leaf arguments.
     commandPath: preflight ? ["update"] : invocation.commandPath,
     mode: "command-path",
   });
