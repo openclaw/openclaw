@@ -483,6 +483,20 @@ describe("origin warnings", () => {
     );
   });
 
+  it.each([
+    [undefined, true],
+    ["allowlist", true],
+    ["open", false],
+    ["disabled", false],
+  ])("notes QQBot access groups in allowFrom with dmPolicy %s", async (dmPolicy, noted) => {
+    const qqbot = { appId: "app-1", dmPolicy, allowFrom: ["M1", "accessGroup:oncall"] };
+    expect(await collectWarnings({ channels: { qqbot } })).toEqual(
+      noted
+        ? [expect.stringContaining("doesn't read access groups in channels.qqbot.allowFrom")]
+        : [],
+    );
+  });
+
   it("notes QQBot accounts whose allowFrom names no one", async () => {
     const locked = "openclaw:approval-disabled";
     const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };

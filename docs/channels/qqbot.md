@@ -167,7 +167,8 @@ Notes:
 ### Access policy
 
 - `allowFrom` lists the people who can message the bot directly. `dmPolicy`
-  (`open` | `allowlist` | `disabled`) controls whether the list applies.
+  (`open` | `allowlist` | `disabled`) controls whether the list applies. List
+  user IDs here; access groups work only in `groupSenderAllowFrom`.
 - `groupAllowFrom` lists the groups where the bot answers, by group OpenID.
   `groupPolicy` (`open` | `allowlist` | `disabled`) controls whether the list
   applies. Without `groupPolicy`, the list applies once it has an entry; without

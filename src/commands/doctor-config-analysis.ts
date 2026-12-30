@@ -315,8 +315,14 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
   const operators = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
   const moved = operators !== undefined && isQQBotMovedToTencent();
   for (const { entry, path: entryPath } of accounts) {
-    const people = normalizeLegacyAllowFrom(entry.allowFrom);
+    const listed = normalizeLegacyAllowFrom(entry.allowFrom);
+    const accessGroups = listed.filter((id) => /^accessgroup:/iu.test(id));
+    const people = listed.filter((id) => !accessGroups.includes(id));
     const [first, second] = people;
+    if (accessGroups.length > 0 && entry.dmPolicy !== "open" && entry.dmPolicy !== "disabled") {
+      const text = `The bot doesn't answer direct messages from people who are only in an access group, because QQBot 2 doesn't read access groups in ${entryPath}.allowFrom (${accessGroups.join(", ")}). Add the QQ user IDs of the people who should get answers. They can then also use the admin commands, including changing approvals.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
     const extra = people.filter(
       (id) => id !== "*" && id !== APPROVALS_DISABLED_SENTINEL && !operators?.includes(id),
     );
