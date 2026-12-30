@@ -57,6 +57,7 @@ export type CronToolOptions = {
   sandboxed?: boolean;
   sandboxContext?: SandboxContext;
   currentDeliveryContext?: DeliveryContext;
+  repairsAutomation?: boolean;
   currentChatType?: ChatType;
   creatorToolAllowlist?: CronCreatorToolAllowlistEntry[];
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;

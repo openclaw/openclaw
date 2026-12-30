@@ -84,6 +84,7 @@ export function resolveCronNotificationQueueOwner(
 
 export type CronFailureAlertRoute = {
   target?: CronDelivery["target"];
+  listedOwnerOnly?: true;
   directPolicy?: CronDelivery["directPolicy"];
   channel: CronMessageChannel;
   to?: string;

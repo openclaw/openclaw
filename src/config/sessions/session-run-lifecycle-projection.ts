@@ -123,7 +123,10 @@ export function restartResumeSkipReason(
   if (isAcpSessionKey(sessionKey) || entry?.acp || entry?.modelSelectionLocked) {
     return "external-owner";
   }
-  if (isSubagentSessionKey(sessionKey) || (entry?.createdVia === "spawn" && !directChat)) {
+  if (
+    isSubagentSessionKey(sessionKey) ||
+    (entry?.createdVia === "spawn" && !entry.createdIndependently && !directChat)
+  ) {
     return "subagent";
   }
   if (entry?.archivedAt !== undefined) {

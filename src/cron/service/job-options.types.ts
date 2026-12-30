@@ -11,17 +11,23 @@ import type {
   CronToolsAllowProvenance,
 } from "../types.js";
 
+export type CronSaver = {
+  profileId: string;
+  scopeLimit?: string[];
+  accessSource?: CronStoredJob["accessSource"];
+  unsigned?: boolean;
+  guestLimit?: CronStoredJob["guestLimit"];
+  channelRequester?: CronToolsAllowProvenance["channelRequester"];
+};
+
 export type CronAddOptions = {
   deliveryChannel?: CronDeliveryChannelRead;
   pluginCommand?: CronStoredJob["pluginCommand"];
   pluginCommandSourceDigest?: string;
-  operatorSource?: NonNullable<CronStoredJob["operatorSource"]>["source"];
-  directGatewayCapture?: boolean;
-  operatorSourceExecutionRevision?: string;
+  saver?: CronSaver;
   inferenceBinding?: null;
   sourceConversation?: CronStoredJob["sourceConversation"];
   streamSandbox?: CronStoredJob["streamSandbox"];
-  streamOperatorSource?: CronStoredJob["streamOperatorSource"];
   skillLibrarySelections?: CronStoredJob["skillLibrarySelections"];
   matchesExisting?: (job: CronJob) => boolean;
   checkDeclarationMatch?: (job: CronStoredJob) => void;
