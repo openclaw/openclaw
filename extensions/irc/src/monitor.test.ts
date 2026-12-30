@@ -392,13 +392,7 @@ describe("IRC automatic reply outcomes", () => {
       };
       setRuntimeConfigSnapshot(configuredOpen, configuredOpen);
       await send("bob", "#openclaw", "bot: hello");
-      expect(dispatch).toHaveBeenCalledTimes(beforeEnv + 2);
-      expect(dispatch.mock.calls.at(-1)![0].ctx).toMatchObject({
-        ChatType: "group",
-        To: "channel:#openclaw",
-        OriginatingTo: "channel:#openclaw",
-        RawBody: "bot: hello",
-      });
+      expect(dispatch).toHaveBeenCalledTimes(beforeEnv + 1);
       const dispatchCount = dispatch.mock.calls.length;
       const disabledEnv: CoreConfig = { ...envOnly, channels: { irc: { enabled: false } } };
       setRuntimeConfigSnapshot(disabledEnv, disabledEnv);
@@ -426,6 +420,71 @@ describe("IRC automatic reply outcomes", () => {
         expect(dispatch).toHaveBeenCalledTimes(dispatchCount);
       }
       expect(server.connectionCount).toBe(1);
+    });
+  });
+
+  it("keeps env-only group admission closed until the monitor restarts", async ({ signal }) => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const core = installMonitorRuntime();
+    const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+    await withIngressQueue(async (queue, resources) => {
+      const server = await resources.server(startMonitorServer());
+      for (const [name, value] of Object.entries({
+        IRC_HOST: "127.0.0.1",
+        IRC_PORT: String(server.port),
+        IRC_TLS: "false",
+        IRC_NICK: "bot",
+        IRC_USERNAME: "bot",
+        IRC_REALNAME: "OpenClaw",
+        IRC_CHANNELS: "#openclaw",
+        IRC_PASSWORD: undefined,
+        IRC_NICKSERV_PASSWORD: undefined,
+        IRC_NICKSERV_REGISTER_EMAIL: undefined,
+      })) {
+        vi.stubEnv(name, value);
+      }
+      const config: CoreConfig = { channels: { defaults: { groupPolicy: "open" } } };
+      setRuntimeConfigSnapshot(config, config);
+      const monitor = await resources.monitor({ config });
+      await withinTest(server.joined, signal);
+      const send = async (targetServer = server) => {
+        const completed = observeIngressCompletion(queue);
+        targetServer.sendInbound("#openclaw", false, "alice", "bot: hello");
+        await withinTest(completed, signal);
+      };
+      await send();
+      expect(dispatch).not.toHaveBeenCalled();
+
+      const disabled: CoreConfig = {
+        channels: { defaults: { groupPolicy: "open" }, irc: { groupPolicy: "disabled" } },
+      };
+      setRuntimeConfigSnapshot(disabled, disabled);
+      await send();
+      expect(dispatch).not.toHaveBeenCalled();
+
+      const configuredOpen: CoreConfig = {
+        channels: { defaults: { groupPolicy: "open" }, irc: { groupPolicy: "open" } },
+      };
+      setRuntimeConfigSnapshot(configuredOpen, configuredOpen);
+      await send();
+      expect(dispatch).not.toHaveBeenCalled();
+
+      await monitor.stop();
+      const restartedServer = await resources.server(startMonitorServer());
+      vi.stubEnv("IRC_PORT", String(restartedServer.port));
+      await resources.monitor({ config: configuredOpen });
+      await withinTest(restartedServer.joined, signal);
+      await send(restartedServer);
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(dispatch.mock.calls[0]![0].ctx).toMatchObject({
+        ChatType: "group",
+        To: "channel:#openclaw",
+        OriginatingTo: "channel:#openclaw",
+        RawBody: "bot: hello",
+      });
     });
   });
 
