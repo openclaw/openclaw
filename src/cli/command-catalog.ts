@@ -82,6 +82,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: { ownsProtocolStdout: true, hideBanner: true },
   },
   { commandPath: ["message"], policy: { configGuard: "defer", loadPlugins: "never" } },
+  { commandPath: ["security", "audit"], exact: true, policy: { configGuard: "defer" } },
   { commandPath: ["docs"], policy: { configGuard: "skip" } },
   { commandPath: ["tools", "usage"], policy: PASSIVE_STARTUP_POLICY },
   { commandPath: ["reset"], policy: { configGuard: "skip" } },

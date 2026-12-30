@@ -7,7 +7,11 @@ import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/c
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { HookMappingResolved } from "./hooks-mapping.js";
 import { createHooksConfig } from "./hooks-test-helpers.js";
-import type { HookAgentDispatchPayload, HooksConfigResolved } from "./hooks.js";
+import {
+  resolveHooksConfig,
+  type HookAgentDispatchPayload,
+  type HooksConfigResolved,
+} from "./hooks.js";
 import {
   createHookRequest,
   createHooksHandler,
@@ -61,10 +65,11 @@ function deliveryMapping(id: string, target: Partial<HookMappingResolved>): Hook
 function createDeliveryHandler(params?: {
   mappings?: HookMappingResolved[];
   agentPolicy?: Partial<HooksConfigResolved["agentPolicy"]>;
+  hooksConfig?: HooksConfigResolved;
 }) {
   const dispatchWakeHook = vi.fn(() => ({ eventOutcome: "queued" as const }));
   const dispatchAgentHook = createAgentDispatch();
-  const canonicalConfig = createHooksConfig();
+  const canonicalConfig = params?.hooksConfig ?? createHooksConfig();
   const hooksConfig = {
     ...canonicalConfig,
     mappings: params?.mappings ?? [],
@@ -111,6 +116,58 @@ describe("hook request delivery normalization", () => {
 
   afterEach(() => {
     setActivePluginRegistry(emptyRegistry);
+  });
+
+  test("delivers a wake webhook at a dedicated nested path", async () => {
+    const hooksConfig = resolveHooksConfig({
+      hooks: { enabled: true, path: "/api/hooks/", token: "hook-secret" },
+    });
+    if (!hooksConfig) {
+      throw new Error("Expected enabled hooks");
+    }
+    const { readJsonBody } = await vi.importActual<typeof import("./hooks.js")>("./hooks.js");
+    readJsonBodyMock.mockImplementationOnce(readJsonBody);
+    const { handler, dispatchWakeHook } = createDeliveryHandler({ hooksConfig });
+    const server = createServer((req, res) => {
+      void handler(req, res).then((handled) => {
+        if (!handled) {
+          res.writeHead(404).end();
+        }
+      });
+    });
+    const origin = await listenLoopback(server);
+    try {
+      const response = await fetch(origin + "/api/hooks/wake", {
+        method: "POST",
+        headers: { Authorization: "Bearer hook-secret", "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Nested hook" }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ ok: true });
+      expect(dispatchWakeHook).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: "Nested hook" }),
+        "main",
+        expect.any(Function),
+      );
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+
+  test("does not claim /tools/invoke with a dedicated hooks base path", async () => {
+    const hooksConfig = resolveHooksConfig({
+      hooks: { enabled: true, path: "/hooks/", token: "test-hook-token" },
+    });
+    if (!hooksConfig) {
+      throw new Error("Expected resolved hooks config");
+    }
+    const { handler } = createDeliveryHandler({ hooksConfig });
+    const { res, end } = createResponse();
+    await expect(handler(createHookRequest({ url: "/tools/invoke" }), res)).resolves.toBe(false);
+    expect(end).not.toHaveBeenCalled();
   });
 
   test("binds direct delivery only to a concrete channel and recipient", async () => {

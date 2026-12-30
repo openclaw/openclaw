@@ -78,7 +78,7 @@ describe("resolveGatewayRuntimeConfig", () => {
           gateway: { bind: "loopback", auth: TOKEN_AUTH },
           hooks: { enabled: true, token: "synthetic-valid-hook-secret", path: "/" },
         }),
-      ).rejects.toThrow("hooks.path may not be");
+      ).rejects.toThrow("hooks.path may not resolve to '/'");
     });
   });
   describe("trusted-proxy auth mode", () => {

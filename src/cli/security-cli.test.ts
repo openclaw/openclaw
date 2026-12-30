@@ -8,6 +8,8 @@ const mocks = await vi.hoisted(async () => {
   const runtime = createCliRuntimeMock(vi);
   return {
     loadConfig: vi.fn(),
+    readConfigFileSnapshot: vi.fn(),
+    ensureConfigReady: vi.fn(),
     runSecurityAuditCore: vi.fn(),
     fixSecurityFootguns: vi.fn(),
     resolveCommandSecretRefsViaGateway: vi.fn(),
@@ -32,11 +34,16 @@ vi.mock("../config/config.js", () => ({
   getRuntimeConfig: () => mocks.loadConfig(),
   loadConfig: () => mocks.loadConfig(),
   captureRuntimeConfigAsyncReader: () => async () => mocks.loadConfig(),
+  readConfigFileSnapshot: () => mocks.readConfigFileSnapshot(),
 }));
 
-vi.mock("../runtime.js", () => ({
+vi.mock("../runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: mocks.defaultRuntime,
 }));
+
+// mock-isolation: CLI fixtures exercise audit dispatch without preparing the host state.
+vi.mock("./program/config-guard.js", () => ({ ensureConfigReady: mocks.ensureConfigReady }));
 
 // mock-isolation: Command fixtures supply audit results without inspecting the host or live services.
 vi.mock("../security/audit.js", () => ({ runSecurityAuditCore: mocks.runSecurityAuditCore }));
@@ -74,6 +81,8 @@ describe("security CLI", () => {
     runtimeLogs.length = 0;
     for (const mock of [
       loadConfig,
+      mocks.readConfigFileSnapshot,
+      mocks.ensureConfigReady,
       runSecurityAuditCore,
       fixSecurityFootguns,
       resolveCommandSecretRefsViaGateway,
@@ -89,6 +98,26 @@ describe("security CLI", () => {
       diagnostics: [],
     });
     runSecurityAuditCore.mockResolvedValue(auditReport());
+  });
+
+  it("returns the root-path finding without auditing or fixing rejected config", async () => {
+    mocks.ensureConfigReady.mockImplementationOnce(async ({ beforeStatePreparation }) => {
+      await beforeStatePreparation({
+        valid: false,
+        sourceConfig: { hooks: { enabled: true, path: "//" } },
+      });
+    });
+
+    await expect(run("--json", "--deep", "--fix")).rejects.toMatchObject({ code: 78 });
+    expect(mocks.defaultRuntime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        summary: { critical: 1, warn: 0, info: 0 },
+        findings: [expect.objectContaining({ checkId: "hooks.path_root", severity: "critical" })],
+      }),
+    );
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(runSecurityAuditCore).not.toHaveBeenCalled();
+    expect(fixSecurityFootguns).not.toHaveBeenCalled();
   });
 
   it("runs audit with read-only SecretRef resolution and prints JSON diagnostics", async () => {
@@ -128,6 +157,22 @@ describe("security CLI", () => {
     });
     const payload = JSON.parse(String(runtimeLogs.at(-1)));
     expect(payload.secretDiagnostics).toEqual([diagnostic]);
+  });
+
+  it("audits the persisted config after a successful fix writes it", async () => {
+    const repairedConfig = { gateway: { mode: "local", bind: "loopback" } };
+    fixSecurityFootguns.mockResolvedValueOnce({ configWritten: true });
+    mocks.readConfigFileSnapshot.mockResolvedValueOnce({ config: repairedConfig });
+    resolveCommandSecretRefsViaGateway.mockResolvedValueOnce({
+      resolvedConfig: repairedConfig,
+      diagnostics: [],
+    });
+
+    await run("--fix", "--json");
+
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(resolverOptions()?.config).toBe(repairedConfig);
+    expect(auditOptions()?.sourceConfig).toBe(repairedConfig);
   });
 
   it("prints the audit counts in the human summary", async () => {
