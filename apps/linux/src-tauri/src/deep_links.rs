@@ -632,6 +632,7 @@ fn declared_backup(
     // no index. GIO omits even valid declarations while Exec is offline.
     // Bound synchronous work and defer a new offer on incomplete evidence.
     let mut remaining = 16 * 1024 * 1024;
+    let token = format!("{mime};");
     let mut count = 0;
     let mut bytes = Vec::new();
     let mut visited = HashSet::new();
@@ -679,7 +680,12 @@ fn declared_backup(
                 remaining -= bytes.len() as u64;
                 if String::from_utf8_lossy(&bytes).lines().any(|line| {
                     line.split_once('=').is_some_and(|(key, value)| {
-                        key.trim() == "MimeType" && value.split(';').any(|ty| ty.trim() == mime)
+                        // The cacheless grep includes the delimiter. A
+                        // final bare value cannot deliver until indexed.
+                        key.trim() == "MimeType"
+                            && value
+                                .split_inclusive(';')
+                                .any(|ty| ty.trim_start() == token)
                     })
                 }) {
                     return Ok(true);
@@ -1832,6 +1838,8 @@ mod tests {
         let backup = vendor.join("backup.desktop");
         std::fs::write(&backup, declaration.replace(mime, &format!("{mime}-aot"))).unwrap();
         std::os::unix::fs::symlink(&applications, vendor.join("loop")).unwrap();
+        assert!(!inspect());
+        std::fs::write(&backup, declaration.replace(&format!("{mime};"), mime)).unwrap();
         assert!(!inspect());
         std::fs::write(&backup, &declaration).unwrap();
         assert!(inspect());
