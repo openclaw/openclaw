@@ -1,5 +1,5 @@
 import { createToolLoadContext } from "../plugins/tools.test-support.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { describe, expect, it, vi } from "vitest";
@@ -32,7 +32,6 @@ describe("tools.effective dynamic runtime model", () => {
       workspaceDir,
       manifestRegistry: makeRegistry([]),
     });
-    // Preparation must observe the Gateway's workspace so the lender is eligible.
     Object.assign(mocks.pluginMetadataSnapshot, metadata);
     const gateway = createEmptyPluginRegistry();
     bindPluginRegistryGatewayOwner(gateway, { current: () => gateway });

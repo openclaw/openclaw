@@ -19,10 +19,8 @@ export type ChannelGroupDmConfig<TGroupChannel = string | number> = Omit<
   "groupChannels"
 > & { groupChannels?: TGroupChannel[] };
 
-/** Root account fields and optional named overrides share the same contract. */
 export type MultiAccountChannelConfig<TAccount> = TAccount & {
   accounts?: Record<string, TAccount>;
-  /** Optional default account id when multiple accounts are configured. */
   defaultAccount?: string;
 };
 

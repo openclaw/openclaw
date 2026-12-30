@@ -1,4 +1,3 @@
-// Provider tag syntax and reduction are shared by batch and streaming readers.
 export type ReasoningTagTextDelta =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string };
@@ -34,7 +33,6 @@ type ReasoningTagScan = {
   pendingStart?: number;
 };
 
-/** Scans quote-aware provider reasoning tags with iterative malformed recovery. */
 export function scanReasoningTags(text: string, final = true): ReasoningTagScan {
   const tags: ReasoningTagMatch[] = [];
   let cursor = 0;
@@ -326,7 +324,6 @@ export function reduceReasoningText(
           visibleBefore: state.visibleEver,
         };
       } else if (state.pending) {
-        // A nested private block makes the enclosing reasoning non-emitting.
         state.pending.containsPrivate ||= tag.isPrivate;
       }
       state.depth += 1;

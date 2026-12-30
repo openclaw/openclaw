@@ -126,7 +126,6 @@ export function clearPluginBlobsInWorker(params: Input<"pluginBlob.clear">): Pro
 function readPluginBlob(command: PluginBlobReadCommand, env?: NodeJS.ProcessEnv) {
   const databasePath = resolveOpenClawStateSqlitePath(env ?? process.env);
   const operation = command.type === "pluginBlob.lookup" ? "lookup" : "entries";
-  // This call captures and retains the selected source before any await.
   return executeExistingOpenClawStateRead({ path: databasePath, env }, command, {
     mapError: (error, phase) =>
       wrapPluginBlobError(

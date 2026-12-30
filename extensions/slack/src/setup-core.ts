@@ -88,8 +88,6 @@ function setSlackSetupIdentity(params: {
   }
   const nextAccount = { ...account };
   if (slack.postAs === "user") {
-    // Named accounts inherit the root identity, so an explicit bot value is
-    // required only when overriding a user-identity channel default.
     nextAccount.postAs = "bot";
   } else {
     delete nextAccount.postAs;
@@ -305,8 +303,6 @@ export function createSlackSetupWizardBase(handlers: {
     }),
     prepare: async ({ cfg, accountId, prompter }) => {
       const currentAccount = inspectSlackAccount({ cfg, accountId });
-      // Configured implicit-bot accounts historically skip this step. An
-      // explicit user identity still needs the selector to return to bot.
       if (currentAccount.configured && currentAccount.config.postAs !== "user") {
         return { cfg };
       }

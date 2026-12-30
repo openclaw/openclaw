@@ -1,10 +1,13 @@
+import { writeFile } from "node:fs/promises";
 import { expect, type Locator, type Page } from "playwright/test";
 import { it } from "vitest";
+import { buildConversationRef } from "../../../src/routing/conversation-ref.ts";
+import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
   installMockGateway,
-  navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
@@ -164,7 +167,6 @@ suite.define(() => {
             { message: label },
           )
           .toBe(messageWidth);
-        // Every value is restored by a fresh Chat document; only Settings stays warm.
         await chat.bringToFront();
         await chat.goto(controlUiSessionUrl(suite.server.baseUrl, mainSession));
         const transcript = chat.locator(".chat-thread-inner");
@@ -201,9 +203,8 @@ suite.define(() => {
         { width: 430, height: 860, safeAreaLeft: 0 },
         { width: 932, height: 430, safeAreaLeft: 0 },
         { width: 800, height: 430, safeAreaLeft: 44 },
-      ].map((viewport) =>
-        Object.assign(viewport, { sessionKey: `agent:main:attributed-mobile-${viewport.width}` }),
-      );
+      ];
+      const sessionKey = "agent:main:attributed-mobile";
       await suite.withPage(
         { viewport: { width: 320, height: 860 }, hasTouch: true },
         async ({ page, context }) => {
@@ -211,57 +212,67 @@ suite.define(() => {
           const morgan = profile("profile-morgan", "Morgan");
           const now = Date.now();
           const gateway = await installMockGateway(page, {
-            sessionKey: viewports[0]!.sessionKey,
-            sessions: viewports.map(({ width, sessionKey }) =>
-              createControlUiSessionRow(sessionKey, `Attributed mobile ${width}`, now),
-            ),
+            sessionKey,
+            sessions: [createControlUiSessionRow(sessionKey, "Attributed mobile", now)],
             presenceUsers: profiled ? [{ ...morgan, self: true }] : [],
-            sessionTranscripts: Object.fromEntries(
-              viewports.map(({ sessionKey }) => [
-                sessionKey,
-                {
-                  messages: [
-                    userMessage(morgan, "Keep the phone transcript readable.", now - 20_000),
-                    assistant(
-                      "The response uses the available transcript width.\n\n```ts\nconsole.log('readable code');\n```",
-                      now - 10_000,
-                    ),
-                  ],
-                },
-              ]),
-            ),
+            sessionTranscripts: {
+              [sessionKey]: {
+                messages: [
+                  userMessage(morgan, "Keep the phone transcript readable.", now - 20_000),
+                  assistant(
+                    "The response uses the available transcript width.\n\n```ts\nconsole.log('readable code');\n```",
+                    now - 10_000,
+                  ),
+                ],
+              },
+            },
           });
-          await page.goto(controlUiSessionUrl(suite.server.baseUrl, viewports[0]!.sessionKey));
-          for (const { width, height, safeAreaLeft, sessionKey } of viewports) {
-            const label = `${width} × ${height} px (profile: ${profiled})`;
-            await page.evaluate(() => {
-              document.documentElement.dir = "ltr";
-            });
-            await page.setViewportSize({ width, height });
-            await protocol.send("Emulation.setSafeAreaInsetsOverride", {
-              insets: { left: safeAreaLeft, right: 0, top: 0, bottom: 0 },
-            });
-            await navigateToControlUiSession(page, sessionKey);
-            const pane = page.locator(".chat-pane-cache__pane--active");
-            const transcript = pane.locator(".chat-thread-inner");
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          const pane = page.locator(".chat-pane-cache__pane--active");
+          const transcript = pane.locator(".chat-thread-inner");
+          const atEveryViewport = async (
+            check: (viewport: (typeof viewports)[number], label: string) => Promise<void>,
+            direction = "rtl",
+          ) => {
+            for (const viewport of viewports) {
+              const { width, height, safeAreaLeft } = viewport;
+              await page.evaluate((dir) => {
+                document.documentElement.dir = dir;
+              }, direction);
+              await page.setViewportSize({ width, height });
+              await protocol.send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { left: safeAreaLeft, right: 0, top: 0, bottom: 0 },
+              });
+              await check(viewport, `${width} × ${height} px (profile: ${profiled})`);
+            }
+          };
+          const expectColumn = async (
+            content: Locator,
+            phase: string,
+            label: string,
+            outer = false,
+          ) => {
+            const frame = (await transcript.boundingBox())!;
+            const bounds = (await content.boundingBox())!;
+            const columnLabel = `${label}: ${phase}`;
+            expect(bounds.x + bounds.width / 2, columnLabel).toBeCloseTo(
+              frame.x + frame.width / 2,
+              0,
+            );
+            if (outer) {
+              expect(bounds.width, columnLabel).toBeGreaterThanOrEqual(frame.width);
+            } else {
+              expect(bounds.width, columnLabel).toBeCloseTo(frame.width, 0);
+            }
+          };
+          await pane
+            .locator(".agent-chat__composer-combobox textarea")
+            .fill("Read the example file.");
+          await atEveryViewport(async ({ width, safeAreaLeft }, label) => {
             await expect(
               transcript.getByText("The response uses the available transcript width."),
               label,
             ).toBeVisible();
-            const expectColumn = async (content: Locator, phase: string, outer = false) => {
-              const frame = (await transcript.boundingBox())!;
-              const bounds = (await content.boundingBox())!;
-              const columnLabel = `${label}: ${phase}`;
-              expect(bounds.x + bounds.width / 2, columnLabel).toBeCloseTo(
-                frame.x + frame.width / 2,
-                0,
-              );
-              if (outer) {
-                expect(bounds.width, columnLabel).toBeGreaterThanOrEqual(frame.width);
-              } else {
-                expect(bounds.width, columnLabel).toBeCloseTo(frame.width, 0);
-              }
-            };
             for (const direction of ["ltr", "rtl"]) {
               await page.evaluate((dir) => {
                 document.documentElement.dir = dir;
@@ -269,6 +280,7 @@ suite.define(() => {
               await expectColumn(
                 pane.locator(".agent-chat__composer-shell"),
                 `${direction} composer`,
+                label,
                 true,
               );
               const frame = await transcript.boundingBox();
@@ -282,64 +294,70 @@ suite.define(() => {
               await expectColumn(
                 pane.locator(".chat-group.assistant > .chat-group-messages"),
                 `${direction} assistant`,
+                label,
               );
               await expect(
                 pane.locator(".chat-group .chat-avatar:visible"),
                 directionLabel,
               ).toHaveCount(0);
             }
-            await pane
-              .locator(".agent-chat__composer-combobox textarea")
-              .fill("Read the example file.");
-            await pane.getByRole("button", { name: "Send message" }).click();
-            const request = await gateway.waitForRequest("chat.send", { match: { sessionKey } });
-            const runId = readRunId(request.params);
+            await pane.getByRole("button", { name: "Send message" }).click({ trial: true });
+          }, "ltr");
+          await pane.getByRole("button", { name: "Send message" }).click();
+          const request = await gateway.waitForRequest("chat.send", { match: { sessionKey } });
+          const runId = readRunId(request.params);
+          await atEveryViewport(async (_viewport, label) => {
             await expect(pane.locator(".chat-working-indicator"), label).toBeVisible();
             const working = pane.locator(".chat-group--working > .chat-group-messages");
-            await expectColumn(working, "working indicator");
+            await expect(working, label).toBeVisible();
+            await expectColumn(working, "working indicator", label);
             await expect(working, label).toHaveCSS("padding-inline-start", "0px");
-            const toolCallId = `mobile-read-${width}`;
-            await gateway.emitGatewayEvent("agent", {
-              runId,
-              sessionKey,
-              stream: "tool",
-              seq: 1,
-              ts: Date.now(),
-              data: {
-                name: "read",
-                phase: "start",
-                toolCallId,
-                args: { path: "example.txt" },
-              },
-            });
+          });
+          const toolCallId = "mobile-read";
+          await gateway.emitGatewayEvent("agent", {
+            runId,
+            sessionKey,
+            stream: "tool",
+            seq: 1,
+            ts: Date.now(),
+            data: {
+              name: "read",
+              phase: "start",
+              toolCallId,
+              args: { path: "example.txt" },
+            },
+          });
+          await atEveryViewport(async (_viewport, label) => {
             await expect(
-              pane.locator(`[data-message-id^="tool:assistant:${toolCallId}"]`),
+              pane.locator(".chat-activity-group__summary", { hasText: "example.txt" }),
               label,
             ).toBeVisible();
             await expectColumn(
               pane.locator(".chat-group.assistant > .chat-group-messages").last(),
               "tool response",
+              label,
             );
-            await gateway.emitChatFinal({
-              runId,
-              sessionKey,
-              text: "The example file is readable.",
-            });
+          });
+          await gateway.emitChatFinal({
+            runId,
+            sessionKey,
+            text: "The example file is readable.",
+          });
+          await gateway.emitGatewayEvent("session.message", {
+            sessionKey,
+            messageId: "mobile-peer-message",
+            messageSeq: 5,
+            message: userMessage(
+              profile("profile-riley", "Riley"),
+              "Riley joined this conversation.",
+              Date.now(),
+            ),
+          });
+          await atEveryViewport(async ({ height }, label) => {
             await expect(
               transcript.getByText("The example file is readable."),
               label,
             ).toBeVisible();
-            await gateway.emitGatewayEvent("session.message", {
-              sessionKey,
-              messageId: `mobile-peer-message-${width}`,
-              messageSeq: 5,
-              message: userMessage(
-                profile("profile-riley", "Riley"),
-                "Riley joined this conversation.",
-                Date.now(),
-              ),
-            });
-            // Fixture delivery does not wait for the new row's presentation.
             await expect(
               transcript.getByText("Riley joined this conversation."),
               label,
@@ -353,8 +371,6 @@ suite.define(() => {
             }
             const thread = pane.locator(".chat-thread");
             if (height === 430) {
-              // The first message can leave the virtual window after new turns.
-              // Return to it before checking its attributed identity.
               await scrollChatThreadToTop(page);
               await waitForChatScrollIdle(page);
               expect(await thread.evaluate((element) => element.scrollTop), label).toBe(0);
@@ -374,10 +390,11 @@ suite.define(() => {
               await expectColumn(
                 pane.locator(".agent-chat__composer-shell"),
                 "scrolled composer",
+                label,
                 true,
               );
             }
-          }
+          });
         },
       );
     },
@@ -481,7 +498,6 @@ suite.define(() => {
       });
       for (const width of [320, 390, 430]) {
         await page.setViewportSize({ height: 760, width });
-        // The prior native rewind/cancel interaction can leave fine-pointer hover/focus behind.
         await page.mouse.move(0, 0);
         await page.getByRole("textbox", { name: "Chat composer" }).focus();
         const restingTouchGeometry = await readFooterGeometry(longNamePeerGroup);
@@ -490,7 +506,6 @@ suite.define(() => {
         await expect(longNamePeerGroup).toHaveClass(/\bchat-group--meta-revealed\b/u);
         const revealed = await readFooterGeometry(longNamePeerGroup);
         expectStableFooter(revealed, restingTouchGeometry);
-        // Wrapped metadata and 44px touch controls still share one row.
         const { actions, identity, footer } = revealed;
         expect(actions.top).toBeLessThan(identity.bottom);
         expect(actions.bottom).toBeGreaterThan(identity.top);
@@ -520,8 +535,6 @@ suite.define(() => {
         await expect(longNamePeerGroup).not.toHaveClass(/\bchat-group--meta-revealed\b/u);
       }
 
-      // Leave the mobile editor before measuring metadata-only interactions.
-      // Otherwise focus transfer also collapses the composer and changes the scroll range.
       await page.locator(".chat-thread").focus();
       await expect(page.locator(".agent-chat__composer-shell")).toHaveAttribute(
         "data-composer-editing",
@@ -566,7 +579,6 @@ suite.define(() => {
         hoveredNameBox?.x ?? 0,
       );
 
-      // Own, peer and assistant renderers must align timestamps with 44px actions.
       for (const width of [320, 390, 430]) {
         await page.setViewportSize({ height: 760, width });
         await waitForChatScrollIdle(page);
@@ -638,6 +650,142 @@ suite.define(() => {
       ]);
     });
   });
+
+  it.each([undefined, 42])(
+    "shows a native DM photo only on the message and its replies (thread %s)",
+    async (threadId) => {
+      await suite.withPage(desktop, async ({ page }) => {
+        const now = Date.now();
+        const sender = {
+          type: "observation",
+          pluginId: "telegram",
+          accountId: "sample-bot",
+          id: "1000000001",
+          senderKind: "human",
+        };
+        const prompt = "Can we meet on Friday?";
+        const message = {
+          role: "user",
+          content: prompt,
+          timestamp: now - 4000,
+          __openclaw: {
+            id: "prompt-1",
+            seq: 1,
+            senderName: "Alex Lee",
+            senderId: sender.id,
+            senderIdentity: sender,
+            transport: {
+              channel: sender.pluginId,
+              threadId: threadId?.toString(),
+              conversationRef: buildConversationRef({
+                channel: sender.pluginId,
+                accountId: sender.accountId,
+                kind: "direct",
+                peerId: sender.id,
+                threadId: threadId?.toString(),
+              }),
+            },
+          },
+        };
+        const channelAvatarUrl = `/__openclaw__/channel-avatar/${encodeURIComponent(mainSession)}?v=portrait-1`;
+        const requests = new Set<string>();
+        await page.route("**/__openclaw__/channel-avatar/**", (route) => {
+          const query = new URL(route.request().url()).searchParams;
+          if (query.has("sender")) {
+            requests.add(query.toString());
+          }
+          return route.fulfill({
+            contentType: "image/svg+xml",
+            body: `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#f6bf52"/><circle cx="24" cy="18" r="10" fill="#35427c"/><circle cx="24" cy="48" r="18" fill="#35427c"/></svg>`,
+          });
+        });
+        await installMockGateway(page, {
+          sessions: [
+            {
+              ...createControlUiSessionRow(mainSession, "Private chat", now),
+              channelAvatarUrl,
+              origin: {
+                provider: sender.pluginId,
+                accountId: sender.accountId,
+                chatType: "direct",
+                from: `telegram:${sender.id}`,
+                threadId,
+              },
+            },
+          ],
+          historyMessages: [
+            message,
+            {
+              ...assistant("Let me check the calendar.", now - 3000),
+              __openclaw: { id: "intervening", seq: 2 },
+            },
+            {
+              ...message,
+              content: "What time works?",
+              timestamp: now - 2000,
+              __openclaw: {
+                senderName: "Alex Lee",
+                transport: {
+                  channel: sender.pluginId,
+                  threadId: threadId?.toString(),
+                  conversationRef: buildConversationRef({
+                    channel: sender.pluginId,
+                    accountId: sender.accountId,
+                    kind: "direct",
+                    peerId: "1000000002",
+                    threadId: threadId?.toString(),
+                  }),
+                },
+                seq: 3,
+                id: "prompt-2",
+                senderId: "1000000002",
+                senderIdentity: { ...sender, id: "1000000002" },
+              },
+            },
+            {
+              ...assistant("Friday at ten works for me.", now - 1000),
+              __openclaw: { id: "answer-1", seq: 4, replyToId: "prompt-1" },
+            },
+          ],
+        });
+        await openChat(page);
+        const group = page.locator(".chat-group.user", { hasText: prompt });
+        const quote = page.locator(".chat-reply-attribution__person", { hasText: "Alex" }).first();
+        const peer = page.locator(".chat-group.user", { hasText: "What time" });
+        const preview = page.locator(".chat-reply-preview");
+        const photo = (parent: Locator) =>
+          parent.locator('[aria-label="Alex Lee"] img.channel-avatar').first();
+        await expect(photo(group)).toBeVisible();
+        await expect(peer.getByRole("img", { name: "Alex Lee" })).toHaveText("AL");
+        await expect(peer.locator("openclaw-channel-avatar")).toHaveCount(0);
+        await group.hover();
+        await group.getByRole("button", { name: "Reply to message" }).click();
+        await expect(preview).toContainText(prompt);
+        await page.mouse.move(10, 10);
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const proof = createControlUiE2eArtifactDir(
+            threadId ? "native-topic-photo" : "native-dm-photo",
+          );
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            page.locator("body"),
+            [group, quote, preview],
+            { animations: "disabled", elements: [group, quote, preview] },
+          );
+          await writeFile(`${proof}/chat.png`, frame.png);
+        }
+        for (const target of [group, quote, preview]) {
+          await expect(photo(target)).toBeVisible();
+          await expect
+            .poll(() => photo(target).evaluate((img: HTMLImageElement) => img.naturalWidth))
+            .toBeGreaterThan(0);
+        }
+        expect([...requests]).toEqual([
+          "v=portrait-1&provider=telegram&account=sample-bot&sender=1000000001",
+        ]);
+      });
+    },
+  );
 
   it("keeps refreshed self attribution through profile qualification and send reconciliation", async () => {
     await suite.withPage({ viewport: { height: 900, width: 860 } }, async ({ page }) => {
@@ -913,7 +1061,6 @@ suite.define(() => {
       expect(avatarRequests).toHaveLength(1);
       await expect(userGroup.locator("img.chat-avatar.user[src]")).toHaveCount(0);
       await expect(image).toBeHidden();
-      // A settled miss may retain its first frame, but rerenders must not create more images.
       expect(
         await image.evaluateAll(
           (images, original) => images.every((candidate) => candidate === original),

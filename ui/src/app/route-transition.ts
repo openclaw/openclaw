@@ -25,7 +25,6 @@ const SESSION_ROUTE_ENTER_OPTIONS: KeyframeAnimationOptions = {
   easing: "cubic-bezier(0.16, 1, 0.3, 1)",
 };
 
-// Route transitions observe Chat's nodes across page lifetimes; they do not render those nodes.
 function waitForChatRouteReady(document: Document, outlet: ControlUiReadinessOutlet | undefined) {
   if (
     outlet
@@ -47,8 +46,6 @@ export async function navigateWithRouteTransition(options: RouteTransitionOption
     return navigate();
   }
 
-  // Navigation commits the URL while the outlet keeps the submitted prompt live.
-  // Only the entrance animation waits for the rendered chat composer.
   const outlet = options.getOutlet();
   const chatReady = waitForChatRouteReady(document, outlet);
   let canceled = false;
@@ -73,7 +70,6 @@ export async function navigateWithRouteTransition(options: RouteTransitionOption
     const checkOwner = () => {
       const state = router.getState();
       const target = state.pendingMatches[0] ?? state.matches[0];
-      // Same-path replacements remove one-shot focus hints while Chat renders.
       if (target?.routeId !== to || state.location.pathname !== pathname) {
         cancel();
       }

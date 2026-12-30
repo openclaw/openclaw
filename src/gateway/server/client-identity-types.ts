@@ -1,10 +1,10 @@
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { GatewayIngressPrincipal } from "../../plugins/gateway-ingress.types.js";
 import type { UserProfileIdentity } from "../../state/user-profiles.types.js";
+import type { OpenClawIdTunnelPrincipal } from "../openclaw-id/tunnel-principal.js";
 import type { GatewayOperatorAccessAuthority } from "../operator-access-policy.types.js";
 import type { GatewayOperatorRoleActor } from "../operator-role-actor.js";
 
-/** Server-attested identity facts shared by RPC and transport client records. */
 export type GatewayAuthenticatedUserProfile = {
   profileId: string;
   displayName: string | null;
@@ -13,20 +13,28 @@ export type GatewayAuthenticatedUserProfile = {
   updatedAt: number;
 };
 
-export type RemoteIngressPrincipalSnapshot = Readonly<{
+export type RemoteIngressPrincipalIdentity = Readonly<{
   bindingId: string;
-  recoverySource?: Readonly<{ pluginId: string; audienceId: string; recoveryId: string }>;
-  authenticatedUserProfile: GatewayAuthenticatedUserProfile;
-  preparedSessionProfile: UserProfileIdentity;
-  operatorRoleActor: GatewayOperatorRoleActor;
-  operatorRolePolicy?: GatewayOperatorRoleDefinition;
-  operatorAccessAuthority?: GatewayOperatorAccessAuthority | null;
-  scopes: string[];
-  signal: AbortSignal;
-  assertCurrent(): void;
+  pluginId: string;
+  audienceId: string;
+  principal: GatewayIngressPrincipal;
 }>;
 
-/** Core-retained grant authority; browser headers cannot create this context. */
+export type RemoteIngressPrincipalSnapshot = RemoteIngressPrincipalIdentity &
+  Readonly<{
+    admission?: string;
+    openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
+    recoverySource?: Readonly<{ pluginId: string; audienceId: string; recoveryId: string }>;
+    authenticatedUserProfile: GatewayAuthenticatedUserProfile;
+    preparedSessionProfile: UserProfileIdentity;
+    operatorRoleActor: GatewayOperatorRoleActor;
+    operatorRolePolicy?: GatewayOperatorRoleDefinition;
+    operatorAccessAuthority?: GatewayOperatorAccessAuthority | null;
+    scopes: string[];
+    signal: AbortSignal;
+    assertCurrent(): void;
+  }>;
+
 export type RemoteControlUiIngressContext = Readonly<{
   pluginId: string;
   audienceId: string;
@@ -45,4 +53,6 @@ export type GatewayWsBrowserOrigin = {
   origin?: string;
   isLocalClient?: boolean;
   remoteControlUiIngress?: RemoteControlUiIngressContext;
+  openclawIdTunnel?: boolean;
+  managedTailscaleServe?: boolean;
 };

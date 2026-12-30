@@ -6,7 +6,6 @@ import {
 import { defaultRuntime } from "../../runtime.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 
-/** Refuse before update admission can touch service, package, or operator state. */
 export async function refuseHostOwnedUpdate(root: string, opts: { json?: boolean }): Promise<void> {
   const installOwner = await readInstallOwner(root);
   if (installOwner) {

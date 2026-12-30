@@ -1,5 +1,7 @@
+import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import {
   timedText,
   persistedText,
@@ -14,6 +16,7 @@ import {
   transcript as chatTranscript,
 } from "./chat-flow-fixtures.test-support.ts";
 import {
+  captureUiProofEnabled,
   chatSessionListResponse,
   controlUiSessionUrl,
   createChatFlowE2eSuite,
@@ -22,6 +25,8 @@ import {
   requireRecord,
   requireString,
 } from "./chat-flow.test-support.ts";
+import { openProgressHomeDock } from "./session-progress-home.test-support.ts";
+import { openHomeFullPage } from "./sidebar-navigation.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 type Gateway = Awaited<ReturnType<typeof installMockGateway>>;
@@ -61,7 +66,58 @@ const userPrecedesReply = (
   );
 
 suite.define(() => {
-  it("sends a pending steer now without replacing its user bubble", async () => {
+  it("shows only recoverable cancelled messages in the Home dock and full page", async () => {
+    const sessionKey = "agent:main:main";
+    const otherKey = "agent:main:other";
+    const history = {
+      sessionId: `session:${sessionKey}`,
+      messages: [],
+      pendingInputs: {
+        items: [
+          { id: "dismissed", message: { role: "user", content: [], display: false } },
+          { id: "recoverable", message: timedText("user", "Keep this unsent draft") },
+        ].map(({ id, message }, index) => ({
+          id,
+          message,
+          runId: `${id}-run`,
+          acceptedAt: index + 1,
+          state: "cancelled",
+          endCause: "revoked",
+        })),
+        total: 2,
+        queuedCount: 0,
+      },
+    };
+    const { page, gateway } = await chatFixture(
+      suite,
+      {
+        sessionKey,
+        sessionScope: "per-sender",
+        sessions: [sessionKey, otherKey].map((key) => ({ key, kind: "direct", updatedAt: 1 })),
+        methodResponses: { "chat.startup": history, "chat.history": history },
+      },
+      { viewport: { width: 1280, height: 850 } },
+    );
+    const artifacts = captureUiProofEnabled ? createControlUiE2eArtifactDir("home-queue") : null;
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, otherKey));
+    await openProgressHomeDock(page);
+    const dock = page.locator("openclaw-home-session");
+    await dock.getByText("Keep this unsent draft", { exact: true }).waitFor();
+    if (artifacts) {
+      await dock.locator(".chat-footer").screenshot({
+        path: path.join(artifacts, "home-dock.png"),
+        animations: "disabled",
+      });
+    }
+    await expectCount(dock.getByRole("button", { name: "Remove queued message" }), 1);
+    await openHomeFullPage(page);
+    const home = page.locator(`[data-chat-session-key="${sessionKey}"]:visible`);
+    await home.getByText("Keep this unsent draft", { exact: true }).waitFor();
+    await expectCount(home.getByRole("button", { name: "Remove queued message" }), 1);
+    expect(await gateway.getRequests("chat.send")).toEqual([]);
+  });
+
+  it("keeps an unread steer in the list and moves it into the chat once it is read", async () => {
     const sessionKey = "agent:main:main";
     const sessionId = `session:${sessionKey}`;
     const runId = "pending-steer";
@@ -74,24 +130,25 @@ suite.define(() => {
       idempotencyKey: "pending-steer-2:user",
       steerTargetRunId: "active-run",
     });
+    const acceptedAt = Date.now();
     const secondInput = {
       id: "steer-input-2",
       runId: "pending-steer-2",
       message: secondMessage,
-      acceptedAt: Date.now(),
+      acceptedAt: acceptedAt + 1,
       state: "queued",
       steerNow: { status: "available", tools: [] },
     };
     const history = {
       sessionId,
-      messages: [message, secondMessage],
+      messages: [] as unknown[],
       pendingInputs: {
         items: [
           {
             id: "steer-input",
             runId,
             message,
-            acceptedAt: Date.now(),
+            acceptedAt,
             state: "queued",
             steerNow: { status: "available", tools: [] },
           },
@@ -108,35 +165,69 @@ suite.define(() => {
       },
     });
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-    const user = page.locator(".chat-group.user", { hasText: prompt });
-    const links = user.getByRole("button", { name: "Send now", exact: true });
+    const user = page.locator(".chat-group.user .chat-bubble");
+    const waiting = page.locator(".chat-queue__item");
+    const links = waiting.getByRole("button", { name: "Send now", exact: true });
     const link = links.first();
     await link.waitFor({ state: "visible" });
-    await expectCount(links, 2);
-    await expectCount(user, 1);
-    const bubble = await user.locator(".chat-bubble").first().elementHandle();
+    await expectCount(links, 1);
+    await expectCount(waiting, 2);
+    await expectCount(user, 0);
+    const banner = page.locator(".chat-pending-inputs");
+    const historyReads = async () => (await gateway.getRequests("chat.history")).length;
+    await gateway.setMethodResponse("chat.steerNow", {
+      __mockError: {
+        code: "FORBIDDEN",
+        message: "Sending a pending steer now requires session write access.",
+      },
+    });
+    let reads = await historyReads();
     await link.click();
     const request = await gateway.waitForRequest("chat.steerNow");
-    expect(request.params).toMatchObject({ sessionKey, sessionId, runId });
-    await page.getByText("Waiting for upload; cannot interrupt safely.", { exact: true }).waitFor();
-    await expectCount(user, 1);
-    await gateway.setMethodResponse("chat.steerNow", { status: "interrupted", tools: ["exec"] });
+    expect(request.params).toMatchObject({ sessionKey, sessionId, runId: "pending-steer-2" });
+    await gateway.waitForRequest("chat.history", { after: reads });
+    await expectCount(banner, 0);
+    await expectCount(links, 1);
+    const blocked = (input: (typeof history.pendingInputs.items)[number]) => ({
+      ...input,
+      steerNow: { status: "blocked", tools: ["upload"] },
+    });
+    await gateway.setMethodResponse("chat.steerNow", { status: "blocked", tools: ["upload"] });
     await gateway.setMethodResponse("chat.history", {
       ...history,
-      pendingInputs: { items: [secondInput], total: 1 },
+      pendingInputs: { items: history.pendingInputs.items.map(blocked), total: 2 },
     });
+    reads = await historyReads();
     await link.click();
+    await gateway.waitForRequest("chat.steerNow", { after: 1 });
+    await gateway.waitForRequest("chat.history", { after: reads });
+    await expectCount(links, 0);
+    await expectCount(waiting.getByText("Steering…", { exact: true }), 2);
+    await expectCount(banner, 0);
+    await expectCount(user, 0);
+    const [firstInput] = history.pendingInputs.items;
+    const remaining = {
+      ...history,
+      pendingInputs: { items: [firstInput, blocked(secondInput)], total: 2 },
+    };
+    await gateway.setMethodResponse("chat.startup", remaining);
+    await gateway.setMethodResponse("chat.history", remaining);
+    await gateway.setMethodResponse("chat.steerNow", { status: "interrupted", tools: [] });
+    await page.reload();
     await expectCount(links, 1);
+    await expectCount(waiting, 2);
     await gateway.setMethodResponse("chat.history", {
       ...history,
       pendingInputs: { items: [], total: 0 },
     });
     await links.click();
-    const second = await gateway.waitForRequest("chat.steerNow", { after: 2 });
-    expect(second.params).toMatchObject({ runId: "pending-steer-2" });
-    await expectCount(links, 0);
-    await expectCount(user, 1);
-    expect(await bubble?.evaluate((element) => element.isConnected)).toBe(true);
+    const second = await gateway.waitForRequest("chat.steerNow");
+    expect(second.params).toMatchObject({ runId });
+    const session = sessionState([runId], true, "running");
+    await emitSession(gateway, message, "steer-entry-1", 1, session);
+    await emitSession(gateway, secondMessage, "steer-entry-2", 2, session);
+    await expectCount(waiting, 0);
+    await expectCount(user, 2);
   });
 
   it.each([
@@ -177,9 +268,22 @@ suite.define(() => {
     await sendMessage(page, prompt);
 
     const runId = await runIdFrom(gateway);
-    await gateway.resolveDeferred("chat.send", { runId, status: "started" });
     const userRow = page.locator(".chat-group.user", { hasText: prompt });
-    await userRow.waitFor({ timeout: 10_000 });
+    const submitted = userRow.locator(".chat-bubble");
+    await submitted.waitFor();
+    const original = await submitted.elementHandle();
+    const opacities = await submitted.evaluate(async (bubble) => {
+      const samples: string[] = [];
+      const start = performance.now();
+      do {
+        samples.push(getComputedStyle(bubble).opacity);
+        await new Promise(requestAnimationFrame);
+      } while (performance.now() - start < 500);
+      return [...new Set(samples)];
+    });
+    expect(opacities).toEqual(["1"]);
+    await gateway.resolveDeferred("chat.send", { runId, status: "started" });
+    expect(await submitted.getAttribute("aria-busy")).toBeNull();
 
     await emitSession(
       gateway,
@@ -191,6 +295,8 @@ suite.define(() => {
     );
 
     await expectCount(userRow, 1);
+    await expectCount(submitted, 1);
+    expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
     const finalText = "Browser prompt stayed synchronized.";
     await gateway.setHistoryMessages([
       persistedText("user", prompt, {
@@ -232,7 +338,6 @@ suite.define(() => {
       };
       await page.goto(`${suite.server.baseUrl}chat`);
       await gateway.waitForRequest("sessions.messages.subscribe");
-      // Even an envelope-only event reads back with its canonical transcript identity.
       await gateway.setHistoryMessages([persistedUserMessage]);
       await emitDelta(gateway, runId, partial);
       await streamingText(page, partial).waitFor({ timeout: 10_000 });
@@ -372,14 +477,13 @@ suite.define(() => {
     await page.locator(".chat-attachment-thumb--browser-annotation").waitFor();
 
     await composer.fill("/stop");
-    await page.getByRole("option", { name: /\/stop/ }).waitFor();
+    await page.getByRole("option", { name: /^Stop\b/ }).waitFor();
     await composer.press("Enter");
 
     const abortRequest = await gateway.waitForRequest("sessions.abort");
     expect(requireRecord(abortRequest.params)).toEqual({
       userInitiated: true,
       key: channelSessionKey,
-      clearQueued: true,
     });
     await gateway.setSessionsListResponse(
       chatSessionListResponse([

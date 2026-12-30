@@ -1,5 +1,7 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type {
   SecretStoreEntry,
+  SecretsStoreAllowedHostsParams,
   SecretsStoreListResult,
   SecretsStoreMutationResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
@@ -26,6 +28,7 @@ export type SecretsStoreState = {
   client: GatewayBrowserClient | null;
   connected: boolean;
   entries: SecretStoreEntry[];
+  ownerId: string | undefined;
   loaded: boolean;
   loading: boolean;
   busy: boolean;
@@ -39,6 +42,7 @@ export function createInitialSecretsStoreState(
     client: snapshot.client ?? null,
     connected: snapshot.connected ?? false,
     entries: [],
+    ownerId: undefined,
     loaded: false,
     loading: false,
     busy: false,
@@ -46,15 +50,22 @@ export function createInitialSecretsStoreState(
   };
 }
 
+const requestDeadline = { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+
 async function refreshSnapshot(
   state: SecretsStoreState,
   client: GatewayBrowserClient,
 ): Promise<boolean> {
-  const result = await client.request<SecretsStoreListResult>("secrets.store.list", {});
+  const result = await client.request<SecretsStoreListResult>(
+    "secrets.store.list",
+    {},
+    requestDeadline,
+  );
   if (state.client !== client || !state.connected) {
     return false;
   }
   state.entries = result.entries;
+  state.ownerId = result.ownerId?.trim() || undefined;
   state.loaded = true;
   return true;
 }
@@ -65,6 +76,7 @@ export async function loadSecretsStore(state: SecretsStoreState): Promise<boolea
     return false;
   }
   state.loading = true;
+  state.ownerId = undefined;
   state.error = null;
   try {
     return await refreshSnapshot(state, client);
@@ -112,21 +124,24 @@ async function mutateAndReload(
       for (const entry of mutation.entries) {
         const reply = await client.request<SecretsStoreMutationResult>("secrets.store.set", entry);
         saved += 1;
+        state.loaded = false;
         warningCount = Math.max(warningCount, reply.warningCount ?? 0);
         await refreshSnapshot(state, client);
       }
     } else {
       result = await mutation(client);
+      state.loaded = false;
     }
   } catch (error) {
-    mutationError = bulk
-      ? new Error(
-          `${t("secretsStore.partial", {
-            saved: String(saved),
-            total: String(mutation.entries.length),
-          })} ${t("secretsStore.partialFailure", { error: formatUiError(error) })}`,
-        )
-      : error;
+    mutationError =
+      bulk && saved < mutation.entries.length
+        ? new Error(
+            `${t("secretsStore.partial", {
+              saved: String(saved),
+              total: String(mutation.entries.length),
+            })} ${t("secretsStore.partialFailure", { error: formatUiError(error) })}`,
+          )
+        : error;
   }
   try {
     if (!bulk || mutationError) {
@@ -140,7 +155,7 @@ async function mutateAndReload(
       state.error = mutationError ? formatUiError(mutationError) : null;
     }
   }
-  return mutationError ? null : bulk ? { saved, warningCount } : result;
+  return bulk ? (saved === mutation.entries.length ? { saved, warningCount } : null) : result;
 }
 
 export function setSecretsStoreEntry(
@@ -159,6 +174,23 @@ export function setSecretsStoreEntry(
         : {}),
     }),
   );
+}
+
+export function updateSecretsStoreAllowedHosts(
+  state: SecretsStoreState,
+  params: Omit<SecretsStoreAllowedHostsParams, "allowedHosts"> & { allowedHosts: string },
+): Promise<SecretsStoreMutationResult | null> {
+  return mutateAndReload(state, (client) => {
+    state.ownerId = undefined;
+    return client.request<SecretsStoreMutationResult>(
+      "secrets.store.allowedHosts",
+      {
+        ...params,
+        allowedHosts: [...new Set(params.allowedHosts.split(/[\s,]+/u).filter(Boolean))],
+      },
+      requestDeadline,
+    );
+  });
 }
 
 export function deleteSecretsStoreEntry(

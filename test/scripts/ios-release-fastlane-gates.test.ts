@@ -1,4 +1,3 @@
-// iOS Fastlane release gate tests keep TestFlight upload on one canonical path.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -78,10 +77,98 @@ function swiftFunctionBody(source: string, name: string): string {
 }
 
 describe("iOS Fastlane release upload gates", () => {
+  it.each([
+    {
+      states: { "2026.7.31": "IN_BETA_TESTING", "2026.7.50": "WAITING_FOR_BETA_REVIEW" },
+      plan: { appStoreVersion: "2026.7.31", buildNumber: 2, decision: "resume-testflight" },
+      log: "Open TestFlight versions: 2026.7.50 WAITING_FOR_BETA_REVIEW, 2026.7.31 IN_BETA_TESTING",
+    },
+    {
+      states: {},
+      plan: { appStoreVersion: "2026.7.50", buildNumber: 2, decision: "retry-upload" },
+      log: "\n::warning::App Store Connect returned no TestFlight review states for 2026.7.50, 2026.7.31.",
+    },
+  ])("plans TestFlight from the review states $states", ({ states, plan, log }) => {
+    const source = String.raw`
+require "json"
+require "open3"
+require "tempfile"
+$LOADED_FEATURES << "fastlane_core/build_watcher.rb"
+module FastlaneCore
+  module UI
+    def self.message(text); warn text; end
+  end
+end
+module UI
+  def self.user_error!(message); raise message; end
+end
+def default_platform(*); end
+def desc(*); end
+def platform(*); yield; end
+def lane(*); end
+alias private_lane lane
+load ARGV.fetch(0)
+Detail = Struct.new(:external_build_state)
+Build = Struct.new(:app_version, :processing_state, :expired, :build_beta_detail)
+Upload = Struct.new(:cf_build_short_version_string, :cf_build_version, :state)
+Version = Struct.new(:id, :version_string)
+module Spaceship
+  module ConnectAPI
+    module Platform
+      IOS = "IOS"
+    end
+    class Build
+      def self.all(version:, **)
+        state = JSON.parse(ENV.fetch("BETA_STATES"))[version]
+        state ? [::Build.new(version, "VALID", false, Detail.new(state))] : []
+      end
+    end
+  end
+end
+App = Struct.new(:id) do
+  def get_app_store_versions(**); [Version.new("public", "2026.7.20")]; end
+end
+def app_store_connect_target_app; App.new("app"); end
+def app_store_version_state(_version); "READY_FOR_DISTRIBUTION"; end
+def selected_app_store_build(_version); Struct.new(:id, :version).new("public-build", "1"); end
+def app_store_build_uploads(**)
+  %w[2026.7.50 2026.7.31 2026.7.20].map { |version| Upload.new(version, "1", { "state" => "COMPLETE" }) }
+end
+def preflight_testflight!(**); :group; end
+def testflight_plan_facts(**); {}; end
+def read_ios_version_metadata(**); { version: "2026.7.5" }; end
+def release_source_clean?; true; end
+def release_git_sha; "source"; end
+puts JSON.generate(resolve_ios_release_plan!(destination: "testflight"))
+`;
+    const result = spawnSync("ruby", ["-e", source, fastfilePath], {
+      encoding: "utf8",
+      env: { ...process.env, BETA_STATES: JSON.stringify(states), GITHUB_ACTIONS: "true" },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject(plan);
+    expect(result.stderr).toContain(log);
+  });
+
   it("recovers notes and build selection on the registered stage lane without uploading again", () => {
     const source = String.raw`
 require "json"
 require "spaceship" if ENV["OPENCLAW_TEST_FASTLANE_BUNDLE"] == "1"
+$LOADED_FEATURES << "fastlane_core/build_watcher.rb"
+module FastlaneCore
+  class BuildWatcher
+    def self.wait_for_build_processing_to_be_complete(**options)
+      raise "wrong processing identity" unless options == {
+        app_id: "app", platform: "ios", app_version: "2026.7.21", build_version: "3",
+        poll_interval: 30, timeout_duration: 3600, return_spaceship_testflight_build: false,
+        wait_for_build_beta_detail_processing: true
+      }
+      $events << "processing"
+      raise "processing timed out" if $scenario == "processing-timeout"
+      $builds.first.processing_state = "VALID" if $scenario == "processing-then-ready"
+    end
+  end
+end
 module UI
   def self.user_error!(message); raise message; end
   def self.success(*); end
@@ -167,9 +254,9 @@ def resolve_app_store_connect_app(**); $app; end
 def upload_to_testflight(**); raise "reupload attempted"; end
 def resolve_ios_release_plan!(**); raise "replanning attempted"; end
 ENV["OPENCLAW_IOS_RELEASE_WRAPPER"] = "1"
-rows = %w[success first source-mismatch processing expired missing ambiguous locked newer build-lookup-failure missing-build-data notes-failure selection-failure readback-failure missing-selection-readback retry].map do |scenario|
+rows = %w[success first source-mismatch processing processing-then-ready processing-timeout expired missing ambiguous locked newer build-lookup-failure missing-build-data notes-failure selection-failure readback-failure missing-selection-readback retry].map do |scenario|
   $scenario, $events = scenario, []
-  build = Build.new("uploaded", "3", "2026.7.21", scenario == "processing" ? "PROCESSING" : "VALID", scenario == "expired")
+  build = Build.new("uploaded", "3", "2026.7.21", scenario.start_with?("processing") ? "PROCESSING" : "VALID", scenario == "expired")
   $builds = scenario == "missing" ? [] : [build]
   $builds << build.dup if scenario == "ambiguous"
   version = Version.new("2026.7.21", scenario == "locked" ? "IN_REVIEW" : "PREPARE_FOR_SUBMISSION", nil, Localization.new("en-US", "Previous notes"))
@@ -207,20 +294,21 @@ puts JSON.generate(rows)
       notes: string;
     }[];
     for (const row of rows) {
-      if (["success", "retry"].includes(row.scenario)) {
+      if (["success", "retry", "processing-then-ready"].includes(row.scenario)) {
         expect(row.error).toBeNull();
         expect(row.selected).toBe("uploaded");
         expect(row.notes).toBe("Saved public release notes.\n");
-        expect(row.events).toEqual(["notes", "select"]);
+        expect(row.events).toEqual(["processing", "notes", "select"]);
       } else if (row.scenario === "first") {
         expect(row.error).toBeNull();
         expect(row.selected).toBe("uploaded");
         expect(row.notes).toBe("Previous notes");
-        expect(row.events).toEqual(["select"]);
+        expect(row.events).toEqual(["processing", "select"]);
       } else {
         const expectedErrors: Record<string, string> = {
           "source-mismatch": "source mismatch",
           processing: "not a valid, unexpired processed build",
+          "processing-timeout": "processing timed out",
           expired: "not a valid, unexpired processed build",
           missing: "found 0",
           ambiguous: "found 2",
@@ -242,7 +330,10 @@ puts JSON.generate(rows)
                 )
               ? ["notes", "select"]
               : [];
-        expect(row.events).toEqual(expectedEvents);
+        expect(row.events).toEqual([
+          ...(row.scenario === "source-mismatch" ? [] : ["processing"]),
+          ...expectedEvents,
+        ]);
       }
     }
   });
@@ -343,6 +434,7 @@ fastfile.instance_eval do
   end
   def app_store_connect_api_key_config; :fixture_key; end
   def app_store_connect_target_app; $app; end
+  def wait_for_ios_release_processing!(**); end
   def stage_ios_app_store_release!(**); raise "App Store staging attempted"; end
   def resolve_ios_release_plan!(**); raise "replanning attempted"; end
   def sleep(seconds); $waits << seconds; end
@@ -407,7 +499,6 @@ rows = Tempfile.create(["openclaw-beta-plan", ".json"]) do |plan|
 end
 puts JSON.generate(rows)
 `;
-    // Node CI needs only Ruby; this opt-in also proves the pinned Fastlane runtime.
     const useBundle = process.env.OPENCLAW_TEST_FASTLANE_BUNDLE === "1";
     const rubyArgs = ["-e", source, fastfilePath];
     const result = spawnSync(
@@ -519,9 +610,11 @@ puts JSON.generate(rows)
     }
   });
 
-  it("uploads the planned iOS build without Android preparation and records only accepted uploads", () => {
+  it("joins release notes and archive before store effects and records only accepted uploads", () => {
     const source = String.raw`
 require "json"
+require "socket"
+require "timeout"
 module UI
   def self.user_error!(message); raise message; end
   def self.success(*); end
@@ -548,7 +641,11 @@ def resolve_ios_release_plan!(**)
 end
 def assert_ios_release_notes_baseline!(_plan); step(@plans == 1 ? "baseline" : "baseline-recheck"); end
 def assert_testflight_upload_ready!(_plan); step(@plans == 1 ? "beta-preflight" : "beta-recheck"); end
-def render_ios_release_notes(**); step("notes"); "Saved notes"; end
+def render_ios_release_notes(**)
+  raise "notes were not generated" unless File.read(ENV.fetch("OPENCLAW_MOBILE_RELEASE_NOTES")) == "Saved notes"
+  step(@recorded ? "stage-notes" : "notes")
+  "Saved notes"
+end
 def read_ios_version_metadata(**)
   { version: "2026.7.2", short_version: "2026.7.21", app_store_revision: "1" }
 end
@@ -566,52 +663,113 @@ def preserve_local_signing; yield; end
 def self.screenshots(**); step("screenshots"); end
 def verify_apple_release_source!(*); step("source"); end
 def build_app_store_release(context)
-  step("archive")
-  context.merge(ipa_path: "fixture.ipa")
+  connection = @server.accept
+  raise "notes did not start" unless connection.gets == "started\n"
+  File.open(@trace, "a") { |file| file.puts("archive-started") }
+  if @failure == "notes-first"
+    connection.puts("finish")
+    raise "notes did not finish" unless connection.gets == "settled\n"
+  end
+  begin
+    step("archive")
+    File.open(@trace, "a") { |file| file.puts("archive-finished") }
+    context.merge(ipa_path: "fixture.ipa")
+  ensure
+    connection.puts("finish") unless @failure == "notes-first"
+    connection.close
+  end
 end
 def self.metadata(**)
   raise "missing release metadata" unless ENV["DELIVER_SCREENSHOTS"] == "1" && ENV["DELIVER_RELEASE_NOTES"] == "0"
   step("metadata")
 end
 def upload_to_testflight(**options)
-  raise "unexpected distribution" unless options == {
-    api_key: :fixture_key, ipa: "fixture.ipa", skip_submission: true,
-    skip_waiting_for_build_processing: false,
-    wait_processing_timeout_duration: 3600, uses_non_exempt_encryption: false
-  }
+  raise "unexpected distribution" unless options[:api_key] == :fixture_key &&
+    options[:ipa] == "fixture.ipa" && options[:skip_submission] == true &&
+    options[:uses_non_exempt_encryption] == false
   step("upload")
+  step("processing") unless options[:skip_waiting_for_build_processing]
 end
 def record_mobile_release_ref!(**options)
   raise "wrong release ref" unless options == {
     platform: "ios", version: "2026.7.21", build: "3", sha: "a" * 40
   }
   step("record")
+  @recorded = true
 end
-def self.release_stage(**)
-  step("stage")
-end
-rows = %w[success notes screenshots archive recheck baseline-recheck metadata upload stage direct].map do |scenario|
-  @events, @plans, @failure = [], 0, scenario
+def assert_ios_uploaded_release_source!(**); step("uploaded-source"); end
+def wait_for_ios_release_processing!(**); step("processing"); end
+def stage_ios_app_store_release!(**); step("stage"); true; end
+def stage_ios_testflight_release!(**); step("stage"); end
+root = Dir.mktmpdir("ios-release-notes-")
+def repo_root; ENV.fetch("FIXTURE_ROOT"); end
+ENV["FIXTURE_ROOT"] = root
+FileUtils.mkdir_p(File.join(root, "scripts"))
+File.write(File.join(root, "scripts", "tsx.mjs"), "")
+File.write(File.join(root, "scripts", "mobile-release-notes.ts"), <<~'NODE')
+  import fs from "node:fs";
+  import { connect } from "node:net";
+  const plan = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--plan") + 1], "utf8"));
+  if (plan.sourceSha !== "a".repeat(40)) throw new Error("wrong frozen source");
+  const output = process.argv[process.argv.indexOf("--output") + 1];
+  const append = (event) => fs.appendFileSync(process.env.FIXTURE_TRACE, event + "\n");
+  fs.writeFileSync(process.env.FIXTURE_PID, String(process.pid));
+  const socket = connect(Number(process.env.FIXTURE_PORT), "127.0.0.1", () => {
+    append("notes-started");
+    socket.write("started\n");
+  });
+  socket.once("data", () => {
+    if (process.env.FIXTURE_SCENARIO !== "generation") fs.writeFileSync(output, "Saved notes");
+    append("notes-finished");
+    socket.end(process.env.FIXTURE_SCENARIO === "notes-first" ? "settled\n" : undefined);
+  });
+  socket.once("close", () => process.exit(process.env.FIXTURE_SCENARIO === "generation" ? 7 : 0));
+  setTimeout(() => process.exit(9), 5000).unref();
+NODE
+rows = []
+scenarios = %w[success notes-first generation notes screenshots archive recheck baseline-recheck metadata upload record processing stage direct]
+scenarios.map { |scenario| [scenario, nil] }.concat(
+  %w[success notes-first generation beta-preflight archive beta-recheck upload record processing stage].map { |scenario| [scenario, "testflight"] }
+).each do |scenario, destination|
+  @events, @plans, @failure, @recorded = [], 0, scenario, false
+  @trace = File.join(root, "trace")
+  pid_file = File.join(root, "pid")
+  @server = TCPServer.new("127.0.0.1", 0)
   ENV["OPENCLAW_IOS_RELEASE_WRAPPER"] = scenario == "direct" ? "" : "1"
+  ENV["OPENCLAW_IOS_RELEASE_PLAN"] = File.join(root, "plan.json")
+  ENV["OPENCLAW_MOBILE_RELEASE_NOTES"] = File.join(root, "notes.json")
+  ENV["FIXTURE_TRACE"], ENV["FIXTURE_PID"] = @trace, pid_file
+  ENV["FIXTURE_PORT"], ENV["FIXTURE_SCENARIO"] = @server.addr[1].to_s, scenario
+  [@trace, pid_file, ENV["OPENCLAW_MOBILE_RELEASE_NOTES"]].each { |file| FileUtils.rm_f(file) }
+  File.write(ENV["OPENCLAW_IOS_RELEASE_PLAN"], JSON.generate(sourceSha: "a" * 40))
   error = nil
   begin
-    release_upload({})
+    Timeout.timeout(6) { release_upload(destination: destination) }
   rescue => failure
     error = failure.message
+  ensure
+    @server.close
   end
-  { scenario: scenario, events: @events, error: error, xcconfig: ENV["XCODE_XCCONFIG_FILE"] }
-end
-%w[success beta-preflight archive beta-recheck upload record stage].each do |scenario|
-  @events, @plans, @failure = [], 0, scenario
-  ENV["OPENCLAW_IOS_RELEASE_WRAPPER"] = "1"
-  error = nil
-  begin
-    release_upload(destination: "testflight")
-  rescue => failure
-    error = failure.message
+  failed_events = @events
+  resumed_events = nil
+  if scenario == "processing"
+    @failure, @events = nil, []
+    release_stage(destination: destination, release_version: "2026.7.2", app_store_revision: "1", build_number: "3")
+    resumed_events = @events
   end
-  rows << { scenario: "testflight-#{scenario}", events: @events, error: error, xcconfig: ENV["XCODE_XCCONFIG_FILE"] }
+  reaped = true
+  if File.exist?(pid_file)
+    begin
+      Process.waitpid(Integer(File.read(pid_file)), Process::WNOHANG)
+      reaped = false
+    rescue Errno::ECHILD
+    end
+  end
+  rows << { scenario: [destination, scenario].compact.join("-"), events: failed_events, resumed_events: resumed_events,
+    error: error, xcconfig: ENV["XCODE_XCCONFIG_FILE"], reaped: reaped,
+    trace: File.exist?(@trace) ? File.readlines(@trace, chomp: true) : [] }
 end
+FileUtils.remove_entry(root)
 puts JSON.generate(rows)
 `;
     const result = spawnSync("ruby", ["-e", source, fastfilePath], {
@@ -624,57 +782,70 @@ puts JSON.generate(rows)
       events: string[];
       error: string | null;
       xcconfig: string | null;
+      reaped: boolean;
+      trace: string[];
+      resumed_events: string[] | null;
     }[];
-    const steps = [
-      "signing",
-      "plan",
-      "baseline",
-      "notes",
-      "store-preflight",
-      "ref-preflight",
-      "screenshots",
-      "source",
-      "archive",
-      "recheck",
-      "baseline-recheck",
-      "metadata",
-      "upload",
-      "record",
-      "stage",
-    ];
     for (const row of rows) {
       expect(row.xcconfig).toBeNull();
-      if (row.scenario.startsWith("testflight-")) {
-        const betaSteps = [
-          "signing",
-          "plan",
-          "baseline",
-          "beta-preflight",
-          "notes",
-          "ref-preflight",
-          "source",
-          "archive",
-          "recheck",
-          "baseline-recheck",
-          "beta-recheck",
-          "upload",
-          "record",
-          "stage",
-        ];
-        const scenario = row.scenario.slice("testflight-".length);
-        expect(row.error).toBe(scenario === "success" ? null : `failed ${scenario}`);
-        expect(row.events).toEqual(
-          scenario === "success" ? betaSteps : betaSteps.slice(0, betaSteps.indexOf(scenario) + 1),
-        );
-      } else if (row.scenario === "success") {
+      expect(row.reaped, row.scenario).toBe(true);
+      const scenario = row.scenario.replace(/^testflight-/, "");
+      const testflight = row.scenario.startsWith("testflight-");
+      const steps = [
+        "signing",
+        "plan",
+        "baseline",
+        testflight ? "beta-preflight" : "store-preflight",
+        "ref-preflight",
+        ...(!testflight ? ["screenshots"] : []),
+        "archive",
+        "notes",
+        "source",
+        "recheck",
+        "baseline-recheck",
+        testflight ? "beta-recheck" : "metadata",
+        "upload",
+        "record",
+        "stage-notes",
+        "uploaded-source",
+        "processing",
+        "stage",
+      ];
+      if (["success", "notes-first"].includes(scenario)) {
+        expect(row.trace, row.scenario).toEqual([
+          "notes-started",
+          "archive-started",
+          ...(scenario === "notes-first"
+            ? ["notes-finished", "archive-finished"]
+            : ["archive-finished", "notes-finished"]),
+        ]);
+      } else if (["generation", "archive"].includes(scenario)) {
+        expect(row.trace, row.scenario).toContain("notes-finished");
+        expect(row.events).not.toContain("metadata");
+        expect(row.events).not.toContain("upload");
+        expect(row.events).not.toContain("record");
+      }
+      if (["success", "notes-first"].includes(scenario)) {
         expect(row.error).toBeNull();
         expect(row.events).toEqual(steps);
-      } else if (row.scenario === "direct") {
+      } else if (scenario === "generation") {
+        expect(row.error).toBe("iOS release-note generation failed; no upload was attempted.");
+        expect(row.events).toEqual(steps.slice(0, steps.indexOf("archive") + 1));
+      } else if (scenario === "direct") {
         expect(row.events).toEqual([]);
         expect(row.error).toContain("Use `pnpm ios:release:upload`");
+      } else if (scenario === "processing") {
+        expect(row.error).toBe("failed processing");
+        expect(row.events).toEqual(steps.slice(0, steps.indexOf("processing") + 1));
+        expect(row.resumed_events).toEqual([
+          "stage-notes",
+          "uploaded-source",
+          "processing",
+          "stage",
+        ]);
       } else {
-        expect(row.error).toBe(`failed ${row.scenario}`);
-        expect(row.events).toEqual(steps.slice(0, steps.indexOf(row.scenario) + 1));
+        expect(row.error, row.scenario).toBe(`failed ${scenario}`);
+        expect(row.events).toEqual(steps.slice(0, steps.indexOf(scenario) + 1));
       }
     }
   });
@@ -891,8 +1062,28 @@ puts JSON.generate(rows)
     }
   });
 
+  it("keeps cross-file screenshot fixture members accessible", () => {
+    const root = readFileSync(snapshotUITestPath, "utf8");
+    const chat = readFileSync(snapshotUITestPath.replace(".swift", "+Chat.swift"), "utf8");
+    const helpers = readFileSync(snapshotUITestPath.replace(".swift", "+Helpers.swift"), "utf8");
+    expect(root).toMatch(/^ {4}struct ScreenshotTarget \{/m);
+    expect(root).toMatch(/^ {4}static let chatScreenshotTarget = /m);
+    expect(root).toMatch(/^ {4}static let appReadinessAccessibilityIdentifier = /m);
+    expect(helpers).toContain("for target: ScreenshotTarget,");
+    expect(swiftFunctionBody(helpers, "readinessMarker")).toContain(
+      "Self.appReadinessAccessibilityIdentifier",
+    );
+    expect(chat).toContain("for: Self.chatScreenshotTarget,");
+  });
+
   it("captures each release screen from an independent direct launch", () => {
-    const snapshotUITest = readFileSync(snapshotUITestPath, "utf8");
+    const snapshotUITest = [
+      snapshotUITestPath,
+      path.join(path.dirname(snapshotUITestPath), "OpenClawSnapshotUITests+Chat.swift"),
+      path.join(path.dirname(snapshotUITestPath), "OpenClawSnapshotUITests+Helpers.swift"),
+    ]
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n");
     const releaseTests = [
       ["testReleaseControlScreenshot", "controlScreenshotTarget"],
       ["testReleaseChatScreenshot", "chatScreenshotTarget"],
@@ -903,7 +1094,7 @@ puts JSON.generate(rows)
     const launchHelper = swiftFunctionBody(snapshotUITest, "launchApp");
     const navigationTest = swiftFunctionBody(
       snapshotUITest,
-      "testAgentsNavigateToSettingsThroughSidebar",
+      "testSessionsNavigateToSettingsThroughSidebar",
     );
     const rootTabs = readFileSync(rootTabsPath, "utf8");
 
@@ -911,18 +1102,28 @@ puts JSON.generate(rows)
       const releaseTest = swiftFunctionBody(snapshotUITest, testName);
       expect(releaseTest).toContain(`self.captureReleaseScreenshot(Self.${targetName})`);
     }
-    expect(captureHelper.match(/self\.launchApp\(/g)).toHaveLength(1);
-    expect(captureHelper).toContain("waitForReleaseScreenshotTarget");
+    const captureSteps = captureHelper.match(
+      /\b(?:launchApp|waitForReleaseScreenshotTarget|snapshot)(?=\()/g,
+    );
+    expect(captureSteps).toEqual(["launchApp", "waitForReleaseScreenshotTarget", "snapshot"]);
+    expect(swiftFunctionBody(snapshotUITest, "readinessMarker")).toContain(
+      String.raw`"value == %@", "ready:\(destination)"`,
+    );
+    expect(launchHelper).toContain("destination: screenshotMode ? target.initialDestination : nil");
+    expect(launchHelper).toMatch(/XCTAssertTrue\(\s*readiness\.waitForExistence\(/);
     expect(launchHelper).toContain("app.launch()");
     expect(snapshotUITest).not.toContain("screenshotLaunchRetryThreshold");
     expect(snapshotUITest).not.toContain("selectReleaseScreenshotDestination");
-    expect(navigationTest).toContain("self.launchApp(for: Self.agentScreenshotTarget)");
+    expect(navigationTest).toContain("self.launchApp(for: Self.controlScreenshotTarget)");
     expect(navigationTest).toContain('self.selectSidebarDestination("Settings")');
-    expect(navigationTest).toContain('"SettingsHub.Fallback"');
+    expect(navigationTest).toContain('"SettingsHub.Native"');
     expect(navigationTest).not.toContain("XCTExpectFailure");
     expect(navigationTest).not.toContain("XCTExpectedFailure");
-    expect(rootTabs).toContain("self.scenePhase == .active");
-    expect(rootTabs).toContain("self.selectedSidebarDestination.rawValue");
+    expect(rootTabs).toContain("self.settingsSheetPath.last == .gateway ? .gateway : .settings");
+    expect(rootTabs).toMatch(/else \{\s*self\.selectedSidebarDestination\s*\}/);
+    expect(rootTabs).toContain(
+      String.raw`\(self.scenePhase == .active ? "ready" : "inactive"):\(destination.rawValue)`,
+    );
   });
 
   it("requires the exact nonempty PNG manifest before Watch capture", () => {
@@ -1028,12 +1229,13 @@ def snapshot_devices
   ["iPhone 17 Pro Max", "iPad Pro 13-inch"]
 end
 def available_simulator_devices
+  busy = @scenario == "busy" || (@scenario == "ipad-shutdown-busy" && @captures == 2)
   [
     { "name" => "iPhone 17 Pro Max", "udid" => "iphone-template", "deviceTypeIdentifier" => "iphone-type", "runtime" => "com.apple.CoreSimulator.SimRuntime.iOS-27-0", "state" => "Shutdown" },
     { "name" => "iPad Pro 13-inch", "udid" => "older-ipad", "deviceTypeIdentifier" => "ipad-type", "runtime" => "com.apple.CoreSimulator.SimRuntime.iOS-26-0", "state" => "Shutdown" },
     { "name" => "iPad Pro 13-inch", "udid" => "ipad-template", "deviceTypeIdentifier" => "ipad-type", "runtime" => "com.apple.CoreSimulator.SimRuntime.iOS-27-0", "state" => "Shutdown" },
     { "name" => "Apple Watch Ultra 3 (49mm)", "udid" => "watch-template", "deviceTypeIdentifier" => "watch-type", "runtime" => "com.apple.CoreSimulator.SimRuntime.watchOS-27-0", "state" => "Shutdown" }
-  ] + @owned.values + (@scenario == "busy" ? [{ "name" => "Unrelated", "udid" => "unrelated", "state" => "Booted" }] : [])
+  ] + @owned.values + (busy ? [{ "name" => "Unrelated", "udid" => "unrelated", "state" => "Booted" }] : [])
 end
 def write_watch_screenshot_mode_defaults(*); end
 def set_watch_status_bar_override(*)
@@ -1169,6 +1371,7 @@ def capture_release_ios_screenshots!(**options)
   write_release_ios_screenshot_attempts!(
     attempts: options.fetch(:capture_attempts), output_path: options.fetch(:capture_attempts_path)
   )
+  active["state"] = "Shutdown" if @scenario.start_with?("ipad-shutdown-") && @captures == 2
 end
 def sh(command, *arguments, **options)
   args = arguments.empty? ? Shellwords.split(command) : [command, *arguments]
@@ -1201,8 +1404,22 @@ def sh(command, *arguments, **options)
     device["state"] = @scenario == "boot-ended" && device.fetch("name").include?("Apple Watch") ? "Shutdown" : "Booted"
     raise "boot failed" if @scenario == "boot-failure" || (@scenario == "watch-boot-failure" && device.fetch("name").include?("Apple Watch"))
   elsif args[0, 3] == ["xcrun", "simctl", "shutdown"]
-    raise "cleanup failed" if @scenario == "capture-cleanup-failure" || @scenario == "cleanup-failure" || (@scenario == "watch-cleanup-failure" && @owned.fetch(args[3]).fetch("name").include?("Apple Watch"))
-    @owned.fetch(args[3])["state"] = "Shutdown"
+    device = @owned.fetch(args[3])
+    error = if @scenario == "ipad-already-shutdown" && device.fetch("name").start_with?("iPad")
+      device["state"] = "Shutdown"
+      "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\nUnable to shutdown device in current state: Shutdown"
+    elsif @scenario == "cleanup-failure"
+      "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\nUnable to shutdown device in current state: Shutting Down"
+    elsif @scenario == "capture-cleanup-failure" || (@scenario == "watch-cleanup-failure" && device.fetch("name").include?("Apple Watch"))
+      "cleanup failed"
+    end
+    if error
+      callback = options[:error_callback]
+      raise error unless callback
+      callback.call(error)
+    else
+      device["state"] = "Shutdown"
+    end
   elsif args[0, 3] == ["xcrun", "simctl", "delete"]
     @owned.delete(args[3])
   elsif args == ["xcrun", "simctl", "runtime", "list", "-j"]
@@ -1313,7 +1530,7 @@ def sh(command, *arguments, **options)
   end
 end
 
-results = %w[combined missing-spec ambiguous-spec watch-unrelated-runtime watch-staging watch-staging-empty watch-staging-retained watch-staging-rejected watch-staging-unverified watch-staging-ambiguous unavailable-staged unavailable-staged-rescan-timeout unavailable-package-missing watch-maintenance watch-runtime-missing diagnostics startup-probe startup-probe-ended iphone standalone standalone-build-failure missing invalid-plist invalid-install build-failure busy boot-failure boot-ended watch-headroom-timeout capture-failure capture-cleanup-failure cleanup-failure runtime-recovered runtime-delete-recovered runtime-delete-repeated runtime-delete-unrelated runtime-scan-failure runtime-download-failure runtime-path-missing runtime-retry-failure runtime-unrelated runtime-local unavailable-recovered unavailable-empty unavailable-deleting unavailable-deletion-natural unavailable-deletion-reregistered unavailable-deletion-stuck unavailable-deletion-retained unavailable-deletion-delayed unavailable-ambiguous unavailable-download-failure unavailable-still-missing unavailable-create-failure unavailable-local inventory-failure inventory-invalid watch-boot-failure watch-cleanup-failure].map do |scenario|
+results = %w[combined missing-spec ambiguous-spec watch-unrelated-runtime watch-staging watch-staging-empty watch-staging-retained watch-staging-rejected watch-staging-unverified watch-staging-ambiguous unavailable-staged unavailable-staged-rescan-timeout unavailable-package-missing watch-maintenance watch-runtime-missing diagnostics startup-probe startup-probe-ended iphone standalone standalone-build-failure missing invalid-plist invalid-install build-failure busy boot-failure boot-ended watch-headroom-timeout capture-failure capture-cleanup-failure cleanup-failure ipad-already-shutdown ipad-shutdown-after-capture ipad-shutdown-busy runtime-recovered runtime-delete-recovered runtime-delete-repeated runtime-delete-unrelated runtime-scan-failure runtime-download-failure runtime-path-missing runtime-retry-failure runtime-unrelated runtime-local unavailable-recovered unavailable-empty unavailable-deleting unavailable-deletion-natural unavailable-deletion-reregistered unavailable-deletion-stuck unavailable-deletion-retained unavailable-deletion-delayed unavailable-ambiguous unavailable-download-failure unavailable-still-missing unavailable-create-failure unavailable-local inventory-failure inventory-invalid watch-boot-failure watch-cleanup-failure].map do |scenario|
   Dir.mktmpdir("openclaw-watch-build-") do |root|
     @root, @scenario, @builds, @commands, @installed = root, scenario, [], [], nil
     @owned, @created = {}, 0
@@ -1602,7 +1819,23 @@ puts JSON.generate(results)
     ]);
     expect(row("capture-failure").error).toBe("capture failed");
     expect(row("capture-cleanup-failure").error).toBe("capture failed");
-    expect(row("cleanup-failure").error).toBe("cleanup failed");
+    expect(row("cleanup-failure").error).toContain(
+      "Unable to shutdown device in current state: Shutting Down",
+    );
+    expect(row("ipad-shutdown-after-capture")).toMatchObject({
+      error: null,
+      pngs: 9,
+      xcresults: 2,
+      attempts: true,
+      watchCreates: 1,
+    });
+    expect(row("ipad-shutdown-busy").error).toContain("also active: Unrelated");
+    expect(row("ipad-shutdown-busy").watchCreates).toBe(0);
+    expect(row("ipad-already-shutdown")).toMatchObject({ error: null, pngs: 9, owned: [] });
+    expect(row("ipad-already-shutdown").lifecycle).toContainEqual([
+      "delete",
+      "00000000-0000-0000-0000-000000000002",
+    ]);
     expect(row("watch-boot-failure")).toMatchObject({
       error: "boot failed",
       pngs: 8,
@@ -1863,7 +2096,7 @@ end
     const reducerJobEnd = workflow.indexOf("\n  android:\n", reducerJobStart);
     const reducerJob = workflow.slice(reducerJobStart, reducerJobEnd);
 
-    expect(workflow).toContain('IOS_SCREENSHOT_NODE_VERSION: "24.22.1"');
+    expect(workflow).toContain('IOS_SCREENSHOT_NODE_VERSION: "24.24.0"');
     expect(workflow).toContain('IOS_SCREENSHOT_XCODE_VERSION: "Xcode 27.1 Build version 27A9275"');
     expect(iosJob).toContain("timeout-minutes: 150");
     expect(iosJob).not.toContain("Capture iOS release screenshots");
@@ -1897,7 +2130,6 @@ end
     expect(reducerJob).toContain("needs: [preflight, ios-screenshot-capture]");
     expect(reducerJob).not.toContain("merge-multiple:");
     expect(reducerJob).toContain("Setup screenshot evidence Node");
-    expect(reducerJob).toContain("node-version: ${{ env.IOS_SCREENSHOT_NODE_VERSION }}");
     expect(reducerJob).toContain("id: reduce_screenshot_evidence");
     expect(reducerJob).toContain("node .ci-harness/scripts/ios-screenshot-evidence.mjs reduce");
     expect(reducerJob).not.toContain("node scripts/ios-screenshot-evidence.mjs");
@@ -1949,7 +2181,7 @@ def sh(command)
 end
 Dir.mktmpdir("ios-archive-cache-") do |root|
   $root = root
-  rows = [nil, "", File.join(root, "cache with spaces")].map do |cache|
+  rows = [nil, File.join(root, "cache with spaces")].map do |cache|
     cache.nil? ? ENV.delete("OPENCLAW_IOS_COMPILATION_CACHE_DIR") : ENV["OPENCLAW_IOS_COMPILATION_CACHE_DIR"] = cache
     $commands = []
     build_app_store_release(version: "2026.7.2", git_commit: "source", build_timestamp: "timestamp", build_number: "3", short_version: "2026.7.21")

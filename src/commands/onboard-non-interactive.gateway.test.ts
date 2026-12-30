@@ -1,5 +1,3 @@
-// Non-interactive gateway onboarding tests cover local/remote setup, daemon install, and config writes.
-// Gateway credential storage and health probes share the gateway-health-auth suite.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -43,7 +41,7 @@ const localOptions = (stateDir: string) => ({
   ...localDefaults,
   workspace: path.join(stateDir, "openclaw"),
 });
-const setupLocal = (stateDir: string, opts: Partial<OnboardOptions> = {}, env = runtime) =>
+const setupLocal = (stateDir: string, opts: Partial<OnboardOptions>, env = runtime) =>
   runNonInteractiveSetup({ ...localOptions(stateDir), ...opts }, env);
 const makeAgents = () => ({ alpha: { model: "fixture/alpha" }, beta: { model: "fixture/beta" } });
 const routeBinding = (agentId: string, id: string) => ({
@@ -130,7 +128,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
           ? (JSON.parse(emitted) as { hints: string[] }).hints
           : emitted.split("\n");
         expect(hints.filter((hint) => hint.startsWith("Fix:"))).toEqual([
-          "Fix: start `openclaw gateway run`, re-run `openclaw onboard --install-daemon`, or use `openclaw onboard --skip-health`.",
+          "Fix: run `openclaw gateway run` or retry your command with `--install-daemon` or `--skip-health`. Omit `--reset`, `--reset-scope`, `--team`, `--skip-daemon`, and `--no-install-daemon`.",
         ]);
         if (json) {
           expect(JSON.parse(emitted)).toMatchObject({
@@ -203,7 +201,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
     });
   });
 
-  it("rejects concurrent onboarding runs sharing one state directory", async () => {
+  it("serializes setup writes and releases the plugin lease before Gateway startup", async () => {
     await withStateDir("state-concurrent-onboard-", async (stateDir) => {
       let releaseFirstSetup!: () => void;
       const firstSetupEntered = new Promise<void>((resolve) => {
@@ -214,10 +212,15 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
           });
         });
       });
+      const { hasPluginLifecycleLease } = await import("../plugins/plugin-lifecycle-lease.js");
+      installGatewayDaemonNonInteractiveMock.mockImplementationOnce(async () => {
+        expect(hasPluginLifecycleLease(), "Gateway Doctor needs the plugin lease").toBe(false);
+        return { installed: true };
+      });
       const options = localOptions(stateDir);
 
       try {
-        const first = runNonInteractiveSetup(options, runtime);
+        const first = runNonInteractiveSetup({ ...options, installDaemon: true }, runtime);
         await firstSetupEntered;
         const writesBeforeSecond = capturedReplaceConfigFileCalls.length;
         await expect(runNonInteractiveSetup(options, runtime)).rejects.toMatchObject({
@@ -229,6 +232,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
 
         releaseFirstSetup();
         await first;
+        expect(installGatewayDaemonNonInteractiveMock).toHaveBeenCalledOnce();
         await runNonInteractiveSetup(options, runtime);
         expect(configWritePluginLeaseDepths).toHaveLength(2);
         expect(configWritePluginLeaseDepths.every((depth) => depth > 0)).toBe(true);
@@ -443,7 +447,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
       );
 
       expect(log.mock.calls.flat().join("\n")).toMatch(
-        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*openclaw onboard --install-daemon[\s\S]*openclaw onboard --skip-health/,
+        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*retry your command with `--install-daemon` or `--skip-health`\.[^\n]*`--skip-daemon`, and `--no-install-daemon`\./,
       );
       expect(gatewayReachableState.mock).toHaveBeenCalledOnce();
       expect(waitForGatewayReachableMock).not.toHaveBeenCalled();
@@ -452,18 +456,23 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
 
   it("allows extended health checks for a managed Windows daemon", async () => {
     await withStateDir("state-local-daemon-health-", async (stateDir) => {
-      // Bootstrap shared/client state and runtime pins before spoofing daemon timing.
       const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
       openOpenClawStateDatabase({ env: process.env });
       const { initializeFreshDaemonRuntimePinMigration } =
         await import("../infra/state-migrations.daemon-runtime-pins.js");
       initializeFreshDaemonRuntimePinMigration(process.env);
       gatewayReachableState.mock = vi.fn(async () => ({ ok: true }));
+      using welcome = vi
+        .spyOn(await import("../gateway/call.js"), "callGatewayCli")
+        .mockResolvedValue({ sessionKey: null });
 
       await withMockedPlatform("win32", () =>
         runNonInteractiveSetup(createOnboardLocalDaemonOptions(stateDir), runtime),
       );
 
+      expect(welcome).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: "openclaw.setup.welcome" }),
+      );
       expect(healthCommandMock).toHaveBeenCalledWith(
         expect.objectContaining({ timeoutMs: 90_000 }),
         expect.anything(),
@@ -523,10 +532,6 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
     await withStateDir("state-local-daemon-health-exit-json-", async (stateDir) => {
       gatewayReachableState.mock = vi.fn(async () => ({ ok: true }));
       healthCommandMock.mockImplementationOnce(async (...args: unknown[]) => {
-        // healthCommand prints its reachable-gateway diagnostic before its
-        // CLI-style exit; the capture runtime must keep it off JSON stdout.
-        // importActual yields the ExitError instance the prod graph sees; the
-        // test file's static import can be a second class instance under Vitest.
         const { ExitError: RuntimeExitError } =
           await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
         const healthRuntime = args[1] as RuntimeEnv;

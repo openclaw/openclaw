@@ -16,8 +16,6 @@ export function createGitHubPublicationGitError(
     { ...result, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), error: undefined },
     { timeoutMs },
   ).message;
-  // These diagnostics reach receipt readers and recovery warnings. Sanitize
-  // complete details before truncation can remove a URL or credential prefix.
   const diagnostic = [
     reason,
     result.error ? formatErrorMessage(result.error, { includeCode: true }) : "",
@@ -34,5 +32,9 @@ export function createGitHubPublicationGitError(
     ).trim(),
     1_024,
   );
-  return new Error(`${failure} ${detail}`);
+  const guidance =
+    stage === "commit fetch" && result.termination === "timeout"
+      ? " Do not repeat the same full-history fetch. Open the PR in its base project's workspace so Git can reuse project history. For a standalone inspection, use a separate depth-limited clone; do not shallow the shared project store."
+      : "";
+  return new Error(`${failure} ${detail}${guidance}`);
 }

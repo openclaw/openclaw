@@ -9,19 +9,19 @@ import { captureSessionExecutionPolicy } from "../../config/sessions/session-ent
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
-import { assertActiveAgentRuntimeAuthority } from "./agent-runtime-authority.js";
 import type { CronCallerScope } from "./cron-caller-scope.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Retains creator-session facts and their live checks across the durable write. */
 export async function prepareCronCreatorSession(
   params: Pick<
     GatewayRequestHandlerOptions,
-    "context" | "client" | "sessionMutationCommitGuard" | "hasCurrentClientAuthority"
-  > & { callerScope: CronCallerScope | undefined; retainExecutionPolicy?: boolean },
+    "context" | "client" | "sessionMutationCommitGuard"
+  > & {
+    callerScope: CronCallerScope | undefined;
+    retainExecutionPolicy?: boolean;
+  },
 ) {
-  const { context, client, callerScope, sessionMutationCommitGuard, hasCurrentClientAuthority } =
-    params;
+  const { context, client, callerScope, sessionMutationCommitGuard } = params;
   const operatorActor = callerScope ? undefined : resolveOperatorSessionCreation(client).actor;
   const creatorConfig = context.getRuntimeConfig();
   const creatorStore = creatorConfig.session?.store;
@@ -33,11 +33,8 @@ export async function prepareCronCreatorSession(
     }
   };
   const assertCreatorReadCurrent = () => {
-    assertActiveAgentRuntimeAuthority(client, context, sessionMutationCommitGuard);
+    sessionMutationCommitGuard?.();
     assertCreatorStoreCurrent();
-    if (hasCurrentClientAuthority?.() === false) {
-      throw new TypeError("Gateway caller authority is no longer active.");
-    }
   };
   const creatorTarget = callerScope?.sessionKey
     ? await resolveGatewaySessionStoreTargetInWorker({
@@ -70,8 +67,6 @@ export async function prepareCronCreatorSession(
       )
     : undefined;
   const creatorSession = creator?.entry;
-  // Agent-tool clients own one exact signed session. Read that session's creator instead of
-  // reclassifying spawn context as the automation creator; params never carry this provenance.
   const actor = operatorActor ?? creatorSession?.createdActor;
   const actorId = normalizeOptionalString(actor?.id);
   const createdActor = actor ? { ...actor, ...(actorId ? { id: actorId } : {}) } : undefined;

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-node-args.mts";
+import { resolveNodeCompilerArgs } from "../../scripts/lib/vitest-node-args.mts";
 import {
   expectRetained,
   expectRecovery,
@@ -263,7 +263,6 @@ describePosix("native merge with exhausted GraphQL quota", () => {
     const f = restFixture({ mode: "unapplied" });
     const { previous } = retainIntent(f, 1);
     f.recover();
-    // Recovery starts with GraphQL; exhausted quota selects REST before dispatch.
     configureMerge(f, { mode: "success", asyncMergeStatus: "pending", quotaAt: "checks" });
 
     expectRecovery(f, previous);
@@ -419,7 +418,7 @@ describePosix("native merge with exhausted GraphQL quota", () => {
       restMergePayload: { sha: f.head, merge_method: "squash" },
     });
     expect(f.state().restMergePayload).not.toHaveProperty("commit_title");
-    expect(f.state().nodeArgs).toEqual(resolveVitestNodeArgs());
+    expect(f.state().nodeArgs).toEqual(resolveNodeCompilerArgs());
     const { calls } = f.state();
     expect(calls.filter((call) => call.includes("PUT"))).toHaveLength(1);
     expect(
@@ -832,8 +831,6 @@ describePosix("native merge with exhausted GraphQL quota", () => {
       const checkCalls = calls.filter((call) =>
         call.some((arg) => /\/check-(runs|suites)[/?]/.test(arg)),
       );
-      // A full native attempt may reread evidence, but request count must not
-      // grow as two subprocesses per suite (346 calls per observation).
       expect(checkCalls.length).toBeLessThan(40);
     },
   );

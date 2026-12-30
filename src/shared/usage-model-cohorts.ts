@@ -6,12 +6,13 @@ import {
   usageDailyModelIdentity,
   usageModelIdentity,
 } from "./usage-aggregates.js";
-import { buildUsageOverview, getSessionModels } from "./usage-overview.js";
+import { buildUsageOverview, getSessionModels, USAGE_FILTER_KEYS } from "./usage-overview.js";
 import { extractQueryTerms } from "./usage-query.js";
 import type {
   SessionUsageEntry,
   SessionsUsageAggregates,
   SessionsUsageOverview,
+  UsageFilterOptionCounts,
   UsageOverviewOptions,
   UsageOverviewSlice,
 } from "./usage-types.js";
@@ -25,21 +26,21 @@ type Cohort = {
   order: AggregateOrder;
 };
 
-/** Retained only by the existing scoped, revision-bound Usage snapshot cache. */
 export type UsageModelCohorts = {
   sessionCount: number;
   cohorts: Cohort[];
   filterOptions: SessionsUsageOverview["filterOptions"];
+  filterOptionCounts: UsageFilterOptionCounts;
 };
 
 export type UsageModelCohortQuery = {
   cohorts: Cohort[];
   filterOptions: SessionsUsageOverview["filterOptions"];
+  filterOptionCounts: UsageFilterOptionCounts;
   unfilteredSessionCount: number;
   order: AggregateOrder;
 };
 
-/** Whole-session cohorts make model alternatives disjoint, including multi-model sessions. */
 export function prepareUsageModelCohorts(
   rows: SessionUsageEntry[],
   dayBucket: UsageDailyBucket,
@@ -99,19 +100,35 @@ export function prepareUsageModelCohorts(
     model: [],
     tool: [],
   };
-  for (const key of ["agent", "channel", "provider", "model", "tool"] as const) {
+  const filterOptionCounts: UsageFilterOptionCounts = {
+    agent: {},
+    channel: {},
+    provider: {},
+    model: {},
+    tool: {},
+  };
+  for (const key of USAGE_FILTER_KEYS) {
     filterOptions[key] = [
       ...new Set(cohorts.flatMap(({ report }) => report.overview.filterOptions[key])),
     ].toSorted();
+    const counts = new Map<string, number>();
+    for (const { report } of cohorts) {
+      for (const [value, count] of Object.entries(
+        report.overview.filterOptionCounts?.[key] ?? {},
+      )) {
+        counts.set(value, (counts.get(value) ?? 0) + count);
+      }
+    }
+    filterOptionCounts[key] = Object.fromEntries(counts);
   }
   return {
     sessionCount: rows.length,
     cohorts,
     filterOptions,
+    filterOptionCounts,
   };
 }
 
-/** Other predicates and selections retain the existing general report path. */
 export function selectUsageModelCohorts(
   prepared: UsageModelCohorts,
   options: UsageOverviewOptions,
@@ -140,7 +157,6 @@ export function selectUsageModelCohorts(
       !values.length ||
       values.some((value) => cohort.models.some((model) => model.includes(value))),
   );
-  // Preserve input order before the stable table sort, including equal labels and costs.
   const indices = selected.flatMap((cohort) => cohort.indices).toSorted((a, b) => a - b);
   const order: AggregateOrder = new Map();
   for (const cohort of selected) {
@@ -152,12 +168,12 @@ export function selectUsageModelCohorts(
     cohorts: selected,
     indices,
     filterOptions: prepared.filterOptions,
+    filterOptionCounts: prepared.filterOptionCounts,
     unfilteredSessionCount: prepared.sessionCount,
     order,
   };
 }
 
-// Legacy missing-as-unknown groups and creator labels keep their first selected source.
 function restoreFirstMetadata(aggregates: SessionsUsageAggregates, query: UsageModelCohortQuery) {
   const models = new Map(
     aggregates.byModel.map((row) => [usageModelIdentity(row.provider, row.model), row]),
@@ -204,7 +220,6 @@ function restoreFirstMetadata(aggregates: SessionsUsageAggregates, query: UsageM
   }
 }
 
-/** The worker merges prepared buckets; no matching row's usage is aggregated again. */
 export function buildUsageModelCohortReport(
   query: UsageModelCohortQuery,
   options: UsageOverviewOptions,
@@ -233,7 +248,6 @@ export function buildUsageModelCohortReport(
   }
   const aggregates = accumulator.finish();
   restoreFirstMetadata(aggregates, query);
-  // Existing summaries resolve equal metric values by first source occurrence.
   const rank = (key: string) => query.order.get(key) ?? 0;
   const modelMetric = (a: { totals: { totalCost: number; totalTokens: number } }, b: typeof a) =>
     b.totals.totalCost - a.totals.totalCost || b.totals.totalTokens - a.totals.totalTokens;
@@ -271,6 +285,7 @@ export function buildUsageModelCohortReport(
   overview.selectedSessionCount = aggregates.sessionCount ?? 0;
   overview.unfilteredSessionCount = query.unfilteredSessionCount;
   overview.filterOptions = query.filterOptions;
+  overview.filterOptionCounts = query.filterOptionCounts;
   return {
     totals: accumulator.totals,
     aggregates,

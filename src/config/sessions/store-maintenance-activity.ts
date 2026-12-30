@@ -29,7 +29,6 @@ export function getSessionMaintenanceActivityAt(
 export function isSyntheticSessionMaintenanceKey(sessionKey: string): boolean {
   const parsed = parseAgentSessionKey(sessionKey);
   const rest = normalizeLowercaseStringOrEmpty(parsed?.rest ?? sessionKey);
-  // ACP bridge sessions use normal model dispatch, but remain synthetic and disposable.
   return (
     isGatewayModelRunSessionKey(sessionKey) ||
     isSubagentSessionKey(sessionKey) ||

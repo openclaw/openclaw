@@ -1,12 +1,13 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentQueueHandle } from "../../agents/embedded-agent-runner/runs.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { configureExecutionIdentityAdmissionSink } from "../../audit/execution-identity-admission.js";
@@ -35,6 +36,8 @@ import type {
   FallbackRunnerParams,
   EmbeddedAgentParams,
 } from "./agent-runner-execution.test-support.js";
+import { createTypingSignaler } from "./typing-mode.js";
+import { createTypingController } from "./typing.js";
 
 useBundledProviderPolicyArtifactsForTest(["openai", "anthropic"]);
 const {
@@ -155,7 +158,6 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
         abort: vi.fn(),
       };
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
-        // The native handle belongs to the turn already admitted by execution.
         setActiveEmbeddedRun(sessionId, handle, sessionKey);
         params.onDeferredLifecycleOwner?.({
           beginRetryWait: () => undefined,
@@ -164,7 +166,7 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
         });
         expect(params.onCompactionAccounting).toEqual(expect.any(Function));
         params.onCompactionAccounting?.(fact);
-        throw createAgentRunDirectAbortError();
+        throw createAgentRunDirectAbortError("rpc");
       });
 
       try {
@@ -176,7 +178,7 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
           sessionWriter: fact.target,
           compaction: { count, durable: [fact] },
         });
-        expect(onAgentRunTerminalOutcome).not.toHaveBeenCalled();
+        expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("aborted");
         expect(isSessionRunActive(sessionId)).toBe(false);
         const terminals = terminalEvents(result.runId);
         expect(terminals).toHaveLength(1);
@@ -297,26 +299,37 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
   });
 
   it.each([
-    { override: "default", requested: "ultra", expected: ["ultra", "ultra"] },
-    { override: undefined, requested: "high", expected: ["high", "off"] },
+    { source: "model default", override: undefined, expected: "low" },
+    { source: "reset to default", override: "default", expected: "low" },
+    { source: "inline pin", override: "high", expected: "medium" },
+    { source: "session pin", override: undefined, expected: "medium" },
   ] as const)(
-    "revalidates original thinking for main-chat fallback with turn request=$requested",
-    async ({ override, requested, expected }) => {
+    "selects thinking for main-chat fallback with $source",
+    async ({ source, override, expected }) => {
       const followupRun = createFollowupRun({
         provider: "openai",
         model: "gpt-5.6-sol",
-        thinkLevel: requested,
+        thinkLevel: "high",
+        thinkingExplicit: true,
         thinkLevelOverride: override,
         thinkingCatalog: [
           { provider: "openai", id: "gpt-5.6-sol", reasoning: true },
-          { provider: "demo", id: "basic", reasoning: false },
+          {
+            provider: "demo",
+            id: "fallback",
+            reasoning: true,
+            compat: { thinkingLevels: ["off", "low", "medium"], defaultThinkingLevel: "low" },
+          },
         ],
         config: {
           agents: {
             defaults: {
               models: {
-                "openai/gpt-5.6-sol": { agentRuntime: { id: "openclaw" } },
-                "demo/basic": { agentRuntime: { id: "openclaw" } },
+                "openai/gpt-5.6-sol": {
+                  agentRuntime: { id: "openclaw" },
+                  params: { thinking: "high" },
+                },
+                "demo/fallback": { agentRuntime: { id: "openclaw" } },
               },
             },
           },
@@ -328,25 +341,32 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
           return runFallbackCandidate(
             params,
             "demo",
-            "basic",
+            "fallback",
             fallbackAttemptOptions(params, "unknown"),
           );
         },
       );
       state.runEmbeddedAgentMock.mockResolvedValue(createRunResult("ok"));
 
-      const result = await execute({ followupRun });
+      const result = await execute({
+        followupRun,
+        getActiveSessionEntry: () =>
+          source === "session pin"
+            ? { sessionId: followupRun.run.sessionId, updatedAt: 0, thinkingLevel: "high" }
+            : undefined,
+      });
 
-      expect(state.runEmbeddedAgentMock.mock.calls.map((call) => call[0]?.thinkLevel)).toEqual(
+      expect(state.runEmbeddedAgentMock.mock.calls.map((call) => call[0]?.thinkLevel)).toEqual([
+        "high",
         expected,
-      );
-      expect(followupRun.run.thinkLevel).toBe(requested);
+      ]);
+      expect(followupRun.run.thinkLevel).toBe("high");
       if (result.kind !== "success") {
         throw new Error("Expected a successful fallback");
       }
       expect(result.runResult.meta.requestShaping?.thinkingClamp).toBe(
-        requested === "high"
-          ? "Thinking level clamped to off for demo/basic (requested high; preference retained)."
+        expected === "medium"
+          ? "Thinking level clamped to medium for demo/fallback (requested high; preference retained)."
           : undefined,
       );
     },
@@ -579,10 +599,40 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
     expect(onAgentRunStart).toHaveBeenCalledOnce();
   });
 
+  it("starts typing in message mode when a harness emits turn_accepted before assistant text", async () => {
+    const onReplyStart = vi.fn(async () => {});
+    const typing = createTypingController({ onReplyStart, keepalive: false });
+    onTestFinished(() => typing.cleanup());
+    const typingSignals = createTypingSignaler({ typing, mode: "message" });
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onExecutionPhase?.({
+        phase: "context_assembled",
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+        backend: "acpx",
+      });
+      await Promise.resolve();
+      expect(onReplyStart).not.toHaveBeenCalled();
+      params.onExecutionPhase?.({
+        phase: "turn_accepted",
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+        backend: "acpx",
+      });
+      await Promise.resolve();
+      expect(onReplyStart).toHaveBeenCalledOnce();
+      return createRunResult("final");
+    });
+
+    const result = await execute({ typingSignals });
+    expect(result.kind).toBe("success");
+    expect(onReplyStart).toHaveBeenCalledOnce();
+  });
+
   it("registers run ownership before asynchronous image preflight", async () => {
     const agentRunRegistry = await import("../../infra/agent-run-registry.js");
     const registerAgentRunContext = vi.mocked(agentRunRegistry.registerAgentRunContext);
-    const imagesStarted = createDeferred();
+    const imagesStarted = createTestCheckpoint();
     const releaseImages = createDeferred();
     state.resolveCurrentTurnImagesMock.mockImplementationOnce(async () => {
       imagesStarted.resolve();
@@ -594,11 +644,7 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
     const runPromise = execute();
 
     try {
-      await awaitGateBeforeSettlement(
-        imagesStarted.promise,
-        runPromise,
-        "image preflight did not start",
-      );
+      await imagesStarted.waitBefore(runPromise, "image preflight did not start");
       expect(registerAgentRunContext).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({

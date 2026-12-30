@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeGatewayEvent } from "./normalize.js";
 
-// Terminal tool/item events are emitted with phase:"end" plus the real status
-// (running|completed|failed|blocked), so failed/blocked must not collapse to completed.
 function agentItemEvent(data: Record<string, unknown>) {
   return { event: "agent", payload: { runId: "r1", stream: "item", data } };
 }

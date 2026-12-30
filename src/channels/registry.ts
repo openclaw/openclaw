@@ -1,4 +1,3 @@
-// Public channel registry facade for channel ids, metadata, and setup copy.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import "./ids.js";
 import type { ChannelId } from "./plugins/channel-id.types.js";
@@ -11,7 +10,6 @@ export { findChatChannelMeta } from "./chat-meta.js";
 export { CHAT_CHANNEL_ORDER, normalizeChatChannelId } from "./ids.js";
 export { normalizeAnyChannelId } from "./registry-normalize.js";
 
-/** Lists registered ids without importing their runtime implementations. */
 export function listRegisteredChannelPluginIds(): ChannelId[] {
   return listRegisteredChannelPluginEntries().flatMap((entry) => {
     const id = normalizeOptionalString(entry.plugin.id);

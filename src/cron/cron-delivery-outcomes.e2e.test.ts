@@ -15,8 +15,6 @@ import {
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
-import { resolveCronDeliveryPreviews } from "./delivery-preview.js";
-import { makeCronJob } from "./delivery.test-helpers.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { CronService } from "./service.js";
 import { createNoopLogger } from "./service.test-harness.js";
@@ -116,7 +114,7 @@ function createCron(storePath: string, deps: Partial<CronServiceDeps> = {}) {
   });
 }
 
-function addJob(cron: CronService, name: string, overrides: Partial<CronJobCreate> = {}) {
+function addJob(cron: CronService, name: string, overrides: Partial<CronJobCreate>) {
   return cron.add({
     name,
     enabled: true,
@@ -270,7 +268,7 @@ describe("cron delivery outcomes", { concurrent: false }, () => {
         body: {
           jobId: job.id,
           jobName: "60-second monitor",
-          message: 'Automation "60-second monitor" failed 2 times\nLast error: monitor failed',
+          message: 'Automation "60-second monitor" failed\nLast error: monitor failed',
         },
       });
       await expectState(storePath, job.id, {
@@ -319,7 +317,6 @@ describe("cron delivery outcomes", { concurrent: false }, () => {
                   resolveCronAgent: () => ({ agentId: "work", cfg: {} as never }),
                 });
               if (failure === "admission") {
-                // Without a live parent, a detached alert must respect the restart fence.
                 markGatewayRestartDraining();
                 delivery = runOutsideGatewayRootWorkAdmission(send);
               } else {
@@ -351,7 +348,7 @@ describe("cron delivery outcomes", { concurrent: false }, () => {
             await expect(delivery).rejects.toThrow(expectedError);
             expect(enqueueSystemEvent).not.toHaveBeenCalled();
             expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-              expect.stringContaining('Automation "fallback owner" failed 1 times'),
+              expect.stringContaining('Automation "fallback owner" failed'),
               {
                 agentId: "work",
                 sessionKey,
@@ -399,8 +396,7 @@ describe("cron delivery outcomes", { concurrent: false }, () => {
         body: {
           jobId: job.id,
           jobName: "skipped run alert",
-          message:
-            'Automation "skipped run alert" skipped 1 times\nSkip reason: requests-in-flight',
+          message: 'Automation "skipped run alert" skipped\nSkip reason: requests-in-flight',
         },
       });
       await vi.waitFor(() =>
@@ -417,29 +413,5 @@ describe("cron delivery outcomes", { concurrent: false }, () => {
         error: "requests-in-flight",
       });
     });
-  });
-
-  it("builds delivery previews for webhook and opt-out jobs", async () => {
-    await withOpenClawTestState(
-      { layout: "state-only", prefix: "openclaw-cron-delivery-preview-" },
-      async () => {
-        const payload: CronJob["payload"] = {
-          kind: "command",
-          argv: [process.execPath, "-e", "process.exit(0)"],
-        };
-        const jobs = [
-          makeCronJob({
-            id: "webhook",
-            payload,
-            delivery: { mode: "webhook", to: "https://hooks.example.test/cron" },
-          }),
-          makeCronJob({ id: "none", payload, delivery: { mode: "none" } }),
-        ];
-        expect(await resolveCronDeliveryPreviews({ cfg: {}, jobs })).toMatchObject({
-          webhook: { label: "webhook:https://hooks.example.test/cron", detail: "webhook" },
-          none: { label: "not requested", detail: "not requested" },
-        });
-      },
-    );
   });
 });

@@ -1,6 +1,3 @@
-// Android base resources are co-owned: source PRs edit their English content,
-// while the generator rewrites managed sections. Treat them as generated only
-// alongside a hard-generated artifact so neither ownership path blocks the other.
 export const NATIVE_COOWNED_GENERATED_I18N_RE =
   /^apps\/android\/app\/src\/main\/res\/values\/(?:assistant|strings)\.xml$/;
 export const NATIVE_HARD_GENERATED_I18N_RE =

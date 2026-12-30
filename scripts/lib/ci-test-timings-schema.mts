@@ -73,8 +73,6 @@ export function createNativeSoloTimingKey(group: unknown): string | undefined {
   ) {
     return undefined;
   }
-  // Shard ordinals and selector generations change when siblings are added;
-  // this profile describes only the exact solo workload and allocation.
   const identity = JSON.stringify({
     configs: group.configs,
     includePatterns: group.includePatterns,
@@ -94,8 +92,6 @@ export type CiTestTimings = {
   version: 1;
 };
 
-// PR preflight imports this closure before installing dependencies; even
-// workspace coercion helpers are unavailable to its bare Node process.
 function isRecord(value: unknown): value is Record<string, unknown> {
   return (
     value !== null &&
@@ -134,7 +130,6 @@ function isNonemptyStrings(value: unknown): value is string[] {
 export function isRuntimePlacementIncludePatterns(value: unknown): value is string[] {
   return (
     isNonemptyStrings(value) &&
-    // Match explicit test-target syntax without importing the test-project planner.
     value.every(
       (file) => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file) && !/[*?[\]{}]|[@+!]\(/u.test(file),
     ) &&
@@ -200,7 +195,6 @@ function isCiTestTimings(value: unknown): value is CiTestTimings {
     typeof updatedAt === "string" &&
     /^\d{4}-\d{2}-\d{2}$/u.test(updatedAt) &&
     Number.isFinite(Date.parse(updatedAt)) &&
-    // Date parsing normalizes impossible days; round-trip to reject them.
     new Date(updatedAt).toISOString().slice(0, 10) === updatedAt &&
     isRecord(uiE2e) &&
     hasExactKeys(uiE2e, ["fileSeconds", "perFileOverheadSeconds"]) &&

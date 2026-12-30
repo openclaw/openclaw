@@ -1,28 +1,3 @@
-/**
- * Measure the real sandbox retirement authority with worker-backed registry state.
- * Each cycle checks one container and one browser four times, matching the normal
- * quiesce/resume lifecycle. Unrelated registered runtimes remain in the database.
- * This isolates authority cost; it does not measure Docker or Gateway latency.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sandbox-retirement-authority.ts \
- *   --output .local/sandbox-authority/base-timing --iterations 2000
- * Add --mode allocation for a separate sampled-allocation pass, including collected
- * objects. Never compare allocation-pass timings against untraced timing passes.
- * Run this same script in each revision, counterbalancing base/candidate order.
- * --registry-module selects a baseline registry module placed beside its original
- * dependencies when those dependencies are unchanged by the measured operation.
- * --output must be new; temporary synthetic state is removed after worker close.
- *
- * --operation workspace-selection measures the two worker-backed registry reads
- * used by readLocalWorkspaceRuntimes, then selects the exact workspace. The default
- * fixture has 256 containers and 64 browsers across 40 agents. An older registry
- * module ignores workspaceDir and returns the whole fleet; the caller filter keeps
- * selected results identical. Reported rows count the decoded/transferred entries,
- * not SQLite pages scanned. This excludes persistent streams, custody acquisition,
- * filesystem synchronization, Docker latency, and full Gateway startup. The registry
- * owner issues no Git commands or child-process operations; database I/O is included
- * in elapsed/CPU measurements but filesystem syscall counts are not instrumented.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -35,6 +10,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -126,7 +102,6 @@ try {
   assert(container && browser, "Registry fixtures were not published");
   const authorityCycle = async () => {
     for (let check = 0; check < 4; check++) {
-      // Historical --registry-module inputs still return promises.
       await Promise.resolve(
         registry.assertSandboxRegistryRetirementCurrent("container", container, database),
       );
@@ -165,12 +140,7 @@ try {
   await nextTurn();
   await nextTurn();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   observer.observe({ entryTypes: ["gc"] });
   const loadBefore = loadavg();

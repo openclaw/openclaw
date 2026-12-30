@@ -123,7 +123,6 @@ test.each(["release", "abort"])(
     expect(validateAgentRunDelegatedAuthority(copiedChild, worker)).toBe(true);
     expect(validateAgentRunDelegatedAuthority(worker, request)).toBe(false);
     expect(validateAgentRunDelegatedAuthority(sibling, worker)).toBe(false);
-    // Claim, reason, child/root/sibling liveness, and repeated-release result at notification time.
     const closed: Array<[string, string | undefined, boolean, boolean, boolean, boolean]> = [];
     observeClosure((authority, reason) => {
       closed.push([
@@ -147,7 +146,7 @@ test.each(["release", "abort"])(
     expect(validateAgentRunDelegatedAuthority(copiedChild)).toBe(false);
     expect(() => source?.assertCurrent()).toThrow("child authority closed");
     expect(captureAgentRunDelegatedSourceAssertion(copiedChild, refuseChild)).toBeUndefined();
-    expect(() => claimAgentRunApprovalAuthority(worker, [])).toThrow("no longer active");
+    expect(() => claimAgentRunApprovalAuthority(worker, [])).toThrow("The approval scope ended.");
   },
 );
 

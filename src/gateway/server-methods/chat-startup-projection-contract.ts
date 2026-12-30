@@ -5,7 +5,6 @@ export type ChatStartupProjectionReadParams = {
   agentId: string;
   sessionKey?: string;
   sessionEntry?: ChatMetadataSessionEntry;
-  // Ready reads return settled catalogs only; startup also prepares commands and worker policy.
   readPolicy?: "current" | "ready";
 };
 

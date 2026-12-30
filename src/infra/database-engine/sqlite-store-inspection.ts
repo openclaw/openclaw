@@ -5,7 +5,8 @@ import { readGatewayOwnerLeaseFromDatabase } from "../gateway-owner-lease.read.j
 import type { GatewayOwnerLeaseIdentity } from "../gateway-owner-lease.types.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schema-facts.js";
 import type { DatabaseStoreDiagnostic } from "./diagnostic-record.js";
-import { readEngineAnchorIdentity, type BackupEngine } from "./physical-store.js";
+import { readEngineAnchorIdentity } from "./physical-store-inspection.js";
+import type { BackupEngine } from "./physical-store.js";
 import type { PortDescriptor } from "./port-types.js";
 
 export function observeLease(
@@ -54,8 +55,6 @@ function inspectSqlite(
   let version = facts.userVersion;
   try {
     if (result.family === "state") {
-      // Unfenced updaters retain an older header after content migration. Health
-      // admission uses the state owner; porting still requires a published header.
       version = readStateSchemaContentVersion(db);
       assertOpenClawStateDatabaseForMaintenance(db, {
         pathname: "shared-state diagnostic snapshot",
@@ -65,7 +64,6 @@ function inspectSqlite(
       const source = descriptor.inspectSqliteSource(db);
       observeVersion(result, source.version);
       if (source.migrationRequired && source.version === result.schema.expectedVersion) {
-        // Port preparation includes same-version repairs; it is not a schema-version gap.
         result.issues.push("Store preparation is required before porting.");
         result.nextSteps.push("Database porting performs this preparation on a private copy.");
       }
@@ -73,7 +71,6 @@ function inspectSqlite(
       observeVersion(result, version);
     }
   } catch {
-    // Preserve decoded state content, or the physical header if decoding failed.
     if (result.family === "state" || result.family === "agent") {
       observeVersion(result, version);
     }
@@ -90,7 +87,6 @@ function inspectSqlite(
   }
 }
 
-/** One read-only connection: a private copy, or a live WAL source pinned by its read transaction. */
 export function inspectSqliteStoreImage(
   result: DatabaseStoreDiagnostic,
   db: DatabaseSync,

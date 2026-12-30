@@ -1,5 +1,4 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-// Hidden machine-facing gateway restart-handoff commands for external supervisors.
 import type { Command } from "commander";
 import {
   GATEWAY_RESTART_HANDOFF_PROTOCOL,

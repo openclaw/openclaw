@@ -8,12 +8,10 @@ import {
   SecretSurfaceUnavailableError,
 } from "./runtime-degraded-state.js";
 
-/** Runtime owner for one configured media-understanding model entry. */
 export function runtimeMediaModelSecretOwnerId(index: number): string {
   return `media-model:shared:${index}`;
 }
 
-/** Runtime owner for request defaults inherited by one media capability. */
 export function runtimeMediaRequestSecretOwnerId(capability: MediaUnderstandingCapability): string {
   return `media-model:${capability}:request`;
 }
@@ -37,7 +35,6 @@ function modelRequestOverridesPath(entry: MediaUnderstandingModelConfig, path: s
   );
 }
 
-/** Rejects a cold capability request only when the model still inherits its failed field. */
 export function assertRuntimeMediaRequestSecretOwnerAvailable(params: {
   capability: MediaUnderstandingCapability;
   entry: MediaUnderstandingModelConfig;

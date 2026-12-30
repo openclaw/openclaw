@@ -45,7 +45,6 @@ export function observeMigratedStateOpens(databasePath: string, opened: string[]
   const location = nodeSqlite.resolveNodeSqliteLocation(databasePath);
   const open = nodeSqlite.openNodeSqliteDatabase;
   return vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
-    // Keep SQLite's Windows filename normalization distinct from file URLs.
     if (nodeSqlite.resolveNodeSqliteLocation(resolveSqliteDatabaseFilePath(args[0])) === location) {
       opened.push(args[0]);
     }
@@ -140,8 +139,6 @@ export async function expectMigratedPackageFinalization(
   const databasePath = path.join(env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
   const readCandidateRow = () => readMigratedUpdateRunRow(databasePath, run.runId);
   if (completion) {
-    // Keep the successful package owner's real completion; inject only the
-    // ordinary error that the canonical completion policy must classify.
     complete.mockImplementation(async (...args) => {
       expect.soft([stdout.mock.calls, onResult.mock.calls]).toEqual([[], []]);
       if (completion === "failure") {
@@ -150,7 +147,6 @@ export async function expectMigratedPackageFinalization(
       return await settlePackage(...args);
     });
   }
-  // Keep the real parent and package owner; model only the completed candidate's JSON reply.
   vi.spyOn(childCommands, "runUtf8CommandBuffersWithTimeout").mockImplementation(
     async (_argv, options) => {
       if (typeof options === "number" || typeof options.input !== "string") {
@@ -159,8 +155,6 @@ export async function expectMigratedPackageFinalization(
       const input: MigratedUpdateFinalizationInput = JSON.parse(options.input);
       expect(input.params).not.toHaveProperty("databaseBackup");
       if (diagnostics) {
-        // Fixed process I/O: a split UTF-8 progress line, followed by bytes the
-        // runner drains after observation stops during cancellation.
         expect(options.onOutputChunk?.(progress.subarray(0, 12), "stderr")).toBeUndefined();
         expect(options.onOutputChunk?.(progress.subarray(12), "stderr")).toBeUndefined();
         if (padding) {
@@ -172,7 +166,6 @@ export async function expectMigratedPackageFinalization(
         observedProgress = Buffer.concat(stderrChunks);
         const captured = Buffer.concat([expectedProgress, cancellation]);
         const tail = captured.subarray(-1024 * 1024);
-        // A cancelled candidate publishes neither a terminal row nor a result artifact.
         return {
           ...processResult({ code: 124, killed: true, termination: "timeout" }),
           stdout: Buffer.alloc(0),

@@ -148,6 +148,11 @@ or refused tool actions; if that route also refuses, stop and report. Follow
 [OpenAI's guidance](https://learn.chatgpt.com/docs/cyber-safety) for approved
 model access.
 
+This rule covers your own agent sessions. Product behavior is different, by the
+project owner's decision: OpenClaw sends a replay-safe `bio` or `cyber` safety
+refusal to the user's configured fallback model
+([safety refusal failover](../../../docs/concepts/model-failover.md#safety-refusal-failover)).
+
 ## Decision Notes
 
 - “fixed on main, unreleased” is usually not a close.

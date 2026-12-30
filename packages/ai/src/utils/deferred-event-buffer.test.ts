@@ -1,4 +1,3 @@
-// Deferred event buffer tests cover buffered event dispatch with flush/discard.
 import { describe, expect, it, vi } from "vitest";
 import { createDeferredEventBuffer } from "./deferred-event-buffer.js";
 

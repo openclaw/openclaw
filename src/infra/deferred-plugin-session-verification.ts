@@ -32,7 +32,6 @@ import { verifyCanonicalSessionTranscriptSources } from "./session-sqlite-transc
 import { runSqliteReadOnlyOperation } from "./sqlite-readonly-worker.js";
 import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 
-/** Capture originals before deferral; settlement may only archive these verified identities. */
 export function captureDeferredPluginSessionSources(params: {
   storePath: string;
   indexIdentity?: MigrationArtifactIdentity;
@@ -68,7 +67,14 @@ export function captureDeferredPluginSessionSources(params: {
   return [...sources].map(([sourcePath, identity]) => ({ path: sourcePath, identity }));
 }
 
-/** A replaced database cannot inherit completed-import authority from an old inode. */
+export function deferredSessionDatabaseIntegrityOk(
+  target: Parameters<typeof readOnlySqliteDbStats>[0],
+  check: "quick" | "full",
+): boolean {
+  const stats = readOnlySqliteDbStats(target, check);
+  return stats.ok && stats.stats.integrityCheck === "ok";
+}
+
 export async function verifyDeferredSessionDatabase(params: {
   cfg: OpenClawConfig;
   target: LegacySessionStoreTarget;
@@ -79,11 +85,11 @@ export async function verifyDeferredSessionDatabase(params: {
   verifiedSourcePaths?: ReadonlySet<string>;
   onEmptySource?: (sourcePath: string, reason: string) => void;
   assertCurrent: () => void;
+  integrityOk: boolean;
 }): Promise<void> {
   const target = { ...params.target, sqlitePath: params.sqlitePath };
   const snapshot = readOnlySqliteValidationSnapshot(target);
-  const stats = readOnlySqliteDbStats(target);
-  if (!snapshot.ok || !stats.ok || stats.stats.integrityCheck !== "ok") {
+  if (!snapshot.ok || !params.integrityOk) {
     throw new Error(
       `Cannot verify retained session history against ${params.sqlitePath}; inspect SQLite integrity with ${formatCliCommand("openclaw doctor --session-sqlite validate", params.env)}. Sources remain protected.`,
     );
@@ -173,7 +179,6 @@ export async function verifyDeferredSessionDatabase(params: {
   }
 }
 
-/** Old receipts bind bytes, not row identities; only a proven original JSON value can rebind. */
 export function preservesRecordedIndexValue(
   bytes: Buffer,
   identity: MigrationArtifactIdentity,
@@ -195,7 +200,6 @@ export function preservesRecordedIndexValue(
   );
 }
 
-/** Only an exact byte match can replace a missing original; row counts cannot prove coverage. */
 export async function verifyMissingDeferredSessionTranscript(params: {
   target: { agentId: string; sqlitePath: string };
   sessionId: string;

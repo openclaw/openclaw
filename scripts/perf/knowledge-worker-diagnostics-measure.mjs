@@ -1,7 +1,3 @@
-// Isolated built-Gateway proof for Knowledge worker attribution and natural heap.
-// node --import ./scripts/tsx.mjs scripts/perf/knowledge-worker-diagnostics-measure.mjs \
-//   --output .local/knowledge-gateway-base [--root <built-checkout>] [--named]
-// Uses two synthetic stores, real plugin actions and the authenticated diagnostics HTTP route.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";

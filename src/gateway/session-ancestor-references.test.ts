@@ -5,7 +5,7 @@ import type { GatewaySessionRow } from "./session-utils.types.js";
 const child: GatewaySessionRow = { key: "agent:main:child", kind: "direct", updatedAt: 1 };
 const parent = { ...child, key: "agent:main:parent", sessionId: "parent" };
 const prepare = (owner: ConnectionSessionRows, row: GatewaySessionRow) =>
-  owner.prepareDelivery(child, [prepareSessionAncestor(row)]);
+  owner.prepareDelivery(child, [prepareSessionAncestor(Object.freeze(row))]);
 
 it("shares certified ancestor rows across histories only within their publication revision", () => {
   const row = Object.freeze({ ...parent, snapshotAt: 10 });
@@ -36,29 +36,26 @@ it("preserves presentation clocks and the delivered baseline when serialization 
   expect(firstAncestor?.snapshotAt).toBe(10);
   expect(row.snapshotAt).toBe(10);
 
-  row.snapshotAt = 20;
-  Object.defineProperty(row, "label", {
-    configurable: true,
-    enumerable: true,
-    get() {
+  const unavailable = {
+    ...row,
+    snapshotAt: 20,
+    get label(): string {
       throw new Error("presentation unavailable");
     },
-  });
-  expect(() => prepare(references, row)).toThrow("presentation unavailable");
-  expect(row.snapshotAt).toBe(20);
-  Object.defineProperty(row, "label", { value: "Parent" });
-  const next = prepare(references, row);
+  };
+  expect(() => prepare(references, unavailable)).toThrow("presentation unavailable");
+  expect(unavailable.snapshotAt).toBe(20);
+  const next = prepare(references, { ...row, snapshotAt: 20 });
   expect(next.ancestor?.ancestorSessions).toEqual([]);
   expect(next.ancestor?.ancestorSessionRefs).toEqual([
     expect.objectContaining({ revision: firstAncestor?.ancestorRevision, snapshotAt: 20 }),
   ]);
-  expect(row.snapshotAt).toBe(20);
-
-  delete row.snapshotAt;
-  references.deliver(prepare(references, row));
-  expect(Object.hasOwn(row, "snapshotAt")).toBe(false);
-  row.snapshotAt = 30;
-  expect(prepare(references, row).ancestor?.ancestorSessionRefs).toBeUndefined();
+  const { snapshotAt: _snapshotAt, ...unsampled } = row;
+  references.deliver(prepare(references, unsampled));
+  expect(Object.hasOwn(unsampled, "snapshotAt")).toBe(false);
+  expect(
+    prepare(references, { ...unsampled, snapshotAt: 30 }).ancestor?.ancestorSessionRefs,
+  ).toBeUndefined();
 });
 
 it.each([

@@ -5,12 +5,13 @@ import {
   buildChannelAccountSchemaParts,
   buildGroupEntrySchema,
   ChannelDeliveryStreamingConfigSchema,
+  ChannelImplicitMentionsSchema,
   ChannelSendReadReceiptsSchema,
   ExecutableTokenSchema,
   ReplyToModeSchema,
   refineChannelDmPolicy,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-core";
+import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/core";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
@@ -42,6 +43,14 @@ const signalChannelConfigUiHints = {
   "accounts.*.defaultTo": { presentation: "phone-number" },
   "accounts.*.groupAllowFrom.*": { presentation: "phone-number" },
   "accounts.*.reactionAllowlist.*": { presentation: "phone-number" },
+  "implicitMentions.quotedBot": {
+    label: "Activate on Signal Quote Replies",
+    help: "Count replies quoting a confirmed OpenClaw send in the same Signal group as mentions for the default account (off by default).",
+  },
+  "accounts.*.implicitMentions.quotedBot": {
+    label: "Activate on Signal Quote Replies",
+    help: "Count replies quoting a confirmed OpenClaw send in the same Signal group as mentions for this account (off by default).",
+  },
   transport: {
     label: "Signal Transport",
     help: "Account-owned native process or external endpoint configuration. Named accounts do not inherit this value.",
@@ -70,8 +79,6 @@ const SIGNAL_TRANSPORT_URL_PATTERN = /^[Hh][Tt][Tt][Pp][Ss]?:\/\/(?![^/?#]*@)/;
 const SignalTransportUrlSchema = z
   .string()
   .url()
-  // Keep this as a regex so the HTTP-only and credential-free contract survives JSON Schema
-  // generation. Runtime URL parsing remains the final canonicalization boundary.
   .regex(
     SIGNAL_TRANSPORT_URL_PATTERN,
     "Expected http:// or https:// URL without embedded credentials",
@@ -155,6 +162,7 @@ const DirectGroupReplyToModeByChatTypeSchema = z
 const SignalGroupEntrySchema = buildGroupEntrySchema(
   {
     ingest: z.boolean().optional(),
+    includeOtherMembersHistoryImages: z.boolean().optional(),
   },
   { omit: ["skills", "enabled", "allowFrom", "systemPrompt"] },
 );
@@ -177,6 +185,7 @@ const SignalAccountSchemaBase = z
     sendReadReceipts: ChannelSendReadReceiptsSchema,
     aliases: z.record(z.string(), z.string()).optional(),
     groups: SignalGroupsSchema,
+    implicitMentions: ChannelImplicitMentionsSchema.pick({ quotedBot: true }).optional(),
     replyToModeByChatType: DirectGroupReplyToModeByChatTypeSchema.optional(),
     ...buildChannelReactionShape({
       notificationModes: ["off", "own", "all", "allowlist"],
@@ -194,8 +203,6 @@ const SignalAccountSchemaBase = z
 
 const SignalConfigSchemaBase = SignalAccountSchemaBase.extend({
   ...rootPolicyShape,
-  // Account-level schemas skip allowFrom validation because accounts inherit
-  // allowFrom from the parent channel config at runtime.
   accounts: z.record(z.string(), SignalAccountSchemaBase.optional()).optional(),
   defaultAccount: z.string().optional(),
 });
@@ -259,8 +266,6 @@ const CanonicalSignalConfigSchema = SignalConfigSchemaBase.superRefine((value, c
   validateSignalContainerAccounts(value, ctx);
 });
 
-// During updater-owned migration, validate a projected canonical shape while doctor repairs the
-// untouched source config. Normal runtime validation remains strict and reads only current keys.
 export const SignalConfigSchema = z.preprocess(
   projectSignalConfigForUpdateValidation,
   CanonicalSignalConfigSchema,

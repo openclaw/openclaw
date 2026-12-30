@@ -11,12 +11,6 @@ export function resolveDefaultA2aChannelAccountId(): string {
   return DEFAULT_ACCOUNT_ID;
 }
 
-/**
- * A `${VAR}` token reference whose variable is unset stays in config as literal
- * text, so it must never act as a credential: a caller could send that guessable
- * text as the bearer. Drop such peers (and such outbound tokens) so every consumer
- * sees them as unconfigured.
- */
 function withoutUnresolvedCredentials(cfg: OpenClawConfig, config: A2aChannelConfig) {
   const unresolvedPeers: string[] = [];
   const unresolvedOutboundPeers: string[] = [];
@@ -32,8 +26,6 @@ function withoutUnresolvedCredentials(cfg: OpenClawConfig, config: A2aChannelCon
       continue;
     }
     if (peer.outboundToken && hasUnresolvedConfigValue(cfg, [...base, "outboundToken"])) {
-      // Remember the failure: a peer with no authored outbound token is anonymous by
-      // design, but one whose authored reference failed must not become anonymous.
       unresolvedOutboundPeers.push(peerName);
       const { outboundToken: _unresolved, ...rest } = peer;
       available[peerName] = rest;

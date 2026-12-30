@@ -25,8 +25,6 @@ async function publishSystemAgentTerminal(status: "denied" | "expired" | "cancel
 }
 
 describe("publishAppliedApprovalResolution for OpenClaw changes", () => {
-  // Decisions publish their applied outcome from the system-agent owner; a
-  // second chat update here would duplicate the terminal message.
   it("leaves the denied chat outcome to the owner", async () => {
     expect(await publishSystemAgentTerminal("denied")).not.toHaveBeenCalled();
   });

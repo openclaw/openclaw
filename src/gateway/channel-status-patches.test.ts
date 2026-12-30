@@ -1,6 +1,3 @@
-/**
- * Channel status patching tests.
- */
 import { describe, expect, it, vi } from "vitest";
 import {
   channelBlockedPatch,

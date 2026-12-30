@@ -1,4 +1,3 @@
-// Guards config entrypoints against unnecessary cold imports.
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 

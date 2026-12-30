@@ -20,7 +20,6 @@ export type ActiveMemorySessionSnapshot = {
   readFailed: boolean;
 };
 
-/** Request-owned preparation only; the host audience still guards recall and publication. */
 export async function prepareActiveMemorySession(params: {
   api: OpenClawPluginApi;
   agentId: string;
@@ -71,12 +70,8 @@ export function resolveRecallRunChannelContext(params: {
     !channel.includes(":") && !channel.includes("/");
   const explicitChannel = normalizeOptionalString(params.channelId);
   const explicitProvider = normalizeOptionalString(params.messageProvider);
-  // Scoped conversation IDs are not runnable channel names; passing one to
-  // the embedded runner fails plugin directory validation.
   const runnableExplicitChannel =
     explicitChannel && isRunnableChannelName(explicitChannel) ? explicitChannel : undefined;
-  // Non-webchat providers often pass a raw conversation id as channelId.
-  // Keep those ids for filtering, but run the recall sub-agent through the provider.
   const trustedExplicitChannel =
     runnableExplicitChannel &&
     runnableExplicitChannel !== explicitProvider &&

@@ -100,7 +100,6 @@ describe("managed npm generation-dir loader precedence", () => {
     );
 
     await seedAuthority(stateDir, differentlyCasedActivePath);
-    // Prepare native storage before simulating Windows path comparisons in the loader.
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
 
@@ -167,6 +166,7 @@ describe("managed npm generation-dir loader precedence", () => {
       reason: "test-retired-generation",
     });
 
+    orderInstalls(recoveredPackageDir, retiredPackageDir);
     await expectRecovered(stateDir, recoveredPackageDir);
   });
 });
