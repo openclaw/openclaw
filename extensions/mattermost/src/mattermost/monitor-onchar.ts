@@ -25,3 +25,14 @@ export function stripOncharPrefix(
   }
   return { triggered: false, stripped: text };
 }
+
+export function stripBatchedOncharPrefixes(
+  texts: string[],
+  prefixes: string[],
+): { triggered: boolean; stripped: string } {
+  const results = texts.filter(Boolean).map((text) => stripOncharPrefix(text, prefixes));
+  return {
+    triggered: results.some((result) => result.triggered),
+    stripped: results.map((result) => result.stripped).join("\n"),
+  };
+}
