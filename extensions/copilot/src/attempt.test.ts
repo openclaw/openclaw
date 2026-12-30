@@ -33,7 +33,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";
 import { registerCopilotCleanupTests } from "./attempt-cleanup.test-support.js";
 import { registerCopilotPromptTests } from "./attempt-prompt.test-support.js";
@@ -240,6 +240,15 @@ const transcriptRuntimeMock = vi.hoisted(() => ({
     return result ? { kind: "result" as const, result } : { kind: "suppressed" as const };
   }),
   readVisible: vi.fn(async () => []),
+  withWrite: vi.fn(async (_target: unknown, run: (context: never) => unknown) =>
+    run({
+      readMessageFacts: async () => ({
+        anchorsByIdempotencyKey: new Map(),
+        existingIdempotencyKeys: new Set<string>(),
+        messagesByIdempotencyKey: new Map(),
+      }),
+    } as never),
+  ),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
   const actual =
@@ -251,6 +260,7 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
     appendSessionTranscriptMessagesByIdentity: transcriptRuntimeMock.appendBatch,
     publishSessionTranscriptUpdateByIdentity: transcriptRuntimeMock.publish,
     readVisibleSessionTranscriptMessageEntries: transcriptRuntimeMock.readVisible,
+    withSessionTranscriptWrite: transcriptRuntimeMock.withWrite,
   };
 });
 
@@ -1257,11 +1267,20 @@ describe("runCopilotAttempt", () => {
       return makeAssistantMessageEvent("done");
     });
 
-    const result = await run({});
+    const storeDir = await fsp.mkdtemp(path.join(tmpdir(), "copilot-attempt-store-"));
+    onTestFinished(() => fsp.rm(storeDir, { recursive: true, force: true }));
+    const result = await run({
+      sessionTarget: {
+        sessionId: "session-1",
+        sessionKey: "agent:agent-1:session-1",
+        storePath: path.join(storeDir, "openclaw-agent.sqlite"),
+      },
+    });
 
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.toolMetas).toEqual([{ meta: "wrote file", toolName: "write", isError: false }]);
     expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
+    expect(await fsp.readdir(storeDir)).toEqual([]);
   });
 
   it.each(["unsupported model", "request proxy override"] as const)(
