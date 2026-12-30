@@ -2206,6 +2206,40 @@ describe("deliverOutboundPayloads", () => {
     expect(sentCall?.[1]?.channelId).toBe("matrix");
   });
 
+  it("passes attachment filename and explicit routing name to core sendMedia", async () => {
+    const sendMedia = vi.fn(async (_ctx: Parameters<OutboundMediaSender>[0]) => ({
+      channel: "matrix",
+      messageId: "mx-media",
+      roomId: "!room:example",
+    }));
+    setTestOutbound({ sendText: vi.fn(), sendMedia });
+
+    await deliverOutboundPayloads({
+      cfg: { channels: { matrix: {} } } as OpenClawConfig,
+      channel: "matrix",
+      to: "room:!room:example",
+      payloads: [
+        {
+          text: "probe",
+          mediaUrls: ["/tmp/report.bin", "/tmp/report.doc"],
+          attachments: [
+            { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+            { path: "/tmp/report.doc", name: "archive.xls" },
+          ],
+        },
+      ],
+    });
+
+    expect(sendMedia.mock.calls.map(([ctx]) => ({
+      mediaUrl: ctx.mediaUrl,
+      filename: ctx.filename,
+      routingFileName: ctx.routingFileName,
+    }))).toEqual([
+      { mediaUrl: "/tmp/report.bin", filename: "report.doc", routingFileName: "report.doc" },
+      { mediaUrl: "/tmp/report.doc", filename: "archive.xls", routingFileName: undefined },
+    ]);
+  });
+
   it("passes formatting options to adapter chunkers before consuming single-use replies", async () => {
     const sendText = vi.fn().mockImplementation(async ({ text }: { text: string }) => ({
       channel: "matrix" as const,

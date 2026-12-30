@@ -61,6 +61,20 @@ const STRUCTURED_ATTACHMENT_MEDIA_SOURCE_PARAM_KEYS = [
 const STRUCTURED_ATTACHMENT_FILE_SOURCE_PARAM_KEYS = new Set(["path", "filePath", "fileUrl"]);
 const SEND_BUFFER_DRY_RUN_MEDIA_URL = "buffer://message-send/attachment";
 
+// Non-enumerable origin flag: hydration-filled filename (inferred or promoted
+// from an attachment row) must not be treated as an explicit top-level
+// filename override downstream. Symbol key keeps it out of serialization.
+export const HYDRATED_FILENAME = Symbol("openclaw.hydratedFilename");
+
+function setHydratedFilename(args: Record<string, unknown>, filename: string): void {
+  args.filename = filename;
+  Object.defineProperty(args, HYDRATED_FILENAME, {
+    value: true,
+    configurable: true,
+    enumerable: false,
+  });
+}
+
 type StructuredAttachmentSource = {
   attachment: Record<string, unknown>;
   key: string;
@@ -487,7 +501,7 @@ export async function hydrateAttachmentParamsForAction(params: {
       args.contentType = staged.contentType;
     }
     if (!readToolStringParam(args, "filename")) {
-      args.filename = filename;
+      setHydratedFilename(args, filename);
     }
     return;
   }
@@ -515,7 +529,7 @@ export async function hydrateAttachmentParamsForAction(params: {
     readToolStringParam(params.args, "fileUrl", { trim: false });
   const contentTypeParam = readAttachmentContentType(params.args) ?? attachmentSource?.contentType;
   if (attachmentSource?.filename && !readToolStringParam(params.args, "filename")) {
-    params.args.filename = attachmentSource.filename;
+    setHydratedFilename(params.args, attachmentSource.filename);
   }
 
   if (allowMessageCaptionFallback) {
@@ -583,16 +597,22 @@ export async function hydrateAttachmentParamsForAction(params: {
       params.args.contentType = media.contentType;
     }
     if (!filename) {
-      params.args.filename = inferAttachmentFilename({
-        mediaHint: media.fileName ?? mediaSource,
-        contentType: media.contentType ?? contentTypeParam ?? undefined,
-      });
+      setHydratedFilename(
+        params.args,
+        inferAttachmentFilename({
+          mediaHint: media.fileName ?? mediaSource,
+          contentType: media.contentType ?? contentTypeParam ?? undefined,
+        }),
+      );
     }
   } else if (!filename) {
-    params.args.filename = inferAttachmentFilename({
-      mediaHint: mediaSource,
-      contentType: normalized.contentType,
-    });
+    setHydratedFilename(
+      params.args,
+      inferAttachmentFilename({
+        mediaHint: mediaSource,
+        contentType: normalized.contentType,
+      }),
+    );
   }
 }
 

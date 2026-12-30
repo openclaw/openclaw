@@ -35,7 +35,6 @@ import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capabili
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
-import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
 import { findCodeRegions, isInsideCode } from "../../shared/text/code-regions.js";
@@ -58,6 +57,7 @@ import {
 } from "./message-action-execution.js";
 import {
   collectAttachmentSources,
+  HYDRATED_FILENAME,
   isLocalMessageMediaSource,
   normalizeSandboxMediaSource,
 } from "./message-action-params.js";
@@ -166,6 +166,9 @@ export async function buildMessagePayload(params: {
     stripReplyTags: true,
   });
   const topLevelFilename = readToolStringParam(actionParams, "filename");
+  const filenameIsExplicit =
+    topLevelFilename !== undefined &&
+    (actionParams as Record<symbol, unknown>)[HYDRATED_FILENAME] !== true;
   const topLevelMimeType = readToolStringParam(actionParams, "contentType");
   const attachmentEntries = attachmentSources.map((source) => ({
     url: source.value,
@@ -182,6 +185,7 @@ export async function buildMessagePayload(params: {
       url: mediaHint,
       ...primaryAttachment,
       filename: topLevelFilename ?? primaryAttachment?.filename,
+      nameFromExplicitFilename: filenameIsExplicit,
       mimeType: topLevelMimeType ?? primaryAttachment?.mimeType,
     },
     ...mediaUrlHints.map((url) =>
@@ -192,6 +196,22 @@ export async function buildMessagePayload(params: {
     const url = normalizeOptionalString(entry.url);
     return url ? [{ ...entry, url }] : [];
   });
+  // Explicit filename with no primary media hint (mediaUrls-only or
+  // attachments-only shapes): attach it to the first surviving entry so
+  // core-delivery paths do not drop the override.
+  if (
+    filenameIsExplicit &&
+    mediaEntries.length > 0 &&
+    !mediaEntries.some(
+      (entry) => "nameFromExplicitFilename" in entry && entry.nameFromExplicitFilename,
+    )
+  ) {
+    Object.assign(mediaEntries[0]!, {
+      filename: topLevelFilename,
+      nameFromExplicitFilename: true,
+      mimeType: topLevelMimeType ?? mediaEntries[0]!.mimeType,
+    });
+  }
 
   const normalizedMedia = await Promise.all(
     mediaEntries.map(async (entry) => {
@@ -203,13 +223,50 @@ export async function buildMessagePayload(params: {
       return entry;
     }),
   );
-  const preparedMedia = dedupeByKey(normalizedMedia, (entry) => entry.url);
+  const namesByUrl = new Map<string, Set<string>>();
+  for (const entry of normalizedMedia) {
+    if (entry.filename) {
+      const names = namesByUrl.get(entry.url) ?? new Set<string>();
+      names.add(entry.filename);
+      namesByUrl.set(entry.url, names);
+    }
+  }
+  const seenUrls = new Set<string>();
+  const seenUrlNames = new Set<string>();
+  const preparedMedia = normalizedMedia.filter((entry) => {
+    const distinctNames = namesByUrl.get(entry.url)?.size ?? 0;
+    if (distinctNames > 1) {
+      if (!entry.filename || seenUrlNames.has(`${entry.url}\0${entry.filename}`)) {
+        return false;
+      }
+      seenUrlNames.add(`${entry.url}\0${entry.filename}`);
+      return true;
+    }
+    if (seenUrls.has(entry.url)) {
+      return false;
+    }
+    seenUrls.add(entry.url);
+    return true;
+  });
+  for (const entry of preparedMedia) {
+    if (!entry.filename) {
+      const named = normalizedMedia.find(
+        (candidate) => candidate.url === entry.url && candidate.filename,
+      );
+      if (named) {
+        Object.assign(entry, named);
+      }
+    }
+  }
   const mergedMediaUrls = preparedMedia.map((entry) => entry.url);
   const mediaAttachments = preparedMedia.map((entry) =>
     Object.assign(
       { path: entry.url },
       entry.type ? { type: entry.type } : {},
       entry.filename ? { name: entry.filename } : {},
+      entry.filename && "nameFromExplicitFilename" in entry && entry.nameFromExplicitFilename
+        ? { nameFromExplicitFilename: true }
+        : {},
       entry.mimeType ? { mimeType: entry.mimeType } : {},
     ),
   );

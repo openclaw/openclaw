@@ -14,6 +14,7 @@ export type ReplyMediaAttachment = {
   filePath?: string;
   mimeType?: string;
   name?: string;
+  nameFromExplicitFilename?: boolean;
   sizeBytes?: number;
   durationMs?: number;
   width?: number;

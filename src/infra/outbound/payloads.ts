@@ -27,7 +27,7 @@ import {
   renderMessagePresentationChartFallbackText,
   renderMessagePresentationTableFallbackText,
 } from "../../interactive/presentation-data-fallback.js";
-import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
+import type { ReplyMediaAttachment } from "../../shared/reply-payload.types.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
 import { collectReplyMediaEntries } from "./reply-media-entries.js";
@@ -39,6 +39,7 @@ import {
 export type NormalizedOutboundPayload = {
   text: string;
   mediaUrls: string[];
+  attachments?: ReplyMediaAttachment[];
   audioAsVoice?: boolean;
   presentation?: MessagePresentation;
   presentationTextMode?: ReplyPayload["presentationTextMode"];
@@ -190,13 +191,46 @@ function buildOutboundPayloadPlan(
     if (!prepared) {
       continue;
     }
-    const mediaEntries = indexFirstByKey(collectReplyMediaEntries(prepared), ({ url }) =>
-      url.trim(),
-    );
-    mediaEntries.delete("");
-    const mediaUrls = [...mediaEntries.keys()];
+    const collectedEntries = collectReplyMediaEntries(prepared).filter(({ url }) => url.trim());
+    const namesByUrl = new Map<string, Set<string>>();
+    for (const { url, attachment } of collectedEntries) {
+      if (attachment?.name) {
+        const names = namesByUrl.get(url.trim()) ?? new Set<string>();
+        names.add(attachment.name);
+        namesByUrl.set(url.trim(), names);
+      }
+    }
+    const seenUrls = new Set<string>();
+    const seenUrlNames = new Set<string>();
+    const mediaEntryList = collectedEntries.filter(({ url, attachment }) => {
+      const key = url.trim();
+      const distinctNames = namesByUrl.get(key)?.size ?? 0;
+      if (distinctNames > 1) {
+        if (!attachment?.name || seenUrlNames.has(`${key}\0${attachment.name}`)) {
+          return false;
+        }
+        seenUrlNames.add(`${key}\0${attachment.name}`);
+        return true;
+      }
+      if (seenUrls.has(key)) {
+        return false;
+      }
+      seenUrls.add(key);
+      return true;
+    });
+    for (const entry of mediaEntryList) {
+      if (!entry.attachment?.name) {
+        const named = collectedEntries.find(
+          (candidate) => candidate.url.trim() === entry.url.trim() && candidate.attachment?.name,
+        );
+        if (named?.attachment) {
+          entry.attachment = named.attachment;
+        }
+      }
+    }
+    const mediaUrls = mediaEntryList.map(({ url }) => url.trim());
     const attachments = prepared.attachments
-      ? [...mediaEntries.values()].map(({ attachment }) => attachment ?? {})
+      ? mediaEntryList.map(({ attachment }) => attachment ?? {})
       : undefined;
     const normalizedPayload = applyReplyPayloadTargetPolicy(
       copyReplyPayloadMetadata(prepared, {
@@ -252,6 +286,12 @@ export function projectOutboundPayloadPlanForDelivery(
   return plan.map((entry) => entry.payload);
 }
 
+function alignedAttachments(payload: ReplyPayload, mediaUrls: readonly string[]) {
+  return payload.attachments
+    ? collectReplyMediaEntries(payload, mediaUrls).map(({ attachment }) => attachment ?? {})
+    : undefined;
+}
+
 export function projectOutboundPayloadPlanForOutbound(
   plan: readonly OutboundPayloadPlan[],
 ): NormalizedOutboundPayload[] {
@@ -271,6 +311,9 @@ export function projectOutboundPayloadPlanForOutbound(
     normalizedPayloads.push({
       text,
       mediaUrls: entry.parts.mediaUrls,
+      ...(payload.attachments
+        ? { attachments: alignedAttachments(payload, entry.parts.mediaUrls) }
+        : {}),
       audioAsVoice: payload.audioAsVoice === true ? true : undefined,
       ...(entry.hasPresentation ? { presentation: payload.presentation } : {}),
       ...(entry.hasPresentation && payload.presentationTextMode
@@ -296,6 +339,9 @@ export function projectOutboundPayloadPlanForJson(
       isError: payload.isError,
       mediaUrl: payload.mediaUrl ?? null,
       mediaUrls: entry.parts.mediaUrls.length ? entry.parts.mediaUrls : undefined,
+      ...(payload.attachments
+        ? { attachments: alignedAttachments(payload, entry.parts.mediaUrls) }
+        : {}),
       audioAsVoice: payload.audioAsVoice === true ? true : undefined,
       presentation: payload.presentation,
       ...(payload.presentationTextMode
@@ -334,6 +380,7 @@ export function summarizeOutboundPayloadForTransport(
   return {
     text,
     mediaUrls: parts.mediaUrls,
+    ...(payload.attachments ? { attachments: alignedAttachments(payload, parts.mediaUrls) } : {}),
     audioAsVoice: payload.audioAsVoice === true ? true : undefined,
     presentation: payload.presentation,
     ...(payload.presentationTextMode ? { presentationTextMode: payload.presentationTextMode } : {}),

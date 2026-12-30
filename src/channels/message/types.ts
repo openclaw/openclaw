@@ -194,6 +194,8 @@ export type ChannelMessageSendMediaContext<TConfig = OpenClawConfig> =
     audioAsVoice?: boolean;
     gifPlayback?: boolean;
     forceDocument?: boolean;
+    filename?: string;
+    routingFileName?: string;
   };
 
 export type ChannelMessageSendPayloadContext<TConfig = OpenClawConfig> = Omit<

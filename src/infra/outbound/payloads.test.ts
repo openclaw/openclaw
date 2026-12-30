@@ -78,6 +78,50 @@ describe("outbound payloads", () => {
     expect(source).toEqual(originalSource);
   });
 
+  it("preserves attachment names on outbound and JSON projections", () => {
+    const attachments = [
+      { path: "/tmp/report.bin", name: "report.doc" },
+      { path: "/tmp/other.bin", name: "archive.xls" },
+    ];
+    const plan = createPlan([
+      { text: "files", mediaUrls: ["/tmp/report.bin", "/tmp/other.bin"], attachments },
+    ]);
+    expect(toOutbound(plan)).toMatchObject([{ attachments }]);
+    expect(toJson(plan)).toMatchObject([{ attachments }]);
+    expect(
+      summarize({ text: "files", mediaUrls: ["/tmp/report.bin"], attachments: [attachments[0]!] }),
+    ).toMatchObject({ attachments: [attachments[0]] });
+  });
+
+  it("keeps same-path media sent twice under different names", () => {
+    const attachments = [
+      { path: "/tmp/report.bin", name: "first.doc" },
+      { path: "/tmp/report.bin", name: "second.xls" },
+    ];
+    const plan = createPlan([
+      { text: "files", mediaUrls: ["/tmp/report.bin", "/tmp/report.bin"], attachments },
+    ]);
+    expect(toDelivery(plan)).toMatchObject([
+      { mediaUrls: ["/tmp/report.bin", "/tmp/report.bin"], attachments },
+    ]);
+    expect(toOutbound(plan)).toMatchObject([
+      { mediaUrls: ["/tmp/report.bin", "/tmp/report.bin"], attachments },
+    ]);
+  });
+
+  it("pairs an attachment with a non-matching reference by position", () => {
+    const plan = createPlan([
+      {
+        text: "file",
+        mediaUrls: ["/tmp/staged.bin"],
+        attachments: [{ path: "/tmp/original.bin", name: "report.doc" }],
+      },
+    ]);
+    expect(toOutbound(plan)).toMatchObject([
+      { attachments: [{ path: "/tmp/original.bin", name: "report.doc" }] },
+    ]);
+  });
+
   it("strips leading echoed inbound metadata before parsing reply directives", () => {
     const context = (label: string, json: string) =>
       `${markInboundContextLabel(label)}\n\`\`\`json\n${json}\n\`\`\`\n\n`;

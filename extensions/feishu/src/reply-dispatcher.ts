@@ -31,7 +31,10 @@ import {
   materializeFeishuPostMarkdownSoftBreaks,
   shouldUseFeishuCard,
 } from "./markdown.js";
-import { collectNormalizedFeishuMediaEntries } from "./media-entries.js";
+import {
+  collectNormalizedFeishuMediaEntries,
+  resolveFeishuMediaRoutingFileName,
+} from "./media-entries.js";
 import { buildFeishuMediaFallbackText } from "./media-fallback.js";
 import { sendMediaFeishu, shouldSuppressFeishuTextForVoiceMedia } from "./media.js";
 import type { MentionTarget } from "./mention-target.types.js";
@@ -643,11 +646,14 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     try {
       for (const mediaUrl of mediaUrls) {
         try {
-          const fileName = mediaEntries[mediaEntryIndex++]?.attachment?.name?.trim() || undefined;
+          const attachment = mediaEntries[mediaEntryIndex++]?.attachment;
+          const fileName = attachment?.name?.trim() || undefined;
+          const routingFileName = resolveFeishuMediaRoutingFileName(attachment);
           const result = await sendMediaFeishu({
             ...replyTarget,
             mediaUrl,
             ...(fileName ? { fileName } : {}),
+            ...(routingFileName ? { routingFileName } : {}),
             mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
             ...(audioAsVoice === true ? { audioAsVoice } : {}),
           });

@@ -47,6 +47,7 @@ import {
   type OutboundMessageSendOverrides,
 } from "./message-plan.js";
 import type { NormalizedOutboundPayload } from "./payloads.js";
+import { collectReplyMediaEntries } from "./reply-media-entries.js";
 import {
   acceptedPreparedOutboundEntries,
   preparedOutboundSuppressionOutcomes,
@@ -508,6 +509,17 @@ export async function deliverOutboundPayloadsCore(
         mediaMessageIds = {};
         const mediaUnits = planOutboundMediaMessageUnits({
           mediaUrls: payloadSummary.mediaUrls,
+          mediaNames: collectReplyMediaEntries({
+            mediaUrls: payloadSummary.mediaUrls,
+            attachments: effectivePayload.attachments,
+          }).map(({ attachment }) => {
+            const filename = attachment?.name?.trim() || undefined;
+            return {
+              filename,
+              routingFileName:
+                filename && attachment?.nameFromExplicitFilename === true ? filename : undefined,
+            };
+          }),
           caption: payloadSummary.text,
           overrides: sendOverrides,
           consumeReplyTo: applyReplyToConsumption,

@@ -75,39 +75,78 @@ export function collectReplyMediaEntries(
     const sourceUrls = sourcesByReference?.get(normalizeMediaReferenceForComparison(entry.url));
     return sourceUrls?.length ? { ...entry, sourceUrls: [...sourceUrls] } : entry;
   };
-  const attachmentByReference = new Map<string, ReplyMediaAttachment>();
-  const positionalAttachments: Array<ReplyMediaAttachment | undefined> = [];
-  for (const attachment of payload.attachments ?? []) {
+  const attachments = payload.attachments ?? [];
+  const queuesByReference = new Map<string, ReplyMediaAttachment[]>();
+  for (const attachment of attachments) {
     const reference = normalizeMediaReferenceForComparison(
       attachment.path ?? attachment.url ?? attachment.mediaUrl ?? attachment.filePath ?? "",
     );
-    if (reference && !attachmentByReference.has(reference)) {
-      attachmentByReference.set(reference, attachment);
+    if (reference) {
+      const queue = queuesByReference.get(reference) ?? [];
+      queue.push(attachment);
+      queuesByReference.set(reference, queue);
     }
-    positionalAttachments.push(reference ? undefined : attachment);
   }
-  const mediaEntries = [
+  const consumed = new Set<ReplyMediaAttachment>();
+  const urls = [
     ...(payload.mediaUrls ?? []),
     ...(typeof payload.mediaUrl === "string" ? [payload.mediaUrl] : []),
-  ].map((url, index) => ({
-    url,
-    attachment:
-      attachmentByReference.get(normalizeMediaReferenceForComparison(url)) ??
-      positionalAttachments[index],
-  }));
-  if (!projectedMediaUrls) {
-    return mediaEntries.map(withSourceUrls);
+  ];
+  const entries = urls.map((url) => {
+    const queue = queuesByReference.get(normalizeMediaReferenceForComparison(url));
+    const attachment =
+      queue?.length === 1
+        ? queue[0]
+        : (queue?.find((candidate) => !consumed.has(candidate)) ?? queue?.at(-1));
+    if (attachment) {
+      consumed.add(attachment);
+    }
+    return { url, attachment };
+  });
+  attachments.forEach((attachment, index) => {
+    const reference = normalizeMediaReferenceForComparison(
+      attachment.path ?? attachment.url ?? attachment.mediaUrl ?? attachment.filePath ?? "",
+    );
+    const entry = entries[index];
+    if (!reference && entry && !entry.attachment && !consumed.has(attachment)) {
+      entry.attachment = attachment;
+      consumed.add(attachment);
+    }
+  });
+  if (entries.length === 1 && attachments.length === 1 && !entries[0]?.attachment) {
+    entries[0]!.attachment = attachments[0];
+    consumed.add(attachments[0]!);
   }
-  for (const { url, attachment } of mediaEntries) {
-    const key = normalizeMediaReferenceForComparison(url);
-    if (key && attachment && !attachmentByReference.has(key)) {
-      attachmentByReference.set(key, attachment);
+  if (!projectedMediaUrls) {
+    return entries.map(withSourceUrls);
+  }
+  const projectedQueues = new Map<string, ReplyMediaAttachment[]>();
+  for (const entry of entries) {
+    if (entry.attachment) {
+      const key = normalizeMediaReferenceForComparison(entry.url);
+      const queue = projectedQueues.get(key) ?? [];
+      queue.push(entry.attachment);
+      projectedQueues.set(key, queue);
     }
   }
-  return projectedMediaUrls.map((url) =>
-    withSourceUrls({
-      url,
-      attachment: attachmentByReference.get(normalizeMediaReferenceForComparison(url)),
-    }),
-  );
+  const projectedConsumed = new Set<ReplyMediaAttachment>();
+  const projectedEntries = projectedMediaUrls.map((url) => {
+    const queue = projectedQueues.get(normalizeMediaReferenceForComparison(url));
+    const attachment =
+      queue?.length === 1
+        ? queue[0]
+        : (queue?.find((candidate) => !projectedConsumed.has(candidate)) ?? queue?.at(-1));
+    if (attachment) {
+      projectedConsumed.add(attachment);
+    }
+    return { url, attachment };
+  });
+  if (
+    projectedEntries.length === 1 &&
+    attachments.length === 1 &&
+    !projectedEntries[0]?.attachment
+  ) {
+    projectedEntries[0]!.attachment = attachments[0];
+  }
+  return projectedEntries.map(withSourceUrls);
 }

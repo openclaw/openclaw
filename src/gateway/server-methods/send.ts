@@ -546,11 +546,24 @@ export const sendHandlers: GatewayRequestHandlers = {
           const hydratedMediaUrl = normalizeOptionalString(sendArgs.mediaUrl);
           const hydratedMediaUrls = normalizeArrayBackedTrimmedStringList(sendArgs.mediaUrls);
           const outboundDeps = context.deps ? createOutboundSendDeps(context.deps) : undefined;
+          const explicitFilename = normalizeOptionalString(request.filename);
+          const primaryMediaUrl = hydratedMediaUrl ?? hydratedMediaUrls?.[0];
           const outboundPayloads = [
             {
               text: message,
               mediaUrl: hydratedMediaUrl,
               mediaUrls: hydratedMediaUrls,
+              ...(explicitFilename && primaryMediaUrl
+                ? {
+                    attachments: [
+                      {
+                        path: primaryMediaUrl,
+                        name: explicitFilename,
+                        nameFromExplicitFilename: true,
+                      },
+                    ],
+                  }
+                : {}),
               ...(request.asVoice === true ? { audioAsVoice: true } : {}),
             },
           ];

@@ -100,6 +100,74 @@ describe("runMessageAction media behavior", () => {
     });
   });
 
+  it("marks only top-level filename as explicit in payload attachments", async () => {
+    await runDrySend({
+      message: "probe",
+      media: "/tmp/report.bin",
+      filename: "report.doc",
+    });
+    expect(requireRecord(sendArgs().payload).attachments).toEqual([
+      { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+    ]);
+    mocks.executeSendAction.mockClear();
+    await runDrySend({
+      message: "probe",
+      attachments: [{ path: "/tmp/report.doc", name: "archive.xls" }],
+    });
+    expect(requireRecord(sendArgs().payload).attachments).toEqual([
+      { path: "/tmp/report.doc", name: "archive.xls" },
+    ]);
+    mocks.executeSendAction.mockClear();
+    await runDrySend({
+      message: "probe",
+      mediaUrls: ["/tmp/report.bin"],
+      filename: "report.doc",
+    });
+    expect(requireRecord(sendArgs().payload).attachments).toEqual([
+      { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+    ]);
+    mocks.executeSendAction.mockClear();
+    await runDrySend({
+      message: "probe",
+      attachments: [{ path: "/tmp/report.bin", name: "row.xls" }],
+      filename: "report.doc",
+    });
+    expect(requireRecord(sendArgs().payload).attachments).toEqual([
+      { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+    ]);
+    mocks.executeSendAction.mockClear();
+    await runDrySend({
+      message: "probe",
+      buffer: Buffer.from("pdf bytes").toString("base64"),
+      contentType: "application/pdf",
+    });
+    expect(requireRecord(sendArgs().payload).attachments).toEqual([
+      {
+        path: "buffer://message-send/attachment",
+        name: "attachment.pdf",
+        mimeType: "application/pdf",
+      },
+    ]);
+  });
+
+  it("keeps same-path attachments sent under different names", async () => {
+    await runDrySend({
+      message: "probe",
+      attachments: [
+        { path: "/tmp/report.bin", name: "first.doc" },
+        { path: "/tmp/report.bin", name: "second.xls" },
+      ],
+    });
+    expect(requireRecord(sendArgs().payload).attachments).toEqual([
+      { path: "/tmp/report.bin", name: "first.doc" },
+      { path: "/tmp/report.bin", name: "second.xls" },
+    ]);
+    expect(requireRecord(sendArgs().payload).mediaUrls).toEqual([
+      "/tmp/report.bin",
+      "/tmp/report.bin",
+    ]);
+  });
+
   it.each([false, true])(
     "rejects a later invalid media hint before any dispatch (sandbox=%s)",
     async (sandboxed) => {

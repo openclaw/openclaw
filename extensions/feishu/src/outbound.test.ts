@@ -1330,6 +1330,36 @@ describe("Feishu media filename override (#205246)", () => {
     expect(mediaCall()).not.toHaveProperty("routingFileName");
   });
 
+  it("routes explicit filename through core oversized presentation fallback", async () => {
+    const rendered = await render({
+      text: "probe",
+      presentation: oversizedPresentation(),
+      mediaUrls: ["/tmp/report.bin"],
+      attachments: [
+        { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+      ],
+    });
+    await sendPayload(rendered);
+    expect(mediaCall()).toMatchObject({
+      mediaUrl: "/tmp/report.bin",
+      fileName: "report.doc",
+      routingFileName: "report.doc",
+    });
+    sendMediaFeishuMock.mockClear();
+    const renderedRow = await render({
+      text: "probe",
+      presentation: oversizedPresentation(),
+      mediaUrls: ["/tmp/report.doc"],
+      attachments: [{ path: "/tmp/report.doc", name: "archive.xls" }],
+    });
+    await sendPayload(renderedRow);
+    expect(mediaCall()).toMatchObject({
+      mediaUrl: "/tmp/report.doc",
+      fileName: "archive.xls",
+    });
+    expect(mediaCall()).not.toHaveProperty("routingFileName");
+  });
+
   it("preserves positional attachment names when fallback media and text are separated", async () => {
     await sendPayload({
       text: "probe",

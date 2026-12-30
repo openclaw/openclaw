@@ -698,6 +698,23 @@ describe("gateway send conversation ownership", () => {
     mockDeliverySuccess,
   });
 
+  it("carries gateway send filename as explicit attachment name", async () => {
+    mockDeliverySuccess("m-filename");
+
+    await runSend({
+      message: "probe",
+      mediaUrl: "/tmp/report.bin",
+      filename: "report.doc",
+    });
+
+    expect(deliveryCall()?.payloads?.[0]).toMatchObject({
+      mediaUrl: "/tmp/report.bin",
+      attachments: [
+        { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+      ],
+    });
+  });
+
   it("maps gateway asVoice sends onto outbound audioAsVoice payloads", async () => {
     mockDeliverySuccess("m-voice");
 

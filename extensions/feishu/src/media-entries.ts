@@ -10,3 +10,16 @@ export function collectNormalizedFeishuMediaEntries(
     attachments: payload.attachments,
   });
 }
+
+export function resolveFeishuMediaRoutingFileName(
+  attachment: NonNullable<ReplyPayload["attachments"]>[number] | undefined,
+  explicitRoutingFileName?: string,
+): string | undefined {
+  const explicit = explicitRoutingFileName?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  return attachment?.nameFromExplicitFilename === true
+    ? attachment.name?.trim() || undefined
+    : undefined;
+}

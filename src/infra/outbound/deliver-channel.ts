@@ -315,6 +315,8 @@ function createPluginHandler(
         : baseCtx.replyToIdSource,
     threadId: overrides && "threadId" in overrides ? overrides.threadId : baseCtx.threadId,
     audioAsVoice: overrides?.audioAsVoice,
+    filename: overrides?.filename,
+    routingFileName: overrides?.routingFileName,
     deliveryPartIndex: overrides?.deliveryPartIndex,
     deliveryPartCount: overrides?.deliveryPartCount,
     preparedMessageId:

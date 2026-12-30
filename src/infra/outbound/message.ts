@@ -319,6 +319,8 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     deliveryMode === "gateway" && Boolean(params.buffer) && !hasRealMediaSource;
   const mediaUrl = params.mediaUrl ?? (shouldForwardBuffer ? SEND_BUFFER_MEDIA_URL : undefined);
   const mediaUrls = params.mediaUrls ?? (shouldForwardBuffer ? [SEND_BUFFER_MEDIA_URL] : undefined);
+  const explicitFilename = params.filename?.trim() ? params.filename : undefined;
+  const primaryMediaSource = mediaUrl ?? mediaUrls?.[0];
   const outboundPayloads =
     params.payloads && params.payloads.length > 0
       ? params.payloads
@@ -328,6 +330,18 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
             mediaUrl,
             mediaUrls,
             audioAsVoice: params.asVoice === true,
+            ...(explicitFilename && primaryMediaSource
+              ? {
+                  attachments: [
+                    {
+                      path: primaryMediaSource,
+                      name: explicitFilename,
+                      nameFromExplicitFilename: true,
+                      ...(params.contentType ? { mimeType: params.contentType } : {}),
+                    },
+                  ],
+                }
+              : {}),
           },
         ];
   const outboundPlan = createOutboundPayloadPlan(outboundPayloads, { cfg, surface: channel });
@@ -495,7 +509,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       mediaUrl,
       mediaUrls: mirrorMediaUrls.length ? mirrorMediaUrls : mediaUrls,
       buffer: shouldForwardBuffer ? params.buffer : undefined,
-      filename: shouldForwardBuffer ? params.filename : undefined,
+      filename: params.filename,
       contentType: shouldForwardBuffer ? params.contentType : undefined,
       asVoice: params.asVoice,
       gifPlayback: params.gifPlayback,

@@ -34,7 +34,10 @@ import {
   chunkFeishuPostMarkdown,
   materializeFeishuPostMarkdownSoftBreaks,
 } from "./markdown.js";
-import { collectNormalizedFeishuMediaEntries } from "./media-entries.js";
+import {
+  collectNormalizedFeishuMediaEntries,
+  resolveFeishuMediaRoutingFileName,
+} from "./media-entries.js";
 import { buildFeishuMediaFallbackText } from "./media-fallback.js";
 import {
   sendMediaFeishu,
@@ -285,14 +288,17 @@ async function sendFeishuFallbackPayload(params: {
         sendMedia: async (sendCtx) => {
           const mediaIndex = mediaEntryIndex++;
           const fileName = mediaEntries[mediaIndex]?.attachment?.name?.trim() || undefined;
-          const routingFileName = params.mediaRoutingFileNames?.[mediaIndex];
+          const routingFileName = resolveFeishuMediaRoutingFileName(
+            mediaEntries[mediaIndex]?.attachment,
+            params.mediaRoutingFileNames?.[mediaIndex],
+          );
           const { payload: _payload, ...rest } = sendCtx as typeof sendCtx & {
             payload?: FeishuOutboundPayload;
           };
           return await (feishuOutbound.sendMedia as FeishuOutboundSendMedia)({
             ...rest,
             filename: fileName,
-            ...(routingFileName?.trim() ? { routingFileName: routingFileName.trim() } : {}),
+            ...(routingFileName ? { routingFileName } : {}),
           });
         },
       },
@@ -310,13 +316,16 @@ async function sendFeishuFallbackPayload(params: {
   let lastResult: Awaited<ReturnType<typeof sendText>> | undefined;
   for (const [mediaIndex, { url: mediaUrl, attachment }] of mediaEntries.entries()) {
     const fileName = attachment?.name?.trim() || undefined;
-    const routingFileName = params.mediaRoutingFileNames?.[mediaIndex];
+    const routingFileName = resolveFeishuMediaRoutingFileName(
+      attachment,
+      params.mediaRoutingFileNames?.[mediaIndex],
+    );
     lastResult = await sendMedia({
       ...ctx,
       text: "",
       mediaUrl,
       filename: fileName,
-      ...(routingFileName?.trim() ? { routingFileName: routingFileName.trim() } : {}),
+      ...(routingFileName ? { routingFileName } : {}),
       replyToId: nextReplyToId(),
       audioAsVoice: params.payload.audioAsVoice ?? ctx.audioAsVoice,
       ...(propagateMediaUploadFailure ? { propagateMediaUploadFailure: true } : {}),
@@ -375,13 +384,16 @@ async function sendFeishuTtsSupplementPayload(params: {
   );
   for (const [mediaIndex, { url: mediaUrl, attachment }] of ttsMediaEntries.entries()) {
     const fileName = attachment?.name?.trim() || undefined;
-    const routingFileName = params.mediaRoutingFileNames?.[mediaIndex];
+    const routingFileName = resolveFeishuMediaRoutingFileName(
+      attachment,
+      params.mediaRoutingFileNames?.[mediaIndex],
+    );
     lastResult = await sendMedia({
       ...ctx,
       text: "",
       mediaUrl,
       filename: fileName,
-      ...(routingFileName?.trim() ? { routingFileName: routingFileName.trim() } : {}),
+      ...(routingFileName ? { routingFileName } : {}),
       replyToId: nextReplyToId(),
       audioAsVoice: params.payload.audioAsVoice ?? ctx.audioAsVoice,
     });
@@ -552,13 +564,16 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
           send: async ({ mediaUrl, index }) => {
             const { replyToMessageId, replyInThread } = await nextReplyMode();
             const fileName = mediaEntries[index]?.attachment?.name?.trim() || undefined;
-            const routingFileName = mediaRoutingFileNames?.[index];
+            const routingFileName = resolveFeishuMediaRoutingFileName(
+              mediaEntries[index]?.attachment,
+              mediaRoutingFileNames?.[index],
+            );
             return await sendMediaFeishu({
               cfg: ctx.cfg,
               to: ctx.to,
               mediaUrl,
               ...(fileName ? { fileName } : {}),
-              ...(routingFileName?.trim() ? { routingFileName: routingFileName.trim() } : {}),
+              ...(routingFileName ? { routingFileName } : {}),
               accountId: ctx.accountId ?? undefined,
               mediaAccess: ctx.mediaAccess,
               mediaLocalRoots: ctx.mediaLocalRoots,
@@ -711,7 +726,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
           ...sendParams,
           mediaUrl,
           ...(fileName ? { fileName } : {}),
-          ...(routingFileName?.trim() ? { routingFileName: routingFileName.trim() } : {}),
+          ...(routingFileName ? { routingFileName } : {}),
           mediaAccess,
           mediaLocalRoots,
           mediaReadFile,
