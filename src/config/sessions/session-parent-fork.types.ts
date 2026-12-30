@@ -8,7 +8,6 @@ import type {
   SessionParentForkDecision,
 } from "./session-accessor.types.js";
 import type { SessionEntryPatchReceipt } from "./session-entry-patch.types.js";
-import type { SharedMessageCutPath } from "./session-message-cut-shared.js";
 import type { SessionMessageCutIntent } from "./session-message-cut.types.js";
 import type { SessionEntry } from "./types.js";
 
@@ -56,6 +55,10 @@ export type ParentForkCandidate = {
   publication?: SessionEntryReplacementPublication;
 };
 
+type SharedMessageCutPath = ReturnType<
+  typeof import("./session-message-cut-shared.js").readSharedMessageCutPath
+>;
+
 export type SessionForkMessageCutCommit = {
   agentId: string;
   intent: SessionMessageCutIntent & { mode: "fork" };
@@ -93,7 +96,7 @@ export type SessionForkOperations = {
   "session.parentFork.commit": { input: ParentForkCommit; output: SessionEntryPatchReceipt };
   "session.messageCut.forkPath": {
     input: { sessionId: string; entryId: string };
-    output: SharedMessageCutPath | undefined;
+    output: SharedMessageCutPath;
   };
   "session.messageCut.fork": {
     input: SessionForkMessageCutCommit;

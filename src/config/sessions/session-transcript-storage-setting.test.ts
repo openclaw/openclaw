@@ -321,6 +321,7 @@ it("reads a parent's history before a fork's write transaction, not inside it", 
             intent: {
               mode: "fork",
               entryId: cut.entryId,
+              canonicalSourceKey: parent.sessionKey,
               sourceKey: parent.sessionKey,
               targetKey,
               expectedState: {
