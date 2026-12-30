@@ -258,16 +258,27 @@ extension OpenClawChatViewModel {
         guard self.showsThinkingPicker else { return [] }
         let levels = self.thinkingLevelOptions
         let confirmed = levels.filter { $0.fallback != true }
-        let saved = self.thinkingSelectionID
+        guard confirmed.count < levels.count else { return levels }
+        let saved = self.phoneEffortSelectionID
         let shown = levels.filter { $0.fallback != true || $0.id == saved }
-        guard confirmed.count < levels.count, confirmed.allSatisfy({ $0.id == "ultra" }) else { return shown }
+        let session = self.currentSessionEntry()
+        let defaultLevel = Self.normalizedThinkingLevel(OpenClawChatThinkingProfile.resolve(
+            session: session,
+            defaults: self.sessionDefaults,
+            model: self.selectedModelChoice(for: session))?.defaultLevel)
+        guard !confirmed.contains(where: { Self.normalizedThinkingLevel($0.id) == defaultLevel }) else { return shown }
         return [.init(id: Self.inheritedThinkingSelectionID, label: String(localized: "Default"))] + shown
     }
 
     func phoneEffortIndex(in options: [OpenClawChatThinkingLevelOption]) -> Int? {
         let level = Self.normalizedThinkingLevel(self.thinkingLevel)
         return options.firstIndex { Self.normalizedThinkingLevel($0.id) == level }
-            ?? options.firstIndex { $0.id == self.thinkingSelectionID }
+            ?? options.firstIndex { $0.id == self.phoneEffortSelectionID }
+    }
+
+    private var phoneEffortSelectionID: String {
+        let restoresSaved = !self.hasAppliedLiveSessions && self.currentSessionEntry()?.thinkingLevel != nil
+        return restoresSaved || self.prefersExplicitThinkingLevel ? self.thinkingLevel : self.thinkingSelectionID
     }
 
     var phoneEffortLevel: String {
