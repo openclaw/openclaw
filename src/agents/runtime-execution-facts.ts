@@ -14,15 +14,17 @@ export type ExecutionHostRuntimeFactsParams = {
   sessionKey?: string;
   sessionId?: string;
   agentId: string;
-  /** Retained carriers need explicit empty snapshots to supersede older facts. */
   includeEmptySnapshots?: boolean;
 };
+
+export const APPROVED_EXECUTABLES_HEADING = "## Approved executables";
+export const EXEC_SESSIONS_HEADING = "Active exec sessions at turn start (snapshot):";
 
 async function buildApprovedExecutablesRuntimeContext(
   agentId: string,
   includeEmptySnapshots: boolean,
 ): Promise<string | undefined> {
-  const header = "## Approved executables";
+  const header = APPROVED_EXECUTABLES_HEADING;
   try {
     const { allowlist } = resolveExecApprovalsFromFile({
       file: await loadExecApprovalsReadOnlyAsync(),
@@ -34,11 +36,9 @@ async function buildApprovedExecutablesRuntimeContext(
         if (pattern.startsWith("=command:") || !/[\\/~]/.test(pattern)) {
           return [];
         }
-        // Keep absolute approval tokens exact; a basename can resolve to another binary.
         const name = path.win32.isAbsolute(pattern)
           ? pattern
           : path.win32.basename(pattern).replace(/\.exe$/i, "");
-        // Omit hints that cannot be displayed faithfully within the prompt budget.
         if (!name || name.length > 256 || sanitizeForPromptLiteral(name) !== name) {
           return [];
         }
@@ -57,7 +57,6 @@ async function buildApprovedExecutablesRuntimeContext(
       ...hints,
     ].join("\n");
   } catch {
-    // Hints are advisory; approval loading must not block prompt preparation.
     return `${header}\nunavailable`;
   }
 }
@@ -91,7 +90,7 @@ export async function buildExecutionHostRuntimeFacts(
     if (sessions.length || includeEmptySnapshots) {
       sections.push(
         [
-          "Active exec sessions at turn start (snapshot):",
+          EXEC_SESSIONS_HEADING,
           "Scope: exec-tool process sessions only; persistent automations and other background work are not included.",
           sessions.join("\n") || "No active exec-tool sessions in this scope at turn start.",
         ].join("\n"),

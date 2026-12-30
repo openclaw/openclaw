@@ -103,7 +103,6 @@ async function stopChildren(children: WatcherChild[]) {
 }
 
 beforeEach(async () => {
-  // Retire the previous test's children before replacing its process registry.
   await stopGmailWatcher();
   vi.useFakeTimers();
   allChildren = [];
@@ -269,7 +268,6 @@ it.each(["darwin", "win32"] as const)(
   async (platform) => {
     await withMockedPlatform(platform, async () => {
       const children = await startMockWatcher();
-      // Descendants keep both pipes open after exit, even if tree cleanup fails.
       mocks.killProcessTree.mockImplementation(() => {});
       try {
         for (let index = 0; index < 2; index++) {
@@ -413,7 +411,6 @@ it("keeps secure child-only credentials across serve failures without downgrade"
   vi.stubEnv("OPENCLAW_GOG_WATCH_HOOK_TOKEN", "inherited-hook");
   try {
     const children = await startMockWatcher();
-    // Even a usage error after a successful probe cannot authorize token arguments.
     childAt(children).exit(2);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(children).toHaveLength(2);

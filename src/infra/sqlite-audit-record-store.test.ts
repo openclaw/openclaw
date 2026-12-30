@@ -17,7 +17,6 @@ import {
   prepareSqliteAuditRecord,
 } from "./sqlite-audit-record.kernel.js";
 
-// Migration fixtures use the same transaction-bound kernel as schema migration.
 function createSqliteAuditRecordStore<T>(
   options: Parameters<typeof createNativeSqliteAuditRecordStore<T>>[0],
 ) {
@@ -168,7 +167,6 @@ it("rolls back async insertion and retention together, preserving sibling scopes
   store.register("two", { value: 2 }, 2);
   sibling.register("one", { value: 9 }, 1);
   const before = store.latest({ limit: 3 });
-  // Admit the worker before installing a cross-connection transaction fault.
   await register("two", { value: 2 }, 2);
   const restorePruning = rejectPruning(options, "async audit pruning refused");
   await expect(register("three", { value: 3 }, 1)).rejects.toThrow("async audit pruning refused");

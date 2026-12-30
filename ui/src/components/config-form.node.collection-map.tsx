@@ -1,15 +1,17 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { containsRedactedSentinel, copyWithPathPatch } from "../lib/config-form-utils.ts";
+import { configSettingId, configSettingTitleId } from "../lib/config-setting-id.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { liveValue } from "../lib/reactive/live-value.ts";
 import { createProgressiveList } from "../lib/reactive/progressive-list.ts";
 import {
   ConfigCollectionDraft,
+  createCollectionDraftSource,
   type ConfigCollectionDraftHandle,
   type ConfigFormCollectionDraftProps,
 } from "./config-form-collection-draft.tsx";
-import { configValuesEqual, defaultValue, NO_SAFE_DEFAULT } from "./config-form.constraints.ts";
+import { defaultValue, NO_SAFE_DEFAULT } from "./config-form.constraints.ts";
 import { configLabelInContext } from "./config-form.label-context.ts";
 import {
   configChildRenderOptions,
@@ -35,7 +37,6 @@ type MapParams = ConfigNodeRenderParams & {
   validateKey: (key: string) => boolean;
 };
 
-/** A map that is all its object holds is that setting: the object's own copy heads the row. */
 type MapHeading = { label: string; help?: string };
 
 type MapProps = {
@@ -102,7 +103,11 @@ function ConfigMapRow(
   );
   return (
     <>
-      <div class="settings-row cfg-collection-row">
+      <div
+        id={configSettingId(valuePath())}
+        data-settings-info={configSettingId(valuePath()) ? undefined : ""}
+        class="settings-row cfg-collection-row"
+      >
         <div class="settings-row__text">
           <input
             type="text"
@@ -121,7 +126,6 @@ function ConfigMapRow(
                 target.value = key();
                 return;
               }
-              // A new key must never carry a server-redacted credential sentinel.
               const error =
                 Object.hasOwn(props.params.value, nextKey) || props.params.reservedKeys.has(nextKey)
                   ? t("configForm.renameDuplicateKey")
@@ -132,7 +136,6 @@ function ConfigMapRow(
                       : "";
               if (error) {
                 target.value = key();
-                // The restored key is valid; describe the rejected action, not an invalid field.
                 setRenameError(t("configForm.renameRejected", { reason: error }));
                 return;
               }
@@ -199,33 +202,12 @@ export function ConfigMapField(props: MapProps & { heading?: MapHeading }): JSX.
     batch: 5,
     enabled: () => props.params.progressive === true,
   });
-  let localEdit: { expected: unknown; retained: unknown } | undefined;
-  let sourceRevision = 0;
-  let sourceSnapshot: { source: unknown; revision: number } | undefined;
-  const draftSource = createMemo(() => {
-    const source = props.params.sourceIdentity ?? props.params.value;
-    if (localEdit && configValuesEqual(source, localEdit.expected)) {
-      return localEdit.retained;
-    }
-    // Returning to the pre-edit value is still an external context change.
-    // Keep its reset distinct from the retained source, without changing draft ownership.
-    if (localEdit) {
-      sourceRevision += 1;
-      localEdit = undefined;
-    }
-    // Unset maps use a symbol, which cannot survive JSON equality in a cloned wrapper.
-    if (
-      !sourceSnapshot ||
-      !Object.is(sourceSnapshot.source, source) ||
-      sourceSnapshot.revision !== sourceRevision
-    ) {
-      sourceSnapshot = { source, revision: sourceRevision };
-    }
-    return sourceSnapshot;
-  });
+  const draftSource = createCollectionDraftSource(
+    () => props.params.sourceIdentity ?? props.params.value,
+  );
   const patchChild: MapParams["onPatch"] = (path, value) => {
     const root = props.params.path;
-    const previous = localEdit;
+    const dispatch = () => props.params.onPatch(path, value);
     if (path.length > root.length && root.every((segment, index) => path[index] === segment)) {
       const next = copyWithPathPatch(
         props.params.value,
@@ -234,21 +216,20 @@ export function ConfigMapField(props: MapProps & { heading?: MapHeading }): JSX.
         "copy-set",
       );
       if (next.ok) {
-        // The parent may synchronously render; record this exact local result before dispatch.
-        localEdit = { expected: next.value, retained: draftSource() };
+        return draftSource.editEntry(next.value, dispatch);
       }
     }
-    const accepted = props.params.onPatch(path, value);
-    if (accepted === false) {
-      localEdit = previous;
-    }
-    return accepted;
+    return dispatch();
   };
   const focus = createCollectionFocus(() => content().visibleEntries.map(([key]) => key));
   return (
     <Show when={content().visible}>
       <div class="cfg-block cfg-map" aria-busy={visible.pending() ? "true" : undefined}>
-        <div class="settings-row cfg-collection-row">
+        <div
+          id={props.heading ? configSettingId(props.params.path) : undefined}
+          data-settings-info={props.heading && configSettingId(props.params.path) ? undefined : ""}
+          class="settings-row cfg-collection-row"
+        >
           <Show
             when={props.heading}
             fallback={
@@ -269,7 +250,7 @@ export function ConfigMapField(props: MapProps & { heading?: MapHeading }): JSX.
               );
               return (
                 <div class="settings-row__text">
-                  <span class="settings-row__title">
+                  <span class="settings-row__title" id={configSettingTitleId(props.params.path)}>
                     {configLabelInContext(heading().label, props.params.contextLabel)}
                     <Show when={copy().hasHelp}>
                       <ConfigFieldHelp
@@ -318,7 +299,7 @@ export function ConfigMapField(props: MapProps & { heading?: MapHeading }): JSX.
         </div>
         <ConfigCollectionDraft
           {...content().draftProps}
-          sourceIdentity={draftSource()}
+          sourceIdentity={draftSource.draftSource()}
           id={content().draftId}
           ref={(handle) => (draft = handle)}
           onCommit={({ key, value }) =>

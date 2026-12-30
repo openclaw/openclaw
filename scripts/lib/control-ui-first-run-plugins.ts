@@ -20,8 +20,6 @@ const nativePages = [
 ] as const;
 const memoryReady =
   ".memory-overview .settings-row, .memory-overview__status--sleeping h2, .memory-overview__status-error";
-// The slot's two display:contents wrappers enclose the plugin-owned group; generic config
-// controls are mounted farther down inside that group, never as this direct profile row.
 const channelPluginRow = ".channels-detail__body > div > div > .settings-group > .settings-row";
 
 export type FirstRunPluginVisit = {
@@ -34,7 +32,6 @@ export type FirstRunPluginVisit = {
   errors?: string[];
 };
 
-/** Visits real, empty plugin surfaces without installing, enabling, pairing, or publishing. */
 export async function runControlUiFirstRunPluginVisits(
   page: Page,
   options: { url: string; measure: FirstRunMeasure },
@@ -65,7 +62,6 @@ export async function runControlUiFirstRunPluginVisits(
     });
   };
 
-  // Packaged settings renderers deliberately remain available when their runtime is disabled.
   await options.measure(
     "plugin-memory-core-first-visit",
     async () => {

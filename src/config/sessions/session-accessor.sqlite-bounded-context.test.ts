@@ -5,7 +5,6 @@ import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { withSqliteReaderOwner } from "../../infra/sqlite-reader-lifecycle.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
@@ -38,10 +37,14 @@ import {
   withRecentActiveTranscriptEvents as visitRecentEvents,
 } from "./session-accessor.sqlite-history.test-support.js";
 import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
+import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
+import { restoreHeldTranscriptEntries } from "./session-actor-transcript-replica.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
+import type { HeldTranscriptEntries } from "./session-transcript-hydration.types.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection as waitProjection } from "./session-transcript-reconcile.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
+import { observePayloadAcquisition } from "./transcript-payload-acquisition.test-support.js";
 
 const readSessionTranscriptMessageEventCount = (scope: Parameters<typeof messagePage>[0]): number =>
   messagePage(scope, { maxMessages: 0, offset: 0 }).totalMessages;
@@ -209,7 +212,6 @@ it("keeps bounded hydration identical with complete, partial and absent active f
     type: "leaf",
     id: "switch",
     parentId: "newest",
-    // Leaf selection cannot cross the latest reset boundary.
     targetId: "fresh",
   });
   await compare(["reset", "fresh"]);
@@ -336,71 +338,6 @@ function readHistory(scope: Scope) {
   return tailPage(scope, { maxBytes: 1024 * 1024, maxMessages: 100, offset: 0 });
 }
 
-function observePayloadAcquisition(
-  connection: ReturnType<typeof openOpenClawAgentDatabase>["db"],
-  marker: string,
-  read: () => void,
-) {
-  const db = requireNativeSqliteDatabase(connection);
-  clearNodeSqliteKyselyCacheForDatabase(db);
-  const prepare = db.prepare.bind(db);
-  const parse = JSON.parse;
-  const restoreStatements: Array<() => void> = [];
-  const pending = new Map<string, number>();
-  let acquiredBytes = 0;
-  let largestRowBytes = 0;
-  let peakPendingBytes = 0;
-  let decodedRows = 0;
-  const prepareSpy = vi.spyOn(db, "prepare").mockImplementation((query) => {
-    const statement = prepare(query);
-    const iterate = statement.iterate.bind(statement);
-    // Observe SQLite result acquisition, including payloads rejected before JSON.parse.
-    const iterateSpy = vi.spyOn(statement, "iterate").mockImplementation(function* (...params) {
-      for (const row of iterate(...params)) {
-        for (const value of Object.values(row)) {
-          if (typeof value === "string" && value.includes(marker)) {
-            const bytes = Buffer.byteLength(value);
-            acquiredBytes += bytes;
-            pending.set(value, bytes);
-            largestRowBytes = Math.max(largestRowBytes, bytes);
-            peakPendingBytes = Math.max(
-              peakPendingBytes,
-              [...pending.values()].reduce((a, b) => a + b, 0),
-            );
-          }
-        }
-        yield row;
-      }
-      return undefined;
-    });
-    restoreStatements.push(() => iterateSpy.mockRestore());
-    return statement;
-  });
-  const parseSpy = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
-    if (typeof text === "string" && text.includes(marker)) {
-      decodedRows++;
-      pending.delete(text);
-    }
-    return parse(text, reviver);
-  });
-  try {
-    read();
-  } finally {
-    parseSpy.mockRestore();
-    prepareSpy.mockRestore();
-    for (const restore of restoreStatements) {
-      restore();
-    }
-  }
-  return {
-    acquiredBytes,
-    largestRowBytes,
-    peakPendingBytes,
-    decodedRows,
-    pendingRows: pending.size,
-  };
-}
-
 it("does not acquire unrelated excluded history while selecting background dependencies", async ({
   scope,
 }) => {
@@ -435,7 +372,6 @@ it.for([false, true])(
       (database) => {
         clearHistoryNavigation(database, scope.sessionId);
         if (unindexedHeader) {
-          // Imported headers can lack identity ownership while later messages are indexed.
           database.db
             .prepare(
               "DELETE FROM transcript_event_identities WHERE session_id = ? AND event_id = ?",
@@ -464,12 +400,61 @@ it.for([false, true])(
       );
       expect(eventIds(context.events)).toEqual([scope.sessionId, "tail"]);
       expect(context).toMatchObject({ totalEvents: 17, truncated: true });
-      // The imported-prefix path needs the immediate predecessor's logical parent ID.
       expect(unrelatedParses).toBeLessThanOrEqual(unindexedHeader ? 1 : 0);
     } finally {
       database.database.close();
       nativeJson.close();
     }
+  },
+);
+
+it.for([1, 40])(
+  "retains settings outside the payload window with %s events",
+  async (maxEvents, { scope }) => {
+    const timestamp = "2026-12-17T00:00:00.000Z";
+    await persist(scope, [user("start", null)]);
+    const oldModel = {
+      type: "model_change",
+      id: "old-model",
+      parentId: "start",
+      timestamp,
+      provider: "test",
+      modelId: "old",
+    };
+    const oldThinking = {
+      type: "thinking_level_change",
+      id: "old-thinking",
+      parentId: "old-model",
+      timestamp,
+      thinkingLevel: "off",
+    };
+    const model = { ...oldModel, id: "model", parentId: "old-thinking", modelId: "selected" };
+    const thinking = { ...oldThinking, id: "thinking", parentId: "model", thinkingLevel: "high" };
+    const artifact = { ...model, id: "artifact", parentId: "thinking", provider: "openclaw" };
+    for (const event of [oldModel, oldThinking, model, thinking, artifact]) {
+      await appendTranscriptEvent(scope, event);
+    }
+    await persist(scope, [user("oversized", "artifact", "large".repeat(1000))]);
+    await appendTranscriptEvent(
+      scope,
+      compaction("boundary", "oversized", "thinking", "Earlier work."),
+    );
+    await waitProjection(scope);
+    const context = readContext(scope, 2048, maxEvents);
+    expect(eventIds(context.events)).toEqual([scope.sessionId, "model", "thinking", "boundary"]);
+    expect(context.serializedBytes).toBe(serializedBytes(context.events));
+    expect(context.serializedBytes).toBeLessThanOrEqual(2048);
+    expect(context.firstKeptRanges.get("boundary")).toEqual({
+      startIndex: 3,
+      endIndex: 3,
+      truncated: true,
+    });
+    expect(context.truncated).toBe(true);
+    const restored = (
+      await SessionManager.openBoundedAsync(scope, { maxBytes: 2048, maxEvents })
+    ).buildSessionContext();
+    expect(restored.thinkingLevel).toBe("high");
+    expect(restored.model).toEqual({ provider: "test", modelId: "selected" });
   },
 );
 
@@ -537,6 +522,49 @@ it.for(["identity", "compressed"] as const)(
   },
 );
 
+it("rebuilds the full context from held entries without reading their payloads again", async ({
+  scope,
+}) => {
+  const marker = "synthetic-held-payload:";
+  await persist(scope, [
+    user("a", null, "first"),
+    assistant("b", "a", `${marker}b`),
+    user("c", "b", `${marker}c`),
+  ]);
+  const limits = { maxBytes: 16_384, maxEvents: 10 };
+  let held: HeldTranscriptEntries | undefined;
+  let heldSequences: number[] = [];
+  const full = boundedContext(scope, {
+    ...limits,
+    onRead: (projection, rows) => {
+      heldSequences = rows.map(({ rawSeq }) => rawSeq);
+      held = { version: projection.version, ranges: heldSequences.map((seq) => [seq, seq]) };
+    },
+  });
+  const heldEvents = new Map(heldSequences.map((seq, index) => [seq, full.events[index]]));
+  expect(eventIds(full.events)).toEqual([scope.sessionId, "a", "b", "c"]);
+  const { db } = openOpenClawAgentDatabase({ agentId: scope.agentId });
+  let reused: typeof full | undefined;
+  let residentRows: Array<{ rawSeq: number; serializedBytes: number }> | undefined;
+  const acquisition = observePayloadAcquisition(db, marker, () => {
+    reused = boundedContext(scope, {
+      ...limits,
+      held,
+      onRead: (_projection, rows) => {
+        residentRows = rows;
+      },
+    });
+  });
+  expect(acquisition).toMatchObject({ acquiredBytes: 0, decodedRows: 0 });
+  expect(reused?.events).toEqual([full.events[0], full.events[1], undefined, undefined]);
+  const restored = restoreHeldTranscriptEntries(
+    { kind: "bounded", snapshot: reused!, residentRows },
+    heldEvents,
+  );
+  expect(restored.snapshot).toEqual(full);
+  expect(eventIds(restored.snapshot.events)).toEqual([scope.sessionId, "a", "b", "c"]);
+});
+
 it.for(["header", "compaction"] as const)(
   "bounds oversized %s before acquiring its payload",
   async (kind, { scope }) => {
@@ -585,6 +613,33 @@ it.for(["header", "compaction"] as const)(
     expect(acquisition.acquiredBytes).toBe(0);
   },
 );
+
+it("keeps escaped legacy IDs distinct from SQLite replacement strings", async ({ scope }) => {
+  const escaped = storedMessage("\ud800", null, "user", "Escaped ID.");
+  const replacement = storedMessage(
+    "\ufffd\ufffd\ufffd",
+    "\ud800",
+    "assistant",
+    "Literal replacement ID.",
+  );
+  await seedImportedTranscript(scope, [
+    { type: "session", version: 3, id: scope.sessionId },
+    escaped,
+    replacement,
+  ]);
+  const database = openOpenClawAgentDatabase({ agentId: scope.agentId });
+  expect(
+    database.db
+      .prepare("SELECT COUNT(*) AS count FROM transcript_event_identities WHERE session_id = ?")
+      .get(scope.sessionId),
+  ).toEqual({ count: 0 });
+  expect(historyEvent(scope, "\ud800", { currentOnly: true, maxBytes: 1024 })?.event).toEqual(
+    escaped,
+  );
+  expect(
+    historyEvent(scope, "\ufffd\ufffd\ufffd", { currentOnly: true, maxBytes: 1024 })?.event,
+  ).toEqual(replacement);
+});
 
 it("selects imported headers and retention anchors before later indexed duplicates", async ({
   scope,
@@ -647,6 +702,137 @@ it("retains the latest boundary and counts earlier resets before a truncated tai
   );
   expect(context.opaqueParents.get("middle")).toBe("summary");
   expect(context.boundaryCount).toBe(2);
+});
+
+it("keeps the latest compaction ahead of superseded checkpoints and newer rows", async ({
+  scope,
+}) => {
+  const systemPrompt = (id: string, parentId: string, data: Record<string, unknown>) =>
+    appendTranscriptEvent(scope, {
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-08-30T00:00:00.000Z",
+      data,
+    });
+  const checkpoint = { prefix: "p".repeat(8192), restart: false };
+  await persist(scope, [user("old", null)]);
+  await appendTranscriptEvent(scope, compaction("summary", "old", "old", "earlier work"));
+  await persist(scope, [user("question", "summary")]);
+  await systemPrompt("checkpoint-1", "question", checkpoint);
+  await systemPrompt("restart", "checkpoint-1", { restart: true, routeKey: "route" });
+  await persist(scope, [assistant("answer", "restart")]);
+  await systemPrompt("checkpoint-2", "answer", checkpoint);
+  await persist(scope, [user("follow-up", "checkpoint-2")]);
+  await systemPrompt("checkpoint-3", "follow-up", checkpoint);
+  const stored = loadTranscriptEventsSync(scope);
+  const bytes = new Map(
+    eventIds(stored).map((id, index) => [id, serializedBytes([stored[index]])]),
+  );
+  const budget = (ids: string[]) => ids.reduce((total, id) => total + bytes.get(id)!, 16);
+  const context = readContext(
+    scope,
+    budget([scope.sessionId, "answer", "checkpoint-2", "follow-up", "checkpoint-3"]),
+    100,
+  );
+
+  expect(eventIds(context.events)).toEqual([
+    scope.sessionId,
+    "old",
+    "summary",
+    "question",
+    "restart",
+    "answer",
+    "follow-up",
+    "checkpoint-3",
+  ]);
+  expect(context.serializedBytes).toBe(serializedBytes(context.events));
+  expect(context.truncated).toBe(false);
+
+  const tight = readContext(
+    scope,
+    budget([scope.sessionId, "summary", "follow-up", "checkpoint-3"]),
+    100,
+  );
+  expect(eventIds(tight.events)).toEqual([scope.sessionId, "summary", "follow-up", "checkpoint-3"]);
+  expect(tight.serializedBytes).toBe(serializedBytes(tight.events));
+  expect(tight.truncated).toBe(true);
+  expect(context.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
+  expect(tight.firstKeptRanges.get("summary")).toHaveProperty("truncated", true);
+});
+
+it("reports lost kept history by chat order when replies are stored before questions", async ({
+  scope,
+}) => {
+  const chat = [
+    storedMessage("old", null, "user", "old"),
+    storedMessage("old-reply", "old", "assistant", "old reply"),
+    storedMessage("kept", "old-reply", "user", "kept"),
+    storedMessage("kept-reply", "kept", "assistant", "kept reply"),
+    storedMessage("kept-2", "kept-reply", "user", "kept 2"),
+    storedMessage("kept-reply-2", "kept-2", "assistant", "kept reply 2"),
+    compaction("summary", "kept-reply-2", "kept-2", "earlier work"),
+    storedMessage("next", "summary", "user", "next"),
+    storedMessage("next-reply", "next", "assistant", "next reply"),
+  ].map((event) =>
+    Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z", appendMode: "side" }),
+  );
+  const stored = [1, 0, 3, 2, 5, 4, 6, 8, 7].map((index) => chat[index]!);
+  await withTranscriptWriteSequence(scope, (writer) =>
+    writer.replaceEvents([
+      { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId },
+      ...stored,
+      {
+        type: "leaf",
+        id: "selected",
+        parentId: "next-reply",
+        targetId: "next-reply",
+        appendParentId: "next-reply",
+        timestamp: "2026-08-30T00:00:00.000Z",
+      },
+    ]),
+  );
+  await waitProjection(scope);
+
+  for (let maxEvents = 1; maxEvents <= 8; maxEvents++) {
+    const limits = { maxBytes: 65_536, maxEvents };
+    const manager = await SessionManager.openBoundedAsync(scope, limits);
+    const loaded = new Set(manager.getBranch().map((entry) => entry.id));
+    expect({
+      maxEvents,
+      historyDropped: manager.getHistoryGuardPressure(limits).historyDropped,
+    }).toEqual({ maxEvents, historyDropped: !loaded.has("kept-2") || !loaded.has("kept-reply-2") });
+  }
+});
+
+it("keeps a summary-only checkpoint restored at the event limit", async ({ scope }) => {
+  await persist(scope, [user("old", null)]);
+  await appendTranscriptEvent(scope, compaction("summary", "old", "summary", "earlier work"));
+  await persist(scope, [user("question", "summary"), assistant("answer", "question")]);
+  let parentId = "answer";
+  for (const id of ["prompt-1", "prompt-2", "prompt-3", "prompt-4"]) {
+    await appendTranscriptEvent(scope, {
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-08-30T00:00:00.000Z",
+      data: { restart: false },
+    });
+    parentId = id;
+  }
+
+  const context = readContext(scope, 65_536, 6);
+  expect(eventIds(context.events)).toEqual([
+    scope.sessionId,
+    "summary",
+    "question",
+    "answer",
+    "prompt-4",
+  ]);
+  expect(context.truncated).toBe(true);
+  expect(context.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
 });
 
 it("keeps reset history closed across compaction with a warm history cache", async ({ scope }) => {
@@ -842,7 +1028,6 @@ it.for(["json", "sql", "compressed", "consumer"] as const)(
       parseFailure = error;
     }
     if (failureKind !== "consumer") {
-      // The connection-local view corrupts reads without changing canonical rows or projections.
       database.db.exec(`CREATE TEMP VIEW transcript_events AS
         SELECT event.session_id, event.seq, event.created_at,
           CASE WHEN identity.event_id = 'middle' AND ${failureKind === "compressed" ? 1 : 0}

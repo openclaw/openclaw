@@ -3,11 +3,17 @@ import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { WebSocket } from "../../packages/gateway-client/src/websocket.test-support.js";
+import type {
+  PresenceDelta,
+  PresenceReset,
+} from "../../packages/gateway-protocol/src/presence-deltas.js";
+import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
+import type { PresenceEntry } from "../../packages/gateway-protocol/src/schema/snapshot.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { issueDevicePairSetupBootstrapToken } from "../infra/device-bootstrap.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { upsertPresence, type SystemPresence } from "../infra/system-presence.js";
+import { upsertPresence } from "../infra/system-presence.js";
 import { NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
 import {
   connectReq,
@@ -17,6 +23,7 @@ import {
   installGatewayTestHooks,
   openWs,
   onceMessage,
+  rpcReq,
   withGatewayServer,
 } from "./server.auth.test-helpers.js";
 import { connectWatchNode } from "./watch-node-http.test-helpers.js";
@@ -28,10 +35,13 @@ type ObservedFrame = {
   type?: string;
   id?: string;
   event?: string;
+  seq?: number;
   payload?: {
+    base?: number;
     type?: string;
-    presence?: SystemPresence[];
-    snapshot?: { presence?: SystemPresence[] };
+    presence?: PresenceEntry[];
+    upsert?: PresenceDelta["upsert"];
+    snapshot?: { presence?: PresenceEntry[] };
   };
 };
 
@@ -77,14 +87,18 @@ function presenceReasons(frames: ObservedFrame[], instanceId: string) {
     .map((entry) => entry.reason);
 }
 
-function waitForPresence(socket: WebSocket, matches: (entry: SystemPresence) => boolean) {
-  return onceMessage<ObservedFrame>(
-    socket,
-    (frame) => frame.event === "presence" && frame.payload?.presence?.some(matches) === true,
-  );
+function waitForPresence(socket: WebSocket, matches: (entry: PresenceEntry) => boolean) {
+  return onceMessage<ObservedFrame>(socket, (frame) => {
+    if (frame.event !== "presence") {
+      return false;
+    }
+    const rows =
+      frame.payload?.presence ??
+      frame.payload?.upsert?.flatMap((row) => ("presence" in row ? [row.presence] : []));
+    return rows?.some(matches) === true;
+  });
 }
 
-// withGatewayServer closes admitted and pending sockets in its shutdown owner.
 test("publishes an HTTP node replacing an undelivered WebSocket presence row", async () => {
   await withGatewayServer(async ({ port }) => {
     const reader = await openBrowser(port, "http-presence-reader");
@@ -151,6 +165,119 @@ test.each([false, true])(
   },
 );
 
+test("keeps a compact hello on the first presence-deferred reconnect", async () => {
+  await withGatewayServer(async ({ port }) => {
+    const caps = ["hello-presence-self", "presence-deltas", "hello-feature-catalog-v1"];
+    const ordinary = await openBrowser(port, "ordinary", caps);
+    const cold = (await ordinary.connect()).payload as HelloOk;
+    expect(cold.features.catalogRevision).toBeTruthy();
+    const busy = await openBrowser(port, "foreground", [
+      ...caps,
+      "presence-on-demand",
+      "hello-feature-catalog-v1:" + cold.features.catalogRevision,
+    ]);
+    const published = waitForPresence(ordinary.socket, (row) => row.instanceId === "foreground");
+    const [accepted] = await Promise.all([busy.connect(), published]);
+    const warm = accepted.payload as HelloOk;
+    expect(warm.features).toEqual({
+      methods: [],
+      events: [],
+      catalogUnchanged: true,
+      catalogRevision: cold.features.catalogRevision,
+    });
+    expect(warm.snapshot.presence).toMatchObject([{ instanceId: "foreground" }]);
+    const roster = await rpcReq<PresenceReset>(busy.socket, "system-presence", { snapshot: true });
+    expect(roster.ok).toBe(true);
+    expect(roster.payload?.presence.some((row) => row.instanceId === "ordinary")).toBe(true);
+    expect(busy.frames.some((frame) => frame.event === "presence")).toBe(false);
+  });
+});
+
+test("defers only negotiated presence until a current snapshot reaches that socket", async () => {
+  await withGatewayServer(async ({ port }) => {
+    for (let index = 0; index < 30; index++) {
+      upsertPresence(`fixture-${index}`, { text: "x".repeat(240), mode: "node" });
+    }
+    const caps = ["hello-presence-self", "presence-deltas", "presence-on-demand"];
+    const peer = await openBrowser(port, "peer", ["hello-presence-self", "presence-on-demand"]);
+    const reader = await openBrowser(port, "reader", caps);
+    const peerHello = await peer.connect();
+    expect(peerHello.ok).toBe(true);
+    const joins = waitForPresence(peer.socket, (row) => row.instanceId === "reader");
+    const connected = await reader.connect();
+    expect(connected.ok).toBe(true);
+    const hello = connected.payload as HelloOk;
+    expect(hello.auth).toMatchObject({ role: "operator", scopes: ["operator.read"] });
+    expect(hello.snapshot.presence).toMatchObject([
+      { connectionId: hello.server.connId, instanceId: "reader", user: { id: expect.any(String) } },
+    ]);
+    expect(Buffer.byteLength(JSON.stringify((await joins).payload))).toBeGreaterThan(7900);
+    expect(Array.isArray((await rpcReq(reader.socket, "system-presence")).payload)).toBe(true);
+    const rosterEvents = () => reader.frames.filter((frame) => frame.event === "presence");
+    expect(rosterEvents().length).toBe(0);
+    expect(hello.features.capabilities).toContain("presence-on-demand");
+    expect((peerHello.payload as HelloOk).features.capabilities).not.toContain(
+      "presence-on-demand",
+    );
+
+    const rejected = onceMessage<{ id: string; ok: boolean }>(
+      reader.socket,
+      (f) => f.id === "stale",
+    );
+    reader.socket.send(
+      JSON.stringify({
+        type: "req",
+        id: "stale",
+        method: "system-presence",
+        params: { snapshot: true },
+        expectedProfileId: "another-profile",
+      }),
+    );
+    expect((await rejected).ok).toBe(false);
+    const joined = waitForPresence(peer.socket, (row) => row.instanceId === "late");
+    const late = await openBrowser(port, "late", ["presence-deltas", "presence-on-demand"]);
+    const lateHello = await late.connect();
+    expect(lateHello.ok).toBe(true);
+    expect((lateHello.payload as HelloOk).features.capabilities).not.toContain(
+      "presence-on-demand",
+    );
+    await joined;
+    const response = await rpcReq<PresenceReset>(reader.socket, "system-presence", {
+      snapshot: true,
+    });
+    expect(response.ok).toBe(true);
+    expect(rosterEvents().length).toBe(0);
+    const reset = response.payload!;
+    expect(reset.reset).toBe(true);
+    const index = reset.presence.findIndex((row) => row.instanceId === "late");
+    expect(index).toBeGreaterThanOrEqual(0);
+    const next = onceMessage<ObservedFrame>(reader.socket, (frame) => frame.event === "presence");
+    late.socket.close();
+    const update = await next;
+    expect(update.payload).toMatchObject({
+      base: reset.version,
+      upsert: expect.arrayContaining([
+        expect.objectContaining({
+          key: reset.keys[index],
+          set: expect.objectContaining({ reason: "disconnect" }),
+        }),
+      ]),
+    });
+    const sequences = reader.frames.flatMap((frame) =>
+      frame.seq === undefined ? [] : [frame.seq],
+    );
+    expect(sequences).toEqual(sequences.map((_, i) => i + 1));
+    const closed = once(reader.socket, "close");
+    reader.socket.close();
+    await closed;
+    const reconnected = await openBrowser(port, "reader", caps);
+    const fresh = (await reconnected.connect()).payload as HelloOk;
+    expect(fresh.server.connId).not.toBe(hello.server.connId);
+    expect(fresh.snapshot.presence).toMatchObject([{ connectionId: fresh.server.connId }]);
+    expect(fresh.features.capabilities).toContain("presence-on-demand");
+  });
+});
+
 test.each(["accepted", "denied"] as const)(
   "keeps requests pipelined behind connect subject to %s authentication",
   async (authentication) => {
@@ -183,7 +310,6 @@ test.each(["accepted", "denied"] as const)(
       ) {
         Reflect.apply(originalSend, this, args);
         if (typeof args[0] === "string" && JSON.parse(args[0]).method === "connect") {
-          // Append at the actual connect write, after the helper has prepared device auth.
           expect(frames.some((frame) => frame.payload?.type === "hello-ok")).toBe(false);
           for (const request of requests) {
             Reflect.apply(originalSend, this, [JSON.stringify(request)]);

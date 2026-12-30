@@ -27,7 +27,6 @@ function appendOrReplaceSignalPath(value: string, path: string): string {
 
 function resolveSharedOtelUrl(endpoint: string, path: string): string {
   const endpointWithoutQueryOrFragment = endpoint.split(/[?#]/, 1)[0] ?? endpoint;
-  // Trim path separators here, never slash bytes belonging to a collector query.
   const base = endpointWithoutQueryOrFragment.replace(/\/+$/u, "");
   const matchedSignal = base.match(SIGNAL_QUALIFIED_OTLP_PATH_PATTERN)?.[1];
   const requestedSignal = path.slice(path.lastIndexOf("/") + 1);
@@ -51,7 +50,6 @@ export function resolveSignalOtelUrl(params: {
 }): string | undefined {
   const signalEndpoint = normalizeOptionalString(params.signalEndpoint ?? params.signalEnvEndpoint);
   const endpoint = signalEndpoint ?? params.endpoint;
-  // OTLP parses nonblank env values verbatim even when explicit config takes precedence.
   const signalEnvEndpoint = readNonBlankString(params.signalEnvEndpoint);
   const sharedEnvEndpoint = readNonBlankString(params.sharedEnvEndpoint);
   const consumedSharedEnvEndpoint = signalEnvEndpoint ? undefined : sharedEnvEndpoint;
@@ -97,9 +95,7 @@ function readOtelEnvFile(params: {
     if (material.length > 0) {
       return material;
     }
-  } catch {
-    // Never expose certificate paths or silently downgrade to system trust.
-  }
+  } catch {}
   throw new Error(
     `Configured OpenTelemetry ${params.label} file is missing, empty, or unreadable; refusing insecure export`,
   );

@@ -28,7 +28,6 @@ const emit = (stream: ChildProcess["stdout"], text: string) =>
 function makeChild() {
   const child = new ChildProcess();
   let exitCode: number | null = null;
-  // The external fixture owns settlement; ChildProcess exposes a read-only projection.
   Object.defineProperties(child, {
     stdout: { value: new PassThrough() },
     stderr: { value: new PassThrough() },
@@ -78,7 +77,6 @@ it.each([
     const refusal = (port: number) =>
       `Port ${port} is busy but no listener PID could be determined. Run openclaw gateway status --deep to inspect the listener.\n`;
     writeFileSync(gatewayLogPath, scenario === "stale-refusal" ? refusal(oldPort) : "");
-    // Mock only the CLI: launch capture, config, ports, log offsets and recovery stay real.
     vi.mocked(spawn).mockImplementation((_command, args) => {
       const cliArgs = Array.isArray(args) ? args.slice(1) : [];
       const { child, finish } = makeChild();
@@ -114,7 +112,6 @@ it.each([
         stdout = "--require-rpc";
       } else {
         expect(cliArgs.slice(0, 2)).toEqual(["gateway", "status"]);
-        // Status must read the same persisted port as the relaunched Gateway.
         expect(readConfig().gateway.port).toBe(launches.at(-1));
       }
       if (exitCode !== undefined) {
@@ -155,13 +152,6 @@ it.each([
       }
       if (recovery === "port") {
         expect(expectedPort).not.toBe(oldPort);
-        const replacement = await reserveTestPortListener({
-          offsets: [0],
-          port: expectedPort,
-          createListener: createServer,
-        });
-        await replacement.releaseListener();
-        await replacement.claim.release();
       }
       expect(occupied.listener.listening).toBe(true);
     } finally {
@@ -189,7 +179,7 @@ it.each([0, 1, null])(
     const { promise: started, resolve: notifyStart } = Promise.withResolvers<void>();
     let finishStart: (() => void) | undefined;
     const events = { startedAt: 0, killedAt: 0, statusChecks: 0 };
-    // Mock only CLI/taskkill; lifecycle, deadlines, logs and RPC status stay real.
+    const pidProbe = vi.spyOn(process, "kill").mockReturnValue(true);
     vi.mocked(spawn).mockImplementation((_command, args) => {
       const argv = Array.isArray(args) ? args : [];
       const { child, finish } = makeChild();
@@ -249,6 +239,7 @@ it.each([0, 1, null])(
         );
       }
       if (startExit === null) {
+        expect(pidProbe).toHaveBeenCalledWith(4242, 0);
         expect(events.killedAt - events.startedAt).toBe(360_000);
         expect(spawnSync).toHaveBeenCalledExactlyOnceWith(
           expect.stringMatching(/taskkill\.exe$/u),
@@ -264,6 +255,7 @@ it.each([0, 1, null])(
     } finally {
       vi.mocked(spawn).mockReset();
       vi.mocked(spawnSync).mockReset();
+      pidProbe.mockRestore();
       vi.useRealTimers();
       platform.mockRestore();
     }

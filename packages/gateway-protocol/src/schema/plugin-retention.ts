@@ -5,7 +5,6 @@ import { NonEmptyString } from "./primitives.js";
 const OwnerId = Type.String({ maxLength: 256 });
 const Count = Type.Integer({ minimum: 0 });
 
-/** Administrator-only, payload-free observations of the existing lifetime owner. */
 export const PluginRuntimeRetentionSchema = closedObject({
   instanceId: NonEmptyString,
   pluginId: NonEmptyString,

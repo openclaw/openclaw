@@ -5,7 +5,6 @@ import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { ConfigPageId } from "./config-sections.ts";
 import type { UpdatesCommandPresentation } from "./updates-types.ts";
 
-/** Owns Updates presentation lifetimes; the overlay retains operation authority. */
 export function createConfigUpdatesPresentation(context: ApplicationContext) {
   let client: GatewayBrowserClient | null = null;
   let presentation = Promise.withResolvers<void>();
@@ -14,7 +13,6 @@ export function createConfigUpdatesPresentation(context: ApplicationContext) {
     presentation = Promise.withResolvers<void>();
   }
   onSettled(() => {
-    // Release the old presentation before Solid commits the destination route.
     const stop = context.router.subscribe(retire);
     return () => {
       stop();
@@ -23,9 +21,8 @@ export function createConfigUpdatesPresentation(context: ApplicationContext) {
   });
   const [read, setRead] = createSignal<Promise<boolean> | null>(null, { ownedWrite: true });
   function refresh() {
-    const completion = context.overlays.refreshUpdateStatus();
-    void setRead(() => completion);
-    return completion;
+    setRead(null);
+    return context.overlays.refreshUpdateStatus();
   }
   return {
     busy(this: void) {
@@ -51,10 +48,8 @@ export function createConfigUpdatesPresentation(context: ApplicationContext) {
           : null;
       if (next !== client) {
         client = next;
-        setRead(null);
-        if (next) {
-          void refresh();
-        }
+        const completion = next ? context.overlays.refreshUpdateStatus() : null;
+        void setRead(() => completion);
       }
     },
   };

@@ -9,6 +9,9 @@ export function buildChromeLaunchEnv(): NodeJS.ProcessEnv {
   env.HOME = os.homedir();
   stripGatewayAllocatorEnv(env);
   if (process.platform === "linux") {
+    if (Buffer.byteLength(env.TMPDIR ?? "") > 50) {
+      env.TMPDIR = "/tmp";
+    }
     const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
     env.XDG_CONFIG_HOME ??= chromiumStateDir;
     env.XDG_CACHE_HOME ??= chromiumStateDir;

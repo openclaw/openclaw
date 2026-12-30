@@ -145,7 +145,6 @@ async function runBootstrapFixture(mode: (typeof bootstrapModes)[number]) {
       syncBuiltinESMExports();
     }
   `;
-  // A failing bootstrap or close stays outside the shared broker afterEach cleanup.
   const { code, signal, stdout, stderr } = await runFixture(script, {
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 15_000,
@@ -158,6 +157,38 @@ async function runBootstrapFixture(mode: (typeof bootstrapModes)[number]) {
 it.skipIf(process.platform === "win32").each(bootstrapModes)(
   "settles %s bootstrap and native close",
   runBootstrapFixture,
+  20_000,
+);
+
+it.runIf(process.platform === "win32")(
+  "keeps Windows host stdin out of the attachment broker",
+  async () => {
+    const input = "host-lifeline";
+    const worker = path.join(tempDirs.make("openclaw-broker-stdin-"), "worker.mts");
+    writeFileSync(
+      worker,
+      `import {text} from 'node:stream/consumers';
+       await text(process.stdin);
+       await import(${JSON.stringify(new URL("./worker.ts", import.meta.url).href)});`,
+    );
+    const script = `
+      import {text} from 'node:stream/consumers';
+      import {createAttachmentBrokerHost} from ${JSON.stringify(new URL("./host.js", import.meta.url).href)};
+      process.channel.ref();
+      const broker = createAttachmentBrokerHost(new URL(${JSON.stringify(pathToFileURL(worker).href)}));
+      await broker.ready();
+      process.stdout.write(await text(process.stdin));
+      await broker.close();
+      process.disconnect();
+    `;
+    const { code, signal, stdout, stderr } = await runFixture(
+      script,
+      { stdio: ["pipe", "pipe", "pipe", "ipc"], timeout: 15_000, killSignal: "SIGKILL" },
+      input,
+    );
+    expect({ code, signal }, stderr).toEqual({ code: 0, signal: null });
+    expect(stdout).toBe(input);
+  },
   20_000,
 );
 
@@ -296,7 +327,6 @@ describe.skipIf(skipBrokerTests)("spawn broker native transport", () => {
     });
     try {
       await locallyFailed;
-      // Drain host promise reactions while the exact native peer cannot publish a receipt.
       await nextTurn();
       expect(settled).toBe(false);
     } finally {
@@ -392,7 +422,6 @@ describe.skipIf(skipBrokerTests)("spawn broker native transport", () => {
         );
         const ready = once(child, "message");
         await child.ready();
-        // Native streams arrive with the spawn receipt, before lifecycle messages are released.
         const stdout = capture(child.stdout),
           stderr = capture(child.stderr);
         expect((await ready)[0]).toBe("ready");
@@ -459,7 +488,6 @@ describe.skipIf(skipBrokerTests)("spawn broker native transport", () => {
     const descendant = Number(stdout());
     try {
       await withinTest(host.close(), signal);
-      // Broker shutdown signals the orphaned group but cannot join this foreign PID.
       while (!isPidDefinitelyDead(descendant)) {
         await withinTest(delay(25), signal).catch((cause: unknown) => {
           throw new Error(`Detached descendant ${descendant} is still running`, { cause });

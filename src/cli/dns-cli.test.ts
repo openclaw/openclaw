@@ -54,7 +54,6 @@ describe("dns-cli probe bounds", () => {
   let brewPrefix: string;
 
   beforeEach(() => {
-    // Real writes stay in a writable prefix, including on Linux CI.
     brewPrefix = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-dns-cli-test-"));
     testState.zonePath = path.join(brewPrefix, "test.zone");
     spawnSyncMock.mockReset();
@@ -93,6 +92,17 @@ describe("dns-cli probe bounds", () => {
     });
     expect(fs.readdirSync(brewPrefix)).toEqual([]);
     expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["100.64.0.1", "100.64.0.1"],
+    [undefined, "fd7a:115c:a1e0::1"],
+  ])("recommends the split DNS nameserver with tailnet IPv4 %s", async (ipv4, expected) => {
+    vi.spyOn(tailnet, "pickPrimaryTailnetIPv4").mockReturnValue(ipv4);
+    vi.spyOn(tailnet, "pickPrimaryTailnetIPv6").mockReturnValue("fd7a:115c:a1e0::1");
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    await runDnsSetup(["--domain", domain]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`- Add nameserver: ${expected}`));
   });
 
   it("does not restart CoreDNS when asynchronous zone publication fails", async () => {

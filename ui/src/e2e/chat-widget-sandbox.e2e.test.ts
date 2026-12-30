@@ -1,5 +1,4 @@
 import { once } from "node:events";
-// Real Chromium, HTTP authentication, and sandbox isolation around mocked Gateway data.
 import { createServer, type Server } from "node:http";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { FrameLocator, Route } from "playwright";
@@ -276,7 +275,6 @@ suite.define(() => {
           try {
             await page.goto(controlUiSessionUrl(proxy.baseUrl, sessionKey, "dashboard"));
             await outer.waitFor();
-            // Chat can render before bootstrap resolves; strict mode must still authenticate.
             const strict = outer.contentFrame();
             await strict.getByRole("heading", { name: "Community pulse" }).waitFor();
             await expect
@@ -430,7 +428,6 @@ suite.define(() => {
             payload: { clicked: true },
           });
           await page.emulateMedia({ colorScheme: "dark" });
-          // A light proxy between dark documents paints an opaque UA canvas.
           for (const frame of [inline, outer.contentFrame(), board]) {
             await expect
               .poll(() =>
@@ -439,7 +436,6 @@ suite.define(() => {
               .toBe("dark");
           }
           expect(await note.inputValue()).toBe("State survives rerenders");
-          // Saved HTML has no generated wrapper; the sandbox runtime owns shortcuts.
           await page.route(`${new URL(boardPath, proxy.baseUrl).href}?*`, (route) =>
             route.fulfill({
               contentType: "text/html",

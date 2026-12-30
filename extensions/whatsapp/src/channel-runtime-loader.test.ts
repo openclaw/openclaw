@@ -1,4 +1,3 @@
-// Whatsapp tests cover the source-safe channel runtime loading boundary.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

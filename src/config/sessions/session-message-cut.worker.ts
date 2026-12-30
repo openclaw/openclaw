@@ -6,14 +6,42 @@ import { readSessionIdentitySnapshot } from "./session-accessor.sqlite-entry-sto
 import { mutateSqliteSessionAtMessageInTransaction } from "./session-accessor.sqlite-message-cut.js";
 import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
 import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worker.js";
+import {
+  inPlaceSessionMessageCutPreflightNeedsWrite,
+  refuseInPlaceSessionMessageCutInDatabase,
+} from "./session-message-cut-in-place.kernel.js";
 import type {
   SessionMessageCutCandidate,
   SessionMessageCutCommit,
   SessionMessageCutIntent,
+  SessionMessageCutPreflight,
 } from "./session-message-cut.types.js";
 import { runSessionNativeBindingTransaction } from "./session-native-binding.worker.js";
 import type { SessionForkMessageCutCommit } from "./session-parent-fork.types.js";
+import type { SharedMessageCutPath } from "./session-shared-fork-plan.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
+
+export function preflightSessionMessageCut(
+  input: SessionMessageCutPreflight,
+  context: AgentWorkerOperationContext,
+) {
+  const refuse = (database: OpenClawAgentDatabase) =>
+    refuseInPlaceSessionMessageCutInDatabase(
+      database,
+      input.sessionId,
+      input.entry,
+      input.intent,
+      input.sourceRepositoryWorkspaceId,
+    );
+  const database = context.open();
+  return inPlaceSessionMessageCutPreflightNeedsWrite(database, input.sessionId)
+    ? context.writeTransaction(
+        "session.transcript.message-cut-preflight",
+        "Session history navigation",
+        refuse,
+      )
+    : refuse(database);
+}
 
 export function commitSessionForkMessageCut(
   input: SessionForkMessageCutCommit,
@@ -23,6 +51,7 @@ export function commitSessionForkMessageCut(
     { agentId: input.agentId, intent: input.intent },
     context,
     input.sourceRepositoryWorkspaceId,
+    input.sharedPath,
   );
 }
 
@@ -30,6 +59,7 @@ export function commitSessionMessageCut(
   input: Omit<SessionMessageCutCommit, "intent"> & { intent: SessionMessageCutIntent },
   context: AgentWorkerOperationContext,
   sourceRepositoryWorkspaceId?: string,
+  sharedPath?: SharedMessageCutPath,
 ) {
   const mutate = (database: OpenClawAgentDatabase) => {
     const intent = input.intent;
@@ -45,6 +75,7 @@ export function commitSessionMessageCut(
       intent,
       {
         sourceRepositoryWorkspaceId,
+        sharedPath,
         scheduleProjectionReconcile: false,
         onProjectionReconcileNeeded: () => {
           projectionNeedsReconcile = true;
@@ -84,7 +115,6 @@ export function commitSessionMessageCut(
         transferSessionEntryWorkerCandidate(database, context.admit, mutate(database), wrapReceipt),
     );
   }
-  // No registered native owner needs retirement; the same typed A kernel still owns the cut.
   return withSqliteSessionDeletionWorkerParticipant(
     () => {},
     () =>

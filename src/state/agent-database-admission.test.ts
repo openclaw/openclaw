@@ -7,6 +7,9 @@ import { Value } from "typebox/value";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentDatabaseAdmissionRefusalSchema } from "../../packages/gateway-protocol/src/schema/agent-database-admission.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { rethrowStartupConfigFailure } from "../commands/doctor-startup-migration-refusal.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
+import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
@@ -15,16 +18,21 @@ import {
   findStartupMaintenanceRequiredError,
   StartupMaintenanceRequiredError,
 } from "../infra/startup-maintenance-required.js";
+import { discoverAgentDatabaseMigrationTargets } from "../infra/state-migrations.media-persistence-targets.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
+import { runWithAgentCreationClaim } from "./agent-creation-claim.js";
 import {
   AgentDatabaseAdmissionError,
   captureAgentDatabaseAdmission as captureAdmission,
+  classifyAgentDatabaseFailure,
+  createAgentDatabaseHeldRefusal as heldRefusal,
   createAgentDatabaseInspectionRefusal as inspectionRefusal,
   evaluateAgentDatabaseAdmissions,
   preparePendingAgentDatabase as preparePending,
   readAgentDatabaseAdmissionRefusal as readRefusal,
   recordAgentDatabaseAdmissions as recordAdmissions,
+  releaseAgentDatabaseHeldAdmission,
 } from "./agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission as withStartupAdmission } from "./agent-database-startup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
@@ -47,9 +55,67 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { closeOpenClawStateDatabaseForTest as closeStateDbForTest } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext as workerContext } from "./openclaw-state-worker-context.js";
+import { discoverDatabases } from "./state-upgrade-databases.js";
 
 const tempDirs = createTempDirTracker();
 const makeEnv = () => ({ OPENCLAW_STATE_DIR: tempDirs.make("agent-admission-") });
+
+it("borrows only the creator's held admission and releases only restored paths", async () => {
+  const env = makeEnv();
+  const paths = [
+    path.join(env.OPENCLAW_STATE_DIR, "first.sqlite"),
+    path.join(env.OPENCLAW_STATE_DIR, "second.sqlite"),
+  ];
+  const held = heldRefusal("retired", paths);
+  const broken = inspectionRefusal({
+    agentId: "broken",
+    paths: ["broken.sqlite"],
+    reason: "unreadable",
+  });
+  recordAdmissions([held, broken], { env, source: "startup" });
+  const admitted = captureAdmission("retired", { env });
+  expect(admitted).toThrow("held for explicit restoration");
+  expect(Value.Check(AgentDatabaseAdmissionRefusalSchema, held)).toBe(true);
+  await runWithAgentCreationClaim({ agentId: "retired", env }, async () => {
+    expect(admitted).not.toThrow();
+    expect(captureAdmission("broken", { env })).toThrow("unreadable");
+  });
+  await runWithAgentCreationClaim({ agentId: "broken", env }, async () => {
+    expect(captureAdmission("broken", { env })).toThrow("unreadable");
+    expect(admitted).toThrow("held for explicit restoration");
+  });
+  expect(admitted).toThrow("held for explicit restoration");
+  releaseAgentDatabaseHeldAdmission([paths[0]!], { env });
+  expect(readRefusal("retired", { env })?.paths).toEqual([paths[1]]);
+  releaseAgentDatabaseHeldAdmission([paths[1]!], { env });
+  expect(admitted).not.toThrow();
+  expect(readRefusal("broken", { env })).toBe(broken);
+  const pending = inspectionRefusal({
+    agentId: "retired",
+    paths: ["pending.sqlite"],
+    pending: true,
+    reason: "pending",
+  });
+  const mismatch = {
+    agentId: "retired",
+    paths: ["foreign.sqlite"],
+    code: "agent-database-ownership-mismatch" as const,
+    embeddedOwnerId: "foreign",
+    reason: "foreign owner",
+    repairHint: "repair ownership",
+  };
+  for (const unrelated of [pending, mismatch]) {
+    recordAdmissions([held, unrelated], { env, source: "startup" });
+    expect(readRefusal("retired", { env })?.code).toBe(
+      unrelated === pending ? "agent-database-held" : "agent-database-ownership-mismatch",
+    );
+    await runWithAgentCreationClaim({ agentId: "retired", env }, async () => {
+      expect(admitted).toThrow();
+    });
+    releaseAgentDatabaseHeldAdmission(paths, { env });
+    expect(readRefusal("retired", { env })).toBe(unrelated);
+  }
+});
 
 it.each(["settled", "pending"] as const)(
   "prepares missing storage after an existing-only miss (%s)",
@@ -185,7 +251,6 @@ it("does not let an unavailable required agent hide a newer required database", 
   const unavailablePath = openAgentDb({ agentId: "openclaw", env }).path;
   const newerPath = openAgentDb({ agentId: "worker", env }).path;
   closeDatabases();
-  // The registered path exists but cannot be opened as a database; no schema fact is available.
   fs.unlinkSync(unavailablePath);
   fs.mkdirSync(unavailablePath);
   mutateDatabase(newerPath, `PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION + 1}`);
@@ -445,9 +510,237 @@ it("opens an unconfigured external store without reconstructing unknown deletion
   expect(await generation.run(generation.source, async () => "opened")).toBe("opened");
   await generation.close();
   expect(fs.readFileSync(pathname)).toEqual(bytes);
-  expect(fs.readdirSync(external).toSorted()).toEqual(["retained.sqlite", "retained.sqlite.seal"]);
+  expect(fs.readdirSync(external).toSorted()).toEqual(["retained.sqlite"]);
   using shared = openNodeSqliteDatabase(resolveOpenClawStateSqlitePath(env), { readOnly: true });
   expect(
     shared.prepare("SELECT name FROM sqlite_schema WHERE name = 'agent_deletion_journal'").get(),
   ).toBeUndefined();
 });
+
+function malformDatabase(pathname: string) {
+  mutateDatabase(pathname, "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;");
+  const fd = fs.openSync(pathname, "r+");
+  fs.writeSync(fd, Buffer.alloc(400, 0xff), 0, 400, 100);
+  fs.closeSync(fd);
+}
+
+it.each(["main", "archive"])(
+  "checks a nested native database owned by %s against the configured agent at startup",
+  async (owner) => {
+    const env = makeEnv();
+    const agentDir = path.join(env.OPENCLAW_STATE_DIR, "agents", "archive", "agent");
+    const config = { agents: { entries: { main: { agentDir } } } };
+    const { path: pathname } = openAgentDb({
+      agentId: owner,
+      env,
+      path: path.join(agentDir, "openclaw-agent.sqlite"),
+    });
+    closeDatabases();
+    revokeSqliteDatabaseAdmissionsForPath(pathname);
+    const before = fs.readFileSync(pathname);
+    const startup = assertDatabasesReady({ env, config, operation: "gateway-startup" });
+    if (owner === "main") {
+      await expect(startup).resolves.toBeUndefined();
+      const { runSessionStartupMigration } =
+        await import("../config/sessions/startup-migration-runtime.js");
+      const warn = vi.fn();
+      await runSessionStartupMigration({ cfg: config, env, log: { info() {}, warn } });
+      expect(warn).not.toHaveBeenCalled();
+    } else {
+      await expect(startup).rejects.toThrow("belongs to agent archive; requested agent main");
+    }
+    deepStrictEqual(fs.readFileSync(pathname), before);
+  },
+);
+
+it("names the configured owner of a corrupt restart candidate", async () => {
+  const env = makeEnv();
+  const agentDir = path.join(env.OPENCLAW_STATE_DIR, "agents", "archive", "agent");
+  const config: OpenClawConfig = {
+    agents: {
+      entries: { main: { agentDir }, worker: {} },
+      defaults: { systemAgent: { agentId: "worker" } },
+    },
+  };
+  const mainPath = path.join(agentDir, "openclaw-agent.sqlite");
+  openAgentDb({ agentId: "main", env, path: mainPath });
+  openAgentDb({ agentId: "worker", env });
+  closeDatabases();
+  revokeSqliteDatabaseAdmissionsForPath(mainPath);
+  malformDatabase(mainPath);
+  await expect(
+    assertDatabasesReady({ env, config, operation: "gateway-restart" }),
+  ).resolves.toBeUndefined();
+  expect(readRefusal("archive", { env })).toBeUndefined();
+  expect(() => openAgentDb({ agentId: "main", env, path: mainPath })).toThrow(
+    "openclaw doctor --session-sqlite recover --session-sqlite-agent main",
+  );
+  expect(readRefusal("main", { env })).toMatchObject({
+    code: "agent-database-inspection-failed",
+    paths: [mainPath],
+  });
+});
+
+it("isolates a corrupt restart candidate whose configured path carries no agent id", async () => {
+  const env = makeEnv();
+  const agentDir = tempDirs.make("agent-admission-custom-");
+  const config: OpenClawConfig = {
+    agents: {
+      entries: { main: {}, beta: { agentDir } },
+      defaults: { systemAgent: { agentId: "main" } },
+    },
+  };
+  openAgentDb({ agentId: "main", env });
+  closeDatabases();
+  const betaPath = path.join(agentDir, "openclaw-agent.sqlite");
+  mutateDatabase(betaPath, "CREATE TABLE rows (v)");
+  malformDatabase(betaPath);
+  await expect(
+    assertDatabasesReady({ env, config, operation: "gateway-restart" }),
+  ).resolves.toBeUndefined();
+  expect(readRefusal("main", { env })).toBeUndefined();
+  expect(readRefusal("beta", { env })).toMatchObject({ paths: [betaPath] });
+});
+
+it("keeps a latched corruption refusal with its owner when another agent opens the store", () => {
+  const env = makeEnv();
+  openAgentDb({ agentId: "main", env });
+  closeDatabases();
+  const storePath = path.join(tempDirs.make("agent-admission-shared-"), "openclaw-agent.sqlite");
+  mutateDatabase(storePath, "CREATE TABLE rows (v)");
+  malformDatabase(storePath);
+  let failure: unknown;
+  try {
+    mutateDatabase(storePath, "SELECT * FROM rows");
+  } catch (error) {
+    failure = error;
+  }
+  classifyAgentDatabaseFailure("beta", storePath, failure, { env });
+  expect(() => openAgentDb({ agentId: "gamma", env, path: storePath })).toThrow(
+    "--session-sqlite-agent beta",
+  );
+  expect(readRefusal("gamma", { env })).toBeUndefined();
+  expect(readRefusal("beta", { env })).toMatchObject({ paths: [storePath] });
+});
+
+it("skips a corrupt database that two configured agents share", async () => {
+  const env = makeEnv();
+  const betaDefault = path.join(env.OPENCLAW_STATE_DIR, "agents", "beta", "agent");
+  const config: OpenClawConfig = {
+    agents: {
+      entries: {
+        main: { agentDir: betaDefault },
+        beta: { agentDir: path.join(env.OPENCLAW_STATE_DIR, "moved", "beta", "agent") },
+        worker: {},
+      },
+      defaults: { systemAgent: { agentId: "worker" } },
+    },
+  };
+  const sharedPath = path.join(betaDefault, "openclaw-agent.sqlite");
+  openAgentDb({ agentId: "main", env, path: sharedPath });
+  openAgentDb({ agentId: "worker", env });
+  closeDatabases();
+  revokeSqliteDatabaseAdmissionsForPath(sharedPath);
+  malformDatabase(sharedPath);
+  await withStartupAdmission(
+    async () => {
+      await expect(
+        assertDatabasesReady({ env, config, operation: "gateway-startup" }),
+      ).resolves.toBeUndefined();
+    },
+    { deferInspections: false },
+  );
+  expect(readRefusal("main", { env })).toBeUndefined();
+  expect(readRefusal("beta", { env })).toBeUndefined();
+  expect(() => openAgentDb({ agentId: "main", env, path: sharedPath })).toThrow(
+    "no single configured agent uses it",
+  );
+});
+
+it("keeps the registered owner of a corrupt fixed-store candidate every agent enumerates", async () => {
+  const env = makeEnv();
+  const storePath = path.join(env.OPENCLAW_STATE_DIR, "shared", "ops.json");
+  const config: OpenClawConfig = { session: { store: storePath }, ...agentConfig("main", "ops") };
+  const opsPath = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath).path;
+  openAgentDb({ agentId: "main", env });
+  openAgentDb({ agentId: "ops", env, path: opsPath });
+  closeDatabases();
+  revokeSqliteDatabaseAdmissionsForPath(opsPath);
+  malformDatabase(opsPath);
+  await expect(
+    assertDatabasesReady({ env, config, operation: "gateway-restart" }),
+  ).resolves.toBeUndefined();
+  expect(() => openAgentDb({ agentId: "ops", env, path: opsPath })).toThrow(
+    "openclaw doctor --session-sqlite recover --session-sqlite-agent ops",
+  );
+});
+
+it("hands a strict custom-path agent store refusal to startup as an agent failure", async () => {
+  const env = makeEnv();
+  const storePath = path.join(env.OPENCLAW_STATE_DIR, "shared", "ops.json");
+  const config: OpenClawConfig = { session: { store: storePath }, ...agentConfig("main", "ops") };
+  const opsPath = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath).path;
+  openAgentDb({ agentId: "main", env });
+  openAgentDb({ agentId: "ops", env, path: opsPath });
+  closeDatabases();
+  revokeSqliteDatabaseAdmissionsForPath(opsPath);
+  malformDatabase(opsPath);
+  const failure = await discoverDatabases(env.OPENCLAW_STATE_DIR, config, env).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failure).toMatchObject({
+    message: expect.stringContaining(`Cannot inspect database ${opsPath}`),
+  });
+  using output = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  expect(() => rethrowStartupConfigFailure(failure)).toThrow(failure as Error);
+  expect(output.mock.calls.flat().join("\n")).not.toContain("shared state database");
+});
+
+it.each([false, true])(
+  "does not refuse an agent for an obsolete corrupt candidate beside its selected store (registered=%s)",
+  async (registered) => {
+    const env = makeEnv();
+    const storePath = path.join(env.OPENCLAW_STATE_DIR, "shared", "ops.json");
+    const config: OpenClawConfig = {
+      session: { store: storePath },
+      ...agentConfig("main", "beta"),
+    };
+    const unsuffixed = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath).path;
+    openAgentDb({ agentId: "main", env });
+    openAgentDb({ agentId: "beta", env, path: unsuffixed });
+    const obsolete = path.join(
+      path.dirname(unsuffixed),
+      `${path.basename(unsuffixed, ".sqlite")}.beta.2.sqlite`,
+    );
+    if (registered) {
+      openAgentDb({ agentId: "beta", env, path: obsolete });
+    } else {
+      mutateDatabase(obsolete, "CREATE TABLE rows (v)");
+    }
+    closeDatabases();
+    revokeSqliteDatabaseAdmissionsForPath(obsolete);
+    malformDatabase(obsolete);
+    closeDatabases();
+    expect(resolveConfiguredAgentDatabaseCandidatePaths(config, { env })).toContain(obsolete);
+    await expect(
+      assertDatabasesReady({ env, config, operation: "gateway-restart" }),
+    ).resolves.toBeUndefined();
+    await withStartupAdmission(
+      async () => {
+        await expect(
+          assertDatabasesReady({ env, config, operation: "gateway-startup" }),
+        ).resolves.toBeUndefined();
+        expect(readRefusal("beta", { env })).toBeUndefined();
+        expect(openAgentDb({ agentId: "beta", env, path: unsuffixed }).path).toBe(unsuffixed);
+        const migration = discoverAgentDatabaseMigrationTargets({
+          env,
+          configuredAgentDatabaseTargets: [],
+          registeredAgentDatabases: [{ agentId: "beta", path: obsolete }],
+        });
+        expect(migration.schemaTargets.map((target) => target.path)).not.toContain(obsolete);
+      },
+      { deferInspections: false },
+    );
+  },
+);

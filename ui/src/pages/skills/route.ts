@@ -4,18 +4,21 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { loadSkillStatusReport } from "../../lib/skills/status-report.ts";
+import { skillsRouteLocation } from "./route-location.ts";
 import type { SkillsRouteData } from "./view-types.ts";
 
 function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discovery" | "settings") {
   return definePage({
     ...routePageSpec(routeId),
-    loaderDeps: (_context: ApplicationContext, location) => location.search,
+    loaderDeps: (_context: ApplicationContext, location) =>
+      new URLSearchParams(skillsRouteLocation(location).search).get("agent") ?? "",
     loader: async (
       context: ApplicationContext,
       options: RouteLoaderOptions,
     ): Promise<SkillsRouteData> => {
-      const search = new URLSearchParams(options.location.search);
-      const clawhubRef = search.get("clawhub") ?? undefined;
+      const requestedAgentId = new URLSearchParams(
+        skillsRouteLocation(options.location).search,
+      ).get("agent");
       const gateway = context.gateway;
       const gatewaySnapshot = gateway.snapshot;
       const agents = context.agents;
@@ -29,16 +32,14 @@ function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discov
       if (gatewaySnapshot.phase === "connected" && client) {
         try {
           const loadedAgentsList = await agents.ensureList();
-          const requestedAgentId =
-            search.get("agent") ?? selection.selectedId ?? loadedAgentsList?.defaultId;
-          selectedAgentId = loadedAgentsList?.agents.some((agent) => agent.id === requestedAgentId)
-            ? (requestedAgentId ?? null)
+          const agentId = requestedAgentId ?? selection.selectedId ?? loadedAgentsList?.defaultId;
+          selectedAgentId = loadedAgentsList?.agents.some((agent) => agent.id === agentId)
+            ? (agentId ?? null)
             : null;
         } catch (err) {
           error = formatUiError(err);
         }
       }
-      // Metadata-only snapshots preserve the transport while inventory overlaps lazy page code.
       const current = gateway.snapshot;
       const reportRead =
         client &&
@@ -51,17 +52,16 @@ function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discov
         selectionOwner.intentRevision === selectionIntentRevision
           ? loadSkillStatusReport(client, selectedAgentId)
           : undefined;
-      // A preload can be abandoned before a view adopts its failure.
       void reportRead?.catch(() => undefined);
       return {
         gateway,
         gatewaySnapshot,
         agents,
+        requestedAgentId,
         selectedAgentId,
         selectionIntentRevision,
         reportRead,
         error,
-        clawhubRef,
       };
     },
     component: () =>

@@ -76,7 +76,6 @@ it("does not report completion when switching away from a streaming session", as
     await waitForFrame(fixture, "| idle");
     expectStates(fixture, ["idle", "working", "idle"]);
 
-    // Complete the retired run, then prove the new session can report its own success.
     await releaseStream();
     await fixture.waitForLogEntry((entry) => entry.method === "streamingComplete", signal);
     await fixture.run.write("new session reply\r", { delay: false });

@@ -1,9 +1,7 @@
-// Discord tests cover route resolution plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { describe, expect, it } from "vitest";
 import {
-  buildDiscordConversationRouteContext,
   buildDiscordRoutePeer,
   resolveDiscordConversationRoute,
   resolveDiscordEffectiveRoute,
@@ -41,25 +39,6 @@ describe("discord route resolution helpers", () => {
         conversationId: "group-dm-1",
       }),
     ).toEqual({ kind: "group", id: "group-dm-1" });
-  });
-
-  it("records the direct routing peer separately from the native DM channel", () => {
-    expect(
-      buildDiscordConversationRouteContext({
-        isDirectMessage: true,
-        isGroupDm: false,
-        directUserId: "user-1",
-        conversationId: "dm-1",
-        isThread: false,
-      }),
-    ).toEqual({
-      ConversationRouteContextObserved: true,
-      ConversationRoutePeerId: "user-1",
-      NativeChannelId: "dm-1",
-      InboundAccessAuthorized: true,
-      MessageThreadId: undefined,
-      ThreadParentId: undefined,
-    });
   });
 
   it("applies effective-route overrides to a routed direct conversation", () => {

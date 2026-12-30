@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-// This is a bounded transport for raw evidence, not an authorization cache.
-// Mutable URLs never enter it, even when an adapter accidentally offers one.
 export const MAX_REPLAY_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRIES = 512;
+const acquisitionRoute = /^actions\/(?:artifacts\/[1-9][0-9]*|runs\/[1-9][0-9]*)$/u;
+const runAttemptRoute = /^actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*$/u;
 const immutableRoute =
-  /^(?:contents\/(?:\.github\/workflows\/[a-z0-9-]+\.yml|scripts\/lib\/[a-z0-9-]+\.json)\?ref=[a-f0-9]{40}|actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*\/jobs\?per_page=(?:30|50|100)(?:&page=[1-9][0-9]*)?|actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*\/jobs\?page=[1-9][0-9]*&per_page=(?:30|50|100)|actions\/jobs\/[1-9][0-9]*\/logs|actions\/artifacts\/[1-9][0-9]*\/zip)$/u;
+  /^(?:contents\/(?:\.github\/workflows\/[a-z0-9-]+\.yml|scripts\/lib\/[a-z0-9-]+\.json)\?ref=[a-f0-9]{40}|actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*\/jobs\?per_page=(?:30|50|100)(?:&page=[1-9][0-9]*)?|actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*\/jobs\?page=[1-9][0-9]*&per_page=(?:30|50|100)|actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*|compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40}(?:\?per_page=1&page=2)?|actions\/jobs\/[1-9][0-9]*\/logs|actions\/artifacts\/[1-9][0-9]*\/zip)$/u;
 const archiveIdentity = (metadata) => [
   metadata.id,
   metadata.name,
@@ -18,7 +18,15 @@ const archiveIdentity = (metadata) => [
 ];
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-export function createReleaseEvidenceReplay(binding, payload) {
+export function createReleaseEvidenceReplay(
+  binding,
+  payload,
+  { shareAcquisitionReads = false } = {},
+) {
+  const liveReads = new Map();
+  const acquisitionReads = new Map();
+  let acquiring = true;
+  let preparedEvidence;
   const entries = new Map();
   const runs = new Map();
   const usedArchives = new Map();
@@ -41,6 +49,9 @@ export function createReleaseEvidenceReplay(binding, payload) {
       (value.kind === "bytes" && bytes.toString("base64") !== value.data)
     ) {
       throw new Error("Immutable evidence response digest or size mismatch");
+    }
+    if (runAttemptRoute.test(route) && JSON.parse(bytes.toString("utf8")).status !== "completed") {
+      throw new Error("Only completed exact-attempt run evidence can be reused");
     }
     if (route.includes("/jobs?")) {
       const response = JSON.parse(bytes.toString("utf8"));
@@ -69,6 +80,31 @@ export function createReleaseEvidenceReplay(binding, payload) {
     for (const [route, value] of payload.entries) {
       insert(route, value);
     }
+    if (
+      !Array.isArray(payload.archives ?? []) ||
+      (payload.archives?.length ?? 0) > MAX_ENTRIES ||
+      !Array.isArray(payload.acquisitionReads ?? []) ||
+      (payload.acquisitionReads?.length ?? 0) > MAX_ENTRIES
+    ) {
+      throw new Error("Invalid evidence dependency inventory");
+    }
+    for (const [route, metadata] of payload.archives ?? []) {
+      if (!/^actions\/artifacts\/[1-9][0-9]*\/zip$/u.test(route) || usedArchives.has(route)) {
+        throw new Error("Invalid evidence artifact dependency");
+      }
+      usedArchives.set(route, metadata);
+    }
+    for (const [route, raw] of payload.acquisitionReads ?? []) {
+      if (
+        !acquisitionRoute.test(route) ||
+        typeof raw !== "string" ||
+        Buffer.byteLength(raw) > MAX_ENTRY_BYTES ||
+        acquisitionReads.has(route)
+      ) {
+        throw new Error("Invalid acquisition evidence observation");
+      }
+      acquisitionReads.set(route, raw);
+    }
     if (!Array.isArray(payload.jobPageSizes)) {
       throw new Error("Missing job listing selection");
     }
@@ -85,7 +121,27 @@ export function createReleaseEvidenceReplay(binding, payload) {
   }
   const read = (route, kind, load) => {
     if (!immutableRoute.test(route)) {
-      return load();
+      if (!shareAcquisitionReads) {
+        return load();
+      }
+      const key = kind + ":" + route;
+      if (liveReads.has(key)) {
+        return liveReads.get(key);
+      }
+      const record = (raw) => {
+        liveReads.set(key, raw);
+        if (
+          acquiring &&
+          kind === "text" &&
+          acquisitionRoute.test(route) &&
+          !acquisitionReads.has(route)
+        ) {
+          acquisitionReads.set(route, raw);
+        }
+        return raw;
+      };
+      const value = load();
+      return value instanceof Promise ? value.then(record) : record(value);
     }
     if (route.endsWith("/zip") && !usedArchives.has(route)) {
       usedArchives.set(route, undefined);
@@ -98,15 +154,19 @@ export function createReleaseEvidenceReplay(binding, payload) {
       return kind === "bytes" ? Buffer.from(found.data, "base64") : found.data;
     }
     if (payload !== undefined) {
-      // Historical attempts can retain nonterminal rows. Those pages are not
-      // immutable evidence: fetch them live through the same strict validators.
-      if (route.includes("/jobs?")) {
+      if (runAttemptRoute.test(route) || route.includes("/jobs?")) {
         return load();
       }
       throw new Error(`Missing immutable evidence response: ${route}`);
     }
     const record = (raw) => {
       const bytes = Buffer.from(raw);
+      if (
+        runAttemptRoute.test(route) &&
+        JSON.parse(bytes.toString("utf8")).status !== "completed"
+      ) {
+        return raw;
+      }
       if (route.includes("/jobs?")) {
         const response = JSON.parse(bytes.toString("utf8"));
         if (
@@ -134,6 +194,9 @@ export function createReleaseEvidenceReplay(binding, payload) {
     return value instanceof Promise ? value.then(record) : record(value);
   };
   return {
+    setPreparedEvidence(value) {
+      preparedEvidence = value;
+    },
     observeRun(route, run) {
       if (/^actions\/runs\/[1-9][0-9]*$/u.test(route)) {
         const identity = (value) => [
@@ -150,14 +213,57 @@ export function createReleaseEvidenceReplay(binding, payload) {
         ];
         const value = identity(run);
         if (runs.has(route) && !isDeepStrictEqual(runs.get(route), value)) {
-          throw new Error("Evidence producer changed during acquisition");
+          throw new Error("Evidence producer identity changed during acquisition");
         }
         runs.set(route, value);
       }
     },
     async revalidate(client) {
+      acquiring = false;
+      liveReads.clear();
+      const artifacts = new Map();
+      for (const [route, raw] of acquisitionReads) {
+        const expected = JSON.parse(raw);
+        if (route.startsWith("actions/runs/")) {
+          this.observeRun(route, expected);
+        } else {
+          artifacts.set(String(expected.id), expected);
+        }
+      }
       for (const [route] of runs) {
         this.observeRun(route, await client.getRun(route.split("/").at(-1)));
+      }
+      for (const [route, expected] of usedArchives) {
+        if (shareAcquisitionReads && expected) {
+          artifacts.set(route.split("/").at(-2), expected);
+        }
+      }
+      const byProducer = new Map();
+      for (const [id, expected] of artifacts) {
+        const producer = String(expected.workflow_run.id);
+        const group = byProducer.get(producer) ?? [];
+        group.push([id, expected]);
+        byProducer.set(producer, group);
+      }
+      for (const [producer, group] of byProducer) {
+        const listed =
+          shareAcquisitionReads && group.length > 1
+            ? await client.getRunArtifacts(producer)
+            : undefined;
+        for (const [id, expected] of group) {
+          const current = listed
+            ? listed.find((entry) => String(entry.id) === id)
+            : await client.getArtifact(id);
+          if (
+            !current ||
+            current.expired !== false ||
+            !(Date.parse(current.expires_at) > Date.now()) ||
+            !isDeepStrictEqual(archiveIdentity(current), archiveIdentity(expected))
+          ) {
+            throw new Error(`Evidence artifact ${id} changed or expired before publication`);
+          }
+          liveReads.set("text:actions/artifacts/" + id, JSON.stringify(current));
+        }
       }
       for (const [route, expected] of usedArchives) {
         const id = route.split("/").at(-2);
@@ -177,6 +283,7 @@ export function createReleaseEvidenceReplay(binding, payload) {
         }
         usedArchives.set(route, metadata);
       }
+      liveReads.clear();
     },
     observeArchive(artifactId, metadata) {
       usedArchives.set("actions/artifacts/" + artifactId + "/zip", metadata);
@@ -197,6 +304,9 @@ export function createReleaseEvidenceReplay(binding, payload) {
         schema: "openclaw.release-evidence-replay/v1",
         binding,
         entries: [...entries],
+        acquisitionReads: [...acquisitionReads],
+        archives: [...usedArchives],
+        preparedEvidence,
         jobPageSizes: [...jobPageSizes],
       });
       if (Buffer.byteLength(serialized) > MAX_REPLAY_BYTES) {

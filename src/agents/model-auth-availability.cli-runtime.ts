@@ -1,4 +1,3 @@
-/** CLI-runtime availability follows execution's forwarded account or native login. */
 import {
   normalizeProviderId,
   normalizeProviderIdForAuth,
@@ -30,7 +29,6 @@ import {
   collectPreparedModelRuntimeProviderIds,
 } from "./prepared-model-runtime.configured.js";
 
-/** Builds one resolver's CLI-runtime evaluator; undefined leaves provider auth in charge. */
 export function createCliRuntimeModelAuthEvaluator(
   params: {
     cfg: OpenClawConfig;
@@ -50,35 +48,49 @@ export function createCliRuntimeModelAuthEvaluator(
     evaluation: ModelAuthAvailabilityEvaluation,
     configuredRuntimePolicy?: ReturnType<typeof resolveModelRuntimePolicy>,
   ): ModelAuthAvailabilityEvaluation | undefined => {
-    if (ref.runtimeId === "openclaw" || evaluation.routeResolution !== null) {
+    const selectedProfileId = ref.pinnedProfileId?.trim() || ref.preferredProfileId?.trim();
+    const explicitRuntimeId = ref.runtimeId === "auto" ? undefined : ref.runtimeId;
+    const explicitRuntimeAuthPolicy = explicitRuntimeId
+      ? resolveBundledCliBackendAuthPolicy(explicitRuntimeId)
+      : undefined;
+    if (
+      explicitRuntimeId === "openclaw" ||
+      (!explicitRuntimeAuthPolicy?.strictSelectedProfile &&
+        ((explicitRuntimeId && evaluation.availability === true && evaluation.selectedProfileId) ||
+          (evaluation.routeResolution !== null &&
+            (!explicitRuntimeId || selectedProfileId || evaluation.selectedProfileId))))
+    ) {
       return undefined;
     }
     const normalizedProvider = normalizeProviderId(provider);
     if (normalizedProvider === "openai") {
       return undefined;
     }
-    const selectedProfileId = ref.pinnedProfileId?.trim() || ref.preferredProfileId?.trim();
-    // Direct CLI refs have no alias, but still own plugin and selected-account checks.
-    const runtimeProvider =
-      ref.runtimeId && ref.runtimeId !== "auto"
-        ? ref.runtimeId
-        : (resolveCliRuntimeExecutionProvider(
-            {
-              provider,
-              cfg: params.cfg,
-              agentId: params.agentId,
-              modelId: ref.modelId,
-              authProfileId: selectedProfileId,
-              metadataSnapshot: params.metadataSnapshot,
-              preparedAuthDirectories: params.preparedCliRuntimeAuthDirectories,
-            },
-            configuredRuntimePolicy,
-          ) ?? normalizedProvider);
+    const runtimeProvider = explicitRuntimeId
+      ? explicitRuntimeId
+      : (resolveCliRuntimeExecutionProvider(
+          {
+            provider,
+            cfg: params.cfg,
+            agentId: params.agentId,
+            modelId: ref.modelId,
+            authProfileId: selectedProfileId,
+            metadataSnapshot: params.metadataSnapshot,
+            preparedAuthDirectories: params.preparedCliRuntimeAuthDirectories,
+          },
+          configuredRuntimePolicy,
+        ) ?? normalizedProvider);
     const normalizedRuntimeProvider = normalizeProviderId(runtimeProvider);
-    const binding = resolveCliRuntimeModelBackendBinding({ provider, runtime: runtimeProvider });
     const runtimeOwners =
       params.metadataSnapshot?.owners?.cliBackends.get(normalizedRuntimeProvider);
-    // Agent harnesses can use provider auth without registering a CLI backend.
+    const binding = resolveCliRuntimeModelBackendBinding({
+      provider,
+      runtime: runtimeProvider,
+      config:
+        runtimeOwners?.length && normalizedRuntimeProvider !== normalizedProvider
+          ? params.cfg
+          : undefined,
+    });
     if (
       !binding &&
       !runtimeOwners?.length &&
@@ -107,14 +119,13 @@ export function createCliRuntimeModelAuthEvaluator(
         };
       }
     }
-    const authPolicy = resolveBundledCliBackendAuthPolicy(runtimeProvider);
+    const authPolicy =
+      explicitRuntimeAuthPolicy ?? resolveBundledCliBackendAuthPolicy(runtimeProvider);
     if (
       selectedProfileId &&
       authPolicy?.strictSelectedProfile &&
       !authPolicy.nativeAuthProfileIds?.includes(selectedProfileId)
     ) {
-      // This CLI forbids account substitution while materializing selected auth.
-      // Neither shared profiles nor its native login can rescue that selection.
       return ref.pinnedProfileId
         ? evaluateProviderAuth(provider, {
             modelId: ref.modelId,
@@ -139,13 +150,12 @@ export function createCliRuntimeModelAuthEvaluator(
       }
     }
     const runtimeAuth = { id: runtimeProvider, source: "native" as const };
-    if (normalizedRuntimeProvider === normalizedProvider) {
-      return runtimeOwners?.length ? { ...evaluation, runtimeAuth } : undefined;
-    }
     const runtimeAuthMode =
       params.preparedRuntimeAuthModes?.[normalizeProviderIdForAuth(runtimeProvider)];
+    if (normalizedRuntimeProvider === normalizedProvider && typeof runtimeAuthMode !== "object") {
+      return runtimeOwners?.length ? { ...evaluation, runtimeAuth } : undefined;
+    }
     if (runtimeAuthMode !== undefined) {
-      // Without a forwarded account, the prepared native login owns readiness.
       return {
         availability: true,
         routeResolution: null,
@@ -155,8 +165,6 @@ export function createCliRuntimeModelAuthEvaluator(
         runtimeAuth,
       };
     }
-    // Preparation probes the native login of every configured runtime; only routes found by
-    // later discovery wait for the full catalog's probe (#134463).
     configuredRuntimes ??= new Set(
       collectPreparedModelRuntimeProviderIds(
         params.cfg,

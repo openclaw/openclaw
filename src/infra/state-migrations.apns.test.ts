@@ -1,4 +1,3 @@
-// Covers fail-closed Doctor import of the retired APNs registration JSON store.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";

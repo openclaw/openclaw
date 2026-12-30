@@ -73,7 +73,6 @@ const modelAuth = vi.hoisted(() => ({
   }),
   hasRuntimeAvailableProviderAuth({ provider, cfg }: AuthParams & { provider: string }) {
     const auth = cfg?.models?.providers?.[provider]?.auth;
-    // Other providers always have the fixed env key above; custom/local fallbacks are unreachable.
     return provider !== "amazon-bedrock" || auth === undefined || auth === "aws-sdk";
   },
 }));
@@ -219,7 +218,6 @@ function requireOption(options: PickerOption[], value: string) {
 
 beforeEach(() => {
   delete process.env.OPENCLAW_LOCALE;
-  // Route hints exercise source policy even when a prior local build left stale dist artifacts.
   vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
   vi.clearAllMocks();
   modelCatalogRouteVariants.value = undefined;
@@ -276,6 +274,34 @@ it("uses selected ChatGPT capabilities regardless of physical row order", async 
   expect(optionValues(pickerOptions(select))).toEqual(["__manual__", "openai/gpt-5.5"]);
 });
 
+it("shows million-token context windows as 1.0m in picker hints", async () => {
+  loadModelCatalog.mockResolvedValue([
+    {
+      provider: "openai",
+      id: "mib-model",
+      name: "MiB Model",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 1_048_576,
+      reasoning: false,
+      input: ["text"],
+    },
+    {
+      provider: "openai",
+      id: "std-model",
+      name: "Std Model",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 200_000,
+      reasoning: false,
+      input: ["text"],
+    },
+  ]);
+  const { select } = await promptDefaultPicker();
+  expect(requireOption(pickerOptions(select), "openai/mib-model").hint).toContain("ctx 1.0m");
+  expect(requireOption(pickerOptions(select), "openai/std-model").hint).toContain("ctx 200k");
+});
+
 it("shows AWS SDK models but hides unresolved non-OpenAI SecretRefs", async () => {
   providerAuthEvaluations.set("amazon-bedrock", {
     availability: true,
@@ -304,6 +330,40 @@ it("shows AWS SDK models but hides unresolved non-OpenAI SecretRefs", async () =
     "__manual__",
     "amazon-bedrock/us.anthropic.claude-sonnet-4-5",
   ]);
+});
+
+it("offers likely chat models only; unlikely ones stay reachable by manual entry", async () => {
+  providerAuthEvaluations.set("anthropic", {
+    availability: true,
+    routeResolution: null,
+    selectedAuthMode: "api-key",
+    evidence: "provider-config",
+  });
+  const row = (id: string) => ({
+    ...catalogModel("anthropic", id, id),
+    api: "anthropic-messages",
+  });
+  loadModelCatalog.mockResolvedValue([
+    row("claude-sonnet-4-6"),
+    { ...row("claude-voice-fixture"), inference: { chat: true, chatEvidence: "unlikely" } },
+  ]);
+  const { select } = await promptDefaultPicker();
+  expect(optionValues(pickerOptions(select))).toEqual([
+    "__manual__",
+    "anthropic/claude-sonnet-4-6",
+  ]);
+});
+
+it("can leave a fresh setup unconfigured while still offering manual model entry", async () => {
+  const { result, select } = await promptDefaultPicker({
+    config: {},
+    allowKeep: true,
+    allowSkipUnconfigured: true,
+    loadCatalog: false,
+  });
+  expect(optionValues(pickerOptions(select))).toEqual(["__keep__", "__manual__"]);
+  expect(requireOption(pickerOptions(select), "__keep__").label).toBe("Skip for now");
+  expect(result).toEqual({});
 });
 
 it("keeps provider browsing cold and preserves literal labels through selection", async () => {
@@ -456,7 +516,6 @@ it("includes stale configured preferred provider models in the scoped cleanup", 
   expect(requireOption(options, staleModel).hint).toBe("configured (not in catalog)");
   expect(multiselect.mock.calls[0]?.[0]?.initialValues).toEqual([activeModel, staleModel]);
   expect(result).toEqual({ models: [activeModel], scopeKeys: [activeModel, staleModel] });
-  // Unmigrated legacy map: its restriction carries into the explicit policy.
   const next = applyModelAllowlist(config, result.models ?? [], { scopeKeys: result.scopeKeys });
   expect(next.agents?.defaults?.models).toEqual(modelsBefore);
   expect(next.agents?.defaults?.modelPolicy?.allow).toEqual([
@@ -530,7 +589,6 @@ it.each([
   };
   const next = applyModelAllowlist(config, picks, { scopeKeys: ["p/one", "p/two"] });
   expect(next.agents?.defaults?.modelPolicy?.allow).toEqual(allow);
-  // The models map is metadata; picks are not mirrored into it.
   expect(next.agents?.defaults?.models).toEqual(models);
 });
 
@@ -549,7 +607,6 @@ it("offers fallback-only selection when no allowlist exists", async () => {
   });
   const prompt = multiselect.mock.calls[0]?.[0];
   expect(prompt?.message).toBe("Fallback models (multi-select)");
-  // Model metadata is not a fallback; only the primary and fallbacks are preselected.
   expect(prompt?.initialValues).toBeUndefined();
 });
 

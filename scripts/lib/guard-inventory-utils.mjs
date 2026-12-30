@@ -1,13 +1,10 @@
-// Shared parsing, diffing, and reporting helpers for inventory guard scripts.
 import path from "node:path";
 import { visitModuleSpecifiers } from "./ts-guard-utils.mts";
 
-/** Convert an absolute file path to a repo-relative POSIX path. */
 export function normalizeRepoPath(repoRoot, filePath) {
   return path.relative(repoRoot, filePath).split(path.sep).join("/");
 }
 
-/** Resolve a relative or absolute module specifier to a repo-relative path. */
 export function resolveRepoSpecifier(repoRoot, specifier, importerFile) {
   if (specifier.startsWith(".")) {
     return normalizeRepoPath(repoRoot, path.resolve(path.dirname(importerFile), specifier));
@@ -18,7 +15,6 @@ export function resolveRepoSpecifier(repoRoot, specifier, importerFile) {
   return null;
 }
 
-/** Write one line to a stream without each caller repeating newline handling. */
 export function writeLine(stream, text) {
   stream.write(`${text}\n`);
 }
@@ -58,7 +54,6 @@ export function collectModuleReferencesFromSource(sourceFile, options = {}) {
   );
 }
 
-/** Memoize an async factory while resetting the cache after failures. */
 export function createCachedAsync(factory) {
   let cachedPromise = null;
   return async function getCachedValue() {
@@ -76,7 +71,6 @@ export function createCachedAsync(factory) {
   };
 }
 
-/** Format grouped inventory entries for human-readable guard output. */
 export function formatGroupedInventoryHuman(params, inventory) {
   if (inventory.length === 0) {
     return `${params.rule}\n${params.cleanMessage}`;

@@ -28,7 +28,6 @@ export function wakeNodeForReconnect(
 export function wakeNodeForReconnect(
   params: NodeReconnectWakeParams,
 ): Promise<NodeWakeAttempt | typeof ABSOLUTE_DEADLINE_EXPIRED>;
-/** One wake stage owns its push deadline and bounded reconnect wait; callers retain pairing custody. */
 export async function wakeNodeForReconnect(
   params: NodeReconnectWakeParams,
 ): Promise<NodeWakeAttempt | typeof ABSOLUTE_DEADLINE_EXPIRED> {

@@ -1,25 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { text } from "node:stream/consumers";
-import { expect } from "vitest";
 import * as httpFixture from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
-
-export function expectNativeRequests(
-  provider: { errors: unknown[]; requests: unknown[] },
-  count: number,
-  expected: object,
-) {
-  const requests = Array.from({ length: count }, () => expected);
-  expect(provider).toMatchObject({ errors: [], requests });
-}
-
-export function expectNoProxyInference(owner: {
-  requests: Array<{ method: string }>;
-  providerCalls: number;
-}) {
-  expect(owner.requests.some(({ method }) => method.startsWith("worker.inference."))).toBe(false);
-  expect(owner.providerCalls).toBe(0);
-}
 
 export async function listenNativeServer(server: Server, servers: Server[]) {
   servers.push(server);

@@ -53,7 +53,6 @@ vi.mock("openclaw/plugin-sdk/proxy-capture", async (importOriginal) => ({
 }));
 vi.mock("undici", async (importOriginal) => ({
   ...(await importOriginal<typeof import("undici")>()),
-  // Bun's bare shim cannot dispatch; both fetch and dispatcher must use the installed runtime.
   Agent: (await import("node:events")).EventEmitter,
 }));
 

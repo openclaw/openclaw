@@ -7,7 +7,7 @@ import { expect } from "vitest";
 import {
   createUiRealGatewayTestShards,
   createUiTestShardGroups,
-} from "../../scripts/lib/ci-node-test-plan.mts";
+} from "../../scripts/lib/ci-ui-test-plan.mts";
 import type { NativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
 import { sharedVitestConfig } from "../vitest/vitest.shared.config.ts";
 import { createPrebuiltUiE2eVitestConfig } from "../vitest/vitest.ui-e2e-prebuilt.config.ts";
@@ -17,7 +17,7 @@ import {
   uiE2eRuntimeBudgetTestFile,
   uiE2eSerialTestFiles,
 } from "../vitest/vitest.ui-e2e.config.ts";
-import { uiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
+import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 
 export function assertControlUiE2eOwnership(
   makeTempDirectory: (prefix: string) => string,
@@ -50,11 +50,10 @@ export function assertControlUiE2eOwnership(
           : ts.isPropertyAccessExpression(node.expression)
             ? node.expression.name.text
             : undefined;
-        // A Gateway or Vite proxy acquired by the suite owns its UI server;
-        // a separate backend in a test can still use the shared UI bundle.
         const buildInfo = node.arguments[1];
         if (
           callName === "createGatewayHttpServer" ||
+          callName === "createModelGatewayFixture" ||
           (inSuiteServer &&
             [
               "createOpenClawTestInstance",
@@ -64,6 +63,7 @@ export function assertControlUiE2eOwnership(
               "createWaitClockInstance",
               "startBuiltControlUiE2eServer",
               "startProductionControlUiE2eServer",
+              "startGatewayServer",
               "startProviderBrowserLoginFixture",
               "createServer",
             ].includes(callName ?? "")) ||
@@ -104,8 +104,16 @@ export function assertControlUiE2eOwnership(
   });
 
   expect(privateServerFiles).toEqual(uiE2ePrivateServerTestFiles);
-  expect(uiE2eRealGatewayTestFiles.every((file) => uiE2eSerialTestFiles.includes(file))).toBe(true);
+  expect(getUiE2eRealGatewayTestFiles()).toEqual(
+    expect.arrayContaining(
+      trackedUiE2eFiles.filter((file) => file.endsWith(".real-gateway.e2e.test.ts")),
+    ),
+  );
+  expect(getUiE2eRealGatewayTestFiles().every((file) => uiE2eSerialTestFiles.includes(file))).toBe(
+    true,
+  );
   expect(uiE2eSerialTestFiles).toContain(uiE2eRuntimeBudgetTestFile);
+  expect(uiE2eSerialTestFiles).toContain("ui/src/e2e/new-session-page.early-submit.e2e.test.ts");
 
   const config = createUiE2eVitestConfig({}, []);
   type Project = {
@@ -146,14 +154,14 @@ export function assertControlUiE2eOwnership(
   }
   for (const project of projects.slice(2)) {
     expect(project.test).toMatchObject({
-      exclude: expect.not.arrayContaining(uiE2eRealGatewayTestFiles),
+      exclude: expect.not.arrayContaining(getUiE2eRealGatewayTestFiles()),
       fileParallelism: false,
       maxWorkers: 1,
       sequence: { groupOrder: 1 },
     });
   }
   expect(projects[0]?.test.exclude).toEqual(expect.arrayContaining(uiE2eSerialTestFiles));
-  const realGateway = new Set(uiE2eRealGatewayTestFiles);
+  const realGateway = new Set(getUiE2eRealGatewayTestFiles());
   const ordinary = trackedUiE2eFiles.filter((file) => !realGateway.has(file));
   const serial = new Set(uiE2eSerialTestFiles);
   const assertPartition = (selection: string[][], files: string[]) => {
@@ -164,30 +172,20 @@ export function assertControlUiE2eOwnership(
     expect(selection.flat().toSorted()).toEqual(files);
   };
   const localSelected = select(config);
+  const readonlyHome = "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts";
+  expect(localSelected[2]).toContain(readonlyHome);
   expect(selectedFiles(rootTest)).toEqual(trackedUiE2eFiles);
   assertPartition(localSelected, trackedUiE2eFiles);
   expect(localSelected.slice(2).flat().toSorted()).toEqual(uiE2eSerialTestFiles);
-  expect(localSelected[1]).toEqual([
-    "ui/src/e2e/board-fixture.e2e.test.ts",
-    "ui/src/e2e/boot-module-boundaries.e2e.test.ts",
-    "ui/src/e2e/control-ui-build-publication.e2e.test.ts",
-    "ui/src/e2e/control-ui-stale-build-reload.e2e.test.ts",
-    "ui/src/e2e/gateway-fresh-visit.http.e2e.test.ts",
-    "ui/src/e2e/phone-stale-build-recovery.e2e.test.ts",
-    "ui/src/e2e/post-deploy-session-entry.e2e.test.ts",
-    "ui/src/e2e/service-worker-update.e2e.test.ts",
-    "ui/src/e2e/template-chat-review.e2e.test.ts",
-    "ui/src/lib/openclaw-id/onepassword-save.retention.e2e.test.ts",
-  ]);
   expect(localSelected[3]).toEqual(
     uiE2ePrivateServerTestFiles.filter((file) => uiE2eSerialTestFiles.includes(file)),
   );
-  // Keep packaged asset proof on the production bundle and source proof on its own server.
   expect(localSelected[0]).toContain("ui/src/e2e/memory-overview-plugin.e2e.test.ts");
   expect(localSelected[3]).toContain("ui/src/e2e/memory-overview-source.e2e.test.ts");
 
   const ordinaryConfig = createUiE2eVitestConfig({ OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY: "1" }, []);
   const ordinarySelected = select(ordinaryConfig);
+  expect(ordinarySelected.flat()).not.toContain(readonlyHome);
   expect(selectedFiles(ordinaryConfig.test as typeof rootTest)).toEqual(ordinary);
   assertPartition(ordinarySelected, ordinary);
 
@@ -211,7 +209,6 @@ export function assertControlUiE2eOwnership(
   );
   expect(select(production)).toEqual([[], productionArtifactFiles, [], []]);
 
-  // The packaged delivery proof needs the runtime build owned by the prebuilt lane.
   const packagedWorkboard = "ui/src/pages/workboard/workboard-distribution.e2e.test.ts";
   expect(ordinarySelected.flat()).not.toContain(packagedWorkboard);
   const prebuilt = createPrebuiltUiE2eVitestConfig({}, ["node", "vitest", packagedWorkboard]);
@@ -225,6 +222,11 @@ export function assertControlUiE2eOwnership(
       .flatMap((shard) => shard.groups.flatMap((group) => group.includePatterns))
       .filter((file) => file === packagedWorkboard),
   ).toEqual([packagedWorkboard]);
+  expect(
+    createUiRealGatewayTestShards(createUiTestShardGroups({ uiE2eFiles: [readonlyHome] }).e2e)
+      .flatMap((shard) => shard.groups.flatMap((group) => group.includePatterns))
+      .filter((file) => file === readonlyHome),
+  ).toEqual([readonlyHome]);
 
   const bundledFile = expectDefined(ordinarySelected[0]?.[0], "bundled Control UI E2E file");
   const serialFile = expectDefined(ordinarySelected[3]?.[0], "serial Control UI E2E file");
@@ -253,8 +255,6 @@ export function assertControlUiE2eOwnership(
   expect(globSelected.toSorted()).toEqual(expectedGlobFiles);
 }
 
-// Historical fallback for frozen targets predating prebuilt E2E config.
-// Intentionally independent of the current real-Gateway inventory.
 export const frozenRealGatewayFiles = [
   "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
   "ui/src/e2e/control-ui-auth-transports.e2e.test.ts",

@@ -1,5 +1,3 @@
-// Embedded-agent runner barrel. Focused submodules own run orchestration,
-// compaction, queues, sandbox metadata, and SDK tool splitting.
 export const compactEmbeddedAgentSession: typeof import("./embedded-agent-runner/compact.queued.js").compactQueuedEmbeddedAgentSession =
   async (params, options) => {
     const { compactQueuedEmbeddedAgentSession: compact } =

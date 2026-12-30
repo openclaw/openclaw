@@ -53,7 +53,6 @@ export async function createSourcePluginDependenciesFixture(rootDir: string) {
 
   return {
     assertResolution() {
-      // Fresh native Node processes avoid Vitest aliases and cached pre-cleanup resolution.
       const result = spawnSync(
         process.execPath,
         [

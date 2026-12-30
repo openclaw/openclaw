@@ -28,8 +28,6 @@ function buildOAuthRefreshSecretDigest(params: {
     params.kind,
     params.secret,
   ]);
-  // Refresh markers correlate provider-issued high-entropy OAuth token generations;
-  // they are not used for password storage or credential verification.
   return hash("sha256", generationInput, "hex");
 }
 
@@ -57,7 +55,6 @@ function parseOAuthRefreshFence(credential: OAuthRefreshFenceCredential | undefi
   };
 }
 
-/** Replace one claimed OAuth generation with an inert, schema-valid durable marker. */
 export function createOAuthRefreshFence(params: {
   profileId: string;
   credential: OAuthCredential;
@@ -67,6 +64,7 @@ export function createOAuthRefreshFence(params: {
     refresh,
     expires: _expires,
     idToken: _idToken,
+    dpop: _dpop,
     oauthRef: _oauthRef,
     copyToAgents: _copyToAgents,
     ...rest
@@ -89,19 +87,22 @@ export function createOAuthRefreshFence(params: {
   };
 }
 
-/** True only for the exact v1 inert marker shape written by the refresh owner. */
 export function isOAuthRefreshFence(credential: OAuthRefreshFenceCredential | undefined): boolean {
   return parseOAuthRefreshFence(credential) !== undefined;
 }
 
-/** True only while the durable refresh owner may still settle its claim. */
+export function isFailedOAuthRefreshFence(
+  credential: OAuthRefreshFenceCredential | undefined,
+): boolean {
+  return parseOAuthRefreshFence(credential)?.state === "failed";
+}
+
 export function isPendingOAuthRefreshFence(
   credential: OAuthRefreshFenceCredential | undefined,
 ): boolean {
   return parseOAuthRefreshFence(credential)?.state === "pending";
 }
 
-/** Mark a failed owner terminal without restoring its single-use refresh generation. */
 export function createFailedOAuthRefreshFence(credential: OAuthCredential): OAuthCredential {
   const fence = parseOAuthRefreshFence(credential);
   if (!fence || fence.state === "failed") {
@@ -114,7 +115,6 @@ export function createFailedOAuthRefreshFence(credential: OAuthCredential): OAut
   };
 }
 
-/** True when two persisted values share the same single-use refresh generation. */
 export function isSameOAuthRefreshGeneration(params: {
   profileId: string;
   left: OAuthCredential;
@@ -129,7 +129,6 @@ export function isSameOAuthRefreshGeneration(params: {
   );
 }
 
-/** The same secret-free generation identity for a credential and its durable fence. */
 function readOAuthRefreshGenerationDigest(params: {
   profileId: string;
   credential: OAuthCredential;

@@ -1,11 +1,11 @@
 import type { AgentHarness } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { cancelRetainedCodexNativeThreadCommands } from "./native-process-authority.js";
 import type { NativeDescendantCancellationResult } from "./native-subagent-monitor-types.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import type { CodexAppServerBindingStore } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import { isSameCodexAppServerThreadOwner } from "./thread-ownership.js";
 
-/** Stop owns admitted descendants, without retiring the session or its native history. */
 export async function withCodexSessionDescendantCancellation<T>(
   bindingStore: CodexAppServerBindingStore,
   params: Parameters<NonNullable<AgentHarness["withDescendantCancellation"]>>[0],
@@ -23,30 +23,51 @@ export async function withCodexSessionDescendantCancellation<T>(
   if (!binding?.clientId) {
     return run(async () => ({ killed: 0, cancelledRequesters: [] }));
   }
-  const prepared = await bindingStore.prepareRead(identity);
-  if (!prepared) {
-    throw new Error("Codex descendant cancellation binding reader is unavailable");
-  }
-  using reader = { read: prepared.read, [Symbol.dispose]: prepared.release };
-  const lease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId, {
-    waitForExit: false,
-  });
-  const assertBindingCurrent = () => {
-    const current = reader.read();
+  const guard = await bindingStore.prepareGuard(identity, (current) => {
     if (!current || !isSameCodexAppServerThreadOwner(current, binding)) {
       throw new Error("Codex descendant cancellation binding changed");
     }
-  };
+  });
+  if (!guard) {
+    throw new Error("Codex descendant cancellation binding reader is unavailable");
+  }
+  using prepared = { ...guard, [Symbol.dispose]: guard.release };
+  const lease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId, {
+    waitForExit: false,
+  });
+  const assertBindingCurrent = prepared.assertCurrent;
   try {
     params.assertCurrent();
     assertBindingCurrent();
     if (!lease) {
       return run(async () => ({ killed: 0, cancelledRequesters: [] }));
     }
+    const client = lease.client;
     return await codexNativeSubagentMonitorRuntime.withDescendantCancellation(
-      lease.client,
+      client,
       { ...params, parentThreadId: binding.threadId, assertBindingCurrent },
-      run,
+      (cancel) =>
+        run(async () => {
+          const descendants = await cancel();
+          if (params.requesterTurnRunId !== undefined) {
+            return descendants;
+          }
+          const commands = await cancelRetainedCodexNativeThreadCommands(
+            client,
+            binding.threadId,
+            params.acceptsRequest,
+            () => {
+              params.assertCurrent();
+              assertBindingCurrent();
+            },
+          );
+          const errors = [...(descendants.errors ?? []), ...commands.errors];
+          return {
+            ...descendants,
+            killed: descendants.killed + commands.killed,
+            ...(errors.length > 0 && { errors }),
+          };
+        }),
     );
   } finally {
     await lease?.release();

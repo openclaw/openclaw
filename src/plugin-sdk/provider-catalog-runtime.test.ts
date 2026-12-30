@@ -509,7 +509,6 @@ it.each(["scheduled", "shared-scheduled"] as const)(
     const [provider] = await resolve();
     expect(readProvider(provider!)).toBe(true);
     await owner.close();
-    // The inspection still owns its source; the closed SDK host must not admit another borrow.
     expect(fixture.state.database?.isOpen).toBe(true);
     await expect(resolve()).rejects.toThrow("SDK resource host is closed");
     await fixture.release();

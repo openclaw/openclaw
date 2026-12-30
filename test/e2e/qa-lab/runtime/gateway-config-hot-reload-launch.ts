@@ -29,7 +29,6 @@ async function unusedPort() {
 }
 
 function assertExited(pid: number) {
-  // /start waits behind the profile transition, whose Chrome cleanup joins child exit.
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, `Chrome ${pid} exit`);
 }
 
@@ -113,7 +112,6 @@ export async function proveHotReloadBrowserLaunch({
           await page.close();
           return { ...status, pid: status.pid, args: command.arguments, scale };
         } finally {
-          // connectOverCDP owns this transport only; close does not stop the Gateway's Chrome.
           await browser.close();
         }
       };

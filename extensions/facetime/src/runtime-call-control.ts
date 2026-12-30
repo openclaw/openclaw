@@ -198,8 +198,6 @@ export function createFaceTimeCallControl(params: {
             }
           }
         }
-        // Action replies cover connected helpers only. Closure also requires
-        // every retained carrier peer, including one that has disconnected.
         try {
           const inspect = async () =>
             await call.runCarrierCommand({

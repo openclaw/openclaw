@@ -1,13 +1,6 @@
-/**
- * Remediation for file-tool workspace containment.
- *
- * Which control imposed the boundary decides which remedy is true, so the runtime owner
- * names its own source rather than the tool guessing from configuration it cannot see.
- */
 import { isHostRootEscapeError, markHostRootEscape } from "./sandbox-paths.js";
 import { withToolOperatorHint } from "./tool-operator-hint.js";
 
-/** The prepared policy transports this source for both patch and other file tools. */
 export type ApplyPatchContainmentSource = "config" | "session" | "required-root";
 
 function workspaceBindingHint(source: ApplyPatchContainmentSource | undefined): string {
@@ -50,7 +43,7 @@ export function withWorkspaceRecoveryHint(
   }
   const message = error.message.includes(".openclaw/tmp/")
     ? error.message
-    : `${error.message}. Use a relative path under \`.openclaw/tmp/\` inside the workspace for scratch/temp/meta files that file tools need to read or write later.`;
+    : `${error.message}. Use a relative path under \`.openclaw/tmp/\` inside the workspace for output files that file tools need to read or write later.`;
   const bindingHint =
     hostWorkspace && isHostRootEscapeError(error) ? ` ${workspaceBindingHint(source)}` : "";
   return new Error(`${message}${bindingHint}`, { cause: error });
@@ -70,10 +63,6 @@ const HINTS: Record<ApplyPatchContainmentSource, string> = {
     "mode lifts it; configuration settings do not override a session mode.",
 };
 
-/**
- * Keep workspace binding guidance model-visible and permission controls operator-only.
- * Container mounts cannot be rebound by selecting a host cwd.
- */
 export function withApplyPatchContainmentHint(
   error: unknown,
   source: ApplyPatchContainmentSource | undefined,

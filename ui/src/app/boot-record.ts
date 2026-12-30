@@ -15,6 +15,20 @@ type BootRecordChange = {
   replacement?: BootRecordOwner;
   retiredOwner?: BootRecordOwner;
 };
+let tabUsesToken: boolean | undefined;
+
+export function selectBootRecordSignIn(authMethod: string | undefined): void {
+  tabUsesToken = authMethod === undefined ? undefined : authMethod === "token";
+}
+
+const bootRecordKey = (scope: string | undefined, token?: boolean) =>
+  BOOT_RECORD_PREFIX + scope + (token ? "#token" : "");
+
+const bootRecordKeys = (scope: string | undefined) => [
+  bootRecordKey(scope),
+  bootRecordKey(scope, true),
+];
+
 const retirementListeners = new Set<(change: BootRecordChange) => void>();
 export function subscribeBootRecordChanges(
   listener: (change: BootRecordChange) => void,
@@ -24,13 +38,14 @@ export function subscribeBootRecordChanges(
 
 export type BootRecord = {
   version: 2;
-  /** Server-issued storage identity, never a bearer or RPC authority. */
   recoveryScope?: string;
   authMethod: string;
   credential: string;
   savedAt: number;
   scope: string;
   profileId: string | null;
+  /** Session cap from the hello that saved this record; restricted caps confirm Home before mounting it. */
+  sessionCap?: string;
   agents: AgentsListResult;
   groups: SessionGroupSettings[];
   sectionOrder: string[];
@@ -77,8 +92,6 @@ export function resolveBootRecordAuth(
   auth: { method?: string; deviceToken?: string; recoveryScope?: string } | undefined,
   token?: string,
 ): Pick<BootRecord, "authMethod" | "credential"> | null {
-  // Bootstrap itself is single-use. The hello can issue the reusable device
-  // grant that the browser client has stored before publishing this admission.
   const method = auth?.method === "bootstrap-token" ? "device-token" : auth?.method;
   if (
     auth?.recoveryScope?.trim() &&
@@ -113,6 +126,7 @@ function isBootRecord(value: unknown): value is BootRecord {
     value.savedAt >= 0 &&
     typeof value.scope === "string" &&
     (value.profileId === null || typeof value.profileId === "string") &&
+    (value.sessionCap === undefined || typeof value.sessionCap === "string") &&
     typeof agents.defaultId === "string" &&
     agents.defaultId.trim().length > 0 &&
     typeof agents.mainKey === "string" &&
@@ -146,38 +160,52 @@ export function readBootRecord(
   credentialForMethod: (method: string) => string | null | undefined,
 ): BootRecord | null {
   const storage = getSafeLocalStorage();
-  const key = BOOT_RECORD_PREFIX + scope;
+  let key = bootRecordKey(scope, true);
   try {
+    if (storage?.getItem(key) == null || !credentialForMethod("token")) {
+      key = bootRecordKey(scope);
+    }
     const json = storage?.getItem(key);
     if (json == null) {
       return null;
     }
     const record = parseBootRecord(json, scope);
     if (record && Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE) {
-      // A different document’s credential selection cannot retire this owner.
-      // Only malformed/expired data is eviction; non-admission is a pure read.
       try {
         const credential = credentialForMethod(record.authMethod);
-        const admitted = ["trusted-proxy", "tailscale", "password"].includes(record.authMethod)
+        const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
+          record.authMethod,
+        )
           ? credential === ""
           : record.credential === credentialFingerprint(credential);
-        return admitted ? record : null;
+        return matchesCredentialSelection ? record : null;
       } catch {
         return null;
       }
     }
-  } catch {
-    // Browser storage is optional; malformed records must never prevent startup.
-  }
+  } catch {}
   try {
     storage?.removeItem(key);
-  } catch {
-    // Invalid boot data is already rejected; storage eviction is best effort.
-  }
+  } catch {}
   return null;
 }
 
-/** Cancel an owned publication without deleting a peer’s persisted admission. */
+export function readBootRecordProfileId(scope: string, recoveryScope: string): string | undefined {
+  try {
+    const storage = getSafeLocalStorage();
+    const record = bootRecordKeys(scope)
+      .map((key) => parseBootRecord(storage?.getItem(key) ?? null, scope))
+      .find(
+        (entry) =>
+          entry?.recoveryScope === recoveryScope &&
+          Date.now() - entry.savedAt <= BOOT_RECORD_MAX_AGE,
+      );
+    return record?.profileId ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function retirePendingBootRecord(scope: string | undefined, owner: BootRecordOwner): void {
   if (pending && pending.scope === scope && sameBootRecordOwner(bootRecordOwner(pending), owner)) {
     cancelPendingBootRecord();
@@ -185,20 +213,19 @@ export function retirePendingBootRecord(scope: string | undefined, owner: BootRe
 }
 
 function removeOwnedBootRecord(scope: string | undefined, owner: BootRecordOwner): void {
-  try {
-    const storage = getSafeLocalStorage();
-    const key = BOOT_RECORD_PREFIX + scope;
-    const raw = storage?.getItem(key);
-    const record: unknown = raw ? JSON.parse(raw) : null;
-    if (
-      isBootRecord(record) &&
-      record.scope === scope &&
-      sameBootRecordOwner(bootRecordOwner(record), owner)
-    ) {
-      storage?.removeItem(key);
-    }
-  } catch {
-    // Optional boot-cache cleanup must not interrupt connection recovery.
+  for (const key of bootRecordKeys(scope)) {
+    try {
+      const storage = getSafeLocalStorage();
+      const raw = storage?.getItem(key);
+      const record: unknown = raw ? JSON.parse(raw) : null;
+      if (
+        isBootRecord(record) &&
+        record.scope === scope &&
+        sameBootRecordOwner(bootRecordOwner(record), owner)
+      ) {
+        storage?.removeItem(key);
+      }
+    } catch {}
   }
 }
 
@@ -217,7 +244,7 @@ export function clearBootRecords(scope?: string, owner?: BootRecordOwner): void 
       return;
     }
     if (scope !== undefined) {
-      storage.removeItem(BOOT_RECORD_PREFIX + scope);
+      bootRecordKeys(scope).forEach((key) => storage.removeItem(key));
       return;
     }
     for (let index = storage.length - 1; index >= 0; index -= 1) {
@@ -226,12 +253,9 @@ export function clearBootRecords(scope?: string, owner?: BootRecordOwner): void 
         storage.removeItem(key);
       }
     }
-  } catch {
-    // In-memory admission is retired even when persisted cleanup is unavailable.
-  }
+  } catch {}
 }
 
-/** One projection of the admitted boot record for local reads/writes only. */
 export type OfflineStorageClient = {
   recoveryScope?: string;
   recoveryScopeReady?: boolean;
@@ -276,7 +300,7 @@ function flushBootRecord(): void {
     return;
   }
   const storage = getSafeLocalStorage();
-  const key = BOOT_RECORD_PREFIX + record.scope;
+  const key = bootRecordKey(record.scope, record.authMethod === "token");
   try {
     const agents = {
       ...record.agents,
@@ -294,6 +318,16 @@ function flushBootRecord(): void {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
     } else if (storage) {
       storage.setItem(key, json);
+      const ordinaryKey = bootRecordKey(record.scope);
+      const earlier =
+        key !== ordinaryKey && parseBootRecord(storage.getItem(ordinaryKey), record.scope);
+      if (
+        earlier &&
+        earlier.authMethod === "token" &&
+        !sameBootRecordOwner(bootRecordOwner(earlier), bootRecordOwner(record))
+      ) {
+        storage.removeItem(ordinaryKey);
+      }
       notifyBootRecordChange({ scope: record.scope, replacement: bootRecordOwner(record) });
     }
   } catch {
@@ -313,19 +347,28 @@ if (
   typeof document !== "undefined" &&
   typeof document.addEventListener === "function"
 ) {
-  // The document owns these listeners, including across BFCache pagehide/pageshow.
   listen(window, "storage", (event) => {
     if (event.key !== null && !event.key.startsWith(BOOT_RECORD_PREFIX)) {
       return;
     }
-    const scope = event.key?.slice(BOOT_RECORD_PREFIX.length);
+    const token = event.key?.endsWith("#token");
+    const scope = event.key?.slice(BOOT_RECORD_PREFIX.length).replace(/#token$/, "");
+    const previous = parseBootRecord(event.oldValue, scope);
+    const ownRecordSaved =
+      tabUsesToken && getSafeLocalStorage()?.getItem(bootRecordKey(scope, true));
+    if (
+      tabUsesToken !== undefined &&
+      token !== tabUsesToken &&
+      (event.newValue === null
+        ? ownRecordSaved && previous && Date.now() - previous.savedAt > BOOT_RECORD_MAX_AGE
+        : !previous || (tabUsesToken && (previous.authMethod !== "token" || ownRecordSaved)))
+    ) {
+      return;
+    }
     const next = parseBootRecord(event.newValue, scope);
     const replacement =
       next && Date.now() - next.savedAt <= BOOT_RECORD_MAX_AGE ? bootRecordOwner(next) : undefined;
-    const previous = event.newValue === null ? parseBootRecord(event.oldValue, scope) : null;
     const retiredOwner = previous ? bootRecordOwner(previous) : undefined;
-    // Replacement data never admits an account. Each consumer compares its own
-    // owner; same-account tabs keep their live connection and pending publication.
     if (
       (!scope || pending?.scope === scope) &&
       (!retiredOwner || (pending && sameBootRecordOwner(retiredOwner, bootRecordOwner(pending)))) &&

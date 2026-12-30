@@ -14,6 +14,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { cleanupSessionStateForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, vi } from "vitest";
 import { registerBrowserPlugin } from "../../plugin-registration.js";
@@ -111,9 +112,10 @@ export function installSessionTabRegistrySqliteHarness() {
       );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     clearRuntimeConfigSnapshot();
     clearProcessLocalTabState();
+    await cleanupSessionStateForTest({ stateDir: process.env.OPENCLAW_STATE_DIR });
     resetPluginStateStoreForTests();
     if (originalStateDir === undefined) {
       delete process.env.OPENCLAW_STATE_DIR;

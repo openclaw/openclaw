@@ -81,7 +81,7 @@ describe("remote document charset", () => {
           selfServePathsEnabled: false,
         });
         expect(result.blocks).toHaveLength(1);
-        expect(result.blocks[0]?.text).toContain(`\n---\n${expected}\n`);
+        expect(result.blocks[0]?.text).toContain(`\n${expected}\n</file>`);
       } finally {
         await cache.cleanup();
       }
@@ -90,6 +90,21 @@ describe("remote document charset", () => {
 });
 
 describe("renderInboundDocumentContext", () => {
+  it("keeps extracting a text/plain .patch under a text/plain allowlist", async () => {
+    const diff = "diff --git a/a.ts b/a.ts\n-old\n+new\n";
+    const params = await localDocument(diff, "fix.patch", "text/plain", true);
+    const context = await renderInboundDocumentContext({
+      ...params,
+      cfg: {
+        gateway: {
+          http: { endpoints: { responses: { files: { allowedMimes: ["text/plain"] } } } },
+        },
+      },
+    });
+
+    expect(context.text).toContain(diff);
+  });
+
   it.each(["", " Application/Octet-Stream; charset=binary "])(
     "retains inferred legacy encoding through prepared content type %j",
     async (mime) => {
@@ -118,6 +133,7 @@ describe("renderInboundDocumentContext", () => {
     ["雪🙂!tail", 4, "雪🙂!", true],
     ["雪🙂tail", 2, "雪", true],
     ["not empty", 0, "", true],
+    ["    first()\n    second()\n", undefined, "    first()\n    second()", false],
   ])("renders %s at %s without mutation", async (text, maxChars, expected, truncated) => {
     const params = await localDocument(text, "steer-note.txt", "text/plain");
     const original = structuredClone(params.ctx);
@@ -125,7 +141,7 @@ describe("renderInboundDocumentContext", () => {
     const context = await renderInboundDocumentContext({ ...params, maxChars });
 
     expect(context.text).toContain('<file name="steer-note.txt" mime="text/plain">');
-    expect(context.text).toContain(`\n---\n${expected}\n`);
+    expect(context.text).toContain(`${expected}\n</file>`);
     expect(context.text).not.toContain("\uFFFD");
     if (!truncated) {
       expect(context.text).not.toContain("[Partial document:");
@@ -133,7 +149,7 @@ describe("renderInboundDocumentContext", () => {
       expect(context.text).toContain("[Partial document: text truncated.]");
       expect(context.text).not.toContain("for the steered run");
       expect(context.text.indexOf("[Partial document:")).toBeLessThan(
-        context.text.indexOf("<<<EXTERNAL_UNTRUSTED_CONTENT"),
+        context.text.indexOf(`${expected}\n</file>`),
       );
     }
     expect(context.images).toEqual([]);

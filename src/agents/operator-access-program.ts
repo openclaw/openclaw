@@ -9,9 +9,13 @@ type OperatorModelExecutionPolicy = Pick<AdmittedRunOperatorAuthority, "modelPol
   rolePolicy?: AccessRolePolicy;
 };
 
-/** Admin authority includes execution capabilities unless the role sets an explicit ceiling. */
+export type OperatorAccessProgramPolicy = Pick<
+  OperatorModelExecutionPolicy,
+  "scopes" | "rolePolicy" | "modelPolicy"
+>;
+
 export function isOperatorAccessProgramAllowed(
-  authority: Pick<OperatorModelExecutionPolicy, "scopes" | "rolePolicy"> | undefined,
+  authority: OperatorAccessProgramPolicy | undefined,
   program: CyberAccessProgram | undefined,
 ): boolean {
   if (!authority?.rolePolicy || !program || program === "standard") {
@@ -21,7 +25,14 @@ export function isOperatorAccessProgramAllowed(
   return grants ? grants.cyber.includes(program) : authority.scopes.includes("operator.admin");
 }
 
-/** Native dispatch must retain exact policy checks for model or Access restrictions. */
+export function resolvePermittedOperatorCyberAccessPrograms(
+  authority: OperatorAccessProgramPolicy | undefined,
+): CyberAccessProgram[] {
+  return (["standard", "daybreak_blue", "daybreak_red"] as const).filter((program) =>
+    isOperatorAccessProgramAllowed(authority, program),
+  );
+}
+
 export function requiresOperatorModelExecutionPolicy(
   authority: OperatorModelExecutionPolicy | undefined,
 ): boolean {
@@ -32,9 +43,7 @@ export function requiresOperatorModelExecutionPolicy(
   );
 }
 
-/** Built-in execution is checked by its host identity; plugin selections need exact enforcement. */
 export function resolveAgentHarnessOperatorPolicyError(
-  // Runtime types consume this policy leaf; accept only their capability contract.
   harness: { id: string; nativeModelPolicySupport?: "exact" } | undefined,
   authority: OperatorModelExecutionPolicy | undefined,
 ): string | undefined {

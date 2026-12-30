@@ -32,7 +32,6 @@ function resolveOutput(outputFile: string): string {
     }
     seen.add(file);
     const target = fs.readlinkSync(file);
-    // Keep symlink/.. components for the filesystem to resolve in order.
     file = path.isAbsolute(target) ? target : `${parent}${path.sep}${target}`;
   }
 }
@@ -48,12 +47,10 @@ function saveRecoveryFile(recovery: Recovery, name: string, content: string | Bu
   }
 }
 
-/** Local artifact publication, not a transaction across filesystem names. */
 export async function publishModelCatalogPair(
   outputs: readonly Output[],
   warn: (message: string) => void,
 ): Promise<void> {
-  // Resolve output links before preparing sibling temps, leaving the links intact.
   const prepared = outputs.map((output) => {
     fs.mkdirSync(path.dirname(output.file), { recursive: true });
     const file = resolveOutput(output.file);
@@ -97,7 +94,6 @@ export async function publishModelCatalogPair(
         ].join("\n"),
       );
     }
-    // The documented single publisher owns all outputs during this operation.
     publicationStarted = true;
     for (const output of recoveries) {
       const mode = output.previous?.mode;
@@ -119,8 +115,6 @@ export async function publishModelCatalogPair(
     published = true;
   } catch (cause) {
     if (publicationStarted) {
-      // A failed rename/verification can already have published. Never roll back
-      // over a foreign replacement; retain all old/new sets for reconciliation.
       throw new Error(
         `Catalog pair publication incomplete; inspect all outputs. Recovery retained: ${recoveries.map((entry) => entry.dir).join(", ")}. Cause: ${String(cause)}`,
         { cause },
@@ -128,8 +122,6 @@ export async function publishModelCatalogPair(
     }
     throw cause;
   } finally {
-    // Cleanup failure cannot undo a visible pair. Interrupted publication keeps
-    // all recovery sets; failures before publication only need owned cleanup.
     if (!publicationStarted || published) {
       for (const recovery of recoveries) {
         try {

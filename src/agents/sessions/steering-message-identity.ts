@@ -1,4 +1,4 @@
-import type { AgentMessage } from "../runtime/index.js";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 
 const STEERING_MESSAGE_IDENTITY = Symbol.for("openclaw.steeringMessageIdentity");
 const steeringMessagePersistenceFailureListeners = new Map<string, Set<(error: unknown) => void>>();
@@ -21,7 +21,6 @@ export function getSteeringMessageIdentity(message: unknown): string | undefined
     : undefined;
 }
 
-/** Keeps persistence failures private to the exact in-flight steering identity. */
 export function subscribeSteeringMessagePersistenceFailure(
   identity: string,
   listener: (error: unknown) => void,
@@ -40,7 +39,6 @@ export function subscribeSteeringMessagePersistenceFailure(
   };
 }
 
-/** Rejects a queued receipt before a failed append can strand or acknowledge its source. */
 export function reportSteeringMessagePersistenceFailure(message: unknown, error: unknown): void {
   const identity = getSteeringMessageIdentity(message);
   if (identity) {

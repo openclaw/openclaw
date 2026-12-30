@@ -12,7 +12,6 @@ const FINALIZATION_PHASES = [
 const PREFIX = "[update finalize] ";
 const MAX_LINE_LENGTH = 8_192;
 
-/** Only new finalizer phase boundaries renew repair's bounded inactivity deadline. */
 export function createQaRepairProgressObserver(
   onProgress: (progress: {
     phase: (typeof FINALIZATION_PHASES)[number];
@@ -61,10 +60,8 @@ export function createQaRepairProgressObserver(
         continue;
       }
       const boundary = phase * 2 + (value.status === "completed" ? 1 : 0);
-      // Repeated steps, warnings, partial lines and arbitrary output are not progress.
       if (boundary > lastBoundary) {
         lastBoundary = boundary;
-        // Forward only canonical phase boundaries, never producer detail/output.
         onProgress({
           phase: FINALIZATION_PHASES[phase]!,
           status: value.status,

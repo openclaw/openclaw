@@ -1,3 +1,4 @@
+import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import { cleanSchemaForGemini } from "./clean-for-gemini.js";
 
@@ -9,6 +10,40 @@ const object = (properties: Record<string, unknown>, extra: Record<string, unkno
 const string = { type: "string" };
 
 describe("cleanSchemaForGemini", () => {
+  it.each([false, true])(
+    "keeps catch-all values typed with additionalProperties=%s",
+    (additionalProperties) => {
+      const schema = { type: "object", patternProperties: { ".*": string }, additionalProperties };
+      const projected = Compile(cleanSchemaForGemini(schema, undefined, "native"));
+      expect([projected.Check({ PATH: "/bin" }), projected.Check({ PATH: 42 })]).toEqual([
+        true,
+        false,
+      ]);
+    },
+  );
+
+  it("preserves the value contract of open and typed records for native Gemini", () => {
+    const schema = object({
+      args: { type: "object", patternProperties: { "^.*$": {} } },
+      env: { type: "object", patternProperties: { "^.*$": { type: "string" } } },
+      mixed: object({ fixed: string }, { patternProperties: { ".*": string } }),
+      closed: {
+        type: "object",
+        properties: { fixed: { type: "string" } },
+        patternProperties: { "^x-": string },
+        additionalProperties: false,
+      },
+    });
+    expect(cleanSchemaForGemini(schema, undefined, "native")).toEqual(
+      object({
+        args: { type: "object", additionalProperties: true },
+        env: { type: "object", additionalProperties: { type: "string" } },
+        mixed: object({ fixed: string }),
+        closed: object({ fixed: string }, { additionalProperties: false }),
+      }),
+    );
+  });
+
   it.each([
     [
       "unmatched required",
@@ -25,7 +60,6 @@ describe("cleanSchemaForGemini", () => {
     ["first type", { type: ["null", "string", "number"], default: "" }, { ...string, default: "" }],
     ["null-only", { type: ["null"], description: "x" }, { description: "x" }],
     ["empty type", { type: [], title: "Empty" }, { title: "Empty" }],
-    ["integer const", { const: 42, type: "integer" }, { enum: ["42"], type: "integer" }],
     [
       "empty enum after coercion",
       { type: "integer", enum: [null, undefined, {}] },
@@ -62,17 +96,53 @@ describe("cleanSchemaForGemini", () => {
     ).toStrictEqual(object({ nested }, { required: ["nested"] }));
   });
 
-  it("stringifies nested numeric enums while preserving their number type", () => {
-    const cleaned = cleanSchemaForGemini(
-      object({
-        outer: { type: "array", items: object({ score: { type: "number", enum: [1, 2] } }) },
-      }),
-    );
-    expect(cleaned).toHaveProperty("properties.outer.items.properties.score", {
-      type: "number",
-      enum: ["1", "2"],
-    });
-  });
+  it.each(
+    [
+      { type: "boolean", value: true, values: [false, true] },
+      { type: "integer", value: 7, values: [7, 11] },
+      { type: "number", value: 1.5, values: [1.5, 2.25] },
+      { type: "string", value: "on", values: ["on", "off"] },
+    ].flatMap(({ type, value, values }) =>
+      [type, [type, "null"], ["null", type]].flatMap((declaredType, typeForm) =>
+        ["const", "enum"].flatMap((literal) =>
+          [false, true].map((nested) => ({
+            type,
+            value,
+            values,
+            declaredType,
+            typeForm,
+            literal,
+            nested,
+          })),
+        ),
+      ),
+    ),
+  )(
+    "preserves $type while cleaning $literal (typeForm=$typeForm, nested=$nested)",
+    ({ type, value, values, declaredType, literal, nested }) => {
+      const literalValue = literal === "const" ? value : values;
+      const input = {
+        type: declaredType,
+        [literal]: literalValue,
+        title: "Scalar argument",
+        description: "Retain the declared scalar family",
+        default: value,
+      };
+      const original = structuredClone(input);
+      const expected = {
+        type,
+        title: "Scalar argument",
+        description: "Retain the declared scalar family",
+        default: value,
+        ...(type === "string" ? { enum: literal === "const" ? [value] : [...values] } : {}),
+      };
+      const wrap = (leaf: Record<string, unknown>) =>
+        nested ? object({ outer: { type: "array", items: object({ value: leaf }) } }) : leaf;
+
+      expect(cleanSchemaForGemini(wrap(input))).toStrictEqual(wrap(expected));
+      expect(input).toStrictEqual(original);
+    },
+  );
 
   it("preserves the type behind a percent-encoded local schema reference", () => {
     const filter = object({ limit: { type: "number" } });

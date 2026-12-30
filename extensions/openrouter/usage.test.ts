@@ -130,6 +130,30 @@ it.each([
   }
 });
 
+it.each([
+  { auth: { mode: "header" as const, headerName: "X-Proxy-Key", value: "proxy-key" } },
+  { auth: { mode: "authorization-bearer" as const, token: "shared-key" } },
+  { headers: { Authorization: "Bearer shared-key" } },
+])("keeps a proxy credential out of saved-account usage", async (request) => {
+  const fetchFn = usageFetch();
+  const openrouter = { baseUrl: proxyBaseUrl, request, models: [] };
+  const ctx = {
+    config: { models: { providers: { openrouter } } },
+    env: {},
+    provider: "openrouter",
+    authProfileId: "openrouter:first",
+    token: "account-key",
+    timeoutMs: 5000,
+    fetchFn,
+  };
+  expect(
+    await provider.fetchUsageSnapshot?.({ ...ctx, requiredAuthProfileId: ctx.authProfileId }),
+  ).toBeUndefined();
+  expect(fetchFn).not.toHaveBeenCalled();
+  expect(await provider.fetchUsageSnapshot?.(ctx)).toMatchObject({ usageSource: "provider" });
+  expectDestinations(fetchFn, proxyBaseUrl);
+});
+
 it("blocks explicitly denied private usage destinations before fetch", async () => {
   const fetchFn = usageFetch();
   const snapshot = await fetchUsage(fetchFn, {
@@ -237,7 +261,6 @@ it("bounds native bodies after headers and releases both endpoints", async () =>
             },
           };
         });
-      // HTTP and body reads stay native; advance only the request deadline clock.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const operation = fetchUsage(fetch, {
         token: "synthetic-private-key",

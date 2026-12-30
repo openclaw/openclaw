@@ -24,7 +24,6 @@ import {
 const logger = createSubsystemLogger("discord/voice");
 const STOP_GRACE_MS = 2_000;
 
-/** A received frame owns cloned PCM; its credit remains held until the consumer settles. */
 export class DiscordAudioCapture extends Readable {
   physicalFinalized = false;
 
@@ -61,7 +60,6 @@ type FilePlayback = {
   abort: AbortController;
 };
 
-/** Control-plane handle, never a substitute SDK connection or audio player. */
 export class DiscordAudioTransport extends EventEmitter<{
   event: [event: DiscordAudioEvent];
   stopped: [];
@@ -85,7 +83,6 @@ export class DiscordAudioTransport extends EventEmitter<{
 
   constructor(options: DiscordAudioWorkerOptions, adapterCreator: DiscordGatewayAdapterCreator) {
     super();
-    // Preserve rejection for the join caller without an unhandled startup rejection.
     void this.ready.catch(() => {});
     this.worker = createDiscordAudioWorkerThread(options);
     try {
@@ -135,8 +132,6 @@ export class DiscordAudioTransport extends EventEmitter<{
     const capture = new DiscordAudioCapture(id, (command) => this.send(command));
     this.captures.set(id, capture);
     capture.once("close", () => {
-      // Decoded EOF may precede the SDK source close. Retain the control
-      // projection until finalization can retire a still-processing reservation.
       if (capture.physicalFinalized) {
         this.captures.delete(id);
       }
@@ -175,8 +170,6 @@ export class DiscordAudioTransport extends EventEmitter<{
                   break;
                 }
                 const frame = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                // One bounded outstanding chunk follows the worker ffmpeg pipe's drain;
-                // never enqueue an entire provider stream in MessagePort memory.
                 for (
                   let offset = 0;
                   offset < frame.length && !abort.signal.aborted;
@@ -227,8 +220,6 @@ export class DiscordAudioTransport extends EventEmitter<{
         this.finish(new Error("Discord voice session stopped."));
       }
     })();
-    // Old decoders may still own admitted recording bytes after sockets close.
-    // A replacement must wait for the final gateway leave, not the recorder.
     this.stopTask = Promise.race([this.physicalStopped.promise, drained]);
     return this.stopTask;
   }
@@ -331,7 +322,6 @@ export class DiscordAudioTransport extends EventEmitter<{
       case "output-close":
       case "output-mark":
       case "output-error":
-        // Individual playback lanes consume these events below.
         break;
     }
     if (!this.stopping) {
@@ -357,8 +347,6 @@ export class DiscordAudioTransport extends EventEmitter<{
     this.destroyAdapter();
     this.speakingUsers.clear();
     for (const capture of this.captures.values()) {
-      // Graceful worker exit follows every decoded frame. Do not turn its EOF
-      // into an error while the parent still records the accepted final bytes.
       if (drained) {
         capture.push(null);
       } else {

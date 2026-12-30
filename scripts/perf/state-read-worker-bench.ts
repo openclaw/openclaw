@@ -1,36 +1,3 @@
-/**
- * Real state-read worker reads over synthetic Team-shaped state.
- * --kind acp (default), shared-facts, lifecycle, plugins, machine-state, or session-list
- * selects the operation. ACP/shared facts select 500 of 10,000 rows per task;
- * session-list reads 10,000 finished runs; plugin/config payloads contain 40 plugins.
- * Run each kind separately: no production-frequency mix is implied by these probes.
- * Run five interleaved baseline/candidate pairs, each with a fresh output directory:
- *   node --import ./scripts/tsx.mjs scripts/perf/state-read-worker-bench.ts \
- *     --output "$PWD/.local/state-read-candidate-1" --iterations 2000
- * --owner-dir substitutes files at matching repository-relative paths before imports.
- * --allocations enables collected-object sampling in a separate pass; its timings
- * are not timing evidence. Both arms use the same worker instrumentation preload.
- * The default 200 warmups precede measurement. By default no forced GC occurs. Native GC
- * census boundaries include 1.1 seconds of idle draining outside request timing.
- * Reply digests preserve JSON field and result ordering. Source-mode workers include
- * the TypeScript loader; this is owner/transport proof, not a full Gateway load test.
- * --rows 20000 doubles the default session population; use a multiple of 500.
- * --retained-heap collects before/after the measured window in a separate retention
- * diagnostic pass. Its forced pre-window GC makes its timings unsuitable as gates.
- * Native total-allocated-byte deltas, when available, also measure untraced churn.
- * --readonly selects executeExistingOpenClawStateRead with owner-created schema.
- * --kind cron reads 500 job names from 10,000 synthetic jobs; mixed alternates
- * shared session facts and cron names (an explicit probe mix, not a traffic claim).
- * --interval-ms 150 paces reads near 400/minute; zero measures throughput.
- * Both keep the same rows.
- * --verify-charges separately records actual pool admission byte charges, including
- * warmup; compare equal-length output paths so path-byte charges match across arms.
- * --accounting-only isolates requestBytes on these selectors, excluding transport.
- * Main allocation includes collected objects; untraced native allocation counters
- * are included when the runtime provides them. Profiles stay in the output folder.
- * --snapshot adds post-GC worker snapshots at both retention boundaries; use with
- * --retained-heap and keep this diagnostic pass separate from latency gates.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -117,7 +84,6 @@ if (values["owner-dir"]) {
 } else {
   delete process.env.OPENCLAW_BENCH_BASELINE_DIR;
 }
-// Install source substitution before importing owners or creating their native workers.
 await import("./worker-retained-heap-preload.js");
 const { buildAcpDatabaseSessionKey } = await import("../../src/acp/runtime/session-meta-keys.js");
 const { openNodeSqliteDatabase } = await import("../../src/infra/node-sqlite.js");
@@ -154,7 +120,6 @@ const requestOwnerSourceSha256 = createHash("sha256")
 const chargeDigest = createHash("sha256");
 let chargeCount = 0;
 if (values["verify-charges"]) {
-  // The interceptor forwards the original receiver via apply below.
   // oxlint-disable-next-line typescript/unbound-method
   const runTask = WorkerTaskPoolCore.prototype.runTask;
   WorkerTaskPoolCore.prototype.runTask = function (...args: Parameters<typeof runTask>) {
@@ -358,7 +323,6 @@ async function sample(name: string, operation: "start" | "stop" | "collect" | "s
     assert(Date.now() < deadline, "State-reader instrumentation timed out");
     await delay(25);
   }
-  // The benchmark preload owns this private result file and its complete metric payload.
   const result = JSON.parse(fs.readFileSync(reply, "utf8")) as Measurement;
   assert(result.ok, JSON.stringify(result));
   return result;
@@ -370,7 +334,10 @@ function census() {
   );
   return {
     snapshot,
-    tasks: worker.reduce((total, entry) => total + entry.tasksCompleted, 0),
+    tasks: worker.reduce((total, entry) => {
+      assert(entry.tasksCompleted !== undefined, "State-reader task census is unavailable");
+      return total + entry.tasksCompleted;
+    }, 0),
     reclaimedBytes: worker.reduce(
       (total, entry) => total + entry.gc.reduce((sum, gc) => sum + gc.reclaimedBytes, 0),
       0,

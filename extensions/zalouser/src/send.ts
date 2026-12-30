@@ -10,7 +10,6 @@ import type { ZaloSendOptions } from "./types.js";
 import { sendZaloTextMessage } from "./zalo-js.js";
 
 type ZalouserSendOptions = ZaloSendOptions & {
-  /** Persist each concrete platform send before the next internal chunk starts. */
   onDeliveryResult?: (result: ChannelMessageSendResult) => Promise<void> | void;
 };
 
@@ -65,7 +64,6 @@ export async function sendMessageZalouser(
           await onDeliveryResult?.(progress);
         },
       );
-      // The final chunk receipt includes any nested audio progress already reported.
       accepted.splice(chunkStart, accepted.length - chunkStart, result);
       await onDeliveryResult?.(result);
       lastResult = result;

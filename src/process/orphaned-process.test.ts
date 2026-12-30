@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   ps: vi.fn(),
   identity: vi.fn(),
@@ -26,7 +26,7 @@ type KernelProcess = typeof defaults & { pid: number; argv: string[]; startedAt:
 const processes = new Map<number, KernelProcess>();
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 const uidDescriptor = Object.getOwnPropertyDescriptor(process, "getuid");
-let killSpy: MockInstance<typeof process.kill>;
+const killSpy = vi.fn<typeof process.kill>();
 let onPs: ((pid?: number) => void) | undefined;
 let onSignal: (...args: Parameters<typeof process.kill>) => void;
 
@@ -53,7 +53,7 @@ function reap(
     ...options,
   });
 }
-async function expectUntouched(options: Parameters<typeof reap>[0] = {}) {
+async function expectUntouched(options: Parameters<typeof reap>[0]) {
   expect(await reap(options)).toEqual([]);
   expect(killSpy).not.toHaveBeenCalled();
   expect(processes.has(100)).toBe(true);
@@ -91,10 +91,13 @@ beforeEach(() => {
     const row = processes.get(pid);
     return row && { executable: row.executable, argv: [...row.argv] };
   });
-  killSpy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+  killSpy.mockImplementation((pid, signal) => {
     onSignal(pid, signal);
     return true;
   });
+  // Signal zero checks liveness, including for groups outside the fixture.
+  // It must neither mutate the synthetic tree nor count as a delivered signal.
+  vi.spyOn(process, "kill").mockImplementation((...args) => args[1] === 0 || killSpy(...args));
 });
 
 afterEach(() => {

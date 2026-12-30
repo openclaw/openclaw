@@ -31,7 +31,6 @@ export async function loadCatalogShareRouteFromLocation(
   if (!resolved) {
     return null;
   }
-  // Ordinary chat boot needs route recognition, not catalog transcript discovery.
   const { loadResolvedCatalogShareRoute } = await import("./route-loader-catalog-share.runtime.ts");
   signal.throwIfAborted();
   return loadResolvedCatalogShareRoute(context, resolved, signal);

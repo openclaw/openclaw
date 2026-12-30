@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal } from "solid-js";
+import { Show, createMemo, createSignal, lazy } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { formatCompactTokenCount } from "../../../lib/format.ts";
 import { isMonitoredAuthProvider, providerUsageForAccount } from "../../../lib/model-auth.ts";
@@ -9,14 +9,16 @@ import type {
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
   getContextNoticeViewModel,
-  latestAssistantProvider,
   type ContextNoticeProps,
 } from "./chat-composer-context-model.ts";
-// Opening the native popover must expose its summary and focus targets in the same frame.
-import { ChatComposerContextPanel } from "./chat-composer-context-panel.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
+
+export const ChatComposerContextPanel = lazy(() => import("./chat-composer-context-panel.tsx"), {
+  export: "ChatComposerContextPanel",
+});
 
 const RING_RADIUS = 6.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -31,9 +33,7 @@ export function ContextNotice(props: ContextNoticeProps) {
     ),
   );
   const providers = createMemo(() => {
-    const currentProvider = (
-      props.session?.modelProvider?.trim() || latestAssistantProvider(props.messages)
-    )?.toLowerCase();
+    const currentProvider = props.session?.modelProvider?.trim().toLowerCase();
     return currentProvider
       ? (props.providerUsage?.modelAuthStatusResult?.providers ?? []).filter((provider) =>
           [provider.provider, provider.usage?.providerId].some(
@@ -42,8 +42,6 @@ export function ContextNotice(props: ContextNoticeProps) {
         )
       : [];
   });
-  // Usage does not attribute each run to a credential yet. Keep mixed providers
-  // conservative: missing account-specific quota does not imply token billing.
   const hasSubscription = createMemo(() =>
     providers().some((provider) =>
       provider.profiles.some((profile) => profile.type === "oauth" || profile.type === "token"),
@@ -63,8 +61,6 @@ export function ContextNotice(props: ContextNoticeProps) {
     const selected = available.filter((provider) => providerUsageForAccount(provider, profileId));
     const provider = selected[0];
     const usage = provider?.usage;
-    // Alias rows share the Gateway's canonical usage snapshot. Distinct usage
-    // providers remain ambiguous; presentation labels cannot identify an account.
     if (
       !provider ||
       !usage ||
@@ -182,15 +178,28 @@ export function ContextNotice(props: ContextNoticeProps) {
                 popover="manual"
               >
                 <Show when={visited()}>
-                  <ChatComposerContextPanel
-                    {...props}
-                    model={model()}
-                    currentGroup={currentGroup()}
-                    quotaUnknown={quota().status === "unknown"}
-                    hasSubscription={hasSubscription()}
-                    open={open()}
-                    onOpenContext={props.onOpenContext ? openContext : undefined}
-                  />
+                  <section
+                    class="context-usage__popover"
+                    aria-label={t("chat.composer.contextUsage.title")}
+                  >
+                    <ChatLazyBoundary
+                      fallback={
+                        <p class="context-usage__stats" role="status">
+                          {t("common.loading")}
+                        </p>
+                      }
+                    >
+                      <ChatComposerContextPanel
+                        {...props}
+                        model={model()}
+                        currentGroup={currentGroup()}
+                        quotaUnknown={quota().status === "unknown"}
+                        hasSubscription={hasSubscription()}
+                        open={open()}
+                        onOpenContext={props.onOpenContext ? openContext : undefined}
+                      />
+                    </ChatLazyBoundary>
+                  </section>
                 </Show>
               </div>
             </details>
