@@ -1143,9 +1143,6 @@ async function runQueuedUsageCostRefresh(
         }
         recoveredPartialFailure = true;
         state.fullRefreshRequested = true;
-        for (const file of state.readingSessionFiles.keys()) {
-          state.pendingSessionFiles.set(file, null);
-        }
       } finally {
         state.runningSessionFiles = new Map();
         release?.();

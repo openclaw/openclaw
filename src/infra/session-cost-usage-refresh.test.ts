@@ -1302,10 +1302,16 @@ test("a failed partial publication cannot suppress repair behind unrelated pendi
   expect(refresh.mock.calls[2]?.[0].sessionFiles).toEqual([files[0]]);
 });
 
-test.for(["failed", "appended"] as const)(
-  "repairs only uncovered files while full recovery waits (%s)",
-  async (phase, { usage }) => {
-    const { agentId, refresh, newScope, dirty, hold } = usage;
+test.for([
+  { reader: "none", append: false },
+  { reader: "none", append: true },
+  { reader: "expires", append: false },
+  { reader: "expires", append: true },
+  { reader: "waiting", append: false },
+] as const)(
+  "repairs only uncovered files while full recovery waits (reader=$reader, append=$append)",
+  async ({ reader, append }, { usage }) => {
+    const { agentId, refresh, newScope, dirty, hold, read } = usage;
     const [file] = usage.files;
     const journal = await import("../state/agent-deletion-journal.read.js");
     const batch = hold("refreshed");
@@ -1313,9 +1319,14 @@ test.for(["failed", "appended"] as const)(
     refresh.mockResolvedValue("refreshed").mockReturnValueOnce(batch.promise);
     dirty(file);
     await tick(30_000, 1);
-    if (phase === "appended") {
+    const deadline = Date.now() + 30_000;
+    if (append) {
       dirty(file);
     }
+    const reading =
+      reader === "none"
+        ? undefined
+        : read(file, { maxPublicationWaitMs: reader === "waiting" ? Infinity : 10 });
     using lookup = vi
       .spyOn(journal, "readAgentDeletionJournalStatusInWorker")
       .mockReturnValueOnce(recovery.promise);
@@ -1323,21 +1334,36 @@ test.for(["failed", "appended"] as const)(
     await tick(1, 1);
     expect(lookup).toHaveBeenCalledOnce();
 
+    if (reader === "waiting") {
+      const discovery = hold("refreshed");
+      refresh.mockResolvedValueOnce("refreshed").mockReturnValueOnce(discovery.promise);
+      recovery.resolve("absent");
+      await tick(1, 3);
+      expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([file]);
+      expect(refresh.mock.calls[2]?.[0].sessionFiles).toBeUndefined();
+      await expect(reading).resolves.toMatchObject({ summaries: [null] });
+      discovery.resolve("refreshed");
+      return;
+    }
+    if (reading) {
+      await tick(9, 1);
+      await expect(reading).resolves.toMatchObject({ cacheStatus: { status: "stale" } });
+    }
     const report = await newScope().track(() =>
       readSession(agentId, file, { maxPublicationWaitMs: 0 }),
     );
     expect(report.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
-    const beforeRecovery = phase === "failed" ? 2 : 1;
+    const beforeRecovery = append ? 1 : 2;
     await tick(0, beforeRecovery);
-    if (phase === "failed") {
+    if (!append) {
       expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([file]);
       refresh.mockRejectedValueOnce(new Error("full recovery failed"));
     }
     recovery.resolve("absent");
-    await tick(0, beforeRecovery + 1);
+    await tick(1, beforeRecovery + 1);
     expect(refresh.mock.lastCall?.[0].sessionFiles).toBeUndefined();
-    if (phase === "appended") {
-      await tick(29_998, 2);
+    if (append) {
+      await tick(deadline - Date.now() - 1, 2);
       await tick(1, 3);
       expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([file]);
     }
