@@ -108,7 +108,7 @@ How OpenClaw formats rich Telegram messages and sends buttons, polls, approvals,
 
     To keep buttons when editing text, send the new `content` with the complete `presentation`.
 
-    Set a gate under `channels.telegram.actions` to `false` to disable it: `sendMessage` (also disables polls), `poll`, `deleteMessage`, `reactions` (covers `react` and `emoji-list`), `editMessage`, `createForumTopic`, and `editForumTopic`. `sticker` is off by default; set it to `true` to enable it.
+    Set a gate under `channels.telegram.actions` to `false` to disable it: `sendMessage` (also disables polls and dice), `poll`, `deleteMessage`, `reactions` (covers `react` and `emoji-list`), `editMessage`, `createForumTopic`, and `editForumTopic`. `sticker` is off by default; set it to `true` to enable it.
 
     `emoji-list` returns the reactions allowed in the current chat; pass an entry's `identifier` to `react`. `limit` defaults to and cannot exceed 100. Agents cannot inspect another chat; direct operators may provide a different `chatId`. For removal, see [/tools/reactions](/tools/reactions).
 
