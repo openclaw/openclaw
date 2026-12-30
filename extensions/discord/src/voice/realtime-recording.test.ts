@@ -405,3 +405,32 @@ it("lets a provider reset revoke a reply while Stop awaits receive completion", 
   input.seal("batch");
   expect(saved).toEqual([]);
 });
+
+it.each(["reject", "reset"] as const)(
+  "only a %s before explicit Stop can revoke a queued reply",
+  async (fault) => {
+    for (const before of [true, false]) {
+      const { saved, session, capture, replace, stop } = meeting();
+      const r = session();
+      const input = new DiscordRealtimeRecordingInput(true);
+      const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+      input.noteReceipt(receipt);
+      r.attach(input, { id: "owner", label: "Owner" });
+      input.submit(receipt);
+      r.transcript("Question?");
+      r.reply("Answer.");
+      const interrupt = () => (fault === "reset" ? r.resetContinuity() : input.reject());
+      if (before) {
+        interrupt();
+      }
+      replace();
+      const draining = [...capture.recordingDrains].map((drain) => drain("stop"));
+      if (!before) {
+        interrupt();
+      }
+      await stop();
+      await Promise.all(draining);
+      expect(saved).toEqual(before ? [] : ["Question?", "Answer."]);
+    }
+  },
+);

@@ -359,13 +359,13 @@ export class DiscordRealtimeRecording {
   }
 
   private readonly drain = (boundary?: "stop"): Promise<void> | undefined => {
-    // Sealing audio can synchronously publish rows after capture has retired.
     this.draining = true;
     this.settleRows(boundary);
     if (boundary === "stop") {
       for (const row of this.rows) {
         if (row.input?.receiving) {
-          row.input.seal("audio");
+          // Stop ends capture, not conversation. Later input failures cannot revoke accepted text.
+          row.input = undefined;
         }
       }
     }
