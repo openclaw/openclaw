@@ -17,6 +17,7 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
+import { needsDeliveryCheck } from "../../lib/chat/outbox-store-codec.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -281,6 +282,17 @@ export function createChatViewFrame(
     }
     queue = cached.queue;
   }
+  const historyLoadState = props.historyState
+    ? getChatHistoryLoadState(props.historyState)
+    : undefined;
+  if (
+    (!props.connected || historyLoadState?.phase === "in-flight") &&
+    queue.some(needsDeliveryCheck)
+  ) {
+    queue = queue.map((item) =>
+      needsDeliveryCheck(item) ? { ...item, sendState: "waiting-reconnect" } : item,
+    );
+  }
   const runWorking = Boolean(placementStartup) || isChatRunWorking(props);
   const startupLabel = createMemo(() =>
     props.startupStatus?.state === "status" &&
@@ -428,9 +440,6 @@ export function createChatViewFrame(
     ),
     ...localQueueRows(inputDisplay.queue, unread),
   ];
-  const historyLoadState = props.historyState
-    ? getChatHistoryLoadState(props.historyState)
-    : undefined;
   const historyFailed =
     historyLoadState?.phase === "failed" && historyLoadState.sessionKey === props.sessionKey;
   const transcriptEmpty = () =>
