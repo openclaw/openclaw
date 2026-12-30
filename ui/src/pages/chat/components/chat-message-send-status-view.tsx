@@ -29,11 +29,14 @@ function SendStatusAction(props: {
   id: string;
   callback?: (id: string) => void;
   label?: string;
+  separator?: boolean;
 }) {
   return (
     <Show when={props.callback}>
       <span class="chat-send-status__part">
-        <span aria-hidden="true">{"·"}</span>
+        <Show when={props.separator !== false}>
+          <span aria-hidden="true">{"·"}</span>
+        </Show>
         <button
           class={["chat-send-status__action", `chat-send-status__${props.kind}`]}
           type="button"
@@ -77,6 +80,23 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
         ? action()?.onDiscard
         : props.actions.onDiscardQueuedMessage
       : undefined;
+  const Actions = () => (
+    <>
+      <SendStatusAction
+        kind="retry"
+        id={props.status!.id}
+        callback={retry()}
+        separator={!props.status?.checkDelivery}
+        label={props.status?.checkDelivery ? t("chat.queue.checkDelivery") : action()?.label}
+      />
+      <SendStatusAction
+        kind="discard"
+        id={props.status!.id}
+        callback={discard()}
+        separator={!props.status?.checkDelivery || Boolean(retry())}
+      />
+    </>
+  );
   const label = (state: NonNullable<SendStatus>["state"]) => {
     if (restoring()) {
       return t("connection.restoring");
@@ -106,13 +126,11 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
           <span class="chat-send-status__part">
             <span role="status">{label(status().state)}</span>
           </span>
-          <SendStatusAction
-            kind="retry"
-            id={status().id}
-            callback={retry()}
-            label={status().checkDelivery ? t("chat.queue.checkDelivery") : action()?.label}
-          />
-          <SendStatusAction kind="discard" id={status().id} callback={discard()} />
+          <Show when={status().checkDelivery} fallback={<Actions />}>
+            <span class="chat-send-status__part">
+              <Actions />
+            </span>
+          </Show>
         </span>
       )}
     </Show>
