@@ -256,9 +256,9 @@ describe("bindConfigOwner", () => {
       const request = await commitThroughOwner(change, {}, {}, roots);
       return normalizeConfigPatchReplacePaths(request.replacePaths);
     };
-    const path = `agents.entries.main.params.group.stages[].${key}`;
-    expect(await confirmed([[...base, "group"]])).toContain(path);
-    expect(await confirmed([])).not.toContain(path);
+    const listPath = `agents.entries.main.params.group.stages[].${key}`;
+    expect(await confirmed([[...base, "group"]])).toContain(listPath);
+    expect(await confirmed([])).not.toContain(listPath);
   });
 
   it.each([
