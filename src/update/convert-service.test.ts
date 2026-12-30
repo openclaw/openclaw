@@ -176,6 +176,8 @@ it.each(["npm", "pnpm"] as const)(
       const selectedPackage = path.join(selected, "package.json");
       const original = await fs.readFile(selectedPackage, "utf8");
       await fs.writeFile(selectedPackage, original.replace(version, "2026.11.9"));
+      const originalInfo = await fs.readFile(installedInfo, "utf8");
+      await fs.copyFile(selectedInfo, installedInfo);
       for (const args of [
         ["--version"],
         ["gateway", "restart"],
@@ -184,6 +186,7 @@ it.each(["npm", "pnpm"] as const)(
       ]) {
         await expect(select(...args)).resolves.toBe(launcher);
       }
+      await fs.writeFile(installedInfo, originalInfo);
       await fs.writeFile(selectedPackage, original);
       shell.mockReturnValue(cli);
       service.mockResolvedValueOnce(null);

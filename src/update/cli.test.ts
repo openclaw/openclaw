@@ -1467,14 +1467,14 @@ it.each([
   { ...newerBunPackage, action: "restart", failedBuild: "different-build" },
   { ...newerBunPackage, action: undefined, failedBuild: "installed" },
   { manager: "bun", version: "2026.11.7", target: false, action: "restart", pending: false },
-  {
-    manager: "npm",
-    version: "2026.11.7",
-    target: false,
-    action: "start",
-    pending: false,
-    shell: false,
-  },
+  ...(["bin/openclaw", "../other/openclaw.mjs"] as const).map((shell) => ({
+    manager: "npm" as const,
+    version: "2026.11.7" as const,
+    target: false as const,
+    action: "start" as const,
+    pending: false as const,
+    shell,
+  })),
 ] as const)(
   "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
   async (scenario) => {
@@ -1557,10 +1557,8 @@ it.each([
     }
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
-      const shell = !("shell" in scenario);
-      vi.spyOn(executables, "resolveExecutablePath").mockReturnValue(
-        shell ? path.join(frontend, "openclaw.mjs") : undefined,
-      );
+      const shell = "shell" in scenario ? scenario.shell : "openclaw.mjs";
+      vi.spyOn(executables, "resolveExecutablePath").mockReturnValue(path.join(frontend, shell));
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
       expect(await tryAdoptInstalledPackageForGateway({ json: true, action })).toBe(
         pending ? "prepared-without-forwarding" : undefined,
@@ -1570,7 +1568,7 @@ it.each([
         await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
         const marker = path.join(frontend, ".openclaw-launcher");
         expect(await fs.readFile(marker, "utf8").catch(() => null)).toBe(
-          shell ? `${launcher}\n` : null,
+          shell.startsWith("..") ? null : `${launcher}\n`,
         );
         return;
       }

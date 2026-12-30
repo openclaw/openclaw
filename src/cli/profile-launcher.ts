@@ -20,12 +20,15 @@ async function readBuildId(root: string) {
   return normalizeOptionalString(safeParseJsonRecord(info)?.buildId);
 }
 
-export function isShellPackage(root: string): boolean {
-  if (process.platform === "win32") {
-    return true;
-  }
+function resolveShellPackageRoot(): string | undefined {
   const cli = resolveExecutablePath("openclaw");
-  return Boolean(cli) && normalizePathForComparison(cli!) === path.join(root, "openclaw.mjs");
+  const entry = cli && normalizePathForComparison(cli);
+  return entry && path.basename(entry) === "openclaw.mjs" ? path.dirname(entry) : undefined;
+}
+
+export function isOtherShellPackage(root: string): boolean {
+  const shellRoot = resolveShellPackageRoot();
+  return shellRoot !== undefined && shellRoot !== normalizePathForComparison(root);
 }
 
 async function isOlderPackage(root: string, slot: string) {
@@ -64,10 +67,11 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   if (marker === launcher || !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
     return null;
   }
-  if ((usesInstalledPackage || !isShellPackage(root)) && !(await isOlderPackage(root, slot))) {
-    return null;
-  }
-  if (!marker) {
+  if (usesInstalledPackage || resolveShellPackageRoot() !== root) {
+    if (!(await isOlderPackage(root, slot))) {
+      return null;
+    }
+  } else if (!marker) {
     const [installed, selected] = await Promise.all([readBuildId(root), readBuildId(slot)]);
     if (installed && installed === selected) {
       return null;
