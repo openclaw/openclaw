@@ -325,6 +325,14 @@ it.each([
         }),
       ).resolves.toMatchObject({ status: "inspect-only", actions: [] });
       if (scenario === "resume") {
+        const refusal = "Session access changed. Ask the owner to restore access.";
+        vi.spyOn(admission, "prepareSessionSystemTurnAuthority").mockRejectedValueOnce(
+          sessionMutationForbiddenError(refusal),
+        );
+        await expect(
+          gateway.client.request("sessions.subagentRecovery", recovery),
+        ).rejects.toMatchObject({ gatewayCode: "FORBIDDEN", message: refusal });
+        expect(subagentRuns.get(runId)?.recoveryAttempt).toBeUndefined();
         const restore = vi
           .spyOn(admission, "prepareSessionSystemTurnAuthority")
           .mockRejectedValueOnce(new OperatorRefusalError("requester-access-ended"));
@@ -459,6 +467,44 @@ it.each([
           gateway.client.request("sessions.subagentRecovery", recovery),
         ).resolves.toMatchObject({ status: "stale" });
         expect(childModels).toEqual(retry ? [] : ["checklist"]);
+        if (retry) {
+          const next = randomUUID();
+          await gateway.client.request("agent", {
+            agentId: "main",
+            sessionKey: childSessionKey,
+            message: "Draft an independent project outline.",
+            deliver: false,
+            idempotencyKey: next,
+          });
+          expect(await waitForRun(next)).toMatchObject({ status: "ok" });
+          expect(subagentRuns.get(next)?.taskRunId).toBe(next);
+          expect(subagentRuns.get(runId)?.recoveryAttempt?.admission).toBe("rejected");
+          await expect(
+            gateway.client.request("sessions.subagentRecovery", { ...inspect, operation: action }),
+          ).resolves.toMatchObject({
+            status: "rejected",
+            operation: action,
+            target: recovery.target,
+            actions: [],
+          });
+          await expect(
+            gateway.client.request("sessions.subagentRecovery", {
+              ...inspect,
+              operation: "resume",
+            }),
+          ).resolves.toMatchObject({ status: "unconfirmed", actions: [] });
+          await expect(
+            gateway.client.request("sessions.subagentRecovery", {
+              ...inspect,
+              operation: action,
+              target: { ...recovery.target, taskRunId: next },
+            }),
+          ).resolves.toMatchObject({ status: "unconfirmed", actions: [] });
+          await expect(
+            gateway.client.request("sessions.subagentRecovery", recovery),
+          ).resolves.toMatchObject({ status: "stale" });
+          expect(childModels).toEqual(["checklist"]);
+        }
         return;
       }
       await expect(

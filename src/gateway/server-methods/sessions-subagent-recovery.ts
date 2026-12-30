@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Value } from "typebox/value";
+import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import {
   ErrorCodes,
   SubagentRecoveryParamsSchema,
@@ -12,7 +13,10 @@ import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
-import { isSameSubagentRunOwner } from "../../agents/subagents/registry/subagent-run-generation.js";
+import {
+  isSameSubagentRunOwner,
+  isSameSubagentTask,
+} from "../../agents/subagents/registry/subagent-run-generation.js";
 import {
   claimRecoveryAttempt,
   confirmRecoveryAdmission,
@@ -65,6 +69,20 @@ const stale: SubagentRecoveryResult = {
   reason: "The task changed. Check the latest progress.",
 };
 
+function recoveryRefusal(error: unknown) {
+  if (error instanceof OperatorRefusalError) {
+    return operatorRefusalText(error.refusal, "recover this subagent");
+  }
+  if (
+    (error instanceof SessionMutationAuthorizationChangedError &&
+      error.error.code === ErrorCodes.FORBIDDEN) ||
+    (isGatewayProtocolResponseError(error) && error.gatewayCode === ErrorCodes.FORBIDDEN)
+  ) {
+    return error.message;
+  }
+  return undefined;
+}
+
 async function recover(
   options: GatewayRequestHandlerOptions,
   input: SubagentRecoveryParams,
@@ -85,7 +103,17 @@ async function recover(
   ) {
     return refused;
   }
-  const run = getLatestLiveSubagentRunByChildSessionKey(key, undefined, agentId);
+  const checking =
+    action === "inspect" && input.operation && input.target
+      ? { operation: input.operation, target: input.target }
+      : undefined;
+  const selectRun = () =>
+    getLatestLiveSubagentRunByChildSessionKey(
+      key,
+      checking ? (candidate) => isSameSubagentTask(candidate, checking.target) : undefined,
+      agentId,
+    );
+  const run = selectRun();
   if (
     !run ||
     run.requesterSessionKey !== parentKey ||
@@ -99,10 +127,6 @@ async function recover(
   ) {
     return refused;
   }
-  const checking =
-    action === "inspect" && input.operation && input.target
-      ? { operation: input.operation, target: input.target }
-      : undefined;
   const failure = undispatchedFailureState(run);
   const settling = action === "inspect" && failure === "settling";
   const undispatched = failure === "ready" || settling;
@@ -220,8 +244,7 @@ async function recover(
     return refused;
   }
   if (checking) {
-    const latest = getLatestLiveSubagentRunByChildSessionKey(key, undefined, agentId);
-    return latest === run
+    return selectRun() === run
       ? reconcileRecovery(run, checking.target, checking.operation)
       : { status: "unconfirmed", actions: [] };
   }
@@ -469,15 +492,9 @@ async function recover(
             return result;
           }
         }
-        throw error;
+        return { status: "unconfirmed", actions: [] };
       }
-      const refusal =
-        error instanceof OperatorRefusalError
-          ? operatorRefusalText(error.refusal, "recover this subagent")
-          : error instanceof SessionMutationAuthorizationChangedError &&
-              error.error.code === ErrorCodes.FORBIDDEN
-            ? error.error.message
-            : undefined;
+      const refusal = recoveryRefusal(error);
       if (dispatching && !rejection && refusal === undefined) {
         throw error;
       }
@@ -520,6 +537,12 @@ export const subagentRecoveryHandlers: GatewayRequestHandlers = {
       const result = await recover(options, options.params);
       options.respond(true, result);
     } catch (error) {
+      if (
+        error instanceof SessionMutationAuthorizationChangedError &&
+        error.error.code === ErrorCodes.FORBIDDEN
+      ) {
+        throw error;
+      }
       if (error instanceof OperatorRefusalError) {
         options.respond(true, {
           status: "rejected",
