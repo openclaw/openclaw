@@ -273,6 +273,14 @@ export type PluginHttpUpgradeHandler = (
   dispatchContext?: PluginRouteDispatchContext,
 ) => Promise<boolean>;
 
+function matchesLegacyTraceTarget(target: string, route: PluginHttpRouteRegistration): boolean {
+  return (
+    target === route.path ||
+    (route.match === "prefix" &&
+      target.startsWith(route.path.endsWith("/") ? route.path : route.path + "/"))
+  );
+}
+
 export function createGatewayPluginRequestHandler(params: {
   registry: PluginRegistry;
   getRouteRegistry?: () => PluginRegistry;
@@ -289,6 +297,7 @@ export function createGatewayPluginRequestHandler(params: {
     }
 
     const legacyRequest = getWebhookLegacyListener(req) !== undefined;
+    const originalTarget = req.url ?? "";
     const pathContext = legacyRequest
       ? resolvePluginRoutePathContext(
           URL.parse(req.url ?? "/", "http://localhost")?.pathname ?? "/",
@@ -410,7 +419,10 @@ export function createGatewayPluginRequestHandler(params: {
             )) !== false
           );
         };
-        if (index < pathMatchCount) {
+        if (
+          !legacyRequest ||
+          (index < pathMatchCount && matchesLegacyTraceTarget(originalTarget, route))
+        ) {
           setGatewayPluginRoute(res, route.match);
         }
         const handled = canRunPluginHttpRouteWithoutAdmission(route)

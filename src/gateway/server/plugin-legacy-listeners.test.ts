@@ -305,7 +305,7 @@ describe("legacy channel webhook ports", () => {
     expect(httpServers).toEqual([gatewayServer]);
   });
 
-  it("labels pathname matches but not port-only fallback during delivery and restart", async () => {
+  it("labels original target matches but not aliases or port fallback during delivery and restart", async () => {
     const ends = vi.fn();
     cleanups.push(
       registerDiagnosticTracePropagationBridge({
@@ -317,21 +317,41 @@ describe("legacy channel webhook ports", () => {
     const lease = createPluginRuntimeCapabilityLease("webhook-owner");
     withPluginHttpRouteRegistry(registry, () => register(), lease);
     register({ path: "/declined", handler: () => false });
+    register({
+      path: "/panel",
+      match: "prefix",
+      handler: (req, res) => {
+        res.writeHead(req.url?.startsWith("/panel/") ? 200 : 404).end();
+      },
+    });
     await listening();
-    const post = (path: string) => send(1, path, { method: "POST" });
-    await expectReply(post("/webhook"));
-    await expectReply(post("/other"), { status: 404, body: "" });
-    await expectReply(post("/declined"), { status: 404, body: "" });
-    park(lease);
-    await expectReply(post("/webhook"), { status: 503 });
-    await expectReply(post("/other"), { status: 503 });
-    expect(ends.mock.calls).toEqual([
-      [200, "/{pluginRoute}"],
-      [404, undefined],
-      [404, undefined],
-      [503, "/{pluginRoute}"],
-      [503, undefined],
-    ]);
+    const check = async (path: string, status: number, route?: string) => {
+      ends.mockClear();
+      await expectReply(
+        send(1, path, { method: "POST" }),
+        status === 404 ? { status, body: "" } : { status },
+      );
+      expect.soft(ends.mock.calls, path).toEqual([[status, route]]);
+    };
+    await check("/declined", 404);
+    await check("/panel/private-id", 200, "/{pluginRoute}/{path}");
+    await check("/PANEL/private-id", 404);
+    for (const restarting of [false, true]) {
+      if (restarting) {
+        park(lease);
+      }
+      await check("/webhook", restarting ? 503 : 200, "/{pluginRoute}");
+      for (const path of [
+        "/other",
+        "/webhook/",
+        "/WEBHOOK",
+        "/%77ebhook",
+        "/webhook?probe=one",
+        "/other/../webhook",
+      ]) {
+        await check(path, restarting ? 503 : 404);
+      }
+    }
   });
 
   it("delivers absolute-form callback targets unchanged to their legacy handler", async () => {
