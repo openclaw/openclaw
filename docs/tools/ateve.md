@@ -2,7 +2,7 @@
 summary: "Use Ateve for web search without an account or with an optional API key"
 read_when:
   - You want to search the web with Ateve
-  - You want to filter search results by domain or freshness
+  - You want to limit search results by freshness
 title: "Ateve"
 ---
 
@@ -11,11 +11,21 @@ title: "Ateve"
 
 ## Search without a key
 
-Review the plugin on ClawHub, install it, and select `ateve` as your web search provider.
-The second command replaces your current provider selection.
+If your Gateway is running and Ateve is ready to use (for example, if
+`ATEVE_API_KEY` is already set), installing the plugin can replace your current
+search provider. The [install result](/plugins/manage-plugins#install-plugins)
+tells you what changed and how to switch back.
+
+Install the plugin in an interactive terminal. Review the release and requested
+capabilities at the prompt before you approve the installation.
 
 ```bash
-openclaw plugins install @zoe-ateve/openclaw-ateve-search --accept-capabilities
+openclaw plugins install @zoe-ateve/openclaw-ateve-search
+```
+
+Select Ateve explicitly to use it without a key. This replaces your current selection.
+
+```bash
 openclaw config set tools.web.search.provider ateve
 ```
 
@@ -26,17 +36,13 @@ Run `openclaw infer web providers` to check your selection without sending a sea
 In the `search` list, look for `ateve` with `available: true` and `selected: true`.
 Without an API key, `configured` can be `false` even when search works.
 
-Start a new chat and ask your agent to search for two pages about Python on
-`docs.python.org`.
+Start a new chat and ask your agent to search for two results about the latest
+Python release. To limit results by time, set `freshness` to `day`, `week`, `month`,
+or `year`.
 
 ## Use an API key
 
 For higher limits, set `ATEVE_API_KEY` in the Gateway environment. Keep the same
 `ateve` provider selected. The plugin then sends searches to the Ateve API.
-
-## Filter results
-
-Use `include_domains` to restrict results to specific sites or `exclude_domains` to
-omit sites. Set `freshness` to `day`, `week`, `month`, or `year` to limit the time range.
 
 See [Web search](/tools/web) for provider selection and shared search options.
