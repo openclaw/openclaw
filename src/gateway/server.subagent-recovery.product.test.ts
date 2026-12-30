@@ -18,11 +18,13 @@ import * as modelAdmission from "./agent-turn/agent-run-admission-model.js";
 import * as execution from "./agent-turn/agent-run-execution-phase.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
+import * as dispatch from "./server-plugin-in-process-dispatch.js";
 import {
   createSubagentModelConfig,
   findSubagentSpawnReceipt,
   type SpawnReceipt,
 } from "./server.subagent-stop-settlement.product.test-support.js";
+import { sessionMutationForbiddenError } from "./session-mutation-authorization-error.js";
 import * as admission from "./session-sharing-authorization-async.js";
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "./session-transcript-readers.js";
 import {
@@ -38,6 +40,7 @@ it.each([
   "refused",
   "limited-resume",
   "limited-retry",
+  "revoked-caller",
   "revoked-resume",
   "revoked-retry",
 ] as const)(
@@ -382,6 +385,20 @@ it.each([
           await expect(
             gateway.client.request("sessions.subagentRecovery", recovery),
           ).resolves.toMatchObject({ status: "rejected", operation: action, actions: [] });
+        } else if (scenario === "revoked-caller") {
+          const reason = "Session access changed. Ask the owner to restore access.";
+          vi.spyOn(dispatch, "dispatchGatewayMethodInProcess").mockRejectedValueOnce(
+            sessionMutationForbiddenError(reason),
+          );
+          await expect(
+            gateway.client.request("sessions.subagentRecovery", recovery),
+          ).resolves.toEqual({
+            status: "rejected",
+            actions: [],
+            operation: action,
+            target: recovery.target,
+            reason,
+          });
         } else {
           const prepare = admission.prepareSessionSystemTurnAuthority;
           const revoked = vi
@@ -407,6 +424,8 @@ it.each([
             ).resolves.toMatchObject({
               status: "rejected",
               actions: [],
+              operation: action,
+              target: recovery.target,
               reason: expect.stringMatching(/access.*Gateway admin/i),
             });
           } finally {

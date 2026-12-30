@@ -471,11 +471,14 @@ async function recover(
         }
         throw error;
       }
-      if (!dispatching || error instanceof SessionMutationAuthorizationChangedError) {
-        await claim.reject("refused");
-        throw error;
-      }
-      if (!rejection && !(error instanceof OperatorRefusalError)) {
+      const refusal =
+        error instanceof OperatorRefusalError
+          ? operatorRefusalText(error.refusal, "recover this subagent")
+          : error instanceof SessionMutationAuthorizationChangedError &&
+              error.error.code === ErrorCodes.FORBIDDEN
+            ? error.error.message
+            : undefined;
+      if (dispatching && !rejection && refusal === undefined) {
         throw error;
       }
       await claim.reject(rejection ?? "refused");
@@ -486,9 +489,8 @@ async function recover(
           target,
           operation: action,
           reason:
-            error instanceof OperatorRefusalError
-              ? operatorRefusalText(error.refusal, "recover this subagent")
-              : "The Gateway declined to start this recovery. Check the helper’s model, runtime, and access.",
+            refusal ??
+            "The Gateway declined to start this recovery. Check the helper’s model, runtime, and access.",
         };
       }
       return {
