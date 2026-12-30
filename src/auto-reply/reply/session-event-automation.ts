@@ -1,6 +1,7 @@
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { normalizeCronCompletionText } from "../../cron/completion-status.js";
 import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
@@ -12,6 +13,8 @@ import { cronCreatorChannelRefusal } from "../../cron/scheduled-tool-policy.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
+import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
@@ -24,6 +27,7 @@ import {
   isRenderablePayload,
   shouldSuppressReasoningPayload,
   selectAutomationReplyPayloads,
+  type ReplyPayload,
 } from "../reply-payload.js";
 import type {
   ScheduledSessionAutomation,
@@ -34,6 +38,29 @@ import type {
 } from "./session-event-contract.js";
 
 const log = createSubsystemLogger("session-events");
+
+function hasMeaningfulCommittedAutomationOutput(payloads: readonly ReplyPayload[]): boolean {
+  return payloads.some((payload) => {
+    if (
+      normalizeCronCompletionText(payload.text) !== undefined ||
+      normalizeCronCompletionText(payload.spokenText) !== undefined ||
+      normalizeCronCompletionText(getReplyPayloadMetadata(payload)?.tts?.text) !== undefined
+    ) {
+      return true;
+    }
+    return (
+      collectReplyMediaEntries(payload).length > 0 ||
+      hasReplyPayloadContent(
+        { ...payload, text: undefined },
+        {
+          trimText: true,
+          hasChannelData: false,
+          extraContent: payload.location != null,
+        },
+      )
+    );
+  });
+}
 
 export function prepareCronRunContinuationCleanup(
   sessionKey: string,
@@ -166,6 +193,7 @@ export async function settleSessionEventTurn(params: {
     | "sourceDeliveryOutcome"
     | "automationResult"
     | "conversationResultCommitted"
+    | "conversationResultHasOutput"
   >
 > {
   const { automation, runId, deliveryEvidence, turnStartedAtMs } = params;
@@ -343,7 +371,16 @@ export async function settleSessionEventTurn(params: {
         committed.diagnostics,
       );
     }
-    return { ...settled, conversationResultCommitted: committed.skipped ? undefined : true };
+    const conversationResultCommitted = committed.skipped ? undefined : true;
+    const conversationResultHasOutput =
+      conversationResultCommitted && hasMeaningfulCommittedAutomationOutput(payloads)
+        ? true
+        : undefined;
+    return {
+      ...settled,
+      conversationResultCommitted,
+      ...(conversationResultHasOutput ? { conversationResultHasOutput } : {}),
+    };
   }
   return settled;
 }

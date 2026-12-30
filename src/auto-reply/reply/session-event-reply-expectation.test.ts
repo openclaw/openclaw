@@ -161,3 +161,138 @@ it.each([
     });
   },
 );
+
+it("keeps committed HEARTBEAT_OK session-backed CLI replies silent while preserving committed media and text output", async ({
+  signal,
+}) => {
+  await withOpenClawTestState(
+    { label: "cron-session-cli-heartbeat", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      const config = completionConfig(state.workspaceDir);
+      setRuntimeConfigSnapshot(config);
+      await state.writeConfig(config);
+      openOpenClawStateDatabase();
+      const { loadTranscriptEvents } = await import("../../config/sessions/session-accessor.js");
+      const { readTranscriptEventMessage } =
+        await import("../../config/sessions/session-accessor.sqlite-read.js");
+      const { makeCronJob } = await import("../../cron/delivery.test-helpers.js");
+      const { TEST_SCHEDULED_TURN } =
+        await import("../../cron/scheduled-occurrence.test-support.js");
+      const { runCronSessionTurn } = await import("../../cron/session-run.js");
+      const { runPreparedCliAgent } = await import("../../agents/cli-runner.js");
+      const execution = await import("../../agents/cli-runner/execute.runtime.js");
+      using output = vi.spyOn(execution, "executePreparedCliRun");
+
+      const runCase = async (params: {
+        id: string;
+        cliText?: string;
+        payloads?: Array<{ text?: string; mediaUrl?: string }>;
+      }) => {
+        const scope = { agentId: "main", sessionKey: `agent:main:cron-session-${params.id}` };
+        const sessionId = randomUUID();
+        const due = Date.now();
+        await replaceSessionEntry(scope, {
+          sessionId,
+          updatedAt: due,
+          permissionMode: "full",
+          delivery: normalizeSessionDeliveryState({ context: { channel: "webchat" } }),
+        });
+        runEmbeddedAgentMock.mockReset().mockImplementation(async (runParams) => {
+          await startEmbeddedTurn(runParams, `scheduled ${params.id}`);
+          if (params.cliText !== undefined) {
+            output.mockResolvedValueOnce({ text: params.cliText, rawText: params.cliText });
+            const context = buildPreparedCliRunContext({
+              workspaceDir: state.workspaceDir,
+              sessionKey: runParams.sessionKey,
+              runId: runParams.runId,
+              backend: { sessionMode: "none" },
+            });
+            context.params = {
+              ...context.params,
+              inputProvenance: runParams.inputProvenance,
+              terminalReplyExpectation: runParams.terminalReplyExpectation,
+            };
+            context.systemPromptReport = buildSystemPromptReport({
+              source: "run",
+              generatedAt: Date.now(),
+              systemPrompt: context.systemPrompt,
+              workspaceDir: state.workspaceDir,
+              bootstrapMaxChars: 20_000,
+              injectedWorkspaceFiles: [],
+              skillsPrompt: "",
+              tools: [],
+            });
+            return runPreparedCliAgent(context);
+          }
+          return {
+            payloads: params.payloads ?? [],
+            meta: { durationMs: 1 },
+          };
+        });
+        const job = makeCronJob({
+          id: `job-${params.id}`,
+          agentId: scope.agentId,
+          sessionTarget: `session:${scope.sessionKey}`,
+          schedule: { kind: "at", at: new Date(due).toISOString() },
+          state: { runningAtMs: due, nextRunAtMs: due },
+          delivery: { mode: "none" },
+        });
+        const result = await withinTest(
+          runCronSessionTurn({
+            ...TEST_SCHEDULED_TURN,
+            ...scope,
+            cfg: config,
+            job,
+            text: "Check scheduled status.",
+            deliveryAttemptFence: null,
+            abortSignal: signal,
+          }),
+          signal,
+        );
+        const committedMessages = (await loadTranscriptEvents({ ...scope, sessionId })).map(
+          readTranscriptEventMessage,
+        );
+        return { result, committedMessages };
+      };
+
+      const cliHeartbeat = await runCase({ id: "cli-heartbeat", cliText: "HEARTBEAT_OK" });
+      expect(cliHeartbeat.result).toMatchObject({
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: false,
+        deliveryAttempted: false,
+      });
+      expect(JSON.stringify(cliHeartbeat.committedMessages)).toContain("HEARTBEAT_OK");
+
+      const cliReport = await runCase({ id: "cli-report", cliText: "Daily briefing ready." });
+      expect(cliReport.result).toMatchObject({
+        status: "ok",
+        hasFinalOutput: true,
+        delivered: false,
+        deliveryAttempted: false,
+      });
+
+      const mediaOnly = await runCase({
+        id: "media-only",
+        payloads: [{ mediaUrl: "https://example.test/chart.png" }],
+      });
+      expect(mediaOnly.result).toMatchObject({
+        status: "ok",
+        hasFinalOutput: true,
+        delivered: false,
+        deliveryAttempted: false,
+      });
+
+      const heartbeatWithMedia = await runCase({
+        id: "heartbeat-with-media",
+        payloads: [{ text: "HEARTBEAT_OK", mediaUrl: "https://example.test/chart.png" }],
+      });
+      expect(heartbeatWithMedia.result).toMatchObject({
+        status: "ok",
+        hasFinalOutput: true,
+        delivered: false,
+        deliveryAttempted: false,
+      });
+    },
+  );
+});

@@ -566,10 +566,27 @@ describe("scheduled session execution custody", () => {
         executionStarted: true,
         delivered: false,
         conversationResultCommitted: true as const,
+        conversationResultHasOutput: true as const,
       },
       expected: {
         status: "ok",
         hasFinalOutput: true,
+        delivered: false,
+        deliveryAttempted: false,
+      },
+    },
+    {
+      label: "committed heartbeat acknowledgement with delivery mode none",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+        conversationResultCommitted: true as const,
+        summary: "HEARTBEAT_OK",
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
         delivered: false,
         deliveryAttempted: false,
       },
@@ -595,6 +612,7 @@ describe("scheduled session execution custody", () => {
         executionStarted: true,
         delivered: false,
         conversationResultCommitted: true as const,
+        conversationResultHasOutput: true as const,
         automationResult: { result: { outcome: "no_change" as const } },
       },
       expected: {

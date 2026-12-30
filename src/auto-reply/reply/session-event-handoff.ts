@@ -281,6 +281,7 @@ export function enqueueSessionEventForHost(
     );
   };
   let conversationResultCommitted: true | undefined;
+  let conversationResultHasOutput: true | undefined;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
@@ -647,6 +648,7 @@ export function enqueueSessionEventForHost(
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
         conversationResultCommitted,
+        ...(conversationResultHasOutput ? { conversationResultHasOutput } : {}),
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
         deliveryError: delivery.deliveryError,
@@ -1142,6 +1144,7 @@ export function enqueueSessionEventForHost(
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
             automationResult = terminal.automationResult;
             conversationResultCommitted = terminal.conversationResultCommitted;
+            conversationResultHasOutput = terminal.conversationResultHasOutput;
             const binding = preparedBinding ?? target;
             if (
               outcome === "completed" &&

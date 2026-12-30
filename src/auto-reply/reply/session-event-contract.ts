@@ -46,6 +46,7 @@ export type SessionEventOutcome = {
   delivered: boolean;
   deliveredRoutes?: readonly DeliveryContext[];
   conversationResultCommitted?: true;
+  conversationResultHasOutput?: true;
   summary?: string;
   nextCheckMs?: number;
   sourceDeliveryOutcome?: SourceDeliveryOutcome;
