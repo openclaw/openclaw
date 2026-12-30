@@ -2,9 +2,10 @@ import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
-import type {
-  PlainTextToolCallNameMatcher,
-  PlainTextToolCallProtectedRangeResolver,
+import {
+  isOffsetInProtectedRanges,
+  type PlainTextToolCallNameMatcher,
+  type PlainTextToolCallProtectedRangeResolver,
 } from "./contracts.js";
 import { parseStandalonePlainTextToolCallBlocks } from "./payload.js";
 import { extractStandaloneCandidate } from "./stream-normalizer-snapshot.js";
@@ -239,54 +240,26 @@ export function detectToolCallShapedText(text: string): ToolCallShapedTextDetect
   );
 }
 
-const CALL_BOUNDARY_RE =
-  /(^[^\S\n]*)?<function=([^<>\s]+)>(\s*)<parameter=[^<>\s]+>|<\/parameter>\s*<\/function>/gim;
-const FINAL_CLOSE_RE =
-  /^[^\S\n]*(<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>)\s*(?:<\/?tool_calls?>\s*)*(?![\s\S])/im;
-
-export function findOpenTextToolCallName(
+export function findOnlyOpenTextToolCallName(
   message: unknown,
-  matcher: PlainTextToolCallNameMatcher,
+  resolveName: (name: string) => string | null,
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
 ): string | undefined {
   const text = extractStandaloneCandidate(message)?.text ?? "";
-  const finalClose = FINAL_CLOSE_RE.exec(text);
-  if (!finalClose) {
+  const close = /([\r\n][ \t]*)?<\/parameter>\s*<\/function>/i.exec(text);
+  if (
+    !close?.[1] ||
+    !/^\s*(?:<\/?tool_calls?>\s*)*$/i.test(text.slice(close.index + close[0].length)) ||
+    isOffsetInProtectedRanges(close.index + close[1].length, resolveProtectedRanges?.(text) ?? [])
+  ) {
     return undefined;
   }
-  const finalStart = finalClose.index + finalClose[0].indexOf("<");
-  const ranges = (resolveProtectedRanges?.(text) ?? []).toSorted((a, b) => a.start - b.start);
-  const open: string[] = [];
-  let closedEnd = -1;
-  let closedNames = new Set<string>();
-  let nextRange = 0;
-  let protectedEnd = 0;
-  for (const token of text.matchAll(CALL_BOUNDARY_RE)) {
-    const [raw, indent, name, gap] = token;
-    const start = token.index + (indent?.length ?? 0);
-    for (; (ranges[nextRange]?.start ?? Infinity) <= start; nextRange += 1) {
-      protectedEnd = Math.max(protectedEnd, ranges[nextRange]!.end);
-    }
-    if (start < protectedEnd) {
-      continue;
-    }
-    if (name) {
-      open.push(indent !== undefined || gap?.includes("\n") ? name : "");
-      continue;
-    }
-    if (closedEnd < 0 || text.slice(closedEnd, start).trim()) {
-      closedNames = new Set();
-    }
-    if (start === finalStart) {
-      const names = [...new Set([...open, ...closedNames])].filter(
-        (candidate) => candidate && matcher.hasExactName(candidate),
-      );
-      return names.length === 1 ? names[0] : undefined;
-    }
-    closedNames.add(open.pop() ?? "");
-    closedEnd = start + raw.length;
-  }
-  return undefined;
+  const openers = text.matchAll(/(?:^|[\r\n])[ \t]*<function=([\w.:-]{1,120})>/gi);
+  const names = new Set(
+    [...new Set(Array.from(openers, (opener) => opener[1]!))].map(resolveName).filter(Boolean),
+  );
+  const [name] = names;
+  return names.size === 1 ? (name ?? undefined) : undefined;
 }
 
 function unwrapToolCallTag(text: string): string | undefined {

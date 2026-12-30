@@ -3,7 +3,7 @@ import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/i
 import { copyAssistantEventTimes, captureStreamToolTiming } from "@openclaw/llm-core/event-stream";
 import {
   createPromotedPlainTextToolCallEvents,
-  findOpenTextToolCallName,
+  findOnlyOpenTextToolCallName,
   normalizePlainTextToolCallStreamEvents,
   parseStandalonePlainTextToolCallBlocks,
   projectScrubbedPlainTextToolCallMessage,
@@ -131,7 +131,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
     });
     onResult?.(
       scrubbedEndingToolName,
-      findOpenTextToolCallName(message, matcher, resolveProtectedRanges),
+      findOnlyOpenTextToolCallName(message, resolveToolName, resolveProtectedRanges),
     );
     return (normalized?.message ?? message) as Awaited<ReturnType<typeof originalResult>>;
   };

@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import {
   classifyPlainTextToolCall,
   detectToolCallShapedText,
-  findOpenTextToolCallName,
+  findOnlyOpenTextToolCallName,
   findPlainTextToolCallName,
 } from "./attempt.js";
 
@@ -185,28 +185,9 @@ it.each([
   expect(performance.now() - started).toBeLessThan(500);
 });
 
-it("finds an open call in one pass over a reply near the size limit", () => {
-  const close = "</parameter>\n</function>";
-  const text = `${"<function=read>\n<parameter=path>\n".repeat(7_700)}${close}\nprose\n${close}`;
-  const encode = vi.spyOn(TextEncoder.prototype, "encode");
-  const matchAll = vi.spyOn(String.prototype, "matchAll");
-  const hasExactName = vi.fn(() => true);
-  const resolveProtectedRanges = vi.fn(() => []);
-  try {
-    const name = findOpenTextToolCallName(
-      { content: text },
-      { hasExactName, hasNamePrefix: () => false },
-      resolveProtectedRanges,
-    );
-    const work = {
-      encoded: encode.mock.calls.length,
-      passes: matchAll.mock.calls.length,
-      names: hasExactName.mock.calls.length,
-      ranges: resolveProtectedRanges.mock.calls.length,
-    };
-    expect({ name, ...work }).toEqual({ name: "read", encoded: 0, passes: 1, names: 1, ranges: 1 });
-  } finally {
-    encode.mockRestore();
-    matchAll.mockRestore();
-  }
+it.each(["\n", "\r", "\r\n"])("checks each distinct opener name once with %j lines", (eol) => {
+  const resolveName = vi.fn(() => "read");
+  const text = `${`${eol} \t<function=read>${eol}`.repeat(9_000)}</parameter>${eol}</function>`;
+  expect(findOnlyOpenTextToolCallName({ content: text }, resolveName)).toBe("read");
+  expect(resolveName).toHaveBeenCalledOnce();
 });

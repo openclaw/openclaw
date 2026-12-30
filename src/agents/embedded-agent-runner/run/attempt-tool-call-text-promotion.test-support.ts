@@ -33,32 +33,26 @@ export const createPromotionStream = (
   toolName = "exec",
 ) => wrapPromotionStream(() => createFakeStream(params), toolName);
 
-export async function normalizeTextReply(text: string, toolNames: string[]) {
+export async function normalizeTextReply(text: string) {
   let openToolName: string | undefined;
+  const message = makeAgentAssistantMessage({
+    stopReason: "stop",
+    content: [{ type: "text", text }],
+  });
+  const stream = createAssistantMessageEventStream();
+  stream.push({ type: "done", reason: "stop", message });
+  const model = makeProviderModelFixture({
+    id: "qwen",
+    provider: "vllm",
+    api: "openai-responses",
+    baseUrl: "https://example.com",
+  });
   const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
-    () => {
-      const message = makeAgentAssistantMessage({
-        stopReason: "stop",
-        content: [{ type: "text", text }],
-      });
-      const stream = createAssistantMessageEventStream();
-      stream.push({ type: "done", reason: "stop", message });
-      stream.end();
-      return stream;
-    },
-    new Set(toolNames),
+    () => stream,
+    new Set(["read", "write"]),
     (_scrubbed, open) => {
       openToolName = open;
     },
   );
-  const stream = await wrapped(
-    makeProviderModelFixture({
-      id: "qwen-local",
-      provider: "vllm",
-      api: "openai-responses",
-      baseUrl: "https://example.com",
-    }),
-    { messages: [] },
-  );
-  return { message: await stream.result(), openToolName };
+  return { message: await (await wrapped(model, { messages: [] })).result(), openToolName };
 }

@@ -192,72 +192,30 @@ it.each([
   }
 });
 
+const call = (name: string, value = "x </parameter> y </function> z") =>
+  `<function=${name}>\n<parameter=path>\n${value}\n</parameter>\n</function>`;
 it.each([
+  ["spread quoted tags", `Let me check.\n${call("read")}\n</tool_call>`, "read"],
+  ["an empty wrapper pair after it", `${call("read")}\n<tool_call>\n</tool_call>`, "read"],
+  ["one tool in two spellings", `<function=READ>\n<parameter=path>\n${call("read")}`, "read"],
+  ["an unavailable opener before it", `<function=other>\n<parameter=x>\n${call("read")}`, "read"],
   [
-    "a call that quotes spread tags",
-    "Let me check.\n\n<function=read>\n<parameter=path>\nnotes <function=x> then </parameter> and </function> seen\n</parameter>\n</function>\n</tool_call>",
+    "an inline mention of another tool",
+    `The token <function=write> is a header.\n${call("read")}`,
     "read",
   ],
+  ["CRLF lines", call("read").replaceAll("\n", "\r\n"), "read"],
+  ["two available tools", `<function=write>\n<parameter=content>\n${call("read")}`, undefined],
+  ["an earlier closing pair", `${call("read")}\nIt broke. Again:\n${call("read")}`, undefined],
+  ["a closing pair quoted in the argument", call("read", "x</parameter></function>"), undefined],
+  ["text after it", `${call("read")}\nThat is what it printed.`, undefined],
   [
-    "a call that quotes its closing tags last",
-    "<function=read>\n<parameter=path>\nnotes </parameter></function>\n</parameter>\n</function>",
-    "read",
-  ],
-  [
-    "a call before an empty wrapper pair",
-    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\n<tool_call>\n</tool_call>",
-    "read",
-  ],
-  [
-    "a call that quotes another tool's finished call",
-    "<function=read>\n<parameter=path>\nold </parameter> then\n<function=write>\n<parameter=path>\nquoted </parameter></function> copy\n</parameter>\n</function>",
-    "read",
-  ],
-  [
-    "an unavailable opener before the call",
-    "<function=NO_REPLY>\n<parameter=x>\nquiet\n<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
-    "read",
-  ],
-  [
-    "an inline tag mention before the call",
-    "The tags <function=read><parameter=path> open it.\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
-    "write",
-  ],
-  [
-    "a finished example before the call",
-    "<function=read><parameter=path>old.md</parameter></function>\nI'll save it now.\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
-    "write",
-  ],
-  [
-    "two open calls to different tools",
-    "<function=read>\n<parameter=path>\nold </parameter> then\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    "a closing pair named in prose",
+    `<function=read>\n<parameter=path>\nx </parameter> y\nIt ends with </parameter></function>`,
     undefined,
   ],
-  [
-    "a broken example with a compact close before prose",
-    "<function=read>\n<parameter=path>\nold </parameter> then</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
-    undefined,
-  ],
-  [
-    "a broken example before prose that names the tags",
-    "<function=read>\n<parameter=path>\nold </parameter> then\n\nIt ends with </parameter></function>",
-    undefined,
-  ],
-  [
-    "a call before prose",
-    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\nThat is what it printed.",
-    undefined,
-  ],
-  [
-    "a call in an open fence",
-    "Example:\n```xml\n<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
-    undefined,
-  ],
-  [
-    "a call to an unavailable tool",
-    "<function=other>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
-    undefined,
-  ],
-] as const)("reports the only call still open at the end: %s", async (_name, text, expected) => {
-  expect((await normalizeTextReply(text, ["read", "write"])).openToolName).toBe(expected);
+  ["an open code fence", `\`\`\`xml\n${call("read")}`, undefined],
+  ["a name over the limit", call("x.".repeat(60) + "read"), undefined],
+])("asks again only for a single open call: %s", async (_name, text, expected) => {
+  expect((await normalizeTextReply(text)).openToolName).toBe(expected);
 });

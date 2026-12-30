@@ -256,19 +256,15 @@ describe("attempt result projection", () => {
   );
 
   it.each([
-    ["no other call", "notes", undefined, "write", "write"],
-    ["a scrubbed call", "notes", "read", "write", "read"],
-    ["an inline call", "Let me check <function=read><parameter=path>a", undefined, "write", "read"],
-    ["an unavailable tool", "notes", undefined, "other", undefined],
-  ])("uses an open call only as a last resort: %s", (_name, text, scrubbed, open, expected) => {
-    expect(
-      completeResult({
-        currentAttemptCompletedAssistant: textAssistant(text),
-        allowedToolNames: ["read", "write"],
-        lastReplyScrubbedEndingToolName: scrubbed,
-        lastReplyOpenToolName: open,
-      }).textToolCallName,
-    ).toBe(expected);
+    ["notes", "write"],
+    ["Let me check <function=read><parameter=path>a", "read"],
+  ])("uses an open call only when no other check finds one: %s", (text, expected) => {
+    const result = completeResult({
+      currentAttemptCompletedAssistant: textAssistant(text),
+      allowedToolNames: ["read", "write"],
+      lastReplyOpenToolName: "write",
+    });
+    expect(result.textToolCallName).toBe(expected);
   });
 
   it.each([

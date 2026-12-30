@@ -1,7 +1,7 @@
 export {
   classifyPlainTextToolCall,
   detectToolCallShapedText,
-  findOpenTextToolCallName,
+  findOnlyOpenTextToolCallName,
   findPlainTextToolCallName,
 } from "./attempt.js";
 export {

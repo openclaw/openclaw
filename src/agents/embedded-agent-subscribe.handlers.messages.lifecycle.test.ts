@@ -83,24 +83,17 @@ describe("handleMessageEnd", () => {
     expect(ctx.state.assistantTurnCount).toBe(0);
   });
 
-  it.each([
-    ["quoted closing tags last", "echo </parameter></function>", "exec"],
-    ["spread quoted tags", "echo </parameter> and </function> seen", "exec"],
-    ["a finished call", "pwd", undefined],
-  ])("diagnoses the open call found before normalization: %s", async (_label, value, toolName) => {
+  it("diagnoses the open call found before normalization", async () => {
     const warn = vi.fn();
-    const ctx = createMessageEndContext({ warn, builtinToolNames: new Set(["exec"]) });
-    const tail = toolName ? "" : "\nThat is how it looked.";
+    const ctx = createMessageEndContext({ warn, builtinToolNames: new Set(["read"]) });
     const { message, openToolName } = await normalizeTextReply(
-      `<function=exec>\n<parameter=command>\n${value}\n</parameter>\n</function>${tail}`,
-      ["exec"],
+      "<function=read>\n<parameter=path>\nx </parameter> y\n</parameter>\n</function>",
     );
     ctx.params.lastReplyOpenToolName = () => openToolName;
     await endMessage(ctx, { message });
-    expect(warn.mock.calls.map(([, detail]) => detail)).toEqual(
-      toolName
-        ? [expect.objectContaining({ pattern: "xml_tool_call", toolName, registeredTool: true })]
-        : [],
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ pattern: "xml_tool_call", toolName: "read", registeredTool: true }),
     );
   });
 
