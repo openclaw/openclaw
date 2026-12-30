@@ -1856,7 +1856,7 @@ describe("checkpoint inputs", () => {
       [22, undefined],
       [24, undefined],
       [26, "Use port 70?"],
-      [28, `Staging only. ${"z".repeat(186)} … ${"z".repeat(387)} Apply this?`],
+      [28, `Staging only. ${"z".repeat(186)} … ${"z".repeat(388)} Apply this?`],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
