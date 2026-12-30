@@ -32,7 +32,7 @@ async function runConcurrentFirstMessages(orderCreation: boolean) {
   const state = await createProductState(scenario);
   const sessionKey = `agent:main:${scenario}`;
   const runIds = [`${scenario}-first`, `${scenario}-second`];
-  const firstRequest = createDeferred<void>();
+  const firstRequest = createDeferred();
   let requests = 0;
   const providerServer = createServer((request, response) => {
     void (async () => {
@@ -86,7 +86,7 @@ async function runConcurrentFirstMessages(orderCreation: boolean) {
   expect(loadExactSessionEntryReadOnly({ sessionKey })?.entry).toBeUndefined();
   const client = gateway.client;
   if (orderCreation) {
-    const secondStarted = createDeferred<void>();
+    const secondStarted = createDeferred();
     const normalize = chatRequest.normalizeChatSendRequest;
     const spy = vi
       .spyOn(chatRequest, "normalizeChatSendRequest")
