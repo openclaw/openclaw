@@ -553,7 +553,8 @@ export function discoverSkillCandidates(params: {
     if (!params.markdownFiles || maxSkillsLoadedPerSource <= 0 || available === 0) {
       return candidates;
     }
-    if (!names) {
+    let collectedNames = names;
+    if (!collectedNames) {
       const scan = listChildDirectories(rootDir, {
         budget: discoveryBudget,
         followSymlinks: false,
@@ -562,10 +563,10 @@ export function discoverSkillCandidates(params: {
         onDiagnostic: params.onDiagnostic,
       });
       reportTruncatedScan(scan, rootDir === baseDir ? undefined : rootDir);
-      names = scan.files ?? [];
+      collectedNames = scan.files ?? [];
     }
-    for (const name of names
-      .filter((name) => name !== "SKILL.md")
+    for (const name of collectedNames
+      .filter((fileName) => fileName !== "SKILL.md")
       .toSorted()
       .slice(0, available)) {
       const candidate = readCandidate(

@@ -305,6 +305,8 @@ export async function prepareSkillResourceDelivery(
   }
   const deliveredCandidates = [...required, ...discovery];
   const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
+  const descriptionSchema =
+    SkillResourceDeliverySchema.properties.skills.items.properties.description;
   let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
   for (const [index, skill] of deliveredCandidates.entries()) {
     if (skills.length === deliverySlots) {
@@ -415,8 +417,9 @@ export async function prepareSkillResourceDelivery(
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
       description: truncateUtf16Safe(
         skill.description,
-        SkillResourceDeliverySchema.properties.skills.items.properties.description.maxLength ??
-          skill.description.length,
+        "maxLength" in descriptionSchema && typeof descriptionSchema.maxLength === "number"
+          ? descriptionSchema.maxLength
+          : skill.description.length,
       ),
       revision: bundle.revision,
       files: bundle.files.map(({ path: filePath, bytes, executable }) => {
