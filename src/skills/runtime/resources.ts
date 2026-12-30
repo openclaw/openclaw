@@ -335,13 +335,11 @@ export async function prepareSkillResourceDelivery(
     }
     if (!files.some((file) => file.path === "SKILL.md")) {
       const marker = path.win32.basename(skill.filePath);
-      if (CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === marker)) {
-        files = files.map((file) =>
-          (marker === "SKILL.md" ? file.path.toLowerCase() === "skill.md" : file.path === marker)
-            ? { ...file, path: "SKILL.md" }
-            : file,
-        );
-      }
+      files = files.map((file) =>
+        (marker === "SKILL.md" ? file.path.toLowerCase() === "skill.md" : file.path === marker)
+          ? { ...file, path: "SKILL.md" }
+          : file,
+      );
     }
     let bundle: ReturnType<typeof prepareSkillBundle>;
     try {

@@ -22,9 +22,12 @@ import type {
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
+import { closeSkillsWatchers } from "../runtime/refresh.js";
+import { prepareSkillResourceDelivery } from "../runtime/resources.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
+import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
 
 const hoisted = vi.hoisted(() => {
   const loadManifestRegistry = vi.fn();
@@ -139,6 +142,7 @@ beforeEach(async () => {
   f = await fixture();
 });
 afterEach(async () => {
+  await closeSkillsWatchers(true);
   clearPluginMetadataLifecycleCaches();
   hoisted.loadPluginManifestRegistryForInstalledIndex.mockReset();
   hoisted.loadPluginMetadataSnapshot.mockClear();
@@ -356,14 +360,40 @@ describe("resolvePluginSkillRoots", () => {
       status: "ready",
       content: body,
     });
+    const snapshot = await buildSkillSnapshot(f.w, {
+      entries: entries.filter(
+        ({ skill }) => skill.filePath.startsWith(f.p) || skill.filePath.startsWith(f.m),
+      ),
+      config: {
+        ...f.config,
+        skills: { load: { watch: false }, limits: { maxSkillsInPrompt: 0 } },
+      },
+    });
+    expect(snapshot.resolvedSkills).toEqual([]);
+    for (const explicit of [false, true]) {
+      const delivery = await prepareSkillResourceDelivery(
+        snapshot,
+        () => {},
+        explicit ? [{ name: "reviewer", path: path.join(agents, "review.md") }] : [],
+        f.w,
+      );
+      const delivered = delivery?.skills.find((skill) => skill.name === "reviewer");
+      expect(delivered?.description).toBe("Review code");
+      expect(delivered?.files).toContainEqual({ path: "SKILL.md", content: body });
+    }
+    expect(await fs.readFile(path.join(agents, "review.md"), "utf8")).toBe(body);
+    expect(fsSync.existsSync(path.join(agents, "SKILL.md"))).toBe(false);
   });
   it.each([
-    ["agent", "shared-guide", "a-alias", false],
-    ["claude", "z-guide", "shared-guide", false],
-    ["claude", "z-guide", "shared-guide", true],
+    ["agent", "shared-guide", "a-alias", false, "none"],
+    ["claude", "z-guide", "shared-guide", false, "none"],
+    ["claude", "z-guide", "shared-guide", true, "none"],
+    ["claude", "b-first", "shared-guide", true, "duplicate"],
+    ["claude", "b-first", "shared-guide", false, "duplicate"],
+    ["claude", "b-first", "shared-guide", true, "canonical"],
   ] as const)(
-    "keeps the first plugin's skill across discovery limits (%s, %s and %s, flat=%s)",
-    async (bundleFormat, firstDir, secondDir, flat) => {
+    "keeps the first plugin's skill across discovery limits (%s, %s and %s, flat=%s, collision=%s)",
+    async (bundleFormat, firstDir, secondDir, flat, collision) => {
       const firstRoot = flat ? path.join(f.p, "agents") : f.s;
       const writeFirst = (name: string, body: string) =>
         write(
@@ -374,6 +404,19 @@ describe("resolvePluginSkillRoots", () => {
       await writeFirst("aaa-helper", "---\ndescription: Helper\n---\n");
       await writeFirst("zzz-unrelated", "---\ndescription: Extra\n---\n");
       await writeFirst(firstDir, "---\nname: shared-guide\ndescription: First\n---\n");
+      if (collision !== "none") {
+        await writeFirst("z-last", "---\nname: shared-guide\ndescription: Last\n---\n");
+      }
+      if (collision === "canonical") {
+        for (const name of ["0-helper", "1-helper"]) {
+          await write(path.join(firstRoot, name), "---\ndescription: Helper\n---\n");
+        }
+        await write(
+          path.join(firstRoot, "a-canonical"),
+          "---\nname: shared-guide\ndescription: Canonical\n---\n",
+        );
+        await fs.writeFile(path.join(f.m, "a-canonical"), "occupied");
+      }
       await write(
         path.join(f.o, "skills", secondDir),
         "---\nname: shared-guide\ndescription: Second\n---\n",
@@ -391,7 +434,7 @@ describe("resolvePluginSkillRoots", () => {
           },
         });
         expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
-          "First",
+          collision === "canonical" ? "Canonical" : collision === "duplicate" ? "Last" : "First",
         );
         expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
           bundleFormat === "agent",

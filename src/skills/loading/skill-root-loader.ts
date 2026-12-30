@@ -246,10 +246,10 @@ export function loadSkillRootRecords(
     if (record) {
       if (
         candidate.fileName &&
+        !params.markdownFiles &&
         loadedSkills.some(
           ({ skill }) =>
-            skill.name === record.skill.name ||
-            (!params.markdownFiles && isPathInside(candidate.skillDir, skill.baseDir)),
+            skill.name === record.skill.name || isPathInside(candidate.skillDir, skill.baseDir),
         )
       ) {
         return null;
@@ -408,6 +408,8 @@ function selectPluginEntries(
     (a, b) =>
       b.sourceOrder - a.sourceOrder ||
       comparePluginSkillDirNames(b.linkName ?? "", a.linkName ?? "") ||
+      Number(path.basename(b.filePath) === "SKILL.md") -
+        Number(path.basename(a.filePath) === "SKILL.md") ||
       (a.linkName === undefined ? b.discoveryIndex - a.discoveryIndex : 0) ||
       Number("entry" in b) - Number("entry" in a) ||
       Number(b.published) - Number(a.published),
