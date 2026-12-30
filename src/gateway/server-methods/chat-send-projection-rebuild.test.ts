@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { withinTest } from "../../../test/helpers/promise.js";
+import { withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import {
   appendTranscriptMessage,
@@ -14,15 +14,13 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
-import {
-  isSessionTranscriptIndexReconcileRunning,
-  waitForSessionTranscriptIndexReconcile,
-} from "../../config/sessions/session-transcript-reconcile.js";
+import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import * as reconcile from "../../config/sessions/session-transcript-reconcile.js";
 import {
   holdReconcileAck,
   useReconcileWorkerObserver,
 } from "../../config/sessions/session-transcript-reconcile.test-support.js";
+import { WRITER_QUEUES } from "../../config/sessions/store-writer-state.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { getSessionControllerWorkCount } from "../../sessions/session-controller.lifecycle.js";
@@ -58,7 +56,7 @@ async function sendWithStalledRepair(fixture: Awaited<ReturnType<typeof createRe
     await hold.paused;
     const response = await request;
     expect(timer).toHaveBeenCalledWith(100);
-    expect(isSessionTranscriptIndexReconcileRunning(fixture.databaseOptions)).toBe(true);
+    expect(reconcile.isSessionTranscriptIndexReconcileRunning(fixture.databaseOptions)).toBe(true);
     return response;
   } finally {
     fixture.context.getRuntimeConfig = config;
@@ -289,6 +287,64 @@ it.each(["active leaf", "settings"] as const)(
   },
 );
 
+it.for(["caller deadline", "operation deadline", "abort"] as const)(
+  "withdraws a blocked writer after repair on %s",
+  async (change, { signal }) => {
+    await using fixture = await createRebuildingFixture();
+    const { scope, params } = fixture;
+    const cfg = {
+      ...fixture.context.getRuntimeConfig(),
+      timeouts: { "gateway.chat-history-wait": change === "operation deadline" ? 2000 : 10000 },
+    };
+    fixture.context.getRuntimeConfig = () => cfg;
+    if (change === "caller deadline") {
+      params.timeoutMs = 2000;
+    }
+    const hold = holdReconcileAck(observer, "plan-start", scope.sessionId);
+    fixture.markRebuilding();
+    const request = fixture.send();
+    let writer: ReturnType<typeof holdSessionWriter> | undefined;
+    try {
+      await withinTest(hold.paused, signal);
+      writer = holdSessionWriter(scope.storePath);
+      await withinTest(writer.entered, signal);
+      hold.release();
+      await withinTest(waitForSessionTranscriptIndexReconcile(fixture.databaseOptions), signal);
+      const pending = () => WRITER_QUEUES.get(scope.storePath)?.pending;
+      await vi.waitFor(() => expect(pending()).toHaveLength(1));
+      if (change === "abort") {
+        const stopped = await fixture.send("chat.abort", {
+          sessionKey: scope.sessionKey,
+          runId: params.idempotencyKey,
+        });
+        expect(stopped.mock.calls[0]?.[1]).toMatchObject({ aborted: true });
+      }
+      const response = await withTestTimeout(
+        request,
+        change === "abort" ? 1000 : 3000,
+        "send still blocked after repair",
+      );
+      if (change === "abort") {
+        expect(response.mock.calls[0]?.[1]).toMatchObject({
+          status: "timeout",
+          summary: "aborted",
+        });
+      } else {
+        expectRebuildingResponse(response);
+      }
+      expect(pending()).toHaveLength(0);
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    } finally {
+      observer.onTask = undefined;
+      hold.release();
+      writer?.release();
+      await writer?.finished;
+      await request;
+    }
+    await fixture.assertNoDispatch();
+  },
+);
+
 it.for(["branch", "settings", "session", "access", "abort", "caller deadline"] as const)(
   "does not dispatch after a change during history recovery: %s",
   async (change, { signal }) => {
@@ -351,7 +407,9 @@ it.for(["branch", "settings", "session", "access", "abort", "caller deadline"] a
         }
         const result = await withinTest(request, signal);
         expect(result.mock.calls[0]?.[1]).not.toMatchObject({ status: "started" });
-        expect(isSessionTranscriptIndexReconcileRunning(fixture.databaseOptions)).toBe(true);
+        expect(reconcile.isSessionTranscriptIndexReconcileRunning(fixture.databaseOptions)).toBe(
+          true,
+        );
       }
     } finally {
       observer.onTask = undefined;

@@ -323,6 +323,7 @@ export async function admitChatSend(
     return true;
   };
   let projectionFailure: unknown;
+  let assertRetryCurrent: (() => void) | undefined;
   const commitChatWorkAdmission = async (
     initialAcp: Awaited<ReturnType<typeof prepareChatSendAcpMetadata>> | null,
     preparedPlacement?: PreparedChatPlacement,
@@ -344,6 +345,7 @@ export async function admitChatSend(
       let pendingAcpRead: (() => ReturnType<typeof prepareChatSendAcpMetadata>) | undefined;
       using currentPhase = diagnostics?.scope("detail.admission.current_session");
       await withCurrentChatSendRetry(params, pendingAttemptId, (latestSession, comparison) => {
+        assertRetryCurrent?.();
         retryComparison = comparison;
         params.assertCurrent?.();
         const retainedRequestConflict = resolveChatSendRequestConflict(
@@ -539,8 +541,9 @@ export async function admitChatSend(
     releaseCapturedOperator = capturedOperator.release;
     const acp = await prepareChatSendAcpMetadata(params);
     admissionPhase?.mark("detail.admission.lifecycle_prepare");
-    const acquire = (onRecheck?: () => void) =>
+    const acquire = (signal?: AbortSignal) =>
       beginSessionEffect({
+        signal,
         producer: "chat-send",
         agentId,
         sourceInput: admittedRunAbort.entry?.input,
@@ -560,7 +563,7 @@ export async function admitChatSend(
           assertChatSendExclusiveAdmission(request, session);
         },
         revalidateAllowed: async () => {
-          onRecheck?.();
+          assertRetryCurrent?.();
           admissionPhase?.finish();
           using _ = diagnostics?.scope("detail.admission.revalidate");
           return await commitChatWorkAdmission(acp);
@@ -595,18 +598,18 @@ export async function admitChatSend(
       const deadline = AbortSignal.timeout(
         Math.min(remaining, resolveTimeoutMs("gateway.chat-history-wait", 3000, cfg)),
       );
+      const recovery = AbortSignal.any([signal, deadline]);
       try {
         await waitForSessionTranscriptProjection(
           { agentId, sessionKey, sessionId: backingSessionId, storePath: path },
-          AbortSignal.any([signal, deadline]),
+          recovery,
         );
       } catch {
         throw error;
       }
-      const assertRetryCurrent = () => {
+      assertRetryCurrent = () => {
         if (
-          deadline.aborted ||
-          signal.aborted ||
+          recovery.aborted ||
           Date.now() >= session.now + timeoutMs ||
           !isPendingReservationCurrent()
         ) {
@@ -615,7 +618,15 @@ export async function admitChatSend(
         params.assertCurrent?.();
       };
       assertRetryCurrent();
-      gatewayWorkAdmission = await acquire(assertRetryCurrent);
+      const acquisition = new AbortController();
+      const cancel = () => acquisition.abort(error);
+      recovery.addEventListener("abort", cancel, { once: true });
+      try {
+        gatewayWorkAdmission = await acquire(acquisition.signal);
+      } finally {
+        recovery.removeEventListener("abort", cancel);
+        assertRetryCurrent = undefined;
+      }
     }
     if (request.activeSteer && !capturedOperator.authority) {
       throw new Error("This input requires a current authenticated operator request.");
