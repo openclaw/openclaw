@@ -5,6 +5,7 @@ import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { projectEmbeddedMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import {
+  endsTurnWithFinalSend,
   isDeliveredMessageToolOnlySourceReplyResult,
   isDeliveredMessagingToolResult,
   readMessageToolSourceReplyText,
@@ -310,6 +311,22 @@ describe("isDeliveredMessagingToolResult", () => {
     const args = typeof routing === "string" ? { action: routing } : routing;
     expectMessagingDelivery({ result, args, ...extra }).toBe(expected);
   });
+});
+
+it.each([
+  ["dice", true],
+  ["react", false],
+] as const)("reads a delivered %s as the end of its turn: %s", (action, ended) => {
+  const call = { type: "toolCall", id: "call-1", name: "message", arguments: { action } };
+  const result = {
+    role: "toolResult" as const,
+    toolCallId: "call-1",
+    toolName: "message",
+    content: [{ type: "text" as const, text: "sent" }],
+    isError: false,
+    timestamp: 1,
+  };
+  expect(endsTurnWithFinalSend({ content: [call] }, [result])).toBe(ended);
 });
 
 describe("isDeliveredMessageToolOnlySourceReplyResult", () => {

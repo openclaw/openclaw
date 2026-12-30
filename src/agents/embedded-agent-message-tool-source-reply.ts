@@ -180,7 +180,6 @@ export function isDeliveredMessageToolOnlySourceReplyResult(params: {
   ) {
     return false;
   }
-  // A recorded current-source route is the producer's own delivery fact, not a name to re-derive.
   const sourceRouteReplyAction =
     confirmedCurrentSourceRoute ||
     (params.allowExplicitSourceRoute === true && isMessageToolSourceReplyActionName(args.action));
@@ -232,6 +231,7 @@ export function endsTurnWithFinalSend(
         args?.dryRun !== true &&
         args?.remove !== true &&
         (isMessageToolSourceReplyActionName(args?.action) ||
+          args?.action === "dice" ||
           (args?.final === true && args.emoji !== "")) &&
         resolveMessageToolSourceReplyFinal(args, true, {
           assistantMessage: assistant,
