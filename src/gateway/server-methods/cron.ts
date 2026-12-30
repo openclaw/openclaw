@@ -509,9 +509,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         (takingOwnership || Boolean(offerOwnerProfileId)) &&
         !canTakeCronJobOwnership(currentJob)
       ) {
-        throw new TypeError(
-          "This automation can't be handed over because it uses its owner's access. The new owner can choose Clone on the Automations page to make their own copy.",
-        );
+        throw new AutomationEditError("notTransferable");
       }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
       capture = keepsOwner ? undefined : resolveCronCreatorAuthorityCapture(creatorScope);

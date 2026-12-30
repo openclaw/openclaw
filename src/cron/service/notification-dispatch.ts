@@ -112,6 +112,7 @@ async function requestFailureRepair(
   const sessionKey = owner?.sessionKey?.trim();
   const cycle = failureAlertCycle(state, notification.job);
   let accepted = false;
+  let ownerTold = false;
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
     if (!notification.fallback) {
@@ -155,6 +156,9 @@ async function requestFailureRepair(
       onAccepted: () => {
         accepted = true;
       },
+      onOwnerTold: () => {
+        ownerTold = true;
+      },
       timeoutMs: state.deps.failureRepairTimeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS,
       agentId: owner?.agentId,
       sessionKey,
@@ -162,7 +166,11 @@ async function requestFailureRepair(
     })
     .then(async () => {
       if (notification.fallback) {
-        await recordFailureAlertOutcome(state, cycle, { delivered: true, status: "delivered" });
+        await recordFailureAlertOutcome(state, cycle, {
+          delivered: true,
+          status: "delivered",
+          ...(ownerTold ? { ownerTold } : {}),
+        });
       }
     })
     .catch(failed)

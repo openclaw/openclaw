@@ -62,6 +62,7 @@ import {
 import {
   type FailureAlertIncident,
   inFailureAlertCooldown,
+  OWNER_TOLD_SIGNATURE,
   renewalInCooldown,
   reserveRenewalNotice,
 } from "./failure-alert-state.js";
@@ -1147,6 +1148,14 @@ function maybeEmitFailureAlert(
     (!missingCreatorChannel || (alertConfig.mode === "announce" && !alertConfig.alternateRoute)) &&
     canRequestOwnerRepair(params.job, alertConfig, terminal);
   if (ownerConversation && ownerIncident && renewalInCooldown(prior, ownerIncident, now)) {
+    return;
+  }
+  if (
+    ownerConversation &&
+    consecutiveCount > 1 &&
+    prior?.signature?.split("~")[0] === OWNER_TOLD_SIGNATURE &&
+    inFailureAlertCooldown(now, params.job.state.lastFailureAlertAtMs, true, cooldownMs)
+  ) {
     return;
   }
   const repairPending = prior?.signature?.split("~")[0] === REPAIR_SIGNATURE;

@@ -19,6 +19,7 @@ import type { CronStreamExecMutation } from "../stream-exec-authority.js";
 import type {
   CronCompletionStatus,
   CronFailureNotificationDelivery,
+  CronFailureNotificationDetail,
   CronJobExecutionResult,
   CronResolvedDeliveryState,
   CronJob,
@@ -88,6 +89,7 @@ export type CronExternalStateChange =
   | {
       kind: "failure";
       error: string;
+      detail?: CronFailureNotificationDetail;
       statePatch: Partial<CronJob["state"]>;
       source?: CronExternalStreamSource;
     }
@@ -152,7 +154,7 @@ export type CronRuntimeMutationInputs = {
     notificationId: string | undefined;
     reserveRenewalAtMs?: number;
     outcome:
-      | CronFailureNotificationDelivery
+      | (CronFailureNotificationDelivery & { ownerTold?: true })
       | { rejectedRepairId: string }
       | { missedRenewalId: string };
   };

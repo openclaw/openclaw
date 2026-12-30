@@ -228,6 +228,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
     { name: "first refusal", status: "error", error: ROLE_REFUSAL, errors: 1, notice: true },
     { name: "repeated refusal", status: "error", error: ROLE_REFUSAL, errors: 2, notice: false },
+    { name: "unstarted error with an alert", status: "error", alertAt: runAtMs, notice: false },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
   ] as const)(
@@ -236,7 +237,10 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       const job = {
         ...createCompletionWebhookJob(),
         sessionKey: "agent:main:owner",
-        state: { consecutiveErrors: "errors" in admission ? admission.errors : 1 },
+        state: {
+          consecutiveErrors: "errors" in admission ? admission.errors : 1,
+          lastFailureAlertAtMs: "alertAt" in admission ? admission.alertAt : undefined,
+        },
       };
       const logger = { warn: vi.fn() };
       const evt = {

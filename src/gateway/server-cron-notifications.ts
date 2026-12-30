@@ -12,6 +12,7 @@ import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
 import {
@@ -135,6 +136,7 @@ async function runGatewayCronFailureRepair(
       throw new Error(`Cron failure repair was not accepted: ${accepted.error}`);
     }
     request.onAccepted?.();
+    const revision = resolveCronJobConfigRevision(job);
     const outcome = await withTimeout(
       receipt.settled,
       Math.max(1, deadlineAtMs - performance.now()),
@@ -149,6 +151,10 @@ async function runGatewayCronFailureRepair(
       (outcome.status === "failed" && !outcome.delivered)
     ) {
       throw new Error(`Cron failure repair did not run: ${outcome.error ?? outcome.status}`);
+    }
+    const current = context.cron.getJob(request.jobId);
+    if (outcome.delivered && current && resolveCronJobConfigRevision(current) === revision) {
+      request.onOwnerTold?.();
     }
   }, "cron:failure-repair");
 }
@@ -719,8 +725,10 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       (params.evt.status === "error" &&
         params.runNotStarted &&
         !(
-          (params.job.state.consecutiveErrors ?? 0) > 1 &&
-          readOperatorRefusalCause(params.evt.error)
+          ((params.job.state.consecutiveErrors ?? 0) > 1 &&
+            readOperatorRefusalCause(params.evt.error)) ||
+          (!renewal &&
+            (params.job.state.lastFailureAlertAtMs ?? 0) >= (params.evt.runAtMs ?? Infinity))
         )))
   ) {
     const job = params.job;

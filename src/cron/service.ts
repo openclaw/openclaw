@@ -36,7 +36,13 @@ import {
 } from "./service/store.js";
 import type { CronReauthorization } from "./store/job-mutations.types.js";
 import type { CronCreatorChannelCheck } from "./tools-allow.js";
-import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
+import type {
+  CronFailureNotificationDetail,
+  CronJob,
+  CronJobCreate,
+  CronJobPatch,
+  CronStoredJob,
+} from "./types.js";
 import type { DeferredHookWake } from "./wake-contract.js";
 
 export type { CronEvent } from "./types.js";
@@ -296,8 +302,9 @@ export class CronService implements CronServiceContract {
     error: string,
     statePatch: Partial<CronJob["state"]>,
     source?: { scheduleKey: string; identity: string },
+    detail?: CronFailureNotificationDetail,
   ): Promise<void> {
-    await streamOps.recordExternalFailure(this.state, id, error, statePatch, source);
+    await streamOps.recordExternalFailure(this.state, id, error, statePatch, source, detail);
   }
 
   async updateExternalState(

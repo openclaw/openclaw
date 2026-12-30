@@ -89,6 +89,44 @@ it.each([
   expect(budget).toBe(30_000 - elapsed);
 });
 
+it.each([
+  { delivered: true, changed: false, told: 1 },
+  { delivered: true, changed: true, told: 0 },
+  { delivered: false, changed: false, told: 0 },
+])("reports whether the repair left it to the owner", async ({ delivered, changed, told }) => {
+  const job = (message: string) => ({
+    id: "job-1",
+    name: "Report",
+    schedule: { kind: "every", everyMs: 60_000 },
+    payload: { kind: "agentTurn", message },
+    state: {},
+  });
+  let current = job("Old format");
+  mocks.enqueueSessionEventForHost.mockReturnValue({
+    accepted: Promise.resolve({ ok: true }),
+    settled: Promise.resolve().then(async () => {
+      await Promise.resolve();
+      if (changed) {
+        current = job("New format");
+      }
+      return { status: "completed", executionStarted: true, delivered };
+    }),
+    cancel: () => true,
+  });
+  const context = { cron: { getJob: () => current } } as unknown as GatewayRequestContext;
+  const onOwnerTold = vi.fn();
+  await createGatewayCronFailureRepair({}, () => context).runCronFailureRepair({
+    jobId: "job-1",
+    repairId: "repair-1",
+    onOwnerTold,
+    timeoutMs: 30_000,
+    agentId: "main",
+    sessionKey: "agent:main:owner",
+    message: "repair the failing cron",
+  });
+  expect(onOwnerTold).toHaveBeenCalledTimes(told);
+});
+
 it("hands the notice back when the owner turn failed before replying", async () => {
   mocks.enqueueSessionEventForHost.mockReturnValue({
     accepted: Promise.resolve({ ok: true }),

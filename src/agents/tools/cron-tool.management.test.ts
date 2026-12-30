@@ -272,6 +272,29 @@ it.each<
   );
 });
 
+it.each([true, false])("confirms a change unless it is a repair (repair=%s)", async (repair) => {
+  using _ = vi.spyOn(sessionNotice, "captureSessionGeneration").mockResolvedValue({
+    agentId: "main",
+    storePath: "/store",
+    sessionKey: "s",
+    sessionId: "id",
+    lifecycleRevision: null,
+  });
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValue({ status: "posted", delivered: false });
+  await withAdminTool(
+    "channel-owner",
+    undefined,
+    async (tool) => {
+      await tool.execute("update", { action: "update", jobId, job: { name: "Prices" } });
+    },
+    { name: "Competitor prices" },
+    { repairsAutomation: repair },
+  );
+  expect(post).toHaveBeenCalledTimes(repair ? 0 : 1);
+});
+
 it("tells the chat when it turns an automation off or deletes it", async () => {
   const generation = {
     agentId: "main",

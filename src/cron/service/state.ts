@@ -346,6 +346,7 @@ export type CronFailureRepairRequest = {
   jobId: string;
   repairId: string;
   onAccepted?: () => void;
+  onOwnerTold?: () => void;
   timeoutMs: number;
   agentId?: string;
   sessionKey: string;

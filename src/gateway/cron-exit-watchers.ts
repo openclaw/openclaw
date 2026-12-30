@@ -58,6 +58,7 @@ export type CronExitWatcherHandlers = {
   updateWatcherState?: (
     job: OnExitCronJob,
     patch: Pick<CronJob["state"], "lastError" | "consecutiveErrors">,
+    senderNotOwner?: boolean,
   ) => Promise<CronJob | void>;
   logger: Logger;
 };
@@ -189,13 +190,15 @@ export function createCronExitWatchers(
     const owns = () => active.get(job.id) === slot;
     const persistWatcherState = async (
       patch: Pick<CronJob["state"], "lastError" | "consecutiveErrors">,
+      senderNotOwner = false,
     ) => {
       const owner = handlers;
       if (!owner.updateWatcherState) {
         return;
       }
       try {
-        const updated = await settleOwnerCallback(owner.updateWatcherState(slot.job, patch));
+        const updated = await settleOwnerCallback(owner.updateWatcherState(slot.job, patch, senderNotOwner),
+        );
         if (owns() && updated && isWatchableExitJob(updated, handlers.getDefaultAgentId?.())) {
           slot.job = updated;
         }
@@ -229,10 +232,13 @@ export function createCronExitWatchers(
       }
       slot.consecutiveFailures += 1;
       const errorText = `${phase} failed: ${String(error)}`;
-      await persistWatcherState({
-        lastError: `cron on-exit watcher ${errorText}`,
-        consecutiveErrors: slot.consecutiveFailures,
-      });
+      await persistWatcherState(
+        {
+          lastError: `cron on-exit watcher ${errorText}`,
+          consecutiveErrors: slot.consecutiveFailures,
+        },
+        error instanceof CronHostRefusalError && error.senderNotOwner,
+      );
       if (!owns() || slot.cancelled) {
         return;
       }

@@ -375,6 +375,55 @@ describe("CronService failure alerts", () => {
       await runJob(job, 3, waiting);
     }));
 
+  it("tells a listed owner once when a watched command cannot start, also after a restart", () =>
+    withAlerts(async ({ cron, createService, sendCronFailureAlert, addJob }) => {
+      const job = await addJob("Garden watch", {
+        schedule: { kind: "on-exit", command: "true" },
+        payload: { kind: "command", argv: ["true"] },
+      });
+      const refuse = (service: typeof cron) =>
+        service.recordExternalFailure(job.id, "The watch did not start.", {}, undefined, {
+          kind: "sender-not-owner",
+        });
+      await refuse(cron);
+      await refuse(cron);
+      cron.stop();
+      const resumed = createService();
+      try {
+        await resumed.start();
+        await refuse(resumed);
+        expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+        expect(alertCallArg(sendCronFailureAlert)).toMatchObject({
+          target: "owner",
+          listedOwnerOnly: true,
+          payload: {
+            text: expect.stringMatching(
+              /"Garden watch"[^]*no longer a Gateway owner[^]*Add them back to commands\.ownerAllowFrom/,
+            ),
+          },
+        });
+        expect(resumed.getJob(job.id)?.enabled).toBe(true);
+      } finally {
+        resumed.stop();
+      }
+    }));
+
+  it.each([true, false])("sends one message per cause when the agent told the owner (%s)", (told) =>
+    withAlerts(async ({ addJob, runJob, runCronFailureRepair }) => {
+      runCronFailureRepair.mockImplementation(async (request) => {
+        if (told) {
+          request.onOwnerTold?.();
+        }
+      });
+      const job = await addJob("weekly report", { owner: { sessionKey: "agent:main:owner" } });
+      const failure = { status: "error", error: "Unknown report format" } as const;
+      await runJob(job, 0, failure);
+      expect(runCronFailureRepair).toHaveBeenCalledOnce();
+      await runJob(job, told ? 0 : 1, failure);
+      await runJob(job, 1, { status: "error", error: "Disk full" });
+    }),
+  );
+
   it("does not suggest signing in or rerunning an unrouted one-shot with revoked access", () =>
     withAlerts(
       async ({ cron, addJob, runJob, enqueueSessionEvent }) => {

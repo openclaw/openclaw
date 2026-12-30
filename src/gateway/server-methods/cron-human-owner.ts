@@ -24,7 +24,7 @@ import {
   currentOwnerDevicePrincipal,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
-import { CronPermissionRefusal } from "../operator-refusal.js";
+import { AutomationEditError, CronPermissionRefusal } from "../operator-refusal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
@@ -233,7 +233,7 @@ export async function prepareCronOwnerChange(
     return undefined;
   }
   if (client?.internal?.agentRuntimeIdentity) {
-    throw new TypeError("Change the human owner from the Automations page.");
+    throw new AutomationEditError("ownerOnPage");
   }
   const selection = await prepareUserProfileSelectionAuthority(patch.ownerProfileId);
   if (!selection) {
