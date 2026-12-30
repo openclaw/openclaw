@@ -1666,6 +1666,118 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
+  const googleQuota = { code: 429, status: "RESOURCE_EXHAUSTED" };
+  const googleUnavailable = { code: 503, status: "UNAVAILABLE" };
+  it.each(
+    [
+      { carrier: "error", shape: "direct" },
+      { carrier: "error", shape: "wrapped" },
+      { carrier: "body", shape: "direct" },
+      { carrier: "body", shape: "serialized" },
+      { carrier: "data", shape: "direct" },
+      { carrier: "data", shape: "serialized" },
+    ].flatMap((source) =>
+      [false, true].flatMap((projected) =>
+        [
+          { name: "stale Google diagnostic", label: googleQuota, wait: 2_000 },
+          {
+            name: "stale Google envelope",
+            envelope: googleQuota,
+            label: googleUnavailable,
+            wait: 2_000,
+          },
+          {
+            name: "stale Google envelope with a matching upstream attempt",
+            envelope: googleQuota,
+            label: googleUnavailable,
+            proxy: true,
+            wait: 2_000,
+          },
+          {
+            name: "stale Google carrier with a matching upstream attempt",
+            carrierLabel: googleQuota,
+            label: googleUnavailable,
+            proxy: true,
+            wait: 2_000,
+          },
+          {
+            name: "matching Google envelope and diagnostic",
+            envelope: googleUnavailable,
+            label: googleUnavailable,
+            wait: 75_000,
+          },
+          {
+            name: "selected upstream Google 429",
+            envelope: googleUnavailable,
+            carrierLabel: googleUnavailable,
+            label: googleQuota,
+            proxy: true,
+            wait: 75_000,
+          },
+          {
+            name: "application code in the envelope and diagnostic",
+            envelope: { code: 429, status: "APPLICATION_QUOTA" },
+            label: { code: 429, status: "APPLICATION_QUOTA" },
+            wait: 75_000,
+          },
+          { name: "unqualified application code", label: { code: 429 }, wait: 75_000 },
+          {
+            name: "inconsistent Google pair",
+            label: { code: 429, status: "UNAVAILABLE" },
+            wait: 75_000,
+          },
+          {
+            name: "gRPC quota code",
+            label: { code: 8, status: "RESOURCE_EXHAUSTED" },
+            wait: 75_000,
+          },
+        ].map((test) => Object.assign({ ...source, projected }, test)),
+      ),
+    ),
+  )(
+    "paces the sole primary Google SDK response ($name, response.$carrier $shape, projected $projected)",
+    async ({ carrier, shape, projected, label, envelope, carrierLabel, proxy, wait }) => {
+      const message = "Provider temporarily unavailable";
+      const diagnostic = {
+        ...label,
+        message,
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+      };
+      const payload = proxy
+        ? { ...carrierLabel, attempts: [{ ...label, details: { error: diagnostic } }] }
+        : diagnostic;
+      // Keep the carrier's status on the primary record even when it wraps an attempt.
+      const responseBody = shape === "direct" || proxy ? payload : { error: payload };
+      const error = Object.assign(new Error(message), {
+        status: 503,
+        headers: { "retry-after": "2" },
+        response: {
+          ...(envelope ?? { status: 503 }),
+          [carrier]: shape === "serialized" ? JSON.stringify(responseBody) : responseBody,
+        },
+      });
+      const projection = projected ? projectProviderError(error) : undefined;
+      const fixture = await recoverAfterTransportDrop({
+        ...(projection
+          ? { assistant: buildEmbeddedRunnerAssistant(projection) }
+          : promptError(error)),
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxRetries: 1,
+        providerRetryMaxDelayMs: 80_000,
+      });
+      expect(fixture.recovery.action).toBe("retry");
+      if (projection) {
+        await expect(fixture.recover()).resolves.toMatchObject({ action: "proceed" });
+        expect.soft(projection.retryAfterMs).toBe(wait);
+        expect(projection.errorBody).toContain('"retryDelay":"75s"');
+      } else {
+        await expect(fixture.recover()).rejects.toBe(error);
+      }
+      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(wait, undefined);
+    },
+  );
+
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   const shortWait = { "retry-after": "2" };
   const rejectedBatch = JSON.stringify([

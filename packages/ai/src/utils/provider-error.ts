@@ -176,7 +176,7 @@ export function providerTimingBody(snapshot: unknown): {
     primaryFromResponse &&
     activeHttpStatus !== undefined &&
     [response, preview, selectedAttempt ? undefined : record].some((carrier) =>
-      httpTimingStatusesConflict(activeHttpStatus, httpTimingStatus(carrier)),
+      httpTimingStatusesConflict(activeHttpStatus, httpDiagnosticTimingStatus(carrier)),
     )
   ) {
     // The SDK can preserve a previous response here even when it is the only body available.
