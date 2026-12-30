@@ -778,6 +778,8 @@ export async function runAcpHarnessAttempt(params: {
   let loopback: ToolLoopback | undefined;
   let excludedTools: readonly string[] | undefined;
   let lastToolError: EmbeddedRunAttemptResult["lastToolError"];
+  let paused = false;
+  let repliedAfterPause = false;
   const closeLoopback = () => {
     const owned = loopback;
     loopback = undefined;
@@ -990,6 +992,9 @@ export async function runAcpHarnessAttempt(params: {
       loopback = await input.hostCapabilities.openToolLoopback?.({
         ...(contained && { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS }),
         ...(excludedTools && { excludedTools }),
+        onPause: () => {
+          paused = true;
+        },
       });
       assertActive();
       mcpServers = loopback
@@ -1974,6 +1979,7 @@ export async function runAcpHarnessAttempt(params: {
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             if (event.text.trim()) {
+              repliedAfterPause ||= paused;
               segmentFirstAt = segmentFirstAt < 0 ? toolStarts : segmentFirstAt;
               segmentLastAt = toolStarts;
             }
@@ -2434,7 +2440,9 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
     ...deliveredFacts,
-    ...(lastToolError && { lastToolError, yieldAcknowledgment: undefined }),
+    ...(lastToolError && { lastToolError }),
+    ...(toolFacts?.yieldDetected &&
+      (repliedAfterPause || lastToolError) && { yieldKeepsReply: true }),
     cloudCodeAssistFormatError: false,
     replayMetadata: {
       hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,

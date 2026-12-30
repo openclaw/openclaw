@@ -732,10 +732,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     openToolLoopback: async (requested) => {
       assertActive();
-      const { hostOwnedTools, excludedTools } = requested ?? {};
+      const { hostOwnedTools, excludedTools, onPause } = requested ?? {};
       const options = {
         hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
         excludedTools: excludedTools && [...excludedTools],
+        onPause,
       };
       if (denyToolCalls || requiredWorkspace) {
         return undefined;

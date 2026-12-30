@@ -97,7 +97,6 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
     sourceReplyDelivered?: true;
     didDeliverSourceReplyViaMessageTool?: true;
     yieldDetected?: true;
-    yieldKeepsReply?: true;
     yieldAcknowledgment?: string;
     yieldMessageWaitRegistered?: boolean;
   };
@@ -105,6 +104,7 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
 export type HarnessToolLoopbackOptions = Readonly<{
   hostOwnedTools?: readonly string[];
   excludedTools?: readonly string[];
+  onPause?: () => void;
 }>;
 
 /** Narrows the turn's admitted tools to plugin tools or the built-in scheduler tool. */
@@ -147,7 +147,7 @@ export async function openHarnessToolLoopback(params: {
   options?: HarnessToolLoopbackOptions;
 }): Promise<HarnessToolLoopback | undefined> {
   const { attempt, assertActive } = params;
-  const { hostOwnedTools, excludedTools } = params.options ?? {};
+  const { hostOwnedTools, excludedTools, onPause } = params.options ?? {};
   const agentId = attempt.agentId?.trim();
   if (
     attempt.disableTools === true ||
@@ -427,13 +427,15 @@ export async function openHarnessToolLoopback(params: {
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
       captureKey,
-      onPause: (_message, acknowledgment, messageWaitRegistered) => {
-        facts.yieldDetected = true;
-        facts.yieldKeepsReply = true;
-        facts.yieldAcknowledgment = acknowledgment;
-        facts.yieldMessageWaitRegistered ??= messageWaitRegistered;
-        listYieldAwaitableExecs(chat).forEach((exec) => awaitedExecs.add(exec));
-      },
+      onPause:
+        onPause &&
+        ((_message, acknowledgment, messageWaitRegistered) => {
+          facts.yieldDetected = true;
+          facts.yieldAcknowledgment = acknowledgment;
+          facts.yieldMessageWaitRegistered ??= messageWaitRegistered;
+          listYieldAwaitableExecs(chat).forEach((exec) => awaitedExecs.add(exec));
+          onPause();
+        }),
       onRequestStart: () => (possibleSends += 1),
       onRequestClassified: settle,
       onToolCallStart: ({ toolName }) => {
@@ -530,7 +532,6 @@ export async function openHarnessToolLoopback(params: {
             }
             if (facts.yieldDetected && (await nothingLeftToResumeThePause())) {
               delete facts.yieldDetected;
-              delete facts.yieldKeepsReply;
               delete facts.yieldAcknowledgment;
             }
           } finally {

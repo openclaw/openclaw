@@ -35,6 +35,8 @@ A harness runs a prepared attempt. It does not pick providers, replace channel d
 | `toolNames`       | Names the agent can call on that server. With [Tool Search](/tools/tool-search) on, the Tool Search controls plus direct tools. | Matching native permission titles                                             |
 | `targetToolNames` | Optional. The authorized tools that the controls reach.                                                                         | Checking tool restrictions and availability, such as whether `message` exists |
 
+To let the agent pause with `sessions_yield`, pass `onPause` and copy the pause facts from `close()` into the attempt result. If the agent can write after the pause, also set `yieldKeepsReply` when it did. Without `onPause`, the tool reports that pausing is unsupported.
+
 ### Prepared web search policy
 
 Attempts and V2 side questions can receive `params.preparedWebSearchPolicy` with `allowed`, `persistentAllowed`, `modelRef`, and `requesterFacts`. Use it instead of reading session policy yourself, and still apply turn-specific tool restrictions. Side-question builders must forward it unchanged.

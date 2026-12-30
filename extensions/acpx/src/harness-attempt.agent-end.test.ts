@@ -1033,7 +1033,7 @@ it("re-attaches the session with each turn's own bearer before the prompt", asyn
     bearer("Bearer b2"),
     "prompt",
   ]);
-  expect(toolsMock.open).toHaveBeenCalledWith({});
+  expect(toolsMock.open).toHaveBeenCalledWith({ onPause: expect.any(Function) });
 });
 
 it("applies model and thinking controls before re-attaching with the turn's tool bearer", async () => {
@@ -1228,15 +1228,23 @@ it("reports the message tool's delivery facts in the attempt result", async () =
 it.each([
   {
     label: "keeps an answer followed by another tool call",
+    before: "Checking the build.",
     text: "The dev server is up at http://localhost:5173.",
     lastTool: "completed",
+    keepsReply: true,
   },
-  { label: "adds no failure text to a silent pause", text: "", lastTool: "failed" },
-])("announces a paused run once, never cancels it and $label", async ({ text, lastTool }) => {
+  {
+    label: "leaves text before the pause as narration",
+    before: "Checking the build.",
+    text: "",
+    lastTool: "completed",
+  },
+  { label: "adds no failure text to a silent pause", before: "", text: "", lastTool: "failed" },
+])("announces a paused run once, never cancels it and $label", async (testCase) => {
+  const { before, text, lastTool, keepsReply } = testCase;
   toolsMock.close.mockResolvedValue({
     ...(await loopback().close()),
     yieldDetected: true,
-    yieldKeepsReply: true,
     yieldAcknowledgment: "Waiting for the build.",
   });
   const onAgentEvent = vi.fn();
@@ -1250,6 +1258,8 @@ it.each([
     await onPromptStarted?.({ authoritative: true });
     expect(starts()).toBe(1);
     await onPromptStarted?.({ authoritative: true });
+    await onOutputEvent?.({ type: "text_delta", text: before });
+    toolsMock.open.mock.calls[0]?.[0].onPause();
     await onOutputEvent?.({
       type: "tool_call",
       toolCallId: "yield",
@@ -1263,11 +1273,11 @@ it.each([
   const result = await runToolsTurn(makeInput({ onAgentEvent }));
   expect(result).toMatchObject({
     terminal: { kind: "ok" },
-    assistantTexts: text ? [text] : [],
+    assistantTexts: text || before ? [text || before] : [],
     yieldDetected: true,
-    yieldKeepsReply: true,
     yieldAcknowledgment: "Waiting for the build.",
   });
+  expect(result.yieldKeepsReply).toBe(keepsReply);
   expect(promptSignal?.aborted).toBe(false);
   expect(starts()).toBe(1);
 });
@@ -2686,17 +2696,17 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     toolsMock.close.mockResolvedValue({
       ...(await loopback().close()),
       yieldDetected: true,
-      yieldKeepsReply: true,
       yieldAcknowledgment: "Waiting for the helper.",
     });
     const result = await runDeniedTurn(withTools(), toolsRuntime());
     expect(result).toMatchObject({
       terminal: { kind: "ok" },
       yieldDetected: true,
+      yieldKeepsReply: true,
+      yieldAcknowledgment: "Waiting for the helper.",
       assistantTexts: [],
       lastToolError: { toolName: "Fixture ACP action without permission", executionStarted: false },
     });
-    expect(result.yieldAcknowledgment).toBeUndefined();
   });
 });
 
@@ -2854,6 +2864,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
     });
     expect(toolsMock.open).toHaveBeenCalledWith({
       hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"],
+      onPause: expect.any(Function),
     });
     expect(decisions).toEqual([
       { outcome: "selected", optionId: "reject" },

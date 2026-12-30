@@ -491,13 +491,15 @@ describe("openHarnessToolLoopback", () => {
     expect(await loopback.close()).toBe(facts);
   });
 
-  it("returns an accepted pause without ending the turn itself", async () => {
-    const { loopback, capture } = await open();
+  it("accepts a pause only for a harness that handles it, without ending the turn", async () => {
+    expect((await open()).capture.onPause).toBeUndefined();
+    const onPause = vi.fn();
+    const { loopback, capture } = await open({ onPause });
     await capture.onPause?.("Turn yielded.", "Waiting for the build.");
+    expect(onPause).toHaveBeenCalledOnce();
     expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
     expect(await loopback.close()).toMatchObject({
       yieldDetected: true,
-      yieldKeepsReply: true,
       yieldAcknowledgment: "Waiting for the build.",
     });
   });
@@ -510,7 +512,7 @@ describe("openHarnessToolLoopback", () => {
     { label: "collected before a message wait", collect: true, messageWait: true, paused: true },
   ] as const)("closes a pause whose command was $label", async (testCase) => {
     const { collect, paused } = testCase;
-    const { loopback, capture } = await open();
+    const { loopback, capture } = await open({ onPause: () => {} });
     const exec = createProcessSessionFixture({ id: "build", backgrounded: true });
     Object.assign(exec, {
       agentId: "main",
@@ -531,7 +533,6 @@ describe("openHarnessToolLoopback", () => {
     }
     const facts = await loopback.close();
     expect(facts.yieldDetected).toBe(paused);
-    expect(facts.yieldKeepsReply).toBe(paused);
     expect(facts.yieldMessageWaitRegistered).toBe(testCase.messageWait);
     expect(facts.yieldAcknowledgment).toBe(paused && "Waiting for the build.");
   });
