@@ -151,15 +151,40 @@ export function createResponsesTerminalController(params: {
     ReturnType<typeof createResponsesToolCallTracker<ResponsesToolCallState & { block: ToolCall }>>,
     "resolve" | "values" | "hasActive"
   >;
-  getLastTextBlock: () => TextBlockReference | null;
-  setLastTextBlock: (block: TextBlockReference | null) => void;
 }) {
   const { output, stream, model, options } = params;
   const blocks = output.content;
   const pendingReasoning = new Set<number>();
   const completedText = new Map<number, ResponsesMessageText>();
-  const recordCompletedText = (index: number, text: ResponsesMessageText) => {
-    completedText.set(index, text);
+  const textOutput = {
+    last: null as TextBlockReference | null,
+    extension(
+      previous: TextBlockReference | null,
+      next: ResponsesMessageText,
+      phase: TextBlockReference["phase"],
+    ) {
+      if (!previous) {
+        return undefined;
+      }
+      const collapse = resolveResponsesMessageSnapshotCollapse({
+        prior: { text: previous.rendered.prose, phase: previous.phase },
+        nextText: next.prose,
+        nextPhase: phase,
+      });
+      return collapse.kind === "extend"
+        ? extendResponsesMessageText(next, previous.rendered)
+        : undefined;
+    },
+    finish(ref: TextBlockReference) {
+      textOutput.last = ref;
+      completedText.set(ref.index, ref.rendered);
+      stream.push({
+        type: "text_end",
+        contentIndex: ref.index,
+        content: ref.rendered.text,
+        partial: output,
+      });
+    },
   };
   const deferredToolCompletions: Extract<AssistantMessageEvent, { type: "toolcall_end" }>[] = [];
   const recordPendingReasoning = (contentIndex: number) => {
@@ -216,13 +241,14 @@ export function createResponsesTerminalController(params: {
       return undefined;
     }
     const phase = item.phase ?? undefined;
+    let accepted: TextBlockReference;
     if (started && contentIndex !== undefined) {
       const previousText = started.text;
       started.text = text;
       started.textSignature = preserveSignature
         ? withResponsesTextSources(started.textSignature, rendered)
         : responsesTextSignature(item.id, phase, rendered);
-      params.setLastTextBlock({ block: started, index: contentIndex, phase, rendered });
+      accepted = { block: started, index: contentIndex, phase, rendered };
       if (text.startsWith(previousText)) {
         const delta = text.slice(previousText.length);
         if (delta) {
@@ -230,19 +256,15 @@ export function createResponsesTerminalController(params: {
         }
       }
     } else {
-      const previous = params.getLastTextBlock();
-      const collapse = resolveResponsesMessageSnapshotCollapse({
-        prior: previous && { text: previous.rendered.prose, phase: previous.phase },
-        nextText: rendered.prose,
-        nextPhase: phase,
-      });
-      if (collapse.kind === "extend" && previous) {
-        rendered = extendResponsesMessageText(rendered, previous.rendered);
+      const previous = textOutput.last;
+      const extended = textOutput.extension(previous, rendered, phase);
+      if (extended && previous) {
+        rendered = extended;
+        accepted = previous;
         text = rendered.text;
         previous.rendered = rendered;
         previous.block.text = text;
         previous.block.textSignature = responsesTextSignature(item.id, phase, rendered);
-        contentIndex = previous.index;
       } else {
         const newBlock: TextContent = {
           type: "text",
@@ -251,13 +273,12 @@ export function createResponsesTerminalController(params: {
         };
         blocks.push(newBlock);
         contentIndex = blocks.length - 1;
-        params.setLastTextBlock({ block: newBlock, index: contentIndex, phase, rendered });
+        accepted = { block: newBlock, index: contentIndex, phase, rendered };
         stream.push({ type: "text_start", contentIndex, partial: output });
       }
     }
-    recordCompletedText(contentIndex, rendered);
-    stream.push({ type: "text_end", contentIndex, content: text, partial: output });
-    return contentIndex;
+    textOutput.finish(accepted);
+    return accepted.index;
   };
   const emitToolCallCompletion = (
     item: { type: "function_call"; id?: string; call_id?: string },
@@ -337,7 +358,7 @@ export function createResponsesTerminalController(params: {
               previous,
             );
             if (rendered.text !== block.text) {
-              const cursor = params.getLastTextBlock();
+              const cursor = textOutput.last;
               appendText(
                 item,
                 tracked.contentIndex,
@@ -345,7 +366,7 @@ export function createResponsesTerminalController(params: {
                 tracked.completedProse !== previous.prose,
               );
               if (cursor?.index !== tracked.contentIndex) {
-                params.setLastTextBlock(cursor);
+                textOutput.last = cursor;
               }
             }
           }
@@ -361,7 +382,7 @@ export function createResponsesTerminalController(params: {
           params.outputs.set(item, appendedIndex, terminalIndex, true, rendered.prose);
         }
       } else {
-        params.setLastTextBlock(null);
+        textOutput.last = null;
         if (completeToolCall && item.type === "function_call") {
           if (params.outputs.get(item, terminalIndex)?.completed) {
             continue;
@@ -492,7 +513,7 @@ export function createResponsesTerminalController(params: {
     finalizeFailedResponse: finalizeTerminalFacts,
     recordIncompleteToolCall,
     recoverTerminalOutput,
-    recordCompletedText,
+    textOutput,
     emitToolCallCompletion,
     recordPendingReasoning,
     releaseDeferredToolCompletions,

@@ -6,8 +6,7 @@ import {
 import {
   type AssistantTextSlice,
   copyAssistantEventTimes,
-  prepareAssistantTextProjection,
-  updateAssistantTextPrefix,
+  assistantTextProjection,
 } from "@openclaw/llm-core/event-stream";
 import {
   getRuntimeContextDataRanges,
@@ -233,57 +232,60 @@ function replacementWidth(
   };
 }
 
-function rewrittenPrefixLength(
+function* projectPrefixMatches(
+  prefix: QueuedPrefix,
   text: string,
-  length: number,
   from: string | RegExp,
   to: string,
-  context?: string,
-  sourceStart = 0,
-  reconstructed = false,
-) {
+): Generator<RegExpIndicesArray> {
+  const { length, sourceStart = 0, standalone, reconstructed } = prefix;
   const initial =
     typeof from === "string"
       ? undefined
-      : replacementOffsets(context ?? text.slice(0, length), from);
+      : replacementOffsets(standalone ?? text.slice(0, length), from);
   let cursor = 0;
   let retained = 0;
+  let boundary: number | undefined;
   for (const spans of replacementOffsets(text, from)) {
+    yield spans;
+    if (boundary !== undefined) {
+      continue;
+    }
     const whole = spans[0];
     if (!whole) {
-      return retained;
+      boundary = retained;
+      continue;
     }
     const [start, end] = whole;
     if (start > length || (start === length && end > start)) {
-      break;
+      boundary = retained + length - cursor;
+      continue;
     }
     retained += start - cursor;
-    const standalone = initial?.next();
+    const match = initial?.next();
     if (start < sourceStart && end <= sourceStart) {
       const width = replacementWidth(spans, spans, text, text.length, to);
       if (reconstructed && length < text.length && width.unresolvedSubstitution) {
-        return 0;
+        boundary = 0;
       }
       retained += width.retained;
-      cursor = end;
-      continue;
-    }
-    if (standalone?.done || (standalone ? standalone.value[0]?.[0] !== start : end > length)) {
+    } else if (match?.done || (match ? match.value[0]?.[0] !== start : end > length)) {
       const { copied } = replacementWidth(spans, spans, text, text.length, to);
-      return retained + Math.min(copied ?? 0, length - start);
+      boundary = retained + Math.min(copied ?? 0, length - start);
+    } else {
+      const prefixSpans = match?.value ?? spans;
+      const width = replacementWidth(spans, prefixSpans, text, length, to);
+      if (width.partial && reconstructed) {
+        boundary = retained;
+      }
+      retained += width.retained;
+      if (width.partial || end > length || prefixSpans[0]?.[1] !== end) {
+        boundary ??= retained;
+      }
     }
-    const prefixSpans = standalone?.value ?? spans;
     cursor = end;
-    const width = replacementWidth(spans, prefixSpans, text, length, to);
-    if (width.partial) {
-      return reconstructed ? retained : retained + width.retained;
-    }
-    retained += width.retained;
-    if (end > length || prefixSpans[0]?.[1] !== end) {
-      return retained;
-    }
   }
-  return retained + length - cursor;
+  prefix.length = boundary ?? retained + length - cursor;
 }
 
 type ProjectedSlice = AssistantTextSlice & { offset?: number; generated?: number[] };
@@ -308,6 +310,7 @@ function projectSlices(
   to: string,
   side: 0 | 1,
   step = 0,
+  matches = replacementOffsets(text, from),
 ) {
   const slices: ProjectedSlice[] = [];
   let matchStart = 0;
@@ -433,7 +436,7 @@ function projectSlices(
   const substitution = to.includes("$");
   let cursor = 0;
   let shift = 0;
-  for (const spans of replacementOffsets(text, from)) {
+  for (const spans of matches) {
     const match = spans[0];
     if (!match) {
       continue;
@@ -502,6 +505,7 @@ function mapSourceRange(
   from: string | RegExp,
   to: string,
   side: 0 | 1,
+  matches?: Generator<RegExpIndicesArray>,
 ) {
   const start = range.sourceStart ?? 0;
   const input = range.slices ?? [
@@ -509,7 +513,7 @@ function mapSourceRange(
     { end: text.length, owner: 1, offset: start },
   ];
   range.step = (range.step ?? 0) + 1;
-  range.slices = projectSlices(input, text, from, to, side, range.step);
+  range.slices = projectSlices(input, text, from, to, side, range.step, matches);
   range.sourceStart = range.slices[0]?.owner === 0 ? range.slices[0].end : 0;
 }
 
@@ -532,16 +536,14 @@ export function applyPluginTextReplacements(
     if (queuedPrefix?.arrivals) {
       queuedPrefix.arrivals = projectSlices(queuedPrefix.arrivals, next, from, to, 1);
     } else if (queuedPrefix?.length) {
-      queuedPrefix.length = rewrittenPrefixLength(
+      mapSourceRange(
+        queuedPrefix,
         next,
-        queuedPrefix.length,
         from,
         to,
-        queuedPrefix.standalone,
-        queuedPrefix.sourceStart,
-        queuedPrefix.reconstructed,
+        1,
+        projectPrefixMatches(queuedPrefix, next, from, to),
       );
-      mapSourceRange(queuedPrefix, next, from, to, 1);
     }
     if (independent && queuedPrefix?.standalone !== undefined) {
       const step = independent[index++]!;
@@ -709,38 +711,25 @@ function transformAssistantEventText(
   const next = { ...event };
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
-    const timing = prepareAssistantTextProjection(next, observeTiming, (original) => {
+    const timing = assistantTextProjection(next, observeTiming, (original) => {
       const saved = copyLayers(layers);
       return () => transformAssistantEventText(original, saved, true);
     });
-    const length = timing?.firstTextLength;
-    const prefix: QueuedPrefix | undefined = length !== undefined ? { length } : undefined;
-    if (prefix && timing?.textAppends) {
-      const ends: number[] = [];
-      for (
-        let part: typeof timing.textAppends | undefined = timing.textAppends;
-        part;
-        part = part.previous
-      ) {
-        ends.push(part.end);
-      }
-      prefix.arrivals = ends.toReversed().map((end, owner) => ({ end, owner }));
-    }
+    const length = timing?.length;
+    const prefix: QueuedPrefix | undefined =
+      length === undefined ? undefined : { length, arrivals: timing?.arrivals };
     const source = next.delta;
     const initial =
-      (observeTiming || timing?.trackTextAppends === true) &&
-      length !== undefined &&
-      length < source.length
+      timing?.detailed && length !== undefined && length < source.length
         ? copyLayers(layers)
         : undefined;
     const rewritten = applyLayers(source, layers, prefix);
     next.delta = rewritten;
     if (rewritten === "") {
-      updateAssistantTextPrefix(next, 0);
-    } else if (prefix) {
+      timing?.finish(0);
+    } else if (timing && prefix) {
       const arrivals = prefix.arrivals;
-      updateAssistantTextPrefix(
-        next,
+      timing.finish(
         prefix.length,
         arrivals,
         initial

@@ -41,18 +41,14 @@ export type PlainTextToolCallMessageNormalization =
   | (PlainTextToolCallMessageProjection & { kind: "promoted" | "scrubbed" })
   | undefined;
 
-type QueueTiming =
-  | ((group: object, source: object, start: number, end: number) => void)
-  | { record(group: object, source: object, start: number, end: number): void };
+type QueuedEventTiming = {
+  append(source: Record<string, unknown>, merged: Record<string, unknown>): void;
+  project(target: Record<string, unknown>): void;
+};
 
 export type PlainTextToolCallStreamNormalizerOptions = {
-  resolveQueueToolTiming?: () => QueueTiming | undefined;
-  projectEventTiming?: (
-    source: object,
-    target: Record<string, unknown>,
-    replayed: boolean,
-    queued?: { last: object; observed?: boolean },
-  ) => void;
+  captureQueuedEvent?: (source: Record<string, unknown>) => QueuedEventTiming;
+  projectEventTiming?: (source: object, target: Record<string, unknown>, replayed: boolean) => void;
   createPromotedToolCallEvents(message: Record<string, unknown>): Iterable<unknown>;
   matcher: PlainTextToolCallNameMatcher;
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver;
@@ -492,17 +488,8 @@ export async function* normalizePlainTextToolCallStreamEvents(
     const projected = projectEventIndex(record, projection);
     return projected ? { ...projected, partial: projection.message } : undefined;
   };
-  const auxiliarySources = options.projectEventTiming
-    ? new WeakMap<
-        object,
-        {
-          first: Record<string, unknown>;
-          last: object;
-          observed: boolean;
-          visible?: boolean;
-          queue?: QueueTiming;
-        }
-      >()
+  const auxiliarySources = options.captureQueuedEvent
+    ? new WeakMap<object, QueuedEventTiming>()
     : undefined;
   const projectPendingAuxEvent = (
     event: Record<string, unknown>,
@@ -664,7 +651,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
     if (record && projectionSource && record !== projectionSource) {
       const original = auxiliarySources?.get(record);
       if (original) {
-        options.projectEventTiming?.(original.first, record, false, original);
+        original.project(record);
       } else {
         options.projectEventTiming?.(projectionSource, record, replayed);
       }
@@ -1181,57 +1168,14 @@ export async function* normalizePlainTextToolCallStreamEvents(
       continue;
     }
     queuePendingEvent(pending, record);
-    if (auxiliarySources && projectionSource) {
-      const tail = pending.entries.at(-1);
-      if (tail) {
-        let timing = auxiliarySources.get(tail);
-        if (!timing) {
-          const queue = options.resolveQueueToolTiming?.();
-          timing = {
-            first: projectionSource,
-            last: projectionSource,
-            queue,
-            observed: typeof queue === "function",
-          };
-          auxiliarySources.set(tail, timing);
-        } else {
-          timing.last = projectionSource;
-        }
-        if (
-          !timing.visible &&
-          (record.type === "toolcall_delta" || record.type === "thinking_delta") &&
-          typeof record.delta === "string" &&
-          typeof tail.delta === "string"
-        ) {
-          if (
-            !timing.observed &&
-            timing.visible === undefined &&
-            Boolean(timing.first.buffered) !== Boolean(projectionSource.buffered)
-          ) {
-            const priorLength = tail.delta.length - record.delta.length;
-            timing.visible = /\S/u.test(tail.delta.slice(0, priorLength));
-          }
-          if ((timing.observed || timing.visible === false) && record.delta.trim()) {
-            timing.first = projectionSource;
-            timing.visible = true;
-          }
-        }
-        if (
-          timing.queue &&
-          (record.type === "toolcall_delta" || record.type === "thinking_delta") &&
-          typeof record.delta === "string" &&
-          record.delta &&
-          typeof tail.delta === "string"
-        ) {
-          const end = tail.delta.length;
-          const start = end - record.delta.length;
-          if (typeof timing.queue === "object") {
-            timing.queue.record(timing, projectionSource, start, end);
-          } else if (record.type === "toolcall_delta") {
-            timing.queue(timing, projectionSource, start, end);
-          }
-        }
+    const tail = pending.entries.at(-1);
+    if (auxiliarySources && tail && projectionSource) {
+      let timing = auxiliarySources.get(tail);
+      if (!timing && options.captureQueuedEvent) {
+        timing = options.captureQueuedEvent(projectionSource);
+        auxiliarySources.set(tail, timing);
       }
+      timing?.append(projectionSource, tail);
     }
     if (pending.entryBytes <= MAX_PAYLOAD_BYTES && pending.entries.length <= MAX_PENDING_EVENTS) {
       continue;
