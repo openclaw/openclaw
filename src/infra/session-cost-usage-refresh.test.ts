@@ -1251,9 +1251,11 @@ test.for(["pending", "running"] as const)(
     if (phase === "pending") {
       await tick(29_999, 1);
       await tick(1, 2);
+    } else {
+      await tick(1, 3);
     }
     expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toEqual(
-      phase === "running" ? [[logical], [other]] : [[other], [logical]],
+      phase === "running" ? [[logical], [other], [logical]] : [[other], [logical]],
     );
   },
 );
@@ -1302,26 +1304,94 @@ async function writeUsageSession(agentId: string) {
     sessionKey: `agent:${agentId}:dashboard:shared-id`,
   };
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
-  await persistSessionTranscriptTurn(target, {
-    config,
-    updateMode: "none",
-    messages: [
-      {
-        now,
-        message: {
-          role: "assistant",
-          timestamp: now,
-          provider: "fixture",
-          model: "test",
-          content: [{ type: "text", text: "Sample" }],
-          usage: { input: 10, output: 0, totalTokens: 10 },
+  const append = (timestamp: number) =>
+    persistSessionTranscriptTurn(target, {
+      config,
+      updateMode: "none",
+      messages: [
+        {
+          now: timestamp,
+          message: {
+            role: "assistant",
+            timestamp,
+            provider: "fixture",
+            model: "test",
+            content: [{ type: "text", text: "Sample" }],
+            usage: { input: 10, output: 0, totalTokens: 10 },
+          },
         },
-      },
-    ],
-  });
+      ],
+    });
 
-  return { logical, physical, storePath, target, now };
+  await append(now);
+  return { logical, physical, storePath, target, now, append };
 }
+
+it.for(["missed", "notified"] as const)(
+  "repairs a SQLite append after the worker commits its rollup (%s)",
+  async (mode, { signal }) => {
+    await withRefreshFixture(
+      async ({ agentId, request, event, read, refresh, scope, newScope }) => {
+        const { logical, physical, storePath, append } = await writeUsageSession(agentId);
+        const actual = await useRealRefresh();
+        const committed = event();
+        const settle = event();
+        refresh.mockImplementationOnce(async (batch) => {
+          const result = await actual(batch);
+          committed.resolve();
+          await settle.promise;
+          return result;
+        });
+        vi.useFakeTimers();
+        request({ storePath, sessionFiles: [logical], coalesce: true });
+        await tick(30_000, 1);
+        await withinTest(committed.promise, signal);
+
+        const db = openOpenClawAgentDatabase({ agentId }).db;
+        db.exec(`CREATE TRIGGER usage_write_failure BEFORE INSERT ON session_usage_quarters
+        BEGIN SELECT RAISE(ABORT, 'usage test failure'); END`);
+        try {
+          await append(Date.now());
+        } finally {
+          db.exec("DROP TRIGGER usage_write_failure");
+        }
+
+        const reading = mode === "missed" ? read(physical) : undefined;
+        for (const file of [physical, logical]) {
+          const report = await newScope().track(() =>
+            readSession(agentId, file, { maxPublicationWaitMs: 0 }),
+          );
+          expect(report).toMatchObject({
+            cacheStatus: { status: "refreshing", staleFiles: 1 },
+            summaries: [{ totalTokens: 10 }],
+          });
+        }
+        await tick(0, 1);
+        if (mode === "notified") {
+          request({ storePath, sessionFiles: [physical], coalesce: true });
+        }
+        settle.resolve();
+        if (mode === "notified") {
+          await tick(29_999, 1);
+        }
+        await tick(1, 2);
+        await withinTest(
+          scope.runWhenIdle(() => {}),
+          signal,
+        );
+        expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toEqual([
+          [logical],
+          [mode === "missed" ? logical : physical],
+        ]);
+        expect(await withinTest(reading ?? read(logical), signal)).toMatchObject({
+          cacheStatus: { status: "fresh" },
+          summaries: [{ totalTokens: 20 }],
+        });
+      },
+      { fileCount: 0, fakeTimers: false },
+    );
+  },
+);
 
 it.each([
   "coalesced",

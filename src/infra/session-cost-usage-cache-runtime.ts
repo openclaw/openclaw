@@ -149,7 +149,7 @@ type UsageCostRefreshState = {
   pendingForkRecount?: string[];
   storePath: string;
   dirtySessionFiles: Set<string>;
-  staleDuringRefresh: Set<string>;
+  staleDuringRefresh: Map<string, string[]>;
   readingSessionFiles: Map<string, UsageCostPublication>;
   readingAliases: Map<string, Set<UsageCostPublication>>;
   runningSessionFiles: UsageCostRefreshBatch | "all";
@@ -619,8 +619,8 @@ function requestUsageReportRepair(
       );
       if (active !== undefined) {
         covered?.add(active);
-        if (!state.pendingSessionFiles.has(active) && !parseSqliteSessionFileMarker(active)) {
-          state.staleDuringRefresh.add(active);
+        if (!state.pendingSessionFiles.has(active)) {
+          state.staleDuringRefresh.set(active, candidates);
         }
         publisher = state;
         return false;
@@ -1024,7 +1024,7 @@ function enqueueUsageCostCacheRefresh(
     pendingRebuildRows: new Map(),
     storePath: params.storePath,
     dirtySessionFiles: new Set(),
-    staleDuringRefresh: new Set(),
+    staleDuringRefresh: new Map(),
     readingSessionFiles: new Map(),
     readingAliases: new Map(),
     lossReaders: new Set(),
@@ -1368,7 +1368,12 @@ async function runQueuedUsageCostRefresh(
           }
           for (const file of sessionFiles) {
             if (!state.pendingSessionFiles.has(file)) {
-              if (state.staleDuringRefresh.has(file) && !missing.includes(file)) {
+              const aliases = state.staleDuringRefresh.get(file);
+              if (
+                aliases &&
+                !missing.includes(file) &&
+                !aliases.some((alias) => state.pendingSessionFiles.has(alias))
+              ) {
                 state.pendingSessionFiles.set(file, usageCostRetryWindow(state, file));
                 continue;
               }
