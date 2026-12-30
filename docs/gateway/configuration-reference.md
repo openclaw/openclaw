@@ -129,8 +129,10 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | -------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
 | `gateway.cron-add-naming`        | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                        |
 | `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
-| `gateway.session-patch-catalog`  | 20000 ms | One shared wait for model catalog reads and runtime selection in `sessions.patch` and `sessions.patchMany`.       |
+| `gateway.session-patch-catalog`  | 20000 ms | How long the Gateway waits for model discovery when changing sessions.                                            |
 | `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
+
+`sessions.patch` shares one deadline across catalog loading and runtime selection. In a multi-session `sessions.patchMany` request, catalog reads share a deadline and each runtime choice gets its own wait. A slow choice can time out while a later session still updates. The total batch can take longer than this setting.
 
 If session model discovery needs more time, set `"gateway.session-patch-catalog": 45000` in `timeouts`. Clients may stop waiting sooner. Disconnecting stops the Gateway's wait. Discovery can finish in the background without applying the timed-out change.
 

@@ -232,17 +232,21 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     prepared: activePrepared,
   } = preparation;
 
-  const catalogWait = createSessionModelCatalogWait(
-    [
-      params.signal,
-      client?.connectionSignal,
-      operatorAuthority?.signal,
-      client?.internal?.operatorRunAuthority?.signal,
-      client?.internal?.operatorAccessAuthority?.signal,
-    ],
-    "The session was not changed",
-    resolveTimeoutMs("gateway.session-patch-catalog", DEFAULT_SESSION_CATALOG_WAIT_MS, cfg),
+  const signals = [
+    params.signal,
+    client?.connectionSignal,
+    operatorAuthority?.signal,
+    client?.internal?.operatorRunAuthority?.signal,
+    client?.internal?.operatorAccessAuthority?.signal,
+  ];
+  const timeoutMs = resolveTimeoutMs(
+    "gateway.session-patch-catalog",
+    DEFAULT_SESSION_CATALOG_WAIT_MS,
+    cfg,
   );
+  const newWait = () =>
+    createSessionModelCatalogWait(signals, "The session was not changed", timeoutMs);
+  const catalogWait = newWait();
   const catalogs = createSessionPatchCatalogPreparation(
     (agentId) => catalogWait.run(() => params.context.loadGatewayModelCatalogSnapshot({ agentId })),
     params.diagnostics,
@@ -497,7 +501,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
-                          waitForRuntimeChoice: catalogWait.run,
+                          // Bulk targets share catalog reads, but one slow choice must not
+                          // spend the next target's time before its chooser even starts.
+                          waitForRuntimeChoice:
+                            params.targets.length > 1 ? newWait().run : catalogWait.run,
                           validateModelSelection: projected.validateModelSelection,
                           placement: { context: params.context, sessionKey: primaryKey },
                         });

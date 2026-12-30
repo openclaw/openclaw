@@ -347,6 +347,59 @@ test.each([
     })(),
 );
 
+test(
+  "patchMany can save a later model in the same store after one runtime choice times out",
+  inState(async (state) => {
+    const store = state.statePath("bulk-choice", "{agentId}", "store.sqlite");
+    const context = await modelContext(state, store, 4_000);
+    const first = "agent:main:slow-choice";
+    const second = "agent:main:ready-choice";
+    const entered = createDeferredCore();
+    const resume = createDeferredCore();
+    const prepare = runtimeChoice.prepareModelSelectionRuntime;
+    let discovery: ReturnType<typeof prepare> | undefined;
+    const choice = vi
+      .spyOn(runtimeChoice, "prepareModelSelectionRuntime")
+      .mockImplementationOnce((params) => {
+        discovery = prepare(params).then(async (result) => {
+          entered.resolve();
+          await resume.promise;
+          return result;
+        });
+        return discovery;
+      });
+    const respond = vi.fn();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pending = patchRequest(context, "sessions.patchMany")(
+      { targets: [{ key: first }, { key: second }], patch: { model: "openai/gpt-5.6-sol" } },
+      respond,
+    );
+    try {
+      await Promise.race([entered.promise, pending]);
+      expect(choice).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
+      await pending;
+      expectBatch(respond, [
+        {
+          key: first,
+          ok: false,
+          error: expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        },
+        { key: second, ok: true },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      resume.resolve();
+      await Promise.all([pending, discovery]);
+      choice.mockRestore();
+    }
+    const storePath = state.statePath("bulk-choice", "main", "store.sqlite");
+    expect(readEntry(first, "main", storePath)?.modelOverride).toBeUndefined();
+    expect(readEntry(second, "main", storePath)?.modelOverride).toBe("gpt-5.6-sol");
+  }),
+);
+
 test.each(["sessions.patch", "sessions.patchMany"] as const)(
   "%s bounds a stalled catalog without committing and permits retry",
   (method) =>
