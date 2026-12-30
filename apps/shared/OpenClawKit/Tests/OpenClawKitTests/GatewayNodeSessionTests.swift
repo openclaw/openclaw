@@ -1580,6 +1580,7 @@ struct GatewayNodeSessionTests {
         for _ in 0..<20 {
             try await WebSocketTaskBox(task: task).sendPing(timeout: .seconds(5))
         }
+        try await WebSocketTaskBox(task: task).sendPing(timeout: .zero) { true }
     }
 
     @Test
