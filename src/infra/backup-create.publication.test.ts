@@ -245,6 +245,51 @@ describe("backup traversal", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "refuses a config-only backup that would read the wrong file through a link",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const config = rawName(state.root);
+        const alias = state.path("selected.json");
+        await fs.writeFile(config, '{"agents":{}}');
+        await fs.writeFile(config.toString(), "{}");
+        await fs.symlink(config, alias);
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", alias);
+
+        await expect(createVerifiedBackup(state, { onlyConfig: true })).rejects.toThrow(
+          /selected\.json.*invalid UTF-8/u,
+        );
+        await expectAbsent(state.path("backup.tar.gz"));
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["present", "dangling"])(
+    "does not substitute a UTF-8 sibling for a custom agent link (%s)",
+    async (link) => {
+      await withBackupFixture({}, async (state) => {
+        const agent = rawName(state.root);
+        const alias = state.path("custom-agent");
+        if (link === "present") {
+          await fs.mkdir(agent);
+        }
+        await fs.mkdir(agent.toString());
+        await fs.writeFile(path.join(agent.toString(), "wrong.txt"), "wrong");
+        await fs.symlink(agent, alias);
+        await state.writeConfig({ agents: { entries: { main: { agentDir: alias } } } });
+
+        const backup = createVerifiedBackup(state);
+        if (link === "present") {
+          await expect(backup).rejects.toThrow(/custom-agent.*invalid UTF-8/u);
+          await expectAbsent(state.path("backup.tar.gz"));
+        } else {
+          const entries = await listArchiveEntryDetails((await backup).archivePath);
+          expect(entries.some((entry) => entry.path.endsWith("/wrong.txt"))).toBe(false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "skips a non-UTF-8 temporary file without confusing it with a protected config",
     async () => {
       await withBackupFixture({}, async (state) => {

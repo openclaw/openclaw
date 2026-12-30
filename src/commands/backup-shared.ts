@@ -193,6 +193,16 @@ async function resolveBackupTarget(sourcePath: string): Promise<string | Buffer 
   return target && isUtf8(target) ? target.toString() : target;
 }
 
+async function resolveBackupSourcePath(sourcePath: string, stateDir: string): Promise<string> {
+  const target = await resolveBackupTarget(sourcePath);
+  if (Buffer.isBuffer(target) && !isUpdateCapturePath(sourcePath, stateDir)) {
+    throw new Error(
+      `Backup source ${shortenHomePath(sourcePath)} resolves to a path with invalid UTF-8. Rename the target or update the link and retry.`,
+    );
+  }
+  return typeof target === "string" ? target : path.resolve(sourcePath);
+}
+
 async function resolveBackupPlanFromPaths(params: {
   stateDir: string;
   configPath: string;
@@ -227,7 +237,7 @@ async function resolveBackupPlanFromPaths(params: {
   const excludedWorkspaceDirs = includeWorkspace ? [] : requestedWorkspaceDirs;
   const agentRoots = onlyConfig ? [] : (params.agentRoots ?? []);
   const canonicalStateDir = await canonicalizePathForContainment(stateDir);
-  const configSourcePath = await canonicalizePathForContainment(configPath);
+  const configSourcePath = await resolveBackupSourcePath(configPath, stateDir);
   const oauthSourcePath = await canonicalizePathForContainment(oauthDir);
   const excludedRawPaths: Buffer[] = [];
   const resolveExclusions = async (paths: readonly string[] = []) => {
@@ -238,8 +248,6 @@ async function resolveBackupPlanFromPaths(params: {
         if (target === resolved) {
           return [resolved];
         }
-        // Keep the link's own location even under a linked parent. A dangling
-        // target decoded as text could exclude an unrelated, valid UTF-8 name.
         const parent = await resolveBackupTarget(path.dirname(resolved));
         const entries = [resolved];
         if (typeof parent === "string") {
@@ -283,7 +291,7 @@ async function resolveBackupPlanFromPaths(params: {
   if (onlyConfig) {
     const resolvedConfigPath = path.resolve(configPath);
     const exists = await pathExists(resolvedConfigPath);
-    const sourcePath = exists ? await realpathOrResolve(resolvedConfigPath) : resolvedConfigPath;
+    const sourcePath = exists ? configSourcePath : resolvedConfigPath;
     const asset = { kind: "config" as const, sourcePath, displayPath: shortenHomePath(sourcePath) };
     return {
       stateDir,
@@ -335,15 +343,11 @@ async function resolveBackupPlanFromPaths(params: {
   const candidates: BackupAssetCandidate[] = await Promise.all(
     rawCandidates.map(async (candidate) => {
       const exists = await pathExists(candidate.sourcePath);
-      const target = exists ? await resolveBackupTarget(candidate.sourcePath) : undefined;
-      if (Buffer.isBuffer(target) && !isUpdateCapturePath(candidate.sourcePath, stateDir)) {
-        throw new Error(
-          `Backup source ${shortenHomePath(candidate.sourcePath)} resolves to a path with invalid UTF-8. Rename the target or update the link and retry.`,
-        );
-      }
       return Object.assign({}, candidate, {
         exists,
-        canonicalPath: typeof target === "string" ? target : path.resolve(candidate.sourcePath),
+        canonicalPath: exists
+          ? await resolveBackupSourcePath(candidate.sourcePath, stateDir)
+          : path.resolve(candidate.sourcePath),
       });
     }),
   );
@@ -556,8 +560,9 @@ export async function resolveBackupAgentRoot(
   agentId: string,
 ): Promise<BackupAgentRoot> {
   const selectedPath = resolveAgentDir(config, agentId);
-  assertNotUpdateCapturePath(selectedPath, resolveStateDir());
-  const sourcePath = await canonicalizePathForContainment(selectedPath);
+  const stateDir = resolveStateDir();
+  assertNotUpdateCapturePath(selectedPath, stateDir);
+  const sourcePath = await resolveBackupSourcePath(selectedPath, stateDir);
   return {
     agentId,
     sourcePath,
