@@ -396,6 +396,37 @@ it("keeps the original action and target through failed rechecks and conflicting
   expect(requests.slice(2)).toEqual([inspect, inspect, inspect]);
 });
 
+it("settles an off-screen rejection before opening the same child again", async () => {
+  const selected = finishedChild("selected", "failed");
+  const reply = createDeferred<unknown>();
+  onTestFinished(() => reply.resolve({ status: "rejected", actions: [] }));
+  const calls: Record<string, unknown>[] = [];
+  const f = mountRows(() => [selected], false, {
+    recovery: (request) => {
+      calls.push(request);
+      return request.action === "inspect"
+        ? { status: "available", actions: ["resume"], target: recoveryTarget }
+        : reply.promise;
+    },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 1);
+  f.find(recoveryButtons)!.click();
+  f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
+  await f.waitForCount(recoveryButtons, 0);
+  reply.resolve({ status: "rejected", actions: [] });
+  await nextFrame();
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 1);
+  expect(f.find(recoveryButtons)?.textContent).toBe("Resume");
+  expect(calls).toEqual([
+    calls[0],
+    { ...calls[0], action: "resume", target: recoveryTarget },
+    calls[0],
+  ]);
+});
+
 it("shows a definitive refusal without suggesting the request might have succeeded", async () => {
   const f = mountRows(() => [finishedChild("selected")], false, {
     recovery: ({ action }) =>

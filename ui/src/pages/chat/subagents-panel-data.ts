@@ -638,6 +638,14 @@ export class SubagentsPanelData {
         this.recovering.delete(recovery.request.sessionId);
       }
     }
+    if (
+      this.current(generation) &&
+      response &&
+      response.status !== "unconfirmed" &&
+      this.unresolved.get(recovery.request.sessionId) === check
+    ) {
+      this.unresolved.delete(recovery.request.sessionId);
+    }
     if (this.recovery !== recovery || !this.current(generation)) {
       if (
         this.current(generation) &&
@@ -653,7 +661,6 @@ export class SubagentsPanelData {
       recovery.notice = "uncertain";
       void this.readRecovery(recovery, check);
     } else {
-      this.unresolved.delete(recovery.request.sessionId);
       recovery.reason = formatUiExternalText(response.reason);
       recovery.result = response;
       if (response.status === "stale") {

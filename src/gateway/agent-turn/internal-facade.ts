@@ -21,6 +21,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { abortChatRunById } from "../chat-abort.js";
+import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import type { GatewayMethodRegistry } from "../methods/registry.js";
 import {
   type GatewayMethodDispatchResponse,
@@ -430,10 +431,11 @@ export function createInternalAgentTurnFacade(
   ): Promise<T> => {
     const normalizedOptions =
       typeof dispatchOptions === "number" ? { timeoutMs: dispatchOptions } : dispatchOptions;
-    return unwrapGatewayMethodDispatchResponse(
-      "agent",
-      await dispatchRaw(request, normalizedOptions),
-    ) as T;
+    const response = await dispatchRaw(request, normalizedOptions);
+    if (!response.ok && !normalizedOptions.expectFinal) {
+      readInProcessSubagentResume(options.client.internal)?.recovery?.onAdmissionRejected();
+    }
+    return unwrapGatewayMethodDispatchResponse("agent", response) as T;
   };
 
   const wait = async <T = unknown>(

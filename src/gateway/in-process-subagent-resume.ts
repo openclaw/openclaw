@@ -17,6 +17,7 @@ export type TrustedSubagentResume = Readonly<{
     failedInput?: SessionPendingInputRow;
     attempt: NonNullable<SubagentRunRecord["recoveryAttempt"]>;
     onAdopted(entry: SubagentRunRecord): void;
+    onAdmissionRejected(): void;
     onPreparationExhausted(): void;
     assertCurrent(): void;
   };

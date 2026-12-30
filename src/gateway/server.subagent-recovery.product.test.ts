@@ -10,6 +10,7 @@ import { resetSubagentRegistryForTests } from "../agents/subagents/registry/suba
 import { readSessionSubmittedInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as modelAdmission from "./agent-turn/agent-run-admission-model.js";
 import * as execution from "./agent-turn/agent-run-execution-phase.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
@@ -26,9 +27,10 @@ import {
   startGatewayWithClient,
 } from "./test-helpers.e2e.js";
 
-it.each(["resume", "takeover", "retry"] as const)(
+it.each(["resume", "takeover", "retry", "refused"] as const)(
   "recovers only the inspected native checkpoint: %s",
-  async (action) => {
+  async (scenario) => {
+    const action = scenario === "refused" ? "resume" : scenario;
     const retry = action === "retry";
     const spawned = createDeferred<SpawnReceipt>();
     const finish = createDeferred();
@@ -207,7 +209,7 @@ it.each(["resume", "takeover", "retry"] as const)(
           target: { ...recovery.target, taskRunId: "older-task" },
         }),
       ).resolves.toMatchObject({ status: "inspect-only", actions: [] });
-      if (action === "resume") {
+      if (scenario === "resume") {
         const restore = vi
           .spyOn(admission, "prepareSessionSystemTurnAuthority")
           .mockRejectedValueOnce(new OperatorRefusalError("requester-access-ended"));
@@ -250,6 +252,39 @@ it.each(["resume", "takeover", "retry"] as const)(
         }),
       ).resolves.toMatchObject({ status: "stale" });
       expect(child).toBe(retry ? 0 : 1);
+      if (scenario === "refused") {
+        const resolve = modelAdmission.resolveAgentRunAdmissionModel;
+        vi.spyOn(modelAdmission, "resolveAgentRunAdmissionModel").mockImplementationOnce(
+          async (params) => {
+            const admitted = await resolve(params);
+            if (!admitted?.resolvedRuntime) {
+              throw new Error("Fixture must reach native model selection");
+            }
+            return {
+              ...admitted,
+              resolvedRuntime: { ...admitted.resolvedRuntime, model: "replacement" },
+            };
+          },
+        );
+        await expect(
+          gateway.client.request("sessions.subagentRecovery", recovery),
+        ).resolves.toMatchObject({ status: "rejected", operation: "resume", actions: [] });
+        await expect(
+          gateway.client.request("sessions.subagentRecovery", {
+            ...recovery,
+            action: "inspect",
+            operation: "resume",
+          }),
+        ).resolves.toMatchObject({
+          status: "rejected",
+          operation: "resume",
+          target: recovery.target,
+          actions: [],
+        });
+        expect(subagentRuns.get(runId)?.recoveryAttempt?.admission).toBe("rejected");
+        expect(child).toBe(1);
+        return;
+      }
       await expect(
         gateway.client.request("sessions.subagentRecovery", recovery),
       ).resolves.toMatchObject({ status: "accepted" });

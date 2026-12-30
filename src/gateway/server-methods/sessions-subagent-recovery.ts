@@ -385,11 +385,15 @@ async function recover(
       }
     };
     let exhausted = false;
+    let rejected = false;
     let adopted: SubagentRunRecord | undefined;
     const { authority } = original;
     const recovery = {
       assertCurrent: assertClaim,
       attempt,
+      onAdmissionRejected: () => {
+        rejected = true;
+      },
       onAdopted: (entry: SubagentRunRecord) => {
         adopted = entry;
       },
@@ -451,16 +455,38 @@ async function recover(
       }
       return { status: "unconfirmed", actions: [], target, operation: action };
     } catch (error) {
-      if (!exhausted) {
+      if (adopted) {
+        const latest = getLatestLiveSubagentRunByChildSessionKey(key, undefined, agentId);
+        if (latest) {
+          const result = reconcileRecovery(latest, target, action);
+          if (result.status === "rejected") {
+            return result;
+          }
+        }
+        throw error;
+      }
+      if (!exhausted && !rejected && !(error instanceof OperatorRefusalError)) {
         throw error;
       }
       await transitionRecoveryAttempt(
         run,
         state,
-        action === "resume" ? "retryable" : "exhausted",
+        exhausted && action === "resume" ? "retryable" : "exhausted",
         assertCurrent,
         attempt,
       );
+      if (!exhausted) {
+        return {
+          status: "rejected",
+          actions: [],
+          target,
+          operation: action,
+          reason:
+            error instanceof OperatorRefusalError
+              ? operatorRefusalText(error.refusal, "recover this subagent")
+              : "The Gateway declined to start this recovery. Check the helper’s model, runtime, and access.",
+        };
+      }
       return {
         status: "stale",
         actions: [],
