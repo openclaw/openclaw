@@ -761,6 +761,24 @@ describe("Google Live consult call repeated after its answer", () => {
     expect(calls.receive("fourth", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
   });
 
+  it("runs a consult of its own when joining a newer one fails after an older one was answered", () => {
+    vi.useFakeTimers();
+    const connection = {};
+    const send = vi.fn(() => true);
+    const calls = new GoogleLivePendingCalls(send);
+    for (const id of ["first", "second"]) {
+      vi.advanceTimersByTime(11_000);
+      expect(calls.receive(id, CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+      calls.submit(id, { name: CONSULT, response: { status: "working" } }, false);
+    }
+    calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
+    send.mockImplementationOnce(() => {
+      throw new Error("socket closed");
+    });
+
+    expect(calls.receive("third", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+  });
+
   it("does not answer a repeat when the answer went out after a reconnect", () => {
     const connection = {};
     const send = vi.fn(() => false);
