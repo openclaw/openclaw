@@ -203,6 +203,27 @@ function copyProjectionRows(
   );
 }
 
+function readActiveEdge(
+  database: EngineConnection,
+  ownerId: string,
+  first: number,
+  end: number,
+  direction: "asc" | "desc",
+): number | null {
+  const edge = executeSqliteQueryTakeFirstSync(
+    database,
+    getNodeSqliteKysely<RangeDatabase>(database)
+      .selectFrom("session_transcript_active_events")
+      .select("active_position")
+      .where("session_id", "=", ownerId)
+      .where("event_seq", ">=", first)
+      .where("event_seq", "<", end)
+      .orderBy("event_seq", direction)
+      .limit(1),
+  );
+  return edge?.active_position ?? null;
+}
+
 /** Shared history is stored in reading order, so its first and last events hold the bounds. */
 function readActiveBounds(
   database: EngineConnection,
@@ -210,19 +231,10 @@ function readActiveBounds(
   first: number,
   end: number,
 ): Pick<TranscriptRange, "first_active" | "last_active"> {
-  const edge = (direction: "asc" | "desc") =>
-    executeSqliteQueryTakeFirstSync(
-      database,
-      getNodeSqliteKysely<RangeDatabase>(database)
-        .selectFrom("session_transcript_active_events")
-        .select("active_position")
-        .where("session_id", "=", ownerId)
-        .where("event_seq", ">=", first)
-        .where("event_seq", "<", end)
-        .orderBy("event_seq", direction)
-        .limit(1),
-    )?.active_position ?? null;
-  return { first_active: edge("asc"), last_active: edge("desc") };
+  return {
+    first_active: readActiveEdge(database, ownerId, first, end, "asc"),
+    last_active: readActiveEdge(database, ownerId, first, end, "desc"),
+  };
 }
 
 function searchRows(database: EngineConnection, ownerId: string, first: number, end: number) {

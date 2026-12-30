@@ -14,6 +14,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
 import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
+import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   appendTranscriptMessage,
@@ -34,12 +35,15 @@ import {
   appendTranscriptEventsInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
 } from "./session-accessor.sqlite-transcript-store.js";
+import { readSessionForkPlan } from "./session-fork-plan.js";
+import { readSharedMessageCutPath } from "./session-message-cut-shared.js";
+import { commitSessionForkMessageCut } from "./session-message-cut.worker.js";
+import { commitParentFork } from "./session-parent-fork.worker.js";
 import {
-  commitSessionForkMessageCut,
-  prepareSessionForkMessageCut,
-} from "./session-message-cut.worker.js";
-import { commitParentFork, readSharedParentFork } from "./session-parent-fork.worker.js";
-import { commitSharedSessionFork, prepareSharedSessionFork } from "./session-shared-fork.js";
+  commitSharedSessionFork,
+  prepareSharedSessionFork,
+  readSharedParentFork,
+} from "./session-shared-fork.js";
 import {
   transcriptScope,
   withTranscriptDatabase,
@@ -232,13 +236,12 @@ it("reads a parent's history before a fork's write transaction, not inside it", 
     choose("v2");
     await startChat(parent);
     const options = { agentId: "main", path: parent.storePath };
-    const open = () => database;
     const wholeHistoryReads = (commit: (context: AgentWorkerOperationContext) => void) => {
       const observer = observeSqliteReadSql(StatementSync.prototype);
       try {
         commit({
           options,
-          open,
+          open: () => database,
           admit() {},
           writeTransaction: (operationLabel, _owner, write) =>
             runOpenClawAgentWriteTransaction(
@@ -265,15 +268,12 @@ it("reads a parent's history before a fork's write transaction, not inside it", 
       };
     };
     const prepare = (targetSessionId: string) => {
-      const shared = readSharedParentFork(
-        {
-          sessionKey: parent.sessionKey,
-          sessionId: parent.sessionId,
-          parentSessionFile: "parent",
-          targetSessionId,
-        },
-        { open },
-      );
+      const shared = readSharedParentFork(database, {
+        sessionKey: parent.sessionKey,
+        sessionId: parent.sessionId,
+        parentSessionFile: "parent",
+        targetSessionId,
+      });
       expect.assert(shared && "sharedFork" in shared);
       return () =>
         wholeHistoryReads((context) =>
@@ -312,7 +312,7 @@ it("reads a parent's history before a fork's write transaction, not inside it", 
     expect(await inherited("replied")).toEqual(replied.slice(1));
 
     const cut = { sessionId: parent.sessionId, entryId: "parent-2" };
-    const sharedPath = prepareSessionForkMessageCut(cut, { open });
+    const sharedPath = readSharedMessageCutPath(database, cut);
     const forkAtMessage = (targetKey: string, path?: typeof sharedPath) =>
       wholeHistoryReads((context) =>
         commitSessionForkMessageCut(
@@ -347,6 +347,40 @@ it("reads a parent's history before a fork's write transaction, not inside it", 
     await waitForSessionTranscriptIndexReconcile(options);
     expect(commitAfterRewrite().walks).toBe(1);
     expect(await inherited("rewritten")).toEqual(rewritten.slice(1));
+  }));
+
+it("plans a fork while another chat is still saving", () =>
+  withTranscriptDatabase("parent", async ({ scope: parent }) => {
+    choose("v2");
+    await startChat(parent);
+    const database = { agentId: "main", path: parent.storePath };
+    const saving = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const save = runOpenClawAgentWorkerWrite(database, async () => {
+      saving.resolve();
+      await finish.promise;
+    });
+    await saving.promise;
+    try {
+      const { message } = await readSessionForkPlan(database, {
+        message: { sessionId: parent.sessionId, entryId: "parent-2" },
+      });
+      expect(message?.path.runs).toEqual([{ first: 1, end: 3 }]);
+      const whole = await prepareSessionForkTranscript({
+        agentId: "main",
+        parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+        parentSessionKey: parent.sessionKey,
+        sessionKey: "agent:main:planned",
+        storePath: parent.storePath,
+      });
+      expect(whole).toMatchObject({
+        status: "prepared",
+        sharedFork: { path: { runs: [{ first: 1, end: 5 }] } },
+      });
+    } finally {
+      finish.resolve();
+      await save;
+    }
   }));
 
 it("reads a reused session ID by the way its new chat is stored, even before it is saved", () =>

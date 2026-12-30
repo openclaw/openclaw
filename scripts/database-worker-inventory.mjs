@@ -451,7 +451,7 @@ const reviewedOperations = new Map([
           "readRanges",
           "copyEventRows",
           "copyProjectionRows",
-          "readActiveBounds",
+          "readActiveEdge",
           "copySearchRows",
           "moveSearchRows",
           "replaceRanges",

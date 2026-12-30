@@ -26,6 +26,7 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { executeSessionForkOperation } from "./session-fork-domain.js";
+import { readSessionForkPlan } from "./session-fork-plan.js";
 import type {
   ParentForkCandidate,
   ParentForkCommit,
@@ -253,16 +254,13 @@ async function captureForkWorker(
           }),
         );
       }),
-    prepareShared: (input: SharedParentForkRequest) =>
-      read(async (reader, source) => {
-        await reader.prepare(source);
-        return reader.runExisting(source, (worker) =>
-          executeSessionForkOperation(worker, database.agentId, {
-            type: "session.parentFork.shared",
-            input,
-          }),
-        );
-      }),
+    async prepareShared(input: SharedParentForkRequest) {
+      assertCurrent();
+      const { parent } = await readSessionForkPlan(database, { parent: input });
+      await discovery.revalidateTarget();
+      assertCurrent();
+      return parent;
+    },
     restore: (sessionId: string) =>
       restoreSessionColdTranscript(
         { ...scope, storePath: database.path, sessionId },

@@ -7,6 +7,7 @@ import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { selectSessionTranscriptProjectionState } from "./session-transcript-index.js";
@@ -23,12 +24,12 @@ type ForkProjectionDatabase = Pick<
   | "transcript_event_identities"
 >;
 
-function getForkProjectionKysely(database: OpenClawAgentDatabase) {
+function getForkProjectionKysely(database: OpenClawAgentReadOnlyDatabase) {
   return getTranscriptKysely<ForkProjectionDatabase>(database.db);
 }
 
 export function canCopySessionForkProjection(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sourceId: string,
   lastSeq: number,
 ): boolean {

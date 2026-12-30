@@ -10,6 +10,7 @@ import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
@@ -51,7 +52,10 @@ import {
   SessionForkTooLargeError,
   SqliteTranscriptMutationConflictError,
 } from "./session-mutation-conflict-error.js";
-import type { SharedParentForkLimit } from "./session-parent-fork.types.js";
+import type {
+  SharedParentForkLimit,
+  SharedParentForkRequest,
+} from "./session-parent-fork.types.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
@@ -109,7 +113,11 @@ type SharedForkInput = {
   forkFrom?: "last-completed";
 };
 
-function currentSource(database: OpenClawAgentDatabase, sessionKey: string, sessionId: string) {
+function currentSource(
+  database: OpenClawAgentReadOnlyDatabase,
+  sessionKey: string,
+  sessionId: string,
+) {
   const db = getTranscriptKysely<Pick<DB, "session_nodes">>(database.db);
   return (
     executeSqliteQueryTakeFirstSync(
@@ -123,7 +131,10 @@ function currentSource(database: OpenClawAgentDatabase, sessionKey: string, sess
   );
 }
 
-export function prepareSharedSessionFork(database: OpenClawAgentDatabase, input: SharedForkInput) {
+export function prepareSharedSessionFork(
+  database: OpenClawAgentReadOnlyDatabase,
+  input: SharedForkInput,
+) {
   if (
     !mayShareTranscript(database.db, input.sessionId) ||
     !currentSource(database, input.sessionKey, input.sessionId) ||
@@ -135,9 +146,23 @@ export function prepareSharedSessionFork(database: OpenClawAgentDatabase, input:
   return selectSharedSessionFork(database, input);
 }
 
+export function readSharedParentFork(
+  database: OpenClawAgentReadOnlyDatabase,
+  { limit, ...request }: SharedParentForkRequest,
+) {
+  const shared = prepareSharedSessionFork(database, request);
+  const decision = shared && limit ? decideSharedForkLimit(database, request, limit) : undefined;
+  if (decision) {
+    return { decision };
+  }
+  return shared && limit
+    ? { ...shared, sharedFork: { ...shared.sharedFork, limit: { maxTokens: limit.maxTokens } } }
+    : shared;
+}
+
 /** Whether a prepared fork still describes this chat, apart from messages added since. */
 export function isSharedForkSourceCurrent(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   { sharedFork }: { sharedFork: SessionSharedForkIntent },
 ): boolean {
@@ -152,7 +177,7 @@ const SHARED_FORK_TAIL = 64;
 
 type ForkRow = { seq: number; event: TranscriptEvent };
 
-function getForkSelectionKysely(database: OpenClawAgentDatabase) {
+function getForkSelectionKysely(database: OpenClawAgentReadOnlyDatabase) {
   return getTranscriptKysely<
     Pick<
       DB,
@@ -163,7 +188,11 @@ function getForkSelectionKysely(database: OpenClawAgentDatabase) {
 
 const FORK_PAYLOAD_BATCH = 500;
 
-function readActiveForkTail(database: OpenClawAgentDatabase, sessionId: string, count: number) {
+function readActiveForkTail(
+  database: OpenClawAgentReadOnlyDatabase,
+  sessionId: string,
+  count: number,
+) {
   const db = getForkSelectionKysely(database);
   const selected = executeSqliteQuerySync(
     database.db,
@@ -201,7 +230,7 @@ function readActiveForkTail(database: OpenClawAgentDatabase, sessionId: string, 
 
 type ForkMarker = { seq: number; event_type: string | null };
 
-function readForkMarkers(database: OpenClawAgentDatabase, sessionId: string): ForkMarker[] {
+function readForkMarkers(database: OpenClawAgentReadOnlyDatabase, sessionId: string): ForkMarker[] {
   return executeSqliteQuerySync(
     database.db,
     getForkSelectionKysely(database)
@@ -218,7 +247,7 @@ function pathIncludes(path: SharedForkPath, seq: number): boolean {
 }
 
 function readTrailingForkRows(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   active: ForkRow,
   markers: readonly ForkMarker[],
@@ -244,7 +273,11 @@ function readTrailingForkRows(
       });
 }
 
-function readForkEventType(database: OpenClawAgentDatabase, sessionId: string, eventId: string) {
+function readForkEventType(
+  database: OpenClawAgentReadOnlyDatabase,
+  sessionId: string,
+  eventId: string,
+) {
   return executeSqliteQueryTakeFirstSync(
     database.db,
     getForkSelectionKysely(database)
@@ -256,7 +289,7 @@ function readForkEventType(database: OpenClawAgentDatabase, sessionId: string, e
 }
 
 function rewritesOlderBoundary(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   path: SharedForkPath,
   beforeSeq: number,
@@ -279,7 +312,7 @@ function rewritesOlderBoundary(
 }
 
 function readForkLabels(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   path: SharedForkPath,
   endPosition: number,
@@ -313,7 +346,7 @@ function readForkLabels(
 }
 
 function selectSharedSessionFork(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   input: SharedForkInput,
   earlier?: SharedForkPath,
 ): { events: TranscriptEvent[]; sharedFork: SessionSharedForkIntent } | undefined {
@@ -437,7 +470,7 @@ function appendForkedTail(
 }
 
 export function decideSharedForkLimit(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   { sessionId, forkFrom }: Pick<SharedForkInput, "sessionId" | "forkFrom">,
   limit: SharedParentForkLimit,
 ) {

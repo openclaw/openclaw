@@ -63,7 +63,6 @@ import type {
   ParentForkEntryPreparation,
   ParentForkTailOptions,
   PreparedSharedFork,
-  SharedParentForkRequest,
   SessionForkOperations,
 } from "./session-parent-fork.types.js";
 import {
@@ -141,24 +140,6 @@ export function readParentForkSource(
       input.forkFrom,
     )
   );
-}
-
-export function readSharedParentFork(
-  input: SharedParentForkRequest,
-  { open }: Pick<AgentWorkerOperationContext, "open">,
-) {
-  const database = open();
-  const { limit, ...request } = input;
-  return runSqliteReadSnapshotSync(database.db, () => {
-    const shared = prepareSharedSessionFork(database, request);
-    const decision = shared && limit ? decideSharedForkLimit(database, request, limit) : undefined;
-    if (decision) {
-      return { decision };
-    }
-    return shared && limit
-      ? { ...shared, sharedFork: { ...shared.sharedFork, limit: { maxTokens: limit.maxTokens } } }
-      : shared;
-  });
 }
 
 export function commitParentFork(input: ParentForkCommit, context: AgentWorkerOperationContext) {

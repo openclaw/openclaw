@@ -18,6 +18,7 @@ import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { executeSessionForkOperation } from "./session-fork-domain.js";
+import { readSessionForkPlan } from "./session-fork-plan.js";
 import { prepareMessageCutLocalWorkspace } from "./session-message-cut-local-workspace.js";
 import type {
   SessionMessageCutCandidate,
@@ -200,14 +201,11 @@ export async function mutateSessionHistoryInWorker(
     if (intent.mode === "fork") {
       const sharedPath =
         newTranscriptStorage() === "v2"
-          ? await withSessionEntryWorker(database, undefined, assertHeld, (reader, workerSource) =>
-              reader.runExisting(workerSource, (worker) =>
-                executeSessionForkOperation(worker, database.agentId, {
-                  type: "session.messageCut.forkPath",
-                  input: { sessionId: preparedEntry.sessionId, entryId: intent.entryId },
-                }),
-              ),
-            )
+          ? (
+              await readSessionForkPlan(database, {
+                message: { sessionId: preparedEntry.sessionId, entryId: intent.entryId },
+              })
+            ).message
           : undefined;
       assertHeld();
       return runSessionEntryWorkerOperation<SessionMessageCutCandidate, SessionMessageCutResult>({

@@ -3,6 +3,7 @@ import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { SessionHistoryReadOperationRequest } from "./session-history-read-operation-kind.js";
+import type { SessionForkPlan } from "./session-parent-fork.types.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { SessionTranscriptWorkerValues } from "./session-transcript-worker.types.js";
 
@@ -122,6 +123,23 @@ async function prepareHistoryRead(
         (database) => readLatestSessionTranscriptAssistantInWorker(database, request.resolved),
         () => undefined,
         { snapshot: true, admission: request.admission },
+      );
+      return () => ({ kind: request.kind, result: read() });
+    }
+    case "session-fork-plan": {
+      const { plan } = request;
+      const [{ readSharedParentFork }, { readSharedMessageCutPath }] = await Promise.all([
+        import("./session-shared-fork.js"),
+        import("./session-message-cut-shared.js"),
+      ]);
+      const read = await prepareDatabaseRead(
+        { ...request.database, env: request.env },
+        (database): SessionForkPlan =>
+          "parent" in plan
+            ? { parent: readSharedParentFork(database, plan.parent) }
+            : { message: readSharedMessageCutPath(database, plan.message) },
+        (): SessionForkPlan => ({}),
+        { snapshot: true },
       );
       return () => ({ kind: request.kind, result: read() });
     }

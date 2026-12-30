@@ -35,6 +35,7 @@ import type {
   SessionTranscriptMatchCaller,
   SessionTranscriptMatchDiagnostics,
 } from "./session-history-read.types.js";
+import type { SessionForkPlanRequest } from "./session-parent-fork.types.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import type { SessionTranscriptAnchorEntry } from "./session-transcript-anchor-read.types.js";
 import type { SessionTranscriptReplaySelection } from "./session-transcript-replay.types.js";
@@ -171,6 +172,13 @@ export type SessionTranscriptDeltaWorkerInput = Omit<
     | { kind: "transcript-visible-delta"; limits: VisibleMessageDeltaReadOptions }
     | { kind: "transcript-replay-groups"; selection: SessionTranscriptReplaySelection }
   );
+
+export type SessionForkPlanWorkerInput = {
+  kind: "session-fork-plan";
+  database: { agentId: string; path: string };
+  env?: NodeJS.ProcessEnv;
+  plan: SessionForkPlanRequest;
+};
 
 export type SessionTranscriptLatestAssistantWorkerInput = Omit<
   SessionTranscriptWatermarkWorkerInput,

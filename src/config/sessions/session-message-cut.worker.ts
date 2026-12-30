@@ -1,5 +1,4 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
 import { withSqliteSessionDeletionWorkerParticipant } from "./session-accessor.sqlite-deletion.js";
@@ -11,10 +10,7 @@ import {
   inPlaceSessionMessageCutPreflightNeedsWrite,
   refuseInPlaceSessionMessageCutInDatabase,
 } from "./session-message-cut-in-place.kernel.js";
-import {
-  readSharedMessageCutPath,
-  type SharedMessageCutPath,
-} from "./session-message-cut-shared.js";
+import type { SharedMessageCutPath } from "./session-message-cut-shared.js";
 import type {
   SessionMessageCutCandidate,
   SessionMessageCutCommit,
@@ -22,10 +18,7 @@ import type {
   SessionMessageCutPreflight,
 } from "./session-message-cut.types.js";
 import { runSessionNativeBindingTransaction } from "./session-native-binding.worker.js";
-import type {
-  SessionForkMessageCutCommit,
-  SessionForkOperations,
-} from "./session-parent-fork.types.js";
+import type { SessionForkMessageCutCommit } from "./session-parent-fork.types.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
 export function preflightSessionMessageCut(
@@ -60,14 +53,6 @@ export function commitSessionForkMessageCut(
     input.sourceRepositoryWorkspaceId,
     input.sharedPath,
   );
-}
-
-export function prepareSessionForkMessageCut(
-  input: SessionForkOperations["session.messageCut.forkPath"]["input"],
-  { open }: Pick<AgentWorkerOperationContext, "open">,
-) {
-  const database = open();
-  return runSqliteReadSnapshotSync(database.db, () => readSharedMessageCutPath(database, input));
 }
 
 export function commitSessionMessageCut(

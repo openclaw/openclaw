@@ -2,8 +2,8 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
+import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { isCanonicalSessionTranscriptEntry } from "./transcript-tree.js";
 import type { TranscriptRun } from "./transcript-v2-ranges.js";
@@ -15,14 +15,14 @@ export type SharedForkPath = {
   leafEventId: string;
 };
 
-function getForkPathKysely(database: OpenClawAgentDatabase) {
+function getForkPathKysely(database: OpenClawAgentReadOnlyDatabase) {
   return getTranscriptKysely<
     Pick<DB, "session_transcript_active_events" | "transcript_event_identities">
   >(database.db);
 }
 
 export function readActiveForkPosition(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   eventId: string,
 ): { position: number; seq: number } | undefined {
@@ -47,7 +47,7 @@ export function readActiveForkPosition(
  * every one before it. Only later entries are read then.
  */
 export function readSharedForkPath(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   endPosition: number,
   earlier?: SharedForkPath,

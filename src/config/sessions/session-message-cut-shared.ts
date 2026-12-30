@@ -1,3 +1,4 @@
+import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { ResolvedSqliteScope } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
@@ -27,7 +28,7 @@ export type SharedMessageCutPath = {
 };
 
 export function readSharedMessageCutPath(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   { sessionId, entryId }: { sessionId: string; entryId: string },
 ): SharedMessageCutPath | undefined {
   if (!isTranscriptV2(database.db, sessionId)) {
