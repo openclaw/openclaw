@@ -346,10 +346,14 @@ function sameToolResponse(
   return turnId === fragmentTurnId;
 }
 
+function isSuccessfulTerminalCall({ metadata }: SettledToolCall): boolean {
+  return metadata?.terminate === true && metadata.isError !== true;
+}
+
 function isToolBatchPresentation(
   issued: EmbeddedRunAttemptResult["currentAttemptAssistant"],
   fragment: ToolBatchAssistant,
-  terminalBatch: boolean,
+  hasTerminalCall: boolean,
 ): boolean {
   if (!issued || readSettledToolCalls(fragment).length > 0) {
     return false;
@@ -362,7 +366,7 @@ function isToolBatchPresentation(
     return true;
   }
   return (
-    terminalBatch &&
+    hasTerminalCall &&
     sameResponse !== false &&
     fragment.stopReason === "stop" &&
     fragment.content.some((block) => block?.type === "text" && block.text.trim())
@@ -509,9 +513,7 @@ export function resolveSettledToolBatchEvidence(
       call.metadata = metadata;
     }
   }
-  const terminalBatch = requestedToolCalls.every(
-    ({ metadata }) => metadata?.terminate === true && metadata.isError !== true,
-  );
+  const hasTerminalCall = requestedToolCalls.some(isSuccessfulTerminalCall);
   pending.clear();
   for (const call of requestedToolCalls) {
     if (call.id && call.name) {
@@ -526,7 +528,7 @@ export function resolveSettledToolBatchEvidence(
     if (
       !message ||
       (message.role === "assistant" &&
-        !isToolBatchPresentation(assistant, message, terminalBatch)) ||
+        !isToolBatchPresentation(assistant, message, hasTerminalCall)) ||
       (message.role === "user" && !(run && isSteeredInputForRun(message, run)))
     ) {
       break;
@@ -577,7 +579,9 @@ export function resolveSettledToolBatchEvidence(
     assistant?.stopReason === "toolUse" &&
     !hasAsyncActivity(attempt.toolMetas) &&
     (hasRecordedCollectorResult(attempt.toolMetas) ||
-      (failedToolNames.size === 0 && !hasUnsettledToolError && terminalBatch));
+      (failedToolNames.size === 0 &&
+        !hasUnsettledToolError &&
+        requestedToolCalls.every(isSuccessfulTerminalCall)));
   return {
     assistant,
     allToolCallsRecorded,

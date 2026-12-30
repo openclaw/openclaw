@@ -177,6 +177,26 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     },
   );
 
+  it.each([false, true])("keeps sibling receipts after a terminal prompt (failed=%s)", (failed) => {
+    const batch = settledBatch(["ask", "ask_user"], ["save", "write", failed]);
+    const attempt = makeAttempt({
+      ...batch,
+      messagesSnapshot: [
+        batch.lastAssistant,
+        textAssistant("Question shown."),
+        ...batch.messagesSnapshot.slice(1),
+      ],
+      toolMetas: [
+        { toolCallId: "ask", toolName: "ask_user", terminate: true },
+        { toolCallId: "save", toolName: "write", isError: failed },
+      ],
+    });
+    expect(continuation(attempt)).toEqual({
+      instruction: failed ? `${CONTINUATION} ${TOOL_FAILURE_INSTRUCTION}` : CONTINUATION,
+      disableTools: true,
+    });
+  });
+
   it("continues when the current requested batch mixes terminal and nonterminal results", () => {
     const attempt = makeSettledIdleWriteAttempt();
     const batch = settledBatch(["tool_1", "write"], ["tool_2", "read"]);
