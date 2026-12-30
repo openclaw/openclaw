@@ -567,16 +567,14 @@ async function requestLocalGatewayRestart(
     }
     return connection;
   } catch (error) {
-    if (error === deadline.expired) {
-      if (reason === "activation") {
-        return null;
-      }
+    if (error === deadline.expired && reason === "plugins") {
       throw new Error(
         "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
+        { cause: error },
       );
     }
     const unavailable = isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error);
-    if (connection && unavailable) {
+    if (error === deadline.expired || (connection && unavailable)) {
       return null;
     }
     throw error;
@@ -694,7 +692,8 @@ async function followRun(
           ...connection,
           ...poll,
           signal,
-          async onResponse(request, connected, response, refresh) {
+          async onResponse(request, connected, first, refresh) {
+            let response = first;
             for (;;) {
               record = response.run ?? prepared;
               if (record) {
