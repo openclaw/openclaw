@@ -17,6 +17,7 @@ import {
   prepareSkillLibrarySelection,
   readSelectedSkillLibraryFiles,
 } from "../library/selection.js";
+import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import { getSkillsSnapshotVersion, getSkillsResourceVersion } from "../runtime/refresh-state.js";
 import { syncSkillsFilesystem } from "../runtime/refresh.js";
 import { resolveSkillSnapshotExecutionFileHost } from "../runtime/skill-snapshot-provenance.js";
@@ -211,6 +212,14 @@ export async function syncWorkspaceSkills(params: {
     }
 
     phases.mark("attempt.setup.sandbox.layout.skills_sync.plan");
+    const flatInstructions = new Set(
+      entries.filter(
+        ({ skill }) =>
+          !CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some(
+            (marker) => marker === path.win32.basename(skill.filePath),
+          ),
+      ),
+    );
     const usedDirNames = new Set<string>();
     const plans: Array<{
       destinationPath?: string;
@@ -266,6 +275,7 @@ export async function syncWorkspaceSkills(params: {
       plans.flatMap((plan) => {
         const destination = plan.destinationPath ? path.basename(plan.destinationPath) : null;
         return destination &&
+          (!flatInstructions.has(plan.entry) || cachedUsage?.manifestKey === manifestKey) &&
           previousManifest?.skillRootsFingerprint === skillRootsFingerprint &&
           previousManifest.destinations[plan.identity] === destination &&
           previousManifest.skillsVersion === skillsVersion &&
@@ -353,6 +363,7 @@ export async function syncWorkspaceSkills(params: {
           preservedDestinations.has(path.basename(destinationPath)) ||
           (foldedDestinationCounts.get(path.basename(destinationPath).toLowerCase()) ?? 0) > 1 ||
           pin ||
+          flatInstructions.has(entry) ||
           entry.skill.source === "openclaw-library"
         ) {
           continue;
@@ -444,6 +455,21 @@ export async function syncWorkspaceSkills(params: {
               destination: destinationPath,
               files: libraryFiles,
             });
+          } else if (flatInstructions.has(entry)) {
+            const { readSkillResourceFiles } = await import("../runtime/resources.js");
+            const files = await readSkillResourceFiles(entry.skill, { allowMissingRoot: false });
+            assertCurrent?.();
+            if (!files) {
+              throw new Error("Skill instruction unavailable.");
+            }
+            if (children.has(path.basename(destinationPath))) {
+              await filesystem({
+                operation: "remove",
+                target,
+                relativePath: path.basename(destinationPath),
+              });
+            }
+            await filesystem({ operation: "library", target, destination: destinationPath, files });
           } else {
             const syncSourceDir = entry.syncSourceDir ?? entry.skill.baseDir;
             phases.mark("attempt.setup.sandbox.layout.skills_sync.copy_tree");
@@ -467,7 +493,7 @@ export async function syncWorkspaceSkills(params: {
             destinationPath,
             entry.skill.name,
             message,
-            batchFallbackPlanIndices.has(planIndex),
+            batchFallbackPlanIndices.has(planIndex) || flatInstructions.has(entry),
           );
           continue;
         }

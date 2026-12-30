@@ -8,6 +8,7 @@ import {
   registerAcpRuntimeBackend,
 } from "../../acp/runtime/registry.js";
 import { readCodeModeSkill } from "../../agents/code-mode-skills.js";
+import { remapSkillReferencePaths } from "../../agents/embedded-agent-runner/sandbox-skills.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
@@ -25,11 +26,13 @@ import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadat
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
 import { closeSkillsWatchers } from "../runtime/refresh.js";
 import { materializeSkillResources, prepareSkillResourceDelivery } from "../runtime/resources.js";
+import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
+import { syncWorkspaceSkills } from "./workspace-skill-sync.runtime.js";
 
 const hoisted = vi.hoisted(() => {
   const loadManifestRegistry = vi.fn();
@@ -404,11 +407,11 @@ describe("resolvePluginSkillRoots", () => {
   it("loads flat Claude agents alongside directory skills and opens the selected instruction", async () => {
     const agents = path.join(f.p, "agents");
     const body = "---\nname: reviewer\ndescription: Review code\n---\nReview instructions.\n";
-    await write(agents, body, "review.md");
+    await write(agents, body, "review-one.md");
     await write(
       agents,
       "---\ndescription: Filename fallback\n---\nFallback instructions.\n",
-      "fallback.md",
+      "review-two.md",
     );
     const directory = await write(
       path.join(agents, "directory"),
@@ -422,6 +425,11 @@ describe("resolvePluginSkillRoots", () => {
       bundleFormat: "claude",
       skills: ["agents", "skills"],
     });
+    await write(
+      path.join(f.p, ".claude-plugin"),
+      JSON.stringify({ name: "helper", version: "1.0.0" }),
+      "plugin.json",
+    );
     register(plugin);
     const entries = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m });
     expect(
@@ -429,21 +437,23 @@ describe("resolvePluginSkillRoots", () => {
         .filter(({ skill }) => skill.filePath.startsWith(f.p) || skill.filePath.startsWith(f.m))
         .map(({ skill }) => skill.name)
         .toSorted(),
-    ).toEqual(["directory", "fallback", "reviewer"]);
+    ).toEqual(["directory", "review-two", "reviewer"]);
     const preview = await readPluginSkill(plugin, "reviewer");
-    expect(preview.entryPath).toBe("review.md");
+    expect(preview.entryPath).toBe("review-one.md");
     expect(preview.files.find((file) => file.path === preview.entryPath)).toMatchObject({
       status: "ready",
       content: body,
     });
+    const config = {
+      ...f.config,
+      plugins: { ...f.config.plugins, load: { paths: [f.p] } },
+      skills: { load: { watch: false }, limits: { maxSkillsInPrompt: 0 } },
+    };
     const snapshot = await buildSkillSnapshot(f.w, {
       entries: entries.filter(
         ({ skill }) => skill.filePath.startsWith(f.p) || skill.filePath.startsWith(f.m),
       ),
-      config: {
-        ...f.config,
-        skills: { load: { watch: false }, limits: { maxSkillsInPrompt: 0 } },
-      },
+      config,
     });
     expect(snapshot.resolvedSkills).toEqual([]);
     const ordinary = await prepareSkillResourceDelivery(snapshot, () => {}, [], f.w);
@@ -452,7 +462,7 @@ describe("resolvePluginSkillRoots", () => {
         ? await prepareSkillResourceDelivery(
             snapshot,
             () => {},
-            [{ name: "reviewer", path: path.join(agents, "review.md") }],
+            [{ name: "reviewer", path: path.join(agents, "review-one.md") }],
             f.w,
           )
         : ordinary;
@@ -499,7 +509,52 @@ describe("resolvePluginSkillRoots", () => {
       await worker.cleanup();
     }
     expect(fsSync.existsSync(worker.directory)).toBe(false);
-    expect(await fs.readFile(path.join(agents, "review.md"), "utf8")).toBe(body);
+    const sandbox = path.join(f.w, "sandbox");
+    for (const name of ["agents", "agents-2"]) {
+      await fs.cp(agents, path.join(sandbox, "skills", name), { recursive: true });
+    }
+    for (const readOnlyTarget of [true, false]) {
+      const usage = await syncWorkspaceSkills({
+        sourceWorkspaceDir: f.w,
+        targetWorkspaceDir: sandbox,
+        config,
+        pluginSkillsDir: f.m,
+        skillFilter: snapshot.skills.map((skill) => skill.name),
+        skillsSnapshot: snapshot,
+        readOnlyTarget,
+      });
+      expect(usage.map((item) => item.skillName).toSorted()).toEqual([
+        "directory",
+        "review-two",
+        "reviewer",
+      ]);
+      const logicalUsage = usage.map((item) => ({
+        ...item,
+        sourceReadPath: resolveSkillReadPath(
+          { name: item.skillName, filePath: item.skillFile },
+          "workspace",
+        ),
+      }));
+      for (const item of logicalUsage) {
+        expect(remapSkillReferencePaths(item.sourceReadPath, logicalUsage)).toBe(item.readPath);
+        const location = remapSkillReferencePaths(item.skillFile, usage);
+        expect(location).toBe(item.readPath);
+        expect(await fs.readFile(location, "utf8")).toBe(await fs.readFile(item.skillFile, "utf8"));
+        const expected = [path.basename(item.skillFile)];
+        if (item.skillName === "directory") {
+          expected.push("reference.txt");
+          const reference = remapSkillReferencePaths(
+            path.join(path.dirname(item.skillFile), "reference.txt"),
+            usage,
+          );
+          expect(await fs.readFile(reference, "utf8")).toBe(companion);
+        }
+        expect((await fs.readdir(path.dirname(item.readPath))).toSorted()).toEqual(
+          expected.toSorted(),
+        );
+      }
+    }
+    expect(await fs.readFile(path.join(agents, "review-one.md"), "utf8")).toBe(body);
     expect(fsSync.existsSync(path.join(agents, "SKILL.md"))).toBe(false);
   });
   it.each(["flat", "directory"] as const)(
