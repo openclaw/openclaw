@@ -170,7 +170,6 @@ export async function runEmbeddedAttemptExecutionPhase(
     toolSearchCatalogRef: toolBase.toolSearchCatalogRef,
     getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,
-    lastReplyOpenToolName,
     applyPermissionMode: input.lifecycle.applyPermissionMode,
     runAbortController: input.runAbortController,
     abortRun,

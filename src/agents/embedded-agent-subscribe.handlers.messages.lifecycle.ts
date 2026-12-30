@@ -190,11 +190,7 @@ export function handleMessageEnd(
         joinWith: "\n",
         normalizeText: (chunk) => chunk.trim(),
       }) ?? "";
-    const openToolName = ctx.params.lastReplyOpenToolName?.();
-    const toolDetection = structuredToolInvocation
-      ? null
-      : (detectToolCallShapedText(text) ??
-        (openToolName ? { kind: "xml_tool_call", toolName: openToolName } : null));
+    const toolDetection = structuredToolInvocation ? null : detectToolCallShapedText(text);
     if (toolDetection) {
       const provider = normalizeOptionalString(assistantMessage.provider);
       const model = normalizeOptionalString(assistantMessage.model);

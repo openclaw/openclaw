@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveCurrentSourceMessagingToolPartial } from "./embedded-agent-helpers/messaging-dedupe.js";
-import { normalizeTextReply } from "./embedded-agent-runner/run/attempt-tool-call-text-promotion.test-support.js";
 import { consumePendingAssistantReplyDirectivesIntoReply } from "./embedded-agent-subscribe.handlers.messages.replies.js";
 import { extractAssistantStreamSnapshot } from "./embedded-agent-subscribe.handlers.messages.snapshot.js";
 import {
@@ -81,20 +80,6 @@ describe("handleMessageEnd", () => {
     const ctx = createMessageEndContext();
     await endText(ctx, "Done.", { provider: "openclaw", model: "delivery-mirror" });
     expect(ctx.state.assistantTurnCount).toBe(0);
-  });
-
-  it("diagnoses the open call found before normalization", async () => {
-    const warn = vi.fn();
-    const ctx = createMessageEndContext({ warn, builtinToolNames: new Set(["read"]) });
-    const { message, openToolName } = await normalizeTextReply(
-      "<function=read>\n<parameter=path>\nx </parameter> y\n</parameter>\n</function>",
-    );
-    ctx.params.lastReplyOpenToolName = () => openToolName;
-    await endMessage(ctx, { message });
-    expect(warn).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ pattern: "xml_tool_call", toolName: "read", registeredTool: true }),
-    );
   });
 
   it("diagnoses text pretending to call a registered tool", async () => {

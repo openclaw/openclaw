@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { findMarkdownCodeRegions } from "../../markdown-core/src/reasoning-tags.js";
 import {
   classifyPlainTextToolCall,
   detectToolCallShapedText,
@@ -185,9 +186,36 @@ it.each([
   expect(performance.now() - started).toBeLessThan(500);
 });
 
-it.each(["\n", "\r", "\r\n"])("checks each distinct opener name once with %j lines", (eol) => {
-  const resolveName = vi.fn(() => "read");
-  const text = `${`${eol} \t<function=read>${eol}`.repeat(9_000)}</parameter>${eol}</function>`;
-  expect(findOnlyOpenTextToolCallName({ content: text }, resolveName)).toBe("read");
-  expect(resolveName).toHaveBeenCalledOnce();
+const write = "<function=write>\n<parameter=x>";
+const close = "\n</parameter>\n</function>";
+const open = `<function=read>\n<parameter=x>\nx </parameter> y </function> z${close}`;
+const resolveName = (name: string) => (hasToolName(name.toLowerCase()) ? name.toLowerCase() : null);
+it.each([
+  ["spread quoted tags", `Let me check.\n${open}\n</tool_call>`, "read"],
+  ["one tool in two spellings", `<function=READ>\n<parameter=x>\n${open}`, "read"],
+  ["an unavailable opener", `<function=other>\n<parameter=x>\n${open}`, "read"],
+  ["an inline mention", `The token <function=write> is a header.\n${open}`, "read"],
+  ["a fenced opener of another tool", `\`\`\`xml\n${write}\n\`\`\`\n${open}`, "read"],
+  ["CRLF lines", open.replaceAll("\n", "\r\n"), "read"],
+  ["two available tools", `${write}\n${open}`, undefined],
+  ["an earlier closing pair", `${open}\nAgain:\n${open}`, undefined],
+  ["text after it", `${open}\nThat is all.`, undefined],
+  ["a closing pair in prose", `${write}\nIt ends with </parameter></function>`, undefined],
+  ["an open code fence", `\`\`\`xml\n${open}`, undefined],
+  ["only a fenced opener", `\`\`\`xml\n${write}\n\`\`\`\nIt ends with:${close}`, undefined],
+  ["a header without a parameter", `<function=read>\nIt ends with:${close}`, undefined],
+  ["a reply over the size limit", `${"x".repeat(256_000)}\n${open}`, undefined],
+])("finds the only open call: %s", (_name, content, expected) => {
+  expect(findOnlyOpenTextToolCallName({ content }, resolveName, findMarkdownCodeRegions)).toBe(
+    expected,
+  );
+});
+
+it("stops after a fixed number of call openers", () => {
+  const headers = Array.from({ length: 5_000 }, (_, i) => `<function=other${i}>\n<parameter=x>\n`);
+  const resolve = vi.fn(resolveName);
+  expect(
+    findOnlyOpenTextToolCallName({ content: headers.join("") + open }, resolve),
+  ).toBeUndefined();
+  expect(resolve).toHaveBeenCalledTimes(16);
 });

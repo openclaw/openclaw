@@ -21,6 +21,8 @@ const MAX_SCAN_CHARS = 20_000;
 const MAX_JSON_CANDIDATES = 20;
 const MAX_JSON_CANDIDATE_CHARS = 8_000;
 const MAX_ATTEMPT_CHARS = 256_000;
+const MAX_OPENERS = 16;
+const OPENER_RE = /(?:^|[\r\n])[ \t]*<function=([\w.:-]{1,120})>\s*<parameter=/gi;
 
 function readToolName(record: Record<string, unknown>): string | undefined {
   return (
@@ -246,20 +248,32 @@ export function findOnlyOpenTextToolCallName(
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
 ): string | undefined {
   const text = extractStandaloneCandidate(message)?.text ?? "";
-  const close = /([\r\n][ \t]*)?<\/parameter>\s*<\/function>/i.exec(text);
+  const close =
+    text.length <= MAX_ATTEMPT_CHARS && /([\r\n][ \t]*)?<\/parameter>\s*<\/function>/i.exec(text);
   if (
-    !close?.[1] ||
-    !/^\s*(?:<\/?tool_calls?>\s*)*$/i.test(text.slice(close.index + close[0].length)) ||
-    isOffsetInProtectedRanges(close.index + close[1].length, resolveProtectedRanges?.(text) ?? [])
+    !close ||
+    !close[1] ||
+    !/^\s*(?:<\/?tool_calls?>\s*)*$/i.test(text.slice(close.index + close[0].length))
   ) {
     return undefined;
   }
-  const openers = text.matchAll(/(?:^|[\r\n])[ \t]*<function=([\w.:-]{1,120})>/gi);
-  const names = new Set(
-    [...new Set(Array.from(openers, (opener) => opener[1]!))].map(resolveName).filter(Boolean),
-  );
-  const [name] = names;
-  return names.size === 1 ? (name ?? undefined) : undefined;
+  const ranges = resolveProtectedRanges?.(text) ?? [];
+  if (isOffsetInProtectedRanges(close.index + close[1].length, ranges)) {
+    return undefined;
+  }
+  const tools = new Set<string>();
+  let checks = 0;
+  for (const { 0: raw, 1: name = "", index } of text.matchAll(OPENER_RE)) {
+    checks += 1;
+    const tool =
+      checks > MAX_OPENERS || isOffsetInProtectedRanges(index + raw.indexOf("<"), ranges)
+        ? null
+        : resolveName(name);
+    if (checks > MAX_OPENERS || (tool && tools.add(tool).size > 1)) {
+      return undefined;
+    }
+  }
+  return [...tools][0];
 }
 
 function unwrapToolCallTag(text: string): string | undefined {

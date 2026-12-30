@@ -3,10 +3,10 @@ import {
   createAssistantVisibleStreamText,
   sanitizeAssistantVisibleStreamText,
 } from "../../embedded-agent-utils.js";
+import { createFakeStream } from "./attempt-stream.test-helpers.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
 import {
   assistantMessage,
-  normalizeTextReply,
   collectPromotionEvents,
   messageContent,
   record,
@@ -192,30 +192,15 @@ it.each([
   }
 });
 
-const call = (name: string, value = "x </parameter> y </function> z") =>
-  `<function=${name}>\n<parameter=path>\n${value}\n</parameter>\n</function>`;
-it.each([
-  ["spread quoted tags", `Let me check.\n${call("read")}\n</tool_call>`, "read"],
-  ["an empty wrapper pair after it", `${call("read")}\n<tool_call>\n</tool_call>`, "read"],
-  ["one tool in two spellings", `<function=READ>\n<parameter=path>\n${call("read")}`, "read"],
-  ["an unavailable opener before it", `<function=other>\n<parameter=x>\n${call("read")}`, "read"],
-  [
-    "an inline mention of another tool",
-    `The token <function=write> is a header.\n${call("read")}`,
-    "read",
-  ],
-  ["CRLF lines", call("read").replaceAll("\n", "\r\n"), "read"],
-  ["two available tools", `<function=write>\n<parameter=content>\n${call("read")}`, undefined],
-  ["an earlier closing pair", `${call("read")}\nIt broke. Again:\n${call("read")}`, undefined],
-  ["a closing pair quoted in the argument", call("read", "x</parameter></function>"), undefined],
-  ["text after it", `${call("read")}\nThat is what it printed.`, undefined],
-  [
-    "a closing pair named in prose",
-    `<function=read>\n<parameter=path>\nx </parameter> y\nIt ends with </parameter></function>`,
-    undefined,
-  ],
-  ["an open code fence", `\`\`\`xml\n${call("read")}`, undefined],
-  ["a name over the limit", call("x.".repeat(60) + "read"), undefined],
-])("asks again only for a single open call: %s", async (_name, text, expected) => {
-  expect((await normalizeTextReply(text)).openToolName).toBe(expected);
+it("reports an open call separately from a scrubbed one", async () => {
+  const text = "<function=read>\n<parameter=path>\nx </parameter> y\n</parameter>\n</function>";
+  const message = assistantMessage([{ type: "text", text }]);
+  const onResult = vi.fn();
+  const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
+    () => createFakeStream({ events: [], resultMessage: message }) as never,
+    new Set(["read"]),
+    onResult,
+  );
+  await (await wrapped({} as never, { messages: [] })).result();
+  expect(onResult).toHaveBeenCalledExactlyOnceWith(undefined, "read");
 });

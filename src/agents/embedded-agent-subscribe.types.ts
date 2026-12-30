@@ -103,7 +103,6 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   currentThreadId?: string;
   sessionId?: string;
   builtinToolNames?: ReadonlySet<string>;
-  lastReplyOpenToolName?: () => string | undefined;
   coreBuiltinToolNames?: ReadonlySet<string>;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   replaySafeToolNames?: ReadonlySet<string>;
