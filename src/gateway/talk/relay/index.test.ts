@@ -1680,6 +1680,18 @@ describe("talk realtime gateway relay", () => {
             expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay session"),
           );
         },
+        ask: async (id: string, question: string) => {
+          request?.onTranscript?.("user", question, true);
+          await vi.advanceTimersByTimeAsync(250);
+          const forcedId = String(fixture.eventsOf("toolCall").at(-1)?.callId);
+          consultCall(request, id, id, question);
+          request?.onResponseDone?.({ status: "completed" });
+          await registerRun(fixture.session, forcedId);
+          followSteeredRelayRun(
+            expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay session"),
+            forcedId,
+          );
+        },
         reply: (progressText: string) =>
           emitAgentEvent({
             runId: "run-1",
@@ -1970,22 +1982,8 @@ describe("talk realtime gateway relay", () => {
           submitToolResult,
           supportsToolResultSuppression: suppression,
         });
-        const relay = expectDefined(
-          relaySessions.get(fixture.session.relaySessionId),
-          "relay session",
-        );
-        for (const [id, question] of [
-          ["older", "What is the guest network called?"],
-          ["newest", "Which printer is online?"],
-        ] as const) {
-          fixture.request?.onTranscript?.("user", question, true);
-          await vi.advanceTimersByTimeAsync(250);
-          const forcedId = String(fixture.eventsOf("toolCall").at(-1)?.callId);
-          consultCall(fixture.request, `${id}-native`, `${id}-native`, question);
-          fixture.request?.onResponseDone?.({ status: "completed" });
-          await registerRun(fixture.session, forcedId);
-          followSteeredRelayRun(relay, forcedId);
-        }
+        await fixture.ask("older-native", "What is the guest network called?");
+        await fixture.ask("newest-native", "Which printer is online?");
         submitToolResult.mockClear();
         emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
         await vi.advanceTimersByTimeAsync(0);
@@ -2003,16 +2001,24 @@ describe("talk realtime gateway relay", () => {
       },
     );
 
-    it("does not start a turn on a closed relay when a detached run fails", async () => {
-      const fixture = await createSteered("native");
-      fixture.followUp();
-      await fixture.finishSpeaking();
-      await stopRelay(relayTarget(fixture.session));
-      fixture.broadcastToConnIds.mockClear();
-      emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(fixture.broadcastToConnIds).not.toHaveBeenCalled();
-    });
+    it.each(["the call closed", "a reconnect lost the conversation"])(
+      "does not start a turn when a run fails after %s",
+      async (before) => {
+        const fixture = await createSteered("native");
+        await fixture.ask("follow-up", "What is the number?");
+        await fixture.finishSpeaking();
+        if (before === "the call closed") {
+          await stopRelay(relayTarget(fixture.session));
+        } else {
+          fixture.request?.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+        }
+        fixture.broadcastToConnIds.mockClear();
+        emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fixture.eventsOf("inputAudio")).toEqual([]);
+        expect(fixture.broadcastToConnIds).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it.each([

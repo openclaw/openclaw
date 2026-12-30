@@ -74,14 +74,13 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
   registration.steering = followUps;
   const { signal } = target;
   const epoch = session.toolResultEpoch;
+  const isLive = () =>
+    session.toolResultEpoch === epoch && relaySessions.get(session.id) === session;
   if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
     registration.speakSteeredResult = (text, progress, sentReply) =>
       session.outputOwnership.speak(
         () => speakConsultReply(session, text, undefined, progress),
-        () =>
-          !signal.aborted &&
-          session.toolResultEpoch === epoch &&
-          relaySessions.get(session.id) === session,
+        () => !signal.aborted && isLive(),
         progress && !sentReply,
       );
   }
@@ -90,6 +89,9 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
       spokenResult === undefined
         ? undefined
         : [...followUps].findLast((id) => !session.toolCalls.isAgentCompleted(id));
+    if (spokenId) {
+      ensureRelayTurn(session);
+    }
     for (const id of followUps) {
       const pending = session.activeAgentToolCalls.get(id);
       if (pending) {
@@ -146,8 +148,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     }
     if (signal.aborted) {
       settleFollowUps({ status: "cancelled" });
-    } else if (failed && relaySessions.get(session.id) === session) {
-      ensureRelayTurn(session);
+    } else if (failed && isLive()) {
       settleFollowUps(
         buildRealtimeVoiceAgentCancelProviderResult(
           "OpenClaw cancelled this consult before completion. Do not restart it.",
@@ -176,8 +177,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     if (
       !registration.isCurrent() ||
       !target.isCurrent() ||
-      session.toolResultEpoch !== epoch ||
-      relaySessions.get(session.id) !== session ||
+      !isLive() ||
       (stream === "lifecycle" && (data.phase === "end" || data.phase === "error"))
     ) {
       stop(stream === "lifecycle" && data.phase === "error");
