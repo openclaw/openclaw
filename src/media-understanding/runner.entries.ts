@@ -411,7 +411,20 @@ export async function runProviderEntry(params: {
       signal: params.execution?.signal,
     };
     const agentDir = params.resolveAuthDir
-      ? await params.resolveAuthDir(providerId, authEntry.profile)
+      ? await params.resolveAuthDir(
+          providerId,
+          authEntry.profile,
+          provider.isAudioConfigured &&
+            ((profile, authDir) =>
+              provider.isAudioConfigured!({
+                ...transport,
+                model,
+                cfg,
+                agentDir: authDir,
+                workspaceDir: params.workspaceDir,
+                profile,
+              })),
+        )
       : params.agentDir;
     let result: AudioTranscriptionResult;
     if (provider.transcribeAudioWithContext) {

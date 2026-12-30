@@ -139,6 +139,7 @@ const loadModelAuth = createLazyRuntimeModule(async () => {
 export type ResolveAudioAuthDir = (
   provider: string,
   profile?: string,
+  isConfigured?: (profile: string, agentDir: string) => boolean | Promise<boolean>,
 ) => Promise<string | undefined>;
 
 export function createAudioAuthDirResolver(
@@ -151,11 +152,9 @@ export function createAudioAuthDirResolver(
   ) {
     return undefined;
   }
-  return async (provider, profile) => {
+  return async (provider, profile, isConfigured) => {
     const { resolveAuthProfileEligibility, resolveAuthProfileOrder } =
       await import("../agents/auth-profiles/order.js");
-    const { isAuthModeAllowedForModel } = await import("../agents/model-auth-policy.js");
-    const { profileTypeToAuthMode } = await import("../agents/model-auth-provider-config.js");
     const { resolveScopedAuthProfileStoreAsync } = await import("../agents/model-auth-provider.js");
     const store = await resolveScopedAuthProfileStoreAsync({ provider, cfg, agentDir });
     const lookup = { cfg, store, provider, includePendingOAuthRefresh: true };
@@ -164,14 +163,12 @@ export function createAudioAuthDirResolver(
         ? [profile]
         : []
       : resolveAuthProfileOrder(lookup);
-    const modelApi = resolveOpenAiAudioAuthModelApi({ capability: "audio", providerId: provider });
-    const usable = eligible.some((id) => {
-      const login = store.profiles[id];
-      const authFlow = login?.type === "oauth" ? login.authFlow : undefined;
-      const mode = login && profileTypeToAuthMode(login.type);
-      return isAuthModeAllowedForModel({ provider, modelApi, mode, authFlow });
-    });
-    return usable ? agentDir : undefined;
+    for (const id of eligible) {
+      if (!isConfigured || (await isConfigured(id, agentDir))) {
+        return agentDir;
+      }
+    }
+    return undefined;
   };
 }
 

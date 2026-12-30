@@ -136,10 +136,34 @@ describe("audio preflight attachment handoff", () => {
       setup: { replacement: true, modelRef: "fixture/audio", configJson: "{}" },
       expected: undefined,
     },
+    {
+      name: "only a login its provider can't transcribe with",
+      login: "fixture",
+      configured: false,
+      expected: undefined,
+    },
+    {
+      name: "a subscription login its provider accepts",
+      provider: "openai",
+      login: "openai",
+      subscription: true,
+      configured: true,
+      expected: "analyst",
+    },
     { name: "no login and no default agent", systemAgent: null, expected: "analyst" },
   ])(
     "picks the login folder once for an agent with $name",
-    async ({ login, setup, profile, owner, systemAgent = "ops", expected }) => {
+    async ({
+      provider = "fixture",
+      login,
+      subscription,
+      setup,
+      configured,
+      profile,
+      owner,
+      systemAgent = "ops",
+      expected,
+    }) => {
       await withTestDir({ prefix: "openclaw-audio-preflight-login-" }, async (dir) => {
         const agentDir = path.join(dir, "agents", "analyst", "agent");
         const media = await audioFiles(dir, ["voice.wav"]);
@@ -149,7 +173,9 @@ describe("audio preflight attachment handoff", () => {
           if (login) {
             setRuntimeAuthProfileStoreSnapshot(
               createAuthProfileStoreFixture({
-                [`${login}:own`]: { ...createApiKeyCredential(login, "own-key"), setup },
+                [`${login}:own`]: subscription
+                  ? { type: "token", provider: login, token: "own-token" }
+                  : { ...createApiKeyCredential(login, "own-key"), setup },
               }),
               agentDir,
             );
@@ -168,16 +194,15 @@ describe("audio preflight attachment handoff", () => {
               },
               tools: {
                 media: {
-                  models: [
-                    { provider: "fixture", model: "audio", profile, capabilities: ["audio"] },
-                  ],
+                  models: [{ provider, model: "audio", profile, capabilities: ["audio"] }],
                 },
               },
             },
             providers: {
-              fixture: {
-                id: "fixture",
+              [provider]: {
+                id: provider,
                 capabilities: ["audio"],
+                isAudioConfigured: configured === undefined ? undefined : () => configured,
                 transcribeAudioWithContext: async (request) => {
                   loginDirs.push(request.agentDir);
                   return { ok: false, error: new Error("login rejected") };
