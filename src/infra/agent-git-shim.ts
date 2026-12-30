@@ -1295,15 +1295,15 @@ worktree_template() {
     attributes=$("$git" -C "$template" var "$attributes" 2>/dev/null)
     case $?:$attributes in 0:?*) [ ! -s "$attributes" ] || return 1 ;; 1:) ;; *) return 1 ;; esac
   done
-  template_settings=$("$git" -C "$template" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol|symlinks)$|hook[.]|includeif[.]|filter[.])' 2>/dev/null)
+  template_settings=$("$git" -C "$template" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol|symlinks)$|extensions[.]worktreeconfig$|hook[.]|includeif[.]|filter[.])' 2>/dev/null)
   case $template_settings in
     '') ;;
-    *core.*|*hook.*|*includeif.*) return 1 ;;
+    *core.*|*extensions.*|*hook.*|*includeif.*) return 1 ;;
     *)
       "$git" -C "$template" grep --cached -q 'filter=' -- ':(glob)**/.gitattributes' 2>/dev/null
       [ "$?" = 1 ] || return 1 ;;
   esac
-  ! "$git" -C "$template" ls-files --eol -- ':(attr:!eol)' 2>/dev/null | command -p grep -Eq '^i/lf +w/(crlf|mixed)'
+  ! "$git" -C "$template" ls-files --eol -- ':(attr:!eol)' ':(attr:-eol)' 2>/dev/null | command -p grep -Eq '^i/lf +w/(crlf|mixed)'
 }
 worktree_git() {
   "$git" -C "$worktree_path" --git-dir="$worktree_path/.git" --work-tree="$worktree_path" "$@"

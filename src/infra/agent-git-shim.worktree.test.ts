@@ -121,6 +121,13 @@ it("adds worktrees from a managed Btrfs template", (context) =>
     expect(await fs.readFile(path.join(root, "external", "kept"), "utf8")).toBe("kept\r\n");
     git(repo, "config", "--unset", "includeIf.onbranch:external.path");
 
+    git(repo, "config", "extensions.worktreeConfig", "true");
+    git(repo, "config", "--worktree", "core.autocrlf", "true");
+    expect(agentGit("worktree", "add", "--detach", "../own-config", second).status).toBe(0);
+    expect(await fs.readFile(path.join(root, "own-config", "kept"), "utf8")).toBe("kept\r\n");
+    git(repo, "config", "--worktree", "--unset", "core.autocrlf");
+    git(repo, "config", "--unset", "extensions.worktreeConfig");
+
     const shim = path.join(root, "bin", "git");
     const add = '"$0" worktree add --detach "$@"';
     expect(run("sh", ["-c", `umask 077; ${add}`, shim, "../private", second], repo).status).toBe(0);
@@ -135,6 +142,7 @@ it("adds worktrees from a managed Btrfs template", (context) =>
 
     await fs.mkdir(path.join(repo, "src"));
     await fs.writeFile(path.join(repo, "src", "nested"), "nested\n");
+    await fs.writeFile(path.join(repo, ".gitattributes"), "src/nested text -eol\n");
     git(repo, "add", ".");
     git(repo, "commit", "-qm", "nested");
     git(template, "checkout", "-q", "--detach", "main");
