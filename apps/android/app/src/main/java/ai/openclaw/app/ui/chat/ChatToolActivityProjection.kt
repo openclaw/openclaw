@@ -69,9 +69,14 @@ internal fun PreparedChatHistory.projectToolActivity(
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
     val visible = groups.values.firstOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } }
     val folded = matches.size == 1 && visible == null
+    val explicitUnknown = call.activity?.let { it.phase == "end" && it.status == null && !it.unpairedCall && it.isVisible && !it.summary.isNullOrBlank() } == true
     val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true
-    if (folded && !alert) return@forEach
+    if (folded && !alert && !explicitUnknown) return@forEach
     val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
+    if (folded && !alert) {
+      val history = hiddenOwner?.tools?.firstOrNull { it.identity == key }?.activity
+      if (history?.activityPrepared != false && history?.activity?.let { it.unpairedCall && it.status == null && it.isVisible } != true) return@forEach
+    }
     val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
       visible ?: hiddenOwner?.let { owner ->
@@ -98,19 +103,22 @@ internal fun PreparedChatHistory.projectToolActivity(
         null
       }
     val argumentName = resolvedName ?: name
+    val provisional = tool.activity?.takeIf { it.unpairedCall && it.status == null }
+    val completed = provisional != null && call.activity?.phase == "end" && call.activity.status == "completed"
     tools[index] =
       entry.copy(
         activity =
           tool.copy(
             name = if (resolvedName != null) displayCall.name else tool.name,
             arguments = tool.arguments?.takeUnless { it.isEmpty() && argumentName != "progress_card" && argumentName != "update_plan" } ?: displayArgs,
+            result = if (completed) null else tool.result,
             isError = tool.isError || call.isError == true,
             activityPrepared = tool.activityPrepared || call.activity != null,
             activity =
               if (call.activity?.status in setOf("blocked", "failed", "skipped")) {
                 call.activity
-              } else if (tool.activity?.unpairedCall == true && tool.activity.status == null && call.activity?.phase == "end" && call.activity.status == "completed") {
-                tool.activity.copy(phase = "end", status = "completed")
+              } else if (provisional != null && (completed || explicitUnknown)) {
+                provisional.copy(phase = "end", status = call.activity.status, summary = call.activity.summary, unpairedCall = false)
               } else if (tool.activityPrepared) {
                 tool.activity
               } else {

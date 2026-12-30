@@ -322,7 +322,15 @@ class ChatUnifiedToolActivityTest {
     assertEquals("Ran commands", toolActivitySummary(confirmed))
     assertEquals(neutral.tools.single().identity, confirmed.tools.single().identity)
     assertEquals(listOf(unpaired), pendingScript.activity)
+    val explicitUnknown = command.copy(isComplete = true, activity = unpaired.copy(unpairedCall = false, summary = "Outcome unknown"))
+    val uncertain = timeline(listOf(user, pendingScript), listOf(explicitUnknown)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("Explicit terminal uncertainty must replace provisional history", "Outcome unknown", toolActivitySummary(uncertain))
+    assertEquals(confirmed.tools.single().identity, uncertain.tools.single().identity)
+    assertEquals("Outcome unknown", completedToolResultPresentation(uncertain.tools.single().activity).outcome)
+    val suppressedUnknown = explicitUnknown.copy(activity = checkNotNull(explicitUnknown.activity).copy(suppressChannelProgress = true))
+    assertEquals("Commands", toolActivitySummary(timeline(listOf(user, pendingScript), listOf(suppressedUnknown)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()))
     val hidden = pendingScript.copy(activity = listOf(unpaired.copy(hideFromChannelProgress = true)))
+    assertEquals("", toolActivitySummary(timeline(listOf(user, hidden), listOf(explicitUnknown)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()))
     assertEquals("", toolActivitySummary(timeline(listOf(user, hidden), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()))
     val wrongRun = timeline(listOf(user, pendingScript), listOf(explicit.copy(runId = "other-run"))).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
     assertEquals(
@@ -339,10 +347,17 @@ class ChatUnifiedToolActivityTest {
     assertEquals("Ran commands", toolActivitySummary(provisional))
     assertEquals(confirmed.tools.single().identity, provisional.tools.single().identity)
     assertEquals(
-      "aborted",
+      null,
       provisional.tools
         .single()
         .activity.result,
+    )
+    assertEquals(
+      "aborted",
+      placeholder.content
+        .single()
+        .toolActivity
+        ?.result,
     )
     assertTrue(
       provisional.tools
@@ -350,7 +365,7 @@ class ChatUnifiedToolActivityTest {
         .activity.isError,
     )
     assertEquals(listOf(unpaired), placeholder.activity)
-    val success = result("exec").copy(activity = listOf(unpaired.copy(status = "completed", unpairedCall = false)))
+    val success = result("exec", output = "aborted").copy(activity = listOf(unpaired.copy(status = "completed", unpairedCall = false)))
     val definitive = timeline(listOf(user, pendingScript, success), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     assertEquals(
       success.activity?.single(),
@@ -359,11 +374,35 @@ class ChatUnifiedToolActivityTest {
         .activity.activity,
     )
     assertEquals(
-      "output",
+      "aborted",
       definitive.tools
         .single()
         .activity.result,
     )
+    val definitiveUnknown = timeline(listOf(user, pendingScript, success), listOf(explicitUnknown)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("Ran commands", toolActivitySummary(definitiveUnknown))
+    assertEquals(
+      "aborted",
+      definitiveUnknown.tools
+        .single()
+        .activity.result,
+    )
+    val answered =
+      prepareChatHistory(
+        listOf(
+          user,
+          ChatMessage("explanation", "assistant", listOf(ChatMessageContent(text = "Checking the script")), 1, phase = "commentary", runId = "run"),
+          pendingScript,
+          success,
+          ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "The check is finished")), 4, runId = "run"),
+        ),
+        "main",
+        "main",
+      )
+    val covered = answered.buildTimeline(0, emptyList(), null)
+    assertTrue(covered.items.any { it is ChatTimelineItem.WorkedSummary })
+    assertTrue(covered.items.none { it is ChatTimelineItem.ToolActivity })
+    assertEquals(covered.items, answered.buildTimeline(0, listOf(explicitUnknown), null).items)
     val durable = result("exec").copy(activity = listOf(unpaired.copy(status = "failed", unpairedCall = false)))
     val authoritative = timeline(listOf(user, pendingScript, durable), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     assertEquals(
@@ -497,9 +536,11 @@ class ChatUnifiedToolActivityTest {
       assertEquals(listOf("First read detail", "Second read detail"), rows.flatMap { it.tools.map { entry -> entry.activity.result } })
     }
     for ((activity, expected) in listOf(read.copy(status = null, title = "Outcome unknown") to "Outcome unknown", read.copy(status = "skipped", title = "Read draft") to "Read draft (skipped)")) {
-      val rows = timeline(listOf(user, firstRow.copy(activity = listOf(activity)), commentary, result("read", output = "Second read detail").copy(id = "second-read-result", activity = listOf(receipt))), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
-      assertEquals(expected, rows.map { toolActivitySummary(it) }.filter(String::isNotEmpty).joinToString(", "))
-      assertEquals(listOf("First read detail", "Second read detail"), rows.flatMap { it.tools.map { entry -> entry.activity.result } })
+      for (laterActivity in listOf(emptyList(), listOf(receipt))) {
+        val rows = timeline(listOf(user, firstRow.copy(activity = listOf(activity)), commentary, result("read", output = "Second read detail").copy(id = "second-read-result", activity = laterActivity)), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+        assertEquals("Absent activity must not erase the earlier explicit warning", expected, rows.map { toolActivitySummary(it) }.filter(String::isNotEmpty).joinToString(", "))
+        assertEquals(listOf("First read detail", "Second read detail"), rows.flatMap { it.tools.map { entry -> entry.activity.result } })
+      }
     }
   }
 

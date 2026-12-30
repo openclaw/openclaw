@@ -367,6 +367,12 @@ class ChatCompletedWorkLayoutTest {
     )
     confirmed.assert(hasText("Commands"))
     composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:confirmed-script","kind":"tool","phase":"end","title":"Exec","toolCallId":"confirmed-script","name":"exec","summary":"Outcome unknown"}}""")
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "confirmed-script" && it.activity?.summary == "Outcome unknown" } } }
+    assertions.checkSucceeds { confirmed.assert(hasText("Outcome unknown")) }
+    assertEquals(stored, model.chatMessages.value)
+    composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"confirmed-script","args":{"input":"1 + 1"}}}""")
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:confirmed-script","kind":"tool","phase":"end","title":"Exec","toolCallId":"confirmed-script","name":"exec","status":"completed"}}""")
     }
@@ -374,6 +380,7 @@ class ChatCompletedWorkLayoutTest {
     capture("explicit-live-completion")
     assertions.checkSucceeds { confirmed.assert(hasText("Ran commands")) }
     assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Ran a script")).assertIsDisplayed() }
+    assertions.checkSucceeds { composeRule.onNode(hasText(nativeString("Ran a script")) and hasClickAction()).assertDoesNotExist() }
     assertEquals(stored, model.chatMessages.value)
     resetLiveTools()
     showToolResults(emptyList())
@@ -583,6 +590,12 @@ class ChatCompletedWorkLayoutTest {
     showToolResults(mixedHistory, preparedActivity("$scriptId-start" to unpaired, "mixed-missing" to unpaired))
     val stored = model.chatMessages.value.toList()
     composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:$scriptId","toolCallId":"$scriptId","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown"}}""")
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == scriptId && it.activity?.summary == "Outcome unknown" } } }
+    assertions.checkSucceeds { toolGroup().assert(hasText("Outcome unknown")) }
+    assertEquals(stored, model.chatMessages.value)
+    composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:$scriptId","toolCallId":"$scriptId","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed"}}""")
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == scriptId && it.activity?.status == "completed" } } }
@@ -591,13 +604,36 @@ class ChatCompletedWorkLayoutTest {
     assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("1 tool outcome unknown")).assertDoesNotExist() }
     worked.performClick()
     toolGroup().assert(hasText("Ran commands")).performClick()
-    composeRule.onNode(hasText(nativeString("Ran a script")) and hasClickAction()).performClick()
-    composeRule.onNodeWithText("aborted").assertIsDisplayed()
+    val scriptRow = composeRule.onNodeWithText(nativeString("Ran a script")).assertIsDisplayed()
+    assertions.checkSucceeds { scriptRow.assert(hasClickAction().not()) }
+    if (scriptRow.fetchSemanticsNode().config.contains(SemanticsActions.OnClick)) scriptRow.performClick()
+    assertions.checkSucceeds { composeRule.onNodeWithText("aborted").assertDoesNotExist() }
     composeRule.onNodeWithText(EARLIER).assertIsDisplayed()
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
     capture("mixed-provisional-expanded")
     assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("1 tool outcome unknown")).assertDoesNotExist() }
     assertEquals(stored, model.chatMessages.value)
+    val realOutput = "Real output after explicit completion."
+    val completed = """[{"itemId":"tool:$scriptId","toolCallId":"$scriptId","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed"}]"""
+    showToolResults(
+      mixedHistory.dropLast(1) + toolResult("mixed-real", "exec", realOutput, false, toolCallId = scriptId) + mixedHistory.last(),
+      preparedActivity("$scriptId-start" to completed, "mixed-missing" to "[]", "mixed-real" to completed),
+    )
+    val realGroup = toolGroup().assert(hasText("Ran commands"))
+    if (realGroup.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Collapsed")) realGroup.performClick()
+    val realRow = composeRule.onNode(hasText(nativeString("Ran a script")) and hasClickAction()).assertIsDisplayed()
+    if (realRow.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Collapsed")) realRow.performClick()
+    composeRule.onNodeWithText(realOutput).assertIsDisplayed()
+    composeRule.onNodeWithText("aborted").assertDoesNotExist()
+    assertEquals(
+      "aborted",
+      model.chatMessages.value
+        .single { it.entryId == "mixed-missing" }
+        .content
+        .single()
+        .toolActivity
+        ?.result,
+    )
   }
 
   @Test
