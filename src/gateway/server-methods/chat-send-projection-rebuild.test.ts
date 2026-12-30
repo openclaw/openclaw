@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import {
   appendTranscriptMessage,
@@ -319,11 +319,9 @@ it.for(["caller deadline", "operation deadline", "abort"] as const)(
         });
         expect(stopped.mock.calls[0]?.[1]).toMatchObject({ aborted: true });
       }
-      const response = await withTestTimeout(
-        request,
-        change === "abort" ? 1000 : 3000,
-        "send still blocked after repair",
-      );
+      const started = performance.now();
+      const response = await withinTest(request, signal);
+      expect(performance.now() - started).toBeLessThan(change === "abort" ? 1000 : 3000);
       if (change === "abort") {
         expect(response.mock.calls[0]?.[1]).toMatchObject({
           status: "timeout",
