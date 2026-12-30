@@ -315,6 +315,7 @@ export async function executeJobCore(
         occurrence,
         deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
         job,
+        agentId,
         script: job.trigger.script,
         state: job.state.triggerState,
         streamBatch: options?.streamBatch,
