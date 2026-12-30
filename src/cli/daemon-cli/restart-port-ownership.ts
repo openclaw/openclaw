@@ -35,9 +35,6 @@ export function allListenersOwnedByRuntimePid(
   );
 }
 
-// /proc/net/tcp prints each local address as a native-endian 32-bit integer
-// (kernel net/ipv4/tcp_ipv4.c), so 127.0.0.1 is "0100007F" on little-endian x86 and
-// "7F000001" on big-endian hosts such as s390x. Derive both encodings from the running host.
 export function loopbackListenHexAddresses(endianness: "LE" | "BE" = os.endianness()): string[] {
   const toHex = (ipv4: string) => {
     const octets = Buffer.from(ipv4.split(".").map(Number));
