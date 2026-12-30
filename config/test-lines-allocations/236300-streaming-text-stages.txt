@@ -1,0 +1,5 @@
+# PR #236300 consolidates the streaming text work from closed PRs #205928 and #205953.
+# The added regression coverage certifies canonical/stream parity, bounded parser work,
+# Gateway live-chat eviction carry, and visibility/privacy filtering across all affected stages.
+# Allocate only the 863 lines above the unchanged 400-line ordinary allowance.
+863
