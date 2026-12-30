@@ -578,7 +578,11 @@ export function readToolTurn(
   input: ResponsesInputItem[],
   findPlan?: FindMockToolPlan,
   priorPromptDigest?: string,
-) {
+): {
+  output: ResponsesInputItem | undefined;
+  activeCall?: ResponsesInputItem;
+  retiredRead?: boolean;
+} {
   const output = latestToolOutput(input);
   if (!output) {
     return { output };

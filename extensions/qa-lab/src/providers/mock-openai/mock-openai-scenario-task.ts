@@ -220,7 +220,7 @@ function completedModelSwitchRead(
   handoff: boolean,
   receipt: ModelSwitchReceipt | undefined,
 ) {
-  const codes = answer.match(/\b[a-f0-9]+(?:-[a-f0-9]+)+\b/gu) ?? [];
+  const codes: readonly string[] = answer.match(/\b[a-f0-9]+(?:-[a-f0-9]+)+\b/gu) ?? [];
   const code = receipt === undefined ? codes.at(-1) : receipt.code;
   if (!code || previous.includes(code)) {
     return false;
