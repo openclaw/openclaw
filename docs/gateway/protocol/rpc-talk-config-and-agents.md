@@ -92,10 +92,12 @@ These methods need `operator.talk`. For `get` and `set`, exactly one active call
 `capabilities` when it created the call. That client handles `talk.voice.change`, also while its own
 `talk.voice.set` is waiting:
 
-- `phase: "requested"`: close the call named by `voiceSessionId`, but keep the Gateway connection
-  open. Reconnecting cancels the change. On the same connection, create a new call the same way, with
-  the same `capabilities`, the event's `sessionKey` and `voice`, and `voiceChangeId` set to its
-  `changeId`, but no `voiceSessionId`. When the new call is ready, send `talk.voice.complete` with
+- `phase: "requested"`: close the call identified by `voiceSessionId`. Keep the Gateway connection
+  open for the replacement and acknowledgement. Reconnecting cancels the change. Use
+  `talk.client.close` and `talk.client.create` for a client-owned call, or `talk.session.close` and
+  `talk.session.create` for a realtime relay. Pass the same `capabilities`, the event's `sessionKey`
+  and `voice`, and `voiceChangeId` set to its `changeId`. Omit `voiceSessionId` when creating the new
+  call. When the new call is ready, send `talk.voice.complete` with
   that `changeId`, `outcome: "ready"`, and the `voiceSessionId` that create returned. If the new call
   fails, send `outcome: "failed"`.
 - `phase: "cancelled"`: the change failed or timed out.
