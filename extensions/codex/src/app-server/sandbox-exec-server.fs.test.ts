@@ -253,6 +253,33 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     );
   });
 
+  it.each([
+    [
+      "Sandbox path is container-only: /private/cache. Use exec to access this mount; file tools require a host-backed bind mount.",
+      "Container-only mount. Use exec to access it; file tools require a host-backed bind mount.",
+    ],
+    [
+      "sh: cd: /private/file/child: Not a directory",
+      "Not a directory. Choose a directory and check that each parent is a directory.",
+    ],
+  ])(
+    "returns only the requested path and safe listing guidance for %s",
+    async (diagnostic, help) => {
+      const socket = await connect({
+        prepareDirectoryListing: async () => {
+          throw new Error(diagnostic);
+        },
+      });
+      await expect(
+        fileRpc(socket, "readDirectory", "public", {
+          sandbox: makeWorkspacePolicy({ type: "path", path: uri("private") }),
+        }),
+      ).rejects.toMatchObject({
+        message: "Cannot list sandbox directory: /workspace/public. " + help,
+      });
+      socket.close();
+    },
+  );
   it.each(["primary", "alternate", "changed", "missing", "permission"] as const)(
     "protects restricted directory reads: %s",
     async (reason) => {

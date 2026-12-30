@@ -590,6 +590,11 @@ export class CodexSandboxExecSession {
         help = "SSH authentication failed. Check the sandbox SSH identity and authorized keys.";
       } else if (code === "SANDBOX_RUNTIME_UNAVAILABLE") {
         help = "Sandbox runtime unavailable. Start the sandbox and retry.";
+      } else if (reason.startsWith("Sandbox path is container-only:")) {
+        help =
+          "Container-only mount. Use exec to access it; file tools require a host-backed bind mount.";
+      } else if (code === "ENOTDIR" || /ENOTDIR|not a directory/i.test(reason)) {
+        help = "Not a directory. Choose a directory and check that each parent is a directory.";
       } else if (/ENOENT|no such file|not found|does not exist/i.test(reason)) {
         help = "Directory not found. Check the path and retry.";
       } else if (/EACCES|EPERM|permission denied|operation not permitted/i.test(reason)) {
