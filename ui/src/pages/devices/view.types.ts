@@ -35,6 +35,7 @@ export type DevicesProps = Omit<
   canPairDevice: boolean;
   canManagePairing: boolean;
   canAdmin: boolean;
+  canEditBindings: boolean;
   roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
   sshConfig?: RuntimeConfigCapability;

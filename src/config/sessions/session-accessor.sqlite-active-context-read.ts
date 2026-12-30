@@ -1,6 +1,6 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql } from "kysely";
+import { sql, type Kysely } from "kysely";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   readBackgroundResultPlacement,
@@ -34,6 +34,7 @@ import {
   withBorrowedProjectionSnapshot,
   selectActiveTranscriptIdentityRows,
   selectActiveTranscriptMetadataRows,
+  type ActiveTranscriptDatabase,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
 import {
@@ -61,6 +62,7 @@ import {
   transcriptPredicateSql,
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
+import { readTranscriptInOrder } from "./transcript-v2-ranges.js";
 
 const MAX_OLDER_CUSTOM_ENTRIES = 10_000;
 
@@ -296,35 +298,38 @@ export function createSessionTranscriptActiveContextReader(
       return emptySnapshot(requiresFullFork);
     }
     const db = getActiveTranscriptKysely(projection.database);
-    const transcript = db
-      .selectFrom("transcript_events")
-      .where("session_id", "=", projection.resolved.sessionId);
     const covered = limits ? projection.contextMetadata : undefined;
-    const header = covered
-      ? covered.header
-      : executeSqliteQueryTakeFirstSync(
+    const [header] = covered
+      ? [covered.header]
+      : readTranscriptInOrder(
           projection.database.db,
-          transcript
-            .select([
-              "seq",
-              transcriptPredicateSql(projection.database.db, "navigation_valid").as(
-                "navigation_valid",
-              ),
-              /* kysely-allow-raw: reject an oversized header before acquiring its JSON payload. */
-              sql<number>`${transcriptEventHeaderReadBytesSql()} + 1`.as("serialized_bytes"),
-            ])
-            .where((eb) =>
-              eb.or([
-                eb(
-                  transcriptPredicateSql(projection.database.db, "navigation_type"),
-                  "=",
-                  "session",
+          projection.resolved.sessionId,
+          { by: "sequence", limit: 1 },
+          (stored: Kysely<ActiveTranscriptDatabase>, { ownerId, first, last }) =>
+            stored
+              .selectFrom("transcript_events")
+              .where("session_id", "=", ownerId)
+              .where("seq", ">=", first)
+              .where("seq", "<=", last)
+              .select([
+                "seq",
+                transcriptPredicateSql(projection.database.db, "navigation_valid").as(
+                  "navigation_valid",
                 ),
-                eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
-              ]),
-            )
-            .orderBy("seq", "asc")
-            .limit(1),
+                /* kysely-allow-raw: reject an oversized header before acquiring its JSON payload. */
+                sql<number>`${transcriptEventHeaderReadBytesSql()} + 1`.as("serialized_bytes"),
+              ])
+              .where((eb) =>
+                eb.or([
+                  eb(
+                    transcriptPredicateSql(projection.database.db, "navigation_type"),
+                    "=",
+                    "session",
+                  ),
+                  eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
+                ]),
+              )
+              .orderBy("seq", "asc"),
         );
     assertTranscriptNavigationValid(header?.navigation_valid);
     const headerBytes = header?.serialized_bytes ?? 0;
@@ -408,34 +413,38 @@ export function createSessionTranscriptActiveContextReader(
           <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
       THEN ${checkpointNavigation} END END`;
     const boundarySeq = boundary?.seq;
-    const metadata = iterateSqliteQuerySync(
+    const metadata = readTranscriptInOrder(
       projection.database.db,
-      activeMetadata
-        .select(promptCheckpoint.as("prompt_checkpoint"))
-        .where("active.session_id", "=", projection.resolved.sessionId)
-        .$if(fence !== undefined, (query) =>
-          query.where("active.event_seq", "<", fence!.beforeRawSeq),
-        )
-        .where((eb) => {
-          const eligible = eb.and([
-            ...(forkFrom ? [] : [eb("active.context_eligible", "=", 1)]),
-            ...(!limits && startPosition !== undefined
-              ? [eb("active.active_position", ">=", startPosition)]
-              : []),
-          ]);
-          return retainedPositions.length > 0
-            ? eb.or([
-                eligible,
-                eb(
-                  "active.message_position",
-                  "in",
-                  transcriptPositionSet(projection, retainedPositions),
-                ),
-              ])
-            : eligible;
-        })
-        .orderBy("active.active_position", "desc")
-        .$if(limits !== undefined, (query) => query.limit(limits!.maxEvents + 1)),
+      projection.resolved.sessionId,
+      { by: "position", descending: true, limit: limits && limits.maxEvents + 1 },
+      (stored: Kysely<ActiveTranscriptDatabase>, { ownerId, first, last }) =>
+        selectActiveTranscriptMetadataRows(projection.database, stored)
+          .select(promptCheckpoint.as("prompt_checkpoint"))
+          .where("active.session_id", "=", ownerId)
+          .where("active.active_position", ">=", first)
+          .where("active.active_position", "<=", last)
+          .$if(fence !== undefined, (query) =>
+            query.where("active.event_seq", "<", fence!.beforeRawSeq),
+          )
+          .where((eb) => {
+            const eligible = eb.and([
+              ...(forkFrom ? [] : [eb("active.context_eligible", "=", 1)]),
+              ...(!limits && startPosition !== undefined
+                ? [eb("active.active_position", ">=", startPosition)]
+                : []),
+            ]);
+            return retainedPositions.length > 0
+              ? eb.or([
+                  eligible,
+                  eb(
+                    "active.message_position",
+                    "in",
+                    transcriptPositionSet(projection, retainedPositions),
+                  ),
+                ])
+              : eligible;
+          })
+          .orderBy("active.active_position", "desc"),
     );
     const selection = selectBoundedContextRows(
       metadata,
@@ -706,7 +715,9 @@ export function createSessionTranscriptActiveContextReader(
     if (payloadSequences.length > 0) {
       for (const row of iterateSqliteQuerySync(
         projection.database.db,
-        transcript
+        db
+          .selectFrom("transcript_events")
+          .where("session_id", "=", projection.resolved.sessionId)
           .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
           .where("seq", "in", transcriptPositionSet(projection, payloadSequences)),
       )) {

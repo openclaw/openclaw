@@ -755,6 +755,10 @@ appendFileSync(process.env.TYPE_CALLS, [process.env.TYPE_ROW, process.env.OPENCL
                 readFullCheckOutputs(options.frozenTarget).core_type_matrix,
                 "full core type matrix",
               ),
+              pair_core_type_stripes: expectDefined(
+                readFullCheckOutputs(options.frozenTarget).pair_core_type_stripes,
+                "full core type stripe layout",
+              ),
             }
           : {}),
         ...options.types?.preflightOutputs,

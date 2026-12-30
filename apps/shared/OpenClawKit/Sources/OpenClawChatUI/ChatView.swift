@@ -798,7 +798,7 @@ extension OpenClawChatView {
                 self.jumpToLatestButton
             }
         }
-        .onChange(of: self.viewModel.errorText) { _, text in
+        .onChange(of: self.viewModel.errorText, initial: self.viewModel.hasChatLoadFailure) { _, text in
             self.postErrorToast(text, transcriptHasContent: hasVisibleContent)
         }
         #if os(iOS)
@@ -1474,7 +1474,8 @@ extension OpenClawChatView {
                 ChatForwardedAttributionLine(
                     source: source,
                     sharingChanges: self.viewModel.forwardedSharingChanges,
-                    showsAssistantAvatar: isAssistant && self.showsAssistantAvatars)
+                    showsAssistantAvatar: isAssistant && self.showsAssistantAvatars &&
+                        inputs.forwarded[msg.presentationID] == nil)
             }
             #endif
             ChatReplyAttributionLine(
