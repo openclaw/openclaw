@@ -27,6 +27,26 @@ export async function acceptRealtimeInboundRequest(params: {
   provider: Pick<VoiceCallProvider, "parseWebhookEvent">;
   processEvents: (events: NormalizedEvent[]) => Promise<unknown>;
 }): Promise<boolean> {
+  if (params.config.maxConcurrentInboundCalls !== undefined) {
+    const callSid = params.form.get("CallSid")?.trim();
+    if (!callSid) {
+      return false;
+    }
+    await params.processEvents([
+      {
+        type: "call.initiated",
+        id: `realtime-initiated-${callSid}`,
+        dedupeKey: params.verifiedRequestKey,
+        timestamp: Date.now(),
+        callId: callSid,
+        providerCallId: callSid,
+        direction: "inbound",
+        from: params.form.get("From") ?? undefined,
+        to: params.form.get("To") ?? undefined,
+      },
+    ]);
+    return Boolean(params.manager.getCallByProviderCallId(callSid));
+  }
   if (params.config.inboundPolicy === "open") {
     return true;
   }
