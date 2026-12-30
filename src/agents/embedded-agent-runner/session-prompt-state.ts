@@ -32,7 +32,7 @@ import {
   type ToolUsageRankingSnapshot,
 } from "../tool-usage-ranking.js";
 import type { AnyAgentTool } from "../tools/common.js";
-import { isBuiltInMobileUiTool, MOBILE_UI_TOOL_NAME } from "../tools/mobile-ui-tool.js";
+import { isBuiltInMobileUiTool, MOBILE_UI_TOOL_NAME } from "../tools/mobile-ui-tool-name.js";
 import {
   prepareCacheTtlCheckpoint,
   serializeCacheTtlToolResultProjections,

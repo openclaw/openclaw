@@ -4,7 +4,6 @@ import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coerci
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { Type, type Static } from "typebox";
-import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import {
   type EligibleNodeMessages,
   resolveEligibleNodeFromList,
@@ -14,6 +13,7 @@ import { stringEnum } from "../schema/typebox.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam, ToolInputError } from "./common.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 import { readGatewayCallOptions } from "./gateway.js";
+import { MOBILE_UI_TOOL_NAME } from "./mobile-ui-tool-name.js";
 import {
   invokeAgentNodeCommand,
   listNodes,
@@ -24,7 +24,6 @@ import {
 const MOBILE_UI_OBSERVE_COMMAND = "mobile.ui.observe";
 const MOBILE_UI_ACT_COMMAND = "mobile.ui.act";
 const MOBILE_UI_CAPABILITY = "mobileUI";
-export const MOBILE_UI_TOOL_NAME = "mobile_ui";
 const MAX_WAIT_MS = 100_000;
 const MAX_SWIPE_DURATION_MS = 60_000;
 const GLOBAL_ACTION_NAMES = ["back", "home", "recents", "notifications"] as const;
@@ -180,10 +179,6 @@ export function hasMobileUiNodeCapabilities(node: NodeListNode): boolean {
     commands.includes(MOBILE_UI_OBSERVE_COMMAND) &&
     commands.includes(MOBILE_UI_ACT_COMMAND)
   );
-}
-
-export function isBuiltInMobileUiTool(tool: Pick<AnyAgentTool, "name">): boolean {
-  return tool.name === MOBILE_UI_TOOL_NAME && !getPluginToolMeta(tool);
 }
 
 const MOBILE_UI_NODE_HINT = "enable Android Accessibility Control and approve the pairing update";

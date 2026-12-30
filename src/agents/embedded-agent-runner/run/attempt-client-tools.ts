@@ -28,7 +28,7 @@ import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { bindToolUsageIds } from "../../tool-usage-bindings.js";
 import { isToolUsageRecordingEnabled } from "../../tool-usage-recorder.js";
-import { isBuiltInMobileUiTool, MOBILE_UI_TOOL_NAME } from "../../tools/mobile-ui-tool.js";
+import { isBuiltInMobileUiTool, MOBILE_UI_TOOL_NAME } from "../../tools/mobile-ui-tool-name.js";
 import {
   AGENT_RESERVED_TOOL_NAMES,
   CLIENT_TOOL_NAME_CONFLICT_PREFIX,

@@ -38,7 +38,8 @@ import {
 } from "../../tool-schema-quarantine.js";
 import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-tool-creator-cap.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
-import { hasMobileUiNodeCapabilities, isBuiltInMobileUiTool } from "../../tools/mobile-ui-tool.js";
+import { isBuiltInMobileUiTool } from "../../tools/mobile-ui-tool-name.js";
+import { hasMobileUiNodeCapabilities } from "../../tools/mobile-ui-tool.js";
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
