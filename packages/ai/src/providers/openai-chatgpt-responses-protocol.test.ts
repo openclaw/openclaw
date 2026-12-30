@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { raceWithTimeout } from "../../../retry/src/index.js";
 import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "../transports/transport-utils.js";
-import { parseOpenAIChatGptResponsesSse } from "./openai-chatgpt-responses-protocol.js";
+import {
+  parseOpenAIChatGptResponsesSse,
+  resolveCodexUrl,
+  resolveCodexWebSocketUrl,
+} from "./openai-chatgpt-responses-protocol.js";
 
 const completedEvent = { type: "response.completed", response: { id: "resp_parser" } };
 const parse = (body: BodyInit) => parseOpenAIChatGptResponsesSse(new Response(body));
@@ -86,5 +90,17 @@ describe("ChatGPT Responses SSE frame boundaries", () => {
     const iterator = parse(`data: ${serializedCompletedEvent}\n\ndata: {not-json`);
     await expect(iterator.next()).resolves.toEqual({ done: false, value: completedEvent });
     await expect(iterator.next()).rejects.toThrow(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
+  });
+});
+
+describe("resolveCodexUrl", () => {
+  it.each([
+    ["http://127.0.0.1:8080 ", "http://127.0.0.1:8080/codex/responses"],
+    [" https://proxy.test/api/codex/ ", "https://proxy.test/api/codex/responses"],
+    [" https://proxy.test/api/codex/responses ", "https://proxy.test/api/codex/responses"],
+    [" \t\n ", "https://chatgpt.com/backend-api/codex/responses"],
+  ] as const)("trims surrounding whitespace for %j", (baseUrl, expected) => {
+    expect(resolveCodexUrl(baseUrl)).toBe(expected);
+    expect(resolveCodexWebSocketUrl(baseUrl)).toBe(expected.replace(/^http/, "ws"));
   });
 });
