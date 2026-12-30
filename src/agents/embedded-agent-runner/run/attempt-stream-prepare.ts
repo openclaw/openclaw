@@ -318,7 +318,9 @@ function prepareStream(
               return { suppressTerminalDelivery: true };
             }
             await activeSession.sendCustomMessage(action.message, { deliverAs: "followUp" });
-            return { continueCurrentTurn: true };
+            return action.message.customType === "openclaw.scribe-remainder-check"
+              ? { suppressTerminalDelivery: true }
+              : { continueCurrentTurn: true };
           } finally {
             if (!keepAdmissionClosed) {
               admission.accepting = true;
