@@ -193,6 +193,91 @@ it("dispatches a hosted message action without connecting to either Gateway endp
   }
 }, 30_000);
 
+it.each([
+  { action: "send", bindsReceipt: true, attested: true },
+  { action: "send", bindsReceipt: false, attested: false },
+  { action: "react", bindsReceipt: true, attested: false },
+] as const)(
+  "attests a dashboard $action only when the channel binds a receipt ($bindsReceipt)",
+  async ({ action, bindsReceipt, attested }) => {
+    const operationalRunInstance = createOperationalRunInstanceRef("dashboard-receipt-run");
+    const authority = runs.claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const sessionKey = "agent:ops:dashboard:orders";
+    const sessionId = "orders-session";
+    const run = { agentId: "ops", runId: operationalRunInstance.runId, sessionId };
+    const capability = turns.mintMessageActionTurnCapability({
+      ...run,
+      sessionKey,
+      sessionLifecycleRevision: "orders-revision",
+      assertDashboardReadCurrent: () => {},
+    });
+    try {
+      const plugin = gatewayPlugin("react", () => {
+        throw new Error("The action must cross the Gateway transport");
+      });
+      registerMessageChannel({
+        ...plugin,
+        messaging: { targetResolver: { looksLikeId: () => true } },
+        outbound: {
+          deliveryMode: "gateway",
+          sendText: async () => {
+            throw new Error("The send must cross the Gateway transport");
+          },
+        },
+        actions: {
+          ...expectDefined(plugin.actions, "fixture actions"),
+          describeMessageTool: () => ({ actions: ["send", "react"] }),
+          forwardMessageActionSource: bindsReceipt,
+        },
+      });
+      const config = hostedConfig();
+      setRuntimeConfigSnapshot(config, config);
+      const dispatched = vi.fn<GatewayRequestHandler>(({ respond }) => {
+        respond(true, { ok: true });
+      });
+      const context = gatewayContext(() => config, dispatched);
+      const tool = createMessageTool({
+        ...run,
+        config,
+        agentSessionKey: sessionKey,
+        messageActionTurnCapability: capability,
+      });
+      await callers.withGatewayToolCallerIdentity(
+        {
+          agentId: "ops",
+          sessionKey,
+          operationalRunInstance,
+          gatewayContextResolver: () => context,
+          receiptAuthority: () => {},
+        },
+        () =>
+          tool.execute("dashboard-action", {
+            action,
+            channel: "gatewaychat",
+            target: "alice",
+            ...(action === "send" ? { message: "hello" } : { messageId: "message-1", emoji: "✅" }),
+          }),
+      );
+      expect(dispatched).toHaveBeenCalledOnce();
+      const client = expectDefined(dispatched.mock.calls[0]?.[0].client, "Gateway client");
+      const trusted = resolveTrustedMessageActionToolContext({
+        client,
+        request: { agentId: "ops", sessionKey, sessionId },
+      });
+      expect(trusted).toMatchObject({ ok: true, toolContext: undefined });
+      expect("messageActionSource" in trusted ? trusted.messageActionSource : undefined).toEqual(
+        attested
+          ? { agentId: "ops", sessionKey, sessionId, sessionLifecycleRevision: "orders-revision" }
+          : undefined,
+      );
+      expect(Boolean(client.internal?.agentRuntimeIdentity)).toBe(attested);
+    } finally {
+      turns.revokeMessageActionTurnCapability(capability);
+      runs.releaseAgentRunDelegatedAuthority(authority);
+    }
+  },
+);
+
 it("retains scheduled invocation config through bound Gateway dispatch after preparation waits", async () => {
   const source = new AbortController();
   const jobId = "scheduled-config-handoff";

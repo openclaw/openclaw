@@ -226,6 +226,9 @@ export async function executeGatewayAction(
   const requestContext = {
     sourceReplyFinal: ctx.input.sourceReplyFinal,
     sourceReplyToolCallId: ctx.input.sourceReplyToolCallId,
+    ...(params.action === "send" && channelPlugin.actions?.forwardMessageActionSource
+      ? { bindsMessageActionSource: true }
+      : {}),
   };
   const agentRuntimeIdentityToken = ctx.gateway.request
     ? undefined
