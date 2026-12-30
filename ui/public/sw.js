@@ -212,12 +212,13 @@ async function cacheOfflineAsset(cache, asset, signal, previous) {
       integrity: asset.integrity,
       signal,
       priority: "low",
-    }).catch((error) => {
+    }).catch(() => null);
+    if (!response) {
       if (!signal.aborted) {
         failedAssetFetches.add(asset);
       }
-      throw error;
-    });
+      return false;
+    }
     failedAssetFetches.delete(asset);
     if (!cacheableResponse(response) || signal.aborted) {
       return false;
