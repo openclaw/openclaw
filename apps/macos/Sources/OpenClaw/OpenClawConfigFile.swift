@@ -81,16 +81,16 @@ enum OpenClawConfigFile {
         try self.fileLock.withLock {
             let url = OpenClawPaths.configURL
             let (root, isMissing) = self.readConfig()
-            let files = AppHostedGatewayAuth.trustedDotEnvURLs(environment: environment)
-                .map { $0.map(self.readAuthDotEnv) } ?? [.unreadable]
+            let files = AppHostedGatewayAuth.trustedDotEnvURLs(environment: environment)?
+                .map(self.readAuthDotEnv)
             let createsLocalGateway = isMissing && initializeLocalGatewayMode && !self.mayHaveBackup(of: url)
             let decision = AppHostedGatewayAuth.decision(
-                root: root, environment: environment, trustedDotEnvFiles: files)
+                root: root, environment: environment, trustedDotEnvFiles: files ?? [.unreadable])
             guard decision == .persist || createsLocalGateway else { return }
-            if isMissing, ProcessInfo.processInfo.isNixMode ||
-                AppHostedGatewayAuth.isConfigReadOnly(environment: environment, trustedDotEnvFiles: files)
-            {
-                guard createsLocalGateway else { return }
+            let isReadOnly = ProcessInfo.processInfo.isNixMode ? true : AppHostedGatewayAuth.isConfigReadOnly(
+                environment: environment, trustedDotEnvFiles: files)
+            if isMissing, isReadOnly != false {
+                guard createsLocalGateway, isReadOnly == true else { return }
                 throw GatewayHostingError(message: "\(url.path) is missing, and OpenClaw can't create it " +
                     "because the configuration is read-only. Add the file where you manage the configuration, " +
                     "then retry setup.")

@@ -359,6 +359,40 @@ struct AppHostedGatewayAuthTests {
     }
 
     @MainActor
+    @Test(arguments: [
+        (home: nil, dotEnv: "OPENCLAW_HOME=/other-home"),
+        (home: nil, dotEnv: "\u{FEFF}OPENCLAW_HOME: /other-home"),
+        (home: "relative-home", dotEnv: nil),
+    ] as [(home: String?, dotEnv: String?)], [nil, "OPENCLAW_GATEWAY_TOKEN"])
+    func `config is not created when the Gateway may read other dotenv files`(
+        source: (home: String?, dotEnv: String?), credentialKey: String?) async throws
+    {
+        try await self.withMissingConfig(credentialKey: credentialKey) { config, environment in
+            var environment = environment
+            environment["OPENCLAW_HOME"] = source.home
+            if let dotEnv = source.dotEnv {
+                try Data(dotEnv.utf8)
+                    .write(to: config.deletingLastPathComponent().appendingPathComponent(".env"))
+            }
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
+            #expect(!FileManager.default.fileExists(atPath: config.path))
+
+            environment["OPENCLAW_CONFIG_READONLY"] = "1"
+            #expect(throws: GatewayHostingError.self) {
+                try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                    environment: environment, initializeLocalGatewayMode: true)
+            }
+            environment["OPENCLAW_CONFIG_READONLY"] = nil
+
+            environment["OPENCLAW_HOME"] = config.deletingLastPathComponent().path
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
+            #expect((OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])?["mode"] as? String == "local")
+        }
+    }
+
+    @MainActor
     @Test(arguments: [false, true])
     func `missing config uses the hosting mode and preserves invalid and unreadable configs`(
         initializeLocalGatewayMode: Bool) async throws

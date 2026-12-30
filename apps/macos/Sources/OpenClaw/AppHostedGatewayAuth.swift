@@ -70,19 +70,27 @@ enum AppHostedGatewayAuth {
     }
 
     /// Path selectors can redirect subsequent trusted dotenv reads; do not resolve those here.
-    private static let credentialSourceKeys: Set<String> = [
-        "OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD", "OPENCLAW_HOME", "HOME", "USERPROFILE",
-        "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH",
+    private static let pathSelectorKeys: Set<String> = [
+        "OPENCLAW_HOME", "HOME", "USERPROFILE", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH",
     ]
+    private static let credentialSourceKeys = pathSelectorKeys.union([
+        "OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD",
+    ])
 
     private static func isTruthy(_ value: String?) -> Bool {
         ["true", "1", "yes", "on"].contains(value?.nonEmpty?.lowercased() ?? "")
     }
 
-    static func isConfigReadOnly(environment: [String: String], trustedDotEnvFiles: [DotEnvFile]) -> Bool {
-        let files = trustedDotEnvFiles.map(self.dotEnvValues)
-        return ["OPENCLAW_CONFIG_READONLY", "OPENCLAW_NIX_MODE"].contains { key in
-            (environment[key] ?? files.lazy.compactMap { $0[key] }.first) == "1"
+    static func isConfigReadOnly(environment: [String: String], trustedDotEnvFiles: [DotEnvFile]?) -> Bool? {
+        let keys = ["OPENCLAW_CONFIG_READONLY", "OPENCLAW_NIX_MODE"]
+        if keys.contains(where: { environment[$0] == "1" }) { return true }
+        guard let files = trustedDotEnvFiles?.map(self.dotEnvValues),
+              !self.pathSelectorKeys.contains(where: { key in
+                  environment[key] == nil && files.contains { $0[key] != nil }
+              })
+        else { return nil }
+        return keys.contains { key in
+            environment[key] == nil && files.lazy.compactMap { $0[key] }.first == "1"
         }
     }
 
