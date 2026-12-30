@@ -8,7 +8,7 @@ import { USER_TOOL_INTERRUPTION_MESSAGE } from "../../packages/agent-core/src/to
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
-import { readRunningProcessOutput } from "../agents/bash-tools.process-output.js";
+import { isProcessControl, readRunningProcessOutput } from "../agents/bash-tools.process-output.js";
 import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
@@ -195,6 +195,10 @@ export async function handleMcpJsonRpc(params: {
           handlers.map((entry) => entry.handler),
         );
         try {
+          const middlewareDetails = copyMiddlewareDetails(raw.details);
+          if (live && isRecord(middlewareDetails)) {
+            middlewareDetails.output = live.output;
+          }
           result =
             (await apply({
               ...errorSource,
@@ -203,7 +207,7 @@ export async function handleMcpJsonRpc(params: {
                 content: live
                   ? [{ type: "text", text: live.output }]
                   : copyMiddlewareValue(raw.content),
-                details: copyMiddlewareDetails(raw.details),
+                details: middlewareDetails,
               },
               isError: failed,
             })) ?? raw;
@@ -421,6 +425,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       !params.signal?.aborted &&
       (failureKind === undefined || failureKind === "failed" || failureKind === "timed_out") &&
       !denied &&
+      !isProcessControl(result.details) &&
       status !== "approval-unavailable" &&
       (status !== "running" || Boolean(readRunningProcessOutput(result.details))) &&
       status !== "approval-pending" &&

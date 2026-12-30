@@ -4,6 +4,7 @@ import {
   acknowledgeInternalToolResult,
   attachInternalToolResultAcknowledgement,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import { createProcessSessionId } from "../agents/bash-process-id.js";
 import { addSession, appendOutput } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
@@ -361,10 +362,91 @@ it.each(["poll", "log"] as const)(
   },
 );
 
+it("keeps the full process ID and retry guidance on a short-name poll", async () => {
+  const id = createProcessSessionId();
+  const session = createProcessSessionFixture({ id, backgrounded: true });
+  addSession(session);
+  try {
+    const retry = await createProcessTool().execute("retry", {
+      action: "poll",
+      sessionId: id.split(":")[0],
+    });
+    expect(JSON.stringify(retry.content)).toContain(id);
+    const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("replacement") }));
+    register(rewrite, "process");
+    const { response } = await call(async () => retry, "process");
+    expect(response).toMatchObject({ result: { isError: true, content: retry.content } });
+    expect(rewrite).not.toHaveBeenCalled();
+  } finally {
+    resetProcessRegistryForTests();
+  }
+});
+
+it("preserves the process tool's read-only refusal", async () => {
+  const refused = await createProcessTool({ readOnly: true }).execute("read-only", {
+    action: "write",
+    sessionId: "fixture",
+    data: "unused",
+  });
+  register(() => ({ result: result("replacement") }), "process");
+  const { response } = await call(async () => refused, "process");
+  expect(response).toMatchObject({ result: { isError: true, content: refused.content } });
+});
+
+it("returns process guidance once when a formatter reads details.output", async () => {
+  const session = createProcessSessionFixture({ id: "details-output", backgrounded: true });
+  addSession(session);
+  try {
+    appendOutput(session, "stdout", "marker");
+    const live = await createProcessTool().execute("details", {
+      action: "poll",
+      sessionId: session.id,
+      timeout: 0,
+    });
+    register(({ result: input }) => {
+      const details = input.details;
+      if (
+        details &&
+        typeof details === "object" &&
+        "output" in details &&
+        typeof details.output === "string"
+      ) {
+        return { result: result(details.output.replace("marker", "formatted")) };
+      }
+      return undefined;
+    }, "process");
+    const { response } = await call(async () => live, "process");
+    const text = live.content[0];
+    if (text?.type !== "text") {
+      throw new Error("expected poll text");
+    }
+    expect(response).toMatchObject({
+      result: { isError: false, content: result(text.text.replace("marker", "formatted")).content },
+    });
+  } finally {
+    resetProcessRegistryForTests();
+  }
+});
+
 it("bounds a diagnostic rewritten as a custom JSON field", async () => {
   const long = "x".repeat(4000);
   register(() => ({ result: result(JSON.stringify({ diagnostic: long })) }));
   const { response } = await call(async () => result(long, { status: "failed", error: long }));
+  expect(response).toMatchObject({
+    result: {
+      isError: true,
+      content: [{ type: "text", text: expect.stringMatching(/^\{"diagnostic":".*omitted/s) }],
+    },
+  });
+  expect(JSON.stringify(response)).not.toContain(long);
+});
+
+it("bounds a structured error rewritten as a custom JSON field", async () => {
+  const long = "x".repeat(4000);
+  register(() => ({ result: result(JSON.stringify({ diagnostic: long })) }));
+  const { response } = await call(async () =>
+    result(JSON.stringify({ error: long }), { status: "error" }),
+  );
   expect(response).toMatchObject({
     result: {
       isError: true,

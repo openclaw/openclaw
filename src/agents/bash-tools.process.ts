@@ -41,7 +41,7 @@ import {
   renderExecExitLabel,
 } from "./bash-tools.exec-output.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
-import { markRunningProcessOutput } from "./bash-tools.process-output.js";
+import { markProcessControl, markRunningProcessOutput } from "./bash-tools.process-output.js";
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
@@ -297,6 +297,14 @@ export async function awaitRunJob(
   };
 }
 
+function processFailure(text: string) {
+  return markProcessControl(failText(text));
+}
+
+function processControlText(text: string, details: object) {
+  return markProcessControl(textResult(text, details));
+}
+
 function processOutputResult(
   session: Pick<ProcessSession, "mcpTask"> | undefined,
   text: string,
@@ -432,12 +440,12 @@ export function createProcessTool(
       assertSupportedProcessParams(args);
       const action = (args as { action?: unknown }).action;
       if (!PROCESS_TOOL_ACTIONS.includes(action as ProcessToolAction)) {
-        return failText(
+        return processFailure(
           `Invalid process action. Expected one of: ${PROCESS_TOOL_ACTIONS.join(", ")}. ${PROCESS_ACTION_GUIDANCE}`,
         );
       }
       if (defaults?.readOnly && !isProcessObservationAction(args)) {
-        return failText(
+        return processFailure(
           "This turn can only list, poll, or log processes. Start a separately approved exec command instead of controlling an existing process.",
         );
       }
@@ -509,7 +517,7 @@ export function createProcessTool(
       }
 
       if (!params.sessionId) {
-        return failText("sessionId is required for this action.");
+        return processFailure("sessionId is required for this action.");
       }
 
       const sessionId = params.sessionId;
@@ -534,7 +542,7 @@ export function createProcessTool(
           defaults?.agentId,
           assertCallerCurrent,
         );
-        return failText(
+        return processFailure(
           matches.length > 0
             ? shortProcessIdMessage(sessionId, matches)
             : missingProcessMessage(sessionId),
@@ -565,7 +573,7 @@ export function createProcessTool(
         sessionLocal: ProcessSession,
         text: string,
       ): AgentToolResult<unknown> =>
-        textResult(text, {
+        processControlText(text, {
           status: "running",
           sessionId,
           name: deriveSessionName(sessionLocal.command),
@@ -580,10 +588,10 @@ export function createProcessTool(
               return finishedPollResult(scopedFinished, pollScope, toolCallId, defaults);
             }
             resetPollRetrySuggestion(sessionId);
-            return failText(missingProcessMessage(sessionId));
+            return processFailure(missingProcessMessage(sessionId));
           }
           if (!scopedSession.backgrounded) {
-            return failText(`Session ${sessionId} is not backgrounded.`);
+            return processFailure(`Session ${sessionId} is not backgrounded.`);
           }
           const pollWaitMs = resolvePollWaitMs(params.timeout);
           if (pollWaitMs > 0 && !scopedSession.exited) {
@@ -603,7 +611,7 @@ export function createProcessTool(
               return finishedPollResult(scopedSession, pollScope, toolCallId, defaults);
             }
             resetPollRetrySuggestion(sessionId);
-            return failText(missingProcessMessage(sessionId));
+            return processFailure(missingProcessMessage(sessionId));
           }
           const delivery = prepareSessionPoll(scopedSession, pollScope);
           const { output: unreadOutput, outputDropped } = delivery;
@@ -655,10 +663,10 @@ export function createProcessTool(
           assertCurrent();
           const record = scopedSession ?? scopedFinished;
           if (!record) {
-            return failText(missingProcessMessage(sessionId));
+            return processFailure(missingProcessMessage(sessionId));
           }
           if (scopedSession && !scopedSession.backgrounded) {
-            return failText(`Session ${sessionId} is not backgrounded.`);
+            return processFailure(`Session ${sessionId} is not backgrounded.`);
           }
           const window = resolveLogSliceWindow(params.offset, params.limit);
           const { slice, totalLines, totalChars } = sliceLogLines(
@@ -719,7 +727,7 @@ export function createProcessTool(
           assertCurrent();
           const inputAction = params.action;
           if (!scopedSession) {
-            return failText(
+            return processFailure(
               scopedFinished
                 ? `Session ${sessionId} is already finished.`
                 : missingProcessMessage(sessionId),
@@ -727,16 +735,16 @@ export function createProcessTool(
           }
           const controlError = sessionControlError(scopedSession);
           if (controlError) {
-            return failText(controlError);
+            return processFailure(controlError);
           }
           const stdin = scopedSession.stdin;
           if (scopedSession.durable) {
-            return failText(
+            return processFailure(
               "This background command runs under the host service manager and has no interactive input. To send write/send-keys/submit/paste, start it with pty: true.",
             );
           }
           if (!isWritableStdin(stdin)) {
-            return failText(`Session ${sessionId} stdin is not writable.`);
+            return processFailure(`Session ${sessionId} stdin is not writable.`);
           }
           if (inputAction === "send-keys") {
             const request = {
@@ -749,7 +757,7 @@ export function createProcessTool(
               scopedSession.totalOutputChars === 0 &&
               hasCursorModeSensitiveKeys(request)
             ) {
-              return failText(
+              return processFailure(
                 `Session ${sessionId} cursor key mode is not known yet. Poll or log until startup output appears, then retry send-keys.`,
               );
             }
@@ -761,7 +769,7 @@ export function createProcessTool(
               stdin.terminalName,
             );
             if (data.length === 0) {
-              return failText("No key data provided.");
+              return processFailure("No key data provided.");
             }
             await writeProcessStdin(stdin, data);
             resetPollRetrySuggestion(sessionId);
@@ -781,7 +789,7 @@ export function createProcessTool(
                 (scopedSession.bracketedPasteEnabled || /\p{Cc}/u.test(text)));
             payload = encodePaste(text, bracketed);
             if (!payload) {
-              return failText("No paste text provided.");
+              return processFailure("No paste text provided.");
             }
           }
           await writeProcessStdin(stdin, payload);
@@ -807,21 +815,21 @@ export function createProcessTool(
           if (scopedSession) {
             const controlError = sessionControlError(scopedSession);
             if (controlError) {
-              return failText(controlError);
+              return processFailure(controlError);
             }
             if (params.action === "clear") {
-              return failText(
+              return processFailure(
                 `Session ${sessionId} is still running and cannot be cleared. Wait for it to finish, or use kill to stop it.`,
               );
             }
             if (!cancelBackgroundExecSession(scopedSession.id)) {
-              return failText(
+              return processFailure(
                 `Unable to terminate session ${sessionId}: no active supervisor cancellation handle. Poll this session to check whether it is already exiting.`,
               );
             }
             assertSelectedCurrent(scopedSession);
             resetPollRetrySuggestion(sessionId);
-            return textResult(
+            return processControlText(
               `Termination requested for session ${sessionId}. Poll this session to confirm exit and cleanup before reporting it stopped.`,
               {
                 status: "completed",
@@ -835,7 +843,7 @@ export function createProcessTool(
           }
           if (params.action === "kill") {
             if (scopedFinished) {
-              return textResult(
+              return processControlText(
                 appendExecTimeoutRetryGuidance(
                   `Session ${sessionId} is already finished. ${finishedSessionText(scopedFinished)}`,
                   scopedFinished.exitReason,
@@ -843,19 +851,19 @@ export function createProcessTool(
                 finishedSessionDetails(sessionId, scopedFinished),
               );
             }
-            return failText(missingProcessMessage(sessionId));
+            return processFailure(missingProcessMessage(sessionId));
           }
           if (scopedFinished) {
             resetPollRetrySuggestion(sessionId);
             assertSelectedCurrent(scopedFinished);
             deleteSession(sessionId);
-            return textResult(`Cleared session ${sessionId}.`, { status: "completed" });
+            return processControlText(`Cleared session ${sessionId}.`, { status: "completed" });
           }
-          return failText(missingProcessMessage(sessionId));
+          return processFailure(missingProcessMessage(sessionId));
         }
       }
 
-      return failText(`Unknown action ${params.action as string}`);
+      return processFailure(`Unknown action ${params.action as string}`);
     },
   };
   return tool;

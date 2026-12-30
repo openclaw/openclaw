@@ -4,6 +4,19 @@ type RunningProcessOutput = {
   suffix: string;
 };
 
+const controlReplies = new WeakSet<object>();
+
+export function markProcessControl<T extends { details?: unknown }>(result: T): T {
+  if (result.details && typeof result.details === "object") {
+    controlReplies.add(result.details);
+  }
+  return result;
+}
+
+export function isProcessControl(details: unknown): boolean {
+  return Boolean(details && typeof details === "object" && controlReplies.has(details));
+}
+
 const runningOutput = new WeakMap<object, RunningProcessOutput>();
 
 export function markRunningProcessOutput(

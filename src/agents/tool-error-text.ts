@@ -327,7 +327,19 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   if (diagnostic && details.status !== "error" && details.error !== diagnostic) {
     return bounded;
   }
-  const whole = typeof details.mcpServer === "string" || Boolean(originalPlainText);
+  const whole =
+    typeof details.mcpServer === "string" ||
+    Boolean(originalPlainText) ||
+    source.originalContent?.some((block) => {
+      if (!isTextBlock(block)) {
+        return false;
+      }
+      const json = parseErrorJson(block.text);
+      return (
+        json !== undefined &&
+        isOversizedToolErrorText(JSON.stringify(readErrorFields(json.value)), limit)
+      );
+    }) === true;
   const shown = new Map<number, string>();
   let remaining = limit - encodedLength("\n") * (blocks.length - 1);
   for (const [position, { index, text, json }] of blocks
