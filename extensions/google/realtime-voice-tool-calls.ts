@@ -84,23 +84,22 @@ export class GoogleLivePendingCalls {
     turn: GoogleLivePendingCall["turn"],
   ): boolean {
     const nowMs = Date.now();
-    const joinable = [...this.calls.values()].filter(
+    const working = [...this.calls.values()].filter(
       (candidate) =>
         candidate.name === name &&
         candidate.working !== undefined &&
         !candidate.closed &&
-        nowMs - candidate.working.atMs <= REPEATED_CALL_JOIN_WINDOW_MS &&
         isDeepStrictEqual(candidate.args, args),
     );
-    const call = joinable.length === 1 ? joinable[0] : undefined;
-    if (call?.working) {
+    const call = working.length === 1 ? working[0] : undefined;
+    if (call?.working && nowMs - call.working.atMs <= REPEATED_CALL_JOIN_WINDOW_MS) {
       try {
         this.send(silentResponse(call.working.response, callId));
         call.ids.push(callId);
         return true;
       } catch {}
     }
-    if (joinable.length < 2 && this.repeatAnswer(callId, name, args, connection, nowMs)) {
+    if (working.length < 2 && this.repeatAnswer(callId, name, args, connection, nowMs)) {
       return true;
     }
     this.calls.set(callId, { name, args, ids: [callId], connection, turn });

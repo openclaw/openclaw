@@ -315,6 +315,19 @@ describe("Google Live repeated consult call", () => {
     expect(results.started()).toEqual(["first", "second", "third"]);
   });
 
+  it("runs a consult of its own when an older identical consult is still working too", async () => {
+    vi.useFakeTimers();
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    vi.advanceTimersByTime(11_000);
+    callConsult("second", ASKED);
+    results.working("second");
+    callConsult("third", ASKED);
+
+    expect(results.started()).toEqual(["first", "second", "third"]);
+  });
+
   it("runs a consult of its own after an interruption whose transcript only follows the call", async () => {
     const results = await connectBridge();
     callConsult("first", ASKED);
@@ -730,6 +743,20 @@ describe("Google Live consult call repeated after its answer", () => {
       calls.submit(id, { name: CONSULT, response: { status: "working" } }, false);
     }
     calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
+
+    expect(calls.receive("fourth", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+  });
+
+  it("runs a consult of its own when two too old to join still work after a third was answered", () => {
+    vi.useFakeTimers();
+    const connection = {};
+    const calls = new GoogleLivePendingCalls(() => true);
+    for (const id of ["first", "second", "third"]) {
+      expect(calls.receive(id, CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+      calls.submit(id, { name: CONSULT, response: { status: "working" } }, false);
+      vi.advanceTimersByTime(11_000);
+    }
+    calls.submit("third", { name: CONSULT, response: { text: ANSWER } }, true);
 
     expect(calls.receive("fourth", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
   });
