@@ -564,9 +564,15 @@ describe("createOllamaStreamFn thinking events", () => {
         async (streamFn) => {
           const stream = await streamFn(STREAM_MODEL, realContext, { signal: caller.signal });
           const events: AssistantMessageEvent[] = [];
+          let observedText = "";
+          let interrupted = false;
           for await (const event of stream) {
             events.push(event);
-            if (event.type === "text_delta" && event.delta === "world.") {
+            if (event.type === "text_delta") {
+              observedText += event.delta;
+            }
+            if (!interrupted && observedText === "Hello world.") {
+              interrupted = true;
               if (ending === "caller abort") {
                 caller.abort();
               } else {
@@ -579,7 +585,11 @@ describe("createOllamaStreamFn thinking events", () => {
             stopReason: ending === "caller abort" ? "aborted" : "error",
             content: [{ type: "text", text: "Hello world." }],
           });
-          expectEventTypes(events, "start text_start text_delta text_delta text_end error");
+          expect(interrupted).toBe(true);
+          expect(observedText).toBe("Hello world.");
+          expect(events.map((event) => event.type).join(" ")).toMatch(
+            /^start text_start(?: text_delta)+ text_end error$/,
+          );
           expect(events.at(-2)).toMatchObject({
             contentIndex: 0,
             content: "Hello world.",
