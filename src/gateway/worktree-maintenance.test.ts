@@ -424,13 +424,16 @@ it.each([
   if (reason === "host IO pressure") {
     expect(fixture.onError).not.toHaveBeenCalled();
     const result = fixture.onComplete.mock.calls[0]![0];
-    expect(result.scratchDeferred).toBe("io-pressure");
+    expect(result.scratchDeferred).toBeUndefined();
+    expect(result.scratch?.errors).toEqual([
+      expect.stringContaining("saved output: host IO pressure"),
+    ]);
     expect(Value.Check(WorktreesGcResultSchema, result)).toBe(true);
     expect(formatWorktreeGcResult(result)).toContain(
       "saved output cleanup deferred: host IO pressure",
     );
     expect(result.outcome).toBe(outcome);
-    expect(owner.request({ jobId: receipt.jobId }).scratchDeferred).toBe("io-pressure");
+    expect(owner.request({ jobId: receipt.jobId }).scratch?.errors).toHaveLength(1);
   } else {
     expect(fixture.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
   }
@@ -539,7 +542,11 @@ it("defers saved output but not scratch when artifact cleanup starts a backoff",
   expect(admitted).toBe(false);
   expect(prepareScratchMaintenanceTargets).toHaveBeenCalledOnce();
   expect(fixture.onComplete).toHaveBeenCalledWith(
-    expect.objectContaining({ scratchDeferred: "io-pressure" }),
+    expect.objectContaining({
+      scratch: expect.objectContaining({
+        errors: [expect.stringContaining("saved output: host IO pressure")],
+      }),
+    }),
   );
 });
 
@@ -609,8 +616,31 @@ it("keeps later cleanup waiting for pressure that peaked during scratch cleanup"
   expect(prepareScratchMaintenanceTargets).toHaveBeenCalledOnce();
   expect(sweepLocalWorkspaceManifests).not.toHaveBeenCalled();
   expect(fixture.onComplete).toHaveBeenCalledWith(
-    expect.objectContaining({ scratchDeferred: "io-pressure" }),
+    expect.objectContaining({
+      scratch: expect.objectContaining({
+        errors: [expect.stringContaining("saved output: host IO pressure")],
+      }),
+    }),
   );
+});
+
+it("remembers a reservation peak that falls during scratch cleanup", async () => {
+  let peaked = false;
+  const reservations = vi.fn(async () => {
+    const pressured = !peaked;
+    peaked = true;
+    return pressured;
+  });
+  vi.mocked(hostIoPressure.createBtrfsReservationProbe).mockReturnValue(reservations);
+  vi.mocked(prepareScratchMaintenanceTargets).mockImplementationOnce(async () => {
+    expect(peaked).toBe(true);
+    return { targets: [], release: () => {} };
+  });
+  await using fixture = maintenanceFixture();
+  fixture.start().request();
+  await fixture.run();
+  expect(fixture.onError).not.toHaveBeenCalled();
+  expect(prepareScratchMaintenanceTargets).toHaveBeenCalledOnce();
 });
 
 it("cleans scratch under state volume reservations without blocking template maintenance", async () => {
@@ -633,7 +663,7 @@ it("cleans scratch under state volume reservations without blocking template mai
   expect(reservations).toHaveBeenCalledExactlyOnceWith(true);
   expect(prepareScratchMaintenanceTargets).toHaveBeenCalledOnce();
   const receipt = owner.request({ jobId });
-  expect(receipt.scratchDeferred).toBe("io-pressure");
+  expect(receipt.scratch?.errors).toHaveLength(1);
   expect(formatWorktreeGcResult(receipt)).toContain(
     "host IO pressure or Btrfs metadata reservations",
   );
@@ -674,8 +704,11 @@ it.each(["host", "reservation"])(
       expect(fixture.onError).not.toHaveBeenCalled();
       expect(fixture.onComplete).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
-          scratch: expect.objectContaining({ filesRemoved: 129, bytesRemoved: 645, errors: [] }),
-          scratchDeferred: "io-pressure",
+          scratch: expect.objectContaining({
+            filesRemoved: 129,
+            bytesRemoved: 645,
+            errors: [expect.stringContaining("saved output: host IO pressure")],
+          }),
         }),
       );
       expect(await fs.readdir(scratch)).toHaveLength(0);

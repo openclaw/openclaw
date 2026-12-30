@@ -38,6 +38,7 @@ import { cleanSavedOutput } from "../infra/saved-output-cleanup.js";
 import {
   cleanScratch,
   closeScratchCleanupCursor,
+  recordScratchError,
   type ScratchCleanupCursor,
   ScratchCleanupPressureError,
 } from "../infra/scratch-cleanup.js";
@@ -135,7 +136,9 @@ export function startWorktreeMaintenance(params: {
   let nextRemovalAt = 0;
   let pressureBackoffUntil = 0;
   const scratchCursor: ScratchCleanupCursor = {};
-  const scratchDeferred = new ScratchCleanupPressureError("host IO pressure");
+  const savedOutputDeferred = new ScratchCleanupPressureError(
+    "host IO pressure or Btrfs metadata reservations",
+  );
   const probeHostPressure = createHostIoPressureProbe();
   const hasIoPressure = async () => {
     const pressured = await probeHostPressure();
@@ -394,7 +397,7 @@ export function startWorktreeMaintenance(params: {
                   const assertSavedOutputCurrent = () => {
                     assertBetweenRemovals();
                     if (storagePressure || scheduler.now() < pressureBackoffUntil) {
-                      throw scratchDeferred;
+                      throw savedOutputDeferred;
                     }
                   };
                   const pacing = {
@@ -433,8 +436,11 @@ export function startWorktreeMaintenance(params: {
                   });
                 } catch (error) {
                   assertCurrent();
-                  if (error === scratchDeferred) {
-                    current.scratchDeferred = "io-pressure";
+                  if (error === savedOutputDeferred && current.scratch) {
+                    recordScratchError(
+                      current.scratch,
+                      `saved output: ${savedOutputDeferred.message}`,
+                    );
                   } else {
                     params.onError(`Scratch cleanup failed: ${String(error)}`);
                   }
@@ -504,7 +510,6 @@ export function startWorktreeMaintenance(params: {
                 }
                 assertCurrent();
                 result.scratch = current.scratch;
-                result.scratchDeferred = current.scratchDeferred;
                 result.removalPressure = current.removalPressure;
                 Object.assign(current, result);
                 params.onComplete(result);

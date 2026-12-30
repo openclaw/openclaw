@@ -35,7 +35,7 @@ export function formatWorktreeGcResult(
         `scratch (24 h) and saved output (30 days): removed ${result.scratch.entriesRemoved} entries / ${result.scratch.bytesRemoved} bytes, skipped-live ${result.scratch.skippedLive}, deferred ${result.scratch.deferred}`,
       ...(result.scratch?.errors ?? []).map((error) => `scratch cleanup deferred: ${error}`),
       result.scratchDeferred === "io-pressure" &&
-        "saved output cleanup deferred: host IO pressure or Btrfs metadata reservations",
+        "scratch cleanup deferred: host IO pressure or Btrfs metadata reservations",
       result.gitMaintenance &&
         `Git ${result.gitMaintenance.stage}: ${result.gitMaintenance.repoRoot}`,
       result.gitMaintenance?.packsBefore !== undefined &&
