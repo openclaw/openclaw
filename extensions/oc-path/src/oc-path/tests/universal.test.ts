@@ -611,6 +611,28 @@ describe("setOcPath", () => {
       ],
     ],
     [
+      "a multiline block with a blank line inside it",
+      [
+        "    1",
+        "    /* Remaining entries",
+        "",
+        "    are optional */, // In priority order",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    /* Remaining entries",
+        "",
+        "    are optional */, // In priority order",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
       "comment lines that lead into the separator line",
       [
         "    1",

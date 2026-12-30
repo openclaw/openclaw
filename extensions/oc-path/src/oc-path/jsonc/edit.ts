@@ -126,6 +126,17 @@ function lineStartBefore(raw: string, offset: number): number {
 
 const BLANK_LINE = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)/;
 
+function hasBlankLineBetweenComments(raw: string, from: number, to: number): boolean {
+  let gapStart = from;
+  for (const [start, end] of commentRanges(raw, from, to)) {
+    if (BLANK_LINE.test(raw.slice(gapStart, start))) {
+      return true;
+    }
+    gapStart = end;
+  }
+  return BLANK_LINE.test(raw.slice(gapStart, to));
+}
+
 function isLineBreak(char: string | undefined): boolean {
   return char === "\n" || char === "\r";
 }
@@ -301,7 +312,7 @@ function insertEntryOnOwnLine(
       previous &&
       separator?.nextGroup !== undefined &&
       !(
-        !BLANK_LINE.test(raw.slice(separator.nextGroup, separator.index)) &&
+        !hasBlankLineBetweenComments(raw, separator.nextGroup, separator.index) &&
         separatorGroupEnd(raw, separator.index + 1)?.detached
       )
     ) {
