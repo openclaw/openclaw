@@ -550,6 +550,13 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         _ = try await self.webView.evaluateJavaScript("document.querySelector('openclaw-app').textContent = 'Desktop'")
     }
 
+    func showLegacyRecovery() async throws {
+        _ = try await self.webView.evaluateJavaScript("""
+        document.body.insertAdjacentHTML('beforeend', `<section id="openclaw-mount-fallback" role="alert">
+          <button id="openclaw-mount-retry">Try again</button></section>`);
+        """)
+    }
+
     func showLegacyConnectionPage() async throws {
         _ = try await self.webView.evaluateJavaScript("""
         delete window.openclawControlUi;

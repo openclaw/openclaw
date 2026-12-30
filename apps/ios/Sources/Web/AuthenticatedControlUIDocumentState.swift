@@ -79,8 +79,16 @@ final class AuthenticatedControlUIDocumentState {
     (() => {
       const app = document.querySelector('openclaw-app');
       const recovery = document.querySelector('#openclaw-mount-fallback:not([hidden])');
-      const waiting = () => ({resources: performance.getEntriesByType('resource').length});
-      if (recovery) return recovery.dataset.recovery === 'stopped' ? {presented: 1} : waiting();
+      const waiting = () => ({
+        resources: performance.getEntriesByType('resource').filter(entry =>
+          entry.initiatorType !== 'fetch' || !entry.name.includes('openclaw_mount_recovery=')
+        ).length
+      });
+      if (recovery) {
+        const manual = recovery.dataset.recovery === 'stopped' ||
+          (recovery.matches('[role="alert"]:not([data-recovery])') && recovery.querySelector('#openclaw-mount-retry'));
+        return manual ? {presented: 1} : waiting();
+      }
       if (!app || app.querySelector('.lazy-view-error, .connect-splash[role="alert"]')) return {presented: 1};
       const state = window.openclawControlUi?.snapshot?.();
       const loading = app.querySelector('.connect-splash--skeleton, .lazy-view-state--loading, '
