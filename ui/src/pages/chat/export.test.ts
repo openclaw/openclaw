@@ -233,6 +233,17 @@ it("closes unclosed fenced code blocks at turn boundaries without swallowing lat
       expected: "```ts\nconst cut = 1;\n```\n\nIncident summary.",
     },
     {
+      text: "- Item\n\n  ```text\n  value",
+      summary: "  ```",
+      expected: "- Item\n\n  ```text\n  value\n\n  ```",
+    },
+    {
+      text: "> ```\n> value",
+      summary: "> ```",
+      expected: "> ```\n> value\n\n> ```",
+    },
+    { text: "```\nvalue", summary: "```\nDone.", expected: "```\nvalue\n\n```\nDone." },
+    {
       text: "<!-- notes",
       summary: "```\n-->\nIncident summary.",
       expected: "<!-- notes\n\n```\n-->\nIncident summary.",

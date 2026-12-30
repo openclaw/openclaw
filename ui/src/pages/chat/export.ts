@@ -36,25 +36,36 @@ export function exportChatMarkdown(messages: unknown[], assistantName: string): 
   return "downloaded";
 }
 
-function joinMarkdownBlocks(blocks: string[]): string {
+const closeFence = (text: string, fence: string) =>
+  `${text}${/[\r\n]$/u.test(text) ? "" : "\n"}${fence}`;
+
+function joinMarkdownTurns(turns: string[][]): string {
   let openHtml = "";
-  const closed = blocks.map((block) => {
-    if (!openHtml && !/[`~<]/u.test(block)) {
-      return block;
+  const closed = turns.map((blocks) => {
+    let text = "";
+    let open = "";
+    let fence = "";
+    for (const block of blocks) {
+      if (fence && !new RegExp(`^ {0,3}${fence}+[ \\t]*(?:[\\r\\n]|$)`, "u").test(block)) {
+        text = closeFence(text, fence);
+      }
+      text = text ? `${text}\n\n${block}` : block;
+      const context = `${openHtml}\n\n${text}\n\n`;
+      const last = /[`~<]/u.test(context)
+        ? findMarkdownCodeRegions(`${context}\`x\``, { includeHtmlFlow: true }).at(-1)
+        : undefined;
+      open = last ? context.slice(last.start) : "";
+      fence = /^(?:`+|~+)/u.exec(open)?.[0] ?? "";
     }
-    const text = `${openHtml}\n\n${block}\n\n`;
-    const last = findMarkdownCodeRegions(`${text}\`x\``, { includeHtmlFlow: true }).at(-1);
-    const open = last ? text.slice(last.start) : "";
-    const marker = /^(?:`+|~+)/u.exec(open)?.[0];
-    openHtml = marker ? "" : (open.split(/[\r\n]/u, 1)[0] ?? "");
-    return marker ? `${block}${/[\r\n]$/u.test(block) ? "" : "\n"}${marker}` : block;
+    openHtml = fence ? "" : (open.split(/[\r\n]/u, 1)[0] ?? "");
+    return fence ? closeFence(text, fence) : text;
   });
   return `${closed.join("\n\n")}\n`;
 }
 
 export function buildChatMarkdown(messages: unknown[], assistantName: string): string | null {
   const history = visibleChatHistoryMessages(messages.map(removePrivateChatDisplay));
-  const blocks: string[] = [];
+  const turns: string[][] = [];
   const seen = new Set<string>();
   for (const [index, msg] of history.entries()) {
     const role = chatMarkdownRole(msg);
@@ -78,7 +89,7 @@ export function buildChatMarkdown(messages: unknown[], assistantName: string): s
         ? (resolveMessageSenderLabel(msg) ?? t("chat.messages.unattributedSender"))
         : (resolveMessageSenderLabel(msg) ?? assistantName);
     const ts = timestampMsToIsoString(asOptionalRecord(msg)?.timestamp) ?? "";
-    blocks.push(`## ${speaker}${ts ? ` (${ts})` : ""}`, ...parts);
+    turns.push([`## ${speaker}${ts ? ` (${ts})` : ""}`, ...parts]);
   }
-  return blocks.length > 0 ? joinMarkdownBlocks([`# Chat with ${assistantName}`, ...blocks]) : null;
+  return turns.length > 0 ? joinMarkdownTurns([[`# Chat with ${assistantName}`], ...turns]) : null;
 }
