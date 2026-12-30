@@ -757,6 +757,7 @@ export function sanitizeChatHistoryMessages(
   const next: unknown[] = [];
   for (const original of messages) {
     let message = original;
+    let toolPosition: number | undefined;
     if (opts?.includeCommentaryFallbacks === true) {
       const projection = projectAssistantCommentaryFallbacks(
         message,
@@ -765,7 +766,10 @@ export function sanitizeChatHistoryMessages(
       );
       message = projection.message;
       changed ||= message !== original;
-      for (const commentary of projection.fallbacks) {
+      for (const [index, commentary] of projection.fallbacks.entries()) {
+        if (index === projection.beforeTools) {
+          toolPosition = next.length;
+        }
         changed = true;
         const hasMediaFacts = hasTranscriptMediaFacts(readRecord(commentary) ?? {});
         if (!hasMediaFacts && shouldDropAssistantHistoryMessage(commentary)) {
@@ -785,7 +789,11 @@ export function sanitizeChatHistoryMessages(
     }
     const res = sanitizeChatHistoryMessage(message, maxChars, opts?.toolResultMaxChars);
     changed ||= res.changed;
-    next.push(res.message);
+    if (toolPosition === undefined) {
+      next.push(res.message);
+    } else {
+      next.splice(toolPosition, 0, res.message);
+    }
   }
   return changed ? next : messages;
 }

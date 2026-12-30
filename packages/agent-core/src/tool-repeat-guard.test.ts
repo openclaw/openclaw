@@ -641,6 +641,30 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it("recovers when only message-level commentary follows the denied call", async () => {
+    const executed: string[] = [];
+    const progress = {
+      ...makeAssistantMessage([makeCall("read", "blocked"), { type: "text", text: "Checking." }]),
+      phase: "commentary",
+    };
+    const streamFn = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        reply(
+          makeAssistantMessage(Array.from({ length: 19 }, (_, i) => makeCall("read", String(i)))),
+        ),
+      )
+      .mockImplementationOnce(() => reply(progress))
+      .mockImplementationOnce(() => reply(makeAssistantMessage(answer)));
+    const { agent, requests } = captureAgent([makeTool("read", executed)], { streamFn });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("Check.");
+    expect(executed).toHaveLength(19);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]?.at(-1)).toMatchObject(guidance("different approach"));
+    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+  });
+
   it("keeps a structured media reply without asking the model to replace it", async () => {
     const executed: string[] = [];
     const mediaUrls = ["https://example.test/counter.png"];

@@ -45,7 +45,7 @@ export function startsCompleteFence(text: string): boolean {
         return false;
       }
       opener = marker;
-    } else if (marker.startsWith(opener)) {
+    } else if (marker.startsWith(opener) && canOpenFence(marker, trailing)) {
       return !trailing.trim();
     }
   }

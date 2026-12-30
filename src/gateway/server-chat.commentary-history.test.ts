@@ -78,26 +78,38 @@ it.each(["marked", "unmarked", "unsigned"])(
   },
 );
 
-it("keeps a pending lookup in history when extracting its progress text", () => {
-  const lookup = { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {}, async: true };
-  const pending = {
-    role: "assistant",
-    stopReason: "stop",
-    openclawSplitAnswer: true,
-    endTurn: false,
-    content: [lookup, { type: "text", text: "Still checking." }],
-    __openclaw: { id: "pending", runId: "current" },
-  };
-  for (const includeCommentaryFallbacks of [true, false]) {
-    const rows = projectChatDisplayMessages([pending], { includeCommentaryFallbacks });
-    expect(rows.flatMap((row) => row.content)).toEqual([
-      ...(includeCommentaryFallbacks ? [{ type: "text", text: "Still checking." }] : []),
-      expect.objectContaining({ type: "toolCall", id: "lookup-1" }),
-    ]);
-    expect(rows.filter((row) => isCompletedAssistantReply(row, "current"))).toEqual([]);
-    expect(rows.some((row) => hasTerminalRunOutcome(row, "current"))).toBe(false);
-  }
-});
+it.each(["before", "after", "both"] as const)(
+  "keeps progress %s the lookup in saved order",
+  (position) => {
+    const lookup = { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {}, async: true };
+    const before = { type: "text", text: "Checking." };
+    const after = { type: "text", text: "Still checking." };
+    const pending = {
+      role: "assistant",
+      stopReason: "stop",
+      openclawSplitAnswer: true,
+      endTurn: false,
+      content: [
+        ...(position !== "after" ? [before] : []),
+        lookup,
+        ...(position !== "before" ? [after] : []),
+      ],
+      __openclaw: { id: "pending", runId: "current" },
+    };
+    const saved = structuredClone(pending);
+    for (const includeCommentaryFallbacks of [true, false]) {
+      const rows = projectChatDisplayMessages([pending], { includeCommentaryFallbacks });
+      expect(rows.flatMap((row) => row.content)).toEqual([
+        ...(includeCommentaryFallbacks && position !== "after" ? [before] : []),
+        expect.objectContaining({ type: "toolCall", id: "lookup-1" }),
+        ...(includeCommentaryFallbacks && position !== "before" ? [after] : []),
+      ]);
+      expect(rows.filter((row) => isCompletedAssistantReply(row, "current"))).toEqual([]);
+      expect(rows.some((row) => hasTerminalRunOutcome(row, "current"))).toBe(false);
+      expect(pending).toEqual(saved);
+    }
+  },
+);
 
 function renderedItems(state: TestState, showActivity = true) {
   return buildChatItems({

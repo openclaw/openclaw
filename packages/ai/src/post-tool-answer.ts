@@ -44,6 +44,7 @@ export function resolvePostToolAnswer(
   ) {
     return undefined;
   }
+  const commentary = "phase" in message && message.phase === "commentary";
   const lastCall = message.content.findLastIndex((block) => block.type === "toolCall");
   const answer: string[] = [];
   let marked = false;
@@ -52,7 +53,7 @@ export function resolvePostToolAnswer(
       continue;
     }
     const phase = parseOpenAIResponsesTextSignature(block.textSignature)?.phase;
-    if (phase === "commentary" || (marked && !phase)) {
+    if (phase === "commentary" || ((marked || commentary) && !phase)) {
       continue;
     }
     if (phase === "final_answer" && !marked) {

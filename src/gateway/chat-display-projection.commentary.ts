@@ -1,3 +1,4 @@
+import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import {
   asOptionalObjectRecord as readObjectRecord,
   asOptionalRecord as readRecord,
@@ -66,7 +67,7 @@ export function projectAssistantCommentaryFallbacks(
   message: unknown,
   maxChars: number,
   includeLineRanges = false,
-): { fallbacks: unknown[]; message: unknown } {
+): { fallbacks: unknown[]; message: unknown; beforeTools?: number } {
   const entry = readRecord(message);
   if (
     !entry ||
@@ -86,7 +87,10 @@ export function projectAssistantCommentaryFallbacks(
       : typeof entry.id === "string"
         ? entry.id.trim()
         : undefined;
+  const pending = isPendingSplitAnswer(entry);
+  let afterTool = false;
   const groups: Array<{
+    afterTool: boolean;
     itemId: string;
     providerKeyed: boolean;
     content: Record<string, unknown>[];
@@ -105,6 +109,10 @@ export function projectAssistantCommentaryFallbacks(
       continue;
     }
     if (!isAssistantTextContentType(content.type)) {
+      if (pending && isToolHistoryBlockType(content.type)) {
+        group = undefined;
+        afterTool = true;
+      }
       if (
         group &&
         ["image", "audio", "video", "attachment", "attachment_error"].includes(String(content.type))
@@ -132,6 +140,7 @@ export function projectAssistantCommentaryFallbacks(
     }
     if (group?.itemId !== itemId) {
       group = {
+        afterTool,
         itemId,
         providerKeyed: Boolean(providerItemId),
         startLine,
@@ -152,14 +161,27 @@ export function projectAssistantCommentaryFallbacks(
       group.text.push(text);
     }
   }
+  let beforeTools = 0;
   const fallbacks = groups.flatMap(
-    ({ itemId, providerKeyed, content, text, sourceBlocks, startLine, endLine }) => {
+    ({
+      afterTool: trailing,
+      itemId,
+      providerKeyed,
+      content,
+      text,
+      sourceBlocks,
+      startLine,
+      endLine,
+    }) => {
       const hasMedia = content.some((block) => block.type !== "text");
       if (
         content.length === 0 ||
         (!providerKeyed && !hasMedia && entry.openclawSplitAnswer !== true)
       ) {
         return [];
+      }
+      if (!trailing) {
+        beforeTools++;
       }
       for (const block of sourceBlocks) {
         commentaryContent.add(block);
@@ -188,7 +210,7 @@ export function projectAssistantCommentaryFallbacks(
     },
   );
   if (commentaryContent.size === 0) {
-    return { fallbacks, message };
+    return { fallbacks, message, beforeTools };
   }
   const remainingContent = entry.content.filter((block) => !commentaryContent.has(block));
   const remaining: Record<string, unknown> = {
@@ -202,5 +224,5 @@ export function projectAssistantCommentaryFallbacks(
     remaining.content = remainingContent.filter((block) => !commentaryBlocks.has(block));
     delete remaining.phase;
   }
-  return { fallbacks, message: remaining };
+  return { fallbacks, message: remaining, beforeTools };
 }
