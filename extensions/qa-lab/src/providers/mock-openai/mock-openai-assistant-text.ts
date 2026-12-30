@@ -89,11 +89,19 @@ export function isCompactionRetryWrite(completion: ReturnType<typeof readScenari
 
 export function isCanonicalCompactionRetryWriteResult(
   completion: ReturnType<typeof readScenarioToolCompletion>,
+  confirmedPriorWrite = false,
 ): boolean {
   const guest = completion.codeModeExecSurface === "guest" && completion.hasCodeModeControlOutput;
   const output = guest ? completion.rawToolOutput : completion.toolOutput;
   if (!output || !isCompactionRetryWrite(completion)) {
     return false;
+  }
+  if (
+    confirmedPriorWrite &&
+    output.trim() ===
+      `No changes made to ${QA_COMPACTION_RETRY_WRITE.path}. The file already has identical content.`
+  ) {
+    return true;
   }
   const written = /^Successfully wrote (\d+) bytes to compaction-retry-summary\.txt\.?$/i.exec(
     output.trim(),
@@ -111,6 +119,9 @@ export function isCanonicalCompactionRetryWriteResult(
       : guest
         ? receipt
         : undefined;
+  if (confirmedPriorWrite && guest && result?.changed === false) {
+    return Object.keys(result).length === 1;
+  }
   return result?.changed === true && result.created === true && Object.keys(result).length === 2;
 }
 

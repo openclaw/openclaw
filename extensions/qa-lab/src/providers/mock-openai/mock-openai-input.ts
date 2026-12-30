@@ -1080,7 +1080,12 @@ const CODE_MODE_FAILURE =
   /^exec failed \((\w+), (\w+) phase, (?:no tools ran|tools may have run)\): ([\s\S]*?)(?:\nOutput before the failure:\n[\s\S]*)?$/u;
 
 export function parseCodeModeOutput(toolOutput: string): Record<string, unknown> {
-  const json = parseToolOutputJson(toolOutput);
+  const json = parseToolOutputJson(
+    toolOutput.replace(
+      /\r?\nSubagent results: \d+ queued(?:, \d+ [a-z ]+)*\. (?:When ready, use sessions_yield|Check delivery status) [^\r\n]+\.$/u,
+      "",
+    ),
+  );
   if (typeof json?.status === "string") {
     return json;
   }

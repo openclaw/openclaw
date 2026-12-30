@@ -103,6 +103,8 @@ const compactionWriteResult = {
   value: { changed: true, created: true },
   replaySafe: false,
 } as const;
+const compactionNoChange =
+  "No changes made to compaction-retry-summary.txt. The file already has identical content.";
 const compactionPrompt =
   "Compaction retry mutating tool check. Current durable context marker: QA-COMPACTION-DURABLE-MARKER. Create compaction-retry-summary.txt.";
 const ferryPrompt = "Continue with the ferry timetable summary. Reply with exact marker: FERRY-OK";
@@ -1914,8 +1916,16 @@ describe("qa mock openai server", () => {
           : toolResult(callIdOf(write, "write"), JSON.stringify({ status: "failed" }));
       const kickoff = userInputs(write, compactionPrompt, late);
       const replacement = findToolCall(await respondOpenAi(server, kickoff), "write");
-      const current = success(replacement);
-      expect(current.call_id).not.toBe(late.call_id);
+      const id = callIdOf(replacement, "write");
+      const current =
+        outcome === "success" ? toolResult(id, compactionNoChange) : success(replacement);
+      expect(id).not.toBe(late.call_id);
+      expect(await openAiReply(server, [toolResult(id, compactionNoChange + " Unverified.")])).toBe(
+        "",
+      );
+      if (outcome === "failure") {
+        expect(await openAiReply(server, [toolResult(id, compactionNoChange)])).toBe("");
+      }
       for (const input of [kickoff, [late]]) {
         const replay = await respondOpenAi(server, input);
         expectNoTool(replay);
@@ -1926,6 +1936,21 @@ describe("qa mock openai server", () => {
       );
     },
   );
+
+  it("requires a confirmed write before accepting unchanged bytes on replacement", async () => {
+    const server = await startMockServer();
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const id = callIdOf(write, "write");
+    expect(await openAiReply(server, [toolResult(id, compactionNoChange)])).toBe("");
+    const created = toolResult(id, "Successfully wrote 35 bytes to compaction-retry-summary.txt");
+    const marker = "Protocol note: replay unsafe after write.";
+    expect(await openAiReply(server, [created])).toBe(marker);
+    const next = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const current = toolResult(callIdOf(next, "write"), compactionNoChange);
+    expect(current.call_id).not.toBe(id);
+    expect(await openAiReply(server, [created])).toBe("");
+    expect(await openAiReply(server, [current])).toBe(marker);
+  });
 
   it("keeps the first write through a receipt-free resume", async () => {
     const server = await startMockServer();
@@ -2590,7 +2615,14 @@ describe("qa mock openai server", () => {
       expectNoTool(response);
       expect(outputText(response)).toBe("");
     }
-    expect(await openAiReply(server, [result(current)], options)).toBe(marker);
+    const next = toolResult(current, JSON.stringify({ status: "waiting", runId: "second-run" }));
+    const second = findToolCall(await respondOpenAi(server, [next], options), "wait");
+    const id = callIdOf(second, "wait");
+    const extra = toolResult(id, JSON.stringify({ changed: false, created: false }));
+    expect(await openAiReply(server, [extra], options)).toBe("");
+    expect(
+      await openAiReply(server, [toolResult(id, JSON.stringify({ changed: false }))], options),
+    ).toBe(marker);
     expectNoTool(await respondOpenAi(server, [pending], options));
   });
 
@@ -4441,13 +4473,18 @@ describe("qa mock openai server", () => {
     const history = userInputs(first, prior, final(primary), alt);
     const issued = outputItem(await respondOpenAi(server, history, options));
     const execId = callIdOf(issued, "exec");
+    const notice =
+      "Subagent results: 1 queued. When ready, use sessions_yield or end this turn instead of polling to receive queued results.";
     const pending = native
       ? {
           type: "custom_tool_call_output",
           call_id: execId,
           output: "Script running with cell ID read-1\nOutput:\n",
         }
-      : toolResult(execId, JSON.stringify({ status: "waiting", runId: "read-1" }));
+      : toolResult(execId, [
+          textBlock(JSON.stringify({ status: "waiting", runId: "read-1" })),
+          textBlock(notice),
+        ]);
     const id =
       wire === "wait"
         ? callIdOf(
@@ -4490,6 +4527,12 @@ describe("qa mock openai server", () => {
     const output = native ? header.trimEnd() + "\n" + value : value;
     expectNoTool(await respondOpenAi(server, projectWith(output), options));
     expectNoTool(await respondOpenAi(server, projectWith(output, true), options));
+    if (!native) {
+      const block = JSON.stringify({ kind: "text", content: fresh });
+      const receiptWithNotice = toolResult(id, [textBlock(block), textBlock(notice)]);
+      expect(await openAiReply(server, [receiptWithNotice], options)).toBe(answer);
+      expectNoTool(await respondOpenAi(server, projectWith(block + "\n" + notice, true), options));
+    }
     for (const results of [
       [prior, completed],
       [completed, prior],

@@ -2016,10 +2016,14 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
     const { echoedPlan, codeModeControlJson, toolOutputStructuredError, toolOutputCallId } =
       completion;
-    const canonicalWrite =
-      completion.writeState === "completed" && isCanonicalCompactionRetryWriteResult(completion);
     const rootCallId = completion.completedToolCallId;
     const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
+    const canonicalWrite =
+      completion.writeState === "completed" &&
+      isCanonicalCompactionRetryWriteResult(
+        completion,
+        matchesWrite && completion.currentTaskReceipt && prior.confirmedPriorWrite,
+      );
     const requestedCall =
       echoedPlan &&
       activeTask.prompt !== undefined &&
@@ -2076,6 +2080,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         issued: new WeakMap(),
         promptDigest,
         compactionRetry: compactionTask ? "active" : "idle",
+        confirmedPriorWrite:
+          compactionTask &&
+          prior.write !== undefined &&
+          (prior.compactionRetry === "idle" ||
+            (prior.compactionRetry === "active" && newWriteAfterResult && canonicalWrite)),
         yields: [],
         waits: [],
       };
