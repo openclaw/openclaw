@@ -1,12 +1,12 @@
-import { RETRY_AFTER_TEXT_RE } from "@openclaw/ai/internal/retry-after";
+import { RETRY_AFTER_TEXT_RE, parseRetryAfterTextSeconds } from "@openclaw/ai/internal/retry-after";
 import type { FailoverError } from "../../agents/failover/error.js";
-import { resolveRetryAfterMs } from "../../agents/failover/retry-evidence.js";
 import { keepsLearning, learningProgress } from "../../agents/knowledge-scribe-scope.js";
 import {
   type FallbackAttempt,
   MODEL_FALLBACK_SKIPPED_CODE,
 } from "../../agents/model-fallback.types.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
 import type { CronRunErrorClassification } from "../types.js";
 
 type Refusal = {
@@ -30,29 +30,43 @@ function throughputDeadline(refusal: Refusal, now: number, fromFallback: boolean
   ) {
     return undefined;
   }
+  const header = /; Retry-After: (\d+(?:\.\d+)?) seconds$/.exec(rawError);
+  const body = header ? rawError.slice(0, header.index) : rawError;
+  const info = parseApiErrorInfo(body, "rejection");
+  const diagnostic = info ? info.message : body;
+  if (!diagnostic) {
+    return undefined;
+  }
   const match =
     /\brate limit reached\b[^\r\n]*?\bon (?:tokens per min(?:ute)? \(TPM\)|requests per min(?:ute)? \(RPM\)):\s*Limit (\d+), Used \d+, Requested (\d+)\./i.exec(
-      rawError,
+      diagnostic,
     );
   if (!match || Number(match[2]) > Number(match[1]) || Number(match[2]) <= 0) {
     return undefined;
   }
-  const header = /; Retry-After: (\d+(?:\.\d+)?) seconds$/.exec(rawError);
-  const diagnostic = header ? rawError.slice(0, header.index) : rawError;
-  const delay = resolveRetryAfterMs(diagnostic, now);
+  let delay = 0;
   if (/try again|retry/i.test(diagnostic)) {
-    const wait = RETRY_AFTER_TEXT_RE.exec(diagnostic)?.[1];
-    if (
-      delay === undefined ||
-      !wait ||
-      !/^\d+(?:\.\d+)?\s*[a-z]*(?:\.(?:\s|$)|\s*$)/i.test(wait) ||
-      diagnostic.match(/try again|retry/gi)?.length !== 1
-    ) {
+    let wait = RETRY_AFTER_TEXT_RE.exec(diagnostic)?.[1]
+      ?.trim()
+      .split(/\.(?:\s|$)/, 1)[0];
+    if (!wait || diagnostic.match(/try again|retry/gi)?.length !== 1) {
       return undefined;
+    }
+    const singleNumber = /^\d+(?:\.\d+)?$/.test(wait);
+    while (wait) {
+      const part: string | undefined = singleNumber
+        ? wait
+        : /^\d+(?:\.\d+)?\s*[a-z]+/i.exec(wait)?.[0];
+      const seconds = part ? parseRetryAfterTextSeconds(part, now) : undefined;
+      if (!part || seconds === undefined) {
+        return undefined;
+      }
+      delay += Math.ceil(seconds * 1000);
+      wait = wait.slice(part.length).trimStart();
     }
   }
   const headerDelay = header ? Math.ceil(Number(header[1]) * 1000) : 0;
-  const deadline = Math.max(now + Math.max(delay ?? 0, headerDelay), rateLimitResetAt ?? 0);
+  const deadline = Math.max(now + Math.max(delay, headerDelay), rateLimitResetAt ?? 0);
   return Number.isSafeInteger(deadline) && deadline >= now ? deadline : undefined;
 }
 

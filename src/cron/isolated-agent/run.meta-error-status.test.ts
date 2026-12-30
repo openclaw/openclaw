@@ -620,6 +620,13 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       kind: "compound-tpm",
       hadPotentialSideEffects: true,
       message: tpmMessage.replace("118ms", "1 minute 30 seconds"),
+      wait: 90_000,
+    },
+    {
+      kind: "wrapped-compound-tpm",
+      hadPotentialSideEffects: false,
+      message: `${JSON.stringify({ error: { message: tpmMessage.replace("118ms", "1m30s") } })}; Retry-After: 1 seconds`,
+      wait: 90_000,
     },
   ] satisfies {
     kind: string;
