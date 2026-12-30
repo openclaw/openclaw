@@ -33,6 +33,7 @@ import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { authProfilesLog } from "./constants.js";
+import { refreshAuthProfileQuotaReserves, usesSharedNativeLogin } from "./quota-reserve-refresh.js";
 import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
 import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./source-check.js";
@@ -350,13 +351,18 @@ async function resolveSessionAuthProfileOverride(
     profileId: sessionEntry.authProfileOverride,
   });
   const providers = uniqueProviders(provider, params.acceptedProviderIds);
+  const route = { modelId: params.modelId ?? sessionEntry.model, agentId };
+  const usesPickedProfile = (source === "user" || source === "user-link") && Boolean(current);
+  if (!usesPickedProfile) {
+    await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers, route });
+  }
   const orderResolutions = providers.map((candidateProvider) =>
     resolveAuthProfileOrderWithMetadata({
       cfg,
       store,
       provider: candidateProvider,
-      forModel: params.modelId ?? sessionEntry.model,
-      enforceQuotaReserve: true,
+      forModel: route.modelId,
+      enforceQuotaReserve: !usesSharedNativeLogin({ cfg, provider: candidateProvider, ...route }),
     }),
   );
   const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];

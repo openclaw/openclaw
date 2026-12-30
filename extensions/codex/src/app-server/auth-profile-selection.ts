@@ -21,7 +21,6 @@ export type CodexAppServerAuthProfileLookup = {
   agentDir?: string;
   config?: AuthProfileOrderConfig;
   enforceQuotaReserve?: boolean;
-  /** Model the profile will serve, when known. */
   modelId?: string;
 };
 
@@ -112,7 +111,10 @@ export function createCodexAuthProfileSelection({
     if (attached) {
       return { authProfileId: attached, keepAuthProfile: true };
     }
-    return {authProfileId:await resolveCodexAppServerAuthProfileIdForAgent(params),keepAuthProfile:true};
+    return {
+      authProfileId: await resolveCodexAppServerAuthProfileIdForAgent(params),
+      keepAuthProfile: true,
+    };
   }
 
   async function withCodexAppServerAuthProfileIdAtEffect<T>(

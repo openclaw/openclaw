@@ -168,16 +168,17 @@ export async function prepareCodexControlSessionAuth(
     if (!model) {
       throw new Error("This session has no model. Choose a model before using Codex commands.");
     }
-    const attachedProfileId = options.authProfileId ?? entry?.authProfileOverride;
-    const { authProfileId, keepAuthProfile } =
-      !options.authProfileId && entry?.authProfileOverride && entry.authProfileOverrideSource !== "auto"
-        ? { authProfileId: attachedProfileId, keepAuthProfile: false }
-        : await resolveCodexControlAuthProfile({
-            authProfileId: attachedProfileId,
-            agentDir,
-            config,
-            modelId: model.provider === "openai" ? model.model : undefined,
-          });
+    const pinned =
+      entry?.authProfileOverrideSource !== "auto" ? entry?.authProfileOverride : undefined;
+    const attachedProfileId = pinned ?? options.authProfileId ?? entry?.authProfileOverride;
+    const { authProfileId, keepAuthProfile } = pinned
+      ? { authProfileId: attachedProfileId, keepAuthProfile: false }
+      : await resolveCodexControlAuthProfile({
+          authProfileId: attachedProfileId,
+          agentDir,
+          config,
+          modelId: model.provider === "openai" ? model.model : undefined,
+        });
     const store = await resolveCodexAppServerAuthProfileStore({ agentDir, config, authProfileId });
     const { plan, attempts } = prepareAgentRuntimeAuth({
       provider: model.provider,

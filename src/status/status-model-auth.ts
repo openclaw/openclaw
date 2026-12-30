@@ -2,14 +2,14 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAuthProfileDisplayLabel } from "../agents/auth-profiles.js";
 import {
   describeIneligibleProviderAuth,
+  resolveAuthProfileOrderWithMetadata,
   INELIGIBLE_PROVIDER_AUTH_LABELS,
-  isStoredCredentialCompatibleWithAuthProvider,
 } from "../agents/auth-profiles/order.js";
 import { withPersonalAuthProfileStore } from "../agents/auth-profiles/personal-store.js";
 import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
+import { usesSharedNativeLogin } from "../agents/auth-profiles/quota-reserve-refresh.js";
 import {
   describeQuotaReserveState,
-  listQuotaReserveProfileIds,
   readQuotaReserveState,
 } from "../agents/auth-profiles/quota-reserve.js";
 import { createEmptyAuthProfileStore } from "../agents/auth-profiles/runtime-snapshot-owner.js";
@@ -133,19 +133,23 @@ function listSkippedQuotaReserves(params: {
   cfg: OpenClawConfig;
   store: AuthProfileStore;
   provider: string;
+  model: string;
   chosenProfileId?: string;
 }) {
   const { cfg, store } = params;
-  return listQuotaReserveProfileIds(cfg, store).flatMap((profileId) => {
-    const credential = store.profiles[profileId];
+  const route = { cfg, provider: params.provider, modelId: params.model };
+  const excluded = usesSharedNativeLogin(route)
+    ? undefined
+    : resolveAuthProfileOrderWithMetadata({
+        cfg,
+        store,
+        provider: params.provider,
+        forModel: params.model,
+        enforceQuotaReserve: true,
+      }).quotaReserveProfileIds;
+  return (excluded ?? []).flatMap((profileId) => {
     const state = readQuotaReserveState({ cfg, store, profileId });
-    return credential &&
-      state?.checked &&
-      state.status !== "available" &&
-      profileId !== params.chosenProfileId &&
-      isStoredCredentialCompatibleWithAuthProvider({ cfg, provider: params.provider, credential })
-      ? [{ profileId, state }]
-      : [];
+    return state && profileId !== params.chosenProfileId ? [{ profileId, state }] : [];
   });
 }
 
@@ -327,13 +331,14 @@ export function createStatusModelResolver(params: StatusModelContext) {
   return async (selection: Parameters<typeof resolveModelAuth>[0]) => {
     const auth = await resolveModelAuth(selection);
     const { authLabel } = auth;
-    if (!authStore || !authLabel || auth.nativeCodexHome) {
+    if (!authStore || !authLabel || auth.nativeCodexHome || authLabel.startsWith("api-key")) {
       return auth;
     }
     const skipped = listSkippedQuotaReserves({
       cfg: params.cfg,
       store: authStore,
       provider: selection.provider,
+      model: selection.model,
       chosenProfileId:
         resolveCollapsedSessionAuthPinSource(sessionEntry) === "user"
           ? sessionEntry?.authProfileOverride

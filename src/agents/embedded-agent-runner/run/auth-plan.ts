@@ -49,6 +49,7 @@ export async function loadRunAuthProfileStore(params: {
   pluginHarnessOwnsTransport: boolean;
   harnessId?: string;
   usesNativeLogin?: boolean;
+  signal?: AbortSignal;
 }): Promise<{
   store: AuthProfileStore;
   lockedProfileId?: string;
@@ -124,7 +125,11 @@ export async function loadRunAuthProfileStore(params: {
       store,
       agentDir: params.agentDir,
       providers: [params.provider, ...(harnessAuthProvider ? [harnessAuthProvider] : [])],
-      route: { modelId: params.modelId, modelApi: params.modelApi },
+      route: {
+        signal: params.signal,
+        modelId: params.modelId,
+        modelApi: params.modelApi,
+      },
     });
   }
 
@@ -211,6 +216,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     inheritedAuthDir: params.preparedModelRuntime?.inheritedAuthDir,
     pluginHarnessOwnsTransport: params.getAgentHarness().id !== "openclaw",
     harnessId: params.getAgentHarness().id,
+    signal: runParams.abortSignal,
     usesNativeLogin:
       params.nativeSessionRuntime?.auth === "native" ||
       (params.nativeModelOwned &&

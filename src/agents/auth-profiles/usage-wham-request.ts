@@ -35,7 +35,10 @@ type WhamUsageResponse =
   | { kind: "http-error"; status: number }
   | { kind: "failed" };
 
-export async function requestWhamUsage(profile: OAuthCredential): Promise<WhamUsageResponse> {
+export async function requestWhamUsage(
+  profile: OAuthCredential,
+  { timeoutMs = WHAM_TIMEOUT_MS, signal }: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<WhamUsageResponse> {
   try {
     const version = process.env.OPENCLAW_VERSION?.trim();
     const defaultHeaders: Record<string, string> = {
@@ -60,7 +63,9 @@ export async function requestWhamUsage(profile: OAuthCredential): Promise<WhamUs
     const res = await fetch(WHAM_USAGE_URL, {
       method: "GET",
       headers: omitNullRequestHeaders(headers),
-      signal: AbortSignal.timeout(WHAM_TIMEOUT_MS),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+        : AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
       await cancelUnreadResponseBody(res);

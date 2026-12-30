@@ -2,6 +2,8 @@ import { resolveMergedModelProviderConfig } from "../../config/model-provider-co
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { listRegisteredAgentHarnesses } from "../harness/registry.js";
+import { resolveSharedNativeLoginRoute } from "../harness/support.js";
 import { resolveProviderModelRouteAuthRequirement } from "../provider-model-route-auth.js";
 import { resolveProviderModelAuthRoutes } from "../provider-model-route-fence.js";
 import { resolveAuthProfileOrder, resolveAuthProfileOrderWithMetadata } from "./order.js";
@@ -18,7 +20,24 @@ import { isWhamOAuthProfile, requestWhamUsage } from "./usage-wham-request.js";
 import { readWhamQuota } from "./usage-wham.js";
 
 const log = createSubsystemLogger("agent/embedded");
-const refreshesInFlight = new Map<string, Promise<void>>();
+const DEFAULT_USAGE_TIMEOUT_MS = 3_000;
+type Refresh = { promise: Promise<void>; controller: AbortController; waiters: number };
+const refreshesInFlight = new Map<string, Refresh>();
+
+export function usesSharedNativeLogin(params: {
+  cfg?: OpenClawConfig;
+  provider: string;
+  modelId?: string;
+  agentId?: string;
+}): boolean {
+  const { cfg: config, ...route } = params;
+  return (
+    Boolean(route.modelId) &&
+    listRegisteredAgentHarnesses().some(
+      ({ harness }) => resolveSharedNativeLoginRoute({ ...route, config, harness }) !== undefined,
+    )
+  );
+}
 
 type RefreshParams = {
   cfg?: OpenClawConfig;
@@ -30,6 +49,7 @@ async function refreshReading(
   params: RefreshParams,
   profileId: string,
   credential: AuthProfileCredential,
+  signal: AbortSignal,
 ): Promise<void> {
   let current: AuthProfileCredential | undefined = credential;
   let reading: ReturnType<typeof readWhamQuota>;
@@ -46,7 +66,14 @@ async function refreshReading(
       current = resolved?.credential;
     }
     if (isWhamOAuthProfile(current)) {
-      const response = await requestWhamUsage(current);
+      const seconds = resolveMergedModelProviderConfig(
+        params.cfg,
+        current.provider,
+      )?.timeoutSeconds;
+      const response = await requestWhamUsage(current, {
+        timeoutMs: seconds ? seconds * 1000 : DEFAULT_USAGE_TIMEOUT_MS,
+        signal,
+      });
       reading =
         response.kind === "usage" && response.identityConfirmed
           ? readWhamQuota(response.usage, Date.now())
@@ -54,6 +81,9 @@ async function refreshReading(
     }
   } catch (error) {
     log.debug("Quota reserve usage check failed", { error: formatErrorMessage(error) });
+  }
+  if (signal.aborted) {
+    return;
   }
   recordQuotaReserveReading({
     profileId,
@@ -63,12 +93,12 @@ async function refreshReading(
   });
 }
 
-/** What the model request will accept, so no other credential is sent to the usage endpoint. */
 export type QuotaProbeRoute = {
   modelId?: string;
   modelApi?: string;
   modelBaseUrl?: string;
-  /** Set once the route is selected. Otherwise every route the model can take is admitted. */
+  agentId?: string;
+  signal?: AbortSignal;
   allowsCredential?: (credential: AuthProfileCredential) => boolean;
   excludedProfileIds?: ReadonlySet<string>;
 };
@@ -123,8 +153,48 @@ function listAdmittedProfileIds(params: RouteParams) {
   });
 }
 
+async function waitForRefresh(refresh: Refresh, signal?: AbortSignal): Promise<void> {
+  refresh.waiters += 1;
+  if (!signal) {
+    return refresh.promise;
+  }
+  const cancelled = Promise.withResolvers<never>();
+  const cancel = () => {
+    refresh.waiters -= 1;
+    if (refresh.waiters === 0) {
+      refresh.controller.abort(signal.reason);
+    }
+    cancelled.reject(signal.reason);
+  };
+  if (signal.aborted) {
+    cancel();
+  } else {
+    signal.addEventListener("abort", cancel, { once: true });
+  }
+  try {
+    await Promise.race([refresh.promise, cancelled.promise]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 export async function refreshAuthProfileQuotaReserves(params: RouteParams): Promise<void> {
+  const { route } = params;
+  route?.signal?.throwIfAborted();
   if (!hasQuotaReserves(params.cfg)) {
+    return;
+  }
+  if (
+    !route?.allowsCredential &&
+    params.providers.some((provider) =>
+      usesSharedNativeLogin({
+        cfg: params.cfg,
+        provider,
+        modelId: route?.modelId,
+        agentId: route?.agentId,
+      }),
+    )
+  ) {
     return;
   }
   const admitted = new Set(listAdmittedProfileIds(params));
@@ -140,13 +210,21 @@ export async function refreshAuthProfileQuotaReserves(params: RouteParams): Prom
       }
       const key = JSON.stringify([params.agentDir ?? null, profileId]);
       let refresh = refreshesInFlight.get(key);
-      if (!refresh) {
-        refresh = refreshReading(params, profileId, credential).finally(() => {
-          refreshesInFlight.delete(key);
-        });
+      if (!refresh || refresh.controller.signal.aborted) {
+        const controller = new AbortController();
+        const started: Refresh = {
+          controller,
+          waiters: 0,
+          promise: refreshReading(params, profileId, credential, controller.signal).finally(() => {
+            if (refreshesInFlight.get(key) === started) {
+              refreshesInFlight.delete(key);
+            }
+          }),
+        };
+        refresh = started;
         refreshesInFlight.set(key, refresh);
       }
-      await refresh;
+      await waitForRefresh(refresh, route?.signal);
     }),
   );
 }
@@ -157,8 +235,8 @@ export async function resolveAutomaticAuthProfileId(params: {
   agentDir?: string;
   provider: string;
   preferredProfile?: string;
-  /** Model the profile will serve, so only credentials its route accepts are checked. */
   modelId?: string;
+  signal?: AbortSignal;
 }): Promise<string | undefined> {
   const store =
     params.store ??
@@ -173,13 +251,13 @@ export async function resolveAutomaticAuthProfileId(params: {
     store,
     agentDir: params.agentDir,
     providers: [params.provider],
-    route: { modelId: params.modelId },
+    route: { modelId: params.modelId, signal: params.signal },
   });
   const order = resolveAuthProfileOrderWithMetadata({
     ...params,
-    forModel:params.modelId,
+    forModel: params.modelId,
     store,
-    enforceQuotaReserve: true,
+    enforceQuotaReserve: !usesSharedNativeLogin(params),
   });
   const profileId = order.profileIds[0]?.trim();
   if (!profileId && order.quotaReserveProfileIds) {

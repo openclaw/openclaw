@@ -562,6 +562,7 @@ async function resolveApiKeyForProviderCoreInner(
       agentDir,
       providers: [provider],
       route: {
+        signal: params.signal,
         modelId: params.modelId,
         allowsCredential: credentialAllowed,
         excludedProfileIds: getDeprecatedProfileIds(),

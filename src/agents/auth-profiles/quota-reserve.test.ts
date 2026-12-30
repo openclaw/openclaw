@@ -20,6 +20,16 @@ import type { AuthProfileStore, OAuthCredential } from "./types.js";
 const { reconcileAuthProfileQuotaBlocks } =
   await vi.importActual<typeof import("./usage.js")>("./usage.js");
 
+const nativeLogin = vi.hoisted(() => ({ active: false }));
+vi.mock("../harness/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../harness/registry.js")>()),
+  listRegisteredAgentHarnesses: () => (nativeLogin.active ? [{ harness: {} }] : []),
+}));
+vi.mock("../harness/support.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../harness/support.js")>()),
+  resolveSharedNativeLoginRoute: () => (nativeLogin.active ? {} : undefined),
+}));
+
 const primary = "openai:primary@example.test";
 const secondary = "openai:secondary@example.test";
 const start = Date.parse("2026-12-24T12:00:00Z");
@@ -287,10 +297,67 @@ describe("auth profile quota reserve", () => {
     }
   });
 
-  it("does not withhold an unmetered static token",async()=>{
-    const store=twoAccounts();store.profiles[primary]={type:"token",provider:"openai",token:"synthetic"};
-    const cfg:OpenClawConfig={auth:{profiles:{[primary]:{provider:"openai",mode:"token",quotaReservePercent:20}}}};
-    await expect(select(cfg,store)).resolves.toBe(primary);expect(fetchMock).not.toHaveBeenCalled();
+  it("reads no usage and withholds nothing on a native-login route", async () => {
+    nativeLogin.active = true;
+    try {
+      await expect(
+        resolveAutomaticAuthProfileId({
+          cfg: reservePrimary,
+          store: twoAccounts(),
+          provider: "openai",
+          modelId: "gpt-5.5",
+        }),
+      ).resolves.toBe(primary);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      nativeLogin.active = false;
+    }
+  });
+
+  it("applies the provider timeout and cancels the read with its caller", async () => {
+    const controller = new AbortController();
+    let requestSignal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          requestSignal = init?.signal ?? undefined;
+          requestSignal?.addEventListener("abort", () => reject(new Error("aborted")));
+          controller.abort(new Error("turn cancelled"));
+        }),
+    );
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const cfg: OpenClawConfig = {
+      ...reservePrimary,
+      models: {
+        providers: {
+          openai: { baseUrl: "https://chatgpt.com/backend-api", timeoutSeconds: 7, models: [] },
+        },
+      },
+    };
+
+    await expect(
+      resolveAutomaticAuthProfileId({
+        cfg,
+        store: twoAccounts(),
+        provider: "openai",
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("turn cancelled");
+    expect(timeout).toHaveBeenCalledWith(7_000);
+    expect(requestSignal?.aborted).toBe(true);
+    timeout.mockRestore();
+  });
+
+  it("does not withhold an unmetered static token", async () => {
+    const store = twoAccounts();
+    store.profiles[primary] = { type: "token", provider: "openai", token: "synthetic" };
+    const cfg: OpenClawConfig = {
+      auth: {
+        profiles: { [primary]: { provider: "openai", mode: "token", quotaReservePercent: 20 } },
+      },
+    };
+    await expect(select(cfg, store)).resolves.toBe(primary);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("ignores a reserve on a sign-in that reports no subscription usage", async () => {
@@ -357,10 +424,7 @@ describe("auth profile quota reserve", () => {
       authStoreMocks.state.store = store;
       const agentDir = state.agentDir();
       const sessionEntry = createAutomaticSessionEntry();
-      await resolveSession({ agentDir, sessionEntry, cfg: reservePrimary });
-      expect(fetchMock).not.toHaveBeenCalled();
       const nextTurn = async () => {
-        await refreshAuthProfileQuotaReserves({cfg:reservePrimary,store,agentDir,providers:["openai"],route:{modelId:"gpt-5.5"}});
         const profileId = await resolveSession({ agentDir, sessionEntry, cfg: reservePrimary });
         const { attempts } = prepareAuthFixture({
           provider: "openai",
