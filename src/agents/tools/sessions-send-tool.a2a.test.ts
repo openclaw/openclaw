@@ -160,6 +160,15 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       },
     },
     {
+      name: "a caption between relative files without a requester origin",
+      reply: "Ready\nMEDIA:art/cover and other/detail.png\nDone",
+      expected: {
+        message: "Ready\nand\nDone",
+        mediaUrls: ["art/cover", "other/detail.png"],
+        agentId: "orion",
+      },
+    },
+    {
       name: "a generated voice note",
       reply:
         'The log says "Agent couldn\'t generate a response", but the retry succeeded.\nMEDIA:./generated.ogg\n[[audio_as_voice]]',

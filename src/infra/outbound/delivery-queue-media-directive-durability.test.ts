@@ -79,7 +79,10 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
-  it("stages both workspace files from one unquoted MEDIA directive", async () => {
+  it.each([
+    ["art/cover other/detail.png", "Ready"],
+    ["art/cover and other/detail.png", "Ready\nand"],
+  ])("stages both workspace files from MEDIA:%s", async (directive, caption) => {
     for (const relative of ["art/cover", "other/detail.png"]) {
       const file = path.join(sourceDir, relative);
       await fs.mkdir(path.dirname(file), { recursive: true });
@@ -91,9 +94,9 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
       return { channel: "matrix", messageId: String(delivered.length) };
     });
 
-    await send([{ text: "Ready\nMEDIA:art/cover other/detail.png" }]);
+    await send([{ text: `Ready\nMEDIA:${directive}` }]);
     expect(delivered).toEqual([
-      ["art/cover", "Ready"],
+      ["art/cover", caption],
       ["other/detail.png", ""],
     ]);
     expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);

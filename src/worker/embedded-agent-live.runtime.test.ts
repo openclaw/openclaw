@@ -328,6 +328,11 @@ describe("createWorkerLiveRuntime", () => {
   it.each([
     { text: "MEDIA:./report.txt", mediaUrls: ["./report.txt"] },
     { text: "MEDIA:art/cover other/detail.png", mediaUrls: ["art/cover", "other/detail.png"] },
+    { text: "MEDIA:art/cover and other/detail.png", mediaUrls: ["art/cover", "other/detail.png"] },
+    {
+      text: 'MEDIA:"art/cover and other/detail.png"',
+      mediaUrls: ["art/cover and other/detail.png"],
+    },
     { text: 'MEDIA:"art/cover other/detail.png"', mediaUrls: ["art/cover other/detail.png"] },
   ])("publishes references only on completion of $text", ({ text, mediaUrls }) => {
     const { emitted, start, finish, update } = liveFixture();

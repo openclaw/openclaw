@@ -456,9 +456,11 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
     const fragments = parts.slice(index, limit).filter((part) => isValidMedia(part));
     const known = options?.knownMediaUrls;
     const preserveList =
-      fragments.length === limit - index &&
-      (options?.relativeMedia === "preserve-list" ||
-        (HAS_FILE_EXT.test(fragments[0] ?? "") && !options?.isMediaFile?.(source)));
+      options?.relativeMedia === "preserve-list"
+        ? fragments.at(-1) === parts[limit - 1]
+        : fragments.length === limit - index &&
+          HAS_FILE_EXT.test(fragments[0] ?? "") &&
+          !options?.isMediaFile?.(source);
     if (
       fragments.length < 2 ||
       !isValidMedia(source, { allowSpaces: true }) ||
