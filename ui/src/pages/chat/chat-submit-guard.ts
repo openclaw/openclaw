@@ -64,7 +64,7 @@ export async function withChatSubmitHandoff(
     !options.pendingSettings &&
     queued.sendState === "waiting-idle" &&
     (queued.queueMode ||
-      (options.allowActiveRunSend && !queued.intent) ||
+      options.allowActiveRunSend ||
       (!isChatBusy(host) &&
         !hasDirectSessionRun(host) &&
         host.chatQueue.find((item) => item.sendState !== "failed" || item.localCommandName)?.id ===

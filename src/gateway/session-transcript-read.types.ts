@@ -104,6 +104,7 @@ export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & 
 };
 
 export type ReadSessionMessagesAroundIdResult = ReadRecentSessionMessagesResult & {
+  historical?: true;
   found: boolean;
   hasOverreadContext: boolean;
   offset: number;
