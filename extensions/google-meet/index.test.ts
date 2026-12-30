@@ -2813,6 +2813,121 @@ describe("google-meet plugin", () => {
       },
     );
 
+    it.each([
+      ["defaults", undefined, undefined, undefined, 10_000, true],
+      ["saved join window", 60_000, undefined, undefined, 10_000, true],
+      ["invalid create override", 60_000, -1, undefined, 10_000, true],
+      ["shorter step", 60_000, undefined, 4_000, 4_000, true],
+      ["longer step", 60_000, undefined, 24_000, 24_000, true],
+      ["equal explicit create deadline", 60_000, 60_000, undefined, 2_000, false],
+    ] as const)(
+      "settles the evaluation dispatched at 58s and answered at 61s: %s",
+      async (_name, joinMs, createMs, stepMs, expectedStep, acceptsUrl) => {
+        vi.useFakeTimers();
+        const open = vi.fn(() => "create-tab");
+        const finalEvaluation = vi.fn(async (_body: BrowserProxyBody) => {
+          await sleep(3_000);
+          return browserCreateResult(MEET_URL);
+        });
+        const { methods } = setupCreate(
+          { chrome: { joinTimeoutMs: joinMs } },
+          {
+            fullConfig: {
+              timeouts: {
+                "plugin.google-meet.browser.create": createMs,
+                "plugin.google-meet.browser.create-step": stepMs,
+              },
+            },
+            nodesInvokeHandler: createBrowserProxyHandler({
+              openedTargetId: open,
+              act: (body) => {
+                if (performance.now() === 0) {
+                  return { retryAfterMs: 57_000 };
+                }
+                if (performance.now() === 57_000) {
+                  throw new Error("Execution context was destroyed during navigation");
+                }
+                return finalEvaluation(body);
+              },
+            }),
+          },
+        );
+        const outcome = vi.fn();
+        void invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.create", {
+          join: false,
+        }).then(outcome, outcome);
+        await vi.advanceTimersByTimeAsync(58_000);
+        expect(finalEvaluation).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(2_000);
+        if (!acceptsUrl) {
+          expect(outcome).toHaveBeenCalledWith(
+            expect.objectContaining({ message: expect.stringContaining("before timeout") }),
+          );
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+        if (acceptsUrl) {
+          expect(outcome).toHaveBeenCalledWith(
+            expect.objectContaining({ source: "browser", joined: false, meetingUri: MEET_URL }),
+          );
+        }
+        expect(outcome).toHaveBeenCalledOnce();
+        expect(finalEvaluation).toHaveBeenCalledWith(
+          expect.objectContaining({ timeoutMs: expectedStep, targetId: "create-tab" }),
+        );
+        expect(open).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each([
+      [60_000, undefined, true],
+      [60_001, undefined, false],
+      [60_000, 60_000, false],
+    ] as const)(
+      "checks the original retry time against the create window (retry=%s, create=%s)",
+      async (retryAfterMs, createMs, admitted) => {
+        vi.useFakeTimers();
+        const act = vi.fn(() =>
+          performance.now() === 0 ? { retryAfterMs } : browserCreateResult(MEET_URL),
+        );
+        const { methods } = setupCreate(
+          { chrome: { joinTimeoutMs: 60_000 } },
+          {
+            fullConfig: { timeouts: { "plugin.google-meet.browser.create": createMs } },
+            nodesInvokeHandler: createBrowserProxyHandler({ act }),
+          },
+        );
+        const call = invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.create", {
+          join: false,
+        });
+        const result = admitted
+          ? expect(call).resolves.toMatchObject({ meetingUri: MEET_URL })
+          : expect(call).rejects.toThrow("before timeout");
+        await vi.advanceTimersByTimeAsync(retryAfterMs);
+        await result;
+        expect(act).toHaveBeenCalledTimes(admitted ? 2 : 1);
+      },
+    );
+
+    it("rejects a late URL even if the explicit create timer has not fired", async () => {
+      vi.useFakeTimers();
+      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      const act = vi.fn(() => {
+        clock.mockReturnValue(60_001);
+        return browserCreateResult(MEET_URL);
+      });
+      const { methods } = setupCreate(
+        {},
+        {
+          fullConfig: { timeouts: { "plugin.google-meet.browser.create": 60_000 } },
+          nodesInvokeHandler: createBrowserProxyHandler({ act }),
+        },
+      );
+      await expect(
+        invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.create", { join: false }),
+      ).rejects.toThrow("before timeout");
+      expect(act).toHaveBeenCalledOnce();
+    });
+
     it.each(["node discovery", "tab listing", "tab opening"] as const)(
       "stops creating at the deadline even if %s returns late",
       async (stalled) => {

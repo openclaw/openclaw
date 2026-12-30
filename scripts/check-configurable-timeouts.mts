@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -2130,6 +2130,48 @@ function entryFilter(
   }
 }
 
+function numericExports(parser: NativeTypeScriptParser, file: string, text: string) {
+  const values = new Map<string, string>();
+  if (!/\bexport(?:\s+const\b|\s*\/)/u.test(text) || !/[=]\s*[(</.\d]/u.test(text)) {
+    return values;
+  }
+  const source = parser.parseSourceFile(file, text);
+  if (parser.getSyntacticDiagnostics().length) {
+    return values;
+  }
+  for (const statement of source.statements) {
+    if (
+      !ts.isVariableStatement(statement) ||
+      !(statement.declarationList.flags & ts.NodeFlags.Const) ||
+      !statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ||
+      statement.modifiers.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
+    ) {
+      continue;
+    }
+    for (const decl of statement.declarationList.declarations) {
+      const value = decl.initializer && unwrapExpression(decl.initializer);
+      if (
+        ts.isIdentifier(decl.name) &&
+        value &&
+        ts.isNumericLiteral(value) &&
+        Number.isFinite(Number(value.text)) &&
+        Number(value.text) > 0
+      ) {
+        values.set(decl.name.text, value.text);
+      }
+    }
+  }
+  return values;
+}
+
+function isNumericModulePath(file: string) {
+  return (
+    /^[\w-]+(?:\/[\w-][\w.-]*)*[.][cm]?[jt]s$/u.test(file) &&
+    !file.split("/").includes("node_modules") &&
+    isConfigurableTimeoutSource(file)
+  );
+}
+
 function numericImports(root: string, parser: NativeTypeScriptParser, ref?: string) {
   const cache = new Map<string, Map<string, string>>();
   function readSource(file: string) {
@@ -2168,51 +2210,101 @@ function numericImports(root: string, parser: NativeTypeScriptParser, ref?: stri
     return undefined;
   }
   return (file: string, member: string) => {
-    if (
-      !/^[\w-]+(?:\/[\w-][\w.-]*)*[.][cm]?[jt]s$/u.test(file) ||
-      file.split("/").includes("node_modules") ||
-      !isConfigurableTimeoutSource(file)
-    ) {
+    if (!isNumericModulePath(file)) {
       return undefined;
     }
     const cached = cache.get(file);
     if (cached) {
       return cached.get(member);
     }
-    const values = new Map<string, string>();
-    cache.set(file, values);
     const target = readSource(file);
-    if (!target?.text) {
-      return undefined;
-    }
-    const source = parser.parseSourceFile(target.name, target.text);
-    if (parser.getSyntacticDiagnostics().length) {
-      return undefined;
-    }
-    for (const statement of source.statements) {
-      if (
-        !ts.isVariableStatement(statement) ||
-        !(statement.declarationList.flags & ts.NodeFlags.Const) ||
-        !statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ||
-        statement.modifiers.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
-      ) {
-        continue;
-      }
-      for (const decl of statement.declarationList.declarations) {
-        const value = decl.initializer && unwrapExpression(decl.initializer);
-        if (
-          ts.isIdentifier(decl.name) &&
-          value &&
-          ts.isNumericLiteral(value) &&
-          Number.isFinite(Number(value.text)) &&
-          Number(value.text) > 0
-        ) {
-          values.set(decl.name.text, value.text);
-        }
-      }
-    }
+    const values = target?.text
+      ? numericExports(parser, target.name, target.text)
+      : new Map<string, string>();
+    cache.set(file, values);
     return values.get(member);
   };
+}
+
+function unchangedNumericImporters(
+  root: string,
+  staged: boolean,
+  changed: ReadonlyMap<string, string | undefined>,
+  modules: ReadonlyMap<string, ReadonlySet<string>>,
+  parser: NativeTypeScriptParser,
+) {
+  const callers = new Map<string, string>();
+  if (!modules.size) {
+    return callers;
+  }
+  const names = new Set([...modules.keys()].map((file) => escapeRegExp(posix.basename(file))));
+  const literal = String.raw`["'][.]{1,2}/([^"'\\]*/)?(${[...names].join("|")})["']`;
+  const escaped = String.raw`["']([.]{1,2}/[^"'\\]*\\|[.]{0,2}\\([./ux]|[[:space:]]*$))`;
+  const result = spawnSync(
+    "git",
+    [
+      "grep",
+      "--no-color",
+      "--no-column",
+      "--no-line-number",
+      "-z",
+      "-o",
+      "-a",
+      "-E",
+      "-f",
+      "-",
+      ...(staged ? ["--cached"] : []),
+      "--",
+      "*.[jt]s",
+      "*.[jt]sx",
+      "*.[cm][jt]s",
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, LC_ALL: "C" },
+      encoding: "utf8",
+      input: literal + "\n" + escaped,
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  if (result.error || (result.status !== 0 && result.status !== 1)) {
+    throw result.error ?? new Error(result.stderr || "Could not search numeric imports");
+  }
+  const candidates = new Set<string>();
+  for (const match of result.stdout.matchAll(/([^\0]+)\0([^\n]+)\n/gu)) {
+    const file = match[1]!;
+    const specifier = match[2]!;
+    if (
+      !changed.has(file) &&
+      isConfigurableTimeoutSource(file) &&
+      (specifier.includes("\\") ||
+        modules.has(posix.join(posix.dirname(file), specifier.slice(1, -1))))
+    ) {
+      candidates.add(file);
+    }
+  }
+  const sources = staged ? loadRatchetSources(root, [...candidates]) : undefined;
+  for (const file of candidates) {
+    const text = sources?.get(file) ?? readFileSync(join(root, file), "utf8");
+    const source = parser.parseSourceFile(file, text);
+    for (const statement of source.statements) {
+      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
+        continue;
+      }
+      const bindings = statement.importClause?.namedBindings;
+      const members = modules.get(posix.join(posix.dirname(file), statement.moduleSpecifier.text));
+      if (
+        members &&
+        bindings &&
+        ts.isNamedImports(bindings) &&
+        bindings.elements.some((item) => members.has((item.propertyName ?? item.name).text))
+      ) {
+        callers.set(file, text);
+        break;
+      }
+    }
+  }
+  return callers;
 }
 
 function fixedTimeouts(
@@ -5489,12 +5581,52 @@ export async function findNewFixedTimeouts(
         : undefined,
     );
   }
+  const current = after ?? new Map<string, string>();
+  const modules = new Map<string, Set<string>>();
   for (const [file, previous] of files) {
     const path = join(root, file);
     if (!after && !lstatSync(path).isFile()) {
       continue;
     }
-    const hits = await scan(file, after?.get(file) ?? readFileSync(path, "utf8"), afterNumber);
+    const source = after?.get(file) ?? readFileSync(path, "utf8");
+    current.set(file, source);
+    if (!isNumericModulePath(file)) {
+      continue;
+    }
+    const values = numericExports(parser, file, source);
+    if (!values.size) {
+      continue;
+    }
+    const prior = previous === file && before.get(file);
+    const old = prior ? numericExports(parser, file, prior) : undefined;
+    for (const [name, value] of values) {
+      if (old?.get(name) === value) {
+        continue;
+      }
+      for (const id of [file, file.replace(/([.][cm]?)ts$/u, "$1js")]) {
+        const names = modules.get(id) ?? new Set<string>();
+        names.add(name);
+        modules.set(id, names);
+      }
+    }
+  }
+  for (const [file, source] of unchangedNumericImporters(
+    root,
+    options.staged,
+    files,
+    modules,
+    parser,
+  )) {
+    files.set(file, file);
+    current.set(file, source);
+    before.set(file, source);
+  }
+  for (const [file, previous] of files) {
+    const source = current.get(file);
+    if (source === undefined) {
+      continue;
+    }
+    const hits = await scan(file, source, afterNumber);
     if (!hits.length) {
       continue;
     }

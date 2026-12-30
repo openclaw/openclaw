@@ -66,13 +66,15 @@ If you have an older config with `realtime.provider: "google"`, run `openclaw do
 
 ### Browser meeting creation timeouts
 
-By default, OpenClaw starts waiting for the meeting URL **after** it prepares
-the browser tab. It waits up to 60 seconds, or `chrome.joinTimeoutMs` if that
-is longer. To limit the whole operation instead, including finding a node and
-preparing the tab, set `plugin.google-meet.browser.create` in the top-level
-[timeouts map](/gateway/configuration-reference#operation-timeouts), in milliseconds.
-`plugin.google-meet.browser.create-step` limits each browser request (default:
-10,000 ms); a longer step cannot extend the evaluation or explicit create deadline.
+After preparing the tab, OpenClaw can start checking for a meeting URL for
+60 seconds, or longer if you set `chrome.joinTimeoutMs` above 60,000. A check
+started within that window can still return the URL afterward. Each browser
+request has its own limit (`plugin.google-meet.browser.create-step`, default: 10,000 ms).
+
+To set a strict deadline for the whole operation, set `plugin.google-meet.browser.create`
+in the top-level [timeouts map](/gateway/configuration-reference#operation-timeouts)
+in milliseconds. This includes finding a node and preparing the tab. OpenClaw
+stops waiting at that deadline even if a browser request is still in progress.
 For a Gateway create call, OpenClaw adds the configured creation time to the
 normal join allowance. An explicit `plugin.google-meet.gateway.operation` limit
 still applies to the entire call.

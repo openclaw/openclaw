@@ -462,36 +462,45 @@ it("checks relative numeric imports only at proven deadline consumers", async ()
   expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual(expected);
 });
 
-it("pairs imported process limits with the same base, staged or working caller", async () => {
-  const { root, write, git } = timeoutFixture();
-  const file = "src/job.ts";
-  const limit = (ms: number) =>
-    write("src/limits.ts", "export const LIMIT = " + ms + "; export const STABLE = 500;");
-  const caller = (name: string) =>
-    write(
-      file,
+it.each(["unchanged", "edited"] as const)(
+  "checks %s callers against the base, staged and working numeric exports",
+  async (scenario) => {
+    const { root, write, git } = timeoutFixture();
+    const file = "src/tasks/job.ts";
+    const limit = (value: string) =>
+      write("src/limits.ts", "export const LIMIT = " + value + "; export const STABLE = 500;");
+    const caller = [
+      'import { runCommandWithTimeout as run } from "openclaw/plugin-sdk/process-runtime";',
+      'import { LIMIT as budget, STABLE } from "../limits.js";',
+      "run(argv, { timeoutMs: budget });",
+      "run(argv, { timeoutMs: STABLE });",
+    ];
+    limit(scenario === "unchanged" ? "resolveTimeoutMs()" : "1000");
+    write(file, caller.join("\n"));
+    write("src/metrics.ts", 'import { LIMIT } from "./limits.js"; record({ timeoutMs: LIMIT });');
+    git("add", ".");
+    git("commit", "-m", "legacy process budgets");
+    expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+    limit("2000");
+    if (scenario === "edited") {
+      write(file, [...caller, "run(second, { timeoutMs: STABLE });"].join("\n"));
+    }
+    git("add", ".");
+    limit("3000");
+    if (scenario === "edited") {
+      write(file, caller.join("\n"));
+    }
+    const staged = await findNewFixedTimeouts(root, ["--staged"]);
+    const working = await findNewFixedTimeouts(root, ["--base", "HEAD"]);
+    expect([staged, working]).toEqual([
       [
-        'import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";',
-        'import { LIMIT, STABLE } from "./limits.js";',
-        "runCommandWithTimeout(" + name + ", { timeoutMs: LIMIT });",
-        "runCommandWithTimeout(" + name + ", { timeoutMs: STABLE });",
-      ].join("\n"),
-    );
-  limit(1000);
-  caller("first");
-  git("add", ".");
-  git("commit", "-m", "legacy process budgets");
-  limit(2000);
-  caller("second");
-  git("add", ".");
-  limit(3000);
-  expect(await findNewFixedTimeouts(root, ["--staged"])).toEqual([
-    file + ":3 fixed timeoutMs: 2000",
-  ]);
-  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
-    file + ":3 fixed timeoutMs: 3000",
-  ]);
-});
+        file + ":3 fixed timeoutMs: 2000",
+        ...(scenario === "edited" ? [file + ":5 fixed timeoutMs: 500"] : []),
+      ],
+      [file + ":3 fixed timeoutMs: 3000"],
+    ]);
+  },
+);
 
 it("ignores uncertain deadline modules and keeps eligible imported numbers on the caller line", async () => {
   const { root, write, git } = timeoutFixture();
