@@ -101,6 +101,7 @@ function fixture() {
     },
     nodeHost: {
       skills: { enabled: false },
+      workerRuns: { enabled: false },
       mcp: { servers: { fixture: { enabled: false, command: "fixture-mcp" } } },
     },
   };

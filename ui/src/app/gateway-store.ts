@@ -25,6 +25,7 @@ import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
 import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
+import { forgetSessionPlacementRecoveries } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import {
   pendingReconnectReply,
@@ -800,6 +801,8 @@ export function createApplicationGateway(
       connect,
       isStopped: () => stopped,
       retireOfflineAccess: () => {
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.recoveryScope);
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.offlineRecoveryScope);
         credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();
         deferredIntents.discard();

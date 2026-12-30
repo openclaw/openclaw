@@ -230,7 +230,14 @@ export function readAttemptAccount(attempt: {
   if (authProfileId) {
     const credential = attempt.authProfileStore?.profiles[authProfileId];
     const keyHash =
-      credential && fingerprintAuthProfileCredential({ profileId: authProfileId, credential });
+      credential &&
+      fingerprintAuthProfileCredential({
+        profileId: authProfileId,
+        credential:
+          credential.type === "oauth"
+            ? credential
+            : { ...credential, email: undefined, displayName: undefined },
+      });
     return { authProfileId, ...(keyHash ? { keyHash } : {}) };
   }
   const keyHash = fingerprintResolvedProviderAuth({

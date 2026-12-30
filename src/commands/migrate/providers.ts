@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withPluginMigrationProviders } from "../../plugins/migration-provider-runtime.js";
 import type { MigrationPlan, MigrationProviderPlugin } from "../../plugins/types.js";
@@ -17,7 +18,7 @@ export async function withMigrationProvider<T>(
       const suffix =
         available.length > 0
           ? ` Available providers: ${available.join(", ")}.`
-          : " No providers found.";
+          : ` Run ${formatRecoveryCommand("openclaw migrate list")} to check which providers are available.`;
       throw new Error(`Unknown migration provider "${providerId}".${suffix}`);
     }
     return await run(provider);

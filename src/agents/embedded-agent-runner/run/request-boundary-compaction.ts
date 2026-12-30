@@ -19,9 +19,7 @@ import {
   isEngineCompactionDeclined,
   claimSwitchSummary,
   endHeldSummaryWait,
-  keepCompactionCancel,
   skipsHeldSummary,
-  takeCompactionCancel,
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
@@ -462,7 +460,7 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let heldSummaryTried = false;
-    let vetoed = takeCompactionCancel(params.runId);
+    let vetoed = false;
     const applyHeldSummary = async (
       active: boolean,
       transport?: CompactionTransportBudget,
@@ -696,9 +694,6 @@ export function createRequestBoundaryCompaction(params: {
     // history would pay for all of it again, so the request is rebuilt as a bounded view. A summary
     // that is still valid stays held for a later compaction.
     if (endHeldSummaryWait(params.runId)) {
-      if (vetoed) {
-        keepCompactionCancel(params.runId);
-      }
       log.info(
         `Rebuilding a cold return without its idle summary for ${redactIdentifier(sessionKey)}`,
       );
