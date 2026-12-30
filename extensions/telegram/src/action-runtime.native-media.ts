@@ -1,4 +1,3 @@
-// Telegram plugin module implements native media action behavior.
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import {
@@ -18,7 +17,6 @@ import { sendDiceTelegram, sendStickerTelegram } from "./send.js";
 import { getCacheStats, searchStickers } from "./sticker-cache.js";
 import { resolveTelegramToken } from "./token.js";
 
-/** The dispatcher narrows on this list, so its trailing throw keeps seeing an exhausted union. */
 const TELEGRAM_NATIVE_MEDIA_ACTIONS = [
   "searchSticker",
   "sendDice",
@@ -42,15 +40,10 @@ export type TelegramNativeMediaActionContext = {
   gatewayClientScopes?: readonly string[];
   isActionEnabled: ReturnType<typeof createTelegramActionGate>;
   notifyVisibleOutboundSuccess: (to: string, messageThreadId?: number | null) => void;
-  /** Host-owned send authority: recorded and revalidated at the dispatch boundary. */
   onPlatformSendDispatch?: ChannelMessageActionContext["onPlatformSendDispatch"];
   assertDirectAdapterHandoff?: ChannelMessageActionContext["assertDirectAdapterHandoff"];
 };
 
-/**
- * Dice and stickers carry no text body, so they bypass the text send pipeline and are handled here
- * together with the sticker cache queries that serve them.
- */
 export async function handleTelegramNativeMediaAction(
   context: TelegramNativeMediaActionContext,
 ): Promise<AgentToolResult<unknown>> {
@@ -86,7 +79,6 @@ export async function handleTelegramNativeMediaAction(
       messageThreadId,
       silent: readBooleanParam(params, "silent"),
       gatewayClientScopes: context.gatewayClientScopes,
-      // Passing this callback is what binds authority to every request in withTelegramApiContext.
       assertPlatformSendAuthorized: context.assertDirectAdapterHandoff,
     };
     if (action === "sendSticker") {
@@ -110,7 +102,6 @@ export async function handleTelegramNativeMediaAction(
       chatId: result.chatId,
       emoji: result.emoji,
       value: result.value,
-      // The receipt's thread is what matches a topic-addressed roll to its source conversation.
       ...(result.receipt
         ? { receipt: { threadId: result.receipt.threadId, replyToId: result.receipt.replyToId } }
         : {}),
@@ -138,6 +129,5 @@ export async function handleTelegramNativeMediaAction(
     return jsonResult({ ok: true, ...stats });
   }
 
-  // `action` is `never` here; `String()` keeps the template legal, as in the dispatcher's own throw.
   throw new Error(`Unsupported Telegram native media action: ${String(action)}`);
 }

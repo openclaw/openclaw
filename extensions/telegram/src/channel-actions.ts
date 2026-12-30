@@ -124,7 +124,6 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     const reactionsEnabled = discovery.isEnabled("reactions");
     const actions: ChannelMessageActionName[] = [
       "read",
-      // A roll is an ordinary outbound message, so dice rides the send gate.
       ...(sendEnabled ? (["send", "dice"] as const) : []),
       ...(discovery.pollEnabled ? ["poll" as const] : []),
       ...(reactionsEnabled ? (["react", "emoji-list"] as const) : []),
@@ -166,7 +165,6 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     if (sendEnabled) {
       schema.push({
         properties: {
-          // Contributions merge into one flat object, so the face cannot reuse the reaction `emoji`.
           diceEmoji: Type.Optional(
             Type.String({
               description:

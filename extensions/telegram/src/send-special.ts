@@ -87,7 +87,6 @@ type TelegramPollOpts = TelegramThreadedSendOpts &
     isAnonymous?: boolean;
   };
 
-/** Emoji accepted by Telegram's sendDice, with the value range each one resolves to. */
 const TELEGRAM_DICE_EMOJI = ["🎲", "🎯", "🏀", "⚽", "🎳", "🎰"] as const;
 
 type TelegramDiceEmoji = (typeof TELEGRAM_DICE_EMOJI)[number];
@@ -97,18 +96,15 @@ type TelegramDiceOpts = TelegramThreadedSendOpts &
 
 export type TelegramDiceSendResult = TelegramSendResult & {
   emoji: TelegramDiceEmoji;
-  /** Server-rolled outcome. Telegram picks it; it cannot be requested. */
   value?: number;
 };
 
-/** Send an animated roll; Telegram picks the outcome and returns it in the sent message. */
 export async function sendDiceTelegram(
   to: string,
   emoji: string | undefined,
   opts: TelegramDiceOpts,
 ): Promise<TelegramDiceSendResult> {
-  // Keyboards and models routinely append the presentation selector (\u26BD\uFE0F vs \u26BD), which
-  // Telegram rejects for sendDice; strip it before the allowlist lookup as the reaction path does.
+  // Telegram rejects sendDice faces that carry an emoji presentation selector.
   const normalized = (emoji ?? "").trim().replace(/[\uFE0E\uFE0F]/gu, "") || "\u{1F3B2}";
   const face = TELEGRAM_DICE_EMOJI.find((candidate) => candidate === normalized);
   if (!face) {
@@ -134,8 +130,6 @@ export async function sendDiceTelegram(
       ...(opts.silent ? { disable_notification: true } : {}),
     };
 
-    // Target preparation above is awaited, so custody can be revoked while it runs; record the
-    // platform-send boundary and revalidate authority immediately before the roll.
     await opts.onPlatformSendDispatch?.();
     const result = await prepared.request(() => {
       opts.assertPlatformSendAuthorized?.();
@@ -159,12 +153,6 @@ export async function sendDiceTelegram(
   });
 }
 
-/**
- * Send a poll to a Telegram chat.
- * @param to - Chat ID or username (e.g., "123456789" or "@username")
- * @param poll - Poll input with question, options, maxSelections, and optional durationHours
- * @param opts - Optional configuration
- */
 export async function sendPollTelegram(
   to: string,
   poll: PollInput,
