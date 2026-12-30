@@ -82,3 +82,17 @@ it.skipIf(!ffmpeg || !ffprobe)(
     }
   },
 );
+it.skipIf(!ffmpeg || !ffprobe)("allows sound but not frames above the pixel limit", async () => {
+  const args =
+    "-v error -f lavfi -i color=black:s=7680x4320:d=1:r=1 -f lavfi -i sine=d=1 -threads 1 -c:v ffv1 -c:a pcm_s16le -f matroska pipe:1";
+  const { stdout: video } = await promisify(execFile)(ffmpeg!, args.split(" "), {
+    encoding: "buffer",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  await expect(readVideoPart(video, { show: "frames", start: 0, fps: 1 }, signal)).rejects.toThrow(
+    "up to 4K",
+  );
+  const audio = await readVideoPart(video, { show: "sound", start: 0, fps: 1 }, signal);
+  expect(audio.sound?.toString("ascii", 0, 4)).toBe("RIFF");
+  expect(audio.sound!.length).toBeGreaterThan(30000);
+});

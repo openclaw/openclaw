@@ -68,7 +68,11 @@ async function decodePart(
         (stream) => stream.codec_type === "video" && stream.disposition?.attached_pic !== 1,
       );
       const hasSound = probed.streams?.some((stream) => stream.codec_type === "audio") === true;
-      if (!video?.width || !video.height || video.width * video.height > MAX_PIXELS) {
+      if (
+        !video?.width ||
+        !video.height ||
+        (show === "frames" && video.width * video.height > MAX_PIXELS)
+      ) {
         throw new VideoViewError("This video cannot be decoded. Ask for an MP4 copy up to 4K.");
       }
       if (show === "sound" && !hasSound) {
