@@ -360,15 +360,15 @@ export class MemorySourceIndexKernel {
     if (readMemorySourceHash(this.database, params.source, params.path) !== params.expectedHash) {
       return false;
     }
-    this.clear(params.path, params.source);
-    executeSqliteQuerySync(
+    const removedChunks = this.clear(params.path, params.source);
+    const removedSources = executeSqliteQuerySync(
       this.database,
       getNodeSqliteKysely<SourceIndexDatabase>(this.database)
         .deleteFrom("memory_index_sources")
         .where("path", "=", params.path)
         .where("source", "=", params.source),
-    );
-    return true;
+    ).numAffectedRows;
+    return (removedChunks ?? 0n) > 0n || (removedSources ?? 0n) > 0n;
   }
 
   private deleteIds(
@@ -443,14 +443,14 @@ export class MemorySourceIndexKernel {
     }
   }
 
-  private clear(pathname: string, source: MemorySource): void {
+  private clear(pathname: string, source: MemorySource) {
     this.deleteVectors(pathname, source);
-    executeSqliteQuerySync(
+    return executeSqliteQuerySync(
       this.database,
       getNodeSqliteKysely<SourceIndexDatabase>(this.database)
         .deleteFrom("memory_index_chunks")
         .where("path", "=", pathname)
         .where("source", "=", source),
-    );
+    ).numAffectedRows;
   }
 }
