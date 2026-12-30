@@ -11,7 +11,16 @@ import { formatUiError } from "../lib/format-error.ts";
 import { buildCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 
-const loadCatalogPages = lazyModule(() => import("./app-sidebar-session-catalog-pages.ts"));
+const importCatalogPages = lazyModule(() => import("./app-sidebar-session-catalog-pages.ts"));
+
+export async function loadCatalogPages() {
+  try {
+    return await importCatalogPages();
+  } catch (error) {
+    ignoreOptionalImportFailure(error);
+    throw error;
+  }
+}
 
 export function excludeSessionCatalogRows(
   catalogs: SessionCatalog[],
@@ -134,7 +143,6 @@ export async function refetchExpandedSessionCatalogPages(params: {
           try {
             pages = await loadCatalogPages();
           } catch (error) {
-            ignoreOptionalImportFailure(error);
             return preserveExpandedCatalogHost(
               { ...host, error: sessionCatalogRequestError(error) },
               previous,

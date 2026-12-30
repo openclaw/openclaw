@@ -22,9 +22,9 @@ import {
   refreshSessionCatalogsLive,
   SessionCatalogLiveState,
 } from "./app-sidebar-session-catalog-live.ts";
-import { loadSidebarSessionCatalog } from "./app-sidebar-session-catalog-loader.ts";
 import {
   excludeSessionCatalogRows,
+  loadCatalogPages,
   preserveExpandedCatalogHost,
   refetchExpandedSessionCatalogPages,
   sessionCatalogRequestError,
@@ -496,7 +496,7 @@ export async function loadMoreSessionCatalog(
       hostIds: Object.keys(cursors),
       cursors,
     });
-    const { applySessionCatalogPage } = await loadSidebarSessionCatalog();
+    const { applySessionCatalogPage } = await loadCatalogPages();
     if (!isCurrent()) {
       return;
     }
