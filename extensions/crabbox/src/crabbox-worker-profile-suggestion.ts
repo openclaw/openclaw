@@ -148,7 +148,10 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
         catalog.provider === "azure-sandbox" ? CRABBOX_SANDBOX_TYPES : catalog.machines;
       const offered = listCrabboxMachineOptions(
         undefined,
-        shapes.filter((shape) => catalog.operatingSystems.some((os) => os === shape.os)),
+        shapes.filter(
+          (shape) =>
+            shape.os !== "windows/normal" && catalog.operatingSystems.some((os) => os === shape.os),
+        ),
       );
       const usable = catalog.operatingSystems.filter((os) =>
         offered.some((option) => option.os === os),

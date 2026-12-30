@@ -360,7 +360,7 @@ it("advertises only operating systems that keep a size within the option limit",
       ? commandResult({
           stdout: JSON.stringify([
             backend("hetzner", {
-              targets: ["linux", "windows/normal"],
+              targets: ["linux", "windows/wsl2"],
               classCatalog: {
                 disposition: "mapped",
                 profiles: [
@@ -368,7 +368,7 @@ it("advertises only operating systems that keep a size within the option limit",
                   {
                     class: "win",
                     target: "windows",
-                    windowsMode: "normal",
+                    windowsMode: "wsl2",
                     architecture: "amd64",
                     primary: { vcpu: 4, memory: { value: 8, unit: "GiB" } },
                   },
@@ -382,6 +382,51 @@ it("advertises only operating systems that keep a size within the option limit",
   const [hetzner] = await discover({ profiles: {} });
   expect(hetzner?.machines).toHaveLength(64);
   expect(hetzner?.operatingSystems?.map(({ id }) => id)).toEqual(["linux"]);
+});
+
+it("never suggests native Windows, even when a backend offers nothing else", async () => {
+  const { discover, runCommand } = fixture();
+  const original = runCommand.getMockImplementation()!;
+  const windows = (windowsMode: "normal" | "wsl2") => ({
+    class: `win-${windowsMode}`,
+    target: "windows",
+    windowsMode,
+    architecture: "amd64",
+    primary: { vcpu: 4, memory: { value: 8, unit: "GiB" } },
+  });
+  runCommand.mockImplementation(async (argv, options) =>
+    argv[1] === "providers"
+      ? commandResult({
+          stdout: JSON.stringify([
+            backend("aws", {
+              targets: ["linux", "windows/wsl2", "windows/normal"],
+              classCatalog: {
+                disposition: "mapped",
+                profiles: [
+                  ...backend("aws").classCatalog.profiles,
+                  windows("wsl2"),
+                  windows("normal"),
+                ],
+              },
+            }),
+            backend("hetzner", {
+              targets: ["windows/normal"],
+              classCatalog: { disposition: "mapped", profiles: [windows("normal")] },
+            }),
+          ]),
+        })
+      : original(argv, options),
+  );
+  const suggestions = await discover({ profiles: {} });
+  expect(suggestions.map(({ id }) => id)).toEqual(["aws"]);
+  const aws = suggestions[0]!;
+  expect(aws.operatingSystems?.map(({ id }) => id)).toEqual(["linux", "windows/wsl2"]);
+  expect(aws.machines?.map(({ id }) => id)).not.toContain("win-normal");
+  expect(aws.resolveSelection?.({ os: "windows/wsl2" }).profile.settings).toMatchObject({
+    target: "windows/wsl2",
+    class: "win-wsl2",
+  });
+  expect(() => aws.resolveSelection?.({ os: "windows/normal" })).toThrow();
 });
 
 it("lists unfinished backend checks as checking without waiting for them", async () => {
