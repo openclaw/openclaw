@@ -452,6 +452,40 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it.each([
+    [1_000, 500],
+    [5_000, 4_000],
+  ])("bounds history configured while queued through a %i ms handshake", async (wait, end) => {
+    const chatTimeouts = { idleMs: 33_000, historyMs: 30_000 };
+    const client = createClient({ ...webchat, chatTimeouts });
+    const opening = await beginPipeline(client);
+    const settled = vi.fn();
+    void startChat(client, subscribeMethod).then(settled);
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(opening.ws.sent).toHaveLength(1);
+    chatTimeouts.historyMs = 500;
+    await connect(client, 30_000, [cap], undefined, 0, opening);
+    await vi.advanceTimersByTimeAsync(end - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ...sentTimeout, timeoutMs: end }),
+    );
+  });
+
+  it.each([21_000, 50_000])(
+    "applies an idle budget of %i ms during an unanswered probe",
+    async (idleMs) => {
+      const chatTimeouts = { idleMs: 33_000, historyMs: 30_000 };
+      const ws = await openChat(createClient({ ...webchat, chatTimeouts }), 30);
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(probes(ws)).toHaveLength(1);
+      chatTimeouts.idleMs = idleMs;
+      await vi.advanceTimersByTimeAsync(idleMs - 19_001);
+      await expectReplacement(ws);
+    },
+  );
+
   it.each([undefined, 12_000, 50_000])(
     "replaces a silent idle socket at the bootstrap deadline (%s)",
     async (idleMs) => {

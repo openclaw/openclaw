@@ -18,6 +18,7 @@ import type {
   GatewayScopeUpgrade,
   ScopeUpgradeBinding,
 } from "@openclaw/gateway-client/scope-upgrade";
+import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   FIRST_REPLY_TIMEOUT_MS,
@@ -165,6 +166,10 @@ async function opensFreshSocket(url: string, signal: AbortSignal): Promise<boole
   }
 }
 
+function chatTimeout(ms?: number) {
+  return clampTimerTimeoutMs(ms) === ms ? ms : undefined;
+}
+
 function watchTime() {
   return { wall: Date.now(), monotonic: Math.floor(performance.now()) };
 }
@@ -175,7 +180,7 @@ function elapsedMs(start: WatchTime, now = watchTime()) {
   return Math.max(now.wall - start.wall, now.monotonic - start.monotonic);
 }
 
-type Deadline = (phase?: "start" | "first" | "part", gapMs?: number) => void;
+type Deadline = (phase?: "start" | "first" | "part" | "config", gapMs?: number) => void;
 type Pending = WatchTime & {
   chat?: WatchTime;
   kind?: "send" | "read" | null;
@@ -532,6 +537,10 @@ export class GatewayBrowserClient {
     return this.#opts.instanceId;
   }
 
+  refreshChatTimeouts() {
+    this.#awaitingReply.forEach((request) => request.window?.("config"));
+  }
+
   get managesInitialHistoryTimeout() {
     return Boolean(this.#replyParts);
   }
@@ -886,7 +895,7 @@ export class GatewayBrowserClient {
     const gapMs = elapsedMs(this.#lastInboundActivityAt, now);
     const idleMs = this.#replyParts ? Math.min(gapMs, elapsedMs((this.#shownAt ??= now), now)) : 0;
     const age = probe ? elapsedMs(probe.started, now) : 0;
-    const idleBudget = this.#opts.chatTimeouts?.idleMs ?? CHAT_WAIT_MS;
+    const idleBudget = chatTimeout(this.#opts.chatTimeouts?.idleMs) ?? CHAT_WAIT_MS;
     const delay = Math.max(
       INBOUND_SILENCE_CHECK_INTERVAL_MS,
       Math.min(
@@ -898,8 +907,9 @@ export class GatewayBrowserClient {
     );
     if (
       probe &&
-      (age >= probe.expiresAfterMs ||
-        (!probe.idle && idleMs >= 34_000 && !this.#awaitingReply.size))
+      (probe.idle
+        ? idleMs >= idleBudget
+        : age >= probe.expiresAfterMs || (idleMs >= 34_000 && !this.#awaitingReply.size))
     ) {
       if (probe.recovery && this.#unrepeatable.size && age < probe.recovery) {
         return;
@@ -910,7 +920,7 @@ export class GatewayBrowserClient {
         calls.some(
           (r) =>
             (r.chat || r.window) &&
-            Math.max(r.historyMs ?? 0, r.waitMs ?? 0) > Math.max(CHAT_WAIT_MS, elapsedMs(r, now)),
+            (r.historyMs ?? r.waitMs ?? 0) > Math.max(CHAT_WAIT_MS, elapsedMs(r, now)),
         )
       ) {
         return;
@@ -1273,11 +1283,7 @@ export class GatewayBrowserClient {
     const timeoutMs = options?.timeoutMs;
     const body = isRecord(params) ? params : undefined;
     const query = subscribe && body?.initialHistory;
-    const mode = !options?.background && !options?.signal && options?.initialHistoryResponseWindow;
-    const adaptive = mode === true && timeoutMs === undefined;
-    const budget = adaptive
-      ? (this.#opts.chatTimeouts?.historyMs ?? DEFAULT_TIMEOUT_MS)
-      : timeoutMs;
+    let sent: Pending;
     let arm: Deadline | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
@@ -1296,7 +1302,7 @@ export class GatewayBrowserClient {
           options?.onSent?.(requestId);
           return;
         }
-        const now = watchTime();
+        const now: Pending = watchTime();
         this.#silentSendAt ??= now;
         if (subscribe) {
           this.#replyParts?.track(requestId);
@@ -1328,17 +1334,20 @@ export class GatewayBrowserClient {
               probe.expiresAfterMs = granted ? cap : Math.min(probe.expiresAfterMs, cap);
             }
             const at = (this.#silentSendAt.chatSent ??= held || { ...(granted || now) });
-            Object.assign(now, {
-              chat: granted ? at : undefined,
-              kind,
-              window: arm,
-              historyMs: arm && budget,
-              waitMs:
-                kind === "send" && !options?.resentOnReconnect && typeof timeoutMs === "number"
-                  ? Math.min(timeoutMs, FIRST_REPLY_TIMEOUT_MS)
-                  : undefined,
-            });
-            arm?.("start");
+            now.chat = granted ? at : undefined;
+            now.kind = kind;
+            now.window = arm;
+            if (arm) {
+              now.historyMs = sent?.historyMs ?? timeoutMs ?? undefined;
+              sent = now;
+              arm("start");
+            } else if (
+              kind === "send" &&
+              !options?.resentOnReconnect &&
+              typeof timeoutMs === "number"
+            ) {
+              now.waitMs = Math.min(timeoutMs, FIRST_REPLY_TIMEOUT_MS);
+            }
           } else if (probe?.recovery && !this.#chatGrant("live")) {
             probe.expiresAfterMs = Math.max(probe.expiresAfterMs, probe.recovery);
           }
@@ -1361,22 +1370,27 @@ export class GatewayBrowserClient {
     };
     if (
       this.#replyParts &&
-      mode === true &&
-      budget != null &&
-      budget > 0 &&
-      Number.isFinite(budget) &&
+      options?.initialHistoryResponseWindow === true &&
+      !options.background &&
+      !options.signal &&
+      (timeoutMs === undefined || (timeoutMs && timeoutMs > 0 && Number.isFinite(timeoutMs))) &&
       isRecord(query)
     ) {
       let expire: ((timeoutMs: number) => void) | undefined;
-      if (adaptive) {
-        requestOptions.initialHistoryResponseWindow = (timeout) => {
+      let setLimit: (ms: number) => void;
+      if (timeoutMs === undefined) {
+        requestOptions.initialHistoryResponseWindow = (timeout, limit) => {
           expire = timeout;
+          setLimit = limit;
         };
-        requestOptions.timeoutMs = 8 * budget;
+        requestOptions.timeoutMs = 8 * DEFAULT_TIMEOUT_MS;
       }
       let start: WatchTime | undefined, progress: WatchTime | undefined, slow: boolean | undefined;
       const startedFast = this.#lastProbeRoundTripMs > 0 && !this.#slow;
-      const hold = () => this.#slow || this.#inboundSilenceProbe || this.#lastInboundActivityAt.lag;
+      const hold = () =>
+        this.#slow ||
+        this.#lastInboundActivityAt.lag ||
+        (!sent.historyMs && this.#inboundSilenceProbe);
       arm = (phase, gapMs = 0) => {
         if (
           !expire ||
@@ -1384,24 +1398,44 @@ export class GatewayBrowserClient {
         ) {
           return;
         }
+        const configuring = phase === "config";
+        if (phase && (!start || configuring)) {
+          const ms = chatTimeout(this.#opts.chatTimeouts?.historyMs);
+          if (ms && ms !== (sent.historyMs ?? DEFAULT_TIMEOUT_MS)) {
+            sent.historyMs = ms;
+            if (start && elapsedMs(start) >= ms) {
+              return expire(ms);
+            }
+            setLimit(8 * ms);
+          } else if (configuring) {
+            return;
+          }
+        }
         clearTimeout(timer);
         if (phase && this.#connectionHello) {
+          const budget = sent.historyMs ?? DEFAULT_TIMEOUT_MS;
           const left = budget - elapsedMs((start ??= watchTime()));
-          const waiting = phase === "start";
+          const waiting = phase === "start" || configuring;
           const keep = waiting
             ? this.#lastInboundActivityAt.lag
             : elapsedMs(this.#lastPart) < 5_000;
           slow = this.#slowProbe || (slow && keep);
           if (!slow) {
-            const live =
-              phase === "part" &&
-              ((!progress && left > 0) ||
-                elapsedMs((progress ??= this.#lastPart)) >= SLOW_RTT_MS ||
-                (left > 0 && gapMs < SLOW_RTT_MS)) &&
-              (elapsedMs(start, (progress ??= this.#lastPart)) < budget ||
-                (!startedFast && gapMs < SLOW_RTT_MS));
+            let live = configuring && progress !== undefined;
+            if (phase === "part") {
+              const first = !progress;
+              const quick = gapMs < SLOW_RTT_MS;
+              progress ??= this.#lastPart;
+              live =
+                ((left > 0 && (first || quick)) || elapsedMs(progress) >= SLOW_RTT_MS) &&
+                (elapsedMs(start, progress) < budget || (!startedFast && quick));
+            }
             const ask = left > 0 && (waiting || this.#slow);
-            const ms = live ? Math.max(left, 5_000) : left > 0 ? left : 5_000 + left;
+            const ms = live
+              ? Math.max(left, 5_000 - elapsedMs(this.#lastPart))
+              : left > 0
+                ? left
+                : 5_000 + left;
             timer = setTimeout(() => (ask && hold() ? arm?.("start") : expire?.(budget)), ms);
           }
         }

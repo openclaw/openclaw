@@ -264,7 +264,7 @@ export class GatewayPendingRequests {
         mode === "afterHello" ||
         typeof mode === "object" ||
         typeof mode === "function";
-      const armTimeout = (timeoutMs?: number, start = this.deadlineNow()) => {
+      const armTimeout = (timeoutMs?: number, start = this.deadlineNow(), notify = true) => {
         clearTimeout(timeout);
         pending.unbounded = timeoutMs === undefined;
         if (pending.expireIfDue?.(start) || timeoutMs === undefined) {
@@ -286,8 +286,13 @@ export class GatewayPendingRequests {
         pending.expireIfDue = split ? (at) => at >= (deadline ?? Infinity) && expire() : undefined;
         timeout = setTimeout(expire, Math.ceil(deadline - this.deadlineNow()));
         timeout.unref?.();
-        if (typeof mode === "function") {
-          this.#invoke("deadline", () => mode(expire));
+        if (notify && typeof mode === "function") {
+          this.#invoke("deadline", () =>
+            mode(
+              expire,
+              (ms) => isPending() && armTimeout(resolveSafeTimeoutDelayMs(ms), start, false),
+            ),
+          );
         }
       };
       if (deferUntilHello === "cursor") {

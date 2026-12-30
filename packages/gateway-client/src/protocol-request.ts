@@ -24,7 +24,7 @@ export type GatewayProtocolRequestOptions = {
     | boolean
     | "afterHello"
     | { beforeHelloMs: number }
-    | ((expire: (timeoutMs: number) => void) => void);
+    | ((expire: (timeoutMs: number) => void, setLimit: (timeoutMs: number) => void) => void);
   expectFinal?: boolean;
   onSent?: (requestId: string) => void;
   onAccepted?: (payload: unknown) => void;

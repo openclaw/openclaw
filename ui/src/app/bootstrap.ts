@@ -670,6 +670,11 @@ export function bootstrapApplication(
             gateway.stop();
           };
         },
+        () => {
+          const refresh = () => gateway.snapshot.client?.refreshChatTimeouts();
+          refresh();
+          return config.subscribe(refresh);
+        },
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),
         () => startBrowserTelemetryWhenEnabled(gateway, config, basePath, isDocumentGateway),
