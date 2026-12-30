@@ -223,7 +223,7 @@ export const en = {
       useLocalPluginPath: "Use local plugin path",
       useLocalPluginPathInstead: "Use local plugin path instead? ({path})",
       useNpmPackageInstead: "Use npm package instead? ({spec})",
-      filledIn: "These settings may be needed, so they were filled in: {settings}",
+      needed: "The plugin needs the next setting. Choose a value.",
       useDefault: "Use default",
     },
     model: {

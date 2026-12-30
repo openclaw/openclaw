@@ -30,7 +30,6 @@ const loadPluginMetadataSnapshotModule = createLazyRuntimeModule(
 type JsonSchemaProperty = {
   type?: string;
   enum?: unknown[];
-  default?: unknown;
 };
 
 function getExistingPluginConfig(
@@ -44,11 +43,10 @@ function resolvePluginField(
   fieldKey: string,
   existing: Record<string, unknown>,
   jsonSchema?: JsonSchemaObject,
-) {
+): { pathSegments: ConcreteConfigPathSegment[]; schemaProp?: JsonSchemaProperty } {
   const segments = parseConcreteConfigPathTokens(fieldKey);
   let value: unknown = existing;
   let cursor: unknown = jsonSchema;
-  let required = true;
 
   const pathSegments = segments.map((segment) => {
     const schema =
@@ -59,10 +57,6 @@ function resolvePluginField(
         ? parseConfigPathArrayIndex(segment)
         : undefined;
     const resolved = arrayIndex ?? segment;
-    required =
-      (required || value != null) &&
-      Array.isArray(schema?.required) &&
-      schema.required.includes(segment);
     value =
       value !== null && typeof value === "object"
         ? Reflect.get(value, String(resolved))
@@ -79,7 +73,6 @@ function resolvePluginField(
   return {
     pathSegments,
     schemaProp: cursor && typeof cursor === "object" ? (cursor as JsonSchemaProperty) : undefined,
-    required,
   };
 }
 
@@ -159,20 +152,12 @@ async function listEnabledConfigurableManifestPlugins(params: {
   });
 }
 
-type PluginAnswer = {
-  label: string;
-  pathSegments: ConcreteConfigPathSegment[];
-  value: unknown;
-  skipped: boolean;
-};
-
-function hasMissingItem(value: unknown): boolean {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    ((Array.isArray(value) && value.includes(undefined)) ||
-      Object.values(value).some(hasMissingItem))
-  );
+function countMissingItems(value: unknown): number {
+  if (typeof value !== "object" || value === null) {
+    return value === undefined ? 1 : 0;
+  }
+  const items: unknown[] = Array.isArray(value) ? [...value] : Object.values(value);
+  return items.reduce<number>((total, item) => total + countMissingItems(item), 0);
 }
 
 async function promptPluginFields(params: {
@@ -183,28 +168,27 @@ async function promptPluginFields(params: {
 }): Promise<OpenClawConfig> {
   const { plugin, config, prompter } = params;
   const existing = getExistingPluginConfig(config, plugin.id);
-  const answers: PluginAnswer[] = [];
-  const applyAnswers = (applied: readonly PluginAnswer[]) => {
+  const answers = new Map<string, { pathSegments: ConcreteConfigPathSegment[]; value: unknown }>();
+  const skipped: string[] = [];
+  const settingsWithout = (omitted: readonly string[]) => {
     const settings = structuredClone(existing);
-    for (const { pathSegments, value } of applied) {
-      setPathCreateStrict(settings, pathSegments, value);
+    for (const [key, { pathSegments, value }] of answers) {
+      if (!omitted.includes(key)) {
+        setPathCreateStrict(settings, pathSegments, value);
+      }
     }
     return settings;
   };
 
-  for (const [key, hint] of Object.entries(plugin.uiHints)) {
-    const { pathSegments, schemaProp, required } = resolvePluginField(
-      key,
-      applyAnswers(answers.filter((answer) => !answer.skipped)),
-      plugin.jsonSchema,
-    );
+  const ask = async (key: string, needed = false) => {
+    const hint = plugin.uiHints[key]!;
+    const { pathSegments, schemaProp } = resolvePluginField(key, existing, plugin.jsonSchema);
     const currentValue = getPath(existing, pathSegments.map(String));
     const enumValues = Array.isArray(schemaProp?.enum) ? schemaProp.enum : undefined;
     const hasValue = hasSavedValue(currentValue, schemaProp);
-    const canSkip = hasValue || !required || schemaProp?.default !== undefined;
 
     if (hasValue && !params.showConfigured) {
-      continue;
+      return;
     }
 
     const label = terminalText`${hint.label ?? key}`;
@@ -219,14 +203,13 @@ async function promptPluginFields(params: {
         }),
         t("wizard.plugins.sensitiveTitle"),
       );
-      continue;
+      return;
     }
 
     let nextValue: unknown;
-    let skipped = false;
     const choices =
       enumValues ??
-      (schemaProp?.type === "boolean" && !hasValue && canSkip ? [true, false] : undefined);
+      (schemaProp?.type === "boolean" && !hasValue && !needed ? [true, false] : undefined);
     if (choices) {
       const options = choices.map((choice, index) => ({
         value: String(index),
@@ -236,7 +219,7 @@ async function promptPluginFields(params: {
             ? "Yes"
             : "No",
       }));
-      if (canSkip) {
+      if (!needed) {
         options.unshift({
           value: "__keep__",
           label: hasValue
@@ -249,22 +232,25 @@ async function promptPluginFields(params: {
       const selected = await prompter.select({
         message: `${label}${helpSuffix}`,
         options,
-        initialValue: canSkip ? "__keep__" : undefined,
+        initialValue: needed ? undefined : "__keep__",
         searchable: !enumValues,
       });
-      skipped = selected === "__keep__" || selected === undefined;
-      if (skipped && hasValue) {
-        continue;
+      const keep = !needed && (selected === "__keep__" || selected === undefined);
+      if (keep && hasValue) {
+        return;
+      }
+      if (keep) {
+        skipped.push(key);
       }
       const fallback = enumValues ? enumValues[0] : false;
-      nextValue = structuredClone(skipped ? fallback : choices[Number(selected)]);
+      nextValue = structuredClone(keep ? fallback : choices[Number(selected)]);
     } else if (schemaProp?.type === "boolean") {
       nextValue = await prompter.confirm({
         message: `${label}${helpSuffix}`,
         initialValue: typeof currentValue === "boolean" ? currentValue : false,
       });
       if (nextValue === currentValue) {
-        continue;
+        return;
       }
     } else {
       const isArray = schemaProp?.type === "array";
@@ -304,7 +290,7 @@ async function promptPluginFields(params: {
       });
       const trimmed = input.trim();
       if (trimmed === currentStr) {
-        continue;
+        return;
       }
       nextValue = trimmed
         ? isArray
@@ -315,31 +301,36 @@ async function promptPluginFields(params: {
         nextValue = JSON.parse(trimmed);
       }
     }
-    answers.push({ label, pathSegments, value: nextValue, skipped });
+    answers.set(key, { pathSegments, value: nextValue });
+  };
+
+  for (const key of Object.keys(plugin.uiHints)) {
+    await ask(key);
   }
 
-  let kept = answers;
-  const skippedAnswers = answers.filter((answer) => answer.skipped);
-  for (const omitted of [skippedAnswers, ...skippedAnswers.map((answer) => [answer])]) {
-    const rest = kept.filter((answer) => !omitted.includes(answer));
-    const settings = applyAnswers(rest);
-    const { mode } = resolvePluginConfigEnablement({
-      config: { plugins: { entries: { [plugin.id]: { config: settings } } } },
-      pluginId: plugin.id,
-      manifest: plugin.manifest,
+  const countNeeded = () =>
+    [...skipped.keys(), skipped.length].find((count) => {
+      const settings = settingsWithout(skipped.slice(count));
+      const written = JSON.stringify(settings);
+      const { mode } = resolvePluginConfigEnablement({
+        config: { plugins: { entries: { [plugin.id]: { config: JSON.parse(written) } } } },
+        pluginId: plugin.id,
+        manifest: plugin.manifest,
+      });
+      return (
+        mode === "ready" && countMissingItems(settings) <= countMissingItems(settingsWithout([]))
+      );
     });
-    if (mode === "ready" && !hasMissingItem(settings)) {
-      kept = rest;
+  let needed = countNeeded();
+  while (needed) {
+    for (const key of skipped.splice(needed - 1, 1)) {
+      await prompter.note(t("wizard.plugins.needed"), terminalText`${plugin.name}`);
+      await ask(key, true);
     }
+    needed = countNeeded();
   }
-  const settings = kept
-    .filter((answer) => answer.skipped)
-    .map(({ label, value }) => terminalText`${label} = ${JSON.stringify(value)}`)
-    .join(", ");
-  if (settings) {
-    await prompter.note(t("wizard.plugins.filledIn", { settings }), terminalText`${plugin.name}`);
-  }
-  if (kept.length === 0) {
+  const omitted = needed === undefined ? [] : skipped;
+  if (omitted.length === answers.size) {
     return config;
   }
 
@@ -351,7 +342,7 @@ async function promptPluginFields(params: {
         ...config.plugins?.entries,
         [plugin.id]: {
           ...config.plugins?.entries?.[plugin.id],
-          config: applyAnswers(kept),
+          config: settingsWithout(omitted),
         },
       },
     },

@@ -219,7 +219,7 @@ export const zh_CN = {
       useLocalPluginPath: "使用本地插件路径",
       useLocalPluginPathInstead: "改用本地插件路径？（{path}）",
       useNpmPackageInstead: "改用 npm 包？（{spec}）",
-      filledIn: "以下设置可能是必需的，已填入：{settings}",
+      needed: "插件需要下一项设置，请选择一个值。",
       useDefault: "使用默认值",
     },
     model: {

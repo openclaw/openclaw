@@ -206,51 +206,90 @@ describe("setupPluginConfig", () => {
     });
   });
 
-  it("asks for required settings with the value that Enter saves", async () => {
+  it("asks again only for skipped settings that the answers make necessary", async () => {
     const level = { enum: ["low", "high"] };
     const consent = { type: "boolean" };
     manifest(
-      { "server.host": {}, "server.level": {}, "server.consent": {}, optional: {} },
-      objectSchema({
-        server: {
-          ...objectSchema({ host: { type: "string" }, level, consent }),
-          required: ["level", "consent"],
-        },
-        optional: consent,
-      }),
+      { "group.level": {}, "group.consent": {}, host: {}, consent: {}, level: {} },
+      {
+        ...objectSchema({
+          group: { ...objectSchema({ level, consent }), required: ["level", "consent"] },
+          host: { type: "string" },
+          consent,
+          level,
+        }),
+        dependentRequired: { host: ["level"] },
+        anyOf: [{ required: ["consent"] }, { properties: { level: { const: "low" } } }],
+      },
     );
     const prompts = prompter({
       confirm: vi.fn(async ({ initialValue = true }) => initialValue),
       note: vi.fn(async () => {}),
     });
     vi.mocked(prompts.select).mockImplementation(
-      async ({ options, initialValue }) => initialValue ?? options[0]!.value,
+      async ({ message, options, initialValue }) =>
+        initialValue ?? options.at(message === "level" ? -1 : 0)!.value,
     );
     const result = await configurePluginConfig({ config: pluginConfig(), prompter: prompts });
     expect(result.plugins?.entries?.fixture?.config).toEqual({
-      server: { host: "configured", level: "low", consent: false },
+      host: "configured",
+      consent: false,
+      level: "high",
     });
-    const questions = vi.mocked(prompts.select).mock.calls.map(([question]) => question);
-    expect(questions.map(({ options }) => options.map(({ label }) => label)).slice(1)).toEqual([
-      ['"low"', '"high"'],
-      ["Use default", "Yes", "No"],
+    const questions = vi
+      .mocked(prompts.select)
+      .mock.calls.slice(1)
+      .map(([question]) => question);
+    const labels = ({ options }: (typeof questions)[number]) =>
+      options.map((option) => option.label);
+    expect(questions.map((question) => [question.message, ...labels(question)])).toEqual([
+      ["group.level", "Use default", '"low"', '"high"'],
+      ["group.consent", "Use default", "Yes", "No"],
+      ["consent", "Use default", "Yes", "No"],
+      ["level", "Use default", '"low"', '"high"'],
+      ["level", '"low"', '"high"'],
     ]);
-    const { options, searchable } = questions.at(-1)!;
+    expect(prompts.confirm).toHaveBeenCalledExactlyOnceWith({
+      message: "consent",
+      initialValue: false,
+    });
+    expect(prompts.note).toHaveBeenCalledTimes(2);
+    const { options, searchable } = questions[1]!;
     const found = (key: string) =>
       options.filter(({ label, value }) => `${label} ${String(value)}`.toLowerCase().includes(key));
     expect(searchable).toBe(true);
     expect([found("y"), found("n")]).toMatchObject([[{ label: "Yes" }], [{ label: "No" }]]);
-    expect(prompts.confirm).toHaveBeenCalledOnce();
-    expect(prompts.note).not.toHaveBeenCalled();
   });
 
-  it("fills an earlier array item when only a later one is answered", async () => {
+  it.each([
+    ["keeps an unrelated choice unset after a list text is cleared", ["x"], [undefined], {}],
+    ["keeps the earlier values when the config stays invalid", [1], [1], { flag: false }],
+  ])("%s", async (_name, names, savedNames, expected) => {
+    manifest(
+      { "names[0]": {}, flag: {} },
+      objectSchema({
+        names: { type: "array", items: { type: ["string", "null"] } },
+        flag: { type: "boolean" },
+      }),
+    );
+    const prompts = prompter({
+      text: async ({ initialValue }) => (initialValue === "x" ? "" : "1"),
+    });
+    vi.mocked(prompts.select).mockImplementation(
+      async ({ options, initialValue }) => initialValue ?? options[0]!.value,
+    );
+    const config = pluginConfig({ names });
+    const result = await configurePluginConfig({ config, prompter: prompts });
+    expect(result.plugins?.entries?.fixture?.config).toEqual({ names: savedNames, ...expected });
+  });
+
+  it("asks again for an earlier array item when only a later one is answered", async () => {
     const enabled = { type: "boolean" };
     manifest(
       { "accounts[0].enabled": {}, "accounts[1].enabled": {} },
       objectSchema({ accounts: { type: "array", items: { properties: { enabled } } } }),
     );
-    const prompts = prompter({ note: vi.fn(async () => {}) });
+    const prompts = prompter({ confirm: vi.fn(async () => false) });
     vi.mocked(prompts.select).mockImplementation(async ({ message, options, initialValue }) =>
       message === "accounts[1].enabled"
         ? options.find(({ label }) => label === "Yes")!.value
@@ -260,10 +299,10 @@ describe("setupPluginConfig", () => {
     expect(result.plugins?.entries?.fixture?.config).toStrictEqual({
       accounts: [{ enabled: false }, { enabled: true }],
     });
-    expect(prompts.note).toHaveBeenCalledWith(
-      expect.stringContaining("accounts[0].enabled = false"),
-      "fixture",
-    );
+    expect(prompts.confirm).toHaveBeenCalledExactlyOnceWith({
+      message: "accounts[0].enabled",
+      initialValue: false,
+    });
   });
 
   it("shows and keeps a saved null choice", async () => {
