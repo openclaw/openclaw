@@ -1,0 +1,68 @@
+/* @vitest-environment jsdom */
+import { afterEach, describe, expect, it } from "vitest";
+import type { SidebarLayout } from "../pages/chat/sidebar-layout-types.ts";
+import { restoredPanelReservation } from "./restored-chat-panel.ts";
+import { loadSettings, patchSettings } from "./settings.ts";
+
+const SELECTED = "agent:main:selected";
+const LINKED = "agent:main:thread:12345678-aaaa-4000-8000-000000000001";
+
+const layout = (side: "workspace" | "dashboard"): SidebarLayout => ({
+  columns: [
+    {
+      id: "side-panel-column",
+      side: "right",
+      panels: [
+        { id: "conversation", slot: "conversation" },
+        { id: side, slot: side },
+      ],
+      activePanelId: side,
+      width: 430,
+      height: 360,
+    },
+  ],
+  mainPanelId: "conversation",
+  open: true,
+});
+
+function open(pathname: string, sessionKey: string, side: "workspace" | "dashboard" = "workspace") {
+  history.replaceState(null, "", pathname);
+  patchSettings({
+    sessionKey: SELECTED,
+    lastActiveSessionKey: SELECTED,
+    sidebarSessionLayouts: { [sessionKey]: layout(side) },
+  });
+  expect(loadSettings().sessionKey).toBe(SELECTED);
+}
+
+afterEach(() => {
+  localStorage.clear();
+  history.replaceState(null, "", "/");
+});
+
+describe("restored chat panel reservation", () => {
+  it.each(["/chat/main/12345678", "/chat/main/release-notes"])(
+    "waits for %s to resolve before reading a saved panel",
+    (pathname) => {
+      open(pathname, SELECTED);
+      expect(restoredPanelReservation("")).toBeUndefined();
+    },
+  );
+
+  it("reads the panel saved by the linked chat once the link resolves", () => {
+    open("/chat/main/12345678", LINKED);
+    expect(restoredPanelReservation("", LINKED)?.conversationWidth(900)).toBe(458);
+    open("/chat/main/12345678", SELECTED);
+    expect(restoredPanelReservation("", LINKED)).toBeNull();
+  });
+
+  it("reads an exact session path without waiting when its panel is saved", () => {
+    open("/chat/main/selected", SELECTED);
+    expect(restoredPanelReservation("")?.conversationWidth(900)).toBe(458);
+  });
+
+  it("does not reserve a panel whose availability is unknown before the handshake", () => {
+    open("/chat", SELECTED, "dashboard");
+    expect(restoredPanelReservation("")).toBeNull();
+  });
+});

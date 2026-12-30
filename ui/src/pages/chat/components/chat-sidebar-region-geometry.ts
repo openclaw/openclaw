@@ -96,7 +96,7 @@ export function reserveRestoredChatPanel(
 ): () => void {
   const primary = elements.primary;
   const reservation = readChatPanelReservation(elements.shell, layout, presentation);
-  if (primary && reservation) {
+  if (primary) {
     reserveChatPanel(primary, reservation);
   }
   return () => primary && reserveChatPanel(primary, null);

@@ -3,26 +3,46 @@ import type { ChatPanelReservation } from "../lib/right-dock-width.ts";
 import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import { buildAgentMainSessionKey } from "../lib/sessions/session-key.ts";
 import { sidebarConversationProjection } from "../pages/chat/sidebar-layout-geometry.ts";
-import { loadSettings } from "./settings.ts";
+import { closeSlot } from "../pages/chat/sidebar-layout.ts";
+import { loadSettings, type UiSettings } from "./settings.ts";
 
-export function restoredPanelReservation(basePath: string): ChatPanelReservation | null {
-  const settings = loadSettings();
+const SLOTS_UNKNOWN_BEFORE_HANDSHAKE = ["companion", "dashboard", "discussion"] as const;
+
+function linkedSessionKey(basePath: string, settings: UiSettings): string | undefined {
   const target = sessionRefFromPath(location.pathname, basePath);
-  const sessionKey =
-    target?.kind === "main"
-      ? buildAgentMainSessionKey({ agentId: target.agentId })
-      : target?.kind === "literal"
-        ? target.sessionKey
-        : settings.sessionKey;
-  const layout = settings.sidebarSessionLayouts?.[sessionKey];
-  if (!layout || settings.chatSplitLayout) {
+  if (!target) {
+    return settings.sessionKey;
+  }
+  if (target.kind === "main") {
+    return buildAgentMainSessionKey({ agentId: target.agentId });
+  }
+  if (target.kind === "short") {
+    return undefined;
+  }
+  return !target.slugCandidate || settings.sidebarSessionLayouts?.[target.sessionKey]
+    ? target.sessionKey
+    : undefined;
+}
+
+export function restoredPanelReservation(
+  basePath: string,
+  routedSessionKey?: string | null,
+): ChatPanelReservation | null | undefined {
+  const settings = loadSettings();
+  const sessionKey = routedSessionKey || linkedSessionKey(basePath, settings);
+  if (!sessionKey) {
+    return undefined;
+  }
+  const saved = settings.sidebarSessionLayouts?.[sessionKey];
+  if (!saved || settings.chatSplitLayout) {
     return null;
   }
+  const layout = SLOTS_UNKNOWN_BEFORE_HANDSHAKE.reduce(closeSlot, saved);
   const conversationWidth = sidebarConversationProjection(
     layout,
     parseCatalogSessionKey(sessionKey) ? undefined : "desktop",
   );
   return conversationWidth
-    ? { paneWidth: (width) => width, paneKey: "restored", conversationWidth, key: layout }
+    ? { paneWidth: (width) => width, paneKey: "restored", conversationWidth, key: saved }
     : null;
 }
