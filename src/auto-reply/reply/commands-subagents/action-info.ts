@@ -98,6 +98,11 @@ export async function handleSubagentsInfoAction(
           ? undefined
           : formatExecutionObservation(observation ?? { state: "unknown" });
 
+      const delivery = run.delivery;
+      const visibleFinal = delivery?.requesterVisibleFinal;
+      const confirmedReply =
+        visibleFinal?.requesterTurnRunId === run.requesterTurnRunId &&
+        visibleFinal?.batchRunIds.includes(run.runId);
       const lines = [
         "ℹ️ Subagent info",
         ...(activity && activity !== status
@@ -119,7 +124,19 @@ export async function handleSubagentsInfoAction(
         progressText ? `Progress: ${progressText}` : undefined,
         taskSummaryText ? `Task summary: ${taskSummaryText}` : undefined,
         outcomeError ? `Task error: ${outcomeError}` : undefined,
-        run.delivery ? `Delivery: ${run.delivery.status}` : undefined,
+        delivery
+          ? `Completion handling: ${delivery.status === "delivered" ? "settled" : delivery.status}`
+          : undefined,
+        delivery?.requesterDelivery?.state === "consumed"
+          ? "Parent input: marked consumed"
+          : delivery?.requesterDelivery?.state === "waiting"
+            ? "Parent input: waiting"
+            : undefined,
+        confirmedReply
+          ? "User-facing reply: delivery confirmed for the parent batch"
+          : delivery?.status === "delivered"
+            ? "User-facing reply: delivery not confirmed by this record"
+            : undefined,
         run.delivery?.discardReason
           ? `Delivery disposition: ${run.delivery.discardReason}`
           : undefined,

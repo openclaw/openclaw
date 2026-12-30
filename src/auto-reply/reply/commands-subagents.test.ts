@@ -532,6 +532,43 @@ describe("subagents info", () => {
     );
   });
 
+  it.each([
+    ["legacy", undefined, undefined, false],
+    ["consumed", { state: "consumed", runId: "recipient" }, undefined, false],
+    ["matched", undefined, { requesterTurnRunId: "request", batchRunIds: ["matched"] }, true],
+    ["other-run", undefined, { requesterTurnRunId: "request", batchRunIds: ["sibling"] }, false],
+    [
+      "other-parent",
+      undefined,
+      { requesterTurnRunId: "old", batchRunIds: ["other-parent"] },
+      false,
+    ],
+  ] as const)(
+    "reports only recorded completion evidence for %s",
+    async (id, requesterDelivery, receipt, sent) => {
+      const now = Date.now();
+      const run = timedRun(id, "inspect result", now - 1000, {
+        endedAt: now,
+        requesterTurnRunId: "request",
+        delivery: {
+          status: "delivered",
+          requesterDelivery,
+          requesterVisibleFinal: receipt && { ...receipt, batchRunIds: [...receipt.batchRunIds] },
+        },
+      });
+      const text = await inspectRun(run);
+      expect(text).toContain("Completion handling: settled");
+      expect(text).toContain(
+        sent
+          ? "User-facing reply: delivery confirmed"
+          : "User-facing reply: delivery not confirmed by this record",
+      );
+      expect(text.includes("Parent input: marked consumed")).toBe(id === "consumed");
+      expect(text).not.toContain("saved in the parent transcript");
+      expect(text).not.toContain("Delivery: delivered");
+    },
+  );
+
   it("sanitizes leaked task details in /subagents info", async () => {
     const now = Date.now();
     const run = timedRun("info-leak", "Inspect the stuck run", now - 20_000, {

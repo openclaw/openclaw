@@ -89,18 +89,21 @@ it("limits cron receipt suppression to announcing runs", () => {
 
 it("keeps per-spawn identity out of the system prompt so prompts stay cacheable", () => {
   const stablePrompt = buildEnvelope().systemPrompt;
+  expect(buildEnvelope({ runTimeoutSeconds: 0 }).message).not.toContain("Run budget:");
   for (const id of ["first", "second"]) {
     const envelope = buildEnvelope({
       childSessionKey: `agent:main:subagent:${id}`,
       requesterSessionKey: `agent:main:dashboard:${id}`,
       requesterOrigin: { channel: "webchat" },
       label: `worker-${id}`,
+      runTimeoutSeconds: 42,
     });
     for (const fact of [
       `- Your session: agent:main:subagent:${id}.`,
       `- Requester session: agent:main:dashboard:${id}.`,
       "- Requester channel: webchat.",
       `- Label: worker-${id}`,
+      "Run budget: at most 42 seconds",
     ]) {
       expect(envelope.systemPrompt).not.toContain(fact);
       expect(envelope.message).toContain(fact);
