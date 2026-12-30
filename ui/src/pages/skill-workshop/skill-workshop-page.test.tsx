@@ -151,7 +151,14 @@ it.each(["config", "library"])("retries %s only on request", async (source) => {
   const config = source === "config";
   const firstRead = createDeferredCore<unknown>();
   const retry = createDeferredCore<unknown>();
-  const read = vi.fn().mockReturnValueOnce(firstRead.promise).mockReturnValue(retry.promise);
+  const readStarted = createDeferredCore<void>();
+  const read = vi
+    .fn()
+    .mockImplementationOnce(() => {
+      readStarted.resolve();
+      return firstRead.promise;
+    })
+    .mockReturnValue(retry.promise);
   const context = createContext(
     gateway({ [config ? "config.get" : "list"]: read, read: skillRead }),
     config ? { methods: ["config.patch"] } : undefined,
@@ -162,7 +169,9 @@ it.each(["config", "library"])("retries %s only on request", async (source) => {
     Object.assign(context, { runtimeConfig });
   }
   const page = await mount(context);
-  await waitForSolid(() => expect(read).toHaveBeenCalledOnce());
+  // The config editor loads lazily; synchronize on the request, not the import duration.
+  await readStarted.promise;
+  expect(read).toHaveBeenCalledOnce();
   firstRead.reject(new Error("Read unavailable"));
   await waitText(page, "Read unavailable");
   expect(read).toHaveBeenCalledOnce();
