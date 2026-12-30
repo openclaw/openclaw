@@ -12,6 +12,7 @@ export function ReplyLineView(props: {
     onOpenReply?: (id: string) => void;
     replyNavigationId?: string | null;
     mediaReadAllowed?: boolean;
+    channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
   };
   inline?: boolean;
   elements?: ReplyConnectorElements;
@@ -26,6 +27,7 @@ export function ReplyLineView(props: {
         <ChatAuthorAvatar
           sender={props.line.sender}
           agentAvatar={props.line.agentAvatar}
+          channelAvatar={props.actions.channelAvatar}
           mediaReadAllowed={props.actions.mediaReadAllowed}
         />
       </Show>

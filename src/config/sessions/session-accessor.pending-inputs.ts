@@ -132,6 +132,10 @@ export function readSessionPendingInputRequesterOrigin(
   return owner.requesterOrigin;
 }
 
+export function readRedeliveredPendingInputMedia(receipt: SessionPendingInputReceipt) {
+  return receiptOwners.get(receipt)?.redeliveredMedia;
+}
+
 export function readWithdrawnSessionPendingInputId(
   receipt: SessionPendingInputReceipt | undefined,
 ): string | undefined {
@@ -282,6 +286,7 @@ type PendingInputStageOptions = PendingInputRequest & {
   trackCompletion?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
+  reattachMedia?: SessionPendingInputOwner["redeliveredMedia"];
   reclaimCancelledSourceTurn?: boolean;
   voiceRedelivery?: VoiceTranscriptRedelivery;
   sourceMedia?: {
@@ -523,6 +528,12 @@ async function stagePreparedPendingInput(
       existing.consumed_event_id == null
         ? existing
         : undefined;
+    const reattachMedia =
+      existing?.state === "queued" &&
+      existing.run_id === options.runId &&
+      existing.input_id === options.reattachInputId
+        ? options.reattachMedia
+        : undefined;
     let redeliveredMedia: SessionPendingInputOwner["redeliveredMedia"];
     let reclaimedVoiceTranscript: string | undefined;
     if (
@@ -534,7 +545,8 @@ async function stagePreparedPendingInput(
         cancelledSourceTurn ||
         (existing?.run_id === options.runId &&
           isDeepStrictEqual(
-            parseSessionPendingInputMessage(existing.message_json)["__openclaw"]?.media,
+            parseSessionPendingInputMessage(existing.message_json, reattachMedia)["__openclaw"]
+              ?.media,
             message["__openclaw"]?.media,
           )))
     ) {
@@ -547,14 +559,18 @@ async function stagePreparedPendingInput(
           sourceHash = mixed;
         }
       }
-      if (
+      const voiceSource =
         cancelledSourceTurn?.end_cause === "failed" &&
-        sourceHash !== cancelledSourceTurn.request_hash &&
+        sourceHash !== cancelledSourceTurn.request_hash
+          ? cancelledSourceTurn
+          : reattachMedia && existing;
+      if (
+        voiceSource &&
         options.voiceRedelivery &&
         options.sourceMedia.locations.length === 1 &&
         options.sourceMedia.locations[0]
       ) {
-        const accepted = parseSessionPendingInputMessage(cancelledSourceTurn.message_json);
+        const accepted = parseSessionPendingInputMessage(voiceSource.message_json);
         // Compare the accepted words using the source format of the original receipt.
         const metadata = { ...message["__openclaw"] };
         if (accepted["__openclaw"]?.mediaSourceRecorded !== true) {
@@ -565,15 +581,15 @@ async function stagePreparedPendingInput(
           options.voiceRedelivery.transcript,
           options.sourceMedia.identities,
           accepted.content,
-          cancelledSourceTurn.request_hash,
+          voiceSource.request_hash,
         );
         if (reclaimedVoiceTranscript !== undefined) {
-          sourceHash = cancelledSourceTurn.request_hash;
+          sourceHash = voiceSource.request_hash;
         }
       }
       if (fresh || sourceHash === existing?.request_hash) {
         requestHash = sourceHash;
-        if (cancelledSourceTurn) {
+        if (cancelledSourceTurn || reattachMedia) {
           redeliveredMedia = options.sourceMedia.locations;
         }
       }

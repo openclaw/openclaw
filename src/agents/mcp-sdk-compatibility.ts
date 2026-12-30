@@ -30,19 +30,32 @@ export class McpSdkCompatibilityError extends Error {
   }
 }
 
-function normalizeTextContentMimeType(value: unknown): unknown {
+function normalizeTextContentCompatFields(value: unknown): unknown {
   if (isRecord(value) && Array.isArray(value.content)) {
-    const hasTextMimeType = value.content.some(
-      (block) => isRecord(block) && block.type === "text" && typeof block.mimeType === "string",
+    const hasCompatField = value.content.some(
+      (block) =>
+        isRecord(block) &&
+        block.type === "text" &&
+        (typeof block.mimeType === "string" || typeof block.description === "string"),
     );
-    if (!hasTextMimeType) {
+    if (!hasCompatField) {
       return value;
     }
     return {
       ...value,
       content: value.content.map((block) => {
-        if (isRecord(block) && block.type === "text" && typeof block.mimeType === "string") {
-          const { mimeType: _, ...rest } = block;
+        if (
+          isRecord(block) &&
+          block.type === "text" &&
+          (typeof block.mimeType === "string" || typeof block.description === "string")
+        ) {
+          const rest = { ...block };
+          if (typeof rest.mimeType === "string") {
+            delete rest.mimeType;
+          }
+          if (typeof rest.description === "string") {
+            delete rest.description;
+          }
           return rest;
         }
         return block;
@@ -98,7 +111,7 @@ function losslessWireResultSchema<T>(
 export const mcpCallToolResultSchema = losslessWireResultSchema(
   "tools/call",
   V2CallToolResultSchema,
-  normalizeTextContentMimeType,
+  normalizeTextContentCompatFields,
 );
 export const mcpToolCallOutcomeSchema: StandardSchemaV1<unknown, CallToolResult> = {
   "~standard": {

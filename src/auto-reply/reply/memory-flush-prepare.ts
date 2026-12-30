@@ -45,6 +45,7 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  onlyRoute?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
   compactionCount: number;
@@ -76,6 +77,9 @@ export async function prepareMemoryFlushAttempt(params: {
   }).run;
   if (params.recoveryContextTokenBudget !== undefined) {
     maintenanceRun.sessionUserProfileId = undefined;
+  }
+  if (params.onlyRoute) {
+    maintenanceRun.modelSelectionLocked = true;
   }
   const context = buildEmbeddedRunContext({
     run: maintenanceRun,
