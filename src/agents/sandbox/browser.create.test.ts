@@ -401,33 +401,46 @@ describe("sandbox browser lifecycle", () => {
 
   it.each([
     { configured: undefined, envMs: undefined, expected: undefined },
-    { configured: 350, envMs: 7_000, expected: "350" },
-    { configured: 8_000, envMs: 350, expected: "8000" },
-    { configured: undefined, envMs: 7_000, expected: "7000" },
+    { configured: 5_000, envMs: 350, expected: undefined },
+    { configured: 350, envMs: 7_000, expected: 350 },
+    { configured: 8_000, envMs: 350, expected: 8_000 },
+    { configured: undefined, envMs: 7_000, expected: 7_000 },
+    { configured: 7_000, container: '{"sandbox-browser.cdp-probe":90}', expected: 7_000 },
+    { configured: 7_000, container: '{"sandbox-browser.upstream-connect":270}', expected: 270 },
+    { configured: 7_000, container: '{"sandbox-browser.upstream-connect":0}', expected: 7_000 },
+    { configured: 7_000, container: "not json", expected: 7_000 },
   ])(
-    "delivers only the relay's selected host timeout: $expected",
-    async ({ configured, envMs, expected }) => {
+    "delivers only the relay's selected host timeout: $expected (container: $container)",
+    async ({ configured, envMs, container, expected }) => {
       const key = "sandbox-browser.upstream-connect";
       const config = configured === undefined ? {} : { timeouts: { [key]: configured } };
+      const cfg = buildConfig(false);
+      if (container) {
+        cfg.docker.env = { ...cfg.docker.env, OPENCLAW_TIMEOUTS: container };
+      }
       await withEnvAsync(
         {
           OPENCLAW_TIMEOUTS: JSON.stringify({ [key]: envMs, "unrelated.operation": 123 }),
           HOST_ONLY_FIXTURE: "host-only",
         },
         async () => {
-          await ensureTestSandboxBrowser({ config });
+          await ensureTestSandboxBrowser({ config, cfg });
           const env = requireDockerCreateEnvEntries();
+          const selected = env.filter((entry) => entry.startsWith("OPENCLAW_TIMEOUTS="));
+          if (expected === undefined) {
+            expect(selected).toEqual([]);
+          } else {
+            expect(selected).toHaveLength(1);
+            expect(JSON.parse(envValue("OPENCLAW_TIMEOUTS"))).toEqual({
+              ...(container?.includes("cdp-probe") ? { "sandbox-browser.cdp-probe": 90 } : {}),
+              [key]: expected,
+            });
+          }
           expect(
-            env.filter((entry) => entry.startsWith("OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS=")),
-          ).toEqual(
-            expected === undefined ? [] : [`OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS=${expected}`],
-          );
-          expect(
-            env.some(
-              (entry) =>
-                entry.startsWith("OPENCLAW_TIMEOUTS=") || entry.startsWith("HOST_ONLY_FIXTURE="),
-            ),
+            env.some((entry) => entry.startsWith("OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS=")),
           ).toBe(false);
+          expect(env.some((entry) => entry.startsWith("HOST_ONLY_FIXTURE="))).toBe(false);
+          expect(cfg.docker.env?.OPENCLAW_TIMEOUTS).toBe(container);
         },
       );
     },

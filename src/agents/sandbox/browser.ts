@@ -1,4 +1,9 @@
 import crypto from "node:crypto";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -261,19 +266,21 @@ async function ensureSandboxBrowserContainer(
     docker: params.cfg.docker,
     browser: { ...params.cfg.browser, image: browserImage },
   });
+  const upstreamKey = "sandbox-browser.upstream-connect";
   const upstreamConnectMs = resolveTimeoutMs(
-    "sandbox-browser.upstream-connect",
+    upstreamKey,
     DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS,
     params.config,
   );
-  if (
-    upstreamConnectMs !== DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS &&
-    !browserDockerCfg.env?.OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS
-  ) {
-    browserDockerCfg.env = {
-      ...browserDockerCfg.env,
-      OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS: String(upstreamConnectMs),
-    };
+  if (upstreamConnectMs !== DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS) {
+    const env = browserDockerCfg.env;
+    const timeouts = safeParseJsonRecord(env?.OPENCLAW_TIMEOUTS ?? "");
+    if (!asSafeIntegerInRange(timeouts?.[upstreamKey], { min: 1, max: MAX_TIMER_TIMEOUT_MS })) {
+      browserDockerCfg.env = {
+        ...env,
+        OPENCLAW_TIMEOUTS: JSON.stringify({ ...timeouts, [upstreamKey]: upstreamConnectMs }),
+      };
+    }
   }
   const mountPlan = await prepareSandboxMountPlan({
     engine,

@@ -28,6 +28,7 @@ import {
   inspectPortUsageMock,
   makeSpawnSyncResult,
   resetSchtasksBaseMocks,
+  schtasksCalls,
   schtasksRegistration,
   schtasksResponses,
   withWindowsEnv,
@@ -377,6 +378,10 @@ describe("Windows Startup launcher", () => {
               action === "rejected" ? "Restart rejected" : "did not produce running evidence",
             );
             expect(schtasksRegistration.response.code).toBe(1);
+            const mutations = schtasksCalls.map(([op]) => op).filter((op) => op !== "/Query");
+            expect(mutations[mutations.lastIndexOf("/Run") + 1]).toBe(
+              action === "queued" ? "/End" : "/Change",
+            );
           } else {
             await installation;
           }

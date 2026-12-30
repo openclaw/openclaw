@@ -74,6 +74,8 @@ type ScheduledTaskRestartResult = GatewayServiceRestartResult & {
 };
 export type ScheduledTaskActivation = "scheduled-task" | "direct-fallback";
 
+class ScheduledTaskLaunchUnconfirmedError extends Error {}
+
 async function shouldFallbackScheduledTaskLaunch(params: {
   env: GatewayServiceEnv;
   scriptPath: string;
@@ -172,7 +174,7 @@ async function shouldFallbackScheduledTaskLaunch(params: {
     }
   }
   if (!current) {
-    throw new Error(
+    throw new ScheduledTaskLaunchUnconfirmedError(
       "Scheduled Task inspection could not confirm launch; check Task Scheduler before retrying.",
     );
   }
@@ -645,6 +647,12 @@ export async function restartRegisteredScheduledTask(params: {
     scriptPath: resolveTaskScriptPath(params.env),
     ...(params.onRunMutation ? { onMutation: params.onRunMutation } : {}),
   }).catch((error: unknown) => {
+    if (
+      params.mode.kind === "fallback-takeover" &&
+      error instanceof ScheduledTaskLaunchUnconfirmedError
+    ) {
+      return rejectUnverifiedTakeover(error);
+    }
     throw Object.assign(toErrorObject(error, "Scheduled Task restart failed."), facts);
   });
   if (facts.taskSettlement?.status === "unavailable") {
@@ -663,15 +671,7 @@ export async function restartRegisteredScheduledTask(params: {
   ) {
     const hasRunningEvidence = await waitForScheduledTaskRunningEvidence(params.env);
     if (params.mode.kind === "fallback-takeover" && !hasRunningEvidence) {
-      params.assertCurrent?.();
-      await execSchtasks(["/End", "/TN", taskName]);
-      const failedRuntime = await resolveFallbackRuntime(params.env, undefined, "terminate").catch(
-        () => null,
-      );
-      if (failedRuntime?.status === "running" && failedRuntime.pid) {
-        await terminateGatewayProcessTree(failedRuntime.pid, params.assertCurrent);
-      }
-      throw new Error("Replacement Windows Scheduled Task did not produce running evidence.");
+      return rejectUnverifiedTakeover();
     }
     if (shouldRemoveStartup && hasRunningEvidence) {
       await removeStartupEntries(params.env, params.stdout, params.assertCurrent);
@@ -679,6 +679,21 @@ export async function restartRegisteredScheduledTask(params: {
   }
   params.stdout.write(`${formatLine("Restarted Scheduled Task", taskName)}\n`);
   return { outcome: "completed", ...facts };
+
+  async function rejectUnverifiedTakeover(
+    cause?: ScheduledTaskLaunchUnconfirmedError,
+  ): Promise<never> {
+    params.assertCurrent?.();
+    await execSchtasks(["/End", "/TN", taskName]);
+    const failedRuntime = await resolveFallbackRuntime(params.env, undefined, "terminate").catch(
+      () => null,
+    );
+    if (failedRuntime?.status === "running" && failedRuntime.pid) {
+      await terminateGatewayProcessTree(failedRuntime.pid, params.assertCurrent);
+    }
+    const detail = "Replacement Windows Scheduled Task did not produce running evidence.";
+    throw new Error(cause ? `${detail} ${cause.message}` : detail, cause ? { cause } : undefined);
+  }
 }
 
 export async function restartScheduledTask({
