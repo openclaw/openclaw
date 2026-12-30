@@ -438,6 +438,10 @@ export async function runCronSessionTurn(
       : undefined;
     const hasFinalMessageToolReport = (finalMessageToolSentTo?.length ?? 0) > 0;
     const finalSuppressionReason = result.deliverySuppressionReason ?? deliverySuppressionReason;
+    const hasSummaryOutput =
+      result.summaryHasOutput !== undefined
+        ? result.summaryHasOutput
+        : normalizeCronCompletionText(result.summary) !== undefined;
     const hasFinalOutput =
       !result.admissionDeferred &&
       result.status === "completed" &&
@@ -447,7 +451,7 @@ export async function runCronSessionTurn(
         (finalSuppressionReason === undefined &&
           (result.deliveredHasOutput === true ||
             result.conversationResultHasOutput === true ||
-            normalizeCronCompletionText(result.summary) !== undefined)));
+            hasSummaryOutput)));
     return {
       ...result.automationResult,
       ...(unsubmittedNoticeAtMs !== undefined && { unsubmittedNoticeAtMs }),

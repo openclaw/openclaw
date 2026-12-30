@@ -336,6 +336,29 @@ describe("prepared reply routing", () => {
       expect(mediaDelivery.deliveredRoutes).toEqual([route]);
       expect(mediaDelivery.deliveredHasOutput).toBe(true);
       expect(sendMedia).toHaveBeenCalledOnce();
+
+      const truncatedQuietDelivery = createSessionEventReplyDelivery({
+        ...scope,
+        options: {
+          ...scope,
+          source: "cron",
+          deliver: false,
+          scheduledAutomation,
+        },
+        signal: new AbortController().signal,
+        target: () => undefined,
+        route: () => undefined,
+        prepareCurrent: async () => {},
+        assertCurrent: () => {},
+        assertEffectCurrent: () => {},
+        sourceReplyDelivered: () => false,
+      });
+      await truncatedQuietDelivery.deliver(
+        { text: `\`\`\`\n${"\n".repeat(1995)}HEARTBEAT_OK\n\`\`\`` },
+        "final",
+      );
+      expect(truncatedQuietDelivery.summary?.endsWith("H")).toBe(true);
+      expect(truncatedQuietDelivery.summaryHasOutput).toBe(false);
     } finally {
       clearRuntimeConfigSnapshot();
     }

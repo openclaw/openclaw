@@ -870,6 +870,39 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
       expect(genuineTextTool.finalMessageToolSentTo).toEqual([
         { channel: "messagechat", to: "123" },
       ]);
+
+      const { resolveCronPayloadOutcome: realResolveCronPayloadOutcome } =
+        await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
+      const longQuietFence = `\`\`\`\nHEARTBEAT_OK${"\n".repeat(2005)}\`\`\``;
+      h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, mode: "none" });
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: longQuietFence }],
+        meta: { agentMeta: { usage } },
+      });
+      h.resolveCronPayloadOutcomeMock.mockImplementationOnce(realResolveCronPayloadOutcome);
+      h.dispatchCronDeliveryMock.mockImplementationOnce((deliveryParams) =>
+        realDispatchCronDelivery(deliveryParams),
+      );
+      const longQuietResult = await runJob({ mode: "none" });
+      expect(longQuietResult.status).toBe("ok");
+      expect(longQuietResult.summary?.endsWith("…")).toBe(true);
+      expect(longQuietResult.outputText).toBe(longQuietFence);
+      expect(longQuietResult.hasFinalOutput).toBe(false);
+
+      const longReportFence = `\`\`\`\n${"\n".repeat(2005)}Backup complete\n\`\`\``;
+      h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, mode: "none" });
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: longReportFence }],
+        meta: { agentMeta: { usage } },
+      });
+      h.resolveCronPayloadOutcomeMock.mockImplementationOnce(realResolveCronPayloadOutcome);
+      h.dispatchCronDeliveryMock.mockImplementationOnce((deliveryParams) =>
+        realDispatchCronDelivery(deliveryParams),
+      );
+      const longReportResult = await runJob({ mode: "none" });
+      expect(longReportResult.status).toBe("ok");
+      expect(longReportResult.summary?.endsWith("…")).toBe(true);
+      expect(longReportResult.hasFinalOutput).toBe(true);
     });
   });
 });

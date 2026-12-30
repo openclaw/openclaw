@@ -27,6 +27,7 @@ import {
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
+import { normalizeCronCompletionText } from "../../cron/completion-status.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -282,6 +283,7 @@ export function enqueueSessionEventForHost(
   };
   let conversationResultCommitted: true | undefined;
   let conversationResultHasOutput: true | undefined;
+  let terminalSummary: string | undefined;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
@@ -640,6 +642,10 @@ export function enqueueSessionEventForHost(
         }
       }
       const deliveredHasOutput: true | undefined = delivery.deliveredHasOutput ? true : undefined;
+      const summaryHasOutput =
+        terminalSummary !== undefined
+          ? normalizeCronCompletionText(terminalSummary) !== undefined
+          : delivery.summaryHasOutput;
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -664,6 +670,7 @@ export function enqueueSessionEventForHost(
               (operation?.result?.kind === "aborted" &&
                 operation.result.code === "aborted_for_supersession"))),
         summary: delivery.summary,
+        summaryHasOutput,
         ...(delivery.deliveredRoutes.length > 0
           ? { deliveredRoutes: [...delivery.deliveredRoutes] }
           : {}),
@@ -1141,6 +1148,7 @@ export function enqueueSessionEventForHost(
               prepareCurrent,
               outcome,
             });
+            terminalSummary = terminal.summary;
             delivery.summary = terminal.summary ?? delivery.summary;
             nextCheckMs = terminal.nextCheckMs;
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;

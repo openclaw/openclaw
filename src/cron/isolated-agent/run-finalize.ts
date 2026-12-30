@@ -1,6 +1,5 @@
 import { asPositiveFiniteNumber as resolvePositiveContextTokens } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { hasOwedSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import { listChatRunningSessions } from "../../agents/bash-tools.exec-notify.js";
 import {
@@ -9,7 +8,10 @@ import {
 } from "../../agents/embedded-agent-runner/terminal-tool-failure.js";
 import { keepsLearning, learningProgress } from "../../agents/knowledge-scribe-scope.js";
 import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
-import { shouldSuppressReasoningPayload } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  shouldSuppressReasoningPayload,
+} from "../../auto-reply/reply-payload.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions.js";
 import {
   resolveProjectedSessionContextTokens,
@@ -19,6 +21,7 @@ import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-pa
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import { runWithExportedDiagnosticTraceContext } from "../../infra/diagnostic-trace-propagation.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
+import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -370,19 +373,34 @@ export async function finalizeCronRun(params: {
       pendingContinuation || spawnOnlyHandoff || disposition?.kind === "pending"
         ? undefined
         : params.automationResult;
-    const resolvedSummary =
-      resolvedResult && !hasFatalErrorPayload && !failure && disposition?.kind !== "pending"
-        ? resolvedResult.outcome === "no_change"
-          ? undefined
-          : resolvedResult.summary
-        : output.summary;
+    const structuredResultSummary =
+      resolvedResult &&
+      !hasFatalErrorPayload &&
+      !failure &&
+      disposition?.kind !== "pending" &&
+      resolvedResult.outcome !== "no_change"
+        ? resolvedResult.summary
+        : undefined;
     const hasFinalMessageToolReport = (result?.finalMessageToolSentTo?.length ?? 0) > 0;
     const settledPayloads = result?.deliveryPayloads ?? deliveryPayloads;
-    const hasSettledNonTextOutput = settledPayloads.some((payload) =>
-      hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true }),
-    );
+    const hasSettledNonTextOutput = settledPayloads.some((payload) => {
+      if (
+        normalizeCronCompletionText("spokenText" in payload ? payload.spokenText : undefined) !==
+          undefined ||
+        normalizeCronCompletionText(getReplyPayloadMetadata(payload)?.tts?.text) !== undefined
+      ) {
+        return true;
+      }
+      return hasReplyPayloadContent(
+        { ...payload, text: undefined },
+        {
+          trimText: true,
+          extraContent: "location" in payload && payload.location != null,
+        },
+      );
+    });
     const hasVisibleSettledOutput =
-      normalizeCronCompletionText(resolvedSummary) !== undefined ||
+      normalizeCronCompletionText(structuredResultSummary) !== undefined ||
       normalizeCronCompletionText(output.outputText) !== undefined ||
       ((deliveryDisposition.kind === "visible" || result?.deliveryState?.status === "delivered") &&
         hasSettledNonTextOutput);

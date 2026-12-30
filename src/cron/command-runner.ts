@@ -12,6 +12,7 @@ import {
   buildCronCommandSummary,
   isCronCommandActionCriticalLine,
 } from "./command-output-summary.js";
+import { normalizeCronCompletionText } from "./completion-status.js";
 import type { CronRunDiagnostics, CronRunOutcome, CronRunStatus, CronJob } from "./types.js";
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 10 * 60_000;
@@ -186,6 +187,23 @@ export async function runCronCommandJob(params: {
       status === "ok" ? prepareAgentRunTerminalReply({ rawText: rawOutput }) : undefined;
     const summary =
       prepared && prepared.text !== rawOutput ? prepared.text || undefined : rawSummary;
+    const hasMeaningfulStreamOutput = (stream: string) => {
+      const preparedStream = prepareAgentRunTerminalReply({ rawText: stream });
+      return (
+        preparedStream.terminalReply.disposition !== "silent" &&
+        normalizeCronCompletionText(preparedStream.text) !== undefined
+      );
+    };
+    const hasFinalOutput =
+      status === "ok" &&
+      !silent &&
+      prepared?.terminalReply.disposition !== "silent" &&
+      (Boolean(result.stdoutTruncatedBytes && result.stdoutTruncatedBytes > 0) ||
+        Boolean(result.stderrTruncatedBytes && result.stderrTruncatedBytes > 0) ||
+        hasMeaningfulStreamOutput(result.stdout) ||
+        hasMeaningfulStreamOutput(result.stderr) ||
+        (result.preservedStdoutLines?.some((line) => hasMeaningfulStreamOutput(line)) ?? false) ||
+        (result.preservedStderrLines?.some((line) => hasMeaningfulStreamOutput(line)) ?? false));
     const error = ok
       ? cleanupFailure?.message
       : commandErrorMessage({
@@ -223,6 +241,7 @@ export async function runCronCommandJob(params: {
           ? { errorClassification: { kind: "permanent" as const } }
           : {}),
       ...(summary ? { summary } : {}),
+      hasFinalOutput,
       diagnostics: buildDiagnostics({
         command,
         status,

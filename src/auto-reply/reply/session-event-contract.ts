@@ -49,6 +49,7 @@ export type SessionEventOutcome = {
   conversationResultCommitted?: true;
   conversationResultHasOutput?: true;
   summary?: string;
+  summaryHasOutput?: boolean;
   nextCheckMs?: number;
   sourceDeliveryOutcome?: SourceDeliveryOutcome;
   automationResult?: CronRunTelemetry &

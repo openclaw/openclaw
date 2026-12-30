@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { normalizeCronCompletionText } from "../../cron/completion-status.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -94,6 +95,7 @@ export function createSessionEventReplyDelivery(params: {
     answerConfirmed?: boolean;
     deliveryError?: string;
     summary?: string;
+    summaryHasOutput: boolean;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
@@ -103,6 +105,7 @@ export function createSessionEventReplyDelivery(params: {
     deliveredRoutes: [],
     deliveryAttempted: false,
     deliveryAmbiguous: false,
+    summaryHasOutput: false,
     get channelRoute() {
       const route = conversation()?.route;
       return route?.channel ? route : undefined;
@@ -120,6 +123,9 @@ export function createSessionEventReplyDelivery(params: {
         (!payload.isStatusNotice || payload.isError)
       ) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
+        if (!payload.isError && normalizeCronCompletionText(payload.text) !== undefined) {
+          state.summaryHasOutput = true;
+        }
       }
       let route: DeliveryContext | undefined;
       const metadata = getReplyPayloadMetadata(payload);

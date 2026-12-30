@@ -2842,6 +2842,30 @@ describe("buildGatewayCronService", () => {
           makeSentAnnounce("Script digest ready", "script-ok-1"),
         );
         await state.cron.run(announcedOutputScript.id, "force");
+
+        const dualStreamHeartbeatCommand = await addCommandJob(
+          state,
+          "dual-stream-heartbeat-command",
+          'process.stdout.write("HEARTBEAT_OK\\n"); process.stderr.write("HEARTBEAT_OK\\n");',
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "none" },
+          },
+        );
+        await state.cron.run(dualStreamHeartbeatCommand.id, "force");
+
+        const dualStreamReportCommand = await addCommandJob(
+          state,
+          "dual-stream-report-command",
+          'process.stdout.write("HEARTBEAT_OK\\n"); process.stderr.write("Backup completed\\n");',
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "none" },
+          },
+        );
+        await state.cron.run(dualStreamReportCommand.id, "force");
       },
       {
         broadcast: (event, payload, opts) => {
@@ -2857,7 +2881,7 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(16);
+    expect(finished).toHaveLength(18);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
@@ -2953,6 +2977,18 @@ describe("buildGatewayCronService", () => {
         hasOutput: true,
         effectiveAgentId: "main",
         replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
+      },
+    });
+    expect(finished[16]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(
+      (finished[16]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("hasOutput");
+    expect(finished[17]?.opts).toMatchObject({
+      cronNotification: {
+        hasOutput: true,
+        effectiveAgentId: "main",
       },
     });
   });

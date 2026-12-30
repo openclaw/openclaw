@@ -559,14 +559,17 @@ export function buildGatewayCronService(params: {
         "deliverySuppressionReason" in completion
           ? completion.deliverySuppressionReason
           : undefined;
-      const normalizedSummary = normalizeCronCompletionText(result.summary);
       const normalizedResultSummary = normalizeCronCompletionText(result.result?.summary);
+      const hasCommandOutput =
+        result.hasFinalOutput !== undefined
+          ? result.hasFinalOutput
+          : normalizeCronCompletionText(result.summary) !== undefined;
       const hasFinalOutput =
         result.status === "ok" &&
         !silent &&
         suppressionReason === undefined &&
         result.result?.outcome !== "no_change" &&
-        (normalizedSummary !== undefined || normalizedResultSummary !== undefined);
+        (hasCommandOutput || normalizedResultSummary !== undefined);
       return { ...result, ...completion, hasFinalOutput };
     },
     sendCronWebhook: async ({ job, event, abortSignal, onDeliveryState, assertCurrent }) => {

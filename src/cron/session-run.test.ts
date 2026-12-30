@@ -659,6 +659,21 @@ describe("scheduled session execution custody", () => {
         ],
       },
     },
+    {
+      label: "truncated quiet preview stays silent when summaryHasOutput is false",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+        summary: `\`\`\`\n${"\n".repeat(1995)}H`,
+        summaryHasOutput: false,
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: false,
+      },
+    },
   ])(
     "computes hasFinalOutput for $label without altering delivery status",
     async ({ outcome, expected }) => {

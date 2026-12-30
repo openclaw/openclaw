@@ -462,6 +462,37 @@ it.each<
 
 it.each([
   {
+    label: "heartbeat on both stdout and stderr keeps labeled summary while staying silent",
+    script: 'process.stdout.write("HEARTBEAT_OK\\n"); process.stderr.write("HEARTBEAT_OK\\n");',
+    expectedSummary: "stdout:\nHEARTBEAT_OK\n\nstderr:\nHEARTBEAT_OK",
+    expectedHasFinalOutput: false,
+  },
+  {
+    label: "heartbeat on stdout and NO_REPLY on stderr stays silent",
+    script: 'process.stdout.write("HEARTBEAT_OK\\n"); process.stderr.write("NO_REPLY\\n");',
+    expectedSummary: "stdout:\nHEARTBEAT_OK\n\n\nstderr:",
+    expectedHasFinalOutput: false,
+  },
+  {
+    label: "heartbeat on stdout with real stderr report stays eligible",
+    script: 'process.stdout.write("HEARTBEAT_OK\\n"); process.stderr.write("Backup complete\\n");',
+    expectedSummary: "stdout:\nHEARTBEAT_OK\n\nstderr:\nBackup complete",
+    expectedHasFinalOutput: true,
+  },
+])(
+  "classifies raw command streams before display labeling: $label",
+  async ({ script, expectedSummary, expectedHasFinalOutput }) => {
+    const result = await runNode(script, { timeoutSeconds: 5 }, 321);
+    expectOutcome(result, {
+      status: "ok",
+      summary: expectedSummary,
+      hasFinalOutput: expectedHasFinalOutput,
+    });
+  },
+);
+
+it.each([
+  {
     script: `
       if (process.platform === "linux") {
         require("node:child_process").spawn("sleep", ["20"], { stdio: "inherit" }).unref();
