@@ -184,19 +184,18 @@ function matchesStoredDeliveryRoute(
   if (!requested?.target?.to || stored.accountId !== requested.accountId) {
     return false;
   }
-  const storedThread = stringifyRouteThreadId(stored.thread?.id);
-  const encodedThread = storedThread
-    ? plugin?.messaging?.resolveDeliveryTarget?.({ conversationId: stored.target.to })?.threadId
-    : undefined;
+  const comparisonRoute = (to: string, threadId?: string | number) => {
+    const thread = stringifyRouteThreadId(threadId);
+    const encodedThread = thread
+      ? plugin?.messaging?.resolveDeliveryTarget?.({ conversationId: to })?.threadId
+      : undefined;
+    return { to, threadId: thread === encodedThread ? undefined : threadId, transport: true };
+  };
   return (
     deliveryRoutesShareConversation({
       channel,
-      left: {
-        to: stored.target.to,
-        threadId: storedThread === encodedThread ? undefined : stored.thread?.id,
-        transport: true,
-      },
-      right: { to: requested.target.to, threadId: requested.thread?.id, transport: true },
+      left: comparisonRoute(stored.target.to, stored.thread?.id),
+      right: comparisonRoute(requested.target.to, requested.thread?.id),
     }) ?? channelRoutesMatchExact({ left: stored, right: requested })
   );
 }

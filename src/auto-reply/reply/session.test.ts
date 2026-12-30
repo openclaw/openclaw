@@ -3016,7 +3016,9 @@ describe("initSessionState internal channel routing preservation", () => {
     const workBot = { telegram: { accounts: { work: { enabled: true } } } };
 
     async function seedTelegramTopic(accountId = "default", to = topic, storedThread = 3) {
-      const groupId = to === directTopic ? "-1001234567890:direct-topic:3" : identity.groupId;
+      const groupId = to.endsWith(":direct-topic:3")
+        ? "-1001234567890:direct-topic:3"
+        : identity.groupId;
       const key = `agent:main:telegram:group:${groupId}`;
       const storePath = await makeStorePath("webchat-rollover-");
       const lastActive = Date.now() - 48 * 60 * 60_000;
@@ -3092,6 +3094,18 @@ describe("initSessionState internal channel routing preservation", () => {
         storedAccount: "work",
       },
       { name: "an encoded Direct Messages topic", to: directTopic, storedTo: directTopic },
+      {
+        name: "an unprefixed Direct Messages address with a redundant thread",
+        to: "-1001234567890:direct-topic:3",
+        storedTo: directTopic,
+        threadId: 3,
+      },
+      {
+        name: "a prefixed Direct Messages address with a redundant thread",
+        to: directTopic,
+        storedTo: "-1001234567890:direct-topic:3",
+        threadId: 3,
+      },
       {
         name: "a Direct Messages topic without an account",
         to: directTopic,
@@ -3195,6 +3209,12 @@ describe("initSessionState internal channel routing preservation", () => {
         storedTo: directTopic,
         to: topic,
         accountId: "default",
+      },
+      {
+        name: "a Direct Messages topic with the same number as the saved forum topic",
+        to: "-1001234567890:direct-topic:3",
+        accountId: "default",
+        threadId: "3",
       },
       {
         name: "a conflicting Direct Messages thread",
