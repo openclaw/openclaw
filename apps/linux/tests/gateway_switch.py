@@ -552,15 +552,19 @@ class GatewaySwitchFixture(GatewayFixture):
 
         generic = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
         write_launcher(f"{binary.name} %u")
-        generated.write_text(old_entry)
-        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{launcher.name};\n")
-        expect_handler(launcher.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
-        expect_current_handler()
-        if preferences.exists() or attempted.exists():
-            raise RuntimeError("Repairing the missing first command attempted a default write")
+        secondary = applications / "secondary.desktop"
+        secondary.write_text(f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo %u\nMimeType={mime};\n")
+        for alternative in (secondary, launcher):
+            generated.write_text(old_entry)
+            cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{alternative.name};\n")
+            expect_handler(alternative.name)
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            expect_current_handler()
+            if preferences.exists() or attempted.exists():
+                raise RuntimeError("Repairing the missing first command attempted a default write")
+        secondary.unlink()
         record("restart restores cached link delivery without a query backend")
 
         preferences.write_bytes(single_default)

@@ -135,7 +135,7 @@ fn can_replace_version(saved: &str, running: &str, live: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn can_restore_after_legacy_write(
+fn can_replace_legacy_command(
     path: &Path,
     product: &str,
     running: Option<&str>,
@@ -147,8 +147,8 @@ fn can_restore_after_legacy_write(
         return running.map_or(!live, |version| can_replace_version(named, version, live));
     }
     if product_image(path, product) {
-        // A product-only name cannot date the older registrar's image.
-        // Prefer the recorded calendar build, checked separately below.
+        // A legacy product name carries no date. Only a calendar release
+        // may take over a live copy. Check any saved version separately.
         return !live || running.and_then(calendar_release_key).is_some();
     }
     // The package installs here. A missing user wrapper with the same
@@ -244,7 +244,7 @@ fn can_repair_target(
                 return false;
             };
             let live = state == PreviousTarget::RunnableImage;
-            if !can_restore_after_legacy_write(previous, product, image_version, live) {
+            if !can_replace_legacy_command(previous, product, image_version, live) {
                 return false;
             }
             let Some(path) = desktop_path(original) else {
@@ -290,7 +290,13 @@ fn can_repair_target(
         });
     }
     // An arbitrary filename can identify two different installations.
-    state == PreviousTarget::SameOrMissing || product_image(previous, product)
+    match state {
+        PreviousTarget::SameOrMissing => true,
+        PreviousTarget::DisabledImage => product_image(previous, product),
+        PreviousTarget::RunnableImage => {
+            can_replace_legacy_command(previous, product, image_version, true)
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -686,15 +692,13 @@ fn saved_registration(
             return Ok(repair);
         }
     }
-    // Without an XDG backend GIO skips missing commands. The local
-    // index can still establish which OpenClaw installation came first.
-    let package_fallback = xdg.is_empty()
-        && gio == package
-        && matches!(launcher, PackageLauncher::ForwardsUrl)
-        && cached_before(&user_apps, mime, generated, package).is_some();
-    let stale_target = installed
-        && gio != generated
-        && (package_fallback || (xdg == generated && !*installed_xdg));
+    // GIO skips missing commands. Without an XDG answer, the local
+    // index still orders implicit handlers after the saved choices above.
+    let cached_fallback = xdg.is_empty()
+        && !gio.is_empty()
+        && cached_before(&user_apps, mime, generated, gio).is_some();
+    let stale_target =
+        installed && gio != generated && (cached_fallback || (xdg == generated && !*installed_xdg));
     // Generic XDG scans desktop files without an index. GIO needs the
     // association indexed even if XDG already found the stock package.
     let unindexed_package =
@@ -1218,7 +1222,7 @@ mod tests {
         let current = "2026.12.23";
         let package = Path::new("/usr/bin/openclaw-desktop");
         let restore =
-            |path, version, live| can_restore_after_legacy_write(path, "OpenClaw", version, live);
+            |path, version, live| can_replace_legacy_command(path, "OpenClaw", version, live);
         assert!(restore(package, Some(current), false));
         assert!(!restore(package, Some(current), true));
         assert!(!restore(&wrapper, Some(current), false));
@@ -1385,6 +1389,7 @@ mod tests {
         let command = format!("\"{}\" %u", product.display());
         entry.set_string("Desktop Entry", "Exec", &command);
         let runnable = repair(&product, &target, "2026.12.23");
+        let local = repair(&product, &target, env!("CARGO_PKG_VERSION"));
         std::fs::set_permissions(&product, std::fs::Permissions::from_mode(0o600)).unwrap();
         let recover = repair(&product, &target, "2026.12.23");
         entry.remove_key("Desktop Entry", "Terminal").unwrap();
@@ -1392,7 +1397,7 @@ mod tests {
         std::fs::remove_file(&product).unwrap();
         std::fs::remove_dir(dir).unwrap();
         assert!(!disabled && !competing && moved);
-        assert!(runnable && recover && !edited);
+        assert!(runnable && !local && recover && !edited);
         assert!(!repair(&product, &target, "2026.12.23"));
         entry.set_boolean("Desktop Entry", "Terminal", false);
         assert!(repair(&product, &target, "2026.12.23"));
