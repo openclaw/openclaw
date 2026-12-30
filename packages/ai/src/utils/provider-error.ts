@@ -75,6 +75,9 @@ const REQUEST_ID_KEYS = new Set([
   "response_id",
 ]);
 
+// Runtimes put their own fields, such as the source position, on every Error.
+const RUNTIME_ERROR_KEYS = new Set(Reflect.ownKeys(new Error()));
+
 // Accept an error only if its message is all it says about the failure. Any
 // field not known to be neutral could name another cause, so it rejects.
 function readMessageOnlyErrorCodes(error: unknown, message: string): string[] | undefined {
@@ -94,11 +97,14 @@ function readMessageOnlyErrorCodes(error: unknown, message: string): string[] | 
       return false;
     }
     return Reflect.ownKeys(record).every((key) => {
+      if (record instanceof Error && RUNTIME_ERROR_KEYS.has(key)) {
+        return true;
+      }
       if (typeof key === "symbol") {
         return false;
       }
       const field = record[key];
-      if (field === undefined || field === null || (key === "stack" && record instanceof Error)) {
+      if (field === undefined || field === null) {
         return true;
       }
       if (ERROR_CONTAINER_KEYS.has(key)) {

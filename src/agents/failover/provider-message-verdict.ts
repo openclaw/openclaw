@@ -12,7 +12,8 @@ import {
 } from "./retry-evidence.js";
 import type { FailoverSignal, ProviderMessageVerdict } from "./signal.js";
 
-const EMBEDDED_HTTP_STATUS_RE = /(?:\b(?:http|status|code|error)\W{0,3}|\()[1-5]\d\d\b/i;
+const EMBEDDED_HTTP_STATUS_RE =
+  /(?:\b(?:http(?:\/\d(?:\.\d)?)?|status|code|error)\W{0,3}|\()[1-5]\d\d\b/i;
 
 function classifyTimeout(signal: FailoverSignal) {
   const classification = classifyFailoverSignalCore(signal);
