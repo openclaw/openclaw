@@ -10,6 +10,7 @@ import {
   hasLongWindowRateLimitEvidence,
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../agents/prepared-model-catalog.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
@@ -205,20 +206,21 @@ export function createSessionActivitySummaries(deps: {
     !isSubagentSessionKey(target.key) &&
     !isIncognitoSessionKey(target.key) &&
     readUtilityModelSetting(deps.getConfig(), target.agentId).kind !== "disabled";
+  const eligible = (target: ActivitySummaryTarget, entry?: SessionEntry): entry is SessionEntry =>
+    Boolean(
+      entry?.sessionId &&
+      canTrack(target) &&
+      !entry.initializationPending &&
+      !entry.incognito &&
+      !entry.heartbeatIsolatedBaseSessionKey &&
+      !readSessionListSelectionFacts(target.key, entry).isSubagent,
+    );
   const admit = (
     target: ActivitySummaryTarget,
     entry: SessionEntry | undefined,
     storePath = scope(target).storePath,
   ): Tracked | undefined => {
-    if (
-      !entry?.sessionId ||
-      !canTrack(target) ||
-      entry.initializationPending ||
-      entry.incognito ||
-      entry.heartbeatIsolatedBaseSessionKey ||
-      readSessionListSelectionFacts(target.key, entry).isSubagent ||
-      !prepareRoute(target.agentId, entry).ref
-    ) {
+    if (!eligible(target, entry) || !prepareRoute(target.agentId, entry).ref) {
       return undefined;
     }
     const key = activitySummaryScope(target);
@@ -655,12 +657,37 @@ export function createSessionActivitySummaries(deps: {
     }
   });
   const unsubscribeFacts = subscribeActivitySummaryEntryReceipts(states, drop);
-  const ensure = async (requested: ActivitySummaryTarget, entry: SessionEntry | undefined) => {
+  const ensure = async (
+    requested: ActivitySummaryTarget,
+    entry: SessionEntry | undefined,
+    runEnded = false,
+  ) => {
     const target = eventTarget(requested.key, requested.agentId)!;
     if (isCronSessionKey(target.key)) {
       return { state: "unavailable" as const };
     }
-    const state = admit(target, entry);
+    let state = admit(target, entry);
+    if (!state && eligible(target, entry)) {
+      const runtime = inPublishedSessionUtilityScope(() =>
+        getPublishedPreparedModelCatalogOwnerSnapshot({
+          config: deps.getConfig(),
+          agentId: target.agentId,
+        }),
+      );
+      const catalog = runtime?.readFullModelCatalog?.();
+      if (catalog?.authoritative === false && !catalog.refreshFailed) {
+        await inPublishedSessionUtilityScope(async () => runtime?.loadNativeModelCatalog?.()).catch(
+          logAdmissionFailure,
+        );
+        state = admit(target, entry);
+      }
+    }
+    if (runEnded) {
+      if (state) {
+        schedule(state);
+      }
+      return { state: state ? "updating" : "unavailable" } as const;
+    }
     const readView = await prepareSessionActivitySummaryView({
       ...target,
       cfg: deps.getConfig(),
@@ -668,12 +695,12 @@ export function createSessionActivitySummaries(deps: {
       storePath: scope(target).storePath,
       admitted: state !== undefined,
     });
-    const canSchedule = state && !isActive(state);
-    if (canSchedule && readView().state !== "current") {
-      schedule(state);
+    const schedulable = state && !isActive(state) ? state : undefined;
+    if (schedulable && readView().state !== "current") {
+      schedule(schedulable);
     }
     const view = readView();
-    return canSchedule && view.state === "stale" ? { ...view, state: "updating" as const } : view;
+    return schedulable && view.state === "stale" ? { ...view, state: "updating" as const } : view;
   };
   const trackAdmission = <T>(work: Promise<T>): Promise<T> => {
     admissions.add(work);
@@ -687,15 +714,10 @@ export function createSessionActivitySummaries(deps: {
       return;
     }
     const storePath = scope(target).storePath;
-    const consume = (entry: SessionEntry | undefined) => {
-      if (!runEnded) {
-        return trackAsyncWork(() => trackAdmission(ensure(target, entry))).catch(
-          logAdmissionFailure,
-        );
-      }
-      const state = admit(target, entry, storePath);
-      return state ? schedule(state) : undefined;
-    };
+    const consume = (entry: SessionEntry | undefined) =>
+      trackAsyncWork(() => trackAdmission(ensure(target, entry, runEnded))).catch(
+        logAdmissionFailure,
+      );
     const projection = deps.getSessionRowProjection?.();
     if (projection?.sharingRevision) {
       void consume(projection.sharingTarget(target)?.entry);
