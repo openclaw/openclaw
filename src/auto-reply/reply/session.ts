@@ -12,6 +12,8 @@ import { resetRegisteredAgentHarnessSessions } from "../../agents/harness/regist
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
+import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
+import { getChannelPlugin } from "../../channels/plugins/registry.js";
 import { resolveSessionParentSessionKey } from "../../channels/plugins/session-conversation.js";
 import { conversationIdentityFromSessionEntry } from "../../config/sessions/conversation-identity.js";
 import { conversationRouteContextFromMsgContext } from "../../config/sessions/conversation-route-context.js";
@@ -159,22 +161,32 @@ const log = createSubsystemLogger("session-init");
 export { resolveReplySessionPreprocessingState } from "./session-initialization-admission.js";
 
 function matchesStoredDeliveryRoute(
-  stored?: ChannelRouteRef,
-  requested?: ChannelRouteRef,
+  stored: ChannelRouteRef,
+  { cfg, ctx }: Pick<InitSessionStateParams, "cfg" | "ctx">,
 ): boolean {
-  if (
-    !stored?.channel ||
-    !stored.target?.to ||
-    !requested?.target?.to ||
-    stored.channel !== requested.channel ||
-    stored.accountId !== requested.accountId
-  ) {
+  const channel = normalizeOptionalLowercaseString(ctx.OriginatingChannel);
+  if (!channel || channel !== stored.channel || !stored.target?.to || !ctx.OriginatingTo) {
+    return false;
+  }
+  const accountId = normalizeOptionalString(ctx.AccountId);
+  const plugin = !accountId && stored.accountId ? getChannelPlugin(channel) : undefined;
+  const requested = normalizeChannelRouteTarget({
+    channel,
+    to: ctx.OriginatingTo,
+    accountId:
+      accountId ??
+      (plugin
+        ? resolveChannelDefaultAccountId({ plugin, cfg })
+        : resolveSessionDefaultAccountId({ cfg, channelRaw: channel })),
+    threadId: ctx.MessageThreadId,
+  });
+  if (!requested?.target?.to || stored.accountId !== requested.accountId) {
     return false;
   }
   return (
     deliveryRoutesShareConversation({
-      channel: stored.channel,
-      left: { to: stored.target.to, threadId: stored.thread?.id, transport: true },
+      channel,
+      left: { to: stored.target.to, threadId: stored.thread?.id },
       right: { to: requested.target.to, threadId: requested.thread?.id, transport: true },
     }) ?? channelRoutesMatchExact({ left: stored, right: requested })
   );
@@ -608,19 +620,7 @@ async function initSessionStateAttemptLocked(
   const requestsStoredRoute =
     storedRoute &&
     isInternalMessageChannel(ctx.Provider) &&
-    matchesStoredDeliveryRoute(
-      storedRoute,
-      normalizeChannelRouteTarget({
-        channel: originatingChannelRaw,
-        to: ctx.OriginatingTo,
-        accountId: resolveSessionDefaultAccountId({
-          cfg,
-          channelRaw: originatingChannelRaw,
-          accountIdRaw: ctx.AccountId,
-        }),
-        threadId: ctx.MessageThreadId,
-      }),
-    );
+    matchesStoredDeliveryRoute(storedRoute, { cfg, ctx });
   const retainedExternalEntry =
     storedRoute?.target?.to &&
     storedRoute.target.to !== sessionKey &&

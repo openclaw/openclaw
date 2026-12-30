@@ -3011,10 +3011,16 @@ describe("initSessionState internal channel routing preservation", () => {
     const topic = "telegram:-1001234567890:topic:3";
     const chat = "telegram:-1001234567890";
 
+    const directTopic = "telegram:-1001234567890:direct-topic:3";
+    const singleBot = { telegram: { accounts: { default: { enabled: true } } } };
+    const workBot = { telegram: { accounts: { work: { enabled: true } } } };
+
     async function seedTelegramTopic(accountId = "default", to = topic) {
+      const groupId = to === directTopic ? "-1001234567890:direct-topic:3" : identity.groupId;
+      const key = `agent:main:telegram:group:${groupId}`;
       const storePath = await makeStorePath("webchat-rollover-");
       const lastActive = Date.now() - 48 * 60 * 60_000;
-      await seedSession(storePath, sessionKey, {
+      await seedSession(storePath, key, {
         sessionId: "telegram-topic",
         updatedAt: lastActive,
         sessionStartedAt: lastActive,
@@ -3027,9 +3033,13 @@ describe("initSessionState internal channel routing preservation", () => {
         },
         origin: { provider: "telegram", surface: "telegram", chatType: "group" },
         ...identity,
+        groupId,
       });
-      const seeded = expectDefined(loadSessionEntry({ storePath, sessionKey }), "seeded session");
-      return { storePath, seeded };
+      const seeded = expectDefined(
+        loadSessionEntry({ storePath, sessionKey: key }),
+        "seeded session",
+      );
+      return { storePath, seeded, key, groupId };
     }
 
     it.each([
@@ -3062,6 +3072,7 @@ describe("initSessionState internal channel routing preservation", () => {
             pluginId: "telegram",
             plugin: {
               ...createChannelTestPluginBase({ id: "telegram", label: "Telegram" }),
+              config: telegramPlugin.config,
               messaging: telegramPlugin.messaging,
             },
             source: "test",
@@ -3072,30 +3083,51 @@ describe("initSessionState internal channel routing preservation", () => {
     }
 
     it.each([
+      { name: "the implicit default account", to: topic, implicit: true, channels: singleBot },
+      {
+        name: "the only named account",
+        to: topic,
+        implicit: true,
+        channels: workBot,
+        storedAccount: "work",
+      },
+      { name: "an encoded Direct Messages topic", to: directTopic, storedTo: directTopic },
+      {
+        name: "a Direct Messages topic without an account",
+        to: directTopic,
+        storedTo: directTopic,
+        implicit: true,
+        channels: singleBot,
+      },
       { name: "an explicit thread", to: topic, threadId: 3 },
       { name: "only the topic address", to: topic, threadId: undefined },
       { name: "the chat and a separate thread", to: chat, threadId: 3 },
     ])(
       "keeps group details when webchat targets the topic using $name",
-      async ({ to, threadId }) => {
+      async ({ to, threadId, implicit, channels, storedAccount, storedTo }) => {
         await registerTelegram();
-        const { storePath, seeded } = await seedTelegramTopic();
+        const { storePath, seeded, key, groupId } = await seedTelegramTopic(
+          storedAccount,
+          storedTo,
+        );
         const result = await initSessionState({
           ctx: {
             ...webchatTurn,
+            SessionKey: key,
             Body: "/reset",
             OriginatingChannel: "telegram",
             OriginatingTo: to,
-            AccountId: "default",
+            AccountId: implicit ? undefined : "default",
             MessageThreadId: threadId,
             ExplicitDeliverRoute: true,
           },
-          cfg: { session: { store: storePath } },
+          cfg: { channels, session: { store: storePath } },
         });
 
         expect(result.isNewSession).toBe(true);
-        expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject({
+        expect(loadSessionEntry({ storePath, sessionKey: key })).toMatchObject({
           ...identity,
+          groupId,
           delivery: seeded.delivery,
         });
       },
@@ -3125,6 +3157,20 @@ describe("initSessionState internal channel routing preservation", () => {
     });
 
     it.each([
+      { name: "a different implicit account", to: topic, channels: workBot },
+      {
+        name: "a forum topic with the same number",
+        storedTo: directTopic,
+        to: topic,
+        accountId: "default",
+      },
+      {
+        name: "a conflicting Direct Messages thread",
+        storedTo: directTopic,
+        to: directTopic,
+        accountId: "default",
+        threadId: "8",
+      },
       { name: "another chat", to: "telegram:-1009876543210" },
       {
         name: "the bare chat without its stored thread",
@@ -3148,12 +3194,13 @@ describe("initSessionState internal channel routing preservation", () => {
       },
     ])(
       "does not mix in the old route when a reset names $name",
-      async ({ to, accountId, threadId, storedTo }) => {
+      async ({ to, accountId, threadId, storedTo, channels }) => {
         await registerTelegram();
-        const { storePath } = await seedTelegramTopic("default", storedTo);
+        const { storePath, key } = await seedTelegramTopic("default", storedTo);
         await initSessionState({
           ctx: {
             ...webchatTurn,
+            SessionKey: key,
             Body: "/reset",
             OriginatingChannel: "telegram",
             OriginatingTo: to,
@@ -3161,10 +3208,13 @@ describe("initSessionState internal channel routing preservation", () => {
             MessageThreadId: threadId,
             ExplicitDeliverRoute: true,
           },
-          cfg: { session: { store: storePath } },
+          cfg: { channels, session: { store: storePath } },
         });
 
-        const stored = expectDefined(loadSessionEntry({ storePath, sessionKey }), "reset session");
+        const stored = expectDefined(
+          loadSessionEntry({ storePath, sessionKey: key }),
+          "reset session",
+        );
         const context = stored.delivery?.kind === "external" ? stored.delivery.context : undefined;
         expect(context?.to).toBe(to);
         expect(context?.accountId).toBe(accountId);
