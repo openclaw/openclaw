@@ -2,6 +2,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import type { AssistantMessage, AssistantMessageEvent, Model } from "openclaw/plugin-sdk/llm";
+import { providerRequestObservation } from "openclaw/plugin-sdk/provider-stream-shared";
 import { withProviderAcceptanceObserver } from "openclaw/plugin-sdk/provider-transport-runtime";
 import type { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { createRequireRecord, makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
@@ -363,6 +364,37 @@ const collectEvents = async (params: Parameters<typeof openStream>[0] = {}) =>
   Array.fromAsync(await openStream(params));
 const collectManaged = async (params: Parameters<typeof openManaged>[0]) =>
   Array.fromAsync(await openManaged(params));
+
+it("uses only guarded dispatch to report the last Ollama destination", async () => {
+  const onDispatch = vi.fn();
+  const onEndpoint = vi.fn();
+  const onResponse = vi.fn();
+  const finalUrl = "https://inference.example.test/api/chat";
+  guardedFetch.mockImplementationOnce(async (request: GuardedFetchCall) => {
+    request.onDispatch?.("https://router.example.test");
+    request.onResponse?.(302);
+    request.onDispatch?.("https://inference.example.test");
+    request.onResponse?.(200);
+    return {
+      response: new Response(ndjson({ content: "kept" }, { done: true }) + "\n"),
+      finalUrl,
+      release: async () => {},
+    };
+  });
+  const stream = await openStream({
+    baseUrl: "https://router.example.test",
+    options: providerRequestObservation.attach({ onResponse }, { onDispatch, onEndpoint }),
+  });
+  const events = await Array.fromAsync(stream);
+  expect(events.at(-1)?.type).toBe("done");
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: "kept" }]);
+  expect(onResponse).toHaveBeenCalledOnce();
+  expect(onDispatch.mock.calls).toEqual([
+    ["https://router.example.test"],
+    ["https://inference.example.test"],
+  ]);
+  expect(onEndpoint).not.toHaveBeenCalled();
+});
 
 it("attributes only a pre-header refusal by the original unmanaged local daemon", async () => {
   const url = "http://127.0.0.1:12001";

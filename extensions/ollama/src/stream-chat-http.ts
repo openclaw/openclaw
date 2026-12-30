@@ -9,7 +9,7 @@ export async function openOllamaChatResponse(params: {
   body: string;
   exactModel: string;
   shortcutModel: string;
-  onResponse: (response: Response, finalUrl: string) => Promise<void>;
+  onResponse: (response: Response) => Promise<void>;
 }) {
   let body = params.body;
   let shortcut = params.shortcutModel !== params.exactModel ? params.shortcutModel : undefined;
@@ -20,7 +20,7 @@ export async function openOllamaChatResponse(params: {
     });
     try {
       const { response } = result;
-      await params.onResponse(response, result.finalUrl);
+      await params.onResponse(response);
       if (response.ok) {
         return result;
       }

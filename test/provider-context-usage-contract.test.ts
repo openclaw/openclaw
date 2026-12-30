@@ -61,6 +61,7 @@ import {
   waitForDiagnosticEventsDrained,
 } from "../src/infra/diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../src/infra/diagnostic-trace-context.js";
+import { fetchWithSsrFGuard, type GuardedFetchOptions } from "../src/infra/net/fetch-guard.js";
 
 const upstream = vi.hoisted(() => ({
   fetch: vi.fn<typeof fetch>(),
@@ -611,10 +612,11 @@ async function expectRequestAddress(
       },
     });
     const stream = await call(target, context);
-    await stream.result();
+    const result = await stream.result();
     await waitForDiagnosticEventsDrained();
 
     expect(addresses).toEqual([expected]);
+    return result;
   } finally {
     unsubscribe();
     setDiagnosticsEnabledForProcess(enabled);
@@ -636,42 +638,84 @@ it.each([
   expect(send).toHaveBeenCalledOnce();
 });
 
+function ollamaAnswer(id: string) {
+  return Response.json({
+    model: id,
+    message: { role: "assistant", content: "ok" },
+    done: true,
+    done_reason: "stop",
+  });
+}
+
+it.each([true, false])(
+  "attributes only dispatched Ollama redirects with the provider policy (allowed=%s)",
+  async (allowed) => {
+    const target = {
+      ...model("ollama", "ollama-fast", "fixture"),
+      baseUrl: "https://initial.example.test",
+    };
+    const location = allowed
+      ? "https://initial.example.test:8443/answer"
+      : "https://other.example.test/answer";
+    const fetchImpl = vi
+      .fn<NonNullable<GuardedFetchOptions["fetchImpl"]>>()
+      .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location } }))
+      .mockResolvedValueOnce(ollamaAnswer(target.id));
+    upstream.guardedFetch.mockImplementationOnce((request: GuardedFetchOptions) =>
+      fetchWithSsrFGuard({
+        ...request,
+        fetchImpl,
+        lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+      }),
+    );
+    const result = await expectRequestAddress(
+      target,
+      createOllamaStreamFn(target.baseUrl),
+      "initial.example.test",
+    );
+    expect(result.stopReason).toBe(allowed ? "stop" : "error");
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      target.baseUrl + "/api/chat",
+      ...(allowed ? [location] : []),
+    ]);
+  },
+);
+
 it.each([false, true])(
-  "attributes a redirected Ollama request to the final response host (retry=%s)",
+  "attributes simulated Ollama dispatches to the final response host (retry=%s)",
   async (retry) => {
     const target = {
       ...model("ollama", "ollama-fast", "ollama/qwen2.5:0.5b"),
       baseUrl: "https://initial.example.test",
     };
-    if (retry) {
-      upstream.guardedFetch.mockResolvedValueOnce({
-        response: Response.json(
-          { error: "model 'ollama/qwen2.5:0.5b' not found" },
-          { status: 404 },
-        ),
-        finalUrl: "https://fallback.example.test/api/chat",
+    const initial = target.baseUrl + "/api/chat";
+    const redirected = retry
+      ? "https://fallback.example.test/api/chat"
+      : "https://answer.example.test:8443/api/chat?route=private";
+    const hops: string[] = [];
+    upstream.guardedFetch.mockImplementation(async ({ url, onDispatch }: GuardedFetchOptions) => {
+      const first = hops.length === 0;
+      const finalUrl = first ? redirected : url;
+      for (const hop of first ? [url, redirected] : [url]) {
+        hops.push(hop);
+        onDispatch?.(new URL(hop).origin);
+      }
+      return {
+        response:
+          retry && first
+            ? Response.json({ error: "model 'ollama/qwen2.5:0.5b' not found" }, { status: 404 })
+            : ollamaAnswer(target.id),
+        finalUrl,
         release: async () => {},
-      });
-    }
-    upstream.guardedFetch.mockResolvedValue({
-      response: new Response(
-        JSON.stringify({
-          model: target.id,
-          message: { role: "assistant", content: "ok" },
-          done: true,
-          done_reason: "stop",
-        }),
-      ),
-      finalUrl: retry
-        ? "https://initial.example.test/api/chat"
-        : "https://answer.example.test:8443/api/chat?route=private",
-      release: async () => {},
+      };
     });
-    await expectRequestAddress(
+    const result = await expectRequestAddress(
       target,
       createOllamaStreamFn(target.baseUrl),
       retry ? "initial.example.test" : "answer.example.test",
     );
+    expect(result.content).toMatchObject([{ type: "text", text: "ok" }]);
+    expect(hops).toEqual(retry ? [initial, redirected, initial] : [initial, redirected]);
   },
 );
 

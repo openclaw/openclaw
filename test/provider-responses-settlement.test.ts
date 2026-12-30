@@ -3646,15 +3646,7 @@ it.each(
     );
     expect(await exportedTiming()).toEqual({
       first: textOnly ? 80 : accepted && !seed ? 60 : undefined,
-      generation: textOnly
-        ? resultOnly
-          ? 0
-          : 20
-        : accepted && !seed
-          ? resultOnly
-            ? 0
-            : 40
-          : undefined,
+      generation: textOnly ? 20 : accepted && !seed ? 40 : undefined,
       bound: accepted && seed ? 60 : undefined,
     });
   },
@@ -4047,7 +4039,7 @@ it.each(
   expect(await exportedTiming()).toEqual({
     first,
     bound: interrupted || (accepted && source !== "live") ? 60 : undefined,
-    generation: first === undefined ? undefined : (ending.startsWith("result") ? 80 : 100) - first,
+    generation: first === undefined || ending.startsWith("result") ? undefined : 100 - first,
   });
 });
 
@@ -4393,10 +4385,7 @@ it.each(
                 : 80;
     expect(await exportedTiming()).toEqual({
       first,
-      generation:
-        first === undefined
-          ? undefined
-          : (resultOnly && mode !== "late revised" ? (backdated ? 90 : 80) : 100) - first,
+      generation: first === undefined ? undefined : 100 - first,
       bound: snapshot ? 40 : heldText ? 80 : mode === "seed retained" ? 60 : undefined,
     });
   },
@@ -9222,8 +9211,7 @@ it.each(
   expect(await exportedTiming()).toEqual({
     first,
     bound: competing ? 40 : older || endOnly || mode === "buffered" ? 60 : undefined,
-    generation:
-      first === undefined ? undefined : (tied ? 60 : mode === "result only" ? 70 : 100) - first,
+    generation: first === undefined ? undefined : (tied ? 60 : 100) - first,
   });
 });
 

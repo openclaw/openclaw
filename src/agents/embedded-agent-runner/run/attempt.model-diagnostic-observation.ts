@@ -73,7 +73,7 @@ type ModelCallObservationState = {
   responseStatus?: number;
   responseStreamBytes: number;
   lastProviderActivityAtMs?: number;
-  lastStreamActivityAtMs?: number;
+  producerStopAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
   firstOutput?: OutputArrival;
@@ -84,7 +84,7 @@ type ModelCallObservationState = {
   previews?: ModelToolPreviews;
   resultObserved?: boolean;
   terminalBoundMs?: number;
-  completionTerminal?: { output: unknown; elapsed: number; endedAt?: number };
+  completionTerminal?: { output: unknown; elapsed: number };
   pendingTools?: Array<
     OutputArrival & {
       acceptance: { confirmed?: boolean };
@@ -472,11 +472,18 @@ function observeModelResponse(
       ? timing.snapshotAt
       : undefined;
   if (kind === "chunk" && !state.terminalEventEmitted) {
-    const arrival = timing?.last ?? now;
-    state.lastStreamActivityAtMs =
-      isRecord(value) && value.type === "done"
-        ? arrival
-        : Math.max(state.lastStreamActivityAtMs ?? startedAt, arrival);
+    if (
+      observeTiming &&
+      isRecord(value) &&
+      value.type === "done" &&
+      isRecord(value.message) &&
+      isSuccessfulModelStop(value.message.stopReason)
+    ) {
+      state.producerStopAtMs = timing?.last ?? (isolated ? undefined : now);
+      if (isolated && modelCallResultOutput(value.message, deferredTools)) {
+        state.completionTerminal = { output: value.message, elapsed };
+      }
+    }
     state.delivery++;
     if (
       timing?.pendingSnapshotAt !== undefined &&
@@ -546,19 +553,7 @@ function observeModelResponse(
           delivery: state.delivery,
         });
       }
-    } else if (isolated && isRecord(value) && (value.type === "done" || value.type === "error")) {
-      if (
-        value.type === "done" &&
-        isRecord(value.message) &&
-        isSuccessfulModelStop(value.message.stopReason)
-      ) {
-        state.completionTerminal = {
-          output: modelCallResultOutput(value.message, deferredTools) ? value.message : undefined,
-          elapsed,
-          endedAt: timing?.last,
-        };
-      }
-    } else {
+    } else if (!isolated || !isRecord(value) || (value.type !== "done" && value.type !== "error")) {
       observeOutputMessageContent(state, value, elapsed, observeTiming, deferredTools);
     }
   } else {
@@ -888,9 +883,7 @@ export function createModelObserver(params: {
       }
       const first = selected?.buffered ? undefined : selected?.elapsed;
       const upperBound = selected?.buffered ? selected.elapsed : undefined;
-      const endedAt = request.onCompletionChunk
-        ? (request.completionEndAt ?? state.completionTerminal?.endedAt)
-        : (state.lastStreamActivityAtMs ?? startedAt);
+      const endedAt = state.producerStopAtMs ?? request.completionEndAt;
       return {
         ...(first !== undefined ? { timeToFirstTokenMs: first } : {}),
         ...(first !== undefined && settled && endedAt !== undefined

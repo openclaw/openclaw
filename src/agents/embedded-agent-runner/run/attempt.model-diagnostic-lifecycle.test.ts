@@ -426,6 +426,65 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each(["done", "end", "recovered", "missing"] as const)(
+    "uses confirmed registered chat stop: %s",
+    async (mode) => {
+      const start = 1_800_000_000_000;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      const model = responsesModel();
+      const runtime = createNodeLlmRuntime();
+      const message = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "text", text: "kept" }],
+      });
+      const provide = () => {
+        const producer = createAssistantMessageEventStream();
+        clock.mockReturnValue(start + 60);
+        producer.push({ type: "text_delta", contentIndex: 0, delta: "kept" });
+        clock.mockReturnValue(start + 100);
+        if (mode === "done") {
+          producer.push({ type: "done", reason: "stop", message });
+        } else if (mode === "end") {
+          producer.end(message);
+        } else {
+          producer.end(
+            mode === "recovered"
+              ? { ...message, stopReason: "error", errorMessage: "recovered" }
+              : undefined,
+          );
+        }
+        producer.result = async () => {
+          clock.mockReturnValue(start + 750);
+          return message;
+        };
+        return producer;
+      };
+      runtime.registry.registerApiProvider({
+        api: model.api,
+        stream: provide,
+        streamSimple: provide,
+      });
+      const calls = await collect(async () => {
+        const stream = await wrap(() => runtime.streamSimple(model, { messages: [] }))(model, {
+          messages: [],
+        });
+        const events = await collectStream(stream);
+        expect(events[0]).toMatchObject({ type: "text_delta", delta: "kept" });
+        expect(await stream.result()).toBe(message);
+      });
+      expect(calls[1]).toMatchObject({
+        type: "model.call.completed",
+        timeToFirstTokenMs: 60,
+        durationMs: 750,
+      });
+      if (mode === "done" || mode === "end") {
+        expect(calls[1]).toHaveProperty("generationDurationMs", 40);
+      } else {
+        expect(calls[1]).not.toHaveProperty("generationDurationMs");
+      }
+    },
+  );
+
   it.each([
     { type: "text_delta", terminal: true },
     { type: "thinking_delta", terminal: true },
@@ -494,12 +553,16 @@ describe("model diagnostic lifecycle", () => {
         durationMs: terminal ? 150 : 140,
         timeToFirstByteMs: 20,
         timeToFirstTokenMs: 60,
-        generationDurationMs: terminal ? 40 : 30,
         retryEvents: [
           { kind: "backoff", timestamp: 1_800_000_000_000, delayMs: 15 },
           { kind: "retry", timestamp: 1_800_000_000_015, status: 429 },
         ],
       });
+      if (terminal) {
+        expect(events[1]).toHaveProperty("generationDurationMs", 40);
+      } else {
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      }
     },
   );
 

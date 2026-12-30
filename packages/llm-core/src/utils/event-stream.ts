@@ -975,6 +975,10 @@ export function getEventStreamCompletion(stream: object): Promise<unknown> | und
   return eventStreamCompletions.get(stream)?.result;
 }
 
+export function getEventStreamEndTime(stream: object) {
+  return eventStreamCompletions.get(stream)?.endedAt;
+}
+
 export function observeCompletionStream(
   stream: object,
   observe: (event: AssistantMessageEvent) => void,

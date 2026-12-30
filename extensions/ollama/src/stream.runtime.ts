@@ -594,10 +594,8 @@ function createRawOllamaStreamFn(
           body: serializedBody,
           exactModel,
           shortcutModel: normalizeOllamaWireModelId(model.id, model.provider),
-          onResponse: (received, finalUrl) => {
-            requestObservation?.onEndpoint?.(finalUrl || chatUrl);
-            return notifyProviderHttpResponse({ options, response: received, model });
-          },
+          onResponse: (received) =>
+            notifyProviderHttpResponse({ options, response: received, model }),
         }).catch((error: unknown) => {
           localServiceLease?.release();
           if (
