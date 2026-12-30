@@ -327,17 +327,21 @@ class GatewaySwitchFixture(GatewayFixture):
         offline.write_text(
             f"[Desktop Entry]\nType=Application\nName=Offline Router\nExec=/missing/router %u\nMimeType={mime};\n"
         )
-        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{offline.name};{generated.name};\n")
-        if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
-            raise RuntimeError("The stale handler did not take precedence in the test cache")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
-        expect_current_handler()
-        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("Repair left XDG pointing at a missing first handler")
-        if offline.name not in cache.read_text():
-            raise RuntimeError("Repair dropped the offline router")
+        for indexed in (True, False):
+            if not indexed:
+                generated.unlink()
+            tail = f"{generated.name};" if indexed else ""
+            cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{offline.name};{tail}\n")
+            if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
+                raise RuntimeError("The stale handler did not take precedence in the test cache")
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            expect_current_handler()
+            if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("Repair left XDG pointing at a missing first handler")
+            if offline.name not in cache.read_text():
+                raise RuntimeError("Repair dropped the offline router")
         offline.unlink()
         record("restart repairs a stale first handler without persisting a default")
         preferences.write_text(f"[Default Applications]\n{mime}=\n")
@@ -561,15 +565,28 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_handler(router.name)
         if preferences.exists() or desktop.read_bytes() != single_default or attempted.exists():
             raise RuntimeError("Restoring the LXQt selection changed a saved preference")
-        desktop.rename(preferences)
-        router.unlink()
+        desktop.unlink()
         command.unlink()
         os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
         record("restart leaves the shared index in order when all routers are offline")
 
         # Without a query backend GIO can skip an offline router and
-        # land on the obsolete package, even with our handler indexed.
-        preferences.unlink()
+        # land on a legacy package in either the system or user index.
+        generated.write_text(old_entry)
+        cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        command.symlink_to("/usr/bin/echo")
+        expect_handler(router.name)
+        if preferences.exists() or attempted.exists():
+            raise RuntimeError("Indexing beside a system package attempted a default write")
+        command.unlink()
+        router.unlink()
+        record("restart restores the shared router ahead of a legacy system package")
+
         local_package = launcher.rename(applications / launcher.name)
         cache.write_text(f"[MIME Cache]\n{mime}=offline.desktop;{launcher.name};{generated.name};\n")
         expect_handler(launcher.name)

@@ -371,7 +371,7 @@ enum Registration {
     Keep,
     Selected,
     Repair,
-    Reindex { restore_order: bool },
+    RecoverXdg,
 }
 
 #[cfg(target_os = "linux")]
@@ -556,14 +556,10 @@ fn saved_registration(
     // local index still orders implicit handlers after saved choices.
     let user_apps = glib::user_data_dir().join("applications");
     let no_xdg = xdg.is_empty() || stale_index;
-    // With no GIO winner, newly discovered programs still rank behind an
-    // existing cached handler when its command returns.
     let cached_fallback = no_xdg && cached_before(&user_apps, mime, generated, gio).is_some();
     let repair = if stale_index {
         others.retain(|id| *id != xdg);
-        Registration::Reindex {
-            restore_order: gio == generated || cached_fallback,
-        }
+        Registration::RecoverXdg
     } else {
         Registration::Repair
     };
@@ -697,6 +693,23 @@ fn saved_registration(
 }
 
 #[cfg(target_os = "linux")]
+fn xdg_default(mime: &str) -> Result<String, String> {
+    let output = Command::new("xdg-mime")
+        .args(["query", "default", mime])
+        .output()
+        .map_err(|err| format!("xdg-mime query failed: {err}"))?;
+    let id = std::str::from_utf8(&output.stdout)
+        .map_err(|err| format!("Invalid desktop handler: {err}"))?
+        .trim();
+    // Some xdg-utils versions exit with 4 when no handler exists.
+    let unassigned = output.status.code() == Some(4) && id.is_empty() && output.stderr.is_empty();
+    if !output.status.success() && !unassigned {
+        return Err(format!("xdg-mime query failed: {}", output.status));
+    }
+    Ok(id.to_owned())
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn register_linux(
     app: &tauri::AppHandle,
     scheme: &str,
@@ -707,23 +720,7 @@ pub(crate) fn register_linux(
     // Tauri sets the default unconditionally. Its is_registered() cannot
     // distinguish an unassigned scheme from another app's selection.
     let mime = format!("x-scheme-handler/{scheme}");
-    let lookup = || -> Result<String, String> {
-        let output = Command::new("xdg-mime")
-            .args(["query", "default", &mime])
-            .output()
-            .map_err(|err| format!("xdg-mime query failed: {err}"))?;
-        let id = std::str::from_utf8(&output.stdout)
-            .map_err(|err| format!("Invalid desktop handler: {err}"))?
-            .trim();
-        // Some xdg-utils versions exit with 4 when no handler exists.
-        let unassigned =
-            output.status.code() == Some(4) && id.is_empty() && output.stderr.is_empty();
-        if !output.status.success() && !unassigned {
-            return Err(format!("xdg-mime query failed: {}", output.status));
-        }
-        Ok(id.to_owned())
-    };
-    let default = lookup().unwrap_or_else(|error| {
+    let default = xdg_default(&mime).unwrap_or_else(|error| {
         eprintln!("Deep-link lookup unavailable: {error}");
         String::new()
     });
@@ -908,36 +905,27 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    let refresh = !cached || matches!(action, Registration::Reindex { .. });
+    let refresh = !cached || matches!(action, Registration::RecoverXdg);
     if refresh {
         refresh_association(&applications, &mime, &generated)?;
     }
     let implicit_package = drops_url && !matches!(action, Registration::Selected);
     let old_package_wins = implicit_package && current_id.as_deref() == Some(launcher.as_str());
     let promote_to = match action {
-        Registration::Reindex {
-            restore_order: true,
-        } if cached => Some(0),
-        _ if refresh && !prior_order.is_empty() && !old_package_wins => {
-            // Desktop-specific choices share one index. Preserve its order
-            // even when every predecessor is offline and GIO found none.
+        // Generic xdg-open tries only the first cached ID. An offline
+        // first entry blocks delivery even if GIO can skip it.
+        Registration::RecoverXdg => Some(0),
+        _ if refresh && !prior_order.is_empty() => {
+            // A legacy package can win from the system index. Only its
+            // own slot in the user index can displace earlier routers.
             let rebuilt = cached_handlers(&applications, &mime).unwrap_or_default();
             Some(
                 prior_order
                     .iter()
-                    .take_while(|id| *id != &generated)
+                    .take_while(|id| *id != &generated && !(old_package_wins && *id == &launcher))
                     .filter(|id| rebuilt.contains(id))
                     .count(),
             )
-        }
-        Registration::Reindex { .. } => {
-            // Generic XDG can hit another offline entry after a refresh.
-            let winner = lookup()?;
-            (winner != generated
-                && !winner.is_empty()
-                && cache_position(&applications, &mime, &winner).is_some()
-                && !installed_handler(&winner))
-            .then_some(0)
         }
         _ => None,
     };
