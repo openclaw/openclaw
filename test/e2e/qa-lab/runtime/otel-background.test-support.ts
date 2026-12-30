@@ -1,5 +1,7 @@
 import { observeIsolatedCompletionUsage } from "../../../../src/agents/isolated-completion-diagnostics.js";
 import { runUtilityCompletion } from "../../../../src/agents/utility-completion.js";
+import { finalizeInboundContext } from "../../../../src/auto-reply/reply/inbound-context.js";
+import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
 import {
   emitInternalDiagnosticEvent,
   emitTrustedDiagnosticEvent,
@@ -15,6 +17,8 @@ import {
 import { runWithExportedDiagnosticTraceContext } from "../../../../src/infra/diagnostic-trace-propagation.js";
 import { deliverOutboundPayloadsCore } from "../../../../src/infra/outbound/deliver-core.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../../../../src/infra/outbound/prepared-batch.js";
+import { logMessageDispatchStarted } from "../../../../src/logging/diagnostic.js";
+import { createDiagnosticMessageLifecycle } from "../../../../src/logging/message-lifecycle.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -114,23 +118,62 @@ export function sendOtelCronAnnouncement() {
   );
 }
 
-async function deliverAnnouncement(trace: DiagnosticTraceContext) {
+export async function sendOtelChannelReply(
+  channel: "telegram" | "discord" | "slack" | "imessage",
+  phase: "early" | "late" | "resolver" | "untracked",
+) {
+  const sessionKey = `agent:main:${channel}:direct:test`;
+  await runPreparedChannelTurn({
+    channel,
+    routeSessionKey: sessionKey,
+    storePath: ":memory:",
+    ctxPayload: finalizeInboundContext({ SessionKey: sessionKey, Provider: channel }),
+    recordInboundSession: async () => {},
+    runDispatch: async () => {
+      const lifecycle = createDiagnosticMessageLifecycle({
+        enabled: phase !== "untracked",
+        channel,
+        sessionKey,
+        source: "dispatch",
+        trackSessionState: true,
+      });
+      lifecycle.markProcessing();
+      if (phase === "resolver") {
+        logMessageDispatchStarted({ channel, sessionKey, source: "replyResolver" });
+      }
+      if (phase === "early") {
+        await deliverTestPayload(channel);
+        await waitForDiagnosticEventsDrained();
+      }
+      lifecycle.markProcessed("completed");
+      lifecycle.markIdle();
+      if (phase !== "early") {
+        await deliverTestPayload(channel);
+      }
+      return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+    },
+  });
+  await waitForDiagnosticEventsDrained();
+}
+
+function deliverAnnouncement(trace: DiagnosticTraceContext) {
+  return runWithExportedDiagnosticTraceContext(trace, () => deliverTestPayload("matrix"));
+}
+
+async function deliverTestPayload(id: string) {
   const prior = captureActivePluginRegistrySnapshot();
-  const id = "matrix";
   const outbound = createDirectOutboundTestAdapter({ channel: id });
   const plugin = createOutboundTestPlugin({ id, outbound });
   const payloads = [{ text: "Synthetic report" }];
   try {
     setActivePluginRegistry(createTestRegistry([{ pluginId: id, source: "test", plugin }]));
-    return await runWithExportedDiagnosticTraceContext(trace, () =>
-      deliverOutboundPayloadsCore({
-        cfg: {},
-        channel: id,
-        to: "!room:example.test",
-        payloads,
-        preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
-      }),
-    );
+    return await deliverOutboundPayloadsCore({
+      cfg: {},
+      channel: id,
+      to: "!room:example.test",
+      payloads,
+      preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
+    });
   } finally {
     restoreActivePluginRegistrySnapshot(prior);
   }

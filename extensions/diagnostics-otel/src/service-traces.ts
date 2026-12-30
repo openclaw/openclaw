@@ -177,20 +177,6 @@ export function createDiagnosticsTraceRuntime(
     const http = exportedSpanContextForDiagnosticTraceContext(request);
     return http ? trace.setSpanContext(ROOT_CONTEXT, http) : null;
   };
-  const internalOrTrustedParentContext = (
-    evt: DiagnosticEventPayload,
-    metadata: DiagnosticEventMetadata,
-  ) => {
-    const traceContext = internalOrTrustedTraceContext(evt, metadata);
-    const parentSpanId = traceContext?.parentSpanId ?? traceContext?.spanId;
-    if (!traceContext || !parentSpanId) {
-      return undefined;
-    }
-    return contextForTraceContext({
-      ...traceContext,
-      spanId: parentSpanId,
-    });
-  };
   const internalOrTrustedExplicitParentContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -267,7 +253,7 @@ export function createDiagnosticsTraceRuntime(
     if (parent === null) {
       return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
     }
-    return parent ?? internalOrTrustedParentContext(evt, metadata);
+    return parent ?? (internalOrTrustedTraceContext(evt, metadata)?.spanId ? null : undefined);
   };
   const trackInternalOrTrustedSpan = (
     evt: DiagnosticEventPayload,

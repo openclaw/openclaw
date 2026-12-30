@@ -37,6 +37,7 @@ import {
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
   runOtelObserverCompletion,
+  sendOtelChannelReply,
   sendOtelCronAnnouncement,
 } from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
 import {
@@ -775,6 +776,53 @@ test("exports independent observer roots and a cron announcement under its ended
       expect.objectContaining({ traceId: processed?.traceId, parentSpanId: processed?.spanId }),
     ]),
   );
+});
+
+test("links channel deliveries to their exported turn or marks a missing parent", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+  });
+  const cases = [
+    ["telegram", "early"],
+    ["discord", "late"],
+    ["slack", "resolver"],
+    ["imessage", "untracked"],
+  ] as const;
+  for (const [channel, phase] of cases) {
+    await sendOtelChannelReply(channel, phase);
+  }
+  await service.stop?.(ctx);
+
+  for (const [channel, phase] of cases) {
+    const spans = receiver.capturedSpans.filter(
+      (s) => s.attributes["openclaw.channel"] === channel,
+    );
+    const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
+    const messages = spans.filter((s) => s.name === "openclaw.message.processed");
+    if (phase === "untracked") {
+      expect(messages).toHaveLength(0);
+      expect
+        .soft(deliveries, channel)
+        .toMatchObject([{ parent: false, attributes: { "openclaw.parent_missing": true } }]);
+    } else {
+      expect(messages).toHaveLength(1);
+      const [message] = messages;
+      expect
+        .soft(deliveries, channel)
+        .toMatchObject([
+          { parent: true, traceId: message?.traceId, parentSpanId: message?.spanId },
+        ]);
+      expect(deliveries[0]?.attributes["openclaw.parent_missing"]).toBeUndefined();
+      if (phase === "resolver") {
+        expect(message?.attributes["openclaw.source"]).toBe("replyResolver");
+      }
+    }
+  }
 });
 
 test("exports cache-write TTL facts without duplicate generic usage", async () => {
