@@ -9634,10 +9634,12 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
 
 private fun parseTextSignature(signature: String): JsonObject? = runCatching { Json.parseToJsonElement(signature).asObjectOrNull() }.getOrNull()?.takeIf { it["v"] == JsonPrimitive(1) }
 
+private fun isGatewayTrimChar(char: Char): Boolean = char in '\t'..'\r' || char == '\uFEFF' || Character.isSpaceChar(char)
+
 private fun signedTextItemId(block: JsonObject): String? {
   val signature = block["textSignature"].asJsonStringOrNull() ?: return null
   val id = if (signature.startsWith("{")) parseTextSignature(signature)?.get("id").asJsonStringOrNull() else signature
-  return id?.trim()?.takeIf(String::isNotEmpty)
+  return id?.trim(::isGatewayTrimChar)?.takeIf(String::isNotEmpty)
 }
 
 private fun singleCommentaryItemId(
@@ -9645,23 +9647,40 @@ private fun singleCommentaryItemId(
   entryId: String,
 ): String? {
   if (obj["stopReason"].asJsonStringOrNull() == "error" || obj["errorMessage"].asJsonStringOrNull() != null) return null
+  var projectedId: String? = null
   var groupId: String? = null
-  var projectsFallback = false
+  var hasContent = false
+  var eligible = false
+
+  fun finishGroup(): Boolean {
+    if (!hasContent) return true
+    if (!eligible || projectedId != null) return false
+    projectedId = groupId
+    return true
+  }
+
   for (element in obj["content"].asArrayOrNull() ?: return null) {
     val block = element.asObjectOrNull() ?: return null
     when (block["type"].asJsonStringOrNull()) {
       "text", "input_text", "output_text" -> {
         val text = block["text"].asJsonStringOrNull() ?: return null
         val signedId = signedTextItemId(block)
-        val itemId = signedId ?: entryId.trim()
-        if (groupId != null && groupId != itemId) return null
-        groupId = itemId
-        if (signedId != null && text.isNotBlank()) projectsFallback = true
+        val itemId = signedId ?: entryId.trim(::isGatewayTrimChar)
+        if (itemId.isEmpty()) return null
+        if (itemId != groupId) {
+          if (!finishGroup()) return null
+          groupId = itemId
+          hasContent = false
+          eligible = false
+        }
+        if (signedId != null) eligible = true
+        if (!text.all(::isGatewayTrimChar)) hasContent = true
       }
 
       "image", "audio", "video", "attachment", "attachment_error" -> {
         if (groupId == null) return null
-        projectsFallback = true
+        eligible = true
+        hasContent = true
       }
 
       else -> {
@@ -9669,7 +9688,7 @@ private fun singleCommentaryItemId(
       }
     }
   }
-  return groupId.takeIf { projectsFallback }
+  return if (finishGroup()) projectedId else null
 }
 
 private fun parseChatAssistantPhase(

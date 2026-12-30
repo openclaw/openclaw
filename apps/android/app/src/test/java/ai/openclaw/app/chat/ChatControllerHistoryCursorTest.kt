@@ -472,14 +472,18 @@ class ChatControllerHistoryCursorTest {
         val visible = saved.filter { it.content.isNotEmpty() }
         assertTrue(visible.isNotEmpty())
         if (visible.size == 1) {
-          assertEquals(pending.content, visible.single().content)
+          val material = pending.content.filterNot { it.type == "text" && it.text.isNullOrBlank() }
+          assertEquals(material, visible.single().content)
           assertEquals(pending.id, visible.single().id)
         } else {
           assertTrue(saved.none { it.isSyntheticDisplay && it.id == pending.id })
         }
       }
 
-      fun signed(item: String) = """{"type":"text","text":"Same text","textSignature":"{\"v\":1,\"id\":\"$item\"}"}"""
+      fun signed(
+        item: String,
+        text: String = "Same text",
+      ) = """{"type":"text","text":"$text","textSignature":"{\"v\":1,\"id\":\"$item\"}"}"""
       val first = signed("a")
       val second = signed("b")
       val image = """{"type":"image","url":"/media/proof.png","mimeType":"image/png"}"""
@@ -493,6 +497,18 @@ class ChatControllerHistoryCursorTest {
       checkHandoff("$first,$image,$first", savedNote("a", "$noteText,$image,$noteText"), "a")
       checkHandoff("$image,$first", "$a,$separateImage", "a", null)
       checkHandoff("$first,$image,$second", "$withImage,$b", "a", "b")
+      val secondImage = """{"type":"image","url":"/media/second.png","mimeType":"image/png"}"""
+      val blank = """{"type":"text","text":""}"""
+      val space = """{"type":"text","text":" \t"}"""
+      val signedBlank = signed("b", " ")
+      val completed = ",\"stopReason\":\"stop\""
+      val gallery = "$first,$image,$secondImage"
+      val savedGallery = savedNote("a", "$noteText,$image,$secondImage")
+      checkHandoff("$gallery,$blank", savedGallery, "a", extra = completed)
+      checkHandoff("$space,$gallery,$signedBlank", savedGallery, "a", extra = completed)
+      checkHandoff("$first,$image,$blank,$secondImage", "$withImage,${savedNote("message-1", secondImage)}", "a", "message-1", extra = completed)
+      checkHandoff("$first,$image,$signedBlank,$first,$image", "$withImage,$withImage", "a", "a", extra = completed)
+      checkHandoff("$gallery,$noteText", "$savedGallery,${displayedNote(noteText, completed)}", "a", null, extra = completed)
       val media = "$noteText,$image"
       val projected = savedNote("message-1", media)
       checkHandoff(media, projected, "message-1")
