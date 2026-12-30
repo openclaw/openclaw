@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
@@ -11,9 +11,11 @@ import {
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { activeRuns } from "../agents/code-mode-state.js";
+import { exportTrajectoryCommand } from "../commands/export-trajectory.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import type { CronJob } from "../cron/types.js";
+import { setLoggerOverride } from "../logging/logger.js";
 import { PROVIDER_REFUSAL_NOTICE } from "../shared/provider-refusal-notice.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
@@ -142,7 +144,7 @@ async function startSuite() {
   const effects = path.join(state.workspaceDir, "effects.txt");
   const chatEvents: unknown[] = [];
   const lifecycleErrors: unknown[] = [];
-  const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
+  const requests: Array<{ model: string; body: string; pausedPrograms: number; at: number }> = [];
   let scenario: Scenario = { route: "chat", backup: "answers" };
   const { listener, claim, releaseListener } = await reserveTestPortListener({
     offsets: [0],
@@ -169,7 +171,12 @@ async function startSuite() {
               response.end(anthropicTextTurn(model, "Saved note", "msg_title", 3, 2));
               return;
             }
-            requests.push({ model, body, pausedPrograms: activeRuns.size });
+            requests.push({
+              model,
+              body,
+              pausedPrograms: activeRuns.size,
+              at: performance.now(),
+            });
             if (scenario.pausedProgramThenDrop && requests.length === 2) {
               response.write(
                 anthropicStream([
@@ -221,7 +228,12 @@ async function startSuite() {
             });
             return;
           }
-          requests.push({ model, body, pausedPrograms: activeRuns.size });
+          requests.push({
+            model,
+            body,
+            pausedPrograms: activeRuns.size,
+            at: performance.now(),
+          });
           if (model === UNREACHABLE_PRIMARY) {
             response.writeHead(401, { "content-type": "application/json" });
             response.end(JSON.stringify({ error: { message: "Synthetic sign-in failure" } }));
@@ -506,6 +518,7 @@ async function startSuite() {
     );
     const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
     return {
+      sessionKey,
       status: completed.status,
       shown: JSON.stringify([chatEvents, history.messages]),
       history: history.messages,
@@ -538,19 +551,25 @@ async function startSuite() {
         { timeout: TURN_TIMEOUT_MS, interval: 250 },
       )
       .toBeDefined();
-    return { status: entry?.status, shown: JSON.stringify(entry), history: [] };
+    return { sessionKey: "", status: entry?.status, shown: JSON.stringify(entry), history: [] };
   };
 
   return {
     close,
+    stateDir: state.stateDir,
+    workspaceDir: state.workspaceDir,
     async run(next: Scenario) {
       scenario = next;
       requests.length = 0;
       chatEvents.length = 0;
       lifecycleErrors.length = 0;
       await rm(effects, { force: true });
-      const { status, shown, history } = await (next.route === "chat" ? runChat() : runScheduled());
+      const { sessionKey, status, shown, history } = await (next.route === "chat"
+        ? runChat()
+        : runScheduled());
       const outcome = {
+        sessionKey,
+        requestedAt: requests.map((request) => request.at),
         status,
         lifecycleErrors: [...lifecycleErrors],
         replies: chatEvents.filter((event) =>
@@ -876,6 +895,92 @@ it.each(["answers", "none"] as const)(
       const replies = JSON.stringify(outcome.replies);
       expect(replies).toContain("Lost the connection to the AI service.");
       expect(replies).not.toContain("Malformed diagnostic JSON");
+    }
+  },
+);
+
+it(
+  "waits as long as a masked rate limit asks before continuing",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      droppedConnections: {
+        message: "[2001:db8::10] Rate limit reached. Try again in 4 seconds",
+        count: 1,
+      },
+    });
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, REFUSING_PRIMARY]);
+    const [, limitedAt = 0, retriedAt = 0] = outcome.requestedAt;
+    expect(retriedAt - limitedAt).toBeGreaterThanOrEqual(4_000);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.shown).toContain(ANSWER);
+  },
+);
+
+it.each(["answers", "none"] as const)(
+  "does not wait out a masked rate limit that is too long (backup: %s)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (backup) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      droppedConnections: {
+        message: "[2001:db8::10] Rate limit reached. Try again in 320 seconds",
+        count: 100,
+      },
+    });
+    expect(outcome.models).toEqual([
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      ...(backup === "answers" ? [BACKUP] : []),
+    ]);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.shown.includes(ANSWER)).toBe(backup === "answers");
+    expect(JSON.stringify(outcome.replies)).not.toContain("Malformed diagnostic JSON");
+  },
+);
+
+it(
+  "keeps a credential in a dropped connection out of the Gateway log and an export",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    if (!suite) {
+      throw new Error("Gateway has not started");
+    }
+    const logFile = path.join(suite.stateDir, "dropped-connection.log");
+    setLoggerOverride({ level: "debug", file: logFile });
+    try {
+      const outcome = await runSilentTurn({
+        route: "chat",
+        backup: "none",
+        droppedConnections: { message: BRACKETED_RESET, count: 100 },
+      });
+      await expect
+        .poll(async () => await readFile(logFile, "utf8").catch(() => ""))
+        .toContain("Model request failed");
+      const exported: string[] = [];
+      await exportTrajectoryCommand(
+        {
+          sessionKey: outcome.sessionKey,
+          workspace: suite.workspaceDir,
+          output: "drop",
+          json: true,
+        },
+        { log: () => {}, error: () => {}, exit: () => {} },
+      );
+      const exports = path.join(suite.workspaceDir, ".openclaw", "trajectory-exports", "drop");
+      for (const entry of await readdir(exports, { withFileTypes: true })) {
+        if (entry.isFile()) {
+          exported.push(await readFile(path.join(entry.parentPath, entry.name), "utf8"));
+        }
+      }
+      expect(exported.join("\n")).toContain("Save the note, then tell me when it is done.");
+      expect(exported.join("\n")).not.toContain(DROP_SECRET);
+      expect(await readFile(logFile, "utf8")).not.toContain(DROP_SECRET);
+    } finally {
+      setLoggerOverride(null);
     }
   },
 );

@@ -6,7 +6,6 @@ import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
 import {
   isRedactedDiagnosticJson,
   projectDiagnosticValue,
-  redactCredentialText,
   redactDiagnosticText,
 } from "./credential-redaction.js";
 import {
@@ -61,9 +60,9 @@ export function configureProviderMessageClassifier(
   return previous;
 }
 
-// Redacting malformed JSON can remove the only words that name the cause. The
-// host reads the message with just its credentials removed, so their characters
-// cannot sway the verdict, and keeps the verdict instead of the text.
+// Redaction can replace a whole message that only resembles JSON, along with
+// the words that name the cause. The host then reads it with just credentials
+// and media removed, and keeps a verdict instead of the text.
 function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjection) {
   if (!providerMessageClassifier || projection.stopReason !== "error") {
     return undefined;
@@ -80,9 +79,7 @@ function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjec
       readProviderErrorField(record, "message") ??
       readProviderErrorField(nested, "message")
     )?.trim();
-    const scrubbed = original && redactCredentialText(original);
-    const message = providerErrorRedactor?.(scrubbed) ?? scrubbed;
-    if (typeof message !== "string" || !message || projection.errorMessage.includes(message)) {
+    if (!original || !isRedactedDiagnosticJson(redactDiagnosticText(original))) {
       return undefined;
     }
     const status = [
@@ -91,6 +88,18 @@ function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjec
       response?.status,
       response?.statusCode,
     ].find((value): value is number => typeof value === "number" && Number.isFinite(value));
+    const prefix = status === undefined ? "" : `${status}: `;
+    if (
+      !projection.errorMessage.startsWith(prefix) ||
+      !isRedactedDiagnosticJson(projection.errorMessage.slice(prefix.length))
+    ) {
+      return undefined;
+    }
+    const scrubbed = projectDiagnosticValue(original, { unbounded: true });
+    const message = providerErrorRedactor?.(scrubbed) ?? scrubbed;
+    if (typeof message !== "string") {
+      return undefined;
+    }
     return providerMessageClassifier({
       message: truncateUtf16Safe(message, 4096),
       status,

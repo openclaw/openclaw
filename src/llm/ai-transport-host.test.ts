@@ -207,9 +207,24 @@ it("decides why a redacted provider message failed without keeping its text", ()
     transient: true,
     transportCopy: expect.stringContaining("Lost the connection to the AI service."),
   });
+  for (const intact of [
+    { status: 401, message: `Incorrect API key provided. api_key: ${secret}` },
+    new Error('{"name":"token","value":"overloaded"}'),
+    {
+      status: 400,
+      message: "400 status code (no body)",
+      errorBody: { error: { message: `${"diagnostic ".repeat(60)}overloaded` } },
+    },
+  ]) {
+    expect(decide(intact)).toBeUndefined();
+  }
+  expect(decide(new Error('[2001:db8::10] {"name":"token","value":"overloaded"} failed'))).toEqual({
+    classification: null,
+    transient: false,
+  });
   expect(
-    decide({ status: 401, message: `Incorrect API key provided. api_key: ${secret}` }),
-  ).toBeUndefined();
+    decide(new Error("[2001:db8::10] Rate limit reached. Try again in 30 seconds")),
+  ).toMatchObject({ classification: { reason: "rate_limit" }, retryAfterMs: 30_000 });
   expect(decide(new Error("[2001:db8::10] Tokens per minute exceeded"))).toHaveProperty(
     "classification",
     { kind: "reason", reason: "rate_limit" },

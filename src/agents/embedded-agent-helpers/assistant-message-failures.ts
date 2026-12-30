@@ -20,14 +20,16 @@ export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string; nowMs?: number },
 ): FailoverSignal {
-  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, opts?.nowMs, msg.errorBody);
+  const messageVerdict = readProviderMessageVerdict(msg);
+  const textRetryAfterMs =
+    messageVerdict?.retryAfterMs ??
+    resolveRetryAfterMs(msg.errorMessage, opts?.nowMs, msg.errorBody);
   const retryAfterMs =
     msg.retryAfterMs === null
       ? Infinity
       : msg.retryAfterMs === undefined
         ? textRetryAfterMs
         : Math.max(msg.retryAfterMs, textRetryAfterMs ?? 0);
-  const messageVerdict = readProviderMessageVerdict(msg);
   return {
     ...(messageVerdict ? { messageVerdict } : {}),
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,
