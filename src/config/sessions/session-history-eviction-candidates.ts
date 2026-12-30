@@ -4,6 +4,7 @@ import {
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
   ArchivedSessionEvictionBatch,
@@ -146,11 +147,27 @@ export function collectSessionAdmissionReferences(params: {
       }
     }
   }
-  const generationRows = iterateSqliteQuerySync(
-    params.database.db,
-    db.selectFrom("session_windows").select(["session_id", "session_key"]),
-  );
-  for (const row of generationRows) {
+  let windows = db.selectFrom("session_windows").select(["session_id", "session_key"]);
+  if (params.database.db.isTransaction && !isPostgresSqlConnection(params.database.db)) {
+    windows = windows.where((eb) =>
+      eb.or([
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("session_nodes")
+              .select("session_key")
+              .whereRef("session_nodes.session_key", "=", "session_windows.session_key"),
+          ),
+        ),
+        eb(
+          engineTextHexSql(params.database.db, eb.ref("session_key")),
+          "in",
+          sqliteStringSet(admittedKeyBytes),
+        ),
+      ]),
+    );
+  }
+  for (const row of iterateSqliteQuerySync(params.database.db, windows)) {
     if (normalizedAdmissionKeys.has(normalizeStoreSessionKey(row.session_key))) {
       protectedSessionIds.add(row.session_id);
     }
