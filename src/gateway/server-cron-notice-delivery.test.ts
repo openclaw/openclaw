@@ -36,6 +36,8 @@ import {
 } from "../process/gateway-work-admission.js";
 import * as sessionNotice from "../sessions/session-notice.js";
 import { projectTranscriptForModel } from "../shared/transcript-model-context.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import * as cronJobTurnTarget from "./cron-job-turn-target.js";
@@ -243,6 +245,63 @@ it.each(["failed", "no exact session"] as const)(
       expect(post).toHaveBeenCalledTimes(outcome === "no exact session" ? 0 : 1);
     } finally {
       drainSystemEvents(sessionKey);
+    }
+  },
+);
+
+it.each(["was removed", "has a role without automations"] as const)(
+  "keeps the notice when posting fails and its owner %s",
+  async (owner) => {
+    const { context, resolver } = await createNoticeFixture();
+    const person = ensureProfileForEmail("person@example.test");
+    setUserProfileRole(person.id, "viewer");
+    setRuntimeConfigSnapshot({
+      ...getRuntimeConfigSnapshot()!,
+      gateway: {
+        roles: {
+          default: "viewer",
+          definitions: { viewer: { agents: "*", scopes: ["operator.read"] } },
+        },
+      },
+    } as OpenClawConfig);
+    const job = await context.cron.add(
+      {
+        name: "Health check",
+        enabled: true,
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        payload: { kind: "agentTurn", message: "Check the dashboard." },
+        delivery: { mode: "none" },
+        owner: { agentId: "main", sessionKey: SESSION },
+      },
+      {
+        createdActor: {
+          type: "human",
+          source: "profile",
+          id: owner === "was removed" ? "removed-person" : person.id,
+        },
+      },
+    );
+    using post = vi.spyOn(sessionNotice, "postSessionNotice").mockResolvedValue({
+      status: "failed",
+      stage: "transcript",
+      error: "synthetic post failure",
+    });
+    using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
+    try {
+      const result = await resolver.enqueueSessionEvent(NOTICE, {
+        agentId: "main",
+        sessionKey: SESSION,
+        jobId: job.id,
+      });
+      const turn = await handoff.mock.results[0]?.value.settled;
+      expect(post).toHaveBeenCalledOnce();
+      expect(turn).toMatchObject({ status: "failed", executionStarted: false });
+      expect(peekSystemEvents(SESSION)).toEqual([NOTICE]);
+      expect(result).toEqual({ ok: true });
+    } finally {
+      drainSystemEvents(SESSION);
     }
   },
 );
