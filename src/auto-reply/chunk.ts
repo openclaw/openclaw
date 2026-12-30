@@ -432,7 +432,10 @@ function splitMarkdownRange(
             pickedNewline ? breakIdx : maxIdxIfNeedNewline,
           );
           if (!pickedNewline) {
-            breakIdx = findEnd(start, findCodeLineCut(text, start, breakIdx, nextFence));
+            breakIdx = findEnd(
+              start,
+              findCodeLineCut(text, start, breakIdx, nextFence, normalizedLimit),
+            );
           }
           const fenceAtBreak = findFenceSpanAt(spans, breakIdx);
           fenceToSplit =
@@ -534,6 +537,7 @@ function findCodeLineCut(
   start: number,
   end: number,
   fence: MarkdownSplitFence,
+  limit: number,
 ): number {
   if (/[\r\n]/.test(text.charAt(end))) {
     return end;
@@ -545,7 +549,7 @@ function findCodeLineCut(
   const ownIndent = resolveCodePrefix(fence).replace(/.*> /, "");
   const closingLine = new RegExp(`^[ \\t]{0,3}${fence.marker}+[ \\t]*(?:\\r?\\n|$)`);
   const closesFence = (cut: number) =>
-    [text.slice(codeStart, cut), text.slice(cut, cut + end - start)].some((part) =>
+    [text.slice(codeStart, cut), text.slice(cut, cut + limit)].some((part) =>
       closingLine.test(ownIndent + part),
     );
   if (!closesFence(end)) {
@@ -563,11 +567,12 @@ function findCodeLineCut(
   if (beforeRun > codeStart && !closesFence(beforeRun)) {
     return beforeRun;
   }
-  if (startsInMessage) {
-    return lineStart;
-  }
   const insideRun = markerStart + fence.marker.length - 1;
-  return insideRun < end && !closesFence(insideRun) ? insideRun : end;
+  if (insideRun < end && !closesFence(insideRun)) {
+    return insideRun;
+  }
+  const lineLength = text.slice(lineStart, lineStart + limit).search(/[\r\n]|$/);
+  return startsInMessage && lineLength < limit ? lineStart : end;
 }
 
 function resolveFenceReopenLine(fence: MarkdownSplitFence, limit: number): string {

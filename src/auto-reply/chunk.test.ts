@@ -396,6 +396,26 @@ describe("chunkMarkdownText", () => {
     ]);
   });
 
+  it.each([
+    ["at the top level", "", []],
+    ["in a list", "- Run:\n\n  ", ["- Run:\n"]],
+  ])("sends no empty code block before literal backticks %s", (_name, before, sentBefore) => {
+    const indent = before ? "  " : "";
+    const text = `${before}\`\`\`md\n${indent}${"`".repeat(3_991)}x\n${indent}\`\`\``;
+
+    expect(chunkMarkdownText(text, 4_000)).toEqual([
+      ...sentBefore,
+      "```md\n``\n```",
+      `\`\`\`md\n${"`".repeat(3_989)}x\n\`\`\``,
+    ]);
+  });
+
+  it("starts with code when literal backticks are longer than a message", () => {
+    const [first] = chunkMarkdownText(`\`\`\`md\n${"`".repeat(9_000)}x\n\`\`\``, 4_000);
+
+    expect(first).toBe(`\`\`\`md\n${"`".repeat(3_990)}\n\`\`\``);
+  });
+
   it.each(["length", "newline"] as const)(
     "keeps a list fence after a literal HTML tag valid in %s mode",
     (mode) => {
