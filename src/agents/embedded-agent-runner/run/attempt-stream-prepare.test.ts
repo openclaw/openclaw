@@ -313,6 +313,7 @@ describe("prepareEmbeddedAttemptStream", () => {
       session: projected.session,
       toolSearchCatalogRef: projected.toolSearchCatalogRef,
       onModelUsage: projected.onModelUsage,
+      onContextAccountingEvent: projected.onContextAccountingEvent,
       messageChannel: projected.messageChannel,
       hookRunner: projected.hookRunner,
       reasoningMode: projected.reasoningMode,
@@ -352,6 +353,9 @@ describe("prepareEmbeddedAttemptStream", () => {
     expect(projectedResult.effects.length).toBeGreaterThan(0);
     expect(projectedResult.assistantTexts).toEqual(["Projected stream answer"]);
     expect(projectedResult.compactions).toBe(1);
+    expect(projectedResult.effects).toContainEqual([
+      expect.objectContaining({ kind: "model", contextTokens: 125 }),
+    ]);
     expect([
       ...new Set(projectedResult.reads.filter((read) => !read.present).map((read) => read.key)),
     ]).toEqual([]);

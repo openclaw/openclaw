@@ -139,6 +139,7 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   return (
+    !item.waitingForInjection &&
     hasInlineSubmission(item) &&
     (item.sendState === "waiting-model" ||
       item.sendState === "submitting" ||
@@ -155,6 +156,7 @@ export function resolveWorkingProgress(
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
   placementTurnId: string | null = null,
+  wakeRunId?: string,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const queuedProgress = visibleSends.find(
@@ -180,7 +182,7 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  const explicitRunId = runId ?? queuedRunId ?? segmentRunId ?? toolRunId;
+  const explicitRunId = runId ?? queuedRunId ?? segmentRunId ?? toolRunId ?? wakeRunId;
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
     cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;

@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -528,11 +530,7 @@ describe("agentCommand compaction transcript rotation", () => {
       const result = await runBootOnce({ cfg, deps: {}, workspaceDir });
 
       expect(state.runCliTurnCompactionLifecycleMock).toHaveBeenCalledOnce();
-      expect(result).toEqual(
-        completion === "maintenance-error"
-          ? { status: "failed", reason: `agent run failed: ${COMPACTION_ERROR}` }
-          : { status: "ran" },
-      );
+      expect(result).toEqual({ status: "ran" });
       const entry = loadSessionEntry({ sessionKey: bootSessionKey, storePath });
       if (completion === "replacement") {
         expect(entry?.sessionId).toBe("operator-replacement");
@@ -586,6 +584,134 @@ describe("agentCommand compaction transcript rotation", () => {
     expect(readLifecyclePhases()).not.toContain("error");
     const storedEntryAfterDelivery = findStoredSessionEntry(sessionKey);
     expect(storedEntryAfterDelivery?.pendingFinalDelivery).toBeUndefined();
+  });
+
+  it.each([true, false])(
+    "returns a finished CLI answer when post-turn compaction fails (deliver: %s)",
+    async (deliver) => {
+      const { sessionId, sessionKey, text } = prepareReply(
+        `finished-answer-deliver-${deliver}`,
+        "the finished answer",
+      );
+      state.runCliTurnCompactionLifecycleMock.mockRejectedValueOnce(new Error(COMPACTION_ERROR));
+
+      await agentCommand({ ...discordTurn(sessionId, sessionKey), deliver });
+
+      expect(state.runCliTurnCompactionLifecycleMock).toHaveBeenCalledOnce();
+      expect(state.deliverAgentCommandResultMock).toHaveBeenCalledWith(
+        expect.objectContaining({ payloads: [{ text }] }),
+      );
+      expect(readLifecyclePhases()).not.toContain("error");
+    },
+  );
+
+  it.each(["replaced session", "Stop"] as const)(
+    "keeps the failure for an undelivered answer after %s",
+    async (cause) => {
+      const { sessionId, sessionKey } = prepareReply("undelivered-interrupted", "the old answer");
+      const storePath = requireStorePath();
+      const controller = new AbortController();
+      const stopped = new Error("stopped by the user");
+      state.runCliTurnCompactionLifecycleMock.mockImplementationOnce(async () => {
+        if (cause === "Stop") {
+          controller.abort(stopped);
+        } else {
+          await replaceSessionEntry(
+            { sessionKey, storePath },
+            { sessionId: "replacement-session", updatedAt: Date.now() },
+          );
+        }
+        throw new Error(COMPACTION_ERROR);
+      });
+
+      await expect(
+        agentCommand({
+          ...discordTurn(sessionId, sessionKey),
+          deliver: false,
+          abortSignal: controller.signal,
+        }),
+      ).rejects.toThrow(cause === "Stop" ? stopped.message : COMPACTION_ERROR);
+
+      expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns a finished CLI answer when the provider rejects the summary request", async () => {
+    const summaryRequests: string[] = [];
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        summaryRequests.push(Buffer.concat(chunks).toString("utf8"));
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            error: { type: "invalid_request_error", message: "summary refused by test provider" },
+          }),
+        );
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const { port } = server.address() as AddressInfo;
+      const cfg = expectDefined(state.cfg, "compaction config");
+      cfg.models = {
+        providers: {
+          openai: {
+            baseUrl: `http://127.0.0.1:${port}/v1`,
+            api: "openai-completions",
+            apiKey: "test-key",
+            models: [
+              {
+                id: "gpt-5.5",
+                name: "Test summary model",
+                reasoning: false,
+                input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 16_000,
+                maxTokens: 1_000,
+              },
+            ],
+          },
+        },
+      };
+      const { runCliTurnCompactionLifecycle } = await vi.importActual<
+        typeof import("./command/cli-compaction.js")
+      >("./command/cli-compaction.js");
+      let compactionError: unknown;
+      state.runCliTurnCompactionLifecycleMock.mockImplementationOnce(async (...args) => {
+        try {
+          return await runCliTurnCompactionLifecycle(...args);
+        } catch (error) {
+          compactionError = error;
+          throw error;
+        }
+      });
+      const { sessionId, sessionKey, text } = prepareReply(
+        "rejected-summary-request",
+        "the finished answer",
+      );
+
+      await agentCommand({
+        ...discordTurn(sessionId, sessionKey),
+        message: "earlier project detail ".repeat(6_000),
+        deliver: false,
+      });
+
+      expect(String(compactionError)).toContain("summary refused by test provider");
+      expect(summaryRequests.join("\n")).toContain("earlier project detail");
+      expect(state.deliverAgentCommandResultMock).toHaveBeenCalledWith(
+        expect.objectContaining({ payloads: [{ text }] }),
+      );
+      expect(readLifecyclePhases()).not.toContain("error");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
   });
 
   it("excludes hidden reasoning from the pending final persisted before compaction", async () => {
@@ -794,6 +920,39 @@ describe("agentCommand compaction transcript rotation", () => {
     expect(result).toMatchObject({ deliverySucceeded: true });
     const storedEntry = findStoredSessionEntry(sessionKey);
     expect(storedEntry?.pendingFinalDelivery).toBeUndefined();
+  });
+
+  it("keeps the CLI backend as compaction owner after a failed turn clears its winner", async () => {
+    const sessionId = "cli-cleared-winner";
+    const failed = makeResult({ sessionId, text: "reply delivered before the empty retry" });
+    // Shape of a claude-cli turn settled as incomplete; the failed terminal clears its winner.
+    failed.meta.stopReason = "error";
+    failed.meta.error = {
+      kind: "incomplete_turn",
+      message: "CLI backend returned an empty response.",
+      fallbackSafe: false,
+    };
+    failed.meta.executionTrace = {
+      runner: "cli",
+      cliBackendId: "claude-cli",
+      winnerProvider: "claude-cli",
+      winnerModel: "claude-opus-5-5",
+      attempts: [{ provider: "claude-cli", model: "claude-opus-5-5", result: "surface_error" }],
+      fallbackUsed: false,
+    };
+    state.runAgentAttemptMock.mockResolvedValueOnce(failed);
+
+    await agentCommand({
+      message: "wake",
+      sessionId,
+      sessionKey: `agent:main:explicit:${sessionId}`,
+    });
+
+    expect(state.runCliTurnCompactionLifecycleMock).toHaveBeenCalledOnce();
+    expect(state.runCliTurnCompactionLifecycleMock.mock.calls[0]?.[0]).toMatchObject({
+      provider: "openai",
+      cliBackendId: "claude-cli",
+    });
   });
 
   it("resumes the next turn from the rotated successor", async () => {

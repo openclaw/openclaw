@@ -123,6 +123,7 @@ suite.define(() => {
       await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("xhigh");
       await expectUnreserved(effortPicker);
 
+      await gateway.waitForRequest("models.list");
       await gateway.emitGatewayEvent("chat.metadata.changed", {});
       await composer.locator('[data-chat-model-select="true"]').click();
       await expect

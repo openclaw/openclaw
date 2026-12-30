@@ -80,12 +80,13 @@ export type AgentHarnessHostCapabilities = Readonly<{
         assertCurrent: () => void;
         signal?: AbortSignal;
         modelPolicyRequired?: boolean;
+        modelPolicyConfigured?: boolean;
         sourceIdentity?: object;
         bindModelExecution?: AgentHarnessModelExecutionBinder;
         release: () => void;
       }>
     | undefined;
-  reportOutputTokens?: (outputTokens: number) => void;
+  reportOutputTokens?: (outputTokens: number, totalTokens?: number) => void;
   annotateCurrentUserTurn?: (
     annotation: import("../../sessions/user-turn-transcript.types.js").UserTurnTranscriptAnnotation,
   ) => Promise<void>;

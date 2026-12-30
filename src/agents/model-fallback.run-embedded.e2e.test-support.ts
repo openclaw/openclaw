@@ -48,6 +48,8 @@ export async function createEmbeddedFallbackEntryRunner() {
     workspace: Workspace,
     name: string,
     options: {
+      trigger?: "cron";
+      onCandidate?: (options: RunEntryCandidateOptions) => void;
       primaryProvider?: string;
       runPrimary?: (options: RunEntryCandidateOptions) => Promise<EmbeddedAgentRunResult>;
       runId?: string;
@@ -94,6 +96,7 @@ export async function createEmbeddedFallbackEntryRunner() {
         sessionOverride: { kind: "preserve" },
         onFallbackStep,
         runCandidate: (provider, model, attemptOptions) => {
+          options.onCandidate?.(attemptOptions);
           if (provider === primaryProvider && options.runPrimary) {
             return options.runPrimary(attemptOptions);
           }
@@ -101,6 +104,7 @@ export async function createEmbeddedFallbackEntryRunner() {
             ...embeddedParams({ ...workspace, runId, sessionKey }, cfg, sessionId),
             ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
             preparedRunAdmission,
+            trigger: options.trigger,
             ...(modelFallbackAvailability ? { modelFallbackAvailability } : {}),
             provider,
             model,

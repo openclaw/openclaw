@@ -31,14 +31,16 @@ extension OpenClawChatViewModel {
         case let .health(ok):
             self.handleTransportHealth(ok)
         case .tick:
+            guard !self.healthOK else { return nil }
             let context = self.currentSessionSnapshot()
-            Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
+            return Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
         case .chatMetadataChanged, .modelSelectionChanged:
             if case .modelSelectionChanged = evt {
                 self.invalidateModelChoices(awaitingRefresh: true)
             }
             self.refreshSourceContext()
             self.refreshAgentsIfRequested()
+            self.knownSwarmSupport = nil
             let session = self.currentSessionSnapshot()
             let models = evt.refreshesModelCatalog(forAgentID: session.deliveryAgentID)
                 ? Task { [weak self] in await self?.fetchModels(sessionSnapshot: session) } : nil
@@ -101,6 +103,7 @@ extension OpenClawChatViewModel {
         #endif
         self.sourcePreviewState.invalidate()
         self.invalidateAgentCatalog(clear: true)
+        self.knownSwarmSupport = nil
         switch evt {
         case .routeChanged, .reconnected:
             #if os(iOS)
@@ -1155,12 +1158,25 @@ extension OpenClawChatViewModel {
         return ChatRunStartup(runID: event.runId, state: .activity, seq: event.seq)
     }
 
+    private func startsRunInCurrentSession(_ evt: OpenClawAgentEventPayload) -> Bool {
+        guard evt.runId != self.sessionId, !self.pendingRuns.contains(evt.runId),
+              let sessionKey = evt.sessionKey,
+              self.matchesCurrentSessionKey(incoming: sessionKey, agentId: evt.agentId, current: self.sessionKey)
+        else { return false }
+        return switch evt.stream {
+        case "lifecycle": evt.data["phase"]?.stringValue == "start"
+        case "assistant", "item", "tool": self.activeSessionEntry()?.hasActiveRun == true
+        default: false
+        }
+    }
+
     private func handleAgentEvent(_ evt: OpenClawAgentEventPayload) -> Task<Void, Never>? {
         if evt.stream == "usage" {
             self.handleAgentUsageEvent(evt)
             return nil
         }
 
+        if self.startsRunInCurrentSession(evt) { self.adoptRunReportingStatus(evt.runId) }
         let isPendingRun = self.pendingRuns.contains(evt.runId)
         let isAdvertisedRun = self.activeSessionRunIDs.contains(evt.runId)
         let isLegacySessionStream = self.pendingRuns.isEmpty && self.sessionId == evt.runId

@@ -167,6 +167,7 @@ export function releaseSessionPendingInputOwner(owner: SessionPendingInputOwner)
   }
   owner.assertCurrent = assertPendingInputOwnerActive.bind(undefined, owner);
   owner.assertReadCurrent = owner.assertCurrent;
+  owner.preparePendingClaim = undefined;
   owner.assertMentionInvitationCurrent = undefined;
   owner.finish = () => {};
   owner.release = () => {};

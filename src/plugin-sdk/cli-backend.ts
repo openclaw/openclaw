@@ -8,6 +8,8 @@ export type {
   CliBackendWorktreeCapability,
   CliBackendExecutionMode,
   CliBackendInputImage,
+  CliBackendInputSession,
+  CliBackendInputSessionStdin,
   CliBackendJsonlUsage,
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionCloseReason,

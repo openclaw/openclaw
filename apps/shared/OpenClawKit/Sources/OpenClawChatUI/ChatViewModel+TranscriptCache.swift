@@ -246,7 +246,7 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private static func transcriptLeafEntryID(in messages: [OpenClawChatMessage]) -> String? {
+    static func transcriptLeafEntryID(in messages: [OpenClawChatMessage]) -> String? {
         for message in messages.reversed() {
             if let entryID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) {
                 return entryID

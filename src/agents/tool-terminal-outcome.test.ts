@@ -16,6 +16,7 @@ import {
   resetAdjustedParamsByToolCallIdForTests,
 } from "./agent-tools.before-tool-call.state.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
+import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
@@ -615,6 +616,31 @@ describe("tool terminal outcome observer", () => {
     const payloads = buildPayloads({ lastToolError: afterRead.lastToolError });
     expect(payloads).toHaveLength(1);
     expect(payloads[0]).toMatchObject({ isError: true });
+  });
+
+  it("does not treat a successful poll as a settled cron replacement without a receipt", () => {
+    const sessionId = "replacement";
+    const work: RunModelWorkState = { hasModelWork: false };
+    const observe = createToolTerminalObserver("cron-poll", work);
+    observe({
+      toolName: "exec",
+      outcome: "failure",
+      failure: { errorCode: "SYSTEM_RUN_DENIED" },
+    });
+    observe({
+      toolName: "exec",
+      outcome: "success",
+      result: { details: { status: "running", sessionId } },
+    });
+    expect(work.pendingCronExecDenial).toBeDefined();
+    const poll = createToolTerminalObserver("cron-poll", work);
+    poll({
+      toolName: "process",
+      outcome: "success",
+      arguments: { action: "poll", sessionId },
+      result: { details: { status: "completed", sessionId, exitCode: 0 } },
+    });
+    expect(work.pendingCronExecDenial).toBeDefined();
   });
 
   it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {

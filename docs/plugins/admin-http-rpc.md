@@ -164,6 +164,7 @@ HTTP status follows the error code:
 - devices: `device.pair.list`, `device.pair.approve`, `device.pair.reject`, `device.pair.remove`
 - nodes: `node.list`, `node.describe`, `node.pair.list`, `node.pair.approve`, `node.pair.reject`, `node.pair.remove`, `node.rename`
 - diagnostics: `doctor.memory.status`, `update.status`
+- sandbox: [`sandbox.recreate`](/cli/sandbox#recreate-while-the-gateway-runs)
 
 Other Gateway methods are blocked.
 

@@ -240,7 +240,10 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.CHAT_SEND_ROUTING_CONTRACT,
         ...(controlUiBuildSource === "bundled" &&
         context.configSnapshot.gateway?.controlUi?.enabled !== false
-          ? [GATEWAY_SERVER_CAPS.CONTROL_UI_BROWSER_FOCUS]
+          ? [
+              GATEWAY_SERVER_CAPS.CONTROL_UI_BROWSER_FOCUS,
+              GATEWAY_SERVER_CAPS.CONTROL_UI_DASHBOARD_PANELS,
+            ]
           : []),
         GATEWAY_SERVER_CAPS.GATEWAY_HTTP_AUTHORIZATION,
         GATEWAY_SERVER_CAPS.GATEWAY_RESTART_TARGET_SAFE,
@@ -565,6 +568,7 @@ export async function sendGatewayHello(
           nodeSession.connectedAtMs,
           undefined,
           { nodeId: nodeSession.nodeId, key: pairingGeneration },
+          nodeSession,
         );
         if (!connection.recorded) {
           logGateway.warn(`failed to record last connect for ${nodeSession.nodeId}: not paired`);

@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import type { BufferedCommandResult } from "../process/exec.js";
 import { GitHubPublicationKnownFailure } from "./github-publication-failure.js";
 
@@ -20,10 +20,7 @@ export async function readOptionalAttributeFile(file: string): Promise<Buffer | 
   try {
     return await fs.readFile(file);
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
+    return ignoreMissingPath(error);
   }
 }
 

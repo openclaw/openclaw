@@ -37,7 +37,7 @@ const MEOWCALLER_MAX_DURATION = "65s";
 const activeCallAccounts = new Set<string>();
 
 const NO_WHATSAPP_REQUESTER_REFUSAL =
-  "OpenClaw didn’t run the WhatsApp call tool. This turn has no verified WhatsApp requester to call. Do not retry whatsapp_call in this turn.";
+  "OpenClaw didn’t run the WhatsApp call tool. This turn has no verified WhatsApp requester to call. Ask the requester to repeat their original request in a new message from their own WhatsApp account.";
 
 const WhatsAppCallToolSchema = Type.Object(
   {

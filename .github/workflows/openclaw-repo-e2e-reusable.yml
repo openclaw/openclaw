@@ -68,8 +68,9 @@ jobs:
   build:
     cache-mode: read
     name: Build repo E2E (${{ inputs.build_profile }})
-    # The Node Gateway build fits 16 GiB. Keep its test runners independent.
-    runs-on: >-
+    # The full Node profile runs Gateway. Files move between weighted shards,
+    # so size all four test runners together with their build.
+    runs-on: &repo_e2e_runner >-
       ${{ fromJSON(format(inputs.runner_group != '' && '{{"group":{1},"labels":{0}}}' || '{0}',
       toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
       vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' &&
@@ -102,6 +103,7 @@ jobs:
 
       - &checkout_harness
         name: Checkout trusted artifact harness
+        if: github.repository != inputs.workflow_repository || inputs.ref != inputs.workflow_sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.workflow_repository }}
@@ -110,13 +112,25 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
           # The native artifact entrypoint imports the shared private-plugin policy.
-          sparse-checkout: |
+          sparse-checkout: &harness_paths |
             /.github/actions/setup-playwright-chromium/
             /.github/actions/setup-playwright-webkit/
             /package.json
             /scripts/
             /src/shared/non-packaged-plugin-dirs.ts
           sparse-checkout-cone-mode: false
+      - &materialize_harness
+        name: Materialize trusted artifact harness
+        if: github.repository == inputs.workflow_repository && inputs.ref == inputs.workflow_sha
+        shell: bash
+        env:
+          HARNESS_PATHS: *harness_paths
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$OPENCLAW_TOOLING_SHA"
+          mkdir .release-harness
+          mapfile -t paths < <(printf '%s' "$HARNESS_PATHS")
+          git archive "$OPENCLAW_TOOLING_SHA" -- "${paths[@]#/}" | tar -xf - -C .release-harness
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
         with:
@@ -153,11 +167,7 @@ jobs:
   test:
     name: Repo E2E (${{ matrix.name }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
     needs: build
-    runs-on: >-
-      ${{ fromJSON(format(inputs.runner_group != '' && '{{"group":{1},"labels":{0}}}' || '{0}',
-      toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' ||
-      'blacksmith-8vcpu-ubuntu-2404'), toJSON(inputs.runner_group))) }}
+    runs-on: *repo_e2e_runner
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -167,6 +177,7 @@ jobs:
     steps:
       - *checkout_target
       - *checkout_harness
+      - *materialize_harness
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
         with:

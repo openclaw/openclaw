@@ -7,11 +7,12 @@ import { materializeRuntimeConfig } from "./materialize.js";
 import {
   REDACTED_SENTINEL,
   redactConfigSnapshot,
+  redactConfigObject,
   restoreRedactedValues as restoreRedactedValues_orig,
 } from "./redact-snapshot.js";
 import { replaceSensitiveValuesInRaw } from "./redact-snapshot.raw.js";
 import { makeSnapshot, restoreRedactedValues } from "./redact-snapshot.test-helpers.js";
-import { buildConfigSchemaCore } from "./schema.js";
+import { buildConfigRedactionHints, buildConfigSchemaCore } from "./schema.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 const apiKeyConfig = (apiKey: Record<string, unknown>, provider = "default") => ({
@@ -425,6 +426,90 @@ describe("restoreRedactedValues", () => {
       ok: false,
       error: "input not an object",
     });
+  });
+
+  it("preserves only authored SSH templates when a credential resolves to template-shaped text", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const config = (value: string) => ({
+      gateway: {
+        nodes: {
+          ssh: {
+            Lab: {
+              host: "lab.example",
+              user: "dev",
+              port: 22,
+              password: value,
+              identityData: value,
+              identityPassphrase: value,
+            },
+          },
+        },
+      },
+    });
+    const template = "${LAB_CREDENTIAL}";
+    const literal = "${EXAMPLE}";
+    const authored = config(template);
+    const resolved = config(literal);
+    const snapshot = {
+      ...makeSnapshot(resolved, JSON.stringify(authored)),
+      parsed: authored,
+      authoredConfig: authored,
+    };
+    const result = redactConfigSnapshot(snapshot, hints);
+    expect(JSON.stringify(result)).not.toContain(literal);
+    expect(result.raw).toContain(template);
+    expect(result.parsed).toEqual(authored);
+    expect(result.config).toEqual(config(REDACTED_SENTINEL));
+    expect(redactConfigObject(resolved, hints)).toEqual(config(REDACTED_SENTINEL));
+    expect(restoreRedactedValues(result.config, resolved, hints)).toEqual(resolved);
+  });
+
+  it("masks the config-owned source of an SSH password on reads and write replies", () => {
+    const hints = buildConfigRedactionHints({ plugins: [], channels: [] });
+    const value = "synthetic-placeholder";
+    const config = (password: string) => ({
+      env: { vars: { LAB_LOGIN: value } },
+      gateway: {
+        nodes: { ssh: { Lab: { host: "lab.example", port: 22, user: "dev", password } } },
+      },
+    });
+    const resolved = config(value);
+    const authored = config("${LAB_LOGIN}");
+    const snapshot = {
+      ...makeSnapshot(resolved, JSON.stringify(authored)),
+      authoredConfig: authored,
+      parsed: authored,
+    };
+    const read = redactConfigSnapshot(snapshot, hints);
+    const reply = redactConfigObject(resolved, hints);
+    expect(JSON.stringify([read, reply])).not.toContain(value);
+    expect(read.raw).toContain("${LAB_LOGIN}");
+    expect(reply.env.vars.LAB_LOGIN).toBe(REDACTED_SENTINEL);
+    expect(restoreRedactedValues(reply, resolved, hints)).toEqual(resolved);
+  });
+
+  it("redacts and restores saved SSH machine credentials", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const credentials = {
+      identityData: "key-placeholder",
+      identityPassphrase: "phrase-placeholder",
+      password: "${LAB_PASSWORD:-sign-in-placeholder}",
+    };
+    const config = {
+      gateway: { nodes: { ssh: { Lab: { host: "lab", user: "dev", port: 22, ...credentials } } } },
+    };
+    const snapshot = redactConfigSnapshot(makeSnapshot(config), hints);
+    expect(JSON.stringify(snapshot)).not.toContain("sign-in-placeholder");
+    const redacted = snapshot.config;
+    expect(redacted).toHaveProperty("gateway.nodes.ssh.Lab", {
+      host: "lab",
+      user: "dev",
+      port: 22,
+      identityData: REDACTED_SENTINEL,
+      identityPassphrase: REDACTED_SENTINEL,
+      password: REDACTED_SENTINEL,
+    });
+    expect(restoreRedactedValues(redacted, config, hints)).toEqual(config);
   });
 
   it("rejects sentinel literals even when uiHints mark the path non-sensitive", () => {

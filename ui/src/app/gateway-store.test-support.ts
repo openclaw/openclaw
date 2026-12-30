@@ -34,6 +34,11 @@ export function captureGatewayClients(
         constructedOptions.set(this, options);
         observe?.(this, options);
       }
+
+      override reconnectNow(reason: string): void {
+        constructedOptions.get(this)?.onClose?.({ code: 4000, reason, willRetry: true });
+        this.start();
+      }
     },
   );
   onTestFinished(() => constructor.mockRestore());

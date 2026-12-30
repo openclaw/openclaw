@@ -1,17 +1,32 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { SessionTranscriptAccountingSnapshot } from "../../config/sessions/session-transcript-accounting.types.js";
+import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import type {
+  SessionTranscriptAccountingOptions,
+  SessionTranscriptAccountingSnapshot,
+} from "../../config/sessions/session-transcript-accounting.types.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
 import {
   clearMemoryPluginState,
   registerMemoryCapability,
 } from "../../plugins/memory-state.test-fixtures.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { createModifiedMemoryFlushPlan } from "./agent-runner-memory.test-support.js";
-import { createTestFollowupRun, withTestModelContextTokens } from "./agent-runner.test-fixtures.js";
+import {
+  createTestFollowupRun,
+  withTestModelContextTokens,
+  writeTestSessionStore,
+} from "./agent-runner.test-fixtures.js";
 
 const { accounting, compact, flush, runEntry, increment } = vi.hoisted(() => ({
-  accounting: vi.fn<() => Promise<SessionTranscriptAccountingSnapshot>>(),
+  accounting:
+    vi.fn<
+      (
+        scope: unknown,
+        options: SessionTranscriptAccountingOptions,
+      ) => Promise<SessionTranscriptAccountingSnapshot>
+    >(),
   compact: vi.fn(),
   flush: vi.fn(),
   runEntry: vi.fn(),
@@ -36,8 +51,15 @@ beforeEach(() => {
   });
 });
 afterEach(() => clearMemoryPluginState());
+const storeDirs = useSessionStoreTempDirs(afterEach, "unreadable-history-");
 
-function runAccounting(alreadyFlushed: boolean) {
+function runAccounting(
+  alreadyFlushed: boolean,
+  checkpoint?: Pick<
+    Parameters<typeof runMemoryFlushIfNeeded>[0],
+    "beforeFlush" | "recoveryContextTokenBudget"
+  >,
+) {
   const followupRun = createTestFollowupRun();
   const params = {
     followupRun,
@@ -61,17 +83,91 @@ function runAccounting(alreadyFlushed: boolean) {
     ...params,
     cfg: withTestModelContextTokens({ ...params, contextTokens: 100000 }),
     resolvedVerboseLevel: "off",
+    ...checkpoint,
   });
 }
 
 it.each([
-  { state: "unavailable accounting", alreadyFlushed: false, reads: 1 },
-  { state: "already flushed", alreadyFlushed: true, reads: 0 },
-])("skips memory flush with $state without retrying history", async ({ alreadyFlushed, reads }) => {
+  { state: "unavailable accounting", alreadyFlushed: false },
+  { state: "already flushed", alreadyFlushed: true },
+])("skips memory flush with $state after one read from memory", async ({ alreadyFlushed }) => {
   accounting.mockRejectedValue(new Error("accounting worker unavailable"));
   const result = await runAccounting(alreadyFlushed);
-  expect(accounting).toHaveBeenCalledTimes(reads);
+  expect(accounting.mock.calls.map(([, options]) => options.includeContextBoundary)).toEqual([
+    undefined,
+  ]);
   expect(result).toMatchObject({ outcome: "skipped" });
   expect(flush).not.toHaveBeenCalled();
   expect(runEntry).not.toHaveBeenCalled();
 });
+
+it("does not take a failed history read for an already saved cycle", async () => {
+  accounting.mockReset().mockImplementation(async (_scope, options) => {
+    if (options.includeContextBoundary) {
+      throw new Error("accounting worker unavailable");
+    }
+    return {};
+  });
+  const beforeFlush = vi.fn(async () => {});
+  await runAccounting(true, {
+    beforeFlush,
+    recoveryContextTokenBudget: 8_192,
+  });
+  expect(beforeFlush).toHaveBeenCalledOnce();
+});
+
+it.each([
+  {
+    flushes: "succeeds",
+    outcomes: ["completed", "skipped", "skipped", "skipped", "skipped"],
+    runs: 1,
+  },
+  { flushes: "fails", outcomes: ["failed", "failed", "exhausted", "skipped", "skipped"], runs: 3 },
+])(
+  "stops saving across turns with unreadable history when the flush $flushes",
+  async ({ flushes, outcomes, runs }) => {
+    accounting.mockReset().mockRejectedValue(new Error("accounting worker unavailable"));
+    runEntry.mockReset();
+    if (flushes === "fails") {
+      runEntry.mockRejectedValue(new Error("model unavailable"));
+    } else {
+      runEntry.mockResolvedValue({
+        result: { payloads: [], meta: {} },
+        provider: "anthropic",
+        model: "claude-opus-4-6",
+        attempts: [],
+      });
+    }
+    const workspaceDir = storeDirs.make();
+    const storePath = path.join(workspaceDir, "sessions.json");
+    const sessionKey = "agent:main:main";
+    await writeTestSessionStore(storePath, sessionKey, {
+      sessionId: "session",
+      updatedAt: 1,
+      compactionCount: 1,
+    });
+    const defaultModel = "anthropic/claude-opus-4-6";
+    const seen: string[] = [];
+    while (seen.length < outcomes.length) {
+      const followupRun = createTestFollowupRun({ sessionId: "session", sessionKey, workspaceDir });
+      const result = await runMemoryFlushIfNeeded({
+        cfg: withTestModelContextTokens({
+          cfg: {},
+          followupRun,
+          defaultModel,
+          contextTokens: 100_000,
+        }),
+        followupRun,
+        defaultModel,
+        sessionEntry: loadSessionEntry({ sessionKey, storePath }),
+        sessionKey,
+        storePath,
+        resolvedVerboseLevel: "off",
+        recoveryContextTokenBudget: 8_192,
+      });
+      seen.push(result.outcome);
+    }
+    expect(seen).toEqual(outcomes);
+    expect(runEntry).toHaveBeenCalledTimes(runs);
+  },
+);

@@ -38,6 +38,13 @@ export const NO_REQUESTER_SENDER = {
   senderE164: undefined,
 } as const satisfies { readonly [K in RequesterSenderKey]-?: undefined };
 
+export function hasRequesterSender(origin: RequesterOrigin | undefined): boolean {
+  return (
+    origin !== undefined &&
+    Object.keys(NO_REQUESTER_SENDER).some((key) => Reflect.get(origin, key) !== undefined)
+  );
+}
+
 type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | "chatType"> & {
   requesterOrigin?: RequesterOrigin;
   agentAccountId?: string | null;

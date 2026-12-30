@@ -124,6 +124,7 @@ import {
 } from "../cli-session.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
+import { FailoverError } from "../failover-error.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
@@ -144,6 +145,7 @@ import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import * as workspaceSandbox from "../workspace-sandbox.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
+import { runCliRecovery } from "./cli-run-recovery.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
 import { admitCliHistoryAccount } from "./history-boundary.js";
@@ -3854,6 +3856,66 @@ describe("prepareCliRunContext", () => {
     expect(claude.forkImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
   });
 
+  it("gives a fresh Gemini CLI fork the screenshots from answered parent turns", async () => {
+    const { dir, sessionTarget } = fixture.session;
+    setCliBackendForPrepareTest({
+      id: "google-gemini-cli",
+      pluginId: "google",
+      modelProvider: "google",
+      imageArg: "@",
+      reseedFromRawTranscriptWhenUncompacted: true,
+    });
+    const parent = SessionManager.open(sessionTarget, dir);
+    const png = createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 });
+    const saved = await saveMediaBuffer(png, "image/png");
+    const screenshot = {
+      ...makeUserMessage("What is in this screenshot?", 1),
+      __openclaw: {
+        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    };
+    await parent.appendMessageAsync(screenshot);
+    const reply = await appendInjectedAssistantMessageToTranscript({
+      ...sessionTarget,
+      message: "A pink square.",
+    });
+    expect(reply.ok).toBe(true);
+    const sessionKey = "agent:main:subagent:gemini-fork";
+    const fork = await forkSessionEntryFromParent({
+      agentId: sessionTarget.agentId,
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+      storePath: sessionTarget.storePath,
+      parentSessionKey: sessionTarget.sessionKey,
+      sessionKey,
+    });
+    if (fork.status !== "forked") {
+      throw new Error(`Expected a transcript fork, got ${fork.status}`);
+    }
+    const prompt = "Describe the screenshot the user sent earlier.";
+    const child = {
+      provider: "google-gemini-cli",
+      sessionId: fork.fork.sessionId,
+      sessionFile: fork.fork.sessionFile,
+      sessionKey,
+      sessionEntry: fork.sessionEntry,
+      sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
+      prompt,
+    };
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: prompt, idempotencyKey: "gemini-fork-opening" },
+      target: { ...child.sessionTarget, sessionEntry: fork.sessionEntry },
+    });
+    await recorder.persistApproved();
+
+    const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
+    expect(fresh.openClawHistoryPrompt).toContain("[Screenshot 1]");
+    expect(fresh.historyImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
+
+    const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
+    expect(resumed.historyImages).toBeUndefined();
+  });
+
   it("does not replay the already-admitted current user turn during fresh CLI recovery", async () => {
     await withAuthenticatedHistory("claude-cli", async (prepare) => {
       fixture.appendTranscript({
@@ -3880,6 +3942,98 @@ describe("prepareCliRunContext", () => {
       });
       expect(context.openClawHistoryPrompt).toContain("User: prior task");
       expect(context.openClawHistoryPrompt?.split("latest ask")).toHaveLength(2);
+    });
+  });
+
+  it("recovers completed reads up to the parent checkpoint in a fresh Claude fork", async () => {
+    const { dir, sessionTarget } = fixture.session;
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, ".claude"));
+    setCliBackendForPrepareTest({ reseedFromRawTranscriptWhenUncompacted: true });
+    const project = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: dir });
+    fs.mkdirSync(project, { recursive: true });
+    const tool = (id: string, name: string, text: string) => [
+      {
+        type: "assistant",
+        uuid: id,
+        message: { role: "assistant", content: [{ type: "tool_use", id, name }] },
+      },
+      {
+        type: "user",
+        uuid: `${id}-result`,
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] }],
+        },
+      },
+    ];
+    const answer = { role: "assistant", content: [{ type: "text", text: "Recorded" }] };
+    const rows = [
+      ...tool("first", "Read", "BATCH-784"),
+      { type: "assistant", uuid: "reply", message: answer },
+      { type: "user", uuid: "next", message: { role: "user", content: "Check the next batch." } },
+      ...tool("second", "Read", "BATCH-785"),
+      ...tool("send", "mcp__openclaw__message", "Sent."),
+      ...tool("later", "Read", "PARENT-ONLY"),
+    ];
+    fs.writeFileSync(
+      path.join(project, "parent.jsonl"),
+      rows.map((row) => JSON.stringify(row)).join("\n"),
+    );
+    const mirror = {
+      role: "assistant",
+      provider: "openclaw",
+      model: "delivery-mirror",
+      content: [{ type: "text", text: "Display only" }],
+    };
+    for (const externalId of ["reply", "send-result"]) {
+      fixture.appendTranscript({
+        id: externalId,
+        parentId: externalId === "reply" ? null : "reply",
+        timestamp: new Date(1).toISOString(),
+        message: {
+          ...(externalId === "reply" ? { ...answer, provider: "claude-cli" } : mirror),
+          __openclaw: { importedFrom: "claude-cli", cliSessionId: "parent", externalId },
+        },
+      });
+    }
+    const childDir = path.join(dir, "child");
+    fs.mkdirSync(childDir);
+    const prepare = (resumeCheckpointId: string, forceReuse = false) =>
+      fixture.prepare({
+        provider: "claude-cli",
+        sessionKey: sessionTarget.sessionKey,
+        sessionEntry: { sessionId: sessionTarget.sessionId, updatedAt: 1, forkedFromParent: true },
+        cliSessionBinding: {
+          sessionId: "parent",
+          forkNextResume: true,
+          resumeCheckpointId,
+          forceReuse,
+        },
+        cwd: forceReuse ? dir : childDir,
+        forkCliSessionOnResume: forceReuse,
+        requireExplicitMessageTarget: true,
+        prompt: "Which batch did the parent read?",
+      });
+    const fresh = await prepare("send-result");
+    expect(fresh.openClawHistoryPrompt).toContain("Recorded");
+    expect(fresh.openClawHistoryPrompt).toContain("Tool result (Read): BATCH-784");
+    expect(fresh.openClawHistoryPrompt).toContain("Tool result (Read): BATCH-785");
+    expect(fresh.openClawHistoryPrompt).not.toContain("Display only");
+    expect(fresh.openClawHistoryPrompt).not.toContain("PARENT-ONLY");
+    expect((await prepare("missing")).openClawHistoryPrompt).not.toContain("BATCH-784");
+
+    const retry = await prepare("send-result", true);
+    expect(retry.reusableCliSession.mode).toBe("reuse");
+    expect(retry.openClawHistoryPrompt).not.toContain("BATCH-785");
+    await runCliRecovery({
+      context: retry,
+      executeAttempt: async (sessionId) => {
+        if (sessionId) {
+          throw new FailoverError("Checkpoint expired", { reason: "session_expired" });
+        }
+        expect(retry.openClawHistoryPrompt).toContain("BATCH-785");
+      },
+      finishAttempt: async () => ({ meta: { durationMs: 1 } }),
     });
   });
 

@@ -75,6 +75,7 @@ export async function readSessionLogSnapshot(params: {
   sessionKey?: string;
   storePath?: string;
   includeByteSize: boolean;
+  includeContextBoundary?: boolean;
   includeTurnTaint?: boolean;
   includeUsage: boolean;
   abortSignal?: AbortSignal;
@@ -95,6 +96,7 @@ export async function readSessionLogSnapshot(params: {
       scope,
       {
         includeByteSize: params.includeByteSize,
+        includeContextBoundary: params.includeContextBoundary,
         includeTurnTaint: params.includeTurnTaint,
         includeUsage: params.includeUsage,
       },
@@ -104,7 +106,7 @@ export async function readSessionLogSnapshot(params: {
     return snapshot;
   } catch {
     params.abortSignal?.throwIfAborted();
-    return params.includeTurnTaint ? { turnTainted: true } : {};
+    return params.includeTurnTaint ? { turnTainted: true } : { contextBoundary: "unavailable" };
   }
 }
 

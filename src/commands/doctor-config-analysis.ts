@@ -27,6 +27,11 @@ import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligi
 import { isRecord } from "../utils.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
+import {
+  APPROVALS_DISABLED_SENTINEL,
+  normalizeLegacyAllowFrom,
+  resolveLegacyQQBotCommandsAllowFrom,
+} from "./doctor/shared/legacy-config-migrations.qqbot.js";
 import { createDoctorModelRefResolver } from "./doctor/shared/model-reference-resolver.js";
 
 const configLog = createSubsystemLogger("config");
@@ -261,6 +266,7 @@ export async function noteConfigAdvisories(
   noteMediaCliModelWarnings(cfg);
   noteMissingDefaultAgentOwner(cfg);
   noteQQBotRestrictedTools(cfg);
+  noteQQBotSilentAccounts(cfg);
   noteDeprecatedConfiguredModels(cfg, runWithCurrentPluginMetadata);
 }
 
@@ -268,7 +274,8 @@ function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
   const paths = listQQBotConfigEntries(getRecord(cfg.channels?.qqbot) ?? {}).flatMap((item) => {
     const accountId = item.aliasSuffix ?? "default";
     const disabled = isChannelAccountExplicitlyDisabled({ cfg, channel: "qqbot", accountId });
-    const active = !disabled && item.entry.appId && item.aliasSuffix !== "default";
+    const appId = item.entry.appId || (!item.aliasSuffix && process.env.QQBOT_APP_ID?.trim());
+    const active = !disabled && appId && item.aliasSuffix !== "default";
     const groups = (active ? getRecord(item.entry.groups) : undefined) ?? {};
     const policy = (id: string) => getRecord(groups[id])?.toolPolicy;
     const effective = (id: string) => policy(id.toLowerCase()) ?? policy("*") ?? "restricted";
@@ -278,12 +285,39 @@ function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
   });
   const plugin = paths[0] && loadInstalledPluginIndexInstallRecordsSync()["openclaw-qqbot"];
   const version = (plugin && (plugin.resolvedVersion ?? plugin.version)) ?? "";
-  if (["2.0.3", "2.0.4", "2.0.5"].includes(version)) {
+  if (["2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.0.5"].includes(version)) {
     const wildcard = paths.some((entry) => entry.endsWith(".*"))
       ? ' Under "*", "none" applies to every group without its own toolPolicy; to change one group only, set it under that group\'s ID.'
       : "";
     const text = `- toolPolicy "restricted" doesn't block any tools with the installed QQBot plugin ${version}: ${paths.join(", ")}. To turn tools off for messages in a group, use "none". If the group ID has uppercase letters, set it under the lowercase ID too.${wildcard} Automations created in a group with "none" stop working; recreate them in another chat.`;
     note(sanitizeDoctorNote(text), "Doctor warnings");
+  }
+}
+
+function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
+  const qqbot = getRecord(cfg.channels?.qqbot) ?? {};
+  const accounts = listQQBotConfigEntries(qqbot).filter(
+    ({ entry, aliasSuffix }) =>
+      aliasSuffix !== "default" &&
+      entry.enabled !== false &&
+      (entry.appId || (!aliasSuffix && process.env.QQBOT_APP_ID?.trim())),
+  );
+  const off = qqbot.enabled === false;
+  const ids = off ? accounts.flatMap(({ aliasSuffix }) => aliasSuffix ?? []) : [];
+  if (ids.length > 0) {
+    const many = ids.length > 1;
+    const text = `QQBot is off, so its other ${many ? "accounts" : "account"} (${ids.join(", ")}) ${many ? "are" : "is"} off too. To run ${many ? "them" : "it"} without the main account: 1. If channels.qqbot.appId or channels.qqbot.clientSecret is set, save it somewhere safe, then remove it from the config. 2. If QQBOT_APP_ID is set for the Gateway, remove it, or the main account may start again. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
+    note(sanitizeDoctorNote(text), "QQBot");
+    return;
+  }
+  const limited = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
+  for (const { entry, path: entryPath } of accounts) {
+    const [first, second] = normalizeLegacyAllowFrom(entry.allowFrom);
+    const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
+    if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
+      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${limited ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
   }
 }
 
