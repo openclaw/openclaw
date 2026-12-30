@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as binaryDiscovery from "./crabbox-binary.js";
+import * as managedBinary from "./crabbox-managed-binary.js";
 import * as processRunner from "./crabbox-process.js";
 import { createCrabboxProfileSuggestionsDiscovery } from "./crabbox-worker-profile-suggestion.js";
 import { parseCrabboxProfile } from "./crabbox-worker-profile.js";
@@ -115,6 +116,7 @@ function fixture(config: unknown = coordinatorConfig) {
   vi.spyOn(binaryDiscovery, "findCrabboxBinary").mockReturnValue(
     config === null ? undefined : "/fixture/crabbox",
   );
+  vi.spyOn(managedBinary, "findManagedCrabboxBinary").mockResolvedValue(undefined);
   const listing = createCrabboxProfileSuggestionsDiscovery({ warn });
   const discover: typeof listing = async (params) => {
     let suggestions = await listing(params);
@@ -519,4 +521,25 @@ it("waits for fresh checks when adoption refreshes every backend", async () => {
   const suggestions = await listing({ profiles: {}, refresh: true });
   expect(suggestions.some(({ checking }) => checking)).toBe(false);
   expect(suggestions.find(({ id }) => id === "aws")).not.toHaveProperty("unavailableReason");
+});
+
+it("uses the Crabbox that OpenClaw installed when none is on PATH", async () => {
+  const { discover, runCommand } = fixture();
+  vi.mocked(binaryDiscovery.findCrabboxBinary).mockReturnValue(undefined);
+  vi.mocked(managedBinary.findManagedCrabboxBinary).mockResolvedValue({
+    binary: "/managed/crabbox",
+    version: "1.0.0",
+  });
+  expect((await discover({ profiles: {} })).map(({ id }) => id)).toContain("aws");
+  expect(new Set(runCommand.mock.calls.map(([argv]) => argv[0]))).toEqual(
+    new Set(["/managed/crabbox"]),
+  );
+});
+
+it("applies the configured limit to each backend check", async () => {
+  const { discover, runCommand } = fixture();
+  await discover({ profiles: {}, checkTimeoutMs: 90_000 });
+  const checks = runCommand.mock.calls.filter(([argv]) => argv[1] === "doctor");
+  expect(checks.length).toBeGreaterThan(0);
+  expect(checks.every(([, options]) => options?.timeoutMs === 90_000)).toBe(true);
 });
