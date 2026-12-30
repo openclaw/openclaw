@@ -227,6 +227,19 @@ Three rules apply to every write:
 - **Never repeat an uncertain write.** Read the PR, issue, or thread first. The write
   may have succeeded.
 
+### Call actions from a Gateway client
+
+- `sessions.github.publish` takes `sessionKey`, a required `idempotencyKey`, and the `publish`
+  parameters above. It needs `operator.sessions.write`.
+- `sessions.github.readiness` takes `sessionKey` and `requestId?`. It needs `operator.read`.
+- `sessions.github.action` runs the other actions. It takes `sessionKey`, `action`, and the
+  parameters above. `merge` needs `operator.write`. The rest need `operator.sessions.write`.
+
+To change a title or description, follow [Edit a pull request](#edit-a-pull-request).
+
+Clients cannot use `create_comment`, `rebase`, `prepare_pr`, `refresh_base`, or `upload_evidence`.
+Only the conversation's agent can, with `github_publish`.
+
 ### Who can do what
 
 OpenClaw checks the person who asked, on every action. If an administrator joins a

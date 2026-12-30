@@ -380,8 +380,11 @@ Call `sessions.github.options`, `sessions.github.publish`, `sessions.github.stat
 If the workspace is busy with a turn, the call also returns retryable `UNAVAILABLE`.
 
 If a publication fails after several automatic attempts, the conversation says so. It may still
-have succeeded: check the branch and pull request before retrying. See
-[GitHub identity](/gateway/config-tools/github-identity).
+have succeeded:
+[check GitHub before retrying](/gateway/config-tools/github-identity#recover-a-publication).
+
+For other actions, see
+[`sessions.github.action`](/gateway/config-tools/github-identity#call-actions-from-a-gateway-client).
 
 ### Activity recaps
 
