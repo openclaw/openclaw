@@ -67,6 +67,15 @@ import Testing
         #expect(GatewayStatusBuilder.build(appModel: appModel) == .connected)
         #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
         #expect(appModel.connection.operator == .connecting(reconnect: true))
+        #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel).displayState == .connecting)
+
+        let problem = GatewayConnectionProblem.unmapped(URLError(.timedOut))
+        appModel.apply(.failed(problem), to: .operator, route: nil)
+        appModel.apply(.attemptStarted, to: .operator, route: nil)
+        #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel) == .problem(problem))
+        #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
+        appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel).displayState == .connected)
     }
 
     @Test func `an action notice stays readable while the node is connected`() {

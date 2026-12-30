@@ -158,6 +158,7 @@ struct GatewayPairingRetry {
 struct GatewayConnection: Equatable {
     var node = GatewaySessionPhase.idle
     var `operator` = GatewaySessionPhase.idle
+    var operatorRetryProblem: GatewayConnectionProblem?
 
     var isPaused: Bool {
         self.pausedProblem != nil
@@ -4425,6 +4426,11 @@ extension NodeAppModel {
         case .operator:
             let next = self.connection.operator.applying(event)
             if next != self.connection.operator { self.connection.operator = next }
+            if case .connecting = next {
+                if case let .failed(problem) = event { self.connection.operatorRetryProblem = problem }
+            } else if self.connection.operatorRetryProblem != nil {
+                self.connection.operatorRetryProblem = nil
+            }
             // Operator success retires the shown problem once the node is up. Node success or failure
             // owns it while the node is down; a recorded preconnect failure owns its own.
             if case .connected = event, self.gatewayConnected, let problem = self.lastGatewayProblem,
@@ -5234,8 +5240,7 @@ extension NodeAppModel {
                         if let nextProblem, nextProblem.needsPairingApproval || nextProblem.pauseReconnect {
                             self.applyOperatorGatewayConnectionProblem(nextProblem, route: route)
                         } else {
-                            // Retryable failures back off without recording a problem.
-                            self.apply(.failed(nextProblem), to: .operator, route: route)
+                            self.apply(.failed(nextProblem ?? .unmapped(error)), to: .operator, route: route)
                         }
                         if talkPermissionUpgradeRequest, nextProblem?.kind == .pairingScopeUpgradeRequired {
                             self.talkMode.markTalkPermissionUpgradeRequested()

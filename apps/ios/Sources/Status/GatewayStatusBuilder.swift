@@ -87,6 +87,21 @@ enum GatewayStatusBuilder {
             progress: appModel.gatewayConnectionProgress)
     }
 
+    @MainActor
+    static func reconnectSource(appModel: NodeAppModel) -> GatewayStatusSource {
+        let connection = appModel.connection
+        if let progress = appModel.gatewayConnectionProgress { return .progress(progress) }
+        if connection.operator.connectedInfo != nil { return .phase(connection.operator) }
+        if appModel.unresolvedGatewayPreconnectStableID != nil, let problem = appModel.lastGatewayProblem {
+            return .problem(problem)
+        }
+        if let problem = connection.pausedProblem ?? connection.operatorRetryProblem { return .problem(problem) }
+        if connection.operator == .idle, case .connecting = connection.node {
+            return self.source(for: connection.node, appModel: appModel)
+        }
+        return .phase(connection.operator)
+    }
+
     /// The one precedence every surface maps from. Any pause, the operator's included, stops both
     /// loops and needs attention.
     static func source(

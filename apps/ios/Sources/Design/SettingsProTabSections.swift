@@ -66,6 +66,11 @@ extension SettingsProTab {
         }
     }
 
+    private var gatewayReconnectStatus: GatewayStatusSource {
+        if self.isReconnectingGateway { return .progress(.connecting) }
+        return GatewayStatusBuilder.reconnectSource(appModel: self.appModel)
+    }
+
     var gatewayDestination: some View {
         Group {
             if !self.appModel.isLocalGatewayFixtureEnabled, !self.gatewayRegistry.entries.isEmpty {
@@ -76,10 +81,20 @@ extension SettingsProTab {
                 Section {
                     self.gatewayActionButton(
                         title: "Reconnect",
-                        isBusy: self.isReconnectingGateway,
+                        isBusy: self.gatewayReconnectStatus.displayState == .connecting,
                         isDisabled: self.appModel.isAppleReviewDemoModeEnabled)
                     {
-                        Task { await self.reconnectGateway() }
+                        Task {
+                            guard self.gatewayReconnectStatus.displayState != .connecting else { return }
+                            await self.reconnectGateway()
+                        }
+                    }
+                } footer: {
+                    if self.gatewayActionStatusText == nil,
+                       case let .problem(problem) = self.gatewayReconnectStatus,
+                       !problem.isUnreachable || problem != self.appModel.connection.operatorRetryProblem
+                    {
+                        SettingsFootnote(verbatim: problem.localizedMessage)
                     }
                 }
             }
@@ -91,8 +106,6 @@ extension SettingsProTab {
                 self.gatewayNavigationRow("Diagnostics", route: .diagnostics)
             } header: {
                 SettingsSectionTitle("Connection")
-            } footer: {
-                self.gatewayActionStatusView
             }
         }
     }
@@ -385,13 +398,6 @@ extension SettingsProTab {
         }
     }
 
-    @ViewBuilder
-    var gatewayActionStatusView: some View {
-        if let gatewayActionStatusText {
-            SettingsFootnote(verbatim: gatewayActionStatusText)
-        }
-    }
-
     @ViewBuilder var licensesDestination: some View {
         let documents = LicenseDocumentLoader.bundledDocuments()
         if documents.isEmpty {
@@ -585,6 +591,10 @@ extension SettingsProTab {
             }
         } header: {
             SettingsSectionTitle("Saved connections")
+        } footer: {
+            if let gatewayActionStatusText {
+                SettingsFootnote(verbatim: gatewayActionStatusText)
+            }
         }
         .task { _ = try? await self.appModel.watchMessageJournal() }
     }
@@ -644,6 +654,11 @@ extension SettingsProTab {
                             .foregroundStyle(SettingsInk.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
+                    }
+                    if isActive {
+                        Text(verbatim: self.gatewayReconnectStatus.statusText)
+                            .font(SettingsType.description)
+                            .foregroundStyle(SettingsInk.secondary)
                     }
                 }
                 Spacer(minLength: 8)
