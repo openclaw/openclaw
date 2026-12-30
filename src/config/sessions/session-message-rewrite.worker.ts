@@ -288,11 +288,17 @@ function writeLockedTranscript<T>(
 ): T {
   const database = context.open();
   return retryBusyWorkerBegin(database, write, (operation, busyTimeoutMs) => {
-    const run = () =>
-      context.writeTransaction("session.transcript.locked-write", "Locked transcript", operation);
-    return busyTimeoutMs === undefined || isPostgresSqlConnection(database.db)
-      ? run()
-      : runWithSqliteBusyTimeout(database.db, busyTimeoutMs, run);
+    const run = (callback: typeof operation) =>
+      context.writeTransaction("session.transcript.locked-write", "Locked transcript", callback);
+    if (busyTimeoutMs === undefined || isPostgresSqlConnection(database.db)) {
+      return run(operation);
+    }
+    return runWithSqliteBusyTimeout(database.db, busyTimeoutMs, (restore) =>
+      run((current) => {
+        restore();
+        return operation(current);
+      }),
+    );
   });
 }
 

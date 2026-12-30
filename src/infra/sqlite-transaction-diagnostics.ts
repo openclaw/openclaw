@@ -41,11 +41,11 @@ export function transactionDiagnosticLabels(
   };
 }
 
-function slowBusyWaitThresholdMs(options: SqliteTransactionOptions | undefined): number {
-  if (options?.busyTimeoutMs === undefined || options.busyTimeoutMs <= 0) {
+function slowBusyWaitThresholdMs(busyTimeoutMs: number | undefined): number {
+  if (busyTimeoutMs === undefined || busyTimeoutMs <= 0) {
     return DEFAULT_SLOW_BUSY_WAIT_MS;
   }
-  return Math.min(DEFAULT_SLOW_BUSY_WAIT_MS, options.busyTimeoutMs);
+  return Math.min(DEFAULT_SLOW_BUSY_WAIT_MS, busyTimeoutMs);
 }
 
 export function logTransactionStep(
@@ -61,7 +61,8 @@ export function logTransactionStep(
   failure?: { error: unknown },
 ): void {
   try {
-    if (!failure && params.elapsedMs < slowBusyWaitThresholdMs(params.options)) {
+    const busyTimeoutMs = params.options?.busyTimeoutMs;
+    if (!failure && params.elapsedMs < slowBusyWaitThresholdMs(busyTimeoutMs)) {
       return;
     }
     const holderAtFailure =
@@ -74,9 +75,7 @@ export function logTransactionStep(
       failure ? "SQLite transaction lock wait failed" : "slow SQLite transaction step",
       {
         async: false,
-        ...(params.options?.busyTimeoutMs !== undefined
-          ? { busyTimeoutMs: params.options.busyTimeoutMs }
-          : {}),
+        ...(busyTimeoutMs !== undefined ? { busyTimeoutMs } : {}),
         ...transactionDiagnosticLabels(params.db, params.options),
         ...(failure ? { code: sqliteErrorCode(failure.error) } : {}),
         elapsedMs: params.elapsedMs,

@@ -4,7 +4,7 @@ import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
+import { readSqliteBusyTimeout, runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { runSqliteIntegrityOperationInWorker } from "../infra/sqlite-integrity-operation.js";
 import {
   assertSqliteIntegrityInWorker,
@@ -250,7 +250,11 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     }
     return withSqlitePostCommitPublications(database.db, () =>
       runSqliteImmediateTransactionSync(database.db, write, {
-        busyTimeoutMs: writeOptions.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+        get busyTimeoutMs() {
+          return isPostgresSqlConnection(database.db)
+            ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS
+            : readSqliteBusyTimeout(database.db);
+        },
         databaseLabel: database.path,
         ...writeOptions,
         operationLabel: writeOptions.operationLabel ?? "agent.write",
