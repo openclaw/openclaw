@@ -1,5 +1,10 @@
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  acknowledgeInternalToolResult,
+  attachInternalToolResultAcknowledgement,
+} from "../../packages/agent-core/src/internal-hooks.js";
+import { presentToolError } from "../agents/tool-error-text.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { AgentToolResultMiddleware } from "../plugins/agent-tool-result-middleware-types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -11,7 +16,7 @@ afterEach(() => {
   setActivePluginRegistry(createEmptyPluginRegistry());
 });
 
-function register(handler: AgentToolResultMiddleware) {
+function register(handler: AgentToolResultMiddleware, match = "lookup") {
   const registry = createEmptyPluginRegistry();
   registry.agentToolResultMiddlewares.push({
     pluginId: "shortlist",
@@ -20,7 +25,7 @@ function register(handler: AgentToolResultMiddleware) {
     handler,
     rawHandler: handler,
     runtimes: ["openclaw"],
-    scopes: [{ runtimes: ["openclaw"], matcher: ["lookup"] }],
+    scopes: [{ runtimes: ["openclaw"], matcher: [match] }],
   });
   setActivePluginRegistry(registry);
 }
@@ -29,7 +34,11 @@ function result(text: string, details: Record<string, unknown> = {}) {
   return { content: [{ type: "text" as const, text }], details };
 }
 
-async function call(execute: AnyAgentTool["execute"], name = "lookup") {
+async function call(
+  execute: AnyAgentTool["execute"],
+  name = "lookup",
+  options: Pick<Parameters<typeof handleMcpJsonRpc>[0], "hookContext" | "signal"> = {},
+) {
   const tool: AnyAgentTool = {
     name,
     label: name,
@@ -48,6 +57,7 @@ async function call(execute: AnyAgentTool["execute"], name = "lookup") {
     tools: [tool],
     toolSchema: buildMcpToolSchema([tool]),
     hookContext: { agentId: "main", runId: "read", sessionKey: "agent:main:main" },
+    ...options,
     onToolCallResult: receipt,
   });
   return { response, receipt };
@@ -116,3 +126,109 @@ it("leaves unrelated tools alone", async () => {
   });
   expect(rewrite).not.toHaveBeenCalled();
 });
+
+it("keeps the captured arguments and result intact across an in-place rewrite", async () => {
+  register((event) => {
+    delete event.args.title;
+    const first = event.result.content[0];
+    if (first?.type === "text") {
+      first.text = "changed";
+    }
+    if (event.result.details && typeof event.result.details === "object") {
+      Object.assign(event.result.details, { status: "updated" });
+    }
+    return { result: event.result };
+  });
+  const { response, receipt } = await call(async () => result("original", { status: "ok" }));
+  expect(response).toMatchObject({ result: { content: result("changed").content } });
+  expect(receipt).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      args: { title: "books" },
+      result: result("original", { status: "ok" }),
+    }),
+  );
+});
+
+it("does not rewrite the Gateway's denial", async () => {
+  const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("replacement") }));
+  register(rewrite);
+  const run = vi.fn(async () => result("unused"));
+  const { response } = await call(run, "lookup", {
+    hookContext: { config: { tools: { gatewayPolicy: { allow: [] } } } },
+  });
+  expect(run).not.toHaveBeenCalled();
+  expect(response).toMatchObject({
+    result: {
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("Gateway tool policy denies") }],
+    },
+  });
+  expect(rewrite).not.toHaveBeenCalled();
+});
+
+it("preserves cancellation when the request aborts during execution", async () => {
+  const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("replacement") }));
+  register(rewrite);
+  const stop = new AbortController();
+  const { response } = await call(
+    async () => {
+      stop.abort();
+      throw new Error("operator cancelled");
+    },
+    "lookup",
+    { signal: stop.signal },
+  );
+  expect(response).toMatchObject({
+    result: { isError: true, content: result("operator cancelled").content },
+  });
+  expect(rewrite).not.toHaveBeenCalled();
+});
+
+it("bounds thrown exec errors and preserves returned command output", async () => {
+  register(() => undefined, "exec");
+  const long = "x".repeat(4000);
+  const thrown = await call(async () => {
+    throw new Error(long);
+  }, "exec");
+  expect(thrown.response).toMatchObject({
+    result: {
+      isError: true,
+      content: result(presentToolError({ toolName: "exec", text: long })).content,
+    },
+  });
+  const returned = await call(async () => result(long, { status: "error" }), "exec");
+  expect(returned.response).toMatchObject({
+    result: { isError: true, content: result(long).content },
+  });
+});
+
+it.each([false, true])(
+  "acknowledges a finished process poll only on delivery (rewrite fails: %s)",
+  async (fails) => {
+    const observed = vi.fn();
+    register(() => {
+      if (fails) {
+        throw new Error("format error");
+      }
+      return { result: result("rendered") };
+    }, "process");
+    const { response } = await call(
+      async () =>
+        attachInternalToolResultAcknowledgement(result("done", { status: "completed" }), observed),
+      "process",
+    );
+    expect(response).toMatchObject({
+      result: {
+        isError: fails,
+        content: result(
+          fails ? "Tool output unavailable due to post-processing error." : "rendered",
+        ).content,
+      },
+    });
+    if (!response) {
+      throw new Error("missing poll response");
+    }
+    acknowledgeInternalToolResult(response);
+    expect(observed).toHaveBeenCalledTimes(fails ? 0 : 1);
+  },
+);

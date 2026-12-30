@@ -24,6 +24,7 @@ import {
   resolveToolResultFailureKind,
 } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
+import { listAgentToolResultMiddlewareRegistrations } from "../plugins/agent-tool-result-middleware.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
   MCP_LOOPBACK_SERVER_NAME,
@@ -139,7 +140,13 @@ export async function handleMcpJsonRpc(params: {
         signal: params.signal,
         authorizeToolCall: params.authorizeToolCall,
         onToolCallResult: (call) => {
-          if (call.outcome !== "blocked" && call.outcome !== "cancelled") {
+          if (
+            (call.outcome === "completed" ||
+              call.outcome === "failed" ||
+              call.outcome === "timed_out") &&
+            !params.signal?.aborted &&
+            !readToolExecutionRefusal(call.result)
+          ) {
             resultArgs = call.args;
           }
           params.onToolCallResult?.(call);
@@ -150,8 +157,6 @@ export async function handleMcpJsonRpc(params: {
       if ("message" in execution && !execution.thrown) {
         return toolError(execution.message);
       }
-      // Tool Search processes its own targets. Only rewrite the direct response here,
-      // after the original result has been reported to the CLI runner.
       const raw =
         "message" in execution
           ? {
@@ -160,36 +165,45 @@ export async function handleMcpJsonRpc(params: {
             }
           : execution.value.result;
       const failed = "message" in execution || execution.value.isError;
-      const { agentId, sessionId, sessionKey, runId } = params.hookContext ?? {};
-      const updated = resultArgs
-        ? await createAgentToolResultMiddlewareApplier({
-            runtime: "openclaw",
-            agentId,
-            sessionId,
-            sessionKey,
-            runId,
-          })({ ...errorSource, args: resultArgs, result: raw, isError: failed })
-        : undefined;
-      if ("message" in execution && !updated) {
-        return toolError(presentToolError({ ...errorSource, text: execution.message }));
+      const handlers = resultArgs
+        ? listAgentToolResultMiddlewareRegistrations("openclaw", toolName)
+        : [];
+      let result = raw;
+      if (resultArgs && handlers.length > 0) {
+        const { agentId, sessionId, sessionKey, runId } = params.hookContext ?? {};
+        const apply = createAgentToolResultMiddlewareApplier(
+          { runtime: "openclaw", agentId, sessionId, sessionKey, runId },
+          handlers.map((entry) => entry.handler),
+        );
+        try {
+          const event = structuredClone({
+            ...errorSource,
+            args: resultArgs,
+            result: raw,
+            isError: failed,
+          });
+          result = (await apply(event)) ?? raw;
+        } catch {
+          return toolError("Tool output unavailable due to post-processing error.");
+        }
       }
-      const result = updated ?? raw;
+      const content = normalizeToolCallContent(result);
+      if ("message" in execution) {
+        const text = content
+          .map((block) => (block.type === "text" ? block.text : stringifyMcpContent(block)))
+          .join("\n");
+        return toolError(presentToolError({ ...errorSource, text }));
+      }
+      const details = readToolResultDetails(result);
       const isError =
-        failed || (updated !== undefined && resolveToolResultFailureKind(updated) !== undefined);
-      return copyInternalToolResultState(
-        raw,
-        jsonRpcResult(id, {
-          content: presentToolErrorResult(
-            {
-              content: normalizeToolCallContent(result),
-              details: readToolResultDetails(result),
-              isError,
-            },
-            errorSource,
-          ).content,
-          isError,
-        }),
-      );
+        failed || (result !== raw && resolveToolResultFailureKind(result) !== undefined);
+      const response = jsonRpcResult(id, {
+        content: presentToolErrorResult({ content, details, isError }, errorSource).content,
+        isError,
+      });
+      return isRecord(details) && details.middlewareError === true
+        ? response
+        : copyInternalToolResultState(raw, response);
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
