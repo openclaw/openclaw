@@ -385,7 +385,7 @@ export function registerConnectCli(program: Command): void {
         if (!firstConnect?.connected) {
           throw new Error("Node did not complete its first connection; service was not installed.");
         }
-        if (opts.sessionHost) {
+        if (opts.sessionHost || !opts.commands) {
           await mutateConfigFileWithRetry({
             writeOptions: {
               auditOrigin: "cli",
@@ -394,7 +394,10 @@ export function registerConnectCli(program: Command): void {
             mutate: (draft) => {
               draft.nodeHost = {
                 ...draft.nodeHost,
-                workerRuns: { ...draft.nodeHost?.workerRuns, enabled: true },
+                workerRuns: {
+                  ...draft.nodeHost?.workerRuns,
+                  enabled: opts.sessionHost || (draft.nodeHost?.workerRuns?.enabled ?? false),
+                },
               };
             },
           });

@@ -190,21 +190,31 @@ function applyBeaconTxt(beacon: GatewayBonjourBeacon, txt: Record<string, string
 }
 
 function parseDnsSdBrowse(stdout: string): string[] {
-  const instances = new Set<string>();
+  const instances = new Map<string, Set<string>>();
   for (const raw of stdout.split("\n")) {
-    const line = raw.trim();
-    if (!line || !line.includes(GATEWAY_SERVICE_TYPE)) {
+    const match = raw
+      .trim()
+      .match(/(?:^|\s)(Add|Rmv)\s+\S+\s+(\S+)\s+(\S+)\s+_openclaw-gw\._tcp\.?\s+(.+)$/);
+    if (!match?.[4]) {
       continue;
     }
-    if (!line.includes("Add")) {
-      continue;
-    }
-    const match = line.match(/_openclaw-gw\._tcp\.?\s+(.+)$/);
-    if (match?.[1]) {
-      instances.add(decodeDnsSdEscapes(match[1].trim()));
+    const instance = decodeDnsSdEscapes(match[4].trim());
+    const key = JSON.stringify([match[2], match[3]]);
+    const active = instances.get(instance);
+    if (match[1] === "Add") {
+      if (active) {
+        active.add(key);
+      } else {
+        instances.set(instance, new Set([key]));
+      }
+    } else if (active) {
+      active.delete(key);
+      if (active.size === 0) {
+        instances.delete(instance);
+      }
     }
   }
-  return Array.from(instances.values());
+  return Array.from(instances.keys());
 }
 
 function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjourBeacon {

@@ -90,7 +90,7 @@ struct ChatInfoVisit: Hashable {
 
     static func offersArchive(isProfile: Bool, session: OpenClawChatSessionEntry?, mainSessionKey: String) -> Bool {
         guard !isProfile, let session else { return false }
-        return ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: mainSessionKey)
+        return ChatSessionSidebarModel.offersArchive(session, mainSessionKey: mainSessionKey)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -118,6 +118,11 @@ struct ChatInfoCheckoutChanges: Equatable {
     }
 }
 
+struct ChatInfoCheckoutRefresh: Hashable {
+    let read: ChatInfoCheckoutRead?
+    let hasActiveRun: Bool
+}
+
 /// Preload one summary for the selected checkout. Each visit freezes the available counts before showing the page.
 struct ChatInfoCheckoutRead: Hashable {
     let target: OpenClawChatSessionTarget
@@ -125,10 +130,9 @@ struct ChatInfoCheckoutRead: Hashable {
     let presentationID: UUID
     let branch: String?
 
-    @MainActor func changes(in app: NodeAppModel) async -> ChatInfoCheckoutChanges? {
+    @MainActor func summary(in app: NodeAppModel) async -> SessionsDiffResult? {
         if app.isLocalChatFixtureEnabled {
             return ScreenshotFixtureMode.checkoutSummary(for: self.target.sessionKey)
-                .flatMap(ChatInfoCheckoutChanges.init(summary:))
         }
         let gateway = app.operatorSession
         guard let gatewayID, let route = await gateway.currentRoute(ifGatewayID: gatewayID),
@@ -138,9 +142,10 @@ struct ChatInfoCheckoutRead: Hashable {
         guard let bytes = try? JSONEncoder().encode(params), let json = String(bytes: bytes, encoding: .utf8),
               let data = try? await gateway.request(
                   method: "sessions.diff", paramsJSON: json, ifCurrentRoute: route),
-              let result = try? await GatewayPayloadDecoding.decode(SessionsDiffResult.self, from: data)
+              let result = try? await GatewayPayloadDecoding.decode(SessionsDiffResult.self, from: data),
+              result.computing != true, result.truncated != true
         else { return nil }
-        return ChatInfoCheckoutChanges(summary: result)
+        return result
     }
 }
 
