@@ -12,6 +12,10 @@ struct ChatMessageSender: Hashable, Sendable {
 extension OpenClawChatMessage {
     /// Nil for agent rows, rows another agent or session sent in, and rows without any author.
     var chatSender: ChatMessageSender? {
+        self.resolveChatSender(forPeerHeader: false)
+    }
+
+    func resolveChatSender(forPeerHeader: Bool) -> ChatMessageSender? {
         guard self.role.lowercased() == "user" else { return nil }
         let source = self.sourceMetadata
         let identity = source?.senderIdentity?.dictionaryValue
@@ -23,7 +27,7 @@ extension OpenClawChatMessage {
             ?? ChatPayloadDecoding.trimmedNonEmptyString(source?.senderUsername)
             ?? senderID ?? identityID
         else { return nil }
-        if type == "observation" {
+        if forPeerHeader, type == "observation" {
             guard identity?["senderKind"]?.stringValue != "bot", self.senderSession == nil,
                   self.provenance?.kind != "inter_session" else { return nil }
             let transport = source?.transport?.dictionaryValue

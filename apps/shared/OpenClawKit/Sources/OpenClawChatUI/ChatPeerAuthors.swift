@@ -42,7 +42,7 @@ enum ChatPeerAuthorship {
                 previousKey = nil
                 continue
             }
-            let sender = message.chatSender
+            let sender = message.resolveChatSender(forPeerHeader: true)
             guard let sender, viewerKey != nil || sender.channel != nil else {
                 if !isLocalSend(message.id) {
                     let author = sender.map(ChatPeerAuthor.awaitingViewer) ?? .unattributed
