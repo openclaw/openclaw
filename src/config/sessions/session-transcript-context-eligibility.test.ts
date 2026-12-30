@@ -9,6 +9,7 @@ import { withOpenClawTestState as withState } from "../../test-utils/openclaw-te
 import { persistSessionTranscriptTurn } from "./session-accessor.js";
 import {
   readRecentSessionTranscriptActiveEvents,
+  readSessionTranscriptBoundedMessageTailPage,
   readSessionTranscriptMessageEventPage as readMessagePage,
 } from "./session-accessor.sqlite-active-events.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
@@ -35,7 +36,10 @@ import {
   finalizePreparedSessionTranscriptProjectionInTransaction as finalizeProjection,
   type PreparedSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
-import { waitForSessionTranscriptIndexReconcile as reconcile } from "./session-transcript-reconcile.js";
+import {
+  reconcileSessionTranscriptIndexes,
+  waitForSessionTranscriptIndexReconcile as reconcile,
+} from "./session-transcript-reconcile.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 
 function prepareProjection(...args: Parameters<typeof prepareStreamingProjection>) {
@@ -91,10 +95,13 @@ function projectionFixture(env: NodeJS.ProcessEnv) {
     run(() => expect(claimProjection(db(), prepared, -1)).toBe(true));
     run(() => {
       const connection = db();
-      expect(deleteProjectionChunk(connection, { sessionId, maxRowsPerTable: 512 })).toEqual({
+      expect(
+        deleteProjectionChunk(connection, { sessionId, claimId: -1, maxRowsPerTable: 512 }),
+      ).toEqual({
         hasMore: false,
       });
       appendProjectionChunk(connection, {
+        claimId: -1,
         sessionId,
         activeRows: partial ? prepared.activeRows.slice(0, 1) : prepared.activeRows,
         ...(partial ? {} : { ftsRows: prepared.ftsRows }),
@@ -124,6 +131,64 @@ const rawRows = (db: DatabaseSync) =>
     )
     .all(sessionId);
 
+it.each([
+  { gap: "leading", first: 0, last: 1 },
+  { gap: "interior", first: 2, last: 2 },
+])("repairs $gap projection loss without changing saved events", ({ gap, first, last }) =>
+  withState({ label: `transcript-${gap}-gap` }, async ({ env }) => {
+    const { scope, db: open, indexState } = projectionFixture(env);
+    const sibling = { ...scope, sessionId: "healthy", sessionKey: "agent:main:healthy" };
+    runOpenClawAgentWriteTransaction((database) => {
+      appendEvents(database, scope, entries);
+      appendEvents(database, sibling, entries);
+    }, scope);
+    const db = open();
+    const expected = projectionRows(db);
+    const durable = rawRows(db);
+    const healthyRows = () =>
+      db
+        .prepare("SELECT * FROM session_transcript_active_events WHERE session_id = 'healthy'")
+        .all();
+    const healthy = healthyRows();
+    db.prepare(
+      "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position BETWEEN ? AND ?",
+    ).run(sessionId, first, last);
+    expect(indexState("needs_rebuild, indexed_seq")).toEqual({ needs_rebuild: 0, indexed_seq: 3 });
+    const options = { offset: 0, maxMessages: 10, maxBytes: 64 * 1024 };
+    expect(() => readSessionTranscriptBoundedMessageTailPage(scope, options)).toThrow(
+      "Active transcript bounded message page is incomplete",
+    );
+    expect(needsReconcile(db, sessionId)).toBe(false);
+
+    expect(listSessionsNeedingTranscriptIndexReconcile(db)).toEqual([sessionId]);
+    await reconcileSessionTranscriptIndexes(scope);
+
+    expect(projectionRows(db)).toEqual(expected);
+    expect(rawRows(db)).toEqual(durable);
+    expect(healthyRows()).toEqual(healthy);
+    expect(listSessionsNeedingTranscriptIndexReconcile(db)).not.toContain(sessionId);
+    expect(readSessionTranscriptBoundedMessageTailPage(scope, options).totalMessages).toBe(3);
+  }),
+);
+
+it("saves the next message after repairing a position beyond the saved message count", () =>
+  withState({ label: "transcript-message-position" }, async ({ env }) => {
+    const { scope, db, write } = projectionFixture(env);
+    write((database) => appendEvents(database, scope, entries));
+    db()
+      .prepare(
+        "UPDATE session_transcript_active_events SET message_position = 3 WHERE session_id = ? AND message_position = 2",
+      )
+      .run(sessionId);
+    await reconcileSessionTranscriptIndexes(scope);
+    const turn = await persistSessionTranscriptTurn(scope, {
+      messages: [
+        { eventId: "next", parentId: "answer", message: { role: "user", content: "next" } },
+      ],
+    });
+    expect(turn.messages[0]?.appended).toBe(true);
+  }));
+
 async function prepareDirtyProjection(env: NodeJS.ProcessEnv, label: string) {
   const f = projectionFixture(env);
   if (label === "invalid-leaf") {
@@ -147,7 +212,6 @@ async function prepareDirtyProjection(env: NodeJS.ProcessEnv, label: string) {
   return {
     ...f,
     plan,
-    // Catch-up fixtures deliberately claim and install in separate transactions.
     publish: () => f.publish(plan, false, f.write),
     finalize: () => f.write(() => f.finalize(plan)),
     status: f.indexState,
@@ -188,7 +252,6 @@ it("converges an older current-watermark rebuild and a following append without 
     ]);
     const before = rawRows(db);
 
-    // Older projection writers omit the new column even when they publish a current watermark.
     unclassify();
     expect(indexState("needs_rebuild, indexed_seq")).toEqual({ needs_rebuild: 0, indexed_seq: 3 });
     expect(needsReconcile(db, sessionId)).toBe(true);
@@ -207,7 +270,7 @@ it("converges an older current-watermark rebuild and a following append without 
     expect(needsReconcile(db, sessionId)).toBe(false);
     expect(rawRows(db).slice(0, before.length)).toEqual(before);
     expect(projectionRows(db).slice(0, expectedRows.length)).toEqual(expectedRows);
-    expect(readStats(scope).eventCount).toBe(4);
+    expect(readStats(scope).eventCount).toBe(3);
     expect(readMessagePage(scope, { offset: 0, maxMessages: 10 }).totalMessages).toBe(4);
   }));
 
@@ -233,7 +296,7 @@ it("reclassifies exact rewrites in both directions and deletes eligibility with 
           .prepare("SELECT * FROM session_transcript_active_event_facts WHERE session_id = ?")
           .all(sessionId),
       ).toHaveLength(4);
-      expect(readStats(scope).eventCount).toBe(excludeFromContext ? 3 : 4);
+      expect(readStats(scope).eventCount).toBe(excludeFromContext ? 2 : 3);
       expect(readMessagePage(scope, { offset: 0, maxMessages: 10 }).totalMessages).toBe(3);
       expect(rawRows(db).filter((entry) => entry.seq !== 2)).toEqual(
         before.filter((entry) => entry.seq !== 2),
@@ -262,7 +325,7 @@ it("keeps a prepared projection unpublished after a same-sequence rewrite", () =
     });
     expect(() => readStats(f.scope)).toThrow(ProjectionUnavailable);
     await reconcile(f.scope);
-    expect(readStats(f.scope).eventCount).toBe(4);
+    expect(readStats(f.scope).eventCount).toBe(3);
   }));
 
 it.each(["interrupted", "rewrite", "delete"])(
@@ -276,7 +339,6 @@ it.each(["interrupted", "rewrite", "delete"])(
       f.unclassify();
       const plan = f.plan();
       f.write(() => f.publish(plan, true));
-      // Removing the last NULL is not publication: only finalization publishes the projection.
       expect(projectionRows(db).map((row) => row.context_eligible)).toEqual([1]);
       expect(() => withCurrentProjectionSnapshot(scope, () => "visible")).toThrow(
         ProjectionUnavailable,
@@ -295,7 +357,7 @@ it.each(["interrupted", "rewrite", "delete"])(
       await reconcile(scope);
       expect(needsReconcile(db, sessionId)).toBe(false);
       expect(readStats(scope).eventCount).toBe(
-        change === "delete" ? 0 : change === "rewrite" ? 4 : 3,
+        change === "delete" ? 0 : change === "rewrite" ? 3 : 2,
       );
       expect(projectionRows(db).every((row) => row.context_eligible !== null)).toBe(true);
     }),
@@ -425,5 +487,5 @@ it("clears payload facts on an index-preserving rewrite and restores them on rol
     expect(facts()).toEqual(before);
     f.write(rewrite);
     expect(facts().map((row) => row.seq)).toEqual([0, 1, 2]);
-    expect(readStats(f.scope).eventCount).toBe(3);
+    expect(readStats(f.scope).eventCount).toBe(2);
   }));

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { vi } from "vitest";
+import { captureRuntimeConfigWithSource } from "../config/runtime-config-capture-state.js";
 import { drainSessionDiskBudgetWorkers } from "../config/sessions/disk-budget-runtime.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
@@ -31,7 +32,12 @@ const defaultSessionsConfigLoader = sessionsConfigState.loadConfig;
 vi.mock("../config/config.js", () => ({
   getRuntimeConfig: () => sessionsConfigState.loadConfig(),
   loadConfig: () => sessionsConfigState.loadConfig(),
-  captureRuntimeConfigAsyncReader: () => async () => sessionsConfigState.loadConfig(),
+  captureRuntimeConfigAsyncReader: (options?: { capture?: boolean }) => async () => {
+    const config = sessionsConfigState.loadConfig();
+    return options?.capture
+      ? { config: captureRuntimeConfigWithSource(config, config), env: {} }
+      : config;
+  },
 }));
 
 export function setMockSessionsConfig(loader: () => Record<string, unknown>) {
@@ -63,7 +69,6 @@ export async function writeStore(
   for (const [sessionKey, entry] of Object.entries(data)) {
     await replaceSessionEntry({ agentId, sessionKey, storePath }, entry);
   }
-  // Disk-budget scans inspect suffixed database owners; join them before handing off the fixture.
   await drainSessionDiskBudgetWorkers();
   await closeOpenClawAgentDatabaseByPathAsync(databasePath);
   return databasePath;

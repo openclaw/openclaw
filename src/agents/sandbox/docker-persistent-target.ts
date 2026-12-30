@@ -11,7 +11,6 @@ import {
   type DockerPersistentExecTarget,
 } from "./persistent-exec.types.js";
 
-/** The existing registry provider envelope retains the daemon after stream custody ends. */
 export function dockerPersistentTargetToEngineTarget(
   target: DockerPersistentExecTarget,
 ): SandboxContainerEngineTarget {
@@ -55,7 +54,6 @@ export function bindDockerPersistentTarget(
   return { ...DOCKER_SANDBOX_ENGINE, globalArgs: ["--host", parsed.endpoint], baseEnv };
 }
 
-/** Resolve before allocating the backend; unsupported transports retain ordinary exec only. */
 export async function captureDockerPersistentTarget(): Promise<
   DockerPersistentExecTarget | undefined
 > {
@@ -101,6 +99,9 @@ export async function assertDockerPersistentTargetCurrent(
 ): Promise<SandboxContainerEngine> {
   const engine = bindDockerPersistentTarget(target);
   const info = await execContainer(engine, ["info", "--format", "{{.ID}}"], { signal });
+  if (!info.stdout.trim()) {
+    throw new Error(`Docker is not reachable: ${info.stderr.trim() || "no daemon ID returned"}`);
+  }
   if (info.stdout.trim() !== target.daemonId) {
     throw new Error("Original Docker daemon changed; persistent process cleanup is uncertain.");
   }

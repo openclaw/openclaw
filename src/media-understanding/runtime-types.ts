@@ -1,13 +1,11 @@
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
 import type {
   ImageDescriptionResult,
   ImagesDescriptionInput,
-  MediaUnderstandingDecision,
-  MediaUnderstandingOutput,
+  RunMediaUnderstandingFileResult,
   StructuredExtractionResult,
 } from "../../packages/media-understanding-common/src/types.js";
-// Public media-understanding runtime API types for file-based image/audio/video
-// helpers and direct structured extraction.
 import type { OpenClawConfig } from "../config/types.js";
 import type { StructuredExtractionRequest } from "./provider-types.js";
 
@@ -30,43 +28,39 @@ export type RunMediaUnderstandingFileParams = {
   };
 };
 
-export type RunMediaUnderstandingFileResult = {
-  text: string | undefined;
-  provider?: string;
-  model?: string;
-  output?: MediaUnderstandingOutput;
-  decision?: MediaUnderstandingDecision;
-};
-
 export type DescribeImageFileParams = Omit<RunMediaUnderstandingFileParams, "capability">;
 
 export type DescribeImageFileWithModelParams = Omit<
   RunMediaUnderstandingFileParams,
-  "capability" | "activeModel" | "scopeContext" | "prompt"
+  "capability" | "activeModel" | "scopeContext"
 > & {
   provider: string;
   model: string;
-  prompt: string;
   maxTokens?: number;
 };
 
 export type PrepareImageDescriptionInputParams = Pick<
   DescribeImageFileWithModelParams,
   "filePath" | "mediaUrl" | "mime" | "cfg" | "timeoutMs"
->;
+> & {
+  modelCandidates?: readonly ProviderModelRef[];
+};
+
+type PreparedImageDescriptionInput = ImagesDescriptionInput & {
+  originalByteLength?: number;
+};
 
 export type DescribePreparedImageWithModelParams = Omit<
   DescribeImageFileWithModelParams,
   "filePath" | "mediaUrl" | "mime"
 > & {
-  image: ImagesDescriptionInput;
+  image: PreparedImageDescriptionInput;
 };
 
 export type ExtractStructuredWithModelParams = Omit<
   StructuredExtractionRequest,
   "input" | "agentDir" | "signal" | "timeoutMs"
 > & {
-  /** At least one image input is required; text inputs provide supplemental context. */
   input: StructuredExtractionRequest["input"];
   agentDir?: string;
   timeoutMs?: number;
@@ -92,7 +86,7 @@ export type MediaUnderstandingRuntime = {
   describeImageFile: (params: DescribeImageFileParams) => Promise<RunMediaUnderstandingFileResult>;
   prepareImageDescriptionInput: (
     params: PrepareImageDescriptionInputParams,
-  ) => Promise<ImagesDescriptionInput>;
+  ) => Promise<PreparedImageDescriptionInput>;
   describePreparedImageWithModel: (
     params: DescribePreparedImageWithModelParams,
   ) => Promise<ImageDescriptionResult>;

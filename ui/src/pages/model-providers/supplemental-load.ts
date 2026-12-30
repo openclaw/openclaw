@@ -1,10 +1,12 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { requestProviderUsage } from "../../lib/provider-usage-request.ts";
-import { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
+import type { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
+import type { ModelProviderCard } from "./data.ts";
 import type { ModelProvidersData } from "./load.ts";
+import { accountUsageMethod, hasIndependentUsage, isOrganizationUsage } from "./view-status.tsx";
 
-/** Loads provider usage after the provider controls have their required data. */
 export class ModelProviderSupplementalLoader {
   private request: AbortController | null = null;
   private forceReload = false;
@@ -13,6 +15,7 @@ export class ModelProviderSupplementalLoader {
     private readonly notify: () => void,
     private readonly options: {
       isCoreLoading: () => boolean;
+      getAgentId: () => string;
       getGateway: () => Pick<GatewayPageBinding, "connected" | "client" | "epoch" | "isCurrent">;
       getData: () => ModelProvidersData | null;
       getDataClient: () => GatewayBrowserClient | null;
@@ -28,28 +31,23 @@ export class ModelProviderSupplementalLoader {
 
   adoptCoreData(client: GatewayBrowserClient | null, data: ModelProvidersData): void {
     const previous = client === this.options.getDataClient() ? this.options.getData() : null;
-    // Keep the last supplemental snapshot visible until its replacement finishes.
     this.options.setData({
       ...data,
       providerUsage: previous?.providerUsage ?? data.providerUsage,
       providerUsageFailed: previous?.providerUsageFailed ?? data.providerUsageFailed,
     });
     this.options.setDataClient(client);
-    if (data.providerUsageFailed) {
-      this.options.refreshPolicy.markProviderUsage(
-        { ok: false },
-        data.updatedAt,
-        this.options.getGateway().epoch,
-      );
-    } else if (data.providerUsage !== null) {
-      this.options.refreshPolicy.markProviderUsage(
-        { ok: true, value: data.providerUsage },
-        data.updatedAt,
-        this.options.getGateway().epoch,
+    if (
+      data.providerUsageFailed ||
+      (data.providerUsage !== null && data.providerUsage !== previous?.providerUsage)
+    ) {
+      this.forceReload = false;
+      this.options.refreshPolicy.markProviderLoaded(
+        data.providerUsageFailed || data.providerUsage?.refreshing === true
+          ? null
+          : (data.updatedAt ?? Date.now()),
       );
     }
-    // Cached core data stays visible during route reloads; only the settled
-    // loader starts supplemental work, so adopting its result cannot duplicate it.
     if (
       client &&
       !this.options.isCoreLoading() &&
@@ -58,7 +56,6 @@ export class ModelProviderSupplementalLoader {
       data.providerUsage === null &&
       !data.providerUsageFailed
     ) {
-      this.forceReload = false;
       void this.loadUsage(client);
     }
   }
@@ -66,14 +63,82 @@ export class ModelProviderSupplementalLoader {
   resume(): void {
     const data = this.options.getData();
     const client = this.options.getDataClient();
-    if (data?.providerUsage === null && !data.providerUsageFailed && client) {
-      this.adoptCoreData(client, data);
+    if (
+      data &&
+      client &&
+      !this.options.isCoreLoading() &&
+      !this.loading &&
+      (this.forceReload || (data.providerUsage === null && !data.providerUsageFailed))
+    ) {
+      void this.loadUsage(client);
     }
+  }
+
+  retireAccountUsage(
+    cards: readonly ModelProviderCard[],
+    target?: { providerId?: string; profileId?: string },
+  ): void {
+    const data = this.options.getData();
+    if (!data) {
+      return;
+    }
+    const affected = new Set(
+      cards
+        .filter((card) => {
+          if (target?.providerId && card.id !== canonicalModelAuthProviderId(target.providerId)) {
+            return false;
+          }
+          if (
+            target?.profileId &&
+            !card.profiles.some((profile) => profile.profileId === target.profileId)
+          ) {
+            return false;
+          }
+          return (
+            card.usage?.usageSource === "profile" ||
+            (!hasIndependentUsage(card) &&
+              !isOrganizationUsage(card) &&
+              card.profiles.some((profile) =>
+                accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),
+              ))
+          );
+        })
+        .map((card) => card.id),
+    );
+    this.options.refreshPolicy.restartProviderRetries();
+    if (!affected.size) {
+      if (this.request) {
+        this.cancelGeneration();
+      }
+      return;
+    }
+    const { providerUsage, authStatus } = data;
+    this.options.setData({
+      ...data,
+      providerUsage: providerUsage && {
+        ...providerUsage,
+        refreshing: true,
+        providers: providerUsage.providers.filter(
+          (item) => !affected.has(canonicalModelAuthProviderId(item.provider)),
+        ),
+      },
+      authStatus: authStatus && {
+        ...authStatus,
+        providers: authStatus.providers.map((item) => {
+          if (!item.usage || !affected.has(canonicalModelAuthProviderId(item.provider))) {
+            return item;
+          }
+          const { usage: _usage, ...provider } = item;
+          return provider;
+        }),
+      },
+    });
+    this.cancelGeneration();
   }
 
   invalidate(): void {
     this.forceReload = true;
-    this.options.refreshPolicy.interrupt();
+    this.options.refreshPolicy.resetPayload();
     this.cancelGeneration();
   }
 
@@ -94,18 +159,20 @@ export class ModelProviderSupplementalLoader {
   async loadUsage(explicitClient?: GatewayBrowserClient): Promise<void> {
     const gateway = this.options.getGateway();
     const client = explicitClient ?? gateway.client;
-    if (!gateway.connected || !client) {
-      this.options.refreshPolicy.markLoadDeferred();
+    if (!gateway.connected || !client || client !== this.options.getDataClient()) {
       return;
     }
-    this.options.refreshPolicy.beginLoad();
+    this.forceReload = false;
     const epoch = gateway.epoch;
     this.request?.abort();
     const request = new AbortController();
     this.request = request;
     this.notify();
     try {
-      const providerUsage = await requestProviderUsage(client, { signal: request.signal });
+      const providerUsage = await requestProviderUsage(client, {
+        agentId: this.options.getAgentId(),
+        signal: request.signal,
+      });
       if (this.request !== request) {
         return;
       }
@@ -120,14 +187,15 @@ export class ModelProviderSupplementalLoader {
           providerUsage: providerUsage.ok ? providerUsage.value : current.providerUsage,
           providerUsageFailed: !providerUsage.ok,
         });
-        this.options.refreshPolicy.markProviderUsage(providerUsage, Date.now(), epoch);
+        this.options.refreshPolicy.markProviderLoaded(
+          providerUsage.ok && providerUsage.value.refreshing !== true ? Date.now() : null,
+        );
       }
     } catch {
-      // Supplemental failures leave the previous snapshot visible.
     } finally {
       if (this.request === request) {
         this.request = null;
-        this.options.refreshPolicy.flushPending();
+        void this.options.refreshPolicy.flushPending();
         this.notify();
       }
     }

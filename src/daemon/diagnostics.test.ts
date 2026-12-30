@@ -28,7 +28,7 @@ for (const [name, platform, stdout, stderr, expected] of [
     "darwin",
     "cannot verify Gateway ownership; holder 4242 at synthetic-private-host",
     undefined,
-    expect.stringMatching(/Gateway ownership could not be verified.*openclaw gateway recover-lock/),
+    expect.stringMatching(/Gateway ownership could not be verified.*Stop the recorded Gateway/),
   ],
   ["stdout FIFO", "linux", FIFO, bindError, bindError],
   ["stderr FIFO", "linux", blocked, FIFO, blocked],
@@ -53,7 +53,6 @@ for (const [name, platform, stdout, stderr, expected] of [
       fs.mkdirSync(stateLogs.logDir, { recursive: true });
       fs.writeFileSync(stateLogs.stderrPath, `${bindError} stale\n`);
     }
-    // Bound native FIFO opens outside the test worker, including on a regressed reader.
     const probe = spawnSync(
       process.execPath,
       [

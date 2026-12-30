@@ -44,7 +44,6 @@ function inferenceUnavailableMessage(
   return `${INFERENCE_GUIDANCE[guidance]} Cause: ${summary}`;
 }
 
-/** Safe public error for an OpenClaw turn that could not complete with intelligence. */
 export class SystemAgentInferenceUnavailableError extends Error {
   readonly code = "SYSTEM_AGENT_INFERENCE_UNAVAILABLE";
 

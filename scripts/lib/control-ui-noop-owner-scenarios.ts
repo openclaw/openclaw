@@ -86,7 +86,6 @@ async function waitForPoll(
   intervalMs: number,
   match?: Record<string, unknown>,
 ) {
-  // The usual request wait is 10s; some production timers intentionally run at 10–15s.
   await page.waitForFunction(
     ({ method: pollMethod, after: count, match: parameters }) =>
       (window as MockGatewayWindow).openclawControlUiE2eGateway!.findRequests(
@@ -367,7 +366,6 @@ export function createNoopOwnerScenarios(): readonly EngineScenario[] {
       assert(activityList, "Missing Activity list handler");
       const match = { source: "activity" };
       const after = await gateway.deferNext("sessions.list", match);
-      // The shared owner adds its normal 4–5s debounce after the 60s fallback.
       await waitForPoll(page, "sessions.list", after, 65_000, match);
       const request = (await gateway.getRequests("sessions.list", match))[after];
       assert(request, "Missing deferred Activity list request");
@@ -407,7 +405,6 @@ export function createNoopOwnerScenarios(): readonly EngineScenario[] {
           if (!host) {
             throw new Error("Missing Portals host");
           }
-          // Use the public presentation command used by the shell; no environment is created.
           host.handleToggleRequest(
             new CustomEvent(type, { detail: { open: true, environmentId } }),
           );
@@ -801,7 +798,6 @@ export function createNoopOwnerScenarios(): readonly EngineScenario[] {
     prepare: async (page) => {
       await page.locator(".workboard-page-title", { hasText: "Resource cards" }).waitFor();
       for (let expected = 100; expected <= 1_000; expected += 100) {
-        // Card bodies are windowed; their stable slots represent the loaded inventory.
         await page.waitForFunction(
           (count) => document.querySelectorAll(".workboard-column__slot").length === count,
           expected,
@@ -819,7 +815,6 @@ export function createNoopOwnerScenarios(): readonly EngineScenario[] {
       const before = (await gateway.getRequests("workboard.cards.list")).length;
       await page.evaluate(() => {
         window.openclawEngineMarkGatewayInput?.();
-        // This is the revision accepted from the resource fixture's paginated list.
         (window as MockGatewayWindow).openclawControlUiE2eGateway!.emit(
           "plugin.workboard.changed",
           {

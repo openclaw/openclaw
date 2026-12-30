@@ -8,7 +8,6 @@ import type { MascotMood } from "../components/mascot-pose.ts";
 import type { MessageActionDetails } from "../pages/chat/components/chat-message-markdown.types.ts";
 export type { JSX } from "@solidjs/web";
 
-// Keep ambient tag contracts independent of renderer modules: SDK declarations include this file.
 type LegacyAttributes<T extends HTMLElement> = JSX.HTMLAttributes<T> & JSX.Properties<T>;
 type DockElementAttributes = JSX.HTMLAttributes<HTMLElement> & {
   [key: `prop:${string}`]: unknown;
@@ -22,7 +21,6 @@ type ChatCiProperties = {
   sessionKey: string;
   presented: boolean;
   inline?: boolean;
-  // Match the native menu registry without pulling renderer modules into SDK declarations.
   controls?: {
     readonly elements: ReadonlySet<HTMLElement>;
     ref(this: void): (element: HTMLElement) => void;
@@ -85,7 +83,6 @@ declare module "@solidjs/web" {
       "openclaw-sidebar-update-card": HTMLAttributes<HTMLElement>;
       "openclaw-native-chrome-setup": HTMLAttributes<HTMLElement>;
       "openclaw-theme-brand-icon": HTMLAttributes<HTMLElement>;
-      "openclaw-mcp-app-resources": HTMLAttributes<HTMLElement>;
       "openclaw-mcp-app-context-strip": HTMLAttributes<HTMLElement>;
       "openclaw-mcp-app-panel": HTMLAttributes<HTMLElement>;
       "openclaw-meeting-capture-settings": HTMLAttributes<HTMLElement>;
@@ -111,7 +108,6 @@ declare module "@solidjs/web" {
       "openclaw-plugins-page": HTMLAttributes<HTMLElement>;
       "openclaw-dashboards-page": HTMLAttributes<HTMLElement>;
       "openclaw-lobster-pet": HTMLAttributes<HTMLElement> & ElementProperties<LobsterPetProps>;
-      // Each caller validates the picker option/callback pairing before the DOM boundary.
       "openclaw-select-picker": HTMLAttributes<HTMLElementTagNameMap["openclaw-select-picker"]> & {
         "prop:params": unknown;
       };

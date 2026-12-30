@@ -1,8 +1,3 @@
-// Update Doctor's predecessor stop against a Gateway that restarts itself for the
-// replaced installation: real maintenance stop, real drain, and boot records written
-// by the Gateway's own lifecycle operations and read back through the real reader.
-// The service manager, its host-specific systemd helpers and the Gateway connection
-// are simulated.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewayService } from "../../daemon/service.js";
@@ -61,13 +56,12 @@ vi.mock("../daemon-cli/restart-health-probe.js", () => ({
 
 const REPLACED =
   "gateway.installation_replaced: Installation replaced: running 1 build a; on-disk 2 build b.";
-const firstPid = Math.max(process.pid, process.ppid) + 1;
+const firstPid = Math.max(100_000, process.pid, process.ppid) + 1;
 const successorPid = firstPid + 1;
 
 beforeEach(() => {
   mockSystemAccountHome();
   mockProcessPlatform("linux");
-  // The simulated service must not be judged by the test host's native ancestry.
   vi.spyOn(processAncestry, "inspectSelfAndAncestorPidsSync").mockReturnValue({
     pids: new Set([process.pid, process.ppid, 1]),
     complete: true,
@@ -86,11 +80,6 @@ type Recorded =
   | "operator stop"
   | "installation replacement by an earlier process";
 
-/**
- * One managed Gateway service whose process is replaced once, at the drain's
- * first resident observation: either the predecessor is already gone (the
- * successor answers) or it answers and exits before the native stop.
- */
 async function runPredecessorStop(
   home: string,
   restart: Restart,
@@ -99,11 +88,9 @@ async function runPredecessorStop(
 ) {
   const env = { ...process.env };
   const run = createUpdateRun({ trigger: "cli" }, { env });
-  // The Gateway's lifecycle operations, run on this file's private state database.
   const state = openOpenClawStateDatabase({ env });
   const lifecycle = { open: () => state, stateOptions: () => ({ path: state.path, env }) };
   const beginBoot = (pid: number) => {
-    // The operation records its own process; each simulated Gateway is a distinct one.
     const ownPid = vi.spyOn(process, "pid", "get").mockReturnValue(pid);
     try {
       return expectDefined(
@@ -121,8 +108,6 @@ async function runPredecessorStop(
       lifecycle,
     );
   if (recorded === "installation replacement by an earlier process") {
-    // The predecessor's own predecessor restarted for a replacement; the predecessor
-    // itself then dies without a record.
     completeBoot(beginBoot(firstPid - 1), { outcome: "planned_restart", reason: REPLACED });
   }
   const predecessorBoot = beginBoot(firstPid);
@@ -170,7 +155,6 @@ async function runPredecessorStop(
       if (!restarted) {
         restartGateway();
       } else if (++statusCalls === 2 && successor === "restarts again") {
-        // The second drain's first observation: the successor is replaced in turn.
         resident = { pid: successorPid + 1, bootId: "second-successor-boot" };
         return { pid: resident.pid, shutdownBudget: { timeoutMs: 325_000 } };
       }
@@ -198,12 +182,11 @@ it.each<Restart>(["before the resident answers", "after the resident answers"])(
       const result = await runPredecessorStop(home, restart, "installation replacement");
       expect(result.outcome).toBe(true);
       expect(result.stop).toHaveBeenCalledOnce();
-      // The stop receipt names the process that was stopped, not the one that exited.
       expect(
         result.steps
           .filter((step) => step.step.startsWith("finalize:predecessor-stop:"))
           .map((step) => step.step.split(":")[4]),
-      ).toEqual([String(successorPid)]);
+      ).toEqual([`p${successorPid}`]);
       const warning = expect.stringContaining("restarted itself for the replaced installation");
       expect(result.warn).toHaveBeenCalledWith(warning);
       expect(
@@ -229,7 +212,6 @@ it.each(
       expect(String(result.outcome)).toContain("Gateway process changed during maintenance drain");
       expect(result.stop).not.toHaveBeenCalled();
       expect(result.warn).not.toHaveBeenCalled();
-      // Neither a stop receipt nor a maintenance warning reaches update history.
       expect(result.steps.map((step) => step.step)).toEqual(["requested"]);
     }),
 );
@@ -242,7 +224,6 @@ it("refuses the restarted Gateway when its service definition changed with it", 
       "installation replacement",
       "has a changed definition",
     );
-    // The re-inspection revalidates the service; no warning step shows it stopped there.
     expect(String(result.outcome)).toContain("service-ownership-changed");
     expect(result.stop).not.toHaveBeenCalled();
     expect(result.steps.map((step) => step.step)).toEqual(["requested"]);

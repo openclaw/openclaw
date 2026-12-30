@@ -27,8 +27,6 @@ const service = vi.hoisted(() => ({
   buildPlan: vi.fn(),
 }));
 
-// Start at the config-flow output contract. Snapshot validation, the registered
-// gateway runner, and atomic config writes remain real; native effects are mocked.
 vi.mock("./doctor-gateway-services.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-gateway-services.js")>()),
   maybeScanExtraGatewayServices: vi.fn(),
@@ -204,7 +202,6 @@ describe("Doctor gateway config writer ordering", () => {
           throw new Error("fixture service install failed");
         });
         if (outcome === "validation-refusal") {
-          // Port zero reaches the real writer's schema refusal, not an earlier service guard.
           ctx.cfg = { ...ctx.cfg, gateway: { ...ctx.cfg.gateway, port: 0 } };
         }
         const candidate = ctx.cfg;
@@ -287,10 +284,14 @@ describe("Doctor gateway config writer ordering", () => {
     },
   );
 
+  const legacyVersion = "2026.5.16-beta.4";
+  const primary = "local-fixture/chat";
   it.each([
-    { parent: "legacy writable", defer: undefined, expectedVersion: "2026.5.16-beta.4" },
-    { parent: "explicit deferral", defer: "1", expectedVersion: VERSION },
-  ])("preserves update recovery bytes for a $parent parent", async ({ defer, expectedVersion }) => {
+    { parent: "legacy writable", defer: undefined, model: undefined, stamp: legacyVersion },
+    { parent: "explicit deferral", defer: "1", model: undefined, stamp: legacyVersion },
+    { parent: "legacy writable", defer: undefined, model: primary, stamp: legacyVersion },
+    { parent: "explicit deferral", defer: "1", model: primary, stamp: VERSION },
+  ])("keeps update recovery bytes ($parent, primary=$model)", async ({ defer, model, stamp }) => {
     await withDoctorConfigPreflightHome(async (home) => {
       await withEnvAsync(
         {
@@ -305,7 +306,8 @@ describe("Doctor gateway config writer ordering", () => {
         },
         async () => {
           const configPath = await writeOpenClawConfig(home, {
-            meta: { lastTouchedVersion: "2026.5.16-beta.4" },
+            meta: { lastTouchedVersion: legacyVersion },
+            ...(model ? { agents: { defaults: { model } } } : {}),
             gateway: { mode: "local" },
             plugins: { enabled: false },
           });
@@ -313,7 +315,7 @@ describe("Doctor gateway config writer ordering", () => {
           const preUpdatePath = `${configPath}.pre-update`;
           await fs.writeFile(preUpdatePath, originalBytes);
           const ctx = await prepareWriterContext(configPath);
-          expect(ctx.configResult.sourceLastTouchedVersion).toBe("2026.5.16-beta.4");
+          expect(ctx.configResult.sourceLastTouchedVersion).toBe(legacyVersion);
           const initialBaseline = ctx.cfgForPersistence;
           ctx.cfg = { ...ctx.cfg, gateway: { ...ctx.cfg.gateway, port: 19090 } };
 
@@ -321,7 +323,7 @@ describe("Doctor gateway config writer ordering", () => {
 
           const committedBytes = await fs.readFile(configPath, "utf8");
           expect(JSON.parse(committedBytes)).toMatchObject({
-            meta: { lastTouchedVersion: expectedVersion },
+            meta: { lastTouchedVersion: stamp },
             gateway: { port: 19090 },
           });
           expect(ctx.cfgForPersistence).not.toBe(initialBaseline);

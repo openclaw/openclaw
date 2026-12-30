@@ -10,7 +10,6 @@ export function sendAuthProfileUpdateValue(port: MessagePort, value: unknown): v
   }
 }
 
-/** The producer queues a complete value before requesting its host admission. */
 export function receiveAuthProfileUpdateValue(port: MessagePort): unknown {
   const receiver = createJsonFieldReceiver();
   for (let message = receiveMessageOnPort(port); message; message = receiveMessageOnPort(port)) {

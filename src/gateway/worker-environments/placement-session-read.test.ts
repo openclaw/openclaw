@@ -104,17 +104,16 @@ it("retains SQL-free placement facts through bookkeeping, claims, dispatch, reti
       const publication = () =>
         stagePlacementTurnClaimWorkerPublication(identity, failed, undefined, failed.state, failed);
       const pending = publication();
-      expect(() => read.prepareRead()).toThrow("placement authority changed");
-      expect(() => current()).toThrow("placement authority changed");
+      expect(() => read.prepareRead()).toThrow("placement changed");
+      expect(() => current()).toThrow("placement changed");
       pending.rollback();
       expect(current()).toEqual(failed);
       publication().invalidate();
-      expect(() => current()).toThrow("placement authority changed");
+      expect(() => current()).toThrow("placement changed");
     } finally {
       read.release();
     }
-    expect(() => current()).toThrow("placement authority changed");
-    // A second release must not remove a newer reader's publication subscription.
+    expect(() => current()).toThrow("placement changed");
     const replacement = await store.prepareSessionPlacement(session.sessionId);
     try {
       read.release();
@@ -164,10 +163,17 @@ it("keeps cold async worker placement results independent of retained placement 
       sessionKey: "agent:main:caller-owned-placement",
       sessionId: "caller-owned-placement",
     };
+    withoutHostSql(() => expect(() => store.get(session.sessionId)).toThrow("Await getAsync"));
     expect(await store.getManyAsync([session.sessionId])).toEqual(new Map());
+    expect(withoutHostSql(() => store.get(session.sessionId))).toBeUndefined();
     expect(withoutHostSql(() => store.getMany([session.sessionId]))).toEqual(new Map());
     const environment = { environmentId: "caller-owned-environment", ownerEpoch: 7 };
-    await advancePlacementFixtureToActive(store, database, session, environment);
+    await advancePlacementFixtureToActive(
+      store,
+      database,
+      { ...session, executionMode: "worker-turn" },
+      environment,
+    );
     await store.claimTurn({
       ...session,
       owner: { kind: "worker", ...environment },

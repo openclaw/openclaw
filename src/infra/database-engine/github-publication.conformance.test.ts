@@ -117,7 +117,7 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         try {
           await upsertSessionEntryCore(target, { archivedAt: 2000 });
           await expect(insertRepositoryGitHubPublicationAsync(row, stale)).rejects.toThrow(
-            /changed|expired/,
+            /changed|expired|ended/,
           );
           expect(
             withEngineStoreAdmission(() =>
@@ -139,7 +139,6 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
   },
 );
 
-/** Block a real deferred COMMIT, then try the same lock used by a competing source writer. */
 async function insertWithReservedSource(
   row: Parameters<typeof insertRepositoryGitHubPublicationAsync>[0],
   source: Parameters<typeof insertRepositoryGitHubPublicationAsync>[1],

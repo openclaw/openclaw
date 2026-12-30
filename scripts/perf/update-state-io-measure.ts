@@ -1,4 +1,3 @@
-// Synthetic update-owner benchmark; run with node --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -123,7 +122,6 @@ async function measure() {
     fs.writeFileSync(path.join(pluginPayload, `${index}.bin`), payload, { mode: 0o644 });
   }
 
-  // Freeze the changed snapshot owner; its unchanged dependencies stay in this checkout.
   const owner = path.join(repo, "src/infra/update-candidate-state.ts");
   const baseline = execFileSync(
     "git",
@@ -167,7 +165,6 @@ async function measure() {
       }
     }
   };
-  // Converge setup repairs before paired, warm measurements.
   if (phases.includes("doctor")) {
     await runDoctor();
   }
@@ -252,7 +249,6 @@ async function measure() {
             ...(phase === "snapshot" ? { inventoryCopies } : {}),
           }),
         );
-        // Verification is outside timing; never retain all output generations.
         for (const [index, snapshot] of snapshots.entries()) {
           using restored = new DatabaseSync(snapshot, { readOnly: true });
           assert.equal(restored.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");

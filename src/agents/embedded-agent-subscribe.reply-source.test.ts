@@ -7,7 +7,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { readLatestTranscriptAssistantTextAsync } from "../config/sessions/session-transcript-assistant-read.js";
-import type { PersistedUserTurnMessage } from "../sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   resolveAssistantReplySource,
@@ -76,7 +76,6 @@ describe("consumed input reply sources", () => {
     emit({ type: "message_start", message: second });
     contexts.push(input("103"));
     emit({ type: "message_end", message: second });
-    // Persist before buffered lifecycle handlers settle, as AgentSessionBase does.
     await persistAgentSessionMessage(manager, second, { invalidateSerializedPrefixCache: false });
     delivery.resolve();
     emit({ type: "agent_end", messages: [first, second] });

@@ -22,7 +22,6 @@ export const mixedAgentPairs = [
   { stateEngine: "sqlite", agentEngine: "postgres" },
 ] as const;
 
-/** One config-driven Gateway boot and database lifecycle per pair, shared by its cases. */
 export function useMixedAgentPair(stateEngine: DatabaseEngineId, agentEngine: DatabaseEngineId) {
   let root: string;
   const prefix = `mixed_agent_${randomUUID().replaceAll("-", "").slice(0, 12)}`;

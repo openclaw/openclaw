@@ -52,7 +52,6 @@ it("preserves pre-normalization requester hashes without reviving unfinished inp
       receipts.push(receipt);
       return receipt;
     };
-    // The old producer hashed these own properties before JSON storage omitted them.
     const first = await stage({
       ...message,
       __openclaw: {

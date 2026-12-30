@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -44,6 +45,20 @@ describe("worker survivor installed payload identity", () => {
       ).toThrow("Installed application payload differs");
     },
   );
+
+  it("hashes every chunk and the final partial chunk of a dist asset", () => {
+    const root = packageFixture();
+    const bytes = Buffer.concat([
+      Buffer.alloc(64 * 1024, 1),
+      Buffer.alloc(64 * 1024, 2),
+      Buffer.from([3]),
+    ]);
+    fs.writeFileSync(path.join(root, "dist/entry.mjs"), bytes);
+    expect(readWorkerCellPackageIdentity(root).files).toHaveProperty(["dist/entry.mjs"], {
+      size: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+  });
 
   it("compares application bytes while npm reifies its installed dependency tree", () => {
     const root = packageFixture();

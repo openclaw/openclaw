@@ -1,13 +1,3 @@
-/**
- * Actual SDK session prompts -> default OpenAI policy -> Responses SDK -> synthetic SSE fetch.
- * Save the original extensions/openai/responses-stream.runtime.ts beside itself, then:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/responses-policy-fingerprint-measure.ts
- *   --baseline extensions/openai/.lane2106-responses-stream-baseline.ts
- * Acceptance: identical wire/input/replay fingerprints; no warm historical JSON encodings
- * or editable-input clones; lower CPU and sampled allocations (including collected objects).
- * Five counterbalanced A/A pairs per side; timing and allocation collected separately.
- * Baseline is exact original provider source; both sides use the current SDK session owner.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -43,8 +33,6 @@ const { configureAiTransportHost, createAiTransportHost, runWithAiTransportHost 
   await import("../../packages/ai/src/host.js");
 const { createOpenAIResponsesTransportStreamFn } =
   await import("../../packages/ai/src/transports/openai-responses-client.js");
-const { captureOpenAIResponsesCompaction, buildOpenAIResponsesReasoningReplayMetadata } =
-  await import("../../packages/ai/src/transports/openai-responses-compaction-replay.js");
 const { cleanupSessionResources } = await import("../../packages/ai/src/session-resources.js");
 const { AssistantMessageEventStream } = await import("../../packages/ai/src/utils/event-stream.js");
 const { freezeJsonSnapshot, isDeeplyFrozenPlainData } =
@@ -62,13 +50,11 @@ const { buildOpenAIProvider } = await import("../../extensions/openai/api.js");
 const provider = buildOpenAIProvider();
 const candidateWrapper = provider.wrapStreamFn;
 assert(candidateWrapper);
-// The archived baseline is loaded beside its owner so its relative imports stay exact.
 const baselineModule = await import(pathToFileURL(resolve(values.baseline)).href);
 const owners: Record<string, typeof candidateWrapper> = {
   baseline: baselineModule.wrapOpenAIResponsesStream,
   candidate: candidateWrapper,
 };
-// SDK's lazy host installer must run before selecting the synthetic scoped fetch owner.
 await import("../../src/agents/ai-transport-runtime-host.js");
 const model = {
   id: "gpt-5.6-luna",
@@ -102,15 +88,7 @@ const assistant = (content: AssistantMessage["content"]): AssistantMessage => ({
   timestamp: 0,
 });
 function fixture() {
-  const checkpoint = assistant([]);
-  captureOpenAIResponsesCompaction(
-    checkpoint,
-    { type: "compaction", id: "cmp_synthetic", encrypted_content: "synthetic checkpoint" },
-    0,
-    model,
-    buildOpenAIResponsesReasoningReplayMetadata(model, { sessionId }),
-  );
-  const messages: Context["messages"] = [freezeJsonSnapshot(checkpoint)];
+  const messages: Context["messages"] = [];
   for (let i = 0; i < entries; i++) {
     messages.push(
       freezeJsonSnapshot({ role: "user" as const, content: `question ${i}`, timestamp: i }),
@@ -180,7 +158,6 @@ const host = createAiTransportHost({
     );
   },
 });
-// ModelRegistry's runtime owns the process-default host, rather than its caller's scope.
 configureAiTransportHost(host);
 globalThis.fetch = async () => {
   fetchFailure = "Unexpected global network fetch";
@@ -234,7 +211,7 @@ async function prepare(side: string) {
   assert.equal(typeof session.agent.onPayload, "function");
   session.agent.streamFn = policy.createOpenAITextVerbosityWrapper(
     policy.createOpenAIFastModeWrapper(
-      policy.createOpenAIResponsesContextManagementWrapper(session.agent.streamFn, {}),
+      policy.createOpenAIResponsesContextManagementWrapper(session.agent.streamFn),
     ),
     "low",
   );

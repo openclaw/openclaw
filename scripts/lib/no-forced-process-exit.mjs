@@ -1,13 +1,12 @@
 import { getChangedPathFacts, isTestSupportFileTarget } from "./changed-path-facts.mjs";
 import { classifyBundledExtensionSourcePath } from "./extension-source-classifier.mts";
+import { indexReferences, unwrap } from "./oxlint-expressions.mjs";
 import {
   BOUNDARY_GUARD_FIXTURE_ROOT,
   TYPE_ASSERTION_PRODUCTION_ROOTS,
   pathMatchesTypeAssertionRoot,
 } from "./type-assertion-guard-scope.mjs";
 
-// Published standalone entrypoints, not the developer tooling directory:
-// immutable adoption installs the first; updating.md documents the packaged FreeBSD diagnostic.
 const RUNTIME_SCRIPT_ENTRYPOINTS = new Set([
   "scripts/openclaw-immutable-launcher.mjs",
   "scripts/freebsd-service-inspect.mjs",
@@ -15,22 +14,6 @@ const RUNTIME_SCRIPT_ENTRYPOINTS = new Set([
 
 const PROCESS_MODULES = new Set(["process", "node:process"]);
 const FORCED_EXITS = new Set(["exit", "reallyExit"]);
-const WRAPPERS = new Set([
-  "ChainExpression",
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSNonNullExpression",
-  "TSSatisfiesExpression",
-  "TSTypeAssertion",
-]);
-
-function unwrap(node) {
-  let current = node;
-  while (WRAPPERS.has(current.type)) {
-    current = current.expression;
-  }
-  return current;
-}
 
 function propertyName(node, computed) {
   if (!computed && node.type === "Identifier") {
@@ -60,8 +43,6 @@ function memberKind(receiver, property) {
   return null;
 }
 
-// String contents are not source AST. Generated-program owners verify rendered
-// entrypoints at executable test sinks with forced-exit traps or beforeExit witnesses.
 export default {
   meta: {
     type: "problem",
@@ -75,6 +56,10 @@ export default {
     },
   },
   create(context) {
+    const text = context.sourceCode.text;
+    if (!text.includes("exit") && !text.includes("Exit") && !text.includes("\\")) {
+      return {};
+    }
     const filename = context.physicalFilename.replaceAll("\\", "/");
     const cwd = context.cwd.replaceAll("\\", "/");
     const repoPath = filename.startsWith(`${cwd}/`) ? filename.slice(cwd.length + 1) : filename;
@@ -87,9 +72,6 @@ export default {
         ) ||
         (!repoPath.includes("/") && /\.[cm]?js$/u.test(repoPath)) ||
         RUNTIME_SCRIPT_ENTRYPOINTS.has(repoPath);
-      // Apply the canonical tooling classification inside each package as well.
-      // A plugin scripts/ build helper is not its src/ runtime; runtime-api barrels
-      // are still checked (the classifier excludes those only for its barrel guards).
       const packageLocalPath = repoPath.replace(/^(?:extensions|packages)\/[^/]+\//u, "");
       const packageSurface = getChangedPathFacts(packageLocalPath).surface;
       const isPackageTooling =
@@ -108,7 +90,7 @@ export default {
       }
     }
 
-    const references = new Map();
+    let references;
     function valueKind(expression, visited = new Set()) {
       const node = unwrap(expression);
       if (node.type === "MemberExpression") {
@@ -134,6 +116,10 @@ export default {
       if (node.type !== "Identifier") {
         return null;
       }
+      if (references === undefined) {
+        references = new Map();
+        indexReferences(context, references);
+      }
       const variable = references.get(node.start);
       if (!variable || variable.defs.length === 0) {
         if (node.name === "process" || node.name === "require") {
@@ -155,7 +141,6 @@ export default {
             ? memberKind("process", propertyName(specifier.imported, false))
             : "process";
         }
-        // Follow stable lexical aliases, not assignments or cross-function data flow.
         if (
           definition.type !== "Variable" ||
           !definition.node.init ||
@@ -183,15 +168,6 @@ export default {
 
     const report = (node) => context.report({ node, messageId: "forcedExit" });
     return {
-      Program() {
-        for (const scope of context.sourceCode.scopeManager.scopes) {
-          for (const reference of scope.references) {
-            references.set(reference.identifier.start, reference.resolved);
-          }
-        }
-      },
-      // Reject obtaining the function as well as calling it: callbacks, .call,
-      // .apply, .bind, and renamed exit aliases must not bypass the policy.
       MemberExpression(node) {
         if (
           FORCED_EXITS.has(propertyName(node.property, node.computed)) &&
@@ -211,14 +187,19 @@ export default {
         }
       },
       VariableDeclarator(node) {
-        if (!node.init || node.id.type !== "ObjectPattern" || valueKind(node.init) !== "process") {
+        if (!node.init || node.id.type !== "ObjectPattern") {
           return;
         }
+        let receiver;
         for (const property of node.id.properties) {
           if (
             property.type === "Property" &&
             FORCED_EXITS.has(propertyName(property.key, property.computed))
           ) {
+            receiver ??= valueKind(node.init);
+            if (receiver !== "process") {
+              return;
+            }
             report(property);
           }
         }

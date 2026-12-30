@@ -6,7 +6,6 @@ import type { SessionBindingRecord } from "../../../infra/outbound/session-bindi
 
 type StoreScope = { agentId?: string; env?: NodeJS.ProcessEnv; storePath?: string };
 type EntryScope = StoreScope & { sessionKey: string };
-/** Native and worker reads share the ACP orchestration fixture's in-memory store. */
 export function createAcpSpawnStoreMocks(mocks: {
   resolveStorePathMock: (path: undefined, options: StoreScope) => string;
   loadSessionStoreMock: (path: string) => Record<string, SessionEntry>;

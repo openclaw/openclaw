@@ -62,7 +62,6 @@ async function importResult(owner: LocalWorkspaceOwner, inputPath: string) {
 }
 
 function legacyManifest(manifest: WorkerWorkspaceManifest) {
-  // Preserve historical generated entries, independently of today's serializer.
   const entries = [
     ...(manifest.directories ?? []).map((name) => ({ path: name, type: "directory", mode: 0o700 })),
     ...manifest.entries,
@@ -85,7 +84,6 @@ export async function proveNestedGitWorkspaceRecovery(owner: LocalWorkspaceOwner
     return result.stdout.trim();
   };
   await fs.mkdir(path.join(projection, nested), { recursive: true });
-  // Real metadata, not a directory named .git with invented contents.
   await runGit(["init", "--quiet", "--template=", path.join(projection, nested)]);
   const base = { ...(await manifestFor(projection)), baseCommit: row.base_commit };
   const before = legacyManifest(base);
@@ -101,8 +99,6 @@ export async function proveNestedGitWorkspaceRecovery(owner: LocalWorkspaceOwner
         entry,
       ),
   );
-  // Synthetic historical storage: Git can retain these objects even though today's
-  // fast-import rejects .git components. Use actual Git objects and the real reader.
   const tree = async (entries: typeof current.entries, prefix = ""): Promise<string> => {
     const names = [
       ...new Set(entries.map((entry) => entry.path.slice(prefix.length).split("/")[0]!)),
@@ -156,8 +152,6 @@ export async function proveNestedGitWorkspaceRecovery(owner: LocalWorkspaceOwner
   await expectWorkspaceFiles(canonical, { "source.txt": "pending source edit\n" });
   await missing(canonical, path.join(nested, ".git"));
   expect(await fs.readFile(path.join(projection, config))).toEqual(metadata);
-  // The immutable receipt retains its historical bytes, while acceptance owns a
-  // new current-policy baseline containing only the independently known source.
   const acceptedBaseline = legacyManifest({
     version: 1,
     baseCommit: row.base_commit,
@@ -206,7 +200,6 @@ export async function proveGeneratedWorkspaceExpiry(owner: LocalWorkspaceOwner) 
   );
   expect(await readLocalWorkspaceProjection(owner.worktree.id)).toBeDefined();
   await fs.writeFile(path.join(projection, "source.txt"), "original\n");
-  // Removing the cache children leaves a real empty directory; expiry preserves it too.
   await expect(withLocalWorkspaceProjection(owner, (state) => state.expire())).rejects.toThrow(
     "unaccepted edits",
   );
@@ -242,7 +235,6 @@ export async function proveGeneratedWorkspaceRecovery(owner: LocalWorkspaceOwner
     await withLocalWorkspaceProjection(owner, (state) => state.synchronize("canonical"));
   }
   const row = (await readLocalWorkspaceProjection(owner.worktree.id))!;
-  // Old captures can retain a cache ancestor that has since disappeared on the host.
   await writeWorkspaceFiles(projection, {
     [retainedWorker]: "previous compiler output\n",
     ...cacheFiles(packageCaches, "previous dependency cache\n"),
@@ -293,7 +285,6 @@ export async function proveGeneratedWorkspaceRecovery(owner: LocalWorkspaceOwner
     baseline_json: null,
     checkpoint_json: null,
   });
-  // The next ordinary turn must parse the accepted byte/digest pair and synchronize both copies.
   await withLocalWorkspaceProjection(owner, (state) => state.prepare());
   for (const directory of [projection, canonical]) {
     await expectWorkspaceFiles(directory, projectFiles);
@@ -376,8 +367,12 @@ export async function proveGitIgnoredWorkspaceOutputs(owner: LocalWorkspaceOwner
   const globalConfig = path.join(root, "global-config");
   await fs.writeFile(globalConfig, `[core]\nexcludesFile = ${JSON.stringify(globalIgnore)}\n`);
   vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
-  const infoExclude = await git(canonical, "rev-parse", "--git-path", "info/exclude");
-  await fs.appendFile(path.resolve(canonical, infoExclude), "dist/info-output/\n");
+  const infoExclude = path.resolve(
+    canonical,
+    await git(canonical, "rev-parse", "--git-path", "info/exclude"),
+  );
+  await fs.mkdir(path.dirname(infoExclude), { recursive: true });
+  await fs.appendFile(infoExclude, "dist/info-output/\n");
   const projection = await withLocalWorkspaceProjection(owner, (state) => state.prepare());
   await writeText(projection, "source.txt", "guest edit\n");
   await writeText(projection, "dist/tracked.txt", "tracked edit\n");
@@ -401,7 +396,6 @@ export async function proveGitIgnoredWorkspaceOutputs(owner: LocalWorkspaceOwner
     await fs.mkdir(path.dirname(path.join(projection, relative)), { recursive: true });
     await writeText(projection, relative, "saved artifact\n");
   }
-  // The guest owns these bytes, so host inventory must never load this configuration.
   await writeText(projection, ".git/config", "invalid guest Git configuration\n");
   await withLocalWorkspaceProjection(owner, (state) => state.synchronize("canonical"));
   await expectText(canonical, "source.txt", "guest edit\n");

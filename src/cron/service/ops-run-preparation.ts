@@ -7,6 +7,7 @@ import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { failureNotificationDeliveryFromJobState } from "./failure-alerts.js";
 import { findJobOrThrow, hasActiveCronRun, isJobEnabled } from "./jobs-scheduling.js";
 import { assertExternalSourceScheduleSupport, assertSupportedJobSpec } from "./jobs-validation.js";
+import { blockedByOpenClawIdReset } from "./openclaw-id-impact.js";
 import type { ManualRunOptions } from "./run-options.js";
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
 import { recomputeUnownedCronSchedules } from "./schedule-maintenance.js";
@@ -131,7 +132,6 @@ async function recomputeManualRunPreflight(
   });
 }
 
-// The caller holds the store lock through preflight and request submission.
 export async function inspectManualRunPreflight(
   state: CronServiceState,
   id: string,
@@ -143,7 +143,6 @@ export async function inspectManualRunPreflight(
   if (state.stopped) {
     return { ok: true, ran: false, reason: "stopped" };
   }
-  // Classify source retirement before the generic service-generation fence.
   opts?.commitGuard?.();
   source.assertCurrent();
   await ensureLoaded(state);
@@ -152,8 +151,6 @@ export async function inspectManualRunPreflight(
   if (state.stopped) {
     return { ok: true, ran: false, reason: "stopped" };
   }
-  // Normalize stale tick state before eligibility checks (#17554). Revalidate
-  // after notifications too: synchronous owner callbacks can close the caller.
   await recomputeManualRunPreflight(state, id, mode);
   opts?.commitGuard?.();
   if (state.stopped) {
@@ -178,12 +175,15 @@ export async function inspectManualRunPreflight(
   ) {
     return { ok: true, ran: false, reason: "not-due" };
   }
-  assertCronHostExecutionAllowed(state, job);
-  assertCanonicalCronDeliveryMode(job.delivery);
-  if (opts?.onExit && (!isJobEnabled(job) || job.state.autoDisabled)) {
+  if (blockedByOpenClawIdReset(state, job)) {
     return { ok: true, ran: false, reason: "disabled" };
   }
-  if (mode === "if-enabled" && (!isJobEnabled(job) || job.state.autoDisabled)) {
+  assertCronHostExecutionAllowed(state, job);
+  assertCanonicalCronDeliveryMode(job.delivery);
+  if (
+    (job.requiresOperatorSource || opts?.onExit || mode === "if-enabled") &&
+    (!isJobEnabled(job) || job.state.autoDisabled)
+  ) {
     return { ok: true, ran: false, reason: "disabled" };
   }
   if (!admitsStreamSourceRun(job, opts?.streamScheduleKey, opts?.streamSourceIdentity)) {

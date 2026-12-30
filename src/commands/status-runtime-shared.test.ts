@@ -100,7 +100,7 @@ function explicitAgents(
   };
 }
 
-function snapshot(overrides: Partial<Parameters<typeof resolveStatusRuntimeSnapshot>[0]> = {}) {
+function snapshot(overrides: Partial<Parameters<typeof resolveStatusRuntimeSnapshot>[0]>) {
   return resolveStatusRuntimeSnapshot({
     ...createStatusGatewayProbeBudget(),
     config: { gateway: {} },

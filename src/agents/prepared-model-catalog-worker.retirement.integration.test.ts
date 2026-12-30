@@ -16,6 +16,7 @@ import * as providerRuntime from "../plugins/provider-runtime.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { unregisterResolvedAgentDir } from "./agent-dir-registry.js";
 import { replaceRuntimeAuthProfileStoreSnapshots } from "./auth-profiles/runtime-snapshots.js";
+import { updateAuthProfileStoreWithLock } from "./auth-profiles/store-runtime.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
 import { model } from "./model-catalog-fixtures.test-support.js";
 import * as catalogWorker from "./prepared-model-catalog-worker.js";
@@ -216,6 +217,12 @@ it("keeps models.list responsive and aborts superseded held discovery", async ({
     [REF_ONLY_API_ENV]: "ref-only-api-secret-not-real",
     [REF_ONLY_TOKEN_ENV]: "ref-only-token-secret-not-real",
   };
+  const store = await updateAuthProfileStoreWithLock({
+    agentDir,
+    stateDir: env.OPENCLAW_STATE_DIR,
+    updater: () => true,
+  });
+  expect(store).toMatchObject({ version: 1, profiles: {} });
   replaceRuntimeAuthProfileStoreSnapshots([{ agentDir, store: { version: 1, profiles: {} } }]);
 
   const input = catalogInput({ agentDir, workspaceDir, config, env });
@@ -270,7 +277,6 @@ it("keeps models.list responsive and aborts superseded held discovery", async ({
   const hold = path.join(root, "synthetic-auth-hold");
   const auth = observeSyntheticAuth(root);
   fs.writeFileSync(hold, "");
-  // The first worker operation must enter through the registered scoped refresh.
   const params = { view: "all", provider: PROVIDER_ID, refresh: true };
   const refresh = Promise.resolve(listModels("models-list-cold-scoped", params));
   let settled = false;
@@ -290,7 +296,6 @@ it("keeps models.list responsive and aborts superseded held discovery", async ({
   try {
     await awaitAuth(auth.entered, "enter");
     expect(fs.readFileSync(ownerPath, "utf8")).toContain("parent\n");
-    // The entered probe stays pending until abort; later publication probes may proceed.
     fs.rmSync(hold);
     const readRespond = vi.fn();
     await listModels("models-list-during-refresh", { view: "all" }, readRespond);

@@ -286,7 +286,6 @@ it("validates current snapshot against facade boundary config and ignores on mis
   writeFacadeFiles(path.join(dir, "demo"), {
     "runtime-api.js": 'export const marker = "snapshot-validate";',
   });
-  // Do NOT write openclaw.plugin.json on disk to force fallback to registry scan
   process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = dir;
 
   const configWithPaths = {

@@ -23,7 +23,6 @@ export function buildEmbeddedForegroundPromptContext(
     workspaceDir: run.workspaceDir,
     cwd: run.cwd,
     sandboxSessionKey,
-    // Detached runs replace the execution key; preserve only a known policy owner.
     sandboxAgentId:
       run.sandboxAgentId ?? (sandboxSessionKey === sessionKey ? run.agentId : undefined),
     promptCacheKey: run.promptCacheKey,

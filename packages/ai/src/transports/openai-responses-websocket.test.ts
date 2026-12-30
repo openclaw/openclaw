@@ -4,6 +4,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import OpenAI from "openai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectForRetentionCheck } from "../../../../src/test-utils/retention.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 
 const websocketState = vi.hoisted(() => ({
@@ -33,6 +34,10 @@ vi.mock("openai/resources/responses/ws.js", () => ({
 
     send() {
       this.events = websocketState.responseBatches.shift() ?? [];
+    }
+
+    sendRaw() {
+      this.send();
     }
 
     close() {
@@ -66,7 +71,6 @@ import {
   getAiTransportHost,
   runWithAiTransportHost,
 } from "../host.js";
-import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesWebSocketStream } from "./openai-responses-websocket.js";
 
 const initialHost = getAiTransportHost();
@@ -109,7 +113,6 @@ async function consumeResponse(response: ReturnType<typeof createOpenAIResponses
 }
 
 function runTurnOutsideCollector(run: () => Promise<void>): Promise<void> {
-  // Do not keep the completed caller promise in the collecting test's async frame.
   return new Promise<void>((resolve, reject) => {
     void nextTurn()
       .then(run)
@@ -127,7 +130,7 @@ function createStream(body = request(), overrides: Partial<StreamOptions> = {}) 
     client,
     request: body,
     mode: "websocket-cached",
-    sessionId: "session-1",
+    providerState: claimConversationProviderState("session-1"),
     headers: { "x-stable-session": "session-1" },
     ...overrides,
   });
@@ -153,6 +156,16 @@ describe("native OpenAI Responses WebSocket transport", () => {
   ])("rejects %s", (_name, provider, baseUrl) => {
     expect(
       supportsNativeOpenAIResponsesEndpoint({ provider, api: "openai-responses", baseUrl }),
+    ).toBe(false);
+  });
+
+  it("keeps managed Responses outside raw native endpoint admission", () => {
+    expect(
+      supportsNativeOpenAIResponsesEndpoint({
+        provider: "openai",
+        api: "openclaw-openai-responses-transport",
+        baseUrl: "https://api.openai.com/v1",
+      }),
     ).toBe(false);
   });
 
@@ -277,17 +290,17 @@ describe("native OpenAI Responses WebSocket transport", () => {
         await consumeResponse(
           createStream(body, {
             client: requestClient,
-            sessionId: failed ? "session-1" : `retention-${caller.turn}`,
+            providerState: claimConversationProviderState(
+              failed ? "session-1" : `retention-${caller.turn}`,
+            ),
             ...(failed ? { restoreRequest, degradeCooldownMs: 60_000 } : {}),
           }),
         );
-        // The original client still owns HTTP fallback hooks after socket admission.
         await requestClient.models.list();
       };
       return runWithAiTransportHost(host, () => callers.run(caller, consume));
     };
     try {
-      // Vitest's async matcher retains the rejection until the test finishes.
       for (let index = 0; index < callerCount; index++) {
         await runTurnOutsideCollector(() =>
           failed ? assert.rejects(turn(), /failed after request dispatch/) : turn(),
@@ -297,8 +310,6 @@ describe("native OpenAI Responses WebSocket transport", () => {
         failed ? [] : Array.from({ length: callerCount }, (_, index) => index + 1),
       );
       const control = new WeakRef({ unowned: true });
-      // Keep real cache timers and ALS alive while collecting the completed turn.
-      // Completed SDK promise state can survive the first collection.
       await collectForRetentionCheck("websocket-caller", 2);
       expect(control.deref()).toBeUndefined();
       expect(references.filter((reference) => reference.deref())).toHaveLength(0);
@@ -310,7 +321,9 @@ describe("native OpenAI Responses WebSocket transport", () => {
             }),
           );
         } else {
-          const followup = createStream(request(), { sessionId: `retention-${callerCount}` });
+          const followup = createStream(request(), {
+            providerState: claimConversationProviderState(`retention-${callerCount}`),
+          });
           expect(followup).toMatchObject({
             reusedConnection: true,
             request: { previous_response_id: `resp_${callerCount}` },

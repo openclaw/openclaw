@@ -31,10 +31,9 @@ import {
 } from "./backup.test-support.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-// The fixture helper imports backup commands; install the tar mock before loading it.
 const { isolatedBackupCase } = await import("../infra/backup-create.test-support.js");
 const { backupCreateCommand } = await import("./backup.js");
-const actualTar = await vi.importActual<typeof import("tar")>("tar");
+const actualTar = await vi.importActual<typeof import("tar/raw")>("tar/raw");
 const { walkBackupTar } = await vi.importActual<typeof import("../infra/backup-tar-walk.js")>(
   "../infra/backup-tar-walk.js",
 );
@@ -181,8 +180,8 @@ describe("backup commands", () => {
       const archivePath = path.join(home, "committed.tar.gz");
       const entered = createDeferred();
       const continueVerification = createDeferred();
-      const verify = backupVerify.verifyBackupArchive;
-      vi.spyOn(backupVerify, "verifyBackupArchive").mockImplementation(async (...args) => {
+      const verify = backupVerify.verifyCreatedBackupArchive;
+      vi.spyOn(backupVerify, "verifyCreatedBackupArchive").mockImplementation(async (...args) => {
         entered.resolve();
         await continueVerification.promise;
         return verify(...args);
@@ -307,8 +306,11 @@ describe("backup commands", () => {
       });
       expect(entries.some((entry) => entry.endsWith("/sessions/s.jsonl"))).toBe(false);
       expect(result.skippedVolatileCount).toBe(1);
-      expect(runtime.log).toHaveBeenCalledTimes(1);
-      const [payload] = expectDefined(vi.mocked(runtime.log).mock.calls[0], "runtime log call");
+      const output = vi
+        .mocked(runtime.log)
+        .mock.calls.filter(([message]) => !String(message).startsWith("Backup progress:"));
+      expect(output).toHaveLength(1);
+      const [payload] = expectDefined(output[0], "runtime log JSON call");
       if (typeof payload !== "string") {
         throw new Error("backup test expected JSON string output");
       }

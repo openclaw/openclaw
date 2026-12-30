@@ -6,6 +6,14 @@ import { repository } from "../../infra/git-worker-lifecycle.test-support.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { inspectNestedRepository } from "./snapshot-inventory.js";
 
+it("ignores owned scratch clones while protecting user repositories beside scratch", async () => {
+  const repo = await repository(tempDirs.make("openclaw-scratch-nested-"));
+  await fs.mkdir(path.join(repo, ".openclaw/tmp/landing/native/.git"), { recursive: true });
+  expect(await inspectNestedRepository(repo)).toBe(false);
+  await fs.mkdir(path.join(repo, ".openclaw/tmp-user/native/.git"), { recursive: true });
+  expect(await inspectNestedRepository(repo)).toBe(true);
+});
+
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
   await drainGlobalSingletonLifecycleState();
@@ -25,8 +33,6 @@ it.skipIf(process.platform === "win32").each(["entries", "ENOENT", "ENAMETOOLONG
     await fs.mkdir(physical, { recursive: true });
     const knownFile = path.join(fast, "known.txt");
     await fs.writeFile(knownFile, "typed file\n");
-    // APFS cannot create invalid UTF-8 names; virtualize only that directory's
-    // filesystem bytes. The sibling and all metadata still use real files.
     const physicalPath = (target: Parameters<typeof fs.lstat>[0]) =>
       Buffer.isBuffer(target) && target.subarray(0, virtual.length).equals(virtual)
         ? Buffer.concat([Buffer.from(physical), target.subarray(virtual.length)])

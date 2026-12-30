@@ -51,6 +51,7 @@ const { loadDeliveryQueueEntry, seedDeliveryQueueEntry } =
   await import("../delivery-queue-sqlite.test-support.js");
 const {
   createDeliveryQueueMediaRetention,
+  loadDeliveryQueueMediaRetentionSnapshot,
   DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME,
   LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
   OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
@@ -62,7 +63,6 @@ const DAY_MS = 24 * 60 * 60_000;
 const ARTIFACT_A = "00000000-0000-4000-8000-000000000001.ogg";
 const ARTIFACT_B = "00000000-0000-4000-8000-000000000002.ogg";
 const PART_ARTIFACT = "00000000-0000-4000-8000-000000000003.ogg.part";
-// Published 2026.9.6 recognizes only this grammar for both GC and explicit release.
 const PUBLISHED_ARTIFACT_NAME_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.[A-Za-z0-9]{1,10})?(?:\.part)?$/;
 
@@ -151,6 +151,26 @@ it("reclaims expired custody off-thread and preserves pending media across reope
     loadDeliveryQueueEntry(OUTBOUND_DELIVERY_QUEUE_NAME, "expired-receipt", stateDir, "all"),
   ).toBeNull();
   expectArtifacts([retained, staged, fresh], [orphan]);
+});
+
+it("returns only media references from a large delivery backlog", async () => {
+  const retained = await seedArtifact(ARTIFACT_A);
+  for (let index = 0; index < 8; index += 1) {
+    await enqueue([
+      {
+        text: "synthetic-media-gc-" + index + "-" + "x".repeat(128 * 1024),
+        ...(index === 0 ? { mediaUrl: retained } : {}),
+      },
+    ]);
+  }
+
+  const snapshot = await loadDeliveryQueueMediaRetentionSnapshot({
+    expireBeforeMs: Date.now() - DAY_MS,
+    stateDir,
+  });
+
+  expect(Reflect.get(snapshot, "mediaSources")).toEqual([retained]);
+  expect(snapshot).not.toHaveProperty("payloads");
 });
 
 it("retains media from generation-bound and migration namespaces in one inventory", async () => {
@@ -267,8 +287,6 @@ it("stages local media while a competing writer needs the host to release its lo
   const writer = new DatabaseSync(database.path);
   try {
     writer.exec("BEGIN IMMEDIATE");
-    // A worker can hold this lock while waiting for host admission. Staging
-    // must yield so the host can let that writer finish.
     const staged = stage();
     writer.exec("COMMIT");
     const result = await staged;
@@ -307,7 +325,6 @@ it("replays converted PNG bytes with a matching public name and unchanged spool 
   }
   const replayPath = queued.payload.mediaUrl;
   expect(replayPath).toBe(staged.artifacts[0]);
-  // SQLite owns this preplanned path; only public image metadata changes.
   expect(path.extname(replayPath)).toBe(".webp");
   const encodedBytes = await fs.readFile(replayPath);
   expect(encodedBytes.subarray(0, 8)).toEqual(

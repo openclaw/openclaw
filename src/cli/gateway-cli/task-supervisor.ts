@@ -1,4 +1,3 @@
-// Windows Task Scheduler bridge: retain the Job Object owner until the Gateway exits.
 import { randomInt } from "node:crypto";
 import { resolveOpenClawCliInvocation } from "../../../cli-invocation.mjs";
 import { quoteCmdScriptArg } from "../../daemon/cmd-argv.js";
@@ -13,20 +12,33 @@ import {
 } from "../../daemon/windows-task-supervisor-contract.js";
 import { flushLogger } from "../../logging/logger.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { getProcessSupervisor, type ManagedRun } from "../../process/supervisor/index.js";
+import type { ManagedRun } from "../../process/supervisor/index.js";
+import { resolveCliArgvInvocation } from "../argv-invocation.js";
+import {
+  isGatewayRunInvocationArgv,
+  resolveGatewayRunPreBootstrapOptions,
+} from "../gateway-run-argv.js";
 
-const log = createSubsystemLogger("gateway/task-supervisor");
 const STDERR_TAIL_CHARS = 8192;
 
-/**
- * Runs the real Gateway inside the Windows Job Object owned by ProcessSupervisor.
- * The task launcher owns an outer Job containing this supervisor. The
- * command anchor owns the inner Job used for cancellation and extinction joins.
- */
-export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
+export async function tryRunWindowsGatewayTaskSupervisor(argv: string[]): Promise<boolean> {
+  if (
+    resolveCliArgvInvocation(argv).hasHelpOrVersion ||
+    !isGatewayRunInvocationArgv(argv) ||
+    !resolveGatewayRunPreBootstrapOptions(argv)?.taskSupervisor
+  ) {
+    return false;
+  }
+  await runWindowsGatewayTaskSupervisor();
+  return true;
+}
+
+async function runWindowsGatewayTaskSupervisor(): Promise<void> {
   if (process.platform !== "win32") {
     throw new Error("--task-supervisor is only available to the Windows Gateway service");
   }
+  const { getProcessSupervisor } = await import("../../process/supervisor/index.js");
+  const log = createSubsystemLogger("gateway/task-supervisor");
   let stderr = "";
   let managed: ManagedRun | null = null;
   let cancelled = false;
@@ -49,7 +61,6 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
     while (true) {
       const startedAt = performance.now();
       stderr = "";
-      // A private outcome distinguishes planned handoffs from bounded crash recovery.
       const restartExitCode = randomInt(
         WINDOWS_TASK_SUPERVISOR_RESTART_EXIT_CODE_MIN,
         WINDOWS_TASK_SUPERVISOR_RESTART_EXIT_CODE_MAX + 1,
@@ -65,8 +76,13 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
       if (childArgs.length === 0) {
         throw new Error("Windows task supervisor could not resolve the Gateway command");
       }
+      const releaseLauncher: unknown = Reflect.get(
+        globalThis,
+        Symbol.for("openclaw.gitReleaseLauncher"),
+      );
       const invocation = resolveOpenClawCliInvocation({
         args: [...childArgs, formatWindowsTaskSupervisorChildArgument(restartExitCode)],
+        entryPath: typeof releaseLauncher === "string" ? releaseLauncher : undefined,
       });
       const command = [invocation.command, ...invocation.args]
         .map((argument) => quoteCmdScriptArg(argument))
@@ -84,7 +100,6 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
         managed.cancel("signal");
       }
       const result = await managed.wait();
-      // Persist the child outcome before joining cleanup, which can fail independently.
       const diagnostic = {
         exitCode: result.exitCode,
         exitSignal: result.exitSignal,
@@ -107,8 +122,6 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
       }
       await managed.waitForExtinction?.();
       managed = null;
-      // Startup-folder installs have no Task Scheduler retry. Preserve EX_CONFIG
-      // as terminal; all other unexpected outcomes get bounded recovery.
       const crashed =
         !restartRequested &&
         (result.exitSignal != null || (result.exitCode !== 0 && result.exitCode !== 78));
@@ -130,9 +143,6 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
         }
       }
       if (restartRequested && !cancelled) {
-        // The child has released its Gateway lock and extinguished descendants.
-        // Recheck cancellation after the asynchronous extinction join so shutdown
-        // cannot admit a replacement; stop and update handoffs exit 0.
         continue;
       }
       return;

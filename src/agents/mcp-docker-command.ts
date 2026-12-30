@@ -2,13 +2,11 @@ import path from "node:path";
 
 type DockerCommand =
   | { kind: "other" }
-  | { kind: "unsafe"; reason: string }
+  | { kind: "unsafe"; reason: string; unverifiedShell?: true }
   | { kind: "docker"; command: string; args: string[]; hasName: boolean };
 
 const dockerName = (command: string) => /^docker(?:\.exe)?$/iu.test(path.basename(command));
 
-// This is a literal-command reader, not a shell evaluator. Expansions, redirects,
-// pipelines and additional commands stay with the user's shell, without custody.
 function literalShellWords(script: string): string[] | undefined {
   const words: string[] = [];
   let word = "";
@@ -128,7 +126,6 @@ const shortValues: Record<string, string> = {
   "-c": "--cpu-shares",
 };
 
-/** Only known Docker run option boundaries may receive launch-owned flags. */
 export function parseMcpDockerCommand(
   command: string,
   args: readonly string[] = [],
@@ -149,6 +146,7 @@ export function parseMcpDockerCommand(
     if (!words || words[0] !== "exec" || !dockerName(words[1] ?? "")) {
       return {
         kind: "unsafe",
+        unverifiedShell: true,
         reason: "Docker shell wrapper is not a single literal exec command",
       };
     }
@@ -159,7 +157,6 @@ export function parseMcpDockerCommand(
   if (runIndex < 0) {
     return { kind: "unsafe", reason: "expected docker run without global options" };
   }
-  // Normalize the supported container-run alias before injecting flags.
   argv = ["run", ...argv.slice(runIndex + 1)];
   let hasName = false;
   for (let index = 1; index < argv.length; index++) {

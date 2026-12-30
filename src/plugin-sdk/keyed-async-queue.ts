@@ -1,6 +1,4 @@
-// Keyed async queue helpers serialize async plugin work by key while preserving parallelism.
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
-/** Optional lifecycle hooks fired around each queued task. */
 export type KeyedAsyncQueueHooks = {
   onEnqueue?: () => void;
   onSettle?: () => void;
@@ -14,11 +12,9 @@ type KeyedAsyncTask<T, TKey> = {
   };
   task: () => Promise<T>;
   hooks?: KeyedAsyncQueueHooks;
-  /** Cancel admission only; a running task retains its keys until it settles. */
   signal?: AbortSignal;
 } & ({ key: TKey } | { keys: readonly TKey[] });
 
-/** Reserve every task key before yielding; unrelated keys remain independent. */
 export function enqueueKeyedTask<T, TKey>(params: KeyedAsyncTask<T, TKey>): Promise<T>;
 export function enqueueKeyedTask<T>(params: {
   tails: Map<string, Promise<void>>;
@@ -35,8 +31,6 @@ export function enqueueKeyedTask<T, TKey>(params: KeyedAsyncTask<T, TKey>): Prom
       ? Promise.allSettled(keys.map((key) => params.tails.get(key) ?? Promise.resolve()))
       : (params.tails.get(params.key) ?? Promise.resolve()).catch(() => undefined);
   const admitted = params.signal ? racePromiseWithAbortSignal(previous, params.signal) : previous;
-  // Cancellation rejects the waiter promptly, but its reservation still joins
-  // the predecessor before settling. Otherwise later writers could overlap it.
   const current = previous
     .then(() => {
       params.signal?.throwIfAborted();
@@ -63,7 +57,6 @@ export function enqueueKeyedTask<T, TKey>(params: KeyedAsyncTask<T, TKey>): Prom
   return params.signal ? admitted.then(() => current) : current;
 }
 
-/** Small per-key async queue wrapper for plugin runtimes that need serialized work. */
 export class KeyedAsyncQueue {
   private readonly tails = new Map<string, Promise<void>>();
 

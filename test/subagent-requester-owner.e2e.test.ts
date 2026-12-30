@@ -15,7 +15,10 @@ import { withOpenClawAgentDatabaseReadOnly } from "../src/state/openclaw-agent-d
 import { closeOpenClawStateDatabaseForTest } from "../src/state/openclaw-state-db.js";
 import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "./helpers/openai-responses-model-fixture.js";
-import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "./helpers/openai-responses-sse.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -155,7 +158,6 @@ describe("REQUESTER-OWNER requester agent id survives completion dispatch", () =
           });
           expect(modelServer.countRequestsContaining(CHILD_MARKER)).toBe(0);
         }, 60_000);
-        // The parent checks the finished child through its real tool before yielding.
         yieldGate.resolve();
         expect(await parent, instance.logs()).toMatchObject({ status: "ok" });
         const settledRun = await poll(() => {
@@ -324,6 +326,9 @@ async function startProofModelServer(options?: {
       if (options?.yieldAfterSpawn && parentCheckedChildren && !parentYielded) {
         parentYielded = true;
         return respondWithTool("sessions_yield", {});
+      }
+      if (isCompletionCheckRequest(body)) {
+        return respondWithText("NO_REPLY");
       }
       if (body.includes(CHILD_MARKER)) {
         completionResponses += 1;

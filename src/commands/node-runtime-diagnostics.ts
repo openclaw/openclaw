@@ -1,10 +1,10 @@
-/** Read-only Node findings shared by Doctor and status commands. */
 import { nodeRuntimeFailure } from "../../node-sqlite.mjs";
 import {
   formatNodeSecurityWarning,
   formatUnsupportedNodeVersionMessage,
   SUPPORTED_NODE_VERSIONS,
 } from "../../node-version.mjs";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { resolveNodeRuntimeInfo } from "../daemon/runtime-paths.js";
@@ -17,7 +17,6 @@ import { detectRuntime } from "../infra/runtime-guard.js";
 
 const CHECK_ID = "core/doctor/node-runtime";
 
-/** Inspect the CLI and recorded service without starting or repairing the service. */
 export async function collectNodeRuntimeFindings(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<HealthFinding[]> {
@@ -76,7 +75,12 @@ export async function collectNodeRuntimeFindings(
           fixHint: owner
             ? formatInstallOwnerMessage(owner)
             : securityWarning
-              ? "Upgrade the service Node.js runtime, then refresh the managed Gateway runtime selection and restart it. Compatible older Node remains usable."
+              ? [
+                  "If you set the Gateway port with `--port` at install time, include `--port <existing-port>` in either command below to keep that port. Reinstalling can start a stopped or unloaded service and restore automatic startup at login or boot, even if you disabled it. Use either command only if you want the managed Gateway running now and starting automatically.",
+                  `If you pinned the managed Gateway runtime, update the pin to the upgraded Node with \`${formatRecoveryCommand('openclaw gateway install --runtime-path "<absolute-path-to-node>"', env)}\`.`,
+                  `If the runtime is unpinned, run \`${formatRecoveryCommand("openclaw gateway install --runtime node", env)}\` to select Node again and restart the service. If Doctor still reports the old version, use the pin command above.`,
+                  "For an externally managed service, have its deployment owner update the launcher. Compatible older Node remains usable.",
+                ].join("\n")
               : [
                   ...(runtime.capabilityError ? [runtime.capabilityError] : []),
                   formatUnsupportedNodeVersionMessage(runtime.version),

@@ -48,7 +48,6 @@ const agent = new Agent({
     replacements += 1;
     const summary = replacements < 4 ? history() : user("compact summary", 0);
     const messages = [summary, ...turn.newMessages];
-    // The transcript owner must release history too; ordinary compaction runs after the core.
     agent.state.messages = messages;
     agent.steer(user("continue", replacements));
     return { context: { ...turn.context, messages } };
@@ -65,7 +64,6 @@ try {
       );
     }),
   ]);
-  // Do not dereference during collection: WeakRef.deref keeps its target alive for that job.
   for (let pass = 0; pass < 8; pass += 1) {
     gc();
     await setImmediate();

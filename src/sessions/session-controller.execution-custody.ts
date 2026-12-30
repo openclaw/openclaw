@@ -1,4 +1,3 @@
-/** Completion cannot release an operation while a borrowed producer is still running. */
 export function createReplyOperationExecutionCustody() {
   let retained = 0;
   let completed = false;
@@ -12,6 +11,9 @@ export function createReplyOperationExecutionCustody() {
     }
   };
   return {
+    get completed() {
+      return completed;
+    },
     retain(this: void) {
       if (completed) {
         throw new Error("Cannot borrow execution from a completed session operation");

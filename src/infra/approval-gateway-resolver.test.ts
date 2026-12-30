@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-// Covers approval resolution over the gateway client.
 import type { ApprovalResolveResult } from "../../packages/gateway-protocol/src/index.js";
 import { resolveApprovalOverGateway } from "./approval-gateway-resolver.js";
 import { withGatewayNativeApprovalRuntime } from "./approval-gateway-runtime-context.js";
@@ -96,6 +95,7 @@ describe("resolveApprovalOverGateway", () => {
           channel: "telegram",
           accountId: "ops",
           senderId: "owner",
+          conversationId: "group-1",
         }),
       ),
     ).resolves.toEqual({ applied: true, approval: recordedApproval });
@@ -103,7 +103,12 @@ describe("resolveApprovalOverGateway", () => {
       id: "approval-1",
       kind: "exec",
       decision: "deny",
-      reviewer: { channel: "telegram", accountId: "ops", senderId: "owner" },
+      reviewer: {
+        channel: "telegram",
+        accountId: "ops",
+        senderId: "owner",
+        conversationId: "group-1",
+      },
     });
   });
 

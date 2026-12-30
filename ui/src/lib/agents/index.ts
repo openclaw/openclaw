@@ -9,9 +9,11 @@ import type {
   GatewayAgentRow,
   ToolsEffectiveResult,
 } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorReadAccess, hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../format-error.ts";
 import type { GatewayConnectionSnapshot } from "../gateway-connection-lifecycle.ts";
 import {
@@ -24,7 +26,6 @@ import type { ToolsEffectiveModelState } from "./tools-effective.ts";
 
 export type { AgentsPanel } from "./panels.ts";
 export { watchAgentScope } from "./watch-agent-scope.ts";
-export { watchSelectedAgent } from "./watch-selected-agent.ts";
 
 export type AgentsState = ToolsEffectiveModelState &
   AgentCapabilityState & {
@@ -116,13 +117,12 @@ export function createAgentCapability(gateway: AgentGateway) {
     agentsList: null,
   };
   const files = new Map<string, AgentFilesRequestStatus>();
+  let pendingDeletions = new Set<string>();
   const listeners = new Set<(state: AgentCapabilityState) => void>();
   let disposed = false;
-  // Retain attempted identities until a response or config proves the write's outcome.
   const creationAttempts = new Map<string, AgentCreationAttempt>();
 
   const retireAgentsRequest = () => {
-    // A closed connection can leave its transport pending; release native readers immediately.
     agentsRequest?.resolve(null);
     agentsRequest = null;
   };
@@ -175,42 +175,38 @@ export function createAgentCapability(gateway: AgentGateway) {
       publish();
     };
     publish();
-    void client
-      // New Session reads the placement policy from this roster instead of a second request.
-      .request<AgentsListResult>("agents.list", { includeSessionPlacement: true })
-      .then(
-        (result) => {
-          if (agentsRequest === request) {
-            if (
-              state.recentlyCreatedAgentId &&
-              state.recentlyCreatedAgentId !== createdWhenRequested &&
-              !result.agents.some((agent) => agent.id === state.recentlyCreatedAgentId)
-            ) {
-              // Keep the original caller awaiting the roster that includes the confirmed creation.
-              agentsRequest = null;
-              void loadList(true).then((refreshed) => request.resolve({ result: refreshed }));
-              return;
-            }
-            state.agentsList = result;
-            complete({ result });
+    void client.request<AgentsListResult>("agents.list", { includeSessionPlacement: true }).then(
+      (result) => {
+        if (agentsRequest === request) {
+          if (
+            state.recentlyCreatedAgentId &&
+            state.recentlyCreatedAgentId !== createdWhenRequested &&
+            !result.agents.some((agent) => agent.id === state.recentlyCreatedAgentId)
+          ) {
+            agentsRequest = null;
+            void loadList(true).then((refreshed) => request.resolve({ result: refreshed }));
+            return;
           }
-        },
-        async (err: unknown) => {
-          if (agentsRequest === request) {
-            const message = await resolveAgentReadErrorMessage(err, "agent list");
-            if (agentsRequest !== request) {
-              return;
-            }
-            if (isMissingOperatorReadScopeError(err)) {
-              state.agentsList = null;
-              retireFileRequests();
-              files.clear();
-            }
-            state.agentsError = message;
-            complete({ error: state.agentsError });
+          state.agentsList = result;
+          complete({ result });
+        }
+      },
+      async (err: unknown) => {
+        if (agentsRequest === request) {
+          const message = await resolveAgentReadErrorMessage(err, "agent list");
+          if (agentsRequest !== request) {
+            return;
           }
-        },
-      );
+          if (isMissingOperatorReadScopeError(err)) {
+            state.agentsList = null;
+            retireFileRequests();
+            files.clear();
+          }
+          state.agentsError = message;
+          complete({ error: state.agentsError });
+        }
+      },
+    );
     return (await request.promise)?.result ?? null;
   };
 
@@ -279,7 +275,6 @@ export function createAgentCapability(gateway: AgentGateway) {
     };
   };
 
-  // Retire cached agent and file reads when connection or access authority changes.
   const stopGateway = gateway.subscribe((snapshot) => {
     const hadList = state.agentsList !== null;
     const clientChanged = state.client !== snapshot.client;
@@ -294,6 +289,7 @@ export function createAgentCapability(gateway: AgentGateway) {
     state.client = snapshot.client;
     state.connected = connected;
     if ((connectionChanged && (identityChanged || !connected)) || accessLost) {
+      pendingDeletions = new Set();
       state.pendingAgent = undefined;
       state.recentlyCreatedAgentId = undefined;
       retireAgentsRequest();
@@ -312,15 +308,40 @@ export function createAgentCapability(gateway: AgentGateway) {
     if (connectionChanged || accessLost || filesAccessLost) {
       publish();
       if (connectionChanged && connected && !accessLost) {
-        if (!agentsRequest && (hadList || (identityChanged && listeners.size > 0))) {
-          void loadList(true);
-        }
-        if (!identityChanged) {
-          for (const [agentId, status] of files) {
-            if (status.list && !status.request) {
-              void loadFiles(agentId, true);
+        const nextClient = state.client;
+        const previousRead = listRead;
+        const refresh = () => {
+          if (
+            !agentsRequest &&
+            previousRead === listRead &&
+            (hadList || (identityChanged && listeners.size > 0))
+          ) {
+            void loadList(true);
+          }
+          if (!identityChanged) {
+            for (const [agentId, status] of files) {
+              if (status.list && !status.request) {
+                void loadFiles(agentId, true);
+              }
             }
           }
+        };
+        const reply = nextClient && pendingReconnectReply(nextClient);
+        if (reply) {
+          void reply.then((resume) => {
+            if (
+              resume &&
+              state.client === nextClient &&
+              state.connected &&
+              !disposed &&
+              presentationKey === nextPresentationKey &&
+              hasOperatorSelfReadAccess(gateway.snapshot.hello?.auth ?? null)
+            ) {
+              refresh();
+            }
+          });
+        } else {
+          refresh();
         }
       }
     }
@@ -335,6 +356,14 @@ export function createAgentCapability(gateway: AgentGateway) {
     },
     ensureList: () => loadList(false),
     refreshList: () => loadList(true),
+    isDeleting: (agentId: string) => pendingDeletions.has(agentId),
+    updateDeletions(change: (pending: Set<string>) => boolean) {
+      if (disposed || !change(pendingDeletions)) {
+        return false;
+      }
+      publish();
+      return true;
+    },
     beginCreation,
     async create(
       name: string,
@@ -357,11 +386,10 @@ export function createAgentCapability(gateway: AgentGateway) {
         return null;
       }
       try {
-        // The UI can open a display-only chat immediately. Persistence still waits
-        // for the new agent's own inference route to pass verification.
         onStarted?.(agentId);
-        const { createAgentInRoster, completeAgentCreation } =
-          await import("./creation-recovery.runtime.ts");
+        const { createAgentInRoster, completeAgentCreation } = await retryControlUiImport(
+          () => import("./creation-recovery.runtime.ts"),
+        );
         const created = await createAgentInRoster(
           state,
           () => loadList(false),
@@ -402,13 +430,9 @@ export function createAgentCapability(gateway: AgentGateway) {
     recordFile({ agentId, file }: AgentsFilesGetResult) {
       const status = fileStatus(agentId);
       if (!status.list) {
-        // Reconnect/config invalidation can clear the list while an editor
-        // remains open. Rebuild the full list after the confirmed operation.
         void loadFiles(agentId, true);
         return;
       }
-      // A confirmed file result supersedes lists already in flight. Retain the
-      // full canonical list so their awaiting callers can still read it.
       const entry = { ...file };
       delete entry.content;
       const entries = status.list.files;
@@ -433,6 +457,7 @@ export function createAgentCapability(gateway: AgentGateway) {
       retireFileRequests();
       files.clear();
       creationAttempts.clear();
+      pendingDeletions.clear();
       retireAgentsRequest();
     },
   };

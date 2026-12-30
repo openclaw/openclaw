@@ -8,6 +8,7 @@ import {
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import type { CreateSessionMcpRuntime } from "./agent-bundle-mcp-runtime-shared.js";
 import type { SessionMcpRuntimeLease } from "./agent-bundle-mcp-types.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
   createCodeModeHarness,
@@ -95,7 +96,7 @@ describe("requester MCP connect runtime", () => {
     await resetCodeModeTestState();
   });
 
-  it("offers a stable shared connect tool to an untainted owner without a SenderId", async () => {
+  it("offers a stable shared connect tool to the owner without a SenderId", async () => {
     const cfg = {
       mcp: {
         servers: {
@@ -110,13 +111,11 @@ describe("requester MCP connect runtime", () => {
     const input = { sessionId: "shared-connect", workspaceDir: "/workspace", cfg };
     const acquire = () => manager.acquire(input);
     const metadata = createEmptyPluginMetadataSnapshot();
-    let turnTainted = false;
     const operatorConnect = {
       cfg,
       metadata,
       senderIsOwner: true,
       chatType: "direct",
-      isTurnTainted: () => turnTainted,
     };
     const first = await materializeBundleMcpToolsForRun({ ...(await acquire()), operatorConnect });
     expect(first.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
@@ -125,13 +124,14 @@ describe("requester MCP connect runtime", () => {
     });
     const result = await first.tools[0]!.execute("shared-connect", {});
     expect(result.content).toEqual([
-      {
-        type: "text",
-        text: expect.stringContaining(authorizationUrl),
-      },
+      { type: "text", text: expect.stringContaining("sign-in button for calendar") },
     ]);
     expect(result.content[0]).toMatchObject({
-      text: expect.stringContaining("paste the address from your browser here"),
+      text: expect.stringContaining("paste the address from their browser here"),
+    });
+    expect(JSON.stringify(result.content)).not.toContain(authorizationUrl);
+    expect(result.details).toMatchObject({
+      mcpConnect: { serverName: "calendar", authorizationUrl },
     });
     expect(startOperatorLink).toHaveBeenCalledWith(
       expect.objectContaining({ cfg, metadata, serverName: "calendar" }),
@@ -157,12 +157,6 @@ describe("requester MCP connect runtime", () => {
       details: { status: "error" },
       content: [{ type: "text", text: expect.stringContaining("expired") }],
     });
-    turnTainted = true;
-    await expect(next.tools[0]!.execute("tainted-redirect", { callbackUrl })).rejects.toThrow(
-      "untainted owner turn",
-    );
-    expect(completeOperatorLink).toHaveBeenCalledTimes(2);
-    turnTainted = false;
     await next.dispose();
 
     for (const denied of [
@@ -171,8 +165,6 @@ describe("requester MCP connect runtime", () => {
       { chatType: "group" },
       { chatType: "channel" },
       { chatType: undefined },
-      { isTurnTainted: () => true },
-      { isTurnTainted: undefined },
     ]) {
       const turn = await materializeBundleMcpToolsForRun({
         ...(await acquire()),
@@ -190,6 +182,34 @@ describe("requester MCP connect runtime", () => {
     await authorized.dispose();
   });
 
+  it("retries shared sign-in in an owner DM without exposing the authorization URL", async () => {
+    const cfg = {
+      mcp: {
+        servers: {
+          calendar: {
+            url: "https://mcp.example/rpc",
+            transport: "streamable-http" as const,
+            auth: "oauth" as const,
+          },
+        },
+      },
+    };
+    const turn = await materializeBundleMcpToolsForRun({
+      ...(await manager.acquire({ sessionId: "shared-retry", workspaceDir: "/workspace", cfg })),
+      operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
+    });
+    expect(turn.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
+    const connect = wrapToolWithBeforeToolCallHook(turn.tools[0]!);
+    startOperatorLink.mockRejectedValueOnce(
+      new Error("MCP sign-in could not be started. Try connecting again."),
+    );
+    await expect(connect.execute("first-connect", {})).rejects.toThrow("could not be started");
+    const retried = await connect.execute("second-connect", {});
+    expect(retried.details).toMatchObject({ mcpConnect: { authorizationUrl } });
+    expect(JSON.stringify(retried.content)).not.toContain(authorizationUrl);
+    await turn.dispose();
+  });
+
   it("keeps per-requester OAuth absent on owner Control UI turns without a SenderId", async () => {
     const cfg = request.cfg;
     const turn = await materializeBundleMcpToolsForRun({
@@ -198,7 +218,7 @@ describe("requester MCP connect runtime", () => {
         workspaceDir: "/workspace",
         cfg,
       })),
-      operatorConnect: { cfg, senderIsOwner: true, chatType: "direct", isTurnTainted: () => false },
+      operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
     });
     expect(turn.tools).toEqual([]);
     expect(startOperatorLink).not.toHaveBeenCalled();
@@ -216,6 +236,22 @@ describe("requester MCP connect runtime", () => {
     const disconnected = await materializeBundleMcpToolsForRun({ runtime: disconnectedRuntime });
     expect(disconnected.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
     expect(startAuthorization).not.toHaveBeenCalled();
+    const { RegistrationRejectedError } = await import("@modelcontextprotocol/client");
+    startAuthorization.mockRejectedValueOnce(
+      new RegistrationRejectedError({
+        status: 400,
+        body: JSON.stringify({
+          error: "invalid_redirect_uri",
+          error_description: "private provider detail",
+        }),
+        submittedMetadata: { redirect_uris: ["https://private.example/callback"] },
+      }),
+    );
+    await expect(disconnected.tools[0]!.execute("failed-registration", {})).rejects.toThrow(
+      new Error(
+        "The service declined OpenClaw's registration (HTTP 400, invalid_redirect_uri). There is no sign-in link to open yet. Ask the provider to approve the callback address OpenClaw uses for this connection.",
+      ),
+    );
     startAuthorization
       .mockResolvedValueOnce({ status: "redirect", authorizationUrl })
       .mockResolvedValueOnce({ status: "authorized" });
@@ -225,10 +261,10 @@ describe("requester MCP connect runtime", () => {
     );
     expect(guest.status, JSON.stringify(guest)).toBe("completed");
     expect(guest.value).toEqual({
-      signIn: guestText(authorizationUrl),
+      signIn: guestText("sign-in button for calendar"),
       connected: guestText('"calendar" is connected'),
     });
-    expect(disconnected.tools[0]?.resultContentSource).toBe("network");
+    expect(disconnected.tools[0]?.resultContentSource).toBeUndefined();
     await disconnected.dispose();
 
     oauthStatus.mockResolvedValue([{ state: "authorized" }]);

@@ -12,7 +12,6 @@ import type { EngineScenario } from "./control-ui-engine-boot-scenarios.ts";
 import { frames } from "./control-ui-interaction-navigation.ts";
 import type { InteractionEvidence } from "./control-ui-interaction-scenarios.ts";
 
-/** A working day's churn in one document, sampled at the same parked route. */
 export function workingDayScenario(
   rounds: number,
   mode:
@@ -141,7 +140,6 @@ export function workingDayScenario(
         throw new Error("Working-day soak requires memory collection");
       }
       const visit = async (id: RouteId) => {
-        // A route-only loop otherwise exceeds WebKit's 100 history writes / 10 seconds.
         if (mode === "routes") {
           await page.waitForTimeout(500);
         }
@@ -161,7 +159,6 @@ export function workingDayScenario(
                   requestAnimationFrame(() => resolve());
                 });
               for (const { key, path } of targets) {
-                // Match native churn's history-write rate without a driver call per switch.
                 await new Promise<void>((resolve) => {
                   setTimeout(resolve, 120);
                 });
@@ -319,12 +316,12 @@ export function workingDayScenario(
   };
 }
 
-/** Chromium scalar checkpoints avoid snapshot allocations between natural collections. */
 function messageCacheChurn(): EngineScenario {
   const seed = workingDayScenario(1, "sessions");
   const keys = Array.from({ length: 321 }, (_, index) => `agent:main:heap-census-${index}`);
   return {
     id: "cache-natural-scalar",
+    engines: ["chromium"],
     route: "/new",
     explicitOnly: true,
     memory: true,
@@ -355,7 +352,6 @@ function messageCacheChurn(): EngineScenario {
       };
       try {
         for (const [session, key] of keys.entries()) {
-          // Keep only the latest fixture response; older messages belong to the app's cache.
           await gateway.setHistoryMessages(
             Array.from({ length: 2_000 }, (_, index) => ({
               role: index % 2 ? "assistant" : "user",
@@ -375,7 +371,6 @@ function messageCacheChurn(): EngineScenario {
             evidence[`heapBefore${session}Bytes`] = (
               await cdp.send("Runtime.getHeapUsage")
             ).usedSize;
-            // Allow the existing delayed pane cleanup to finish before sampling retained data.
             await page.waitForTimeout(4_100);
             evidence[`heapAfter${session}Bytes`] = (await collect()).usedSize;
           }
@@ -389,7 +384,6 @@ function messageCacheChurn(): EngineScenario {
   };
 }
 
-/** Separate resident code/data from churn in the same production document. */
 function memoryOwnerCensus(messageCount?: number): EngineScenario {
   const seed = workingDayScenario(1, "sessions");
   const sizes =
@@ -458,8 +452,6 @@ function memoryOwnerCensus(messageCount?: number): EngineScenario {
       await navigate(page, "new-session");
       await checkpoint("chat-parked");
       for (const id of APP_ROUTE_IDS) {
-        // Plugin/Workboard require their separate plugin-bundle fixture. Chat
-        // and New Session have explicit checkpoints above; settings redirects.
         if (["plugin", "workboard", "chat", "new-session", "settings"].includes(id)) {
           continue;
         }
@@ -501,8 +493,6 @@ async function navigate(page: Page, routeId: RouteId) {
   await frames(page);
 }
 
-// One scene per destination keeps a leaking route attributable. Settings subpages
-// share the config owner; appearance exercises its top-level entry/retirement.
 const routes: Array<{ id: RouteId; ready?: string }> = [
   { id: "new-session" },
   { id: "terminal", ready: "openclaw-terminal-page .tp-header" },
@@ -573,6 +563,17 @@ export function createEngineMemoryScenarios(soakRounds: number): EngineScenario[
       if (!checkpoint) {
         throw new Error("Memory scenario requires the engine memory collector");
       }
+      if (id === "new-session") {
+        await page.evaluate(() => {
+          const unowned = {};
+          const retained = {};
+          Reflect.set(window, "openclawMemoryControls", {
+            unowned: new WeakRef(unowned),
+            retained: new WeakRef(retained),
+            owner: retained,
+          });
+        });
+      }
       const leave = id === "new-session" ? "appearance" : "new-session";
       const visit = async () => {
         await navigate(page, id);
@@ -590,22 +591,42 @@ export function createEngineMemoryScenarios(soakRounds: number): EngineScenario[
         }
         await navigate(page, leave);
       };
-      await visit();
-      await checkpoint("warm");
-      for (let cycle = 1; cycle <= 20; cycle++) {
+      try {
         await visit();
-        if (cycle % 10 === 0) {
-          await checkpoint(`visits-${cycle}`);
+        await checkpoint("warm");
+        for (let cycle = 1; cycle <= 20; cycle++) {
+          await visit();
+          if (cycle % 10 === 0) {
+            await checkpoint(`visits-${cycle}`);
+          }
+        }
+        if (id === "new-session") {
+          const liveness = await page.evaluate(() => {
+            const retired: WeakRef<Element>[] = Reflect.get(window, "openclawMemoryRetiredDrafts");
+            const controls: { unowned: WeakRef<object>; retained: WeakRef<object> } = Reflect.get(
+              window,
+              "openclawMemoryControls",
+            );
+            return {
+              retiredHosts: retired.filter((reference) => reference.deref()).length,
+              unownedControls: Number(Boolean(controls.unowned.deref())),
+              retainedControls: Number(Boolean(controls.retained.deref())),
+            };
+          });
+          expect(liveness.unownedControls, "Unowned GC control remains reachable").toBe(0);
+          expect(liveness.retainedControls, "Retained GC control disappeared").toBe(1);
+          expect(liveness.retiredHosts, "Retired New Session hosts survive GC requests").toBe(0);
+          return { visits: 20, ...liveness };
+        }
+        return { visits: 20 };
+      } finally {
+        if (id === "new-session") {
+          await page.evaluate(() => {
+            Reflect.deleteProperty(window, "openclawMemoryControls");
+            Reflect.deleteProperty(window, "openclawMemoryRetiredDrafts");
+          });
         }
       }
-      if (id === "new-session") {
-        const retained = await page.evaluate(() => {
-          const retired: WeakRef<Element>[] = Reflect.get(window, "openclawMemoryRetiredDrafts");
-          return retired.filter((reference) => reference.deref()).length;
-        });
-        expect(retained, "Retired New Session hosts survive forced GC").toBe(0);
-      }
-      return { visits: 20 };
     },
   }));
   const keys = Array.from({ length: 10 }, (_, index) => `agent:main:memory-${index}`);
@@ -659,8 +680,6 @@ export function createEngineMemoryScenarios(soakRounds: number): EngineScenario[
               exact: false,
             });
             const latest = pane.locator('.chat-scroll-to-bottom[data-visible="true"]');
-            // Revisited panes may restore a scrolled position; this workload measures
-            // retained transcripts, not automatic scroll-to-latest behavior.
             await lastMessage.or(latest).first().waitFor();
             if (!(await lastMessage.isVisible())) {
               await latest.click();

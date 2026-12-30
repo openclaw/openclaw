@@ -16,7 +16,6 @@ registerEnglishCatalog(registerProcessesEnglish);
 registerEnglishCatalog(registerSessionOrganizationEnglish);
 
 export type ChatDetailsMobileProcessesProps = {
-  /** The session host retains the native ProcessesPanelData projection and its demand. */
   data: Pick<
     ProcessesPanelData["snapshot"],
     "rows" | "error" | "errorKind" | "loading" | "hasResult"
@@ -28,7 +27,6 @@ export type ChatDetailsMobileProcessesProps = {
   onOpen?: (instanceId?: string) => void;
 };
 
-/** Two native process rows; the existing host opens the complete collection. */
 export function ChatDetailsMobileProcesses(props: ChatDetailsMobileProcessesProps) {
   const visibleRows = createMemo(() => props.data.rows.slice(0, 2));
   const hidden = () => props.data.rows.length - visibleRows().length;

@@ -64,5 +64,4 @@ export const RecentOutput = Type.Object(
   },
   { additionalProperties: false },
 );
-/** One Recent activity entry. */
 export type RecentItem = Static<typeof RecentOutput>["items"][number];

@@ -11,11 +11,12 @@ import {
 import { formatUiError } from "../../lib/format-error.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { createProgressiveList } from "../../lib/reactive/progressive-list.ts";
-import { PluginArtTile } from "./consent-dialog.tsx";
 import { renderPluginCompatibilityNotices } from "./overview.tsx";
 import { renderPluginStateWord } from "./plugin-card.tsx";
 import { pluginRowKey, renderPluginRowMessage } from "./plugin-row-message.tsx";
+import { PluginArtTile } from "./presentation.tsx";
 import { PluginRetryError } from "./settings-retry-error.tsx";
 import type { InventoryProps } from "./settings-view.tsx";
 
@@ -70,6 +71,24 @@ function InstalledRows(
   },
 ): JSX.Element {
   const visible = createProgressiveList(() => props.plugins, { initial: 20, batch: 200 });
+  let returnLink: HTMLAnchorElement | undefined;
+  const registerReturnLink = (id: string) => {
+    if (id !== props.returnPluginId) {
+      return undefined;
+    }
+    return (link: HTMLAnchorElement) => {
+      returnLink = link;
+    };
+  };
+  createPendingFocus(visible.pending, {
+    requested: (_, previous) => (previous === undefined ? true : undefined),
+    ready: (pending) => !pending,
+    focus: () => {
+      if (document.activeElement === document.body) {
+        returnLink?.focus();
+      }
+    },
+  });
   return (
     <div class="settings-group oc-settings-group" aria-busy={visible.pending() ? "true" : "false"}>
       {props.error ? <PluginRetryError error={props.error} onRetry={props.onRefresh} /> : null}
@@ -90,6 +109,7 @@ function InstalledRows(
             return (
               <article
                 class="settings-row settings-row--nav plugins-settings-row oc-settings-row"
+                id={`plugins.entries.${plugin().id}`}
                 data-plugin-id={plugin().id}
                 onClick={(event: Event) => {
                   const target = event.target;
@@ -108,6 +128,7 @@ function InstalledRows(
                 />
                 <div class="settings-row__text oc-settings-row-content">
                   <a
+                    ref={[registerReturnLink(plugin().id)]}
                     class="settings-row__text plugins-settings-row__link"
                     href={props.pluginHref(plugin().id)}
                     onClick={(event: MouseEvent) =>

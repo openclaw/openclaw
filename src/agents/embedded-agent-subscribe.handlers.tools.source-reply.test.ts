@@ -71,6 +71,32 @@ it.each([
   },
 );
 
+it("records preview suppression for a confirmed current-source poll", async () => {
+  const { ctx } = createTestContext();
+  ctx.params.sourceReplyDeliveryMode = "automatic";
+  const call = { toolName: "message", toolCallId: "tool-message-source-poll" };
+  await handleToolExecutionStart(ctx, {
+    type: "tool_execution_start",
+    ...call,
+    args: {
+      action: "poll",
+      provider: "telegram",
+      target: "chat-poll",
+      pollQuestion: "Preferred default?",
+      pollOption: ["Tell me right away", "Only important"],
+    },
+  });
+  await endTool(ctx, {
+    ...call,
+    result: { ok: true, pollId: "poll-1", details: { sourceReplyRoute: "current-source" } },
+  });
+  expect(ctx.state.currentSourceMessagingToolSentTexts).toEqual([
+    { text: "Preferred default?", normalized: "preferred default?" },
+  ]);
+  expect(ctx.state.messageToolOnlySourceReplyDelivered).toBe(true);
+  expect(ctx.state.messagingToolSentTexts).toEqual([]);
+});
+
 it("does not deliver a capable tool's nested Code Mode result", async () => {
   const { ctx } = createTestContext();
   ctx.params.sourceReplyCapableToolNames = new Set(["order_status"]);

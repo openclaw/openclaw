@@ -3,12 +3,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, expect, it as baseIt, vi } from "vitest";
-import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   resolveModelCostConfig,
   resolveModelCostConfigFingerprint,
-} from "../utils/usage-format.js";
+} from "../model-catalog/usage-pricing.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { configFor as modelConfig, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { MODELS_JSON_STATE } from "./models-config-state.js";
 import {
@@ -247,7 +247,6 @@ it("refreshes prices only for the published agent", async ({ home }) => {
 it("publishes live catalog refreshes without retaining their configurations", async ({
   agentDir,
 }) => {
-  // A running Gateway can retain full-string keys across an in-place runtime update.
   MODELS_JSON_STATE.readyCache.set("old/models.json\0serialized configuration", Promise.resolve());
   const options = {
     pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
@@ -330,7 +329,6 @@ it("reuses alternating configurations while keeping cached models private and cu
   const modelsPath = path.join(home, ".openclaw", "agents", "ops", "agent", "models.json");
   await fs.access(modelsPath);
   if (process.platform !== "win32") {
-    // The captured mode proves privacy before the writer's follow-up chmod.
     expect(modeAfterWrite).toBe(0o600);
   }
   await expectPrivate(modelsPath);

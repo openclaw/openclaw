@@ -122,8 +122,6 @@ beforeEach(async () => {
         .map((key) => [key, undefined]),
     ),
   });
-  // Missing explicit home fields must never reach the operator's OS home.
-  // The sentinel keeps a failing isolation regression inside this disposable fixture.
   ambientHome = vi.spyOn(os, "homedir").mockReturnValue(state.path("ambient-home-sentinel"));
   mocks.resolveRuntimePluginDiscoveryProviders.mockResolvedValue([createProvider("openai")]);
   const result = {
@@ -140,6 +138,16 @@ afterEach(async () => {
   } finally {
     await state.cleanup().finally(() => ambientHome.mockRestore());
   }
+});
+
+it("keeps a key awaiting setup out of automatic model discovery", async () => {
+  const key = { type: "api_key" as const, provider: "openai", key: "pending-key" };
+  const setup = { replacement: false, modelRef: "openai/model", configJson: "{}" };
+  await discover({
+    authStore: { version: 1, profiles: { pending: { ...key, setup } } },
+  });
+  const context: CatalogContext = mocks.runProviderCatalog.mock.calls[0]![0];
+  expect(context.resolveProviderApiKey("openai").discoveryApiKey).toBeUndefined();
 });
 
 it("keeps catalog auth scoped when an ambient credential is present", async () => {
@@ -206,6 +214,31 @@ it("prepares a sole family hook for a selected catalog identity", async () => {
     providerIds: ["byteplus-plan"],
   });
 });
+
+it.each([false, true])(
+  "uses a full manifest for missing provider owners (projection enabled %s)",
+  async (projected) => {
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "example-family", providers: ["example-models"] }],
+    });
+    const owners = { ...snapshot.owners, providers: new Map<string, string[]>() };
+    const pluginMetadataSnapshot = {
+      ...snapshot,
+      owners,
+      ...(projected ? { pluginIds: ["example-family"] } : {}),
+    };
+    await discover({
+      pluginMetadataSnapshot,
+      providerDiscoveryProviderIds: ["example-models", "unlisted-models"],
+    });
+
+    expect(mocks.resolveRuntimePluginDiscoveryProviders).toHaveBeenCalledWith(
+      expect.objectContaining({
+        onlyPluginIds: [projected ? "example-models" : "example-family", "unlisted-models"],
+      }),
+    );
+  },
+);
 
 it("scopes catalog hooks within a shared plugin", async () => {
   const alpha = { ...createProvider("alpha"), pluginId: "shared" };
@@ -510,6 +543,7 @@ it.each([
   [0, undefined, false],
   [0, 15, true],
   [5_000, 15, false],
+  [7_000, 15, true],
   [180_000, undefined, true],
   [180_000, 2, false],
   [180_000, 15, true],
@@ -531,14 +565,23 @@ it.each([
       });
       return { response, finalUrl: request.url, release: async () => undefined };
     });
-    mocks.runProviderCatalog.mockImplementation(async () => {
+    let cleaned = false;
+    mocks.runProviderCatalog.mockImplementation(async (ctx: CatalogContext) => {
       const modelIds = await fetchLiveProviderModelIds({
         providerId: "openai",
         endpoint: "https://catalog.example.test/v1/models",
-        // Plugins may supply a transport default; operator config takes precedence.
         timeoutMs: timeoutSeconds === 15 ? 5_000 : undefined,
         fetchGuard,
       });
+      const cleanup = async () => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 2_000);
+        });
+        cleaned = true;
+      };
+      if (!ctx.deferCleanup?.(cleanup)) {
+        await cleanup();
+      }
       return {
         providers: {
           openai: catalogConfig(
@@ -562,10 +605,12 @@ it.each([
         },
       });
       await requested.promise;
-      await vi.advanceTimersByTimeAsync(6_100);
-      const providers = await result;
-      expect(providers?.openai?.models.map((model) => model.id) ?? []).toEqual(
-        ready ? ["slow-healthy"] : [],
+      const observed = result.then((providers) => ({ providers, cleaned }));
+      await vi.advanceTimersByTimeAsync(8_100);
+      const { providers, cleaned: cleanedAtReturn } = await observed;
+      const ids = providers?.openai?.models.map((model) => model.id) ?? [];
+      expect({ ids, cleanedAtReturn }).toMatchObject(
+        ready ? { ids: ["slow-healthy"], cleanedAtReturn: true } : { ids: [] },
       );
     } finally {
       vi.useRealTimers();

@@ -9,8 +9,6 @@ import { DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS } from "../../shared/worker-bundle
 import type { NodeBootstrapArtifactOptions } from "./node-bootstrap-artifact-contract.js";
 
 const IGNORED_PLUGIN_DIRECTORIES = new Set(["node_modules", "src", "test", "tests"]);
-// Shared runtime chunks that the plugin npm build publishes under this hidden dist
-// directory (see scripts/lib/plugin-npm-runtime-build.mts chunkFileNames).
 const PLUGIN_DIST_SHARED_CHUNK_PREFIX = "dist/.setup";
 const METADATA_KEYS = [
   "name",
@@ -54,8 +52,6 @@ export async function readPackageManifest(root: string): Promise<NodePackageMani
 }
 
 export async function collectBootstrapFiles(root: string, plugin = false): Promise<string[]> {
-  // Published plugins alone use dist/.setup; private descendants remain excluded.
-  // Registry packages can ship implementation modules below src/node_modules.
   const included = ({ name, relativePath }: { name: string; relativePath: string }) =>
     (plugin && relativePath.split(path.sep).join("/") === PLUGIN_DIST_SHARED_CHUNK_PREFIX) ||
     (!name.startsWith(".") &&
@@ -108,8 +104,6 @@ export async function resolvePlugins(options: NodeBootstrapArtifactOptions, pack
       const bundledRoot = path.join(packageRoot, "dist", "extensions", id);
       const builtRoot = requestedRoot === sourceRoot ? bundledRoot : requestedRoot;
       const packageJson = await readPackageManifest(builtRoot);
-      // Built-entry qualification retains the source installation as dependency owner.
-      // Published packages have no source tree and resolve from their installed built root.
       const sourcePackage =
         builtRoot === bundledRoot
           ? await readPackageManifest(sourceRoot).catch((error: unknown) => {

@@ -1,6 +1,5 @@
 type HostPluginUsageEvent = { type: "model.usage" };
 
-// Object identity is the host-only channel; public payload fields and clones cannot forge it.
 const hostPluginUsageIds = new WeakMap<object, string>();
 
 export function markHostPluginUsageDiagnosticEvent<T extends HostPluginUsageEvent>(

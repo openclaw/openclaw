@@ -1,4 +1,3 @@
-/** Model-facing description contracts at the public Bash/process tool factory boundary. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as execApprovals from "../infra/exec-approvals.js";
@@ -14,6 +13,12 @@ const processTool = createProcessTool();
 afterEach(() => vi.restoreAllMocks());
 
 describe("tool descriptions", () => {
+  it("describes workdir as the command's working directory", () => {
+    expect(execTool.parameters.properties.workdir).toMatchObject({
+      description: expect.stringMatching(/working directory/i),
+    });
+  });
+
   it.each(["auto", "ask"] as const)(
     "includes denial guidance only for auto review through finalization: %s",
     (mode) => {
@@ -76,7 +81,7 @@ describe("tool descriptions", () => {
     const processWithCron = createProcessTool({ hasCronTool: true });
 
     expect(execWithCron.description).toContain(
-      "When the running result says its exit wakes this conversation, end the turn instead of polling; when it says to call sessions_yield, do that",
+      "If only waiting remains, follow the running result: end the turn for an exit wake, call sessions_yield if directed",
     );
     expect(processWithCron.description).toContain("completion without auto-wake");
     expect(processWithCron.description).toContain("write, send-keys, submit, paste, kill");
@@ -88,7 +93,7 @@ describe("tool descriptions", () => {
     );
     expect(execTool.description).not.toContain("use cron instead");
     expect(processTool.description).not.toContain("scheduled follow-ups");
-    expect(execTool.description).toContain("otherwise process poll collects the result");
+    expect(execTool.description).toContain("otherwise collect with process poll");
     expect(processTool.description).toContain("completion without auto-wake");
     expect(processTool.description).toContain("write, send-keys, submit, paste, kill");
   });

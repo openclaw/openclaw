@@ -1,7 +1,18 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import packageJson from "../../package.json" with { type: "json" };
 import { renderDocsHeadingMap } from "../../scripts/docs-list.js";
+import { collectNpmPackInventory } from "../../scripts/lib/npm-pack-inventory.mts";
 import { restorePrepackArtifacts } from "../../scripts/openclaw-postpack.mjs";
 import { preparePackageChangelog } from "../../scripts/package-changelog.mjs";
 import { preparePackageDocsMap, restorePackageDocsMap } from "../../scripts/package-docs-map.mjs";
@@ -32,6 +43,37 @@ beforeEach(() => {
   write("docs/page.md", "# Package docs\n");
   write("package.json", '{"name":"openclaw","version":"2026.8.1"}\n');
   write("CHANGELOG.md", sourceChangelog);
+});
+
+it("ships plugin reference pages with authored guidance", () => {
+  const prefix = "docs/plugins/reference/";
+  const pluginInventory = "docs/plugins/plugin-inventory.md";
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const source = path.join(repoRoot, prefix);
+  const authoredReferences = readdirSync(source)
+    .filter((name) => name.endsWith(".md"))
+    .filter((name) =>
+      readFileSync(path.join(source, name), "utf8").includes(
+        "<!-- openclaw-plugin-reference:manual-start -->",
+      ),
+    )
+    .map((name) => `${prefix}${name}`)
+    .toSorted();
+  mkdirSync(file("docs/plugins"));
+  cpSync(source, file(prefix), { recursive: true });
+  for (const entry of [pluginInventory, map]) {
+    copyFileSync(path.join(repoRoot, entry), file(entry));
+  }
+  write(
+    "package.json",
+    JSON.stringify({ name: "openclaw", version: "2026.8.1", files: packageJson.files }),
+  );
+  const { files } = collectNpmPackInventory(root, { timeoutMs: 10_000 });
+  expect(files.filter((name) => /^docs\/plugins\/reference\/[^/]+\.md$/u.test(name))).toEqual(
+    authoredReferences,
+  );
+  expect(files).toContain(pluginInventory);
+  expect(files).toContain(map);
 });
 it.each(["source stub", "generated map"])(
   "serializes preparations starting from a %s",

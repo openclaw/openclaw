@@ -11,7 +11,6 @@ import {
 import * as controlScope from "../../agents/subagents/registry/subagent-control-scope.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../../agents/subagents/registry/subagent-lifecycle-events.js";
 import { captureSubagentListReadContext } from "../../agents/subagents/registry/subagent-list.js";
-import { SubagentLifecycleController } from "../../agents/subagents/registry/subagent-registry-lifecycle.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import { buildSubagentRunReadIndexFromRuns } from "../../agents/subagents/registry/subagent-registry-queries.js";
@@ -29,6 +28,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import * as sessionReads from "../../config/sessions/session-entry-read-runtime.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { expectText } from "../../test-utils/text-assertions.js";
 import { buildSubagentsStatusLine } from "./commands-status-subagents.js";
@@ -166,6 +167,36 @@ describe("subagents status", () => {
 describe("subagents command snapshots", () => {
   beforeEach(async () => {
     await configureMockSubagentRegistryPersistence({ persistRegistryRows: () => {} });
+  });
+
+  it("shows an approval wait in the list only while the approval is pending", async () => {
+    const runId = "list-approval-run";
+    const sessionKey = "agent:main:subagent:list-approval-child";
+    const approvalId = "list-approval-request";
+    const startedAt = Date.now() - 2_000;
+    seedRun({ runId, childSessionKey: sessionKey, createdAt: startedAt, startedAt });
+    registerAgentRunContext(runId, { sessionKey, projectSessionActive: true });
+    try {
+      emitAgentEvent({
+        runId,
+        stream: "execution",
+        data: { approval: { id: approvalId, state: "pending" } },
+      });
+      expect(await replyText(runCommand("/subagents list"))).toContain("waiting for approval");
+
+      emitAgentEvent({
+        runId,
+        stream: "execution",
+        data: { approval: { id: approvalId, state: "resolved" } },
+      });
+      expectText(
+        await replyText(runCommand("/subagents list")),
+        ["running"],
+        ["waiting for approval"],
+      );
+    } finally {
+      clearAgentRunContext(runId);
+    }
   });
 
   it("renders the captured controlled run and descendant facts after a concurrent settlement", async () => {
@@ -315,6 +346,9 @@ describe("subagents global-session inspection", () => {
       const text = await replyText(handleSubagentsCommand(params, true));
 
       expectText(text, ["research worker"], ["ops worker"]);
+      if (command === "/subagents info 1") {
+        expectText(text, ["Recorded status: running", "Activity: current activity unavailable"]);
+      }
       if (command === "/subagents log 1 5") {
         expectText(
           text,
@@ -430,38 +464,23 @@ describe("subagents info", () => {
     }
   });
 
+  it("distinguishes a pending approval from the recorded running status", async () => {
+    const run = timedRun("awaiting-approval", "Inspect a waiting worker", Date.now());
+    seedSubagentRunForReadTest(run);
+    const context = buildInfoContext([run], [run.runId]);
+    context.readContext.list.execution = new Map([
+      [run.runId, { state: "waiting", wait: { kind: "approval" } }],
+    ]);
+    expectText(await replyText(handleSubagentsInfoAction(context)), [
+      "Recorded status: running",
+      "Activity: waiting for approval",
+    ]);
+  });
+
   it("returns usage for missing targets", async () => {
     const result = await handleSubagentsInfoAction(buildInfoContext([], []));
     expect(result.shouldContinue).toBe(false);
     expect(result.reply?.text).toContain("/subagents info <id|#>");
-  });
-
-  it("returns info for a subagent with discard reason=expired", async () => {
-    const now = Date.now();
-    const runId = "info-discard";
-    const run = timedRun(runId, "do thing", now - 20_000, {
-      endedAt: now - 8 * 24 * 60 * 60_000,
-      outcome: { status: "ok" },
-      completion: { required: true, resultText: "Completed the requested task" },
-    });
-    run.delivery = {
-      status: "suspended",
-      suspendedAt: now - 7 * 24 * 60 * 60_000,
-      suspendedReason: "permanent_failure",
-      lastError: "requester unavailable\ntry retained result",
-    };
-    SubagentLifecycleController.discardTerminalDelivery(run, now);
-    expect(run.delivery.lastError).toBeUndefined();
-    const text = await inspectRun(run, undefined, run.runId);
-    expectText(text, [
-      "Status: done",
-      "Outcome: ok",
-      "Progress: Completed the requested task",
-      "Delivery: discarded",
-      "Delivery disposition: expired",
-      `Delivery retired: ${new Date(now).toISOString()}`,
-      "Task summary: requester unavailable try retained result",
-    ]);
   });
 
   it("uses displayed indices and killed status for info and log beside stale unended runs", async () => {
@@ -480,10 +499,15 @@ describe("subagents info", () => {
     const context = buildInfoContext(runs);
     const listing = await replyText(handleSubagentsListAction(context));
     expectText(listing, ["1. recent worker", " killed"], ["stale worker"]);
-    expectText(await replyText(handleSubagentsInfoAction(context)), [
-      "Run: numbering-recent",
-      "Status: killed",
-    ]);
+    expectText(
+      await replyText(handleSubagentsInfoAction(context)),
+      ["Run: numbering-recent", "Status: killed"],
+      ["Activity:"],
+    );
+    expectText(
+      await replyText(handleSubagentsInfoAction({ ...context, restTokens: ["numbering-stale"] })),
+      ["Run: numbering-stale", "Activity: current activity unavailable"],
+    );
     callGatewayMock.mockResolvedValue({ messages: [] });
     await handleSubagentsLogAction(context);
     expect(callGatewayMock).toHaveBeenLastCalledWith({

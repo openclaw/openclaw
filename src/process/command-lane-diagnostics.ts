@@ -1,8 +1,6 @@
 import type { AdmissionDiagnostics } from "../infra/diagnostics-timeline.js";
 import { getBackgroundWorkSnapshot, isBackgroundWorkLane } from "./background-work.js";
 import { getLaneGroup } from "./command-queue.capacity-groups.js";
-// Static lanes get full snapshots; per-session (dynamic) lanes collapse into
-// one aggregate so a saturation snapshot can never become an unbounded payload.
 import {
   type CommandLaneSnapshot,
   getCommandLaneSnapshot,
@@ -63,7 +61,6 @@ export function getCommandLaneDiagnostics(): {
       }
       return getCommandLaneSnapshot(lane);
     })
-    // Disabled lanes disappear only once their outstanding work has cleared.
     .filter((lane) => lane.maxConcurrent > 0 || lane.activeCount > 0 || lane.queuedCount > 0);
   const dynamic: DynamicCommandLaneSummary = {
     laneCount: 0,
@@ -74,7 +71,6 @@ export function getCommandLaneDiagnostics(): {
   let swarmSnapshots = 0;
   for (const totals of listCommandLaneTotals()) {
     if (totals.lane.startsWith(SWARM_LANE_PREFIX)) {
-      // Keep group identity visible without making saturation payloads unbounded.
       if (swarmSnapshots < MAX_SWARM_LANE_SNAPSHOTS) {
         lanes.push(getCommandLaneSnapshot(totals.lane));
         swarmSnapshots += 1;
@@ -97,7 +93,6 @@ export function getCommandLaneDiagnostics(): {
   return { lanes, dynamic: dynamic.laneCount > 0 ? dynamic : null };
 }
 
-/** Read holder identities only when reporting a live wait, never during queue admission. */
 export function formatAdmissionDiagnostics(state: AdmissionDiagnostics): string {
   const { phase, phaseStartedAt, laneMs, writerMs, placementMs, queueWait: wait } = state;
   const lane = wait?.queued ? getCommandLaneSnapshot(wait.lane) : undefined;

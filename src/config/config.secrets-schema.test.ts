@@ -79,12 +79,21 @@ describe("config secret refs schema", () => {
     }
   });
 
-  it.each(["allowedHosts", "bypassHosts"])("rejects wildcard secret egress %s", (field) => {
+  it.each(["allowedHosts", "bypassHosts"])("rejects unusable secret egress %s", (field) => {
     const result = validateConfigObjectRaw({
-      secrets: { egressProxy: { enabled: false, [field]: ["*.example.com"] } },
+      secrets: {
+        egressProxy: {
+          enabled: false,
+          [field]: ["*.example.com", "synthuser:synthpass@proxy.example.com"],
+        },
+      },
     });
 
-    expect(result.ok).toBe(false);
+    const message = "must be one exact hostname without a scheme, path, wildcard, or port";
+    expect(result).toMatchObject({
+      ok: false,
+      issues: [0, 1].map((index) => ({ path: `secrets.egressProxy.${field}.${index}`, message })),
+    });
   });
 
   it("rejects store refs outside the env-name grammar", () => {

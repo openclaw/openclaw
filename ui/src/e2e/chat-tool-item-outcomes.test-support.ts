@@ -111,8 +111,6 @@ export function registerItemOnlyOutcomeTest(
         await gateway.setMethodResponse("chat.history", history);
         await page.reload();
         await inspectRunning("restored");
-        // Run liveness alone cannot establish which call is running when the
-        // bounded replay omits its execution facts.
         await gateway.setMethodResponse("chat.history", {
           ...history,
           inFlightRun: { runId, text: "" },

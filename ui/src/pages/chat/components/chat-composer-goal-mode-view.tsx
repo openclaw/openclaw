@@ -1,8 +1,11 @@
 import { Show } from "solid-js";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { GoalComposer } from "./chat-composer-goal-mode.tsx";
+
+registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
 export function GoalComposerMode(props: { composer: GoalComposer }) {
   return (
@@ -18,9 +21,6 @@ export function GoalComposerMode(props: { composer: GoalComposer }) {
             <span class="composer-context-strip__label-text">
               {t(mode().action === "edit" ? "chat.goals.edit" : "chat.goals.composerMode")}
             </span>
-          </span>
-          <span class="agent-chat__goal-mode-hint composer-context-strip__text">
-            {t(mode().action === "edit" ? "chat.goals.editHint" : "chat.goals.startHint")}
           </span>
           <IconButton
             size={28}

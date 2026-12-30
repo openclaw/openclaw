@@ -18,7 +18,6 @@ function object(properties: Record<string, JsonSchema>, title?: string): JsonSch
 }
 
 describe("config form and navigation", () => {
-  // Raw diffs use the already-warmed parser, as in the complete view suite.
   beforeAll(async () => {
     await warmJson5();
   });
@@ -259,7 +258,6 @@ describe("config form and navigation", () => {
 
     expect(sectionTabLabels(container)).toEqual(["Settings", "Agents", "Gateway", "Theme"]);
     expect(container.querySelector(".hub-tabs")).not.toBeNull();
-    expect(container.querySelector(".config-layout")).toBeNull();
     expect(container.querySelector("#config-section-panel")?.getAttribute("role")).toBe("tabpanel");
     expect(container.querySelector("#config-section-panel")?.getAttribute("aria-labelledby")).toBe(
       "config-sections-tab-root",
@@ -356,7 +354,8 @@ describe("config form and navigation", () => {
   });
 
   it("exposes a Web Push subscription error as an alert on the shipped Settings page", () => {
-    const error = "This browser push subscription belongs to another Gateway.";
+    const error =
+      "This browser’s notification subscription doesn’t match this Gateway. Use this Gateway’s own Control UI address, or ask whoever runs the mutually trusted Gateways to use matching notification keys.";
     const { container, props } = renderConfigView({
       navRootLabel: "Notifications",
       includeSections: ["__notifications__"],

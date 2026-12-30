@@ -36,12 +36,9 @@ import {
 export type { ResearchJob } from "./job-state.js";
 export type ResearchMemo = <T>(key: string, work: () => Promise<T>) => Promise<T>;
 
-/** One feature service owns durable jobs, wakes, cancellation and report publication. */
 export class ResearchJobs {
   private readonly state: ResearchState;
   private readonly active = new Map<string, AbortController>();
-  // Local slot notification only. Durable wake records remain the restart owner;
-  // each reactivated ID must reacquire current source authority.
   private readonly capacityWaiters = new Set<string>();
   constructor(
     private readonly api: OpenClawPluginApi,
@@ -57,8 +54,6 @@ export class ResearchJobs {
     if (!wake) {
       return undefined;
     }
-    // Index fields locate local data only; sessionWork.run must separately issue
-    // genuinely current host authority before any model/provider/tool effect.
     const context: ResearchExecution = {
       agentId: wake.agentId,
       sessionKey: wake.sessionKey,
@@ -76,7 +71,6 @@ export class ResearchJobs {
       : undefined;
   }
   async startRecovery() {
-    // Scan bounded references, never every retained report or another caller's data.
     for (const { value } of await this.state.wakes().entries()) {
       this.scheduler.signal.throwIfAborted();
       this.enqueue(value.id, value.nextWakeAt);
@@ -103,8 +97,6 @@ export class ResearchJobs {
       return;
     }
     const retained = await this.readRecoveryJob(id);
-    // A foreground invocation can claim the same job during the state reads.
-    // Its finally owns scheduling after the slot settles.
     if (this.active.has(id)) {
       return;
     }
@@ -270,7 +262,6 @@ export class ResearchJobs {
       sessionId: context.sessionId,
       agentId: context.agentId,
       createdAt: this.scheduler.now(),
-      // Start the portable wall-clock budget only when an execution slot is admitted.
       deadlineAt: 0,
       state: "queued",
       progress: "Accepted",
@@ -333,8 +324,6 @@ export class ResearchJobs {
       return job;
     }
     if (this.active.size >= 4) {
-      // Source admission yields; a foreground invocation can take the last slot
-      // after wake's precheck. Reactivate the durable job when a slot settles.
       if (job.recovery === "ready") {
         this.capacityWaiters.add(job.id);
       }
@@ -376,8 +365,6 @@ export class ResearchJobs {
       this.schedule(job);
       this.changed();
     };
-    // Record parent-only interruption progress while source/service authority is
-    // still live. Receipt-only custody is separate and cannot publish content.
     const saveStoppedInvocation = async () => {
       const assertReceiptCurrent = () => {
         this.scheduler.signal.throwIfAborted();
@@ -442,13 +429,8 @@ export class ResearchJobs {
     this.active.set(job.id, cancel);
     try {
       assertCurrent();
-      // A resume may have read before another invocation finished. Own the active slot,
-      // then consume the latest receipt before any submission or paid operation.
       job = await this.get(job.id, context);
       currentJobRead = true;
-      // This slot is newly acquired. A prior owner may have stopped after
-      // dispatch but before recording its outcome; get() sees our active slot
-      // and cannot distinguish that interrupted submission from live work.
       if (job.state === "submitting" && !job.handle) {
         job.state = "indeterminate";
         job.progress = "Submission outcome is unknown; not resubmitted.";
@@ -490,8 +472,6 @@ export class ResearchJobs {
           if (!("kind" in descriptor.value) || descriptor.value.kind !== "managed-research") {
             throw new Error("No explicitly activated managed research adapter is available.");
           }
-          // Only this run's preparation can prove a start was never dispatched.
-          // A caller's stale submitting snapshot is not such proof.
           startPrepared = true;
           job.state = "submitting";
           job.progress = "Submitting managed research";
@@ -507,9 +487,6 @@ export class ResearchJobs {
             await save();
             return job;
           }
-          // Receipt custody requires an actual transport response and a live
-          // service owner. Source retirement still fences continued work/report
-          // delivery; transport loss or service shutdown can leave outcome unknown.
           invocationSignal.throwIfAborted();
           const response = await client(
             {
@@ -554,7 +531,7 @@ export class ResearchJobs {
             throw new Error("Adapter returned a descriptor instead of a research receipt.");
           }
           job.handle = response.value.handle;
-          assertCurrent(); // The receipt is already retained; honor parent abort before more work.
+          assertCurrent();
           if (response.value.state !== "running") {
             return await finishManaged(job, response.value, save);
           }
@@ -595,8 +572,6 @@ export class ResearchJobs {
             ? "Provider cancellation is not confirmed; reconciliation is pending."
             : "Provider research is running";
         }
-        // One bounded step per invocation. The retained wake owns all further
-        // polling/backoff; there is no second foreground timer or retry budget.
         await save();
         progress(job.progress);
         return job;
@@ -605,7 +580,6 @@ export class ResearchJobs {
         job.deadlineAt = this.scheduler.now() + (job.request.budget?.durationMs ?? 180_000);
       }
       const remaining = job.deadlineAt - this.scheduler.now();
-      // Explicit cancellation can still reconstruct paid evidence from receipts.
       replayOnly = job.cancelRequested || remaining <= 0;
       job.state = "running";
       job.progress = "Researching";
@@ -618,7 +592,6 @@ export class ResearchJobs {
           ...job.request,
           budget: {
             ...job.request.budget,
-            // Expired jobs replay bounded local receipts; memo admits no new effects.
             durationMs: replayOnly ? 10_000 : remaining,
           },
         },
@@ -672,9 +645,6 @@ export class ResearchJobs {
       return job;
     } catch (error) {
       if (!currentJobRead || receiptPersistenceFailed || job.state === "indeterminate") {
-        // A caller snapshot is not current write state. Never overwrite from it,
-        // downgrade an unknown submission after settlement fails, or replace a
-        // newer row after a failed receipt write. Recovery rereads durable state.
         throw error;
       }
       if (
@@ -683,9 +653,6 @@ export class ResearchJobs {
         job.state === "submitting" &&
         !startDispatched
       ) {
-        // This invocation never entered the RPC. Preserve that fact even when
-        // its source borrow closed after the submitting write. A crash with no
-        // such proof still leaves the durable row indeterminate, never retried.
         job = await this.state.retainStartOutcome(job);
       }
       assertCurrent();
@@ -728,8 +695,6 @@ export class ResearchJobs {
       this.active.delete(job.id);
       this.schedule(job);
       this.changed();
-      // Drain all IDs: a selected wake may be obsolete or deferred and never
-      // claim a slot. The normal wake path rechecks its durable retry deadline.
       const waiting = [...this.capacityWaiters];
       this.capacityWaiters.clear();
       for (const id of waiting) {

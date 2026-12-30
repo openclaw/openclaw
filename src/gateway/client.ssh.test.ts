@@ -215,7 +215,6 @@ it("rejects a reconnect as soon as the SSH child exits and never reuses its rele
   expect(beforeConnect).toHaveBeenCalledOnce();
   expect(client.connected).toBe(true);
   owned.close();
-  // The child is already dead even before its promise observer can stop the client.
   expect(() => base.options.hostDeps?.beforeConnect?.()).toThrow(/SSH|tunnel/i);
   await stopped.promise;
   expect(client.connected).toBe(false);
@@ -295,10 +294,11 @@ describe("GatewayClient device auth receipts", () => {
       malformed = invalid;
       const deps = host(origin);
       const loaded = await deps.load(scope);
-      if (origin || malformed || token === undefined) {
+      if (malformed || token === undefined) {
         expect(loaded).toBeNull();
       } else {
         expect(loaded?.token).toBe(token);
+        expect(loaded?.persistenceOnly).toBe(origin ? true : undefined);
       }
       token = "fixture-newer";
       await deps.store({ ...issued, expectedToken: loaded?.token?.trim() ?? null });

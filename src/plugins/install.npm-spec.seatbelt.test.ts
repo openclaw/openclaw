@@ -67,7 +67,6 @@ function digest(bytes: Buffer | string) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
 
-// Include binary bytes, permission bits, and link targets without following links.
 async function snapshotTree(root: string) {
   const entries: Record<string, { mode: number; kind: string; content?: string }> = {};
   async function visit(relative: string): Promise<void> {
@@ -108,8 +107,7 @@ describe.runIf(process.platform === "darwin")("native npm staging under Seatbelt
         fs.writeFile(path.join(root, "user.npmrc"), ""),
         fs.writeFile(path.join(root, "global.npmrc"), ""),
       ]);
-      // All state and npm policy/cache inputs belong to this fixture, not the runner user.
-      const env = resolveRuntimeWorkerEnv(installerUrl, {
+      const env: NodeJS.ProcessEnv = resolveRuntimeWorkerEnv(installerUrl, {
         ...process.env,
         HOME: root,
         OPENCLAW_HOME: root,
@@ -146,7 +144,13 @@ describe.runIf(process.platform === "darwin")("native npm staging under Seatbelt
         );
       const succeeded = async (argv: string[], sandbox = false, cwd = root) => {
         const result = await command(argv, sandbox, cwd);
-        expect(result.code, result.stdout + result.stderr).toBe(0);
+        let diagnostic = "";
+        if (result.code !== 0) {
+          try {
+            diagnostic = `seatbelt command: ${result.termination}; cleanup=${result.cleanup ?? "unknown"}`;
+          } catch {}
+        }
+        expect(result.code, diagnostic).toBe(0);
         return result.stdout;
       };
 
@@ -168,8 +172,6 @@ describe.runIf(process.platform === "darwin")("native npm staging under Seatbelt
       const stagedBinary = path.join(controlStage, "tool");
       await fs.copyFile(nativeBinary, stagedBinary);
       const stagePattern = `^${projectsDir.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/\\.openclaw-install-stage-[^/]+/`;
-      // Only this synthetic installer's temporary stage paths are denied execution.
-      // Node, npm, the registry, compiler, and published generations remain outside it.
       await fs.writeFile(
         path.join(root, "stage.sb"),
         `(version 1)\n(allow default)\n(deny process-exec (regex ${JSON.stringify(stagePattern)}))\n`,
@@ -262,7 +264,6 @@ describe.runIf(process.platform === "darwin")("native npm staging under Seatbelt
           path.join(packageDir, "bin/tool.js"),
           "#!/usr/bin/env node\nprocess.exit(0);\n",
         );
-        // ENOENT forces the old X_OK probe to reach the later regular-file binary.
         await fs.mkdir(path.join(packageDir, "vendor/a-incomplete/bin"), { recursive: true });
         await fs.writeFile(
           path.join(packageDir, "vendor/a-incomplete/bin/README"),
@@ -369,8 +370,6 @@ describe.runIf(process.platform === "darwin")("native npm staging under Seatbelt
       expect(updated.runtime.executable).not.toMatch(new RegExp(stagePattern));
       expect(updated.runtime.platform).toBe("darwin");
       expect(updated.runtime.arch).toBe(process.arch);
-      // This entry publishes files, without the CLI's separate record-retirement write.
-      // No new marker or other file may be silently excluded from the old project.
       expect(await snapshotTree(originalRoot)).toEqual(originalBefore);
       const replacementRoot = path.resolve(replacement.targetDir, "../..");
       const installedNative = path.join(

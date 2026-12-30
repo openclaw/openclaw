@@ -172,7 +172,6 @@ export function prepareClaudeCacheProbeBackend(params: {
   if (!apiKey) {
     throw new Error("Claude CLI cache probe requires an Anthropic API key");
   }
-  // Exercise the profile-owned secret-input path in this test's isolated state.
   saveAuthProfileStore(
     {
       version: 1,
@@ -189,7 +188,6 @@ export function prepareClaudeCacheProbeBackend(params: {
     { syncExternalCli: false },
   );
 
-  // Minimal test startup needs the production Gateway's owning plugin loaded explicitly.
   const registry = loadOpenClawPlugins({
     cache: false,
     config: params.config,
@@ -206,7 +204,6 @@ export function prepareClaudeCacheProbeBackend(params: {
   }
   return {
     ...registration.backend,
-    // Keep the installed command/key passthrough, but use the plugin's real prepare/argv hooks.
     config: params.liveBackend.config,
     pluginId: registration.pluginId,
     ...(registration.builtWithOpenClawVersion
@@ -237,7 +234,6 @@ export async function verifyCliBackendAnnounceOrdering({
   announceBarrier: Awaited<ReturnType<typeof createCliAnnounceBarrier>>;
   requestTimeoutMs: number;
   logStep: (step: string, details?: Record<string, unknown>) => void;
-  /** Cache probes require the completion and the next ordinary turn to reuse the parent prefix. */
   minCacheHitRate?: number;
 }) {
   const nonce = randomBytes(3).toString("hex").toUpperCase();
@@ -306,8 +302,6 @@ export async function verifyCliBackendAnnounceOrdering({
     ),
   );
   expect(deliveredChild.delivery?.announcedAt).toBe(deliveredChild.delivery?.deliveredAt);
-  // A CLI completion can join the active answer through native steering.
-  // Both results must reach canonical history, whether combined or in separate replies.
   const entry = (await loadGatewaySessionEntryReadOnlyAsync(sessionKey)).entry;
   if (!entry?.sessionId) {
     throw new Error("CLI announce probe lost its requester session");
@@ -346,14 +340,13 @@ export async function verifyCliBackendAnnounceOrdering({
   if (minCacheHitRate === undefined) {
     return;
   }
-  // A shared row includes the cold parent turn's total; measure its final model call instead.
   logCliCacheUsage("announce-parent", parent.result);
   if (completionReplyIndex === parentReplyIndex) {
     expect(extractPayloadText(parent.result)).toContain(childToken);
   }
   const completionHitRate = logCliCacheUsage(
     "announce-completion",
-    completionReplyIndex === parentReplyIndex
+    extractPayloadText(parent.result).includes(childToken)
       ? parent.result
       : { meta: { agentMeta: { usage: assistantUsage[completionReplyIndex] } } },
   );

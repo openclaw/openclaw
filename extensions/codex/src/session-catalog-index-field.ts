@@ -3,7 +3,6 @@ import type { codexCatalogThreadStatus } from "./session-catalog-parsing.js";
 import type { CodexCatalogSource } from "./session-catalog-source.js";
 
 export type CodexCatalogStatus = ReturnType<typeof codexCatalogThreadStatus>;
-/** Bounded display observations; later publications replace earlier ones. */
 export class CodexCatalogField<T> {
   private readonly entries = new Map<string, T>();
 
@@ -45,7 +44,6 @@ export class CodexCatalogField<T> {
   }
 }
 
-/** Live field values retain source-lifetime invalidation. */
 export class CodexCatalogLiveField<T> {
   protected readonly values = new CodexCatalogField<{ value: T; source: CodexCatalogSource }>();
 

@@ -54,6 +54,12 @@ export type SnapshotsResult = {
   profiles: SnapshotProfile[];
   legacyLeases: { leaseId: string; selector: string; recoveryHint: string }[];
 };
+export type SnapshotPinTarget = {
+  profileKey: string;
+  checkpointId: string;
+  previous: boolean;
+};
+export type SnapshotPinPreview = SnapshotPinTarget & { pinned: boolean };
 export type CloudEnvironment = {
   key: string;
   label: string;

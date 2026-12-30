@@ -118,7 +118,6 @@ describe.each(["dynamic-execution", "embedded-aot"])("MCP validation on %s", (ru
       },
     });
     const references = ["schemas/alias"];
-    // Ajv cannot acquire encoded pointers through a relative external root ID.
     if (runtimeProfile === "embedded-aot") {
       references.push("schemas/#%2Fdefinitions%2Ftext~1value");
     }

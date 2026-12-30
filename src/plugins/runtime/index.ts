@@ -7,6 +7,7 @@ import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
+import { onApprovalDecision } from "../../infra/approval-decision-events.js";
 import {
   listImageGenerationProviders,
   listMusicGenerationProviders,
@@ -38,7 +39,6 @@ import { createRuntimeMedia } from "./runtime-media.js";
 import { subscribeRuntimeSessionChanges } from "./session-changes.js";
 import type { PluginRuntimeFactory, PluginRuntime } from "./types.js";
 
-// The host loader resolves this synchronous operation only when a plugin enqueues a turn.
 export { enqueueSessionEventForHost };
 
 const loadTtsRuntime = createLazyRuntimeModule(() => import("../../tts/tts.js"));
@@ -63,6 +63,7 @@ function createRuntimeGateway(): PluginRuntime["gateway"] {
       (await loadGatewayPluginRuntime()).readTrustedPluginSessionFacts(params),
     withSessionFacts: async (select, run) =>
       (await loadGatewayPluginRuntime()).withTrustedPluginSessionFacts(select, run),
+    notifyPage: async (params) => (await loadGatewayPluginRuntime()).notifyPluginPage(params),
     appendAgentMessage: async (params) =>
       (await loadGatewayPluginRuntime()).appendTrustedPluginAgentMessage(params),
     subscribeSessionChanges: subscribeRuntimeSessionChanges,
@@ -260,7 +261,7 @@ function createRuntimeSandbox(agent: PluginRuntime["agent"]): PluginRuntime["san
           "modelOverride",
           "providerOverride",
         ],
-        errorMessage: "Session workspace authority changed during sandbox preparation.",
+        errorMessage: "Session workspace preparation ended. Retry the action.",
       });
       try {
         const sessionEntry = prepared.entry;
@@ -304,7 +305,6 @@ function createRuntimeSandbox(agent: PluginRuntime["agent"]): PluginRuntime["san
   };
 }
 
-// Loaded by path from the plugin loader, so static export analysis cannot see this contract.
 export const createPluginRuntime: PluginRuntimeFactory = (
   _options = {},
   base = createRuntimeBase(enqueueSessionEventForHost),
@@ -350,9 +350,10 @@ export const createPluginRuntime: PluginRuntimeFactory = (
           method: "runtime.webSearch.listProviders",
           replacement: "runtime.webSearch.listProvidersAsync",
         });
-        return listWebSearchProviders(params);
+        return listWebSearchProviders({ ...params, includeUnloadedCandidates: true });
       },
-      listProvidersAsync: listWebSearchProvidersAsync,
+      listProvidersAsync: (params) =>
+        listWebSearchProvidersAsync({ ...params, includeUnloadedCandidates: true }),
       search: runWebSearch,
     },
     channel: createRuntimeChannel(
@@ -360,7 +361,7 @@ export const createPluginRuntime: PluginRuntimeFactory = (
         ? { dispatchReplyFromConfig: _options.dispatchReplyFromConfig }
         : undefined,
     ),
-    events: { onAgentEvent, onSessionTranscriptUpdate },
+    events: { onAgentEvent, onApprovalDecision, onSessionTranscriptUpdate },
     logging: createRuntimeLogging(),
     state: base.state,
 
@@ -372,7 +373,6 @@ export const createPluginRuntime: PluginRuntimeFactory = (
     get modelConfig() {
       return (modelConfig ??= resolveNativePluginModelConfig());
     },
-    // Listings stay synchronous; execution loads only when requested.
     imageGeneration: {
       generate: async (params) =>
         (await import("../../image-generation/runtime.js")).generateImage(params),
@@ -390,7 +390,6 @@ export const createPluginRuntime: PluginRuntimeFactory = (
     },
     llm: base.llm,
   };
-  // SDK consumers retain these getter-only descriptors after lazy runtime materialization.
   for (const key of [
     "tts",
     "mediaUnderstanding",

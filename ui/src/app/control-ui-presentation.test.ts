@@ -41,7 +41,6 @@ describe("Control UI accent presentation", () => {
 
   it("reuses palette colors across breakpoint changes", () => {
     const root = document.documentElement;
-    // Shared jsdom workers can retain a previous file's theme attributes.
     root.dataset.theme = "claw";
     root.dataset.themeMode = "dark";
     const shell = document.body.appendChild(document.createElement("div"));
@@ -116,7 +115,6 @@ describe("Control UI accent presentation", () => {
         expect(reads).toHaveBeenCalled();
         expectChrome("#203040");
       }
-      // A custom palette can be replaced without changing root attributes.
       reads.mockClear();
       palette.textContent = ":root { --bg-content: #405060; }";
       syncControlUiSystemChrome(true);
@@ -216,7 +214,6 @@ describe("Control UI accent presentation", () => {
       applyControlUiAccent("#fbbf24");
       expect(style.getPropertyValue("--accent")).toBe("#fbbf24");
       expect(style.getPropertyValue("--primary")).toBe("#fbbf24");
-      // Hover must ride the accent too; dark Claw/Knot primary buttons read it.
       expect(style.getPropertyValue("--primary-hover")).toBe("#fccb4b");
       expect(style.getPropertyValue("--accent-foreground")).toBe("#000000");
       expect(style.getPropertyValue("--primary-foreground")).toBe("#000000");

@@ -24,7 +24,8 @@ import {
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withGitProcessOperation } from "../process/spawn-diagnostics.js";
 
-const PROJECT_CLONE_TIMEOUT_MS = 10 * 60_000;
+const PROJECT_CLONE_TIMEOUT_MS = 30 * 60_000;
+const PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS = 2 * 60_000;
 type ProjectCloneOptions = {
   assertCurrent?: () => void;
   startRun?: GitOperationStarter;
@@ -34,7 +35,7 @@ type ProjectCloneOptions = {
   timeoutMs?: number;
   token?: string;
 };
-const PROJECT_FETCH_TIMEOUT_MS = 60_000;
+const PROJECT_FETCH_TIMEOUT_MS = 10 * 60_000;
 const log = createSubsystemLogger("projects/clone");
 const PROJECT_REF_INVENTORY_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const PROJECT_MAINTENANCE_CONFIG = [
@@ -44,7 +45,6 @@ const PROJECT_MAINTENANCE_CONFIG = [
   ["pack.windowMemory", "64m"],
 ] as const;
 
-/** The checkout lifecycle owner adopts existing managed clones before reuse. */
 export async function configureProjectCheckoutMaintenance(
   target: string,
   options: ProjectCloneOptions,
@@ -114,10 +114,17 @@ function classifyProjectGitFailure(
   result: Awaited<ReturnType<typeof runCommandWithTimeout>>,
   operation: "clone" | "fetch",
   tokenConfigured: boolean,
+  timeoutMs: number,
 ): ProjectCloneError {
+  if (result.termination === "timeout") {
+    const limit = timeoutMs >= 60_000 ? `${timeoutMs / 60_000} minutes` : `${timeoutMs} ms`;
+    return new ProjectCloneError(
+      "clone_failed",
+      `Git ${operation === "fetch" ? "refresh" : operation} did not finish within ${limit}. The repository may be too large to clone here; retry, or ask the Gateway operator to check projects/clone logs.`,
+    );
+  }
   const detail = `${result.stderr}\n${result.stdout}`.toLowerCase();
   if (
-    result.termination === "timeout" ||
     result.termination === "no-output-timeout" ||
     /could not resolve host|connection timed out|failed to connect/u.test(detail)
   ) {
@@ -160,7 +167,6 @@ function projectGitDiagnosticFailure(
   result: SpawnResult,
   operation: "clone" | "fetch" | "prepare refresh" | "read refs" | "seed refs" | "update refs",
 ): ProjectCloneError {
-  // Keep transport output in operator logs, not the shared session transcript.
   const diagnosticId = randomUUID();
   log.warn(`Git ${operation} failed (diagnostic ${diagnosticId})`, {
     diagnosticId,
@@ -207,7 +213,6 @@ async function runProjectGitCommand<T extends SpawnResult>(run: () => Promise<T>
   }
 }
 
-/** Clones one already-validated source into an unoccupied managed target. */
 export async function cloneProjectCheckout(
   input: { url: string; target: string; requiredCommit?: string },
   options: ProjectCloneOptions = {},
@@ -233,10 +238,11 @@ export async function cloneProjectCheckout(
   }
   await fs.mkdir(path.dirname(input.target), { recursive: true });
   const commandEnv = cloneCommandEnv(input.url, options.token, env);
+  const cloneTimeoutMs = options.timeoutMs ?? PROJECT_CLONE_TIMEOUT_MS;
   const result = await withGitNetworkRetry(
     "clone",
     {
-      timeoutMs: options.timeoutMs ?? PROJECT_CLONE_TIMEOUT_MS,
+      timeoutMs: cloneTimeoutMs,
       signal: options.signal,
       beforeRun: options.assertCurrent,
       startRun: options.startRun,
@@ -248,6 +254,8 @@ export async function cloneProjectCheckout(
             [
               "git",
               "clone",
+              "--progress",
+              "--filter=blob:none",
               ...PROJECT_MAINTENANCE_CONFIG.flatMap(([key, value]) => [
                 "--config",
                 `${key}=${value}`,
@@ -260,6 +268,7 @@ export async function cloneProjectCheckout(
             {
               env: commandEnv,
               timeoutMs,
+              noOutputTimeoutMs: PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS,
               signal: options.signal,
               killProcessTree: true,
               maxOutputBytes: 256 * 1024,
@@ -292,7 +301,7 @@ export async function cloneProjectCheckout(
     }
     return;
   }
-  throw classifyProjectGitFailure(result, "clone", Boolean(options.token));
+  throw classifyProjectGitFailure(result, "clone", Boolean(options.token), cloneTimeoutMs);
 }
 
 async function withProjectCheckoutTransport<T>(
@@ -326,14 +335,12 @@ async function readProjectCheckoutFilter(
     : requireGitCommandOutput("git config remote.origin.partialclonefilter", filterResult).trim();
 }
 
-/** Capture an authenticated default without trusting the checkout's transport configuration. */
 export async function prepareProjectCheckoutDefaultBase(
   input: { target: string; url: string },
   options: ProjectCloneOptions,
 ): Promise<{ baseRef: string; baseCommit: string }> {
   const filter = await readProjectCheckoutFilter(input, options);
   return await withProjectCheckoutTransport(input, options, async (staging, stagingOptions) => {
-    // The resolver owns source-ref publication; only transport uses clean metadata.
     const base = await fetchRemoteDefault(
       input.target,
       {
@@ -356,12 +363,10 @@ export async function prepareProjectCheckoutDefaultBase(
   });
 }
 
-/** Refreshes refs in an existing Gateway-managed project checkout. */
 export async function refreshProjectCheckout(
   input: { target: string; url: string },
   options: ProjectCloneOptions = {},
 ): Promise<void> {
-  // Literal URLs and temporary metadata do not inherit origin's filter.
   const [initialRefs, filter] = await Promise.all([
     readProjectRemoteRefs(input, options),
     readProjectCheckoutFilter(input, options),
@@ -370,8 +375,6 @@ export async function refreshProjectCheckout(
   await withProjectCheckoutTransport(input, options, async (staging, stagingOptions) => {
     let protectedRefs: ReadonlySet<string> | undefined;
     if (currentRefs.size > 0) {
-      // Seed only refs already owned by the managed checkout. Besides enabling
-      // incremental negotiation, this keeps transport isolated from local branches.
       const seed = () =>
         runProjectCheckoutGit({ target: staging }, stagingOptions, ["update-ref", "--stdin"], {
           input: Array.from(currentRefs, ([ref, commit]) => `update ${ref} ${commit}\n`).join(""),
@@ -404,8 +407,6 @@ export async function refreshProjectCheckout(
         throw projectGitDiagnosticFailure(seeded, "seed refs");
       }
     }
-    // The isolated repository owns transport, but it borrows the managed object store.
-    // It must not run maintenance using its incomplete temporary ref inventory.
     const result = await runProjectCheckoutGit(
       { target: staging, url: input.url },
       {
@@ -424,7 +425,7 @@ export async function refreshProjectCheckout(
       ],
     );
     if (result.code !== 0 || result.termination !== "exit") {
-      throw classifyProjectGitFailure(result, "fetch", Boolean(options.token));
+      throw classifyProjectGitFailure(result, "fetch", Boolean(options.token), result.timeoutMs);
     }
     const fetchedRefs = await readProjectRemoteRefs({ target: staging }, stagingOptions);
     const updates = [
@@ -449,14 +450,12 @@ export async function refreshProjectCheckout(
   });
 }
 
-/** Explicit maintenance only: the caller owns the managed base's lifecycle lease. */
 export async function unshallowProjectCheckout(
   input: { target: string; url: string },
   options: ProjectCloneOptions & { assertCurrent(): void },
 ): Promise<void> {
   options.assertCurrent();
   const shallow = path.join(input.target, ".git", "shallow");
-  // Match Git's maintenance exclusion, including depth fetches outside our lease.
   const lock = await fs.open(`${shallow}.lock`, "wx");
   try {
     await withProjectCheckoutTransport(input, options, async (staging, stagingOptions) => {
@@ -480,9 +479,8 @@ export async function unshallowProjectCheckout(
         { lowerPriority: true, env: { GIT_NO_LAZY_FETCH: "1" } },
       );
       if (result.code !== 0 || result.termination !== "exit") {
-        throw classifyProjectGitFailure(result, "fetch", Boolean(options.token));
+        throw classifyProjectGitFailure(result, "fetch", Boolean(options.token), result.timeoutMs);
       }
-      // A shallow upstream cannot supply full history; keep the original boundary.
       if ((await fs.readdir(staging)).includes("shallow")) {
         return;
       }
@@ -520,7 +518,6 @@ async function readProjectRemoteRefs(
     options,
     ["for-each-ref", "--format=%(refname) %(objectname) %(symref)", "refs/remotes/origin"],
     {
-      // Refresh needs the complete inventory; diagnostic output keeps its smaller budget.
       maxOutputBytes: { stdout: PROJECT_REF_INVENTORY_MAX_OUTPUT_BYTES, stderr: 256 * 1024 },
     },
   );
@@ -564,13 +561,15 @@ function runProjectCheckoutGit(
   args: string[],
   commandOptions: GitCommandOptions = {},
 ) {
+  const gitArgs = args[0] === "fetch" ? ["fetch", "--progress", ...args.slice(1)] : args;
   return runProjectGitCommand(() =>
     executeGitCommand(
       input.target,
-      ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false", ...args],
+      ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false", ...gitArgs],
       {
         operation: "project.clone",
-        timeoutMs: options.timeoutMs ?? PROJECT_CLONE_TIMEOUT_MS,
+        timeoutMs: options.timeoutMs ?? PROJECT_FETCH_TIMEOUT_MS,
+        noOutputTimeoutMs: args[0] === "fetch" ? PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS : undefined,
         signal: options.signal,
         killProcessTree: true,
         maxOutputBytes: 256 * 1024,
@@ -587,7 +586,6 @@ function runProjectCheckoutGit(
   );
 }
 
-/** Fetch the pinned source when a reused project clone predates the remote session. */
 export async function ensureProjectCheckoutCommit(
   input: { url: string; target: string; commit: string },
   options: ProjectCloneOptions = {},
@@ -596,17 +594,18 @@ export async function ensureProjectCheckoutCommit(
     throw new ProjectCloneError("clone_failed", "The repository commit is invalid.");
   }
   const command = (args: string[]) => runProjectCheckoutGit(input, options, args);
-  // --missing disables lazy fetching before revision lookup, including on older
-  // Git. The commit graph cannot stand in for a physically present commit.
-  const present = await command([
-    "-c",
-    "core.commitGraph=false",
-    "rev-list",
-    "--missing=allow-any",
-    "--no-walk",
-    `${input.commit}^{commit}`,
-  ]);
-  if (present.code === 0 && present.termination === "exit" && present.stdout.trim()) {
+  const hasCommit = async () => {
+    const present = await command([
+      "-c",
+      "core.commitGraph=false",
+      "rev-list",
+      "--missing=allow-any",
+      "--no-walk",
+      `${input.commit}^{commit}`,
+    ]);
+    return present.code === 0 && present.termination === "exit" && Boolean(present.stdout.trim());
+  };
+  if (await hasCommit()) {
     return;
   }
   const filter = await readProjectCheckoutFilter(input, options);
@@ -621,9 +620,15 @@ export async function ensureProjectCheckoutCommit(
       input.url,
       input.commit,
     ]);
+  const result = await fetch();
+  // Older Git can report a successful fetch using only a commit-graph entry.
+  const fetchedCommitPresent =
+    result.termination === "exit" && result.code === 0 && (await hasCommit());
+  const missingTip = fetchedCommitPresent ? undefined : input.commit;
   const fetched = await withGitRepositoryRepair({
     cwd: input.target,
-    result: await fetch(),
+    result,
+    missingTip,
     remote: input.url,
     signal: options.signal,
     assertCurrent: options.assertCurrent,
@@ -631,11 +636,16 @@ export async function ensureProjectCheckoutCommit(
     retry: fetch,
   });
   if (fetched.code !== 0 || fetched.termination !== "exit") {
-    throw classifyProjectGitFailure(fetched, "fetch", Boolean(options.token));
+    throw classifyProjectGitFailure(fetched, "fetch", Boolean(options.token), fetched.timeoutMs);
+  }
+  if (!fetchedCommitPresent && !(await hasCommit())) {
+    throw new ProjectCloneError(
+      "clone_failed",
+      "Git fetch did not provide the requested repository commit. Retry, or ask the Gateway operator to check projects/clone logs.",
+    );
   }
 }
 
-/** Observe only the named source branch using the same shared fetch identity as cloning. */
 export async function readProjectCheckoutRemoteHead(
   input: { url: string; target: string; branch: string },
   options: ProjectCloneOptions = {},

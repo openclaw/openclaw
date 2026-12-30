@@ -42,30 +42,6 @@ const directiveModel: ModelDefinitionConfig = makeConfiguredModel({
   maxTokens: 8192,
 });
 const directiveCatalog = [{ provider: "anthropic", ...directiveModel }];
-const directiveMetadata = createPluginMetadataSnapshotFixture();
-const preparedDirectiveCatalog: ModelCatalogSnapshot = {
-  entries: directiveCatalog,
-  routeVariants: directiveCatalog,
-};
-prepareModelCatalogThinkingPolicies({
-  catalog: preparedDirectiveCatalog,
-  metadataSnapshot: directiveMetadata,
-  pluginRegistry: {
-    ...createEmptyPluginRegistry(),
-    providers: [
-      {
-        pluginId: "anthropic",
-        source: "test",
-        provider: {
-          id: "anthropic",
-          label: "Anthropic",
-          auth: [],
-          resolveThinkingProfile: () => undefined,
-        },
-      },
-    ],
-  },
-});
 
 // mock-isolation: Observe parsed directive overrides without applying live session changes.
 vi.mock("./get-reply-directives-apply.js", () => ({
@@ -140,6 +116,30 @@ async function resolveModelDirective(params: {
       providers: {
         anthropic: { baseUrl: "https://directive.invalid", models: [directiveModel] },
       },
+    },
+  });
+  const directiveMetadata = createPluginMetadataSnapshotFixture();
+  const preparedDirectiveCatalog: ModelCatalogSnapshot = {
+    entries: directiveCatalog,
+    routeVariants: directiveCatalog,
+  };
+  prepareModelCatalogThinkingPolicies({
+    catalog: preparedDirectiveCatalog,
+    metadataSnapshot: directiveMetadata,
+    pluginRegistry: {
+      ...createEmptyPluginRegistry(),
+      providers: [
+        {
+          pluginId: "anthropic",
+          source: "test",
+          provider: {
+            id: "anthropic",
+            label: "Anthropic",
+            auth: [],
+            resolveThinkingProfile: () => undefined,
+          },
+        },
+      ],
     },
   });
   using ambientPolicy = vi
@@ -296,6 +296,18 @@ describe("reply directive resolution", () => {
       cleaned: "",
       expected: { rawModelDirective: "localfast" },
     },
+    {
+      body: "/default",
+      cfg: { commands: { text: true } },
+      cleaned: "",
+      expected: { rawModelDirective: "default", modelDirectiveSource: "alias" },
+    },
+    {
+      body: "/think high/DEFAULT now",
+      cfg: { commands: { text: true } },
+      cleaned: "now",
+      expected: { hasThinkDirective: true, thinkLevel: "high", rawModelDirective: "DEFAULT" },
+    },
   ])(
     "routes model aliases at the full reply boundary: $body",
     async ({ cleaned, expected, ...params }) => {
@@ -306,6 +318,14 @@ describe("reply directive resolution", () => {
       });
       expect(sessionCtx.Body).toBe(cleaned);
       expect(sessionEntry).toEqual(createSessionEntry());
+    },
+  );
+
+  it.each(["/defaults please", "see https://example.test/default now"])(
+    "does not treat %s as the /default shortcut",
+    async (body) => {
+      const { result } = await resolveModelDirective({ body, cfg: { commands: { text: true } } });
+      expect(continued(result).directives.hasModelDirective).toBe(false);
     },
   );
 

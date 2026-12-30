@@ -1,5 +1,6 @@
 import { getEventStreamCompletion } from "@openclaw/ai/internal/runtime";
 import { collectErrorGraphCandidates, formatErrorMessage } from "../../infra/errors.js";
+import type { AssistantMessage } from "../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
 import { mapAssistantMessageStream } from "../../llm/utils/stream-wrapper.js";
 import { runPluginStreamConsumer } from "../../plugins/plugin-instance-scope.js";
@@ -18,7 +19,6 @@ export {
   stripThinkingBlocksFromMessage,
 } from "./thinking-replay.js";
 
-type AssistantMessage = Extract<AgentMessage, { role: "assistant" }>;
 type AssistantContentBlock = Extract<AgentMessage, { role: "assistant" }>["content"][number];
 type RecoveryAssessment = "valid" | "incomplete-thinking" | "incomplete-text";
 type RecoverySessionMeta = {
@@ -93,8 +93,6 @@ function beginAnthropicThinkingRecovery(
   stage: "request rejected" | "stream error" | "error during stream",
   yieldedOutput = false,
 ): boolean {
-  // Provider detail survives genericization in different carriers across the
-  // Anthropic SDK, failover wrapping, and terminal stream messages.
   const candidates = collectErrorGraphCandidates(error, (current) => [
     current.cause,
     current.error,
@@ -195,8 +193,6 @@ function settleRecoveryStream(
     producerCompleted = true;
   };
   void getEventStreamCompletion(stream)?.then(markProducerCompleted, markProducerCompleted);
-  // A partial-only consumer can close without waiting for ordinary provider work.
-  // Completed producers may still be scheduling their admitted repair notification.
   return wrapStreamObjectSettlement(
     stream,
     settle,

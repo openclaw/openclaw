@@ -83,7 +83,6 @@ function restoreOutcome(
   return { payload: { status, stats: { reason, steps } } };
 }
 
-/** A LaunchAgent gateway's own environment; the handoff keeps only the label for its children. */
 export const LAUNCHD_GATEWAY_IDENTITY_ENV = {
   OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway",
   XPC_SERVICE_NAME: "ai.openclaw.gateway",
@@ -91,7 +90,6 @@ export const LAUNCHD_GATEWAY_IDENTITY_ENV = {
   OPENCLAW_SERVICE_KIND: "gateway",
 } as const;
 
-/** The pre-fix CLI emulation restarts launchd after it exits; never leave that shell behind. */
 export async function awaitEmulatedRecoveryHandoffExit(statePath: string): Promise<void> {
   const state = JSON.parse(await fs.readFile(statePath, "utf8").catch(() => "{}")) as {
     recoveryHandoffPid?: number;
@@ -145,7 +143,6 @@ export function createManagedServiceCommandFixture(params: {
         ...(checksServiceIdentity
           ? [
               `const { register } = await import(${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href)});`,
-              // The recovery command runs from the helper's temp dir; name the repo tsconfig for path aliases.
               `register({ tsconfig: ${JSON.stringify(fileURLToPath(new URL("../../tsconfig.json", import.meta.url)))} });`,
               `const { isCurrentProcessInsideLaunchdService } = await import(${JSON.stringify(new URL("../daemon/launchd-current-service.ts", import.meta.url).href)});`,
             ]
@@ -160,7 +157,6 @@ export function createManagedServiceCommandFixture(params: {
                 `state.recoveryInsideService = recoveryInsideService;
                 state.recoveryEnv = Object.fromEntries(["LAUNCH_JOB_LABEL", "LAUNCH_JOB_NAME", "XPC_SERVICE_NAME", "OPENCLAW_SERVICE_MARKER", "OPENCLAW_SERVICE_KIND", "OPENCLAW_LAUNCHD_LABEL"].map((key) => [key, process.env[key]]))`,
               )};`,
-              // Reproduce the old CLI's early success while its detached restart waits for exit.
               `if (recoveryInsideService) {`,
               `  const { spawn } = require("node:child_process");`,
               `  const child = spawn("/bin/sh", ["-c", ${JSON.stringify('attempts=0; while kill -0 "$1" 2>/dev/null && [ "$attempts" -lt 100 ]; do attempts=$((attempts + 1)); sleep 0.05; done; launchctl enable gui/501/ai.openclaw.gateway; launchctl bootstrap gui/501 "$2"')}, "openclaw-test-recovery", String(process.pid), ${JSON.stringify(path.join(root, "ai.openclaw.gateway.plist"))}], { detached: true, stdio: "ignore" });`,
@@ -355,12 +351,10 @@ export function registerManagedRecoveryCommandTests(
       updaterNotification: "published",
       updaterResult: failedUpdate("global update (omit optional)"),
     });
-    // The guarded CLI sees the service identity without launchd's own labels or markers.
     expect(state.recoveryEnv, log).toEqual({ OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway" });
     expect(state.guardedRestart).toEqual(restartArgs);
     expect(state.recoveryInsideService, log).toBe(false);
     expect(state.restored).toBe(true);
-    // The updater's published reason survives; only the restore step records recovery.
     expect(sentinel).toMatchObject(
       restoreOutcome(expect, "error", "global update (omit optional)", 0),
     );
@@ -465,8 +459,6 @@ export function registerManagedLaunchdTeardownTests(
       const restoreStartedAtMs = restoration[0]?.startedAtMs ?? 0;
 
       const actions = restoration.map(({ action }) => action);
-      // Parent exit and bootout completion can add read-only observations before
-      // the fixture consumes its loaded states; mutations and deadlines stay exact.
       expect(actions.slice(0, 2)).toEqual(["print", "enable"]);
       expect(actions.filter((action) => action !== "print")).toEqual([
         "enable",

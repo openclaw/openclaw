@@ -12,6 +12,7 @@ import {
 } from "./run.overflow-compaction.harness.js";
 import { guardRunWorkspaceOwnership } from "./run.workspace-ownership.test-support.js";
 
+const TEST_MODEL = { primary: "anthropic/test-model" };
 let sharedRunEmbeddedAgent: Promise<TestRunEmbeddedAgent> | undefined;
 let sharedSessionState: Promise<OpenClawTestState> | undefined;
 let sessionSequence = 0;
@@ -21,18 +22,17 @@ export async function createFreshRunIntegrationState(label: string) {
   const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
   const state = await createOpenClawTestState({ label });
   const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
-  setRuntimeConfigSnapshot({});
+  setRuntimeConfigSnapshot({ agents: { defaults: { model: TEST_MODEL } } });
   return state;
 }
 
-/** Warm the cross-owner module graph once, before per-case mocks and state. */
 export function loadSharedRunIntegrationHarness(): Promise<TestRunEmbeddedAgent> {
   return (sharedRunEmbeddedAgent ??= (async () => {
     const { runEmbeddedAgent } = await loadRunOverflowCompactionHarness();
     const { withOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
     await withOpenClawTestState({ label: "shared-run-warmup" }, async (state) => {
       const config: OpenClawConfig = {
-        agents: { defaults: { workspace: state.workspaceDir } },
+        agents: { defaults: { workspace: state.workspaceDir, model: TEST_MODEL } },
         session: { store: path.join(state.agentDir(), "openclaw-agent.sqlite") },
       };
       const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
@@ -48,12 +48,10 @@ export function loadSharedRunIntegrationHarness(): Promise<TestRunEmbeddedAgent>
   })());
 }
 
-/** Close only after every case has drained its work and released its selectors. */
 export async function cleanupSharedRunIntegrationSessions(): Promise<void> {
   await (await sharedSessionState)?.cleanup();
 }
 
-/** Reuse real databases; each case owns distinct session rows and workspace files. */
 export async function createSharedRunIntegrationSession() {
   const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
   const { captureEnv } = await import("../../test-utils/env.js");
@@ -81,7 +79,7 @@ export async function createSharedRunIntegrationSession() {
     storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
   };
   const config: OpenClawConfig = {
-    agents: { defaults: { workspace: workspaceDir } },
+    agents: { defaults: { workspace: workspaceDir, model: TEST_MODEL } },
     session: { store: sessionTarget.storePath },
   };
   setRuntimeConfigSnapshot(config);
@@ -99,7 +97,6 @@ export async function createSharedRunIntegrationSession() {
     })());
   try {
     await fs.mkdir(workspaceDir, { recursive: true });
-    // The public lane owner still installs the real durable writer claim.
     await replaceSessionEntry(sessionTarget, { sessionId, updatedAt: 1 });
     return {
       runParams: {

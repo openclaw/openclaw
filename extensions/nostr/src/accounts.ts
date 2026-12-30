@@ -23,7 +23,6 @@ export function getNostrConfig(cfg: NostrConfigSource): NostrAccountConfig | und
   return cfg.channels?.nostr;
 }
 
-// Setup shares the account projection without loading runtime public-key derivation.
 export function resolveNostrAccountBase(
   cfg: NostrConfigSource,
   accountId: string,

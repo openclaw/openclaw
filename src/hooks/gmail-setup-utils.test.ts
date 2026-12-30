@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 
@@ -31,10 +32,7 @@ beforeEach(async () => {
   configEval = await import("../shared/config-eval.js");
   utils = await import("./gmail-setup-utils.js");
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function writeExecutable(executable: string): Promise<string> {
   await fs.mkdir(path.dirname(executable), { recursive: true });
@@ -43,7 +41,7 @@ async function writeExecutable(executable: string): Promise<string> {
   return executable;
 }
 
-const pythonProbe = (executable: string, version = "3.12") => ({
+const pythonProbe = (executable: string, version: string) => ({
   ...success,
   stdout: `${executable}\n${version}\n`,
 });

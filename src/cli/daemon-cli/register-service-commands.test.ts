@@ -5,7 +5,9 @@ import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-util
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../json-output-mode.js";
 import { ensureConfigReady } from "../program/config-guard.js";
+import { createProgramContext } from "../program/context.js";
 import { registerPreActionHooks } from "../program/preaction.js";
+import { setProgramContext } from "../program/program-context.js";
 import { requireMockCallArg } from "./lifecycle.test-helpers.js";
 import { addGatewayServiceCommands } from "./register-service-commands.js";
 import { registerDaemonCli } from "./register.js";
@@ -50,7 +52,6 @@ vi.mock("./lifecycle.js", async (importOriginal) => ({
 
 function gatewayCommand() {
   const gateway = new Command().name("gateway");
-  // Mirror overlapping root gateway options that conflict with service subcommand options.
   gateway.option("--port <port>", "Port for the gateway WebSocket");
   gateway.option("--token <token>", "Gateway token");
   gateway.option("--password <password>", "Gateway password");
@@ -125,6 +126,19 @@ describe("addGatewayServiceCommands", () => {
     expect(runDaemonInstall).toHaveBeenCalledOnce();
   });
 
+  it("passes the shell's pre-.env CA to gateway install", async () => {
+    const program = new Command().name("openclaw");
+    setProgramContext(
+      program,
+      createProgramContext({ runtimeRecoveryEnv: { NODE_EXTRA_CA_CERTS: "./shell-ca.pem" } }),
+    );
+    addGatewayServiceCommands(program.command("gateway"));
+    await parseStartup(program, ["node", "openclaw", "gateway", "install", "--json"]);
+    expect(expectSingleDaemonCall(runDaemonInstall)).toMatchObject({
+      shellExtraCaCerts: "./shell-ca.pem",
+    });
+  });
+
   it.each([
     { parent: "gateway", action: "install" },
     { parent: "daemon", action: "stop" },
@@ -134,7 +148,8 @@ describe("addGatewayServiceCommands", () => {
       const program = new Command().name("openclaw").enablePositionalOptions();
       addGatewayServiceCommands(program.command(parent));
       registerPreActionHooks(program, "9.9.9-test");
-      const argv = ["node", "openclaw", parent, action, "--update-executor", "check"];
+      const probe = action === "install" ? ["--stage-only"] : [];
+      const argv = ["node", "openclaw", parent, action, ...probe, "--update-executor", "check"];
       const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
       await parseStartup(program, argv);
       expect(output.mock.calls.map(([chunk]) => String(chunk)).join("")).toBe(
@@ -145,6 +160,8 @@ describe("addGatewayServiceCommands", () => {
           retainedOwnerBinding: true,
           originalDefinitionBinding: true,
           originalRuntimePinBinding: true,
+          ...(process.platform === "linux" ? { residentPackageStaging: true } : {}),
+          ...(process.platform === "darwin" ? { launchAgentBunRuntimeRefresh: true } : {}),
         }),
       );
       expect(ensureConfigReady).not.toHaveBeenCalled();

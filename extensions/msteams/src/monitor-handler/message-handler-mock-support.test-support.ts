@@ -1,4 +1,3 @@
-// Msteams plugin module implements message handler mock support support behavior.
 import { vi } from "vitest";
 import { getMSTeamsTestRuntimeState } from "../monitor-handler.test-helpers.js";
 

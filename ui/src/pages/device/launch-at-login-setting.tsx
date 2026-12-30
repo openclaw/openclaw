@@ -19,6 +19,7 @@ export function LaunchAtLoginSetting(props: {
   return (
     <Show when={props.app.launchAtLogin !== undefined}>
       <SettingsToggleRow
+        setting="device.app.launchAtLogin"
         title={t("configPage.deviceSettings.launchAtLogin")}
         checked={props.app.launchAtLogin ?? false}
         disabled={props.app.launchAtLoginAvailable === false}
@@ -39,7 +40,6 @@ export function LaunchAtLoginSetting(props: {
             return;
           }
           const pending = Promise.withResolvers<void>();
-          // A retired row must still consume the native operation's eventual failure.
           void pending.promise.catch(() => undefined);
           void capability.set("app.launchAtLogin", value, (error) => {
             return error ? pending.reject(error) : pending.resolve();

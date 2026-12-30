@@ -203,7 +203,11 @@ it.each(["dispose", "selection", "capability", "deadline"] as const)(
     if (change === "deadline") {
       expect(subscribeMessages.mock.calls.length).toBeGreaterThan(1);
       expect(subscribeMessages.mock.calls.length).toBeLessThan(20);
-      expect(historyLoad(state)).toMatchObject({ phase: "failed", retryable: true });
+      expect(historyLoad(state)).toMatchObject({
+        phase: "failed",
+        message: "The session changed while OpenClaw was connecting to live updates. Try again.",
+        retryable: true,
+      });
       expect(state.sessionsError).toBeNull();
     } else {
       expect(subscribeMessages).toHaveBeenCalledTimes(1);
@@ -227,7 +231,11 @@ it.each([
   const { state } = createSubscriptionState({ subscribeMessages });
   await expect(syncSubscription(state)).resolves.toBe(false);
   expect(subscribeMessages).toHaveBeenCalledOnce();
-  expect(historyLoad(state)).toMatchObject({ phase: "failed", retryable: false });
+  expect(historyLoad(state)).toMatchObject({
+    phase: "failed",
+    retryable: false,
+    message: error.message,
+  });
 });
 
 it("keeps a successful replacement and warns when the previous release fails", async () => {
@@ -342,6 +350,7 @@ it("clears stale approvals while switching the selected global agent", async () 
     {
       agentId: "research",
       includeApprovals: true,
+      signal: expect.any(AbortSignal),
     },
     undefined,
   );

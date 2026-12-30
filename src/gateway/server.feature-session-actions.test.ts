@@ -182,7 +182,6 @@ it("dispatches large feature contracts with authenticated scopes and preserves b
         code: "INVALID_REQUEST",
         message: expect.stringContaining("plugin session action payload does not match schema"),
       });
-      // Neither rejected writes nor malformed input may reach the state-changing handler.
       await expect(readerFeature.invoke("operation-78", query.payload)).resolves.toEqual({
         value: "initial",
       });
@@ -222,7 +221,6 @@ it("dispatches large feature contracts with authenticated scopes and preserves b
       }
     },
     async () => {
-      // Retain late startup success or failure until its resources can be closed.
       try {
         await acquisition;
       } catch (error) {

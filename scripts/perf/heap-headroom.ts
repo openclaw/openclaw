@@ -1,7 +1,3 @@
-// Run on the benchmark host: node --expose-gc scripts/perf/heap-headroom.ts
-//   --source-root <checkout-or-narrow-capsule> --revision <ref> --output <file>
-// Pair identical invocations with --start-at, swap CPU halves, and compare paired deltas.
-// This measures the real exporter/store and GC-profile drain, not Gateway throughput.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -54,8 +50,6 @@ const hashes = Object.fromEntries(
   ),
 );
 
-// Native TypeScript loading needs only import resolution, leaving measured source unchanged.
-// Map the SDK numeric barrel to its canonical owner to avoid unrelated runtime startup.
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "openclaw/plugin-sdk/number-runtime") {
@@ -151,7 +145,6 @@ const stop = observer.observeGcSamples((samples: Array<{ kind: string }>) => {
 const drainMs: number[] = [];
 for (let index = 0; index < 100; index++) {
   globalThis.gc();
-  // Joining a subscriber drains the actual native profile synchronously; GC is outside timing.
   const start = performance.now();
   const unsubscribe = observer.observeGcSamples(() => {});
   drainMs.push(performance.now() - start);
@@ -163,7 +156,6 @@ assert(majorCollections >= drainMs.length, "Major collections were not observed"
 if (observer.getOldGenerationAfterGcBytes) {
   assert(oldGenerationAfterGcBytes > 0, "Missing native post-major-GC baseline");
 }
-// Real isolate and private MessagePort proof is outside both timing windows.
 const worker = new Worker(
   `
   const { parentPort, workerData } = require('node:worker_threads');

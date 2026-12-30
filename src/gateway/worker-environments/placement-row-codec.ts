@@ -31,7 +31,7 @@ import {
 import { publishPlacementTurnClaimState } from "./placement-turn-authority.js";
 import { publishWorkerEnvironmentNativeMutation } from "./store-native-publication.js";
 
-type PlacementRow = Selectable<WorkerSessionPlacements>;
+type PlacementRow = Omit<Selectable<WorkerSessionPlacements>, "confirmed_loss_recovery_json">;
 type PlacementDatabase = Pick<
   StateDatabase,
   | "worker_environments"
@@ -76,7 +76,6 @@ export function selectWorkerPlacementRows(db: EngineConnection, sessionIds: read
 }
 
 export function revivePlacementProjectionInteger(column: string, value: unknown): unknown {
-  // These STRICT tables project INTEGER numbers; preserve native reads' refusal to round them.
   if (typeof value === "number" && !Number.isSafeInteger(value)) {
     throw new RangeError(
       `Worker placement projection column ${column} is outside JavaScript's safe integer range`,
@@ -129,7 +128,10 @@ export function fromRow(row: PlacementRow): WorkerSessionPlacementRecord {
   normalizeNonNegativeInteger(row.updated_at_ms, "update timestamp");
   normalizeNonNegativeInteger(row.state_changed_at_ms, "state change timestamp");
   const state = parseWorkerSessionPlacementState(row.state);
-  const executionMode = normalizeWorkerPlacementExecutionMode(row.execution_mode);
+  const finished = (state === "reclaimed" || state === "failed") && row.turn_claim_owner === null;
+  const executionMode = finished
+    ? "remote-exec"
+    : normalizeWorkerPlacementExecutionMode(row.execution_mode);
   const parsed = {
     environmentId: nullableRequired(row.environment_id, "environment id"),
     activeOwnerEpoch:
@@ -244,8 +246,6 @@ export function readWorkerPlacementChangeSnapshotInDatabase(
         "worker_session_placements.environment_id",
       )
       .where("worker_environments.profile_id", "in", profileIds)
-      // Match the instance correlation used by readWorkerPlacementIdentity, including
-      // terminal provenance and pre-epoch dispatch states.
       .where((eb) =>
         eb.or([
           eb(
@@ -445,8 +445,6 @@ export function updateTransition(
   }
   const updated = fromRow(row);
   if (updated.state === "active") {
-    // Activation and demand are one commit. Teardown may run before refill observes
-    // the placement, so cleanup timestamps cannot stand in for successful demand.
     const activated = executeSqliteQuerySync(
       db,
       getNodeSqliteKysely<Pick<StateDatabase, "worker_environments">>(db)

@@ -204,7 +204,7 @@ describe("plugin update publication authority", () => {
         await useUpdateControl(state);
 
         for (const revoke of [true, false]) {
-          await withUpdater(state, true, async (fence) => {
+          await withUpdater(state, async (fence) => {
             let consented = false;
             let publicationProbeReached = false;
             let publishedProjectsAtRevocation: string[] | undefined;
@@ -221,7 +221,6 @@ describe("plugin update publication authority", () => {
                   publicationProbeReached = true;
                   fence.assertCurrent();
                   if (revoke) {
-                    // Revoke at publication's await; snapshot only canonical projects, not staging.
                     publishedProjectsAtRevocation = await readPublishedProjects();
                     fence.assertCurrent();
                     releaseUpdateCommandPreflightForHandoff(fence);

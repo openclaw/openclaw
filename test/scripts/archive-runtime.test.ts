@@ -2,16 +2,17 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "tsdown";
+import type { InlineConfig } from "tsdown";
 import { describe, expect, it } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import buildConfigs from "../../tsdown.config.ts";
 import { createScriptTestHarness } from "./test-helpers.js";
+import { withFixtureBuild } from "./tsdown-build.test-support.js";
 
 const fixture = fileURLToPath(new URL("./archive-runtime.test-support.mjs", import.meta.url));
 const { createTempDir } = createScriptTestHarness();
 
-describe("archive compression without global Buffer mutation", () => {
+describe("archive compression with a frozen Buffer.concat", () => {
   it.each(["esm", "commonjs"])("round-trips tar archives through the %s entry", (entry) => {
     const output = execFileSync(
       resolveTestNodeExecPath(),
@@ -21,7 +22,7 @@ describe("archive compression without global Buffer mutation", () => {
     expect(output).toBe("archive round trip passed\n");
   });
 
-  it("ships the repaired archive runtime without loading installed dependencies", async () => {
+  it("ships a dependency-free archive runtime", async () => {
     const configs = Array.isArray(buildConfigs) ? buildConfigs : [buildConfigs];
     const selected = configs.find(
       (config) =>
@@ -35,16 +36,14 @@ describe("archive compression without global Buffer mutation", () => {
     }
     const root = fs.realpathSync(createTempDir("openclaw-archive-runtime-"));
     fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       entry: { archive: fixture },
       outDir: root,
       dts: false,
       sourcemap: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async () => {
       const entryUrl = pathToFileURL(path.join(root, "archive.js")).href;
       const outputRootUrl = pathToFileURL(`${root}${path.sep}`).href;
       const script = `
@@ -67,10 +66,6 @@ describe("archive compression without global Buffer mutation", () => {
           timeout: 10_000,
         }),
       ).toBe("archive round trip passed\n");
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 });

@@ -93,19 +93,15 @@ describe("prepared harness source delivery", () => {
   let state: OpenClawTestState;
   let restoreSynthesis: (() => void) | undefined;
   async function loadSourceDeliveryHarness(agentId = "main") {
-    // This integration constructs the real tool surface; dispatch mocks only readiness.
     vi.doUnmock("../tools/ask-user-tool.js");
-    // The runner resets modules; keep its private payload metadata shared with dispatch.
     vi.doMock("../../auto-reply/reply-payload.js", () => replyPayloadRuntime);
     const loaded = await loadRunOverflowCompactionHarness();
     const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
     state = await createOpenClawTestState({ label: "prepared-source-delivery" });
     const { openOpenClawAgentDatabase } = await import("../../state/openclaw-agent-db.js");
-    // Gateway boot admits the database before retained session lookup captures its identity.
     openOpenClawAgentDatabase({ agentId });
     const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
     setRuntimeConfigSnapshot({});
-    // Both mocked session modules must use the database admitted above.
     const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
     sessionStoreMocks.resolveSessionStorePathCore.mockReturnValue(storePath);
     const sessions = await import("../../config/sessions.js");
@@ -314,8 +310,6 @@ describe("prepared harness source delivery", () => {
       },
     );
 
-    // Dispatch sees only the preliminary harness. The actual embedded run's
-    // hook-selected route is prepared by the final harness instead.
     if (testCase.preliminaryVisibleReplies !== undefined) {
       registerAgentHarness({
         id: "preliminary-owner",
@@ -384,7 +378,6 @@ describe("prepared harness source delivery", () => {
               } else {
                 Reflect.set(result, "toolAutoDeliveryMediaUrls", ["/tmp/plugin.opus"]);
               }
-              // A valid private marker from a different, closed attempt must not replay here.
               markCoreTtsAttemptResult(result, ["/tmp/plugin.opus"], {});
             }
             return result;
@@ -415,7 +408,6 @@ describe("prepared harness source delivery", () => {
         modeTransitions.push(mode);
         outerModeCallback?.(mode);
       };
-      // These candidate facts precede the hook-selected route inside embedded execution.
       followupRun.run.thinkingCatalog = [
         { provider: "custom", id: "plugin-fallback", api: "messages", input: ["text"] },
         { provider: "custom", id: "api-primary", api: "messages", input: ["text"] },
@@ -460,8 +452,6 @@ describe("prepared harness source delivery", () => {
       await runtimeOpts.replyOperation?.bindToolAuthoritySnapshotAsync(
         prepareReplyToolAuthority(followupRun),
       );
-      // Dispatch already captured its session snapshot; the embedded fixture uses
-      // a SQLite compatibility key and has no durable row for writer admission.
       sessionStoreMocks.currentEntry = undefined;
       const execution = await executeAgentTurn({
         ...createRunAgentTurnParams(followupRun),
@@ -500,7 +490,6 @@ describe("prepared harness source delivery", () => {
       replyOptions: { onPartialReply },
     });
     await settleReplyDispatcher({ dispatcher });
-    // Dispatch catches resolver errors; retain their original failure at this boundary.
     await expect(replyResolver.mock.results[0]?.value).resolves.toBeDefined();
 
     if (genuineTtsDelivery) {
@@ -555,14 +544,14 @@ describe("prepared harness source delivery", () => {
         sourceReplyDeliveryMode: "automatic",
       });
     } else if (testCase.preparedVisibleReplies === "automatic") {
-      expect(modelVisiblePrompt).toContain("Current-session final text normally routes to source");
+      expect(modelVisiblePrompt).toContain("Final text normally goes to the source conversation");
       expect(modelVisiblePrompt).toContain(
         "Your replies are automatically sent to this conversation",
       );
       expect(modelVisiblePrompt).not.toContain("Normal final replies are private");
     } else {
       expect(modelVisiblePrompt).toContain(
-        "Current source visible reply MUST use `message(action=send)`",
+        "Current-source visible replies MUST use `message(action=send)`",
       );
       expect(modelVisiblePrompt).toContain("Normal final replies are private");
       expect(modelVisiblePrompt).not.toContain(
@@ -768,7 +757,6 @@ describe("prepared harness source delivery", () => {
             ? async (task) => {
                 const pending = task();
                 queuedTasks.push(pending);
-                // Reject the global queue while its acquisition callback still owns work.
                 return await Promise.race([pending, queueTimeout.promise]);
               }
             : undefined,
@@ -813,7 +801,6 @@ describe("prepared harness source delivery", () => {
       } finally {
         resumeAcquisition.resolve();
         await observed;
-        // Queue rejection can precede callback cleanup; join it before fixture disposal.
         await Promise.allSettled(queuedTasks);
       }
     },

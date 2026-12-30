@@ -53,7 +53,6 @@ export async function syncImportedSourcePages(params: {
     return result;
   };
   const batch = await params.writeSources({ state, prepareWrite });
-  // Recheck source-owned pruning authority after all awaited imports.
   const removedCount =
     !params.canPrune || params.canPrune()
       ? await pruneImportedSourceEntries({

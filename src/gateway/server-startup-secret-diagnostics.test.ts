@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { providerResolutionError } from "../secrets/resolve-errors.js";
 import type { DegradedSecretOwner } from "../secrets/runtime-degraded-state.js";
-import { logPreparedSecretDegradations } from "./server-startup-secret-diagnostics.js";
+import {
+  logPreparedSecretDegradations,
+  logThrownSecretDegradations,
+} from "./server-startup-secret-diagnostics.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -39,3 +43,42 @@ it.each([
     );
   },
 );
+
+it.each([
+  ["runtime", "secret provider failed", "secrets reload"],
+  ["startup-failure", "secret provider failed", "secrets audit"],
+  ["startup-failure", "auth profile migration required", "doctor --fix"],
+] as const)("reports thrown %s recovery for %s", (context, reason, command) => {
+  vi.stubEnv("OPENCLAW_PROFILE", "repair-test");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  const error =
+    reason === "secret provider failed"
+      ? providerResolutionError({
+          code: "SECRET_PROVIDER_UNAVAILABLE",
+          source: "exec",
+          provider: "vault",
+          message: "private failure details",
+        })
+      : new Error("private failure details");
+  const warn = vi.fn();
+  logThrownSecretDegradations(
+    { info: vi.fn(), warn },
+    error,
+    [
+      {
+        kind: "gateway",
+        id: "ingress-auth",
+        reason,
+        state: "cold",
+        retryHint: "openclaw secrets reload",
+      },
+    ],
+    context,
+  );
+  const retryHint = `openclaw --profile repair-test ${command}`;
+  expect(warn).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining(`Retry: ${retryHint}.`),
+    expect.objectContaining({ reason, retryHint }),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toContain("private failure details");
+});

@@ -1,4 +1,3 @@
-/** Assertions for the wizard's user-facing notes. */
 import { expect, vi } from "vitest";
 import type { createWizardPrompter as buildWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 
@@ -37,17 +36,4 @@ export function expectNoteNotContains(
 ): void {
   const calls = vi.mocked(prompter.note).mock.calls;
   expect(calls.filter((call) => call[0].includes(unexpected))).toEqual([]);
-}
-
-export async function withPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T>): Promise<T> {
-  const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-  Object.defineProperty(process, "platform", {
-    configurable: true,
-    value: platform,
-  });
-  try {
-    return await fn();
-  } finally {
-    Object.defineProperty(process, "platform", originalPlatformDescriptor);
-  }
 }

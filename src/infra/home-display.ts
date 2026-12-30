@@ -1,8 +1,6 @@
-// Shared home-path display policy for core owners with distinct home selection contracts.
 import path from "node:path";
 import { isPathInside, normalizeWindowsPathPreservingCase } from "./path-guards.js";
 
-/** Replace an absolute home path with its display prefix without clipping sibling paths. */
 export function shortenPathWithHome(
   input: string,
   { home, prefix }: { home: string; prefix: string },

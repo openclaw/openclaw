@@ -1,4 +1,3 @@
-/** Shared command-handler test harness and config fixtures. */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MsgContext } from "../templating.js";
 import { buildCommandContextForTest as buildCommandContext } from "./commands-context.test-support.js";
@@ -45,6 +44,7 @@ export function buildCommandTestParams(
     directives: parseInlineSessionDirectives(commandBody),
     elevated: { enabled: true, allowed: true, failures: [] },
     sessionKey: "agent:main:main",
+    runtimePolicySessionKey: "agent:main:main",
     workspaceDir: options?.workspaceDir ?? "/tmp",
     defaultGroupActivation: () => "mention",
     resolvedVerboseLevel: "off",
@@ -105,6 +105,7 @@ export function buildPluginsCommandParams(params: {
       to: "test-bot",
     },
     sessionKey: "agent:main:whatsapp:direct:test-user",
+    runtimePolicySessionKey: "agent:main:whatsapp:direct:test-user",
     agentId: "main",
     sessionEntry: {
       sessionId: "session-plugin-command",

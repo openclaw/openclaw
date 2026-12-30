@@ -6,6 +6,12 @@ import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import {
+  gitReleaseForwardingEntry,
+  gitReleaseSlot,
+  resolveGitReleasePrefix,
+} from "../infra/git-release-paths.js";
+import { writeLauncher } from "../update/launcher.js";
 import { installDesktopTerminalPath, installGatewayTerminalCli } from "./terminal-cli.js";
 
 vi.mock("@openclaw/fs-safe/atomic", async (importOriginal) => {
@@ -52,10 +58,9 @@ async function interceptPublication(file: string, mutation: () => Promise<unknow
 }
 
 async function fixture(profile = "default", shell = "/bin/bash") {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-terminal-"));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-terminal-")));
   roots.push(root);
   const home = path.join(root, "home with '$ characters");
-  // Keep distro first-login notices out of stdout without bypassing shell startup.
   await writeFixtureFile(path.join(home, ".hushlogin"), "");
   const packageRoot = path.join(root, "package with ' quote");
   await writeFixtureFile(path.join(packageRoot, "package.json"), '{"name":"openclaw"}');
@@ -161,16 +166,57 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
     }
   });
   it.each([
-    ["default", ".local/bin"],
-    ["default", "npm/bin"],
-    ["new", ".local/bin"],
-    ["new", "npm/bin"],
-  ])("keeps the selected operator command for %s in %s", async (profile, directory) => {
+    ["default", ".local/bin", false],
+    ["default", "npm/bin", false],
+    ["default", ".openclaw-work/bin", true],
+    ["new", ".local/bin", true],
+    ["new", "npm/bin", true],
+  ])("keeps the selected operator command for %s in %s", async (profile, directory, hint) => {
     const f = await fixture(profile);
     f.env.PATH = (await f.operator(directory, "operator")) + ":/usr/bin:/bin";
     await f.install();
     expect(f.execute("/bin/bash", ["-ic", "openclaw qr"]).trim()).toBe("operator");
-    expect(f.warnings.join("\n")).toContain("Terminal default unchanged");
+    expect(f.warnings).toEqual(
+      hint ? [expect.stringContaining("Terminal default unchanged: keeping")] : [],
+    );
+    await expectMissing(f.launcher);
+  });
+
+  it.each([
+    ["npx", ".npm/_npx/hash/node_modules"],
+    ["pnpm dlx", ".cache/pnpm/dlx/key/stamp/node_modules"],
+    ["bunx", ".bunx-1000/node_modules"],
+  ])(
+    "does not keep a one-off runner's copy in %s as the terminal default",
+    async (_runner, directory) => {
+      const f = await fixture();
+      const modules = path.join(f.root, directory);
+      await writeFixtureFile(
+        path.join(modules, "openclaw/openclaw.mjs"),
+        "#!/bin/sh\nexit 0\n",
+        0o755,
+      );
+      const runnerBin = path.join(modules, ".bin");
+      await fs.mkdir(runnerBin, { recursive: true });
+      await fs.symlink("../openclaw/openclaw.mjs", path.join(runnerBin, "openclaw"));
+      f.env.PATH = [runnerBin, "/usr/bin", "/bin"].join(path.delimiter);
+      await f.install();
+      expect(f.warnings).toEqual([]);
+      const output = f.execute("/bin/bash", ["-ic", "openclaw qr"], {
+        PATH: "/usr/bin:/bin",
+      });
+      expect(JSON.parse(output)).toEqual({ profile: "default", args: ["qr"] });
+    },
+  );
+
+  it("keeps an operator command that follows a one-off runner on PATH", async () => {
+    const f = await fixture("work");
+    const runnerBin = path.join(f.root, ".npm/_npx/hash/node_modules/.bin");
+    await writeFixtureFile(path.join(runnerBin, "openclaw"), "#!/bin/sh\necho runner\n", 0o755);
+    const operatorBin = await f.operator(".local/bin", "operator");
+    f.env.PATH = [runnerBin, operatorBin, "/usr/bin", "/bin"].join(path.delimiter);
+    await f.install();
+    expect(f.warnings.join("\n")).toContain("keeping " + path.join(operatorBin, "openclaw"));
     await expectMissing(f.launcher);
   });
 
@@ -243,7 +289,6 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
         }
         if (shell === "bash") {
           for (const startup of [".bashrc", ".profile"]) {
-            // Explicit sourcing avoids macOS /etc/profile altering the login environment.
             const source = '. "$HOME/' + startup + '"; openclaw qr "argument with spaces"';
             const output = f.execute(executable, ["--noprofile", "--norc", "-c", source]);
             expect(JSON.parse(output)).toEqual({ profile, args: ["qr", "argument with spaces"] });
@@ -266,6 +311,30 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
         }
       },
     );
+  });
+
+  it("makes the CLI discoverable through a symlinked HOME", async () => {
+    const f = await fixture();
+    const packageRoot = path.join(f.home, ".openclaw/npm/lib/node_modules/openclaw");
+    await fs.mkdir(path.dirname(packageRoot), { recursive: true });
+    await fs.rename(path.dirname(f.entrypoint), packageRoot);
+    await fs.rename(f.home, f.home + " real");
+    await fs.symlink(f.home + " real", f.home);
+    await f.install("default", path.join(packageRoot, "openclaw.mjs"));
+    expect(f.warnings).toEqual([]);
+    for (const startup of [".bashrc", ".profile"]) {
+      const output = f.execute("/bin/bash", [
+        "--noprofile",
+        "--norc",
+        "-c",
+        '. "$HOME/' + startup + '"; openclaw qr',
+      ]);
+      expect(JSON.parse(output)).toEqual({ profile: "default", args: ["qr"] });
+    }
+    await fs.rename(f.home + " real", f.home + " moved");
+    await fs.unlink(f.home);
+    await fs.symlink(f.home + " moved", f.home);
+    expect(f.run()).toEqual({ profile: "default", args: ["qr"] });
   });
 
   it("does not follow a launcher replaced by an operator symlink after inspection", async () => {
@@ -408,6 +477,99 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
     await f.install("first", next);
     expect(f.run()).toEqual({ profile: "first", args: ["upgraded"] });
   });
+
+  it.each(["direct", "forwarded"])(
+    "refreshes an owned profile shim for a %s selected release",
+    async (kind) => {
+      const f = await fixture("work");
+      await f.install();
+      await f.install("other");
+      const otherShim = path.join(f.home, ".openclaw-other/bin/openclaw");
+      const previousOther = await fs.readFile(otherShim, "utf8");
+      const prefix = resolveGitReleasePrefix(f.env);
+      const slot = gitReleaseSlot(prefix);
+      const launcher = await writeLauncher(prefix);
+      for (const release of ["first-release", "next-release"]) {
+        const root = path.join(prefix, "releases", release, "openclaw");
+        await writeFixtureFile(
+          path.join(root, "package.json"),
+          '{"name":"openclaw","type":"module"}',
+        );
+        await writeFixtureFile(
+          path.join(root, "dist/index.js"),
+          'throw new Error("Gateway entry");',
+        );
+        await writeFixtureFile(
+          path.join(root, "dist/entry.js"),
+          `console.log(JSON.stringify({
+          release: ${JSON.stringify(release)},
+          profile: process.env.OPENCLAW_PROFILE,
+          runtimeFlags: process.execArgv,
+          args: process.argv.slice(2),
+        }));`,
+        );
+      }
+      await fs.symlink("releases/first-release/openclaw", slot);
+      const runtimeFlag = "--max-old-space-size=2048";
+      const refresh = (entry = launcher) =>
+        installGatewayTerminalCli({
+          env: f.env,
+          command: {
+            programArguments: [process.execPath, runtimeFlag, entry, "gateway", "--port", "19999"],
+          },
+          warn: (message) => f.warnings.push(message),
+        });
+      await fs.writeFile(launcher, 'throw new Error("Unexpected launcher");');
+      await refresh();
+      expect(f.run(["--version"])).toEqual({ profile: "work", args: ["--version"] });
+      await writeLauncher(prefix);
+      await refresh();
+
+      expect(f.run(["--version"])).toEqual({
+        release: "first-release",
+        profile: "work",
+        runtimeFlags: [runtimeFlag],
+        args: ["--version"],
+      });
+      await fs.unlink(slot);
+      await fs.symlink("releases/next-release/openclaw", slot);
+      const selectedRelease = {
+        release: "next-release",
+        profile: "work",
+        runtimeFlags: [runtimeFlag],
+        args: ["--version"],
+      };
+      expect(f.run(["--version"])).toEqual(selectedRelease);
+      const stateDir = path.dirname(prefix);
+      if (kind === "forwarded") {
+        const npmRoot = path.join(stateDir, "npm/lib/node_modules/openclaw");
+        const entry = path.join(npmRoot, "openclaw.mjs");
+        await writeFixtureFile(
+          path.join(npmRoot, "package.json"),
+          JSON.stringify({ name: "openclaw" }),
+        );
+        await writeFixtureFile(entry, await fs.readFile(f.entrypoint));
+        await refresh(entry);
+        await writeFixtureFile(path.join(npmRoot, ".openclaw-launcher"), launcher + "\n");
+        await writeFixtureFile(path.join(npmRoot, "release-launcher-forward.mjs"), "");
+        await writeFixtureFile(entry, gitReleaseForwardingEntry(launcher));
+        expect(f.run(["--version"])).toEqual(selectedRelease);
+      }
+      if (kind === "forwarded") {
+        await fs.unlink(f.launcher);
+        await fs.unlink(path.join(stateDir, "bin/openclaw"));
+        await refresh(path.join(stateDir, "npm/lib/node_modules/openclaw/openclaw.mjs"));
+        expect(f.run(["--version"])).toEqual(selectedRelease);
+        await fs.rename(f.home, f.home + " real");
+        await fs.symlink(f.home + " real", f.home);
+        await fs.unlink(f.launcher);
+        await fs.unlink(path.join(stateDir, "bin/openclaw"));
+        await refresh(path.join(stateDir, "npm/lib/node_modules/openclaw/openclaw.mjs"));
+        expect(f.run(["--version"])).toEqual(selectedRelease);
+      }
+      expect(await fs.readFile(otherShim, "utf8")).toBe(previousOther);
+    },
+  );
 
   it.each([
     ["default", ".openclaw-first"],

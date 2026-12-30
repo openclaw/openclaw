@@ -21,7 +21,6 @@ import {
 
 const tempDirs = useTestTempDirs();
 
-// A host-minted conversation audience for the main agent.
 const conversation = (sessionId: string) => ({
   kind: "conversation",
   agentId: "main",
@@ -74,7 +73,6 @@ async function fixture() {
     service: createKnowledgeService(api),
   };
 }
-// The fixture operator with live host policy hooks merged into its client.
 const operatorWith = (f: { operator: any }, client: Record<string, unknown>) => ({
   ...f.operator,
   action: { client: { ...f.operator.action.client, ...client } },
@@ -120,7 +118,6 @@ it("conversation audience sees only its records, counts, evidence, ontology and 
   expect(before.status.scope).toBe(`conversation:${f.sessionId}`);
   expect(JSON.stringify(before)).toMatch(/SHARED SENTINEL/);
   expect(JSON.stringify(before)).not.toMatch(/PRIVATE SENTINEL/);
-  // Changes in hidden scopes cannot change any authorized result except timestamps.
   await writeFile(path.join(f.root, "private", "secret.md"), "PRIVATE INVALID SENTINEL");
   await f.partition(
     `conversations/${randomUUID()}`,
@@ -157,7 +154,6 @@ it("missing, foreign, and revoked tool authority fails for every operation", asy
     },
   ]) {
     for (const [name, op] of Object.entries(f.service)) {
-      // One probe input for every operation, deliberately invalid for most; authority fails first.
       await expect(async () =>
         op((name === "record_detail" ? { id: "sample_person_alex" } : {}) as never, {
           ...f.owner,
@@ -229,7 +225,6 @@ it("operator browsing honors the role's agent ceiling and needs an administrator
 
 it("a role or roster change after admission refuses the operator read before disclosure", async () => {
   const f = await fixture();
-  // Live host checks: admission sees the old policy, every later recheck the new one.
   let checks = 0;
   const changed = () => checks++ > 0;
   const withClient = (client: Record<string, unknown>) => operatorWith(f, client);
@@ -350,7 +345,6 @@ it("unrelated/corrupt operational databases and database links fail closed witho
 it("build metadata retains the real-vault configuration contract", async () => {
   const { default: entry } = await import("./index.js");
   const { getToolPluginMetadata } = await import("openclaw/plugin-sdk/tool-plugin");
-  // JSON-schema metadata is untyped; the built config schema's properties are object schemas.
   const properties = entry.configSchema.jsonSchema!.properties as Record<
     string,
     Record<string, unknown>

@@ -5,7 +5,6 @@ import {
 } from "./stream-sandbox-target.js";
 import type { CronPayload, CronSchedule, CronStoredJob } from "./types.js";
 
-// Default, minimum, and maximum are shared by normalization and runtime reads.
 const CRON_STREAM_BATCHING_BOUNDS = {
   batchMs: [250, 50, 5_000],
   maxBatchBytes: [16_384, 1_024, 65_536],
@@ -14,7 +13,6 @@ const CRON_STREAM_TRUNCATED_MARKER = "[truncated]";
 
 export type CronStreamSchedule = Extract<CronSchedule, { kind: "stream" }>;
 
-/** A committed identity is a result fact; later writes still require the normal source checks. */
 export class CronStreamSourceRetirementError extends Error {
   constructor(
     readonly retirement: {
@@ -30,7 +28,6 @@ export class CronStreamSourceRetirementError extends Error {
   }
 }
 
-/** One logical source owns both process admission and output delivery. */
 export function ownsStreamSource(
   job: CronStoredJob,
   scheduleKey: string,
@@ -57,7 +54,6 @@ function clampInteger(
   return Math.max(min, Math.min(max, value));
 }
 
-/** Resolve stream batching defaults without rewriting omitted public fields. */
 export function resolveCronStreamBatching(schedule: CronStreamSchedule): {
   batchMs: number;
   maxBatchBytes: number;
@@ -68,7 +64,6 @@ export function resolveCronStreamBatching(schedule: CronStreamSchedule): {
   };
 }
 
-/** Stable key for the source definition, with omitted defaults resolved. */
 export function cronStreamScheduleKey(
   schedule: CronStreamSchedule,
   sandbox?: CronStreamSandboxTarget,
@@ -91,7 +86,6 @@ export function cronStreamScheduleKey(
   });
 }
 
-/** Clamp explicitly supplied stream batching fields during create/update normalization. */
 export function normalizeCronStreamBatching(schedule: Record<string, unknown>): void {
   for (const field of ["batchMs", "maxBatchBytes"] as const) {
     const value = schedule[field];
@@ -105,21 +99,18 @@ export function normalizeCronStreamBatching(schedule: Record<string, unknown>): 
   }
 }
 
-/** Render known-truncated source text without exposing the marker to match filters. */
 export function markCronStreamBatchTruncated(text: string, maxBytes: number): string {
   const markerBytes = Buffer.byteLength(CRON_STREAM_TRUNCATED_MARKER, "utf8");
   const contentBudget = Math.max(0, maxBytes - markerBytes);
   return `${truncateUtf8Prefix(text, contentBudget)}${CRON_STREAM_TRUNCATED_MARKER}`;
 }
 
-/** Keep a UTF-8 batch inside its byte budget and reserve room for the marker. */
 export function truncateCronStreamBatch(text: string, maxBytes: number): string {
   return Buffer.byteLength(text, "utf8") <= maxBytes
     ? text
     : markCronStreamBatchTruncated(text, maxBytes);
 }
 
-/** Append event text through the same payload seam used by trigger messages. */
 export function appendCronPayloadText(payload: CronPayload, text: string): CronPayload {
   if (payload.kind === "systemEvent") {
     return { ...payload, text: `${payload.text}\n\n${text}` };

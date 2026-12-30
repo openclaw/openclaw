@@ -12,8 +12,6 @@ function fixture(next: AsyncIterator<number>["next"] = async () => ({ done: fals
   return { source, hooks, open };
 }
 
-// Run the same external contract against the language generator and the helper.
-// This keeps the expected ordering independent of our queue implementation.
 describe.each(["generator", "observer"])("observeAsyncIterator: %s contract", (implementation) => {
   function observe(f: ReturnType<typeof fixture>): Required<AsyncIterableIterator<number>> {
     if (implementation === "observer") {

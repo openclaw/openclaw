@@ -6,6 +6,26 @@ import { focusChatComposerFromKeydown } from "../chat/chat-pane-shared.ts";
 import { createRepositoryFixture } from "./draft-place-state.test-support.ts";
 import { mountProjectChip, openProjectSearch } from "./project-chip.test-support.tsx";
 
+function mountCatalog(
+  fixture: ReturnType<typeof createRepositoryFixture>,
+  nativeTerminal?: () => boolean,
+  workspace = "/home/openclaw/.openclaw/workspace",
+) {
+  const { browser } = fixture;
+  return mountProjectChip(
+    fixture,
+    () => ({
+      folder: "",
+      workspace,
+      selectedProject: browser.listedProject,
+      selectedRemoteProject: browser.remoteProject,
+      recents: [],
+      projectQuery: browser.projectQuery,
+    }),
+    nativeTerminal,
+  );
+}
+
 function prepareCatalog(fixture: ReturnType<typeof createRepositoryFixture>, open: boolean) {
   const { browser, state: place, context, gateway } = fixture;
   Object.assign(gateway, {
@@ -42,20 +62,7 @@ it("keeps project search live through catalog reads and retires invalidated rows
     .mockImplementationOnce(() => replacement.promise);
   const popoverOpen = prepareCatalog(fixture, false);
   let nativeTerminal = false;
-  const mountPicker = () =>
-    mountProjectChip(
-      fixture,
-      () => ({
-        folder: "",
-        workspace: "/home/openclaw/.openclaw/workspace",
-        projectId: browser.projectId,
-        selectedRemoteProject: browser.remoteProject,
-        projects: browser.projects,
-        recents: [],
-        projectQuery: browser.projectQuery,
-      }),
-      () => nativeTerminal,
-    );
+  const mountPicker = () => mountCatalog(fixture, () => nativeTerminal);
   let view = mountPicker();
   expect(view.container.querySelector('input[type="search"]')).toBeNull();
   popoverOpen.mockReturnValue(true);
@@ -117,6 +124,9 @@ it("keeps project search live through catalog reads and retires invalidated rows
   await waitForSolid(() => expect(rows()).toHaveLength(1));
   const alphaRow = rows()[0];
   expect(alphaRow?.textContent).toContain("Alpha project");
+  const alphaIcon = alphaRow?.querySelector("openclaw-workspace-icon");
+  expect(alphaIcon?.routeUrl).toMatch(/\/__openclaw__\/project-icon\/alpha$/);
+  expect(alphaIcon?.querySelector(".workspace-icon-fallback svg")).not.toBeNull();
   expect(view.container.querySelector('input[type="search"]')).toBe(input);
   expect(document.activeElement).toBe(input);
   type("");
@@ -134,7 +144,7 @@ it("keeps project search live through catalog reads and retires invalidated rows
   type("worksp");
   expect(view.container.querySelector('[data-value="workspace"]')).not.toBeNull();
   type("alpha");
-  expect(rows()).toEqual([alphaRow]);
+  expect(rows().map((row) => row.dataset.value)).toEqual(["project:alpha"]);
   const refresh = browser.refreshProjects();
   nativeTerminal = true;
   changed();
@@ -188,7 +198,6 @@ it("keeps project search live through catalog reads and retires invalidated rows
 });
 
 it("keeps search visible across reopening, routes row typing to it, and matches Unicode", async () => {
-  // The real composer registers its document capture before the lazy picker does.
   const composer = document.body.appendChild(document.createElement("textarea"));
   const redirectToComposer = (event: KeyboardEvent) =>
     focusChatComposerFromKeydown(document.body, event, composer);
@@ -198,26 +207,13 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
     composer.remove();
   });
   const fixture = createRepositoryFixture();
-  const { browser, request, changed } = fixture;
+  const { request, changed } = fixture;
   const loaded = createDeferred<ProjectsListResult>();
   request.mockImplementationOnce(() => loaded.promise);
   const popoverOpen = prepareCatalog(fixture, true);
-  const view = mountProjectChip(
-    fixture,
-    () => ({
-      folder: "",
-      workspace: "/home/openclaw/.openclaw/workspace",
-      projectId: browser.projectId,
-      selectedRemoteProject: browser.remoteProject,
-      projects: browser.projects,
-      recents: [],
-      projectQuery: browser.projectQuery,
-    }),
-    () => false,
-  );
+  const view = mountCatalog(fixture);
   const rows = () =>
     Array.from(view.container.querySelectorAll<HTMLButtonElement>('[data-value^="project:"]'));
-  // Stored NFD (e + combining acute); user types NFC (precomposed é).
   const nfdName = "Cafe\u0301";
   const nfcQuery = "Caf\u00e9";
   expect(nfdName).not.toBe(nfcQuery);
@@ -264,7 +260,6 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
   });
   projectRow.dispatchEvent(typed);
   flush();
-  // The key moves focus into the field and stays uncancelled, so the browser types it there.
   expect(document.activeElement).toBe(input);
   expect(typed.defaultPrevented).toBe(false);
   input.value = nfcQuery;
@@ -273,4 +268,56 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
   expect(rows()).toHaveLength(1);
   expect(rows()[0]?.textContent).toContain("Cafe");
   view.unmount();
+});
+
+it("distinguishes saved checkouts of the same repository when selecting a project", async () => {
+  const fixture = createRepositoryFixture();
+  const { browser, request } = fixture;
+  const projects = ["primary", "release"].map((id) => ({
+    id,
+    displayName: "atlas",
+    repositoryIdentity: "acme/atlas",
+    repoRoot: `/checkouts/${id}/atlas`,
+    source: "registered" as const,
+  }));
+  request.mockResolvedValue({ projects });
+  prepareCatalog(fixture, true);
+  const view = mountCatalog(fixture, undefined, "/workspace");
+  await waitForSolid(() =>
+    expect(view.getByText("acme/atlas · /checkouts/primary/atlas")).not.toBeNull(),
+  );
+  view.getByRole("button", { name: /release\/atlas/ }).click();
+  expect(browser.projectId).toBe("release");
+});
+
+it.each([
+  { connection: "restricted", admin: false, write: false },
+  { connection: "admin", admin: true, write: true },
+])("explains an empty project catalog: $connection", async ({ admin, write }) => {
+  const fixture = createRepositoryFixture();
+  const { state: place, request, context } = fixture;
+  request.mockResolvedValue({ projects: [] });
+  prepareCatalog(fixture, true);
+  vi.spyOn(place, "isAdmin").mockReturnValue(admin);
+  vi.spyOn(place, "canWrite").mockReturnValue(write);
+  const navigate = vi.fn();
+  Object.assign(context, { basePath: "", navigate });
+  const view = mountCatalog(fixture);
+  await openProjectSearch(view.container);
+  const shared = "No projects are shared with your role. Ask an admin to share one.";
+  await waitForSolid(() =>
+    expect(view.container.textContent).toContain(admin ? "No local projects registered" : shared),
+  );
+  expect(view.container.textContent?.includes(shared)).toBe(!admin);
+  const manage = view.container.querySelector<HTMLAnchorElement>(
+    ".new-session-page__manage-projects",
+  );
+  expect(view.container.querySelector('[data-value="browse"]') === null).toBe(!write);
+  if (!admin) {
+    expect(manage).toBeNull();
+    return;
+  }
+  expect(manage?.getAttribute("href")).toBe("/projects");
+  manage!.click();
+  expect(navigate).toHaveBeenCalledWith("projects");
 });

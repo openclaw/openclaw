@@ -3,7 +3,6 @@ import { createRetainedAgentDatabaseMatcher } from "../../state/agent-deletion-d
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { resolveConfiguredAgentDatabaseTargets, type SessionStoreTarget } from "./targets.js";
 
-/** Preserve deleted stores across Doctor's session import and legacy-key repair. */
 export function selectSessionStoreMaintenanceTargets<
   T extends { target: SessionStoreTarget; sqlitePath: string },
 >(
@@ -26,7 +25,6 @@ export function selectSessionStoreMaintenanceTargets<
     const orphanedSidecars = hasOrphanedSqliteSidecars(sqlitePath);
     const admitted = [target.storePath, sqlitePath].every((pathname) => {
       const disposition = isRetained(pathname, target.agentId);
-      // Unknown history is not a deletion; an incomplete SQLite family still needs recovery.
       return !disposition || (disposition === "unavailable" && !orphanedSidecars);
     });
     if (!admitted) {

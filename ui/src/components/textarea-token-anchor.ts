@@ -35,11 +35,9 @@ const TEXT_LAYOUT_PROPERTIES = [
   "word-break",
 ] as const;
 
-/** Measures only an open token menu; popup owns collision handling and the top layer. */
 export function createTextareaTokenAnchor(onOutOfView: () => void) {
   let active: ReturnType<typeof bindTextarea> | undefined;
 
-  /** Close on dismissal, missing ref, and composer disconnect. Safe to reuse afterward. */
   function close(): void {
     const previous = active;
     active = undefined;
@@ -86,7 +84,6 @@ function bindTextarea(
   anchor.setAttribute("aria-hidden", "true");
   anchor.style.cssText = "position:fixed;left:0;top:0;width:0;opacity:0;pointer-events:none;";
   document.body.append(mirror);
-  // Named CSS anchors must share the native popup's tree scope.
   anchorParent.append(anchor);
   overlay.bindTrigger(composerInputFocusElement(textarea));
   overlay.setReturnTarget(composerInputFocusElement(textarea));
@@ -152,12 +149,10 @@ function bindTextarea(
       lineHeight = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2;
       stylesDirty = false;
     }
-    // clientWidth excludes the native scrollbar, unlike the computed CSS width.
     mirror.style.width = `${textarea.clientWidth}px`;
     const position = Math.max(0, Math.min(start, textarea.value.length));
     const before = textarea.value.slice(0, position);
     const lineEnd = textarea.value.indexOf("\n", position);
-    // Keep the rest of this paragraph: it can move the token to the next wrapped line.
     const after = textarea.value.slice(position, lineEnd < 0 ? undefined : lineEnd) || "\u200b";
     if (prefix.data !== before) {
       prefix.data = before;

@@ -28,11 +28,31 @@ const toolOnly: Policy = {
 };
 const turnOnly = { ...toolOnly, sessionStableSourceReplyDeliveryMode: "automatic" } as const;
 
-// The visibility owner calls the mode resolver; checking both layers separately replayed
-// the same decisions. Full policies also keep typing, hooks and session stability independent.
 it.each([
   ["direct default", {}, visible],
   ["group default", { ctx: { ChatType: "group" } }, visible],
+  [
+    "internal plugin event suppresses automatic delivery for this turn only",
+    {
+      ctx: {
+        ...webchat,
+        InputProvenance: {
+          kind: "internal_system",
+          sourceTool: "plugin",
+          internalPluginId: "fixture",
+        },
+      },
+    },
+    {
+      ...visible,
+      suppressAutomaticSourceDelivery: true,
+      suppressDelivery: true,
+      suppressHookUserDelivery: true,
+      suppressHookReplyLifecycle: true,
+      suppressTyping: true,
+      deliverySuppressionReason: "internal plugin event",
+    },
+  ],
   [
     "progress refresh is silent without changing the session",
     {
@@ -167,7 +187,6 @@ it.each([
   ],
   ["tool-only group", { cfg: toolReplies, ctx: { ChatType: "group" } }, toolOnly],
 
-  // Sender-scoped availability must not split the CLI binding hash from synthetic turns.
   [
     "sender-scoped message denial",
     { cfg: toolReplies, messageToolAvailable: false, sessionStableMessageToolAvailable: true },

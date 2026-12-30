@@ -186,7 +186,6 @@ describe("requester call delivery", () => {
     await speech(manager, call, "user", "Hello", "caller", startedAt + 10);
     expect(messages).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1000);
-    // The batch position is persisted before sending, so the send follows a store write.
     await vi.waitFor(() => expect(messages).toHaveLength(1));
     expect(messages[0]?.text.split("\n").slice(1).join("\n")).toBe(
       "Callee: Hello\nAssistant: Can you visit Friday?",

@@ -5,7 +5,6 @@ export function applyBuzzDirectoryQueryAndLimit(
   entries: ChannelDirectoryEntry[],
   params: { query?: string | null; limit?: number | null },
 ): ChannelDirectoryEntry[] {
-  // Canonical forms compare equal here; entries keep their original spelling.
   const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
   const limit = params.limit != null && params.limit > 0 ? Math.floor(params.limit) : undefined;
   const result: ChannelDirectoryEntry[] = [];

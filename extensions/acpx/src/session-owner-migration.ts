@@ -37,8 +37,8 @@ function openStateDirectoryMarker(input: StateDirectoryInput) {
   });
 }
 
-async function directoryEntries(directory: string): Promise<string[]> {
-  return fs.readdir(directory).catch((error: unknown) => {
+async function directoryContents(directory: string) {
+  return fs.readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
     if (asObjectRecord(error)?.code === "ENOENT") {
       return [];
     }
@@ -53,25 +53,40 @@ function legacyStateDirectory(input: StateDirectoryInput): string | undefined {
     : path.resolve(input.workspaceDir?.trim() || process.cwd(), "state");
 }
 
-async function hasLegacyState(input: StateDirectoryInput): Promise<boolean> {
-  const source = legacyStateDirectory(input);
-  return Boolean(
-    source &&
-    source !== input.stateDir &&
-    (await directoryEntries(input.stateDir)).length === 0 &&
-    (await hasSessionData(source)),
-  );
+async function inspectSessionDirectory(directory: string) {
+  const root = await directoryContents(directory);
+  const names: string[] = [];
+  if (!root.some((entry) => entry.name === "sessions" && entry.isDirectory())) {
+    return { names, exclusive: false };
+  }
+  const files = await directoryContents(path.join(directory, "sessions"));
+  const records = files.filter((entry) => entry.isFile() && entry.name.endsWith(".json"));
+  if (!records.length) {
+    return { names, exclusive: false };
+  }
+  const { createFileSessionStore } = await import("acpx/runtime");
+  const store = createFileSessionStore({ stateDir: directory });
+  for (const { name } of records) {
+    let id: string;
+    try {
+      id = decodeURIComponent(name.slice(0, -5));
+    } catch {
+      continue;
+    }
+    if (`${encodeURIComponent(id)}.json` === name && (await store.load(id))) {
+      names.push(name);
+    }
+  }
+  return { names, exclusive: root.length === 1 && names.length === files.length };
 }
 
-async function hasSessionData(directory: string): Promise<boolean> {
-  return (await directoryEntries(path.join(directory, "sessions"))).some((name) =>
-    name.endsWith(".json"),
-  );
-}
-
-/** Startup and offline Doctor share this one-time relocation of the former default. */
 export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
-  const result: { stateDir: string; changes: string[]; warnings: string[] } = {
+  const result: {
+    stateDir: string;
+    changes: string[];
+    warnings: string[];
+    sessionNames?: string[];
+  } = {
     stateDir: input.stateDir,
     changes: [],
     warnings: [],
@@ -88,14 +103,17 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
     if (previous?.destination === input.stateDir && previous.completed) {
       return result;
     }
-    const destinationEmpty = (await directoryEntries(input.stateDir)).length === 0;
-    if (destinationEmpty) {
-      // An unreadable legacy directory still needs the documented override, not an empty store.
+    if (previous?.destination === source && previous.completed) {
       legacyFallback = true;
-      legacyFallback = await hasSessionData(source);
+      const { names } = await inspectSessionDirectory(source);
+      return names.length ? { ...result, stateDir: source, sessionNames: names } : result;
     }
-    if (previous?.destination === input.stateDir) {
-      if (await hasSessionData(input.stateDir)) {
+    const destinationEmpty = (await directoryContents(input.stateDir)).length === 0;
+    if (!destinationEmpty) {
+      if (previous?.destination !== input.stateDir) {
+        return result;
+      }
+      if ((await inspectSessionDirectory(input.stateDir)).names.length) {
         published = true;
         await marker.register(
           "workspace-state-v1",
@@ -103,21 +121,22 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
           { assertCurrent: input.assertCurrent },
         );
         result.changes.push(`Completed ACPX session state adoption at ${input.stateDir}.`);
-        if ((await directoryEntries(source)).length > 0) {
+        if ((await directoryContents(source)).length > 0) {
           result.warnings.push(
-            `ACPX uses ${input.stateDir}; a legacy copy remains at ${source}. Verify the migrated sessions before removing that copy.`,
+            `ACPX uses ${input.stateDir}. Files remain at ${source}; do not remove unrelated workspace data.`,
           );
         }
         return result;
       }
-      if (!destinationEmpty) {
-        legacyFallback = true;
-        legacyFallback = await hasSessionData(source);
-        throw new Error("Destination became occupied before ACPX state adoption completed");
-      }
     }
-    if (!destinationEmpty || !legacyFallback) {
+    legacyFallback = true;
+    const { names, exclusive } = await inspectSessionDirectory(source);
+    legacyFallback = names.length > 0;
+    if (!legacyFallback) {
       return result;
+    }
+    if (!destinationEmpty) {
+      throw new Error("Destination became occupied before ACPX state adoption completed");
     }
     if (
       !(await fs.lstat(source)).isDirectory() ||
@@ -125,21 +144,33 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
     ) {
       throw new Error("Legacy state must be a directory outside the new state directory");
     }
+    if (!exclusive) {
+      await marker.register(
+        "workspace-state-v1",
+        { destination: source, completed: true },
+        { assertCurrent: input.assertCurrent },
+      );
+      result.changes.push(
+        `Keeping ACPX sessions at ${source}: the directory also contains unrecognized files. Nothing was moved.`,
+      );
+      return { ...result, stateDir: source, sessionNames: names };
+    }
     input.assertCurrent?.();
-    await fs.mkdir(path.dirname(input.stateDir), { recursive: true });
     await marker.register(
       "workspace-state-v1",
       { destination: input.stateDir, completed: false },
       { assertCurrent: input.assertCurrent },
     );
+    await fs.mkdir(input.stateDir, { recursive: true });
     await movePathWithCopyFallback({
-      from: source,
-      to: input.stateDir,
+      from: path.join(source, "sessions"),
+      to: path.join(input.stateDir, "sessions"),
       assertBeforeMutation: input.assertCurrent,
       onDestinationPublished() {
         published = true;
       },
     });
+    await fs.rmdir(source);
     result.changes.push(`Migrated ACPX session state from ${source} to ${input.stateDir}.`);
     await marker.register(
       "workspace-state-v1",
@@ -149,7 +180,6 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
       },
     );
   } catch (error) {
-    // Once published, the destination owns the complete copy even if source cleanup fails.
     result.stateDir = !published && legacyFallback ? source : input.stateDir;
     result.warnings.push(
       published
@@ -192,8 +222,9 @@ function sessionDirectory(
 async function legacyRecords(
   input: MigrationInput,
   directory = sessionDirectory(input),
+  retainedNames?: string[],
 ): Promise<{ directory: string; ids: string[] }> {
-  const names = await directoryEntries(directory);
+  const names = retainedNames ?? (await directoryContents(directory)).map((entry) => entry.name);
   const ids = names
     .filter((name) => name.endsWith(".json"))
     .map((name) => decodeURIComponent(name.slice(0, -5)))
@@ -201,14 +232,12 @@ async function legacyRecords(
   if (ids.length === 0) {
     return { directory, ids };
   }
-  // Only legacy records need resource naming; empty directories must not load its runtime graph.
   const { resolveAcpxSessionResource } = await import("./session-resource.js");
   const evidence = await input.context.inspectAcpSessionClaims?.();
   const { decodeAcpxRuntimeHandleState } = await import("acpx/runtime");
   return {
     directory,
     ids: ids
-      // Already-owned records are identified by canonical claims, never a prefix.
       .filter(
         (id) =>
           !evidence?.claims.some((claim) => {
@@ -318,8 +347,6 @@ async function migrateRecord(
   const { resolveAcpxSessionResource } = await import("./session-resource.js");
   const { createFileSessionStore, decodeAcpxRuntimeHandleState, encodeAcpxRuntimeHandleState } =
     await import("acpx/runtime");
-  // A roster match alone is never ownership evidence. Canonical metadata and its current
-  // entry binding must claim this exact locator and all available upstream identifiers.
   const candidates = claims.filter((claim) =>
     matchesClaimRecord(
       claim,
@@ -338,8 +365,6 @@ async function migrateRecord(
   if (oneshot !== (raw.name !== oldId)) {
     throw new Error("current claim and backend record mode disagree");
   }
-  // A preceding source repair can make its published destination current during
-  // this pass. Its matching claim was verified above; never archive that resource.
   if (!oneshot && oldId === resource) {
     return;
   }
@@ -379,8 +404,6 @@ async function migrateRecord(
   if (!source) {
     throw new Error("pinned ACPX reader rejected the source record");
   }
-  // ACPX requires the filename to match the record ID. A private store on the
-  // same filesystem validates the real locator before atomic publication.
   const temporaryDirectory = await fs.mkdtemp(path.join(directory, ".openclaw-owner-"));
   const temporarySessions = path.join(temporaryDirectory, "sessions");
   const temporaryPath = recordPath(temporarySessions, recordId);
@@ -424,8 +447,6 @@ async function migrateRecord(
     ) {
       throw new Error("destination conflicts; no files were overwritten");
     }
-    // The source remains the recovery record until both file publication and canonical
-    // metadata verification finish. Link publishes atomically without overwriting.
     if (existing === undefined) {
       await fs.link(temporaryPath, destinationPath);
     }
@@ -480,8 +501,6 @@ async function migrateRecord(
     changes.push(
       `Migrated ACP backend history for ${claim.agentId}/${claim.sessionKey} to its owner-qualified resource.`,
     );
-    // Oneshot IDs are unique physical history locators. Keep their bytes and ID;
-    // only the canonical handle and future ensures adopt the owner-qualified name.
     if (!oneshot) {
       await archiveLegacyStateSource({
         filePath: sourcePath,
@@ -511,6 +530,8 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
     ].map((directory) => ({ path: directory, kind: "directory" as const }));
   },
   async detectLegacyState(input) {
+    let retainedDirectory: string | undefined;
+    let retainedNames: string[] | undefined;
     try {
       const directoryInput = stateDirectoryInput(input);
       const source = legacyStateDirectory(directoryInput);
@@ -518,13 +539,23 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
         ? await openStateDirectoryMarker(directoryInput).lookup("workspace-state-v1")
         : undefined;
       const matchingMarker = marker?.destination === directoryInput.stateDir;
-      if (
+      if (source && marker?.destination === source && marker.completed) {
+        const { names } = await inspectSessionDirectory(source);
+        if (names.length) {
+          retainedDirectory = path.join(source, "sessions");
+          retainedNames = names;
+        }
+      } else if (
         !(matchingMarker && marker.completed) &&
-        ((matchingMarker && !marker.completed) || (await hasLegacyState(directoryInput)))
+        ((matchingMarker && !marker.completed) ||
+          (source &&
+            source !== directoryInput.stateDir &&
+            !(await directoryContents(directoryInput.stateDir)).length &&
+            (await inspectSessionDirectory(source)).names.length > 0))
       ) {
         return {
           preview: [
-            "ACPX session state in <workspace>/state will be migrated automatically to the OpenClaw state directory.",
+            "ACPX will migrate sessions from <workspace>/state only if it contains nothing else.",
           ],
         };
       }
@@ -535,7 +566,7 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
         ],
       };
     }
-    const { ids } = await legacyRecords(input);
+    const { ids } = await legacyRecords(input, retainedDirectory, retainedNames);
     return ids.length
       ? {
           preview: [
@@ -545,7 +576,7 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
       : null;
   },
   async migrateLegacyState(input) {
-    const { stateDir, changes, warnings } = await adoptAcpxStateDirectory(
+    const { stateDir, changes, warnings, sessionNames } = await adoptAcpxStateDirectory(
       stateDirectoryInput(input),
     );
     if (warnings.length) {
@@ -557,7 +588,11 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
         warnings: ["ACP owner repair requires current offline Doctor maintenance authority."],
       };
     }
-    const { directory, ids } = await legacyRecords(input, path.join(stateDir, "sessions"));
+    const { directory, ids } = await legacyRecords(
+      input,
+      path.join(stateDir, "sessions"),
+      sessionNames,
+    );
     const evidence = await input.context.inspectAcpSessionClaims();
     if (evidence.incomplete.length) {
       return {

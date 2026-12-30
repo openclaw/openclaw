@@ -9,7 +9,6 @@ import {
 } from "./user-profile-identity.read.js";
 import type { UserProfileDisplay } from "./user-profiles.types.js";
 
-/** Native readers serve workers and the deprecated synchronous SDK factories only. */
 export function getUserProfileDisplaysNative(
   profileIds: readonly string[],
   options: OpenClawStateDatabaseOptions = {},
@@ -29,7 +28,6 @@ export function getUserProfileDisplaysNative(
   );
 }
 
-/** The sharing worker resolves aliases on a participant miss. */
 export function readUserProfileAliasesNative(
   profileId: string,
   options: OpenClawStateDatabaseOptions = {},

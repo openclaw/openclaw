@@ -1,6 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pathForTerminalSession } from "../../app-route-paths.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
@@ -9,6 +10,7 @@ import {
 import { startCatalogSessionInTerminal } from "../../lib/sessions/catalog-terminal.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { createManagedWorktree } from "../../lib/worktrees/create-worktree.ts";
+import { foldPastedTextAttachments } from "../chat/pasted-text-card.ts";
 import { buildLocalUserMessage } from "../chat/user-message-content.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 import type { DraftSubmissionSnapshot } from "./draft-submission-contract.ts";
@@ -31,12 +33,12 @@ export function readNewSessionTerminalStartAccess(
       });
 }
 
-/** Native startup shares draft custody, but never falls through to chat creation. */
 export async function submitDraftInTerminal(options: {
   snapshot: DraftSubmissionSnapshot;
   place: DraftPlaceState;
   flow: {
     readonly message: string;
+    readonly attachmentDraft: { readonly attachments: readonly ChatAttachment[] };
     canSubmit(): boolean;
     noteBlockedSubmitAttempt(): void;
     setError(message: string): void;
@@ -59,7 +61,10 @@ export async function submitDraftInTerminal(options: {
     return;
   }
   const submission = options.capture(client);
-  const initialMessage = flow.message.trim();
+  const initialMessage = foldPastedTextAttachments(
+    flow.message,
+    flow.attachmentDraft.attachments,
+  ).text.trim();
   const terminalInput = {
     hostId: place.terminalHostId,
     cwd: place.folder.trim() || (place.terminalOnNode ? "" : place.workspacePath()),
@@ -124,9 +129,4 @@ export async function submitDraftInTerminal(options: {
   }
 }
 
-export type NewSessionTerminalHostOptions = {
-  hosts: Array<{ hostId: string; label: string }> | undefined;
-  hostId: string;
-  submitting: boolean;
-  onSelect: (hostId: string) => void;
-};
+export type NewSessionTerminalHost = { hostId: string; label: string };

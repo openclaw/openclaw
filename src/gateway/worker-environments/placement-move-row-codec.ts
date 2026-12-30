@@ -148,7 +148,6 @@ export function workerPlacementMoveFromRow(row: MoveRow): WorkerPlacementMoveInt
   };
 }
 
-/** Display reads tolerate the shipped additive columns without mutating their source. */
 export function readWorkerPlacementMovesReadOnly(
   db: EngineConnection,
   sessionIds: readonly string[],

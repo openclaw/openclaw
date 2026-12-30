@@ -2,12 +2,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { recordChannelBotPairLoopAndCheckSuppression } from "openclaw/plugin-sdk/channel-inbound";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
-import { beforeEach, expect, it, vi } from "vitest";
+import type * as RoutingModule from "openclaw/plugin-sdk/routing";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useIngressFixtureCleanup } from "../../test-support/ingress-fixture-cleanup.test-support.js";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import { GoogleChatApiError } from "./api.js";
@@ -136,6 +136,59 @@ function createHarness() {
   return { buildContext, core, runTurn, saveMediaBuffer, dispatch };
 }
 
+type GoogleChatIngressQueue = ReturnType<
+  typeof createChannelIngressQueueForTests<{ version: 1; rawEvent: string }>
+>;
+type GoogleChatIngressMonitor = ReturnType<typeof createGoogleChatIngressMonitor>;
+
+async function withIngressQueue(
+  options: Parameters<typeof createGoogleChatIngressMonitor>[0],
+  run: (
+    ingress: GoogleChatIngressMonitor,
+    queue: GoogleChatIngressQueue,
+    stateDir: string,
+  ) => Promise<void>,
+): Promise<void> {
+  const created = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-googlechat-media-"));
+  const stateDir = await fs.realpath(created);
+  const errors: unknown[] = [];
+  let ingress: GoogleChatIngressMonitor | undefined;
+  try {
+    const queue = createChannelIngressQueueForTests<{ version: 1; rawEvent: string }>({
+      channelId: "googlechat",
+      accountId: options.accountId,
+      stateDir,
+    });
+    runtimeMocks.openChannelIngressQueue.mockReturnValue(queue);
+    ingress = createGoogleChatIngressMonitor(options);
+    ingress.start();
+    await run(ingress, queue, stateDir);
+  } catch (error) {
+    errors.push(error);
+  }
+  if (ingress) {
+    try {
+      await ingress.stop();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  try {
+    await sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+      path.join(stateDir, "state", "openclaw.sqlite"),
+    );
+    await fs.rm(stateDir, { recursive: true, force: true });
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1 && errors[0] instanceof Error) {
+    throw errors[0];
+  }
+  if (errors.length > 0) {
+    throw new AggregateError(errors, "Google Chat media fixture cleanup failed");
+  }
+}
+
 function readGoogleChatTestIngest(runTurn: ReturnType<typeof vi.fn>) {
   const runArg = runTurn.mock.calls[0]?.[0] as
     | { adapter?: { ingest?: () => TestIngest } }
@@ -184,6 +237,111 @@ function attachment(name: string, contentType = "application/pdf", contentName?:
 function messageFields(body: string) {
   return { body, bodyForAgent: body, rawBody: body, commandBody: body };
 }
+
+it.each([
+  {
+    name: "a Format-menu hyperlink",
+    text: "Please inspect Moon Jelly Manual.",
+    formattedText: "Please inspect <https://example.invalid/moon-jelly|Moon Jelly Manual>.",
+    expectedRaw: "Please inspect Moon Jelly Manual.",
+    expectedAgent:
+      "Please inspect Moon Jelly Manual.\n\n<https://example.invalid/moon-jelly|Moon Jelly Manual>",
+  },
+  {
+    name: "hyperlinks after removing the app mention",
+    text: "@App compare Manual and Manual",
+    argumentText: " compare Manual and Manual ",
+    formattedText:
+      "<users/app> compare <https://example.invalid/first|Manual> and <https://example.invalid/second|Manual>",
+    expectedRaw: "compare Manual and Manual",
+    expectedAgent:
+      "compare Manual and Manual\n\n<https://example.invalid/first|Manual>\n<https://example.invalid/second|Manual>",
+  },
+  {
+    name: "hyperlink metadata without changing command arguments",
+    text: "@App /compact consult Moon Jelly Manual",
+    argumentText: " /compact consult Moon Jelly Manual ",
+    formattedText:
+      "<users/app> /compact consult <https://example.invalid/moon-jelly|Moon Jelly Manual>",
+    expectedRaw: "/compact consult Moon Jelly Manual",
+    expectedAgent:
+      "/compact consult Moon Jelly Manual\n\n<https://example.invalid/moon-jelly|Moon Jelly Manual>",
+  },
+  {
+    name: "plain text without formattedText",
+    text: "  ordinary text  ",
+    expectedRaw: "ordinary text",
+    expectedAgent: "ordinary text",
+  },
+  {
+    name: "mention-stripped text without hyperlinks",
+    text: "@App hello",
+    argumentText: " hello ",
+    formattedText: "<users/app> *hello*",
+    expectedRaw: "hello",
+    expectedAgent: "hello",
+  },
+  {
+    name: "a plain URL with native auto-link formatting",
+    text: "See https://example.invalid/moon-jelly",
+    formattedText: "See <https://example.invalid/moon-jelly>",
+    expectedRaw: "See https://example.invalid/moon-jelly",
+    expectedAgent: "See https://example.invalid/moon-jelly",
+  },
+  {
+    name: "link markup already present in the selected text",
+    text: "See <https://example.invalid/moon-jelly|Manual>",
+    formattedText: "See <https://example.invalid/moon-jelly|Manual>",
+    expectedRaw: "See <https://example.invalid/moon-jelly|Manual>",
+    expectedAgent: "See <https://example.invalid/moon-jelly|Manual>",
+  },
+])("preserves inbound text for $name", async (fixture) => {
+  const { buildContext, dispatch, runTurn } = createHarness();
+  const message = {
+    name: "spaces/fixture/messages/links",
+    sender: { name: "users/fixture", type: "HUMAN" },
+    text: fixture.text,
+    argumentText: fixture.argumentText,
+    formattedText: fixture.formattedText,
+  };
+  await dispatch({
+    type: "MESSAGE",
+    space: { name: "spaces/fixture", spaceType: "DIRECT_MESSAGE" },
+    message,
+  });
+
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      message: {
+        body: fixture.expectedAgent,
+        bodyForAgent: fixture.expectedAgent,
+        rawBody: fixture.expectedRaw,
+        commandBody: fixture.expectedRaw,
+      },
+    }),
+  );
+  expect(readGoogleChatTestIngest(runTurn)).toMatchObject({
+    rawText: fixture.expectedRaw,
+    textForAgent: fixture.expectedAgent,
+    textForCommands: fixture.expectedRaw,
+  });
+  expect(accessMocks.applyGoogleChatInboundAccessPolicy).toHaveBeenCalledWith(
+    expect.objectContaining({ rawBody: fixture.expectedRaw }),
+  );
+});
+
+it("keeps an explicitly empty argumentText from becoming a turn via formattedText", async () => {
+  const { dispatch, runTurn } = createHarness();
+  const message = {
+    name: "spaces/fixture/messages/empty",
+    sender: { name: "users/fixture", type: "HUMAN" },
+    text: "@App",
+    argumentText: "",
+    formattedText: "<users/app>",
+  };
+  await dispatch({ type: "MESSAGE", space: { name: "spaces/fixture", type: "DM" }, message });
+  expect(runTurn).not.toHaveBeenCalled();
+});
 
 it("suppresses bot loops before creating typing messages", async () => {
   const eventTimeMs = Date.parse("2026-03-22T00:00:00.000Z");
@@ -391,13 +549,6 @@ it.each([
 ])(
   "adopts a $failure attachment so the next message in its durable lane can run",
   async ({ error, notice, failure }) => {
-    const created = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-googlechat-media-"));
-    const stateDir = await fs.realpath(created);
-    const queue = createChannelIngressQueueForTests<{ version: 1; rawEvent: string }>({
-      channelId: "googlechat",
-      accountId: "work",
-      stateDir,
-    });
     const { buildContext, dispatch, runTurn } = createHarness();
     const runtime = createRuntimeSpies();
     const receivedBodies: string[] = [];
@@ -416,13 +567,6 @@ it.each([
         await params.turnAdoptionLifecycle?.onAdopted();
       },
     );
-    runtimeMocks.openChannelIngressQueue.mockReturnValue(queue);
-    const ingress = createGoogleChatIngressMonitor({
-      accountId: googleChatMediaTestAccount.accountId,
-      runtime,
-      dispatch: (event, turnAdoptionLifecycle) =>
-        dispatch(event, { runtime, turnAdoptionLifecycle }),
-    });
     const first = makeEvent({
       id: failure,
       text: "first caption",
@@ -430,26 +574,29 @@ it.each([
     });
     const second = makeEvent({ id: "follow-up", text: "next message" });
 
-    ingress.start();
-    try {
-      await ingress.receive(first);
-      await ingress.waitForIdle();
-      await ingress.receive(second);
-      await ingress.waitForIdle();
+    await withIngressQueue(
+      {
+        accountId: googleChatMediaTestAccount.accountId,
+        runtime,
+        dispatch: (event, turnAdoptionLifecycle) =>
+          dispatch(event, { runtime, turnAdoptionLifecycle }),
+      },
+      async (ingress, queue) => {
+        await ingress.receive(first);
+        await ingress.waitForIdle();
+        await ingress.receive(second);
+        await ingress.waitForIdle();
 
-      expect(receivedBodies).toEqual([`first caption\n\n${notice}`, "next message"]);
-      expect(receivedMedia[0]).toEqual([
-        expect.objectContaining({ path: "/tmp/googlechat-first.png", contentType: "image/png" }),
-        expect.objectContaining({ contentType: "application/pdf" }),
-      ]);
-      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(notice));
-      expect(await queue.listPending({ limit: "all" })).toEqual([]);
-      expect(await queue.listClaims()).toEqual([]);
-    } finally {
-      await ingress.stop();
-      closeOpenClawStateDatabaseForTest();
-      await fs.rm(stateDir, { recursive: true, force: true });
-    }
+        expect(receivedBodies).toEqual([`first caption\n\n${notice}`, "next message"]);
+        expect(receivedMedia[0]).toEqual([
+          expect.objectContaining({ path: "/tmp/googlechat-first.png", contentType: "image/png" }),
+          expect.objectContaining({ contentType: "application/pdf" }),
+        ]);
+        expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(notice));
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+        expect(await queue.listClaims()).toEqual([]);
+      },
+    );
   },
 );
 
@@ -510,6 +657,62 @@ it("forwards bot sender status to the inbound context when allowBots is true", a
   );
 });
 
+it.each([
+  {
+    name: "a DM to the agent bound to its sender",
+    space: { name: "spaces/guestDm", type: "DM" },
+    sender: "users/222",
+    expected: { agentId: "guest", sessionKey: "agent:guest:main" },
+  },
+  {
+    name: "a DM to the agent bound to its space ahead of the sender's",
+    space: { name: "spaces/roomDm", type: "DM" },
+    sender: "users/222",
+    expected: { agentId: "room", sessionKey: "agent:room:main" },
+  },
+  {
+    name: "another sender's DM to the channel-wide agent",
+    space: { name: "spaces/otherDm", type: "DM" },
+    sender: "users/333",
+    expected: { agentId: "main", sessionKey: "agent:main:main" },
+  },
+  {
+    name: "a space message past its sender's direct binding",
+    space: { name: "spaces/team", type: "ROOM" },
+    sender: "users/222",
+    expected: { agentId: "main", sessionKey: "agent:main:googlechat:group:spaces/team" },
+  },
+])("routes $name", async ({ space, sender, expected }) => {
+  const { resolveAgentRoute } = await vi.importActual<typeof RoutingModule>(
+    "openclaw/plugin-sdk/routing",
+  );
+  inboundMocks.resolveAgentRoute.mockImplementation(resolveAgentRoute);
+  const { buildContext, dispatch } = createHarness();
+  const match = { channel: "googlechat", accountId: "*" };
+  await dispatch(
+    { id: "bound", text: "hello", space, sender: { name: sender, type: "HUMAN" } },
+    {
+      config: {
+        agents: { ownership: "explicit", entries: { main: {}, guest: {}, room: {} } },
+        bindings: [
+          { agentId: "guest", match: { ...match, peer: { kind: "direct", id: "users/222" } } },
+          { agentId: "room", match: { ...match, peer: { kind: "direct", id: "spaces/roomDm" } } },
+          { agentId: "main", match },
+        ],
+      },
+    },
+  );
+
+  expect(buildContext).toHaveBeenCalledWith(
+    expect.objectContaining({
+      route: expect.objectContaining({
+        agentId: expected.agentId,
+        routeSessionKey: expected.sessionKey,
+      }),
+    }),
+  );
+});
+
 it("drops invalid event timestamps from inbound runtime payloads", async () => {
   const { buildContext, dispatch, runTurn } = createHarness();
   const account = makeAccount({ typingIndicator: "message" });
@@ -526,4 +729,58 @@ it("drops invalid event timestamps from inbound runtime payloads", async () => {
   expect(inboundMocks.buildEnvelope).toHaveBeenCalledWith(noTimestamp);
   expect(buildContext).toHaveBeenCalledWith(noTimestamp);
   expect(readGoogleChatTestIngest(runTurn)?.timestamp).toBeUndefined();
+});
+
+describe("Google Chat media fixture cleanup", () => {
+  const observeFixture = useIngressFixtureCleanup();
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function receiveBeforeCleanup(fail: boolean) {
+    const { dispatch, runTurn, saveMediaBuffer } = createHarness();
+    const runtime = createRuntimeSpies();
+    apiMocks.downloadGoogleChatMedia.mockResolvedValueOnce({
+      buffer: Buffer.from("image"),
+      contentType: "image/png",
+    });
+    runTurn.mockImplementation(
+      async (params: { turnAdoptionLifecycle?: GoogleChatIngressLifecycle }) => {
+        await params.turnAdoptionLifecycle?.onAdopted();
+      },
+    );
+    await withIngressQueue(
+      {
+        accountId: googleChatMediaTestAccount.accountId,
+        runtime,
+        dispatch: (event, turnAdoptionLifecycle) =>
+          dispatch(event, { runtime, turnAdoptionLifecycle }),
+      },
+      async (ingress, _queue, stateDir) => {
+        const observation = observeFixture(stateDir);
+        const stop = ingress.stop;
+        vi.spyOn(ingress, "stop").mockImplementation(async () => {
+          await stop();
+          observation.stopped();
+        });
+        await ingress.receive(
+          makeEvent({
+            id: "cleanup",
+            text: "fixture media",
+            attachments: [attachment("cleanup", "image/png")],
+          }),
+        );
+        await ingress.waitForIdle();
+        expect(saveMediaBuffer).toHaveBeenCalledOnce();
+        await observation.finish(
+          fail ? new Error("deliberate media fixture test failure") : undefined,
+        );
+      },
+    );
+  }
+
+  it("closes its database before removing a successful fixture", () => receiveBeforeCleanup(false));
+  it.fails("closes its database before removing a failed fixture", () =>
+    receiveBeforeCleanup(true));
 });

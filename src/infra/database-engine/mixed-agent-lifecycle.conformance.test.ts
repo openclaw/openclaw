@@ -8,11 +8,12 @@ import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { appendExpectedSessionTranscriptTurn } from "../../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { purgeDeletedAgentSessionEntries } from "../../config/sessions/session-agent-purge.js";
 import { createNativeBindingFixture } from "../../config/sessions/session-native-binding.test-support.js";
 import { assertPluginStatePublicationSettled } from "../../plugin-state/plugin-state-publication.js";
 import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
-import { readActiveOpenClawAgentDatabaseLeasesInDatabase } from "../../state/openclaw-agent-db-lease-inspection.js";
+import { readAgentDatabaseLeases } from "../../state/openclaw-agent-db-lease-rows.js";
 import { assertNoOpenClawAgentDatabaseLeases } from "../../state/openclaw-agent-db-lease.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
 import { drainAgentDatabaseResources } from "../../state/openclaw-agent-db-resources.js";
@@ -23,6 +24,19 @@ import {
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  registerDiagnosticExporterListener,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticExporterPrivateData,
+} from "../diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../diagnostic-otel-listener-provenance.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../diagnostic-trace-propagation.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
@@ -80,6 +94,90 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       }
     };
 
+    async function traceWrites(run: (sample: () => void) => Promise<void>) {
+      const enabled = areDiagnosticsEnabledForProcess();
+      setDiagnosticsEnabledForProcess(true);
+      const trace = createDiagnosticTraceContext();
+      const events: {
+        request: string;
+        owner: DiagnosticExporterPrivateData["workerDatabase"];
+        postgres: DiagnosticExporterPrivateData["postgres"];
+      }[] = [];
+      const stop = registerDiagnosticExporterListener(
+        markTrustedOtelDiagnosticListener(
+          (event, _metadata, data: DiagnosticExporterPrivateData) => {
+            if (
+              event.type === "worker.request" &&
+              event.phase === "completed" &&
+              event.trace?.traceId === trace.traceId &&
+              event.requestClass.startsWith("session.")
+            ) {
+              events.push({
+                request: event.requestClass,
+                owner: data.workerDatabase,
+                postgres: data.postgres,
+              });
+            }
+          },
+        ),
+        { include: ["worker.request"] },
+      );
+      let sampled = false;
+      const unregister = registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => (sampled ? trace : undefined),
+      });
+      try {
+        await runWithDiagnosticTraceContext(trace, () =>
+          run(() => {
+            sampled = true;
+          }),
+        );
+        await waitForDiagnosticEventsDrained();
+        return events;
+      } finally {
+        unregister();
+        stop();
+        setDiagnosticsEnabledForProcess(enabled);
+      }
+    }
+
+    it("attributes session writes to the agent store even without statement capture", async () => {
+      await captureRuntimeConfigAsyncReader()();
+      const scope = { agentId: "traced", env: env(), sessionKey: "agent:traced:main" };
+      const writes = await traceWrites(async (sample) => {
+        const write = (updatedAt: number) =>
+          upsertSessionEntryCore(scope, { sessionId: "traced-session", updatedAt });
+        await write(1);
+        sample();
+        await write(2);
+        await appendExpectedSessionTranscriptTurn(scope, {
+          expectedSessionId: "traced-session",
+          sessionFile: "synthetic-session.jsonl",
+          messages: [{ message: { role: "user", content: "test" }, shouldAppend: () => true }],
+        });
+      });
+      expect(writes.map(({ request }) => request)).toEqual([
+        "session.entry.patch.commit",
+        "session.entry.patch.commit",
+        "session.turn.prepare",
+        "session.turn.commit",
+      ]);
+      expect(writes.every(({ owner }) => owner?.engine === agentEngine)).toBe(true);
+      expect(writes[0]?.postgres).toBeUndefined();
+      if (agentEngine === "postgres") {
+        for (const { postgres } of writes.slice(1)) {
+          expect(postgres?.statements).toContainEqual(
+            expect.objectContaining({
+              store: "agent",
+              namespace: expect.stringMatching(/_agent_[0-9a-f]{16}$/),
+            }),
+          );
+        }
+      } else {
+        expect(writes.every(({ postgres }) => !postgres)).toBe(true);
+      }
+    });
+
     it("records agent leases in the selected shared owner and releases them on close", () => {
       inAdmission(() => {
         const options = { agentId: "leased", env: env() };
@@ -88,7 +186,7 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         expect(isPostgresSqlConnection(database.db)).toBe(agentEngine === "postgres");
         expect(isPostgresSqlConnection(shared.db)).toBe(stateEngine === "postgres");
         const expectLease = (pathname: string) =>
-          expect(readActiveOpenClawAgentDatabaseLeasesInDatabase(shared.db)).toEqual(
+          expect(readAgentDatabaseLeases(shared.db)).toEqual(
             expect.arrayContaining([
               expect.objectContaining({ agent_id: "leased", path: pathname }),
             ]),
@@ -151,7 +249,17 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         expect(fixture.readEntry()).toEqual(entry);
         expect(fixture.readBinding()).toMatchObject(binding!);
         interception.mockRestore();
-        await expect(fixture.remove()).resolves.toMatchObject({ deleted: true });
+        const writes = await traceWrites(async (sample) => {
+          sample();
+          await expect(fixture.remove()).resolves.toMatchObject({ deleted: true });
+        });
+        if (stateEngine === "postgres") {
+          const deletion = writes.find(
+            ({ request }) => request === "session.nativeBindings.delete",
+          );
+          expect(deletion?.owner?.engine).toBe(agentEngine);
+          expect(deletion?.postgres?.statements.some(({ store }) => store === "state")).toBe(true);
+        }
         expect(fixture.readEntry()).toBeUndefined();
         expect(fixture.readBinding()).toBeUndefined();
       });
@@ -164,7 +272,6 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       await upsertSessionEntryCore(scope, { sessionId: "retirement-before", updatedAt: 1 });
       const database = inAdmission(() => openOpenClawAgentDatabase(options));
       const shared = inAdmission(() => openOpenClawStateDatabase(options));
-      // Synchronous close revokes workers but does not join their native lease release.
       await drainAgentDatabaseResources({ path: database.path }, async () =>
         inAdmission(() => closeOpenClawAgentDatabaseByPath(database.path)),
       );
@@ -258,7 +365,6 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
               .identity.key;
             let stopWorker: (() => Promise<number>) | undefined;
             let stopped: Promise<number> | undefined;
-            // Forward with the original Worker receiver; intercept only this synthetic deletion.
             // oxlint-disable-next-line typescript/unbound-method
             const postMessage = Worker.prototype.postMessage;
             vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
@@ -296,7 +402,14 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
               }
             });
             try {
-              await expect(fixture.remove()).rejects.toMatchObject({ code: "outcome-unknown" });
+              const writes = await traceWrites(async () => {
+                await expect(fixture.remove()).rejects.toMatchObject({ code: "outcome-unknown" });
+              });
+              const deletion = writes.find(
+                ({ request }) => request === "session.nativeBindings.delete",
+              );
+              expect(deletion?.owner).toEqual({ engine: agentEngine, failed: true });
+              expect(deletion?.postgres).toBeUndefined();
               assert(stopped, "worker loss must occur at the requested real commit grant");
               await stopped;
               expect(fixture.readEntry()).toEqual(entry);

@@ -3,7 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import {
@@ -125,11 +125,11 @@ describe("externally quiesced exact capture", () => {
           let workspaceContents = "";
           await tar.t({
             file: path.join(capture.directory, "filesystem.tar.gz"),
-            onReadEntry(entry) {
+            async onEntry(entry) {
               if (entry.path.endsWith("/relative-workspace/witness.txt")) {
-                entry.on("data", (chunk) => {
-                  workspaceContents += chunk.toString();
-                });
+                for await (const chunk of entry.body) {
+                  workspaceContents += Buffer.from(chunk).toString();
+                }
               }
             },
           });

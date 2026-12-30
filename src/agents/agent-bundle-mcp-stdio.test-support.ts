@@ -11,6 +11,7 @@ type FixtureTool = {
   outputSchema?: unknown;
   execution?: { taskSupport?: "forbidden" | "optional" | "required" };
   _meta?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
 };
 
 export async function writeListToolsMcpServer(
@@ -48,7 +49,6 @@ export async function writeListToolsMcpServer(
     resourceReadJsonRpcError?: boolean;
     resourceReadResult?: ReadResourceResult;
     promptPageCursors?: Array<string | null>;
-    /** Holds resources/list and prompts/list replies until this file exists. */
     utilityListReleasePath?: string;
   },
   receiptEndpoint: string,
@@ -104,9 +104,6 @@ const firstInitialize = hangFirstInitializeMarkerPath
   ? await fs.writeFile(hangFirstInitializeMarkerPath, String(process.pid), { flag: "wx" })
       .then(() => true, () => false)
   : false;
-if (firstInitialize) {
-  log("first initialize pid " + process.pid);
-}
 if (databasePath) {
   const { DatabaseSync } = await import("node:sqlite");
   database = new DatabaseSync(databasePath);
@@ -314,8 +311,6 @@ process.on("SIGINT", shutdown);`,
   );
 }
 
-// Runtime invalidation/recovery and App expiry expose no completion promise.
-// A native tick also works while tests fake the product's RPC timers.
 export async function waitForRuntimeState(
   predicate: () => boolean | Promise<boolean>,
   description: string,

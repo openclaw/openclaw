@@ -1,44 +1,3 @@
-// Opt-in production-bundle benchmark; real delays model wire delivery, not test synchronization.
-// --cpu-profile: source-mapped reload/live/streaming tables and per-run/median cpu-profile.json.
-// --coverage: separate --untraced run without CPU profiling; retains thread CPU metrics.
-// --thread-cpu-time excludes renderer descheduling from CDP duration metrics.
-// Traces report coarse V8 module parse/compile CPU, not exhaustive compiler CPU.
-// javaScriptResources includes completed modulepreloads absent from V8 coverage.
-// --cpu-profile-compare <baseline cpu-profile.json>: profile and diff against that report.
-// --selector-stats: ranked boot CSS selectors (instrumentation overhead included).
-// --viewport desktop|mobile|1720x1180: default desktop, phone, or warm-reload proof size.
-// --allocations --untraced --live-events: collected-object renderer bytes per event.
-// --streaming-allocations: sampled allocation bytes including collected objects during deltas.
-// --streaming-content tool-code grows an expanded tool card and code fence together.
-// --streaming-panes 2 streams independent sessions in the native split layout.
-// Sampling inflates timings: never compare profiled runs with unprofiled runs.
-// --session-event-duration-ms 135000 --session-event-ancestor-refs extends the native churn.
-// Pair built bundles with --fixture-now-ms and --live-start-at-ms (one run per process).
-// OPENCLAW_CONTROL_UI_BUILD_ID supplies the matching identity outside a Git checkout.
-// --gateway-url uses real Gateway HTTP serving with synthetic bootstrap/RPC fixtures.
-// --gateway-http serves paired bundles, including layout cells, through the Gateway HTTP owner.
-// --first-load skips warm-up and clears client state; external Gateway URL runs stay single-sample.
-// --skip-long-session-heap-snapshots separates timing from heap-profiler conditioning.
-// --long-session-scroll-cycles 3 records post-GC memory after repeated full traversals.
-// --sidebar-persistent-children keeps expanded rows outside root windows for staggered handoff proof.
-// --boot-route chat|new|sessions|settings selects the measured reload destination.
-// --layout-matrix covers routes, themes, viewports and cold/warm reloads; --runs is per bundle/cell.
-// Repeat --layout-cell mobile:light:chat:cold to isolate cells with their matrix setup intact.
-// --sidebar-presentation adds badges/avatars; --sidebar-presentation-probe records visible waves.
-// --warm-reload-perf-probe defaults to timing without continuous geometry or visual proof.
-// --visual-proofs retains geometry, backtracking and compositor captures.
-// --prime-reloads 0 diagnoses the first return; eligible paint-holding captures default to one.
-// --late-row-facts covers titled links, native/ticketed thumbnails, archive notice and avatars.
-// --critical-path captures usable-screen readiness and first Sessions/Settings/Cron/Agents visits.
-// Repeat --critical-path-route to narrow/order visits; HTTP throttling and RPC latency are separate.
-// --critical-path-intent-ms 150 includes hover/focus prefetch before route activation.
-// --settings-core-schema replays the server's core config schema, prepared before sampling.
-// Paint/CLS and static-shell geometry are recorded in presentation; --filmstrip-only saves frames.
-// --active-transcript-two-round appends new turns, then completes the pending tool after commit.
-// --transcript-witness distinguishes native saved/live text paint in warm Chat reloads.
-// --transcript-witness-hold also holds startup for saved paint: correctness only, never timing.
-// --details-processes observes populated warm Details with one synthetic running process.
-// --details-subagent-activity observes warm Details with one ordinary settled child session.
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -50,7 +9,6 @@ import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { buildSandboxHostPath } from "../src/agents/sandbox-host.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../src/gateway/control-ui-bootstrap-contract.ts";
 import { captureSessionRowGeneration } from "../src/gateway/session-row-identity.js";
-import { shareSidebarSessionRows } from "../src/gateway/session-row-presentation.js";
 import { normalizeControlUiBuildInfo } from "../ui/src/build-info-normalizers.ts";
 import { isChatHistoryState } from "../ui/src/lib/protocol-validators.generated/history-state.js";
 import { createColdLoadProbeInitScript } from "../ui/src/test-helpers/control-ui-cold-load-probes.ts";
@@ -476,7 +434,6 @@ const cpuProfile = values["cpu-profile"] || Boolean(values["cpu-profile-compare"
 const performanceTimeDomain = values["thread-cpu-time"] ? "threadTicks" : "timeTicks";
 const allocations = values.allocations;
 const traced = !values.untraced && !values["filmstrip-only"];
-// Coverage and CPU sampling use separate CDP sessions with isolate-global coverage state.
 if (values.coverage && (traced || cpuProfile)) {
   throw new Error(
     "coverage requires --untraced without --cpu-profile or --cpu-profile-compare; run CPU sampling separately",
@@ -512,7 +469,6 @@ if (
     "long-session-trace requires long-session + untraced without CPU or filmstrip capture",
   );
 }
-// Keep startup and streaming untraced so their overhead cannot warm the scroll path.
 const captureLongSessionTrace = captureTrace || values["long-session-trace"];
 const colorScheme = values["color-scheme"];
 if (colorScheme !== undefined && colorScheme !== "light" && colorScheme !== "dark") {
@@ -622,7 +578,6 @@ if (
     "transcript-witness requires warm Chat without a layout matrix; hold requires transcript-witness without critical-path navigation",
   );
 }
-// Cold New has no Chat owner to complete registration, so omit the unused WeakMap shim.
 const captureOwnerRegistration = !values["no-owner-probes"] && (!firstLoad || bootRoute !== "new");
 const ownerProbes =
   captureOwnerRegistration && !cpuProfile && !allocations && !values["session-event-churn"];
@@ -892,7 +847,6 @@ const timingCapture =
   !interactiveCapture;
 const paneChromeRequested =
   values["pane-chrome-probe"] || values["details-processes"] || values["details-subagent-activity"];
-// Paint-holding rejects comparison bundles above, so each prime warms the only bundle.
 const primeEligible =
   values["paint-holding"] && !layoutCells.length && bootRoute === "chat" && !interactiveCapture;
 const primeReloads = Number(values["prime-reloads"] ?? (primeEligible ? "1" : "0"));
@@ -902,6 +856,7 @@ if (!Number.isInteger(primeReloads) || primeReloads < 0 || primeReloads > 10) {
 if (primeReloads > 0 && !primeEligible) {
   throw new Error("prime-reloads requires a fixed-route unprofiled paint-holding capture");
 }
+const { shareSidebarSessionRows } = await import("../src/gateway/session-row-presentation.js");
 const timingCaptureKey = "openclaw-bench-timing-capture";
 const timingCaptureMs = captureMs || 2200;
 const artifactDir = path.resolve(values.output, new Date().toISOString().replaceAll(":", "-"));
@@ -961,7 +916,6 @@ async function selectComparisonBundle(index: number, page?: Page) {
       }
       gateway.setServerBuildId(id);
     }, nextBuildId);
-    // Retire lazy imports from the old page before its assets leave the served root.
     await page.goto("about:blank");
   }
   if (gatewayHttpServer) {
@@ -1341,7 +1295,7 @@ try {
           route === "new"
             ? ".new-session-page__message"
             : route === "sessions"
-              ? ".sessions-toolbar__refresh"
+              ? ".sessions-select"
               : route === "settings"
                 ? "#settings-font-chat"
                 : ".chat-pane-cache__pane--active .chat-virtual-row .chat-text";
@@ -1353,7 +1307,7 @@ try {
               Reflect.get(activePane, "transcriptReady") === true &&
               activePane.querySelector("textarea:not(:disabled)")
             : route === "sessions"
-              ? document.querySelector("openclaw-sessions-page .session-link")
+              ? document.querySelector("openclaw-sessions-page .session-row__main")
               : readyControl;
         if (
           milestones.firstRouteReadyMs === null &&
@@ -1510,7 +1464,6 @@ try {
   });
   const harnessWarnings: string[] = [];
   page.on("pageerror", (error) => {
-    // Playwright's serviceWorkers:block init script also runs in opaque sandbox frames.
     if (
       error.name === "SecurityError" &&
       error.message ===
@@ -1533,7 +1486,6 @@ try {
     ...prepared.assets,
   ]);
   if (gatewayHttpServer) {
-    // Native fixture HTTP keeps browser caching available for production assets.
     gatewayHttpServer.setFixtureReader((pathname, url) => {
       if (pathname === "/control-ui-config.json") {
         return {
@@ -1648,7 +1600,6 @@ try {
         history.replaceState(null, "", fixtureUrl);
       }
       if (bootstrap) {
-        // Keep real HTTP bytes/timing while the app consumes synthetic bootstrap data.
         const apply = () => {
           if (!document.documentElement) {
             return false;
@@ -1709,8 +1660,6 @@ try {
   const warmPerformanceProbe = values["warm-reload-perf-probe"]
     ? `\nReflect.set(window, "__warmReloadProof", (${installWarmReloadBrowserProbe.toString()})(${JSON.stringify(face)}, false, false, sessionStorage.getItem(${JSON.stringify(timingCaptureKey)}) !== "timing"));`
     : "";
-  // Changed history must not replay the unchanged-cursor delta. Active reloads
-  // retain the server's bounded window instead of prepending the entire fixture.
   const historyCases = asNullableRecord(fixture.scenario.methodResponses?.["chat.history"])?.cases;
   const witnessHistory =
     transcriptWitness && Array.isArray(historyCases)
@@ -1820,8 +1769,6 @@ try {
       content: `;(() => { if (window !== window.top || location.protocol === "about:") return; const __name = (fn) => fn; (${installCriticalPathProbe.toString()})(${JSON.stringify(bootRoute)}); })();`,
     });
   }
-  // Fetch the real public document; the init script selects the synthetic session.
-  // Session-entry authorization is outside this static-delivery benchmark.
   const shortSessionUrl = (namespace: "chat" | "dashboard") => {
     const pathname = buildControlUiSessionPath({
       namespace,
@@ -1867,7 +1814,6 @@ try {
     });
   }
   async function resetColdState(cdp: CDPSession, bundleIndex: number) {
-    // Retire pagehide writers before clearing the measured origin's persistent state.
     await page.goto("about:blank");
     await cdp.send("Storage.clearDataForOrigin", {
       origin: new URL(baseUrl).origin,
@@ -1875,7 +1821,6 @@ try {
     });
     await cdp.send("Network.clearBrowserCache");
     await selectComparisonBundle(bundleIndex);
-    // The empty same-origin document seeds only the existing mock's build identity.
     await page.route(coldResetUrl, (route) =>
       route.fulfill({ body: "", contentType: "text/html" }),
     );
@@ -1895,7 +1840,7 @@ try {
           route === "new"
             ? ".new-session-page__message"
             : route === "sessions"
-              ? ".sessions-toolbar__refresh"
+              ? ".sessions-select"
               : "#settings-font-chat";
         await page.locator(selector).waitFor();
         await page.waitForFunction((readySelector) => {
@@ -1918,7 +1863,6 @@ try {
         .locator(mobile ? ".agent-chat__header--mobile" : ".chat-pane__header")
         .first()
         .waitFor();
-      // A closed mobile drawer parks its sidebar rows; they are not part of responsive boot.
       if (!mobile) {
         if (values["session-event-ancestor-refs"]) {
           await page
@@ -2115,7 +2059,6 @@ try {
         database.close();
       }
     };
-    // Sticky live rows can exceed ten without an explicit Show more selection.
     if (values["sidebar-expanded"] && !(await page.evaluate(expansionSaved, { expanded: true }))) {
       await page
         .locator(".sidebar-session-content .sidebar-session-pagination__button")
@@ -2123,7 +2066,6 @@ try {
         .first()
         .click();
     }
-    // waitForFunction treats an async predicate's Promise as truthy.
     const deadline = Date.now() + 30_000;
     while (
       !(await page.evaluate(expansionSaved, {
@@ -2289,7 +2231,6 @@ try {
       await page.locator(".shell--nav-drawer-open").waitFor({ state: "detached" });
     }
     if (values["chat-dashboard-route"] || (face === "dashboard" && values["dashboard-widget"])) {
-      // Save the operator's dashboard-first layout through its normal action.
       if (
         (await page
           .locator("openclaw-board-view")
@@ -2337,7 +2278,6 @@ try {
         continue;
       }
       const primes: typeof snapshotSaves = [];
-      // Every arm starts from the same seed, then reloads its own projection before freezing it.
       for (let pass = 0; pass < passes; pass++) {
         await restoreColdLoadWarmState(page, storage, pass === 0 ? warmStates.at(-1) : storage);
         const reloadUrl = page.url();
@@ -2511,7 +2451,6 @@ try {
     const runLabel = isPriming ? `prime-${capture + 1}` : `run-${run + 1}`;
     const warmReloadOrdinal = values["warm-reload"] ? capture + 1 : undefined;
     const bundleIndex = run % bundleSlots.length;
-    // Compare every bundle under the same route and roster conditions.
     const bundleCycle = Math.floor(run / bundleSlots.length);
     const layoutCell = layoutCells[bundleCycle % layoutCells.length];
     const runRoute = layoutCell?.route ?? bootRoute;
@@ -2532,15 +2471,11 @@ try {
       );
       await page.emulateMedia({ colorScheme: layoutCell.colorScheme });
       if (!layoutCell.cold) {
-        // Cold Settings never opens the chat database. Let its native owner
-        // create the schema before restoring the saved warm fixture.
         await page.goto(chatUrl, { waitUntil: "domcontentloaded" });
         await settle("chat");
         await restoreColdLoadWarmState(page, warmStates[bundleIndex]!);
         await page.goto(chatUrl, { waitUntil: "domcontentloaded" });
         await settle("chat");
-        // Save through the native owner at this viewport. Reusing the desktop
-        // seed would measure a width-change restore instead of a warm reload.
         reloadStorage = (await page.evaluate(persistColdLoadWarmState, warmInput)).storage;
         if (runRoute !== "chat") {
           await page.goto(runUrl, { waitUntil: "domcontentloaded" });
@@ -2619,7 +2554,6 @@ try {
       );
     }
     if (values["paint-holding"]) {
-      // Only the new document's probes belong in the measured navigation.
       await page.evaluate(() => {
         const presentation = Reflect.get(window, "__coldLoadPresentation");
         if (presentation) {
@@ -2725,8 +2659,6 @@ try {
       try {
         await Promise.race([
           (async () => {
-            // A render-blocking baseline stylesheet can suppress animation frames.
-            // Allow a compositor turn without making its existence the proof prerequisite.
             await page.waitForTimeout(200);
             const staticShell = await page.evaluate(() => {
               const shell = document.querySelector("#openclaw-boot-shell");
@@ -2743,7 +2675,6 @@ try {
                   .map((entry) => entry.toJSON()),
               };
             });
-            // CDP captures compositor pixels without waiting for held stylesheet/font requests.
             const screenshot = await cdp.send("Page.captureScreenshot", { format: "png" });
             await writeFile(
               path.join(artifactDir, "boot-assets-held.png"),
@@ -2779,7 +2710,6 @@ try {
       values["critical-path"] ||
       values["new-session-first-token"] ||
       bootRoute !== "chat" ||
-      // Typing in the second pane changes the URL; restore the fixture's primary route.
       streamingPanes > 1 ||
       comparisonBundleDirs.length
     ) {
@@ -2789,7 +2719,6 @@ try {
     }
     let timedPerformance: Awaited<ReturnType<typeof readWarmPerformance>> | undefined;
     if (timingCapture) {
-      // Observe without DOM reads before post-window readiness and qualification.
       await page.waitForFunction((duration) => performance.now() >= duration, timingCaptureMs, {
         polling: 250,
         timeout: timingCaptureMs + 60_000,
@@ -2841,7 +2770,6 @@ try {
         { timeout: 10_000 },
       );
       await page.screenshot({ path: path.join(artifactDir, `${runLabel}.saved-witness.png`) });
-      // Saved paint can precede startup, including its nested subscription response queue.
       const released = await page.waitForFunction(
         () => {
           const beforeRelease = Reflect.get(window, "__warmReload")?.witnesses();
@@ -2892,7 +2820,6 @@ try {
       }
     }
     if (values["late-row-facts"]) {
-      // Seeds are qualified above; best-effort live link prefetch can skip a reload.
       await page.evaluate(() => new Promise(requestAnimationFrame));
     }
     if (values.coverage && coverageAfterReadyMs > 0) {
@@ -3137,7 +3064,6 @@ try {
         (!values["active-transcript-reader"] ||
           warmReload?.transcriptStability?.frames[0]?.atMs < wire[0]?.atMs) &&
         (values["active-transcript"] || !observed.attached.saved) &&
-        // Chrome's one-shot text timing entry can precede the tail's scroll into view.
         (values["active-transcript-reader"] ||
           (values["active-transcript"]
             ? finalWitnessVisible &&
@@ -3384,7 +3310,6 @@ try {
             navigationStartUs !== undefined &&
             frame.ts >= navigationStartUs
           ) {
-            // The fixture's chart color survives JPEG/downsampling; this reads compositor pixels.
             let markerPixels = 0;
             for (let index = 0; index < bytes.length; index += 4) {
               if (
@@ -3423,8 +3348,6 @@ try {
           }
           previous = pixels;
         }
-        // The earliest frame in the final stable suffix is a filmstrip estimate,
-        // not a paint timing entry. Ignore JPEG noise and sub-0.4% pixel changes.
         const finalFrame = filmstrip.at(-1);
         let visuallyCompleteUs = finalFrame?.ts;
         if (finalFrame) {
@@ -3652,7 +3575,6 @@ try {
         streamingInput.abort();
         await nativeInput;
       }
-      // Freeze the workload before profiler/trace shutdown adds diagnostic tasks.
       await page.evaluate(() => Reflect.get(window, "__streamingReply").stop());
       let streamingAllocations;
       const allocationProfile = values["streaming-allocations"]
@@ -3927,7 +3849,6 @@ try {
         throw new Error("Ancestor-reference replay lost its raw baseline or rendered outcome");
       }
       const liveMetrics = await page.evaluate(() => Reflect.get(window, "__coldLoad").readLive());
-      // Independent coordinators drift; pair request starts within half their minimum cooldown.
       const pairedRefreshes = values["sidebar-list-churn"]
         ? liveMetrics.rpcs.filter(
             (rpc: LiveRpc) =>
@@ -4082,12 +4003,10 @@ try {
       if (sidebarView !== "sessions") {
         await page.locator('[data-navigation-view="sessions"]').click();
       }
-      // Cold runs keep the default My sessions filter until this phase.
       await page.locator("#sidebar-session-owner-title").click();
       await page
         .locator('.sidebar-session-owner-filter [role="option"][data-value="involving-me"]')
         .click();
-      // The first non-main chat is in the initial Involving me page.
       const target = fixture.scenario.sessions![1]!;
       const link = page.locator(
         `.sidebar-recent-session[data-session-key="${target.key}"] a.sidebar-recent-session__link`,
@@ -4161,7 +4080,6 @@ try {
     }
     if (criticalPath) {
       for (const route of navigationRoutes) {
-        // Each route starts from its own settled boot owners, not a previous page's reads.
         sidebarLists = createTeamScaleSidebarListOwner(fixture.sidebarListInput);
         if (firstLoad) {
           await resetColdState(cdp, bundleIndex);
@@ -4200,7 +4118,6 @@ try {
             JSON.stringify({ traceEvents: routeTrace }),
           );
         }
-        // Observe late shifts after timing/CPU capture without extending those measured intervals.
         await page.waitForTimeout(500);
         const presentationSnapshot: Pick<
           CriticalPathPresentation,
@@ -4348,8 +4265,6 @@ try {
     } else {
       results.push(result);
     }
-    // The preview server shares this process; keep full result serialization
-    // after the measured runs, in summary.json.
     console.log(
       JSON.stringify({
         run: result.run,

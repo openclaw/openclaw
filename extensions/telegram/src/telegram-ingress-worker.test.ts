@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { WorkerOptions } from "node:worker_threads";
+import { resolveRuntimeProcessEntrypointUrl } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const workerHarness = await vi.hoisted(async () => {
@@ -39,6 +40,7 @@ function createWorker() {
 describe("stopTelegramIngressWorker", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
     workerHarness.instances.length = 0;
   });
 
@@ -47,7 +49,9 @@ describe("stopTelegramIngressWorker", () => {
 
     expect(existsSync(worker.url)).toBe(true);
     expect(worker.options.execArgv).toEqual(
-      process.versions.bun ? ["--no-install"] : ["--import", expect.stringContaining("tsx")],
+      process.versions.bun
+        ? ["--no-install"]
+        : ["--import", resolveRuntimeProcessEntrypointUrl("workerThreadLoader").href],
     );
     const onMessage = vi.fn();
     const message = { type: "spooled", updateId: 42, queued: 1 };
@@ -57,6 +61,16 @@ describe("stopTelegramIngressWorker", () => {
     handle.onMessage = undefined;
     worker.emit("message", message);
     expect(onMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { setting: undefined, enabled: false },
+    { setting: "1", enabled: true },
+  ])("passes capture=$enabled to the polling worker", ({ setting, enabled }) => {
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", setting);
+    const { worker } = createWorker();
+    expect(worker.options.workerData).toMatchObject({ debugProxyCapture: enabled });
+    worker.emit("exit", 0);
   });
 
   it.each([true, false])("stops within budget (cooperative=%s)", async (cooperative) => {

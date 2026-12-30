@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { afterEach, beforeEach, vi } from "vitest";
-import type { PluginRuntime, PluginStateKeyedStore } from "../api.js";
+import type { PluginRuntime, PluginStateKeyedStore, VisitorGrantStopOutcome } from "../api.js";
 import { createVisitorAccessReader } from "./access.js";
 import { VisitorPolicyClient, type VisitorTarget } from "./cloudflare.js";
 import type { VisitorAccessConfig } from "./config.js";
@@ -167,6 +167,7 @@ function visitorProfileFixture(
     },
     readSessionFacts: unexpected,
     withSessionFacts: unexpected,
+    notifyPage: unexpected,
     appendAgentMessage: unexpected,
     openPluginPanel: unexpected,
     withUserProfileIdentity,
@@ -341,6 +342,9 @@ export function visitorFixture(
     }));
   const assertCurrent = vi.fn<() => void>();
   const policy = new VisitorPolicyClient(resolved, fetcher, undefined, () => oidcProvider);
+  const terminateGrant = vi.fn(async (_grantId: string): Promise<VisitorGrantStopOutcome> => ({
+    status: "stopped",
+  }));
   const service = new VisitorAccessService(
     () => resolved,
     options.store ?? store,
@@ -348,11 +352,14 @@ export function visitorFixture(
     logger,
     createVisitorAccessReader(runtime),
     runtime.gateway.resolveGitHubAccount,
+    undefined,
+    terminateGrant,
   );
   services.add(service);
   return {
     cloudflare,
     policy,
+    terminateGrant,
     fetcher,
     grants,
     resolveGitHubAccount,

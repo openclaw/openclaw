@@ -5,7 +5,6 @@ export type InstallActivityObserver = {
   activity?: (event: PluginInstallActivity) => void;
 };
 
-/** Only this operation's settlement completes its activity; later work cannot imply success. */
 export async function withInstallActivity<T>(
   observer: InstallActivityObserver | undefined,
   stage: PluginInstallActivity["stage"],
@@ -18,12 +17,9 @@ export async function withInstallActivity<T>(
   }
   const activityId = randomUUID();
   const emit = (status: PluginInstallActivity["status"]) => {
-    // Activity is presentation only: a disconnected observer cannot change an install's outcome.
     try {
       observer.activity?.({ activityId, stage, status });
-    } catch {
-      /* observer retired */
-    }
+    } catch {}
   };
   emit("started");
   try {

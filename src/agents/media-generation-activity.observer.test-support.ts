@@ -3,7 +3,6 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import type * as MediaActivity from "./media-generation-activity.js";
 import type { MediaGenerationOperation } from "./media-generation-activity.js";
 
-/** Observe native media lifecycle writes while retaining its real agent/generation fences. */
 export function observeMediaActivity(
   actual: typeof MediaActivity,
   observations: {
@@ -58,7 +57,6 @@ export function observeMediaActivity(
   };
 }
 
-/** Observe terminal publication; never dispatch work or supply an owner outcome. */
 export function observeMediaGenerationSettlement(observations: {
   completeOperation: MockInstance;
   failOperation: MockInstance;

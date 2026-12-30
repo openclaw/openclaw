@@ -23,12 +23,11 @@ export type MemoryImportState = {
   selectedByProvider: Record<string, string[]>;
   applyingProviderId: string | null;
   pendingImport: PendingMemoryImport | null;
-  applyError: string | null;
   lastResults: Record<string, MigrationsMemoryApplyResult>;
   backfillFrom: string;
   backfillTo: string;
   backfillBusy: "preview" | "apply" | "rollback" | null;
-  backfillError: string | null;
+  backfillPreviewError: string | null;
   backfillPreview: SessionBackfillGatewayResult | null;
   backfillProgress: SessionBackfillProgress | null;
   backfillRollbackResult: SessionBackfillRollbackResult | null;

@@ -63,8 +63,6 @@ export function recordNodeSyncPath(
 }
 
 async function localGit(root: string, args: string[]): Promise<string> {
-  // Inspection runs inside the Gateway process against a user checkout, so
-  // checkout-configured hook/fsmonitor commands must never execute here.
   const result = await runCommandWithTimeout(
     [
       "git",
@@ -169,7 +167,6 @@ async function inspectEligibleOrigin(localPath: string): Promise<OriginInspectio
   }
 }
 
-/** Optional published-origin fast path; HTTPS transfer remains the canonical fallback. */
 export function createNodeWorkerWorkspaceFallback(exec: NodeWorkerRepositoryExec) {
   return {
     async trySyncWorkspace(
@@ -189,8 +186,6 @@ export function createNodeWorkerWorkspaceFallback(exec: NodeWorkerRepositoryExec
         expectedManifestRef,
       );
       if (prepared.kind === "failed") {
-        // A partial origin clone is not retained worker history. Clear it before
-        // the canonical transfer preserves existing Git metadata during replacement.
         const cleared = await exec({
           argv: ["node", "-e", ""],
           resetWorkspace: true,

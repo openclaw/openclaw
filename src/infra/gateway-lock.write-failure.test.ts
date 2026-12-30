@@ -12,7 +12,6 @@ vi.mock("node:fs", async (importOriginal) => {
   const overrides = { chmodSync: vi.fn(actual.chmodSync) };
   return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
-// The external fs-safe package uses the native object outside Vitest's module mock.
 const { default: fsSync, chmodSync: nativeChmodSync } = await vi.importActual<
   typeof import("node:fs") & { default: typeof import("node:fs") }
 >("node:fs");
@@ -67,27 +66,29 @@ it("closes handle and preserves an unowned lock file when writeFile fails after 
   const write = fsSync.writeFileSync.bind(fsSync);
   const close = fsSync.closeSync.bind(fsSync);
   const descriptors = { opened: 0, closed: 0 };
-  const activeDescriptors = new Set<number>();
+  const activeDescriptors = new Map<number, string>();
   let foreignIdentity: BigIntStats | undefined;
   vi.spyOn(fsSync, "openSync").mockImplementation((pathname, flags, mode) => {
     const fd = open(pathname, flags, mode);
-    if (pathname === lockPath && typeof flags === "number" && flags & fsSync.constants.O_EXCL) {
+    if (
+      path.dirname(String(pathname)) === lockDir &&
+      typeof flags === "number" &&
+      flags & fsSync.constants.O_EXCL
+    ) {
       descriptors.opened += 1;
-      activeDescriptors.add(fd);
+      activeDescriptors.set(fd, String(pathname));
     }
     return fd;
   });
   vi.spyOn(fsSync, "closeSync").mockImplementation((fd) => {
     close(fd);
-    // A closed descriptor number can be reused before acquisition rejects.
     if (activeDescriptors.delete(fd)) {
       descriptors.closed += 1;
     }
   });
   vi.spyOn(fsSync, "writeFileSync").mockImplementation((file, data, options) => {
     if (typeof file === "number" && activeDescriptors.has(file)) {
-      // A competing writer replaces the pathname while the admitted inode stays open.
-      fsSync.renameSync(lockPath, `${lockPath}.opened`);
+      fsSync.renameSync(activeDescriptors.get(file)!, `${lockPath}.opened`);
       write(lockPath, "partial", "utf8");
       foreignIdentity = fsSync.lstatSync(lockPath, { bigint: true });
       throw writeError;

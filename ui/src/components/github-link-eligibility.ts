@@ -23,7 +23,6 @@ function decodeRepository(ownerPath: string, repoPath: string): readonly [string
   }
 }
 
-/** GitHub's account, dashboard, and auth routes can also have two path segments. */
 export function isGitHubPublicPageUrl(url: URL): boolean {
   if (!url.href.startsWith("https://github.com/")) {
     return false;
@@ -39,8 +38,6 @@ export function isGitHubPublicPageUrl(url: URL): boolean {
 }
 
 export function matchGitHubItemPath(url: URL): GitHubItemMatch | null {
-  // Match the actual pathname, never a resource embedded in an auth redirect or
-  // an arbitrary suffix. These PR subviews still identify the same resource.
   const match =
     /^\/([^/]+)\/([^/]+)\/(?:issues\/([1-9]\d{0,9})|pull\/([1-9]\d{0,9})(?:\/(?:files|checks|commits(?:\/[a-fA-F\d]{7,40})?))?)\/?$/u.exec(
       url.pathname,
@@ -52,12 +49,10 @@ export function matchGitHubItemPath(url: URL): GitHubItemMatch | null {
   return repository ? [...repository, match[3], match[4]] : null;
 }
 
-/** Match a prepared URL without pulling Markdown label formatting into startup. */
 export function matchGitHubItemUrl(url: URL): GitHubItemMatch | null {
   return url.href.startsWith("https://github.com/") ? matchGitHubItemPath(url) : null;
 }
 
-/** Commit previews use the same strict repository and HTTPS boundary as items. */
 export function isGitHubCommitUrl(url: URL): boolean {
   const match = /^\/([^/]+)\/([^/]+)\/commit\/[a-fA-F\d]{7,40}\/?$/u.exec(url.pathname);
   return Boolean(

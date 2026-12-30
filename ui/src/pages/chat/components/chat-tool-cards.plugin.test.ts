@@ -14,6 +14,7 @@ import { createSolidApplicationContextProvider } from "../../../test-helpers/sol
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { chatRunPresentation } from "../chat-run-presentation.ts";
 import { buildToolStreamIdentity } from "../tool-stream-identity.ts";
+import { publishedToolMessage } from "../tool-stream.test-helpers.ts";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 
 it("passes raw Tool Search identity and live then terminal output to plugin replacements", async () => {
@@ -67,16 +68,15 @@ it("passes raw Tool Search identity and live then terminal output to plugin repl
   };
   for (const expanded of [false, true]) {
     received.length = 0;
-    const message = (text: string) => ({
-      runId: card.runId,
-      toolCallId: card.callId,
-      __openclawToolStreamLive: true,
-      content: [
-        { type: "toolcall", name: card.name, arguments: card.args },
-        { type: "toolresult", text },
-      ],
-      __openclawToolStreamLiveOutput: { text: "Rolling tail", omittedChars: 100 },
-    });
+    const message = (output: string) =>
+      publishedToolMessage({
+        runId: "plugin-run",
+        toolCallId: "search-release",
+        name: card.name,
+        args: input,
+        output,
+        liveOutput: { text: "Rolling tail", omittedChars: 100 },
+      });
     const source = chatRunPresentation({ chatToolMessages: [message(card.outputText!)] });
     let finish!: (card: ToolCard) => void;
     const view = mountSolid(

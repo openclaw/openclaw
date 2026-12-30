@@ -123,6 +123,9 @@ it.each(["default", "shared"] as const)(
         });
         expect(entry()?.providerReview).toEqual(review);
         expect(pauseError(entry())).toContain("paused as a precaution");
+        expect(pauseError({ ...original, providerReview: review, archivedAt: 1 })).toContain(
+          "is archived",
+        );
         const newer = { ...review, id: "review-2" };
         await compare(selectedTarget, newer, review);
         expect(entry()?.providerReview).toEqual(newer);
@@ -147,7 +150,6 @@ it.each(["default", "shared"] as const)(
         expect((await compare(selectedTarget, undefined, newer)).providerReview).toBeUndefined();
         expect(entry()).toMatchObject(original);
         expect([entry()?.providerReview, pauseError(entry())]).toEqual([undefined, undefined]);
-        // Preparation itself is not execution; retain the original no-host-execution contract.
         sql.calls.slice(1).forEach((method) => expect(method).not.toHaveBeenCalled());
       } finally {
         sharing.release();

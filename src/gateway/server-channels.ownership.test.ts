@@ -4,7 +4,9 @@ import { createAccountListHelpers } from "../channels/plugins/account-helpers.js
 import type { ChannelGatewayContext } from "../channels/plugins/types.adapters.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { applyLegacyDoctorMigrations } from "../commands/doctor/shared/legacy-config-compat.js";
+import { coerceConfig } from "../config/io.read-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { resolveAgentRoute } from "../routing/resolve-route.js";
@@ -49,7 +51,6 @@ async function start(cfg: OpenClawConfig) {
   setActivePluginRegistry(registry);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   await state.writeConfig(cfg);
-  // A restarted Gateway reads persisted config without the migration's in-memory owner.
   const runtimeConfig = JSON.parse(await readFile(state.configPath, "utf8")) as OpenClawConfig;
   manager = createTestChannelManager({
     getRuntimeConfig: () => runtimeConfig,
@@ -107,7 +108,13 @@ it.each([
       agents: { list: [{ id: authored }, { id: sibling }] },
       channels: { discord: { enabled: true } },
     };
-    const repaired = applyLegacyDoctorMigrations(raw, { sourceConfigBeforeMigrations: raw });
+    const repaired = applyLegacyDoctorMigrations(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: await readPluginDoctorContracts({
+        config: coerceConfig(raw),
+        surface: "configRepair",
+      }),
+    });
     const { manager, started } = await start(repaired.next as OpenClawConfig);
     expect(manager.getRuntimeSnapshot().channelAccounts.discord?.default).toMatchObject({
       running: true,

@@ -2,7 +2,7 @@ import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { openMenu, surface } from "../../test-helpers/solid-menu.tsx";
-import { SessionMenuShortcut } from "../session-menu-view.tsx";
+import { MenuShortcut } from "../menu-shortcut.tsx";
 import { Kbd, KeyboardShortcut, ShortcutHint } from "./kbd.tsx";
 import { Menu } from "./menu.tsx";
 import "../../styles.css";
@@ -31,7 +31,7 @@ it.each([
           dir={dir}
           class="session-menu"
           items={[
-            { id: "session", label: "Session", details: <SessionMenuShortcut shortcut="p" /> },
+            { id: "session", label: "Session", details: <MenuShortcut shortcut="p" /> },
             {
               id: "account",
               label: "Settings",
@@ -58,9 +58,6 @@ it.each([
         />
         <div class="cmd-palette__create">
           <Kbd keys="⏎" />
-        </div>
-        <div class="cmd-palette__footer">
-          <Kbd keys={["↑", "↓"]} />
         </div>
         <div class="sidebar-region--desktop">
           <div class="side-panel-launcher__item">

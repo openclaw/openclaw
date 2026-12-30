@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerRuntimeIdentity } from "./client.js";
 import type { CodexAppServerStartOptions as StartOptions } from "./config.js";
+import { resolveManagedCodexAppServerStartOptions } from "./managed-binary.js";
 import {
   captureCodexAppServerRuntimeArtifactBeforeStart as captureArtifact,
   finalizeCodexAppServerRuntimeArtifact as finalizeArtifact,
@@ -85,6 +87,7 @@ const makeRoot = () => tempDirs.make("openclaw-codex-artifact-");
 const propertyRestores: (() => void)[] = [];
 afterEach(() => {
   propertyRestores.splice(0).forEach((restore) => restore());
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -167,6 +170,20 @@ it.runIf(process.platform === "darwin" || process.platform === "linux").each([
   });
   const { binding } = await captureBinding(options);
   await expectMutationInvalidates(binding, native, "native-v2");
+});
+
+it.runIf(supportsPosix)("binds the standalone launcher to the selected host Node", async () => {
+  const root = makeRoot();
+  const { binDir } = await createNpmLauncherFixture(root);
+  const node = path.join(binDir, "node");
+  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+  vi.spyOn(processRuntime, "resolveNodeRuntimeExecutableAsync").mockResolvedValue(node);
+  const options = await resolveManagedCodexAppServerStartOptions(
+    startOptions("codex", { commandSource: "managed" }),
+    { pluginRoot: root, preferInstalled: false },
+  );
+  const { binding } = await captureBinding(options);
+  await expectMutationInvalidates(binding, node, "node-v2");
 });
 
 it.runIf(supportsPosix)("binds Bun without Node on the managed child PATH", async () => {
@@ -505,3 +522,53 @@ it.runIf(supportsPosix)("rejects symlinks inside a package artifact", async () =
   const options = startOptions(command);
   await expect(captureBefore(options)).rejects.toThrow("unsupported entry");
 });
+
+it.runIf(supportsPosix).each(["target bytes", "link removal"])(
+  "invalidates a standalone package binding after %s changes",
+  async (change) => {
+    const { root, command } = await packageArtifact();
+    const link = path.join(root, "codex");
+    await fs.symlink("bin/codex", link);
+    const { binding } = await captureBinding(startOptions(command));
+    await expect(validateArtifact(binding)).resolves.toBe(true);
+    if (change === "target bytes") {
+      await fs.writeFile(command, "native-v2");
+    } else {
+      await fs.unlink(link);
+    }
+    await expect(validateArtifact(binding)).resolves.toBe(false);
+  },
+);
+
+it.runIf(supportsPosix)(
+  "rejects replacing the standalone link while hashing its target",
+  async () => {
+    const { root, command } = await packageArtifact();
+    const link = path.join(root, "codex");
+    await fs.symlink("bin/codex", link);
+    const open = fs.open.bind(fs);
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === command && typeof args[1] === "number") {
+        await fs.rename(link, path.join(root, "old-link"));
+        await fs.symlink("bin/codex", link);
+        await fs.unlink(path.join(root, "old-link"));
+      }
+      return handle;
+    });
+    await expect(captureBefore(startOptions(command))).rejects.toThrow(
+      "package changed while reading",
+    );
+  },
+);
+
+it
+  .runIf(supportsPosix)
+  .each(["../outside", "/outside/codex", "bin", "codex", "missing", "./bin/codex"])(
+  "rejects a non-installer package link to %s",
+  async (target) => {
+    const { root, command } = await packageArtifact();
+    await fs.symlink(target, path.join(root, "codex"));
+    await expect(captureBefore(startOptions(command))).rejects.toThrow("unsupported entry");
+  },
+);

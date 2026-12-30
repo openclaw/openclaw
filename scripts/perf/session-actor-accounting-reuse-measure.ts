@@ -1,17 +1,3 @@
-/**
- * Actor hydration after entry-only invalidation, on synthetic SQLite history.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-actor-accounting-reuse-measure.ts \
- *   --output .local/actor-accounting-base --iterations 1000 [--baseline-dir <overlay>]
- * Repeat alternating base/candidate, then separately with --mode allocation.
- * Overlay the changed accounting/hydration owner modules at their source paths.
- * Measures the real hydration owner with an unchanged transcript and previously owned
- * totals. Use --readmission for actor eviction/reacquisition on the same admitted
- * connection; --events controls history length (default 1024). The actor boundary
- * regression separately proves invalidation and append behavior.
- * Acceptance: identical hydrated facts, no repeated unchanged transcript-window load,
- * lower CPU/allocation, no material GC increase. Fresh/changed histories still load.
- * Setup and cleanup are excluded. Each run deletes its synthetic state; keeps result.json.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -20,8 +6,9 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -50,10 +37,7 @@ process.env = {
   OPENCLAW_STATE_DIR: root,
 };
 writeFileSync(path.join(root, "config.json"), JSON.stringify({ plugins: { enabled: false } }));
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -68,6 +52,10 @@ const { appendTranscriptEventsInTransaction } =
   await import("../../src/config/sessions/session-accessor.sqlite-transcript-store.js");
 const { hydrateSessionActorState } =
   await import("../../src/config/sessions/session-actor-hydration.worker.js");
+const { readCurrentProjectionSnapshot } =
+  await import("../../src/config/sessions/session-accessor.sqlite-projection-read.js");
+const { readVisibleTranscriptStats } =
+  await import("../../src/config/sessions/session-accessor.sqlite-reset-window.js");
 const options = { agentId: "main", env: process.env };
 const inspector = new Session();
 try {
@@ -107,7 +95,17 @@ try {
     },
   };
   const version = { epoch: "synthetic", sequence: 0 };
+  const coldStart = performance.now();
+  const cold = hydrateSessionActorState(database, target, version, "synthetic");
+  const coldHydrationMs = performance.now() - coldStart;
+  const accounting = readCurrentProjectionSnapshot(
+    database,
+    { ...scope, path: database.path },
+    readVisibleTranscriptStats,
+  );
+  assert.equal(accounting.kind, "value");
   const previous = hydrateSessionActorState(database, target, version, "synthetic");
+  assert.deepEqual(previous.transcript.contextStats, accounting.value);
   const hydrate = () =>
     hydrateSessionActorState(
       database,
@@ -128,12 +126,7 @@ try {
   }
   globalThis.gc();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const gc = new GCProfiler();
   gc.start();
@@ -155,6 +148,8 @@ try {
     iterations,
     historyEvents: events.length,
     historyBytes: previous.transcript.contextStats.sizeBytes,
+    coldHydrationMs,
+    coldHasTotals: Boolean(cold.transcript.contextStats),
     transcriptDigest: createHash("sha256")
       .update(JSON.stringify(previous.transcript.navigation))
       .digest("hex"),

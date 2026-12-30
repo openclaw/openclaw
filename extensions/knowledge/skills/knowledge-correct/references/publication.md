@@ -116,7 +116,7 @@ is not. This applies to temporary batch keys, not titles or people's names.
 References must match the key exactly: `@morgan_hale` or `[[@morgan_hale|Morgan Hale]]`.
 
 Typed ID positions accept `@key`, including forward references, dependencies,
-entities, owner, endpoints, source_page, identity candidates and continuity IDs.
+entities, owner, endpoints, source_page and continuity IDs.
 Page edit `id` must identify an existing record, never `@key`. Authored body
 wikilinks can use `[[ @key|label ]]` **without the spaces**, e.g.
 `[[@meeting|Review]]` or `[[@person|Morgan]]`; these become stable-ID links at
@@ -225,9 +225,13 @@ multi-record journal operation. Keep dependent calls sequential
 (fact/preference/decision/commitment/event/belief), assertion_origin
 (source/user_belief/agent_inference), attribution and nonempty retained evidence.
 `knowledge_create_relationship` publishes from/to page IDs, a declared ontology
-label, title/body, attribution and evidence. Both require a fresh requestId and
-`expectedOntologyFingerprint` from `knowledge_ontology`; also supply observed
-expectedVaultId. Existing source evidence can be reused with verified locators.
+label, title/body, attribution and evidence. For both, pass the observed
+`expectedVaultId` and `expectedOntologyFingerprint` from `knowledge_ontology`.
+Reuse existing evidence with verified locators.
+
+For a new claim, omit `requestId` and keep the returned ID. For relationships
+and [claims you may need to retry after losing the receipt](assertions.md),
+supply a fresh lowercase UUID on the first call. Reuse it with identical input.
 
 Claims may reference page `entities` and record `dependencies`; relationships may
 have dependencies and ontology fields. References must be active and authorized.

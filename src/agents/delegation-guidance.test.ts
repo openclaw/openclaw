@@ -68,7 +68,7 @@ describe("buildSubagentPromptGuidance", () => {
       );
       const section = guidance.delegationSection.join("\n");
       expect(section).toContain(guidance.inTurnCollectionGuidance);
-      expect(section).not.toContain("Need announced results before reply");
+      expect(section).not.toContain("When you need announced results before replying");
       expect(section).not.toContain("Announcing spawns notify when the run ends");
     },
   );
@@ -88,7 +88,21 @@ describe("buildSubagentPromptGuidance", () => {
       }).delegationSection.join("\n");
 
     expect(render(true)).toContain("## Session routing");
+    expect(render(true)).toContain("confirmed work outside the current task");
+    expect(render(true)).toContain("proactively use `suggest_task`");
+    expect(render(true)).toContain("only when available this turn");
     expect(render(true)).toBe(render(false));
+  });
+
+  it("omits session routing and suggest_task when no delegation or task-suggestion tools exist", () => {
+    const guidance = buildSubagentPromptGuidance({
+      mode: "suggest",
+      isMinimal: false,
+      availableTools: new Set(["read", "write", "edit", "exec", "process"]),
+      resolveToolName: (name) => name,
+    });
+
+    expect(guidance.delegationSection).toEqual([]);
   });
 });
 
@@ -112,6 +126,23 @@ describe("buildDelegationGuidanceSection", () => {
       `delegate via ${hiddenDelegationTool}`,
     );
   });
+
+  it.each([false, true])(
+    "keeps builds and tests with the parent (workerPlacement=%s)",
+    (workerPlacement) => {
+      const section = buildSection(
+        workerPlacement ? { workerPlacement, hiddenDelegationTool: "" } : {},
+      ).join("\n");
+      expect(section).toContain(
+        "when asked, for independent parallel work, or if you lack the tool",
+      );
+      expect(section).toContain(
+        "Otherwise run your own builds, tests, and sequential work; collect long ones in the parent.",
+      );
+      expect(section).not.toContain("Run your own builds and tests;");
+      expect(section).not.toContain("long builds/test runs");
+    },
+  );
 
   it.each([
     ["hasVisibleSessionSpawn", "`sessions_spawn` with `visible=true`"],

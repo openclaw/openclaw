@@ -273,9 +273,10 @@ test("drain abandons a stalled attempt at the budget deadline", async (t) => {
 
 test("logs only nonempty getUpdates counts and preserves response bytes", async (t) => {
   let payload;
+  let status = 200;
   const proxy = await startTelegramTestApiProxy({
     fetchImpl: async () =>
-      new Response(payload, { headers: { "content-type": "application/json" } }),
+      new Response(payload, { status, headers: { "content-type": "application/json" } }),
   });
   t.after(() => proxy.close());
   const bodies = [
@@ -295,11 +296,38 @@ test("logs only nonempty getUpdates counts and preserves response bytes", async 
     assert.equal(response.status, 200);
     assert.equal(await response.text(), body);
   }
+  const snapshot = proxy.getPollingCounts();
+  assert.deepEqual(snapshot, {
+    empty: 1,
+    nonempty: 1,
+    updates: 2,
+    http409: 0,
+    rateLimited: 0,
+    other4xx: 0,
+    http5xx: 0,
+    invalid: 3,
+    fetchFailed: 0,
+  });
+  payload = '{"ok":false,"description":"private text"}';
+  for (status of [409, 429, 403, 503]) {
+    const response = await fetch(`${proxy.apiRoot}/bot123:ABC/getUpdates`);
+    assert.equal(response.status, status);
+    assert.equal(await response.text(), payload);
+  }
+  assert.deepEqual(proxy.getPollingCounts(), {
+    ...snapshot,
+    http409: 1,
+    rateLimited: 1,
+    other4xx: 1,
+    http5xx: 1,
+  });
+  assert.equal(snapshot.http409, 0);
   const rows = proxy.getRequestLog();
   assert.equal(rows.length, 1);
   assert.deepEqual(Object.keys(rows[0]).toSorted(), [
     "at",
     "doneAt",
+    "family",
     "method",
     "status",
     "updates",
@@ -512,8 +540,8 @@ test("injects repeated flood waits with retry_after before forwarding", async (t
     assert.deepEqual(
       Object.keys(event).toSorted(),
       event.chat === undefined
-        ? ["at", "doneAt", "method", "status"]
-        : ["at", "chat", "doneAt", "method", "status"],
+        ? ["at", "doneAt", "family", "method", "status"]
+        : ["at", "chat", "doneAt", "family", "method", "status"],
     );
   }
   assert.deepEqual(
@@ -558,12 +586,13 @@ test("forwards file downloads before, during, and after a one-shot rejection", a
     ["file", "file", "sendMessage", "file"],
   );
   for (const event of proxy.getRequestLog()) {
-    assert.deepEqual(Object.keys(event).toSorted(), ["at", "doneAt", "method", "status"]);
+    assert.deepEqual(Object.keys(event).toSorted(), ["at", "doneAt", "family", "method", "status"]);
+    assert.equal(event.family, "ipv4");
     assert.ok(event.doneAt >= event.at);
   }
 });
 
-test("file timing rows never match response holds or request rejections", async (t) => {
+test("file timing rows never match response holds", async (t) => {
   const proxy = await startTelegramTestApiProxy({
     fetchImpl: async () => new Response("synthetic-file-bytes"),
   });
@@ -572,68 +601,53 @@ test("file timing rows never match response holds or request rejections", async 
   const heldControl = await fetch(`${proxy.apiRoot}/file/bot123:ABC/photos/current.jpg`);
   assert.deepEqual(proxy.getResponseHoldEvents(), []);
   assert.equal(await heldControl.text(), "synthetic-file-bytes");
-  proxy.rejectNextRequest({ method: "file" });
-  const rejectedControl = await fetch(`${proxy.apiRoot}/file/bot123:ABC/photos/current.jpg`);
-  assert.equal(rejectedControl.status, 200);
-  assert.equal(await rejectedControl.text(), "synthetic-file-bytes");
-  assert.deepEqual(proxy.getRequestRejectionEvents(), []);
 });
 
-test("getFile timing ends when the streamed response finishes", async (t) => {
-  let now = 100;
-  t.mock.method(Date, "now", () => now);
-  let stream;
+test("faults only IPv6 file downloads mid-body on a dual-stack localhost adapter", async (t) => {
+  const bytes = "x".repeat(64);
   const proxy = await startTelegramTestApiProxy({
-    fetchImpl: async () =>
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            stream = controller;
-            controller.enqueue(new TextEncoder().encode("first"));
-          },
-        }),
-      ),
+    dualStackLoopback: true,
+    fetchImpl: async () => new Response(bytes),
   });
   t.after(() => proxy.close());
-  const response = await fetch(`${proxy.apiRoot}/bot123:ABC/getFile`);
-  assert.deepEqual(proxy.getRequestLog(), [{ method: "getFile", at: 100, status: 200 }]);
-  now = 200;
-  stream.close();
-  assert.equal(await response.text(), "first");
-  assert.deepEqual(proxy.getRequestLog(), [
-    { method: "getFile", at: 100, status: 200, doneAt: 200 },
-  ]);
-});
-
-test("records completion timing on upstream and response-stream errors", async (t) => {
-  t.mock.method(console, "error", () => {});
-  for (const [expectedStatus, fetchImpl] of [
+  const port = new URL(proxy.apiRoot).port;
+  assert.equal(proxy.apiRoot, `http://localhost:${port}`);
+  proxy.rejectNextRequest({ method: "file", family: "ipv6", reset: "mid-body", times: 2 });
+  const download = (host) =>
+    new Promise((resolve) => {
+      const chunks = [];
+      http
+        .get(`http://${host}:${port}/file/bot123:ABC/photos/current.jpg`, (response) => {
+          response.on("data", (chunk) => chunks.push(chunk));
+          response.on("end", () => resolve({ ok: true, body: Buffer.concat(chunks).toString() }));
+          response.on("error", () =>
+            resolve({ ok: false, received: Buffer.concat(chunks).length }),
+          );
+        })
+        .on("error", () => resolve({ ok: false, received: Buffer.concat(chunks).length }));
+    });
+  assert.deepEqual(await download("[::1]"), { ok: false, received: 32 });
+  assert.deepEqual(await download("127.0.0.1"), { ok: true, body: bytes });
+  assert.deepEqual(await download("[::1]"), { ok: false, received: 32 });
+  assert.deepEqual(await download("[::1]"), { ok: true, body: bytes });
+  assert.deepEqual(
+    proxy.getRequestRejectionEvents().map(({ method, family, reset, bytesSent }) => ({
+      method,
+      family,
+      reset,
+      bytesSent,
+    })),
+    Array(2).fill({ method: "file", family: "ipv6", reset: "mid-body", bytesSent: 32 }),
+  );
+  assert.deepEqual(
+    proxy.getRequestLog().map(({ family, status }) => [family, status]),
     [
-      502,
-      async () => {
-        throw new Error("synthetic upstream failure");
-      },
+      ["ipv6", "reset-mid-body"],
+      ["ipv4", 200],
+      ["ipv6", "reset-mid-body"],
+      ["ipv6", 200],
     ],
-    [
-      200,
-      async () =>
-        new Response(
-          new ReadableStream({
-            start(controller) {
-              controller.error(new Error("synthetic stream failure"));
-            },
-          }),
-        ),
-    ],
-  ]) {
-    const proxy = await startTelegramTestApiProxy({ fetchImpl });
-    t.after(() => proxy.close());
-    const response = await fetch(`${proxy.apiRoot}/bot123:ABC/getFile`);
-    assert.equal(response.status, expectedStatus);
-    assert.equal((await response.json()).ok, false);
-    const [event] = proxy.getRequestLog();
-    assert.ok(event.doneAt >= event.at);
-  }
+  );
 });
 
 test("reports upstream failures without exposing exception details or bot tokens", async (t) => {
@@ -647,7 +661,7 @@ test("reports upstream failures without exposing exception details or bot tokens
   });
   t.after(() => proxy.close());
 
-  const response = await fetch(`${proxy.apiRoot}/bot123:ABC/deleteWebhook`, {
+  const response = await fetch(`${proxy.apiRoot}/bot123:ABC/sendMessage`, {
     method: "POST",
     body: "{}",
   });
@@ -655,7 +669,7 @@ test("reports upstream failures without exposing exception details or bot tokens
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), {
     ok: false,
-    description: "Telegram Test Server proxy failed.",
+    description: "Telegram Test Server proxy upstream sendMessage failed.",
   });
   assert.equal(diagnostic.mock.calls.length, 1);
   const line = diagnostic.mock.calls[0]?.arguments[0];
@@ -663,11 +677,46 @@ test("reports upstream failures without exposing exception details or bot tokens
   assert.deepEqual(JSON.parse(line), {
     event: "telegram_test_api_proxy_failure",
     phase: "upstream-fetch",
-    method: "deleteWebhook",
+    method: "sendMessage",
     errorClass: "TypeError",
     errorCode: "ECONNRESET",
   });
   assert.doesNotMatch(line, /123:ABC|synthetic-private/u);
+});
+
+test("counts interrupted getUpdates bodies as transport failures but ignores shutdown", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const started = Promise.withResolvers();
+  let interrupt = true;
+  const proxy = await startTelegramTestApiProxy({
+    fetchImpl: async (_url, { signal }) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"ok":'));
+            if (interrupt) {
+              controller.error(new Error("interrupted body"));
+              return;
+            }
+            signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+            started.resolve();
+          },
+        }),
+      ),
+  });
+  t.after(() => proxy.close());
+  const poll = () =>
+    fetch(`${proxy.apiRoot}/bot123:ABC/getUpdates`).then((response) => response.text());
+  await poll().catch(() => undefined);
+  const counts = proxy.getPollingCounts();
+  assert.equal(counts.fetchFailed, 1);
+  assert.equal(counts.invalid, 0);
+  interrupt = false;
+  const pending = poll().catch(() => undefined);
+  await started.promise;
+  await proxy.close();
+  await pending;
+  assert.deepEqual(proxy.getPollingCounts(), counts);
 });
 
 test("getUpdates preserves the caller offset after upstream failure and closes without failure noise", async (t) => {

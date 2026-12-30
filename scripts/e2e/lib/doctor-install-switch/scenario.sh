@@ -3,7 +3,7 @@ set -euo pipefail
 source scripts/lib/openclaw-e2e-instance.sh
 openclaw_e2e_eval_test_state_from_b64 "${OPENCLAW_TEST_STATE_FUNCTION_B64:?missing OPENCLAW_TEST_STATE_FUNCTION_B64}"
 
-# Keep logs focused; the npm global install step can emit noisy deprecation warnings.
+
 export npm_config_loglevel=error
 export npm_config_fund=false
 export npm_config_audit=false
@@ -12,13 +12,13 @@ export OPENCLAW_DISABLE_BUNDLED_PLUGINS=1
 package_tgz="${OPENCLAW_CURRENT_PACKAGE_TGZ:?missing OPENCLAW_CURRENT_PACKAGE_TGZ}"
 git_root="/tmp/openclaw-git"
 mkdir -p "$git_root"
-# The git-style install fixture is unpacked from the tarball so this lane does
-# not depend on checkout source files being present in the Docker image.
+
+
 tar -xzf "$package_tgz" -C "$git_root" --strip-components=1
 node scripts/e2e/lib/package-git-fixture.mjs prepare "$git_root"
 (
   cd "$git_root"
-  # Git-style fixtures still need optional native prebuilds; omit only development dependencies.
+
   if ! openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" npm install --omit=dev --no-fund --no-audit >/tmp/openclaw-git-install.log 2>&1; then
     openclaw_e2e_print_log /tmp/openclaw-git-install.log >&2
     exit 1
@@ -61,8 +61,8 @@ use_default_service_identity() {
   local account_home
   account_home="$(node -p 'require("node:os").userInfo().homedir')"
 
-  # Service mutation is intentionally restricted to the OS account home. Keep
-  # these disposable-container flows isolated without pretending a temp HOME owns it.
+
+
   rm -rf \
     "$account_home/.openclaw" \
     "$account_home/.config/systemd/user/openclaw-gateway.service" \
@@ -72,8 +72,8 @@ use_default_service_identity() {
     "$account_home/openclaw-wrapper-argv.log"
   export HOME="$account_home"
   export USERPROFILE="$account_home"
-  # The mounted busctl shim owns this synthetic user bus; no host socket or manager is used.
-  # Without an explicit address, transport selection falls through to --machine testuser@.
+
+
   export XDG_RUNTIME_DIR="$account_home/.cache/openclaw-doctor-switch-runtime"
   export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
   unset OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH
@@ -158,7 +158,7 @@ run_doctor_preserving_service() {
   fi
 }
 
-# Doctor preserves the service definition; explicit gateway install owns switching.
+
 run_flow() {
   local name="$1"
   local install_cmd="$2"
@@ -187,7 +187,21 @@ run_flow() {
   fi
   assert_entrypoint "$unit_path" "$install_expected"
 
+
+  local runtime_dir="$HOME/.openclaw/codex-runtime"
+  local helper="$runtime_dir/switch-worker-auth.mjs"
+  mkdir -p "$runtime_dir"
+  printf 'model_provider = "worker"\n[model_providers.worker]\nwire_api = "responses"\nauth = { command = "node", args = ["%s"] }\n' "$helper" >"$runtime_dir/config.toml"
+  printf 'throw new Error("must not execute");\n' >"$helper"
+  printf '%064d' 0 >"$runtime_dir/version"
+  chmod 2770 "$runtime_dir"
+  chmod 660 "$runtime_dir/config.toml" "$runtime_dir/version"
+  chmod 460 "$helper"
   run_doctor_preserving_service "$unit_path" "$doctor_log" "$command_timeout" "$doctor_cmd"
+  test "$(stat -c %a "$runtime_dir")" = 700
+  test "$(stat -c %a "$runtime_dir/version")" = 600
+  test "$(stat -c %a "$runtime_dir/config.toml")" = 600
+  test "$(stat -c %a "$helper")" = 460
   assert_entrypoint "$unit_path" "$install_expected"
 
   run_logged_command "$switch_log" "$command_timeout" bash -c "$switch_cmd"

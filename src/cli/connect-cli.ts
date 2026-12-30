@@ -1,4 +1,3 @@
-// One-paste node onboarding from setup codes or single-use Gateway join URLs.
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
@@ -18,6 +17,7 @@ import { formatErrorMessage, readErrorCause } from "../infra/errors.js";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
+import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { loadNodeHostConfig, type NodeHostGatewayConfig } from "../node-host/config.js";
 import { formatGatewayCandidateUrl } from "../node-host/gateway-candidate-connection.js";
 import {
@@ -29,14 +29,16 @@ import {
 } from "../node-host/gateway-cloudflare-access.js";
 import { loadResumableNodeHostGateway, runNodeHost } from "../node-host/runner.js";
 import { isDevicePairingJoinCode } from "../pairing/join-code.js";
-import { decodePairingSetupCode, encodePairingSetupCode } from "../pairing/setup-code.js";
+import { decodePairingSetupCode, encodePairingSetupCode } from "../pairing/setup-code-payload.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatCliCommand } from "./command-format.js";
+import { formatCliFailureLines } from "./failure-output.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { addNodeCommandOptions } from "./node-cli/command-options.js";
-import { runNodeDaemonInstall } from "./node-cli/daemon.js";
+import { findNodeServiceConfigMismatch, runNodeDaemonInstall } from "./node-cli/daemon.js";
 import { resolveNodePairGatewayPayload } from "./node-cli/gateway-options.js";
+import { getProgramContext } from "./program/program-context.js";
 import { quoteCliArg, quotePowerShellArg } from "./quote-cli-arg.js";
 
 type ConnectCommandOptions = {
@@ -48,6 +50,7 @@ type ConnectCommandOptions = {
   displayName?: string;
   commands?: string[];
   allCommands?: boolean;
+  debug?: boolean;
 };
 
 type PairingSetupPayload = ReturnType<typeof decodePairingSetupCode>;
@@ -137,7 +140,6 @@ async function fetchJoinPayload(
     if (error instanceof Error && error.message.startsWith("Gateway ")) {
       throw error;
     }
-    // fetch rejects with a bare "fetch failed"; the cause names the network failure.
     const reason =
       error instanceof TypeError && error.message === "fetch failed"
         ? (readErrorCause(error) ?? error)
@@ -151,17 +153,14 @@ async function fetchJoinPayload(
   }
 }
 
-/** Connect only redeems one-shot targets; a saved pairing resumes through `openclaw node`. */
 function formatMissingTargetError(
   opts: ConnectCommandOptions,
   savedGateway: NodeHostGatewayConfig | undefined,
 ): string {
   const missing = "Connect target is required.";
-  // Provider-managed ephemeral nodes always replay their own setup code.
   if (opts.ephemeral) {
     return missing;
   }
-  // Only the fixed prefix is formatted: quoted user values may contain --profile text.
   const command = (fixed: string, ...args: string[]) =>
     [formatCliCommand(fixed), ...args].join(" ");
   const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
@@ -175,7 +174,6 @@ function formatMissingTargetError(
   if (!savedGateway) {
     return `${missing} To pair this machine, ${pair}`;
   }
-  // Mirror the post-pairing steps of `connect --service [--session-host]`.
   const reconnect = opts.service
     ? [
         ...(opts.sessionHost
@@ -184,8 +182,6 @@ function formatMissingTargetError(
         command("openclaw node install --force", ...hostFlags),
       ].join(", then ")
     : command("openclaw node run", ...sessionHostFlags, ...hostFlags);
-  // Device tokens are not bound to an endpoint, so a failed switch to another Gateway can
-  // leave the old token beside the new endpoint; the reconnect hint stays conditional.
   return [
     `${missing} Join URLs and setup codes are single-use.`,
     `If this machine is still paired with ${formatGatewayCandidateUrl(savedGateway)}, reconnect with the saved pairing: ${reconnect}`,
@@ -209,9 +205,6 @@ async function resolveConnectTarget(
   }
   let buffer: Buffer;
   try {
-    // The original fs.readFile behavior followed symlinks in the target path.
-    // Resolve intentional links before the regular-file safety check so
-    // symlinked secret-mount or one-shot target files keep working.
     const resolvedFilePath = await fs.realpath(filePath);
     ({ buffer } = await readRegularFile({
       filePath: resolvedFilePath,
@@ -236,6 +229,8 @@ async function resolveConnectTarget(
 }
 
 export function registerConnectCli(program: Command): void {
+  const shell = getProgramContext(program)?.runtimeRecoveryEnv ?? process.env;
+  const shellUseSystemCa = resolveEnvironmentValue(shell, "NODE_USE_SYSTEM_CA");
   addNodeCommandOptions(
     program.command("connect").description("Connect this machine to an OpenClaw Gateway as a node"),
   )
@@ -250,6 +245,7 @@ export function registerConnectCli(program: Command): void {
     .option("--target-file <path>", "Read the connect target from a private file and remove it")
     .option("--display-name <name>", "Override the node display name")
     .option("--discovery-url <url>", "Discovery API origin for an openclaw-node invitation")
+    .option("--debug", "Show stack traces and nested error details on startup failure", false)
     .addHelpText(
       "after",
       () =>
@@ -273,11 +269,17 @@ export function registerConnectCli(program: Command): void {
         if (opts.ephemeral && opts.service) {
           throw new Error("--ephemeral cannot be combined with --service.");
         }
+        const configMismatch =
+          opts.service && (target || opts.targetFile)
+            ? await findNodeServiceConfigMismatch()
+            : undefined;
+        if (configMismatch) {
+          throw new Error(configMismatch);
+        }
         const resolvedTarget = await resolveConnectTarget(target, opts.targetFile);
         if (!resolvedTarget) {
           throw new Error(formatMissingTargetError(opts, await loadResumableNodeHostGateway()));
         }
-        // Route node invitations before legacy setup decoding or Gateway credential lookup.
         if (URL.parse(resolvedTarget)?.protocol === "openclaw-node:") {
           if (opts.ephemeral || opts.sessionHost) {
             throw new Error(
@@ -286,6 +288,9 @@ export function registerConnectCli(program: Command): void {
           }
           const { runNodeJoin } = await import("../node-host/openclaw-id-join.js");
           await runNodeJoin(resolvedTarget, {
+            shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+            shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+            shellUseSystemCa,
             service: opts.service,
             discoveryUrl: opts.discoveryUrl,
             displayName: opts.displayName,
@@ -317,8 +322,6 @@ export function registerConnectCli(program: Command): void {
           config: await captureRuntimeConfigAsyncReader()(),
           env: process.env,
         });
-        // Providers replay setup codes on restart. The node runtime may use an expired
-        // code only to reconnect with a saved device token for the same Gateway.
         const payload = joinTarget
           ? await fetchJoinPayload(joinTarget, joinCredentials, signal)
           : decodePairingSetupCode(resolvedTarget, { allowExpired: opts.ephemeral === true });
@@ -356,14 +359,13 @@ export function registerConnectCli(program: Command): void {
           ...(opts.ephemeral === true && pair.expiresAtMs !== undefined
             ? { gatewayBootstrapExpiresAtMs: pair.expiresAtMs }
             : {}),
-          // Environment-managed nodes reuse their persisted device token when a provider
-          // replays setup after the one-shot bootstrap credential has been consumed.
           preferGatewayBootstrapToken: opts.ephemeral !== true,
           ...(forceWorkerRuns ? { forceWorkerRuns: true } : {}),
           ...(opts.ephemeral === true ? { ephemeral: true } : {}),
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,
+          ...(opts.targetFile || joinTarget ? { targetConsumed: true } : {}),
         };
 
         if (!opts.service) {
@@ -371,9 +373,10 @@ export function registerConnectCli(program: Command): void {
           return;
         }
 
-        // The first hello stores durable device auth and the winning endpoint before
-        // installation, so the service never persists the one-shot bootstrap bearer.
-        await runNodeHost({ ...nodeRunOptions, stopAfterFirstConnect: true });
+        const firstConnect = await runNodeHost({ ...nodeRunOptions, stopAfterFirstConnect: true });
+        if (!firstConnect?.connected) {
+          throw new Error("Node did not complete its first connection; service was not installed.");
+        }
         if (opts.sessionHost) {
           await mutateConfigFileWithRetry({
             writeOptions: {
@@ -389,13 +392,22 @@ export function registerConnectCli(program: Command): void {
           });
         }
         await runNodeDaemonInstall({
+          shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+          shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+          shellUseSystemCa,
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,
           force: true,
         });
       } catch (error) {
-        defaultRuntime.error(error instanceof Error ? error.message : String(error));
+        for (const line of formatCliFailureLines({
+          title: "OpenClaw failed to connect.",
+          error,
+          argv: [process.execPath, "openclaw", "connect", ...(opts.debug ? ["--debug"] : [])],
+        })) {
+          defaultRuntime.error(line);
+        }
         defaultRuntime.exit(1);
       }
     });

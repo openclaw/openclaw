@@ -249,7 +249,10 @@ describe("Codex app-server binding store", () => {
     const key = storedKey === "stable" ? storeKey(current) : storedKey;
     const row = {
       version: 1 as const,
-      binding: thread(kind === "malformed" ? "" : "thread-owned"),
+      binding: thread(
+        "thread-owned",
+        kind === "malformed" ? { connectionScope: "supervision" } : {},
+      ),
       ...(sessionId ? { sessionId } : {}),
     };
     values.set(

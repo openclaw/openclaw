@@ -100,7 +100,6 @@ export async function runMantisDesktopBrowserSmoke(
   );
   const summaryPath = path.join(outputDir, "mantis-desktop-browser-smoke-summary.json");
   const reportPath = path.join(outputDir, "mantis-desktop-browser-smoke-report.md");
-  // Browser capture does not build OpenClaw; heavier Mantis tasks keep the shared default.
   const session = await createMantisCrabboxSession(
     opts,
     { repoRoot, env },
@@ -227,7 +226,7 @@ cat >"$out/remote-metadata.json" <<MANTIS_REMOTE_METADATA
 MANTIS_REMOTE_METADATA
 test -s "$out/desktop-browser-smoke.png"
 `,
-      ["--no-sync"],
+      ["--no-sync", "--allow-env", profileArchiveEnv],
     );
     await copyCrabboxArtifacts({
       cwd: repoRoot,

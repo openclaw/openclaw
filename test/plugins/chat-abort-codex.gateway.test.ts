@@ -12,7 +12,10 @@ import { dispatchAgentRunFromGateway } from "../../src/gateway/agent-turn/agent-
 import { createTrackedDispatch } from "../../src/gateway/agent-turn/agent-run-dispatch.test-support.js";
 import { registerChatAbortController } from "../../src/gateway/chat-abort.js";
 import { handleChatAbortRequest } from "../../src/gateway/server-methods/chat-abort-handler.js";
-import { ABORTED_PARTIAL_PERSISTENCE_WARNING } from "../../src/gateway/server-methods/chat-aborted-partial.js";
+import {
+  ABORTED_PARTIAL_PERSISTENCE_WARNING,
+  armAbortedPartialFallback,
+} from "../../src/gateway/server-methods/chat-aborted-partial.js";
 import {
   createAbortTestRunState,
   createChatAbortContext,
@@ -129,7 +132,6 @@ describe("chat.abort native transcript settlement", () => {
           trackExecution: <T>(run: () => T | Promise<T>) => execution.track(run),
         };
         const context = createChatAbortContext(dispatchContext);
-        // Failed warning delivery must release the superseded producer too.
         if (superseded && warningDeliveryFails) {
           vi.mocked(context.broadcast).mockImplementation((event, payload) => {
             if (event === "chat" && isRecord(payload) && payload.state === "error") {
@@ -150,12 +152,6 @@ describe("chat.abort native transcript settlement", () => {
           timeoutMs: 30_000,
           kind: owner === "agent" ? "agent" : "chat-send",
           operationalRunInstance,
-          resolveTerminalProducer: (active) => {
-            const operation = active.input.claim?.operation;
-            return operation
-              ? resolveActiveReplyRunOwnerForSignal(operation.abortSignal)
-              : undefined;
-          },
         });
         const input = expectDefined(registration.entry, "registered source").input;
         registration.initializeTiming();
@@ -183,6 +179,7 @@ describe("chat.abort native transcript settlement", () => {
             claimAgentRunDelegatedAuthority(operationalRunInstance),
           );
           expect(registration.markExecutionStarted()).toBe(true);
+          options.onExecutionStarted?.();
           executionStarted.resolve();
           await nativeCompletion;
           if (superseded) {
@@ -243,6 +240,15 @@ describe("chat.abort native transcript settlement", () => {
         operation?.setPhase("running");
         if (operation) {
           markReplyOperationExecutionStarted(operation);
+          armAbortedPartialFallback({
+            context: { ...context, trackExecution: dispatchContext.trackExecution } as never,
+            runId,
+            entry: expectDefined(registration.entry, "registered source"),
+            producer: expectDefined(
+              resolveActiveReplyRunOwnerForSignal(input.abortSignal)?.producer,
+              "reply producer",
+            ),
+          });
         }
         try {
           if (!operation) {
@@ -253,7 +259,6 @@ describe("chat.abort native transcript settlement", () => {
             nativeRelease.resolve();
             await readyForDelivery.promise;
           }
-          // A native hook may await this response before its terminal writer can finish.
           const respond = await invokeChatAbortHandler({
             handler: handleChatAbortRequest,
             context,
@@ -335,7 +340,7 @@ describe("chat.abort native transcript settlement", () => {
             expect(mirrored.assistantTranscriptOwned).toBe(false);
             expect(messages[0]).toMatchObject({
               message: {
-                content: [{ type: "text", text }],
+                openclawDisplayContent: [{ type: "text", text }],
                 idempotencyKey: `${runId}:assistant`,
                 openclawAbort: { aborted: true, origin: "rpc", runId },
                 __openclaw: { runId },

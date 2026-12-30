@@ -2,7 +2,6 @@ import { types } from "node:util";
 import type { DOMWindow } from "jsdom";
 import type { Environment } from "vitest/runtime";
 
-// VM tests must use the jsdom instance that created their native window.
 const require = process.getBuiltinModule("module").createRequire(import.meta.url);
 const adapterInstalled = Symbol.for("openclaw.vitest.jsdom-adapter");
 export type JsdomCustomElementDefinition = { name: string };
@@ -23,10 +22,11 @@ function installNode24ByteViewAdapter(Bytes: typeof Uint8Array): void {
     if (typeof nativeEncode !== "function") {
       continue;
     }
-    // Node 24's experimental encoders ignore byteOffset. Keep native options
-    // and receiver checks, copying only offset views until that host is retired.
     Object.defineProperty(prototype, method, {
       value(this: unknown, ...args: unknown[]) {
+        if (method === "toHex" && types.isUint8Array(this)) {
+          return Buffer.from(this.buffer, this.byteOffset, this.byteLength).toString("hex");
+        }
         const bytes = types.isUint8Array(this) && this.byteOffset !== 0 ? new Bytes(this) : this;
         return Reflect.apply(nativeEncode, bytes, args);
       },
@@ -34,12 +34,8 @@ function installNode24ByteViewAdapter(Bytes: typeof Uint8Array): void {
   }
 }
 
-// Conservative on an unreadable stack: retaining source resources can cost a stale generation;
-// dropping dependency resources would break every later file.
 export function isRepoOwnedRegistrationStack(stack: string | undefined): boolean {
   const frames = (stack ?? "").split("\n").slice(2);
-  // A Vitest spy on registration forwards here, possibly through a fixture's mock
-  // implementation. Neither owns the registered resource; whoever called the spy does.
   const spyFrame = frames.findIndex((frame) => VITEST_SPY_FRAME.test(frame));
   const callerFrame =
     frames.slice(spyFrame + 1).find((frame) => !VITEST_SPY_FRAME.test(frame)) ?? "";
@@ -47,7 +43,6 @@ export function isRepoOwnedRegistrationStack(stack: string | undefined): boolean
 }
 
 function bindings() {
-  // The package entry initializes the mutually dependent generated interfaces.
   require("jsdom");
   const utils: {
     implForWrapper(wrapper: object): unknown;
@@ -93,7 +88,6 @@ function bindings() {
 
 export function clearJsdomViewportFocus(document: Document): void {
   const impl = bindings().document.convert(globalThis, document);
-  // blur() focuses the viewport in jsdom 30.1.1; preserve element focus and clear only that viewport.
   // oxlint-disable-next-line eslint/no-underscore-dangle -- jsdom owns this implementation member name.
   if (impl._lastFocusedElement === impl) {
     // oxlint-disable-next-line eslint/no-underscore-dangle -- jsdom owns this implementation member name.
@@ -121,8 +115,6 @@ function installJsdomWindowAdapter(): void {
   const setup = eventTarget.setup;
   eventTarget.setup = (wrapper, window, ...args) => {
     const result = setup(wrapper, window, ...args);
-    // Window initializes its EventTarget with itself as the global object.
-    // Register Bun's distinct proxy here so iframe windows receive the same repair.
     // oxlint-disable-next-line eslint/no-underscore-dangle -- jsdom owns this implementation member name.
     if (wrapper === window && utils.implForWrapper(window._globalProxy) === null) {
       utils.registerWrapper(
@@ -166,7 +158,6 @@ export function installJsdomEnvironmentAdapter(environment: Environment): void {
           if (typeof entry === "string") {
             result.append(name, entry);
           } else {
-            // The filename overload would rebuild this through jsdom's global File.
             result.append(
               name,
               // oxlint-disable-next-line eslint/no-underscore-dangle -- jsdom owns this implementation member name.
@@ -203,7 +194,6 @@ export function installJsdomEnvironmentAdapter(environment: Environment): void {
   }
 
   environment.setup = async (global, options) => {
-    // Node-environment workers register the adapter too; keep DOM bindings lazy.
     installJsdomWindowAdapter();
     const originals = new Map(
       ["URL", "Request"].map((key) => [key, Object.getOwnPropertyDescriptor(global, key)]),
