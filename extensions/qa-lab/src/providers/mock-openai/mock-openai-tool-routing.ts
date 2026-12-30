@@ -246,7 +246,7 @@ export function selectReplacementTaskInput(
     const id = readToolOutputCallId(item);
     return !findPlan(baseCallId(id)) && !findToolCallByCallId(input, id);
   });
-  return { priorInput: input.slice(0, start), input: [user, ...results] };
+  return [user, ...results];
 }
 
 function findGeneratedCodeModeWaitTarget(

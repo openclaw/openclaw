@@ -172,6 +172,7 @@ export function resolveActiveScenarioTask(
       if (!continuation) {
         return {
           prompt: text,
+          priorToolOutputs: "priorToolOutputs" in turn ? turn.priorToolOutputs : undefined,
           userItem: "item" in turn ? turn.item : undefined,
           startsTask: "currentUser" in turn && turn.currentUser,
           beforeUnanchoredReceipt:

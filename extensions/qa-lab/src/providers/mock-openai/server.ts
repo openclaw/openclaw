@@ -367,13 +367,12 @@ async function buildResponsesPayload(
   body: Record<string, unknown>,
   scenarioState: MockScenarioState,
   options: {
-    requestsImage: boolean;
+    activeTask: ReturnType<typeof resolveActiveScenarioTask>;
     subagentTurn: ReturnType<typeof resolveMockSubagentTurn>;
     waitForTerminalRequesterSettled: (caseName: string, childSessionKey: string) => Promise<void>;
     requestKind: MockOpenAiRequestKind;
     compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
     completion: ReturnType<typeof readScenarioToolCompletion>;
-    priorInput?: ResponsesInputItem[];
     completedCompactionWrite: boolean;
     hasCompletedYield: boolean;
     allowCodeModeWait: boolean;
@@ -402,7 +401,7 @@ async function buildResponsesPayload(
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
   const assistantReply = () =>
     buildAssistantEvents(
-      buildAssistantText(input, body, options.completion.rawToolOutput, options.priorInput),
+      buildAssistantText(input, body, options.completion.rawToolOutput, options.activeTask),
     );
   if (options.requestKind === "compaction-summary") {
     return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
@@ -1629,7 +1628,7 @@ async function buildResponsesPayload(
     return buildAssistantEvents(imageCompletionReply);
   }
   if (
-    options.requestsImage &&
+    options.activeTask.requestsImage &&
     (!hasCompletedToolOutput ||
       (completedToolName === "image_generate" &&
         (options.completion.toolOutputStructuredError ?? imageGenerationFailed(toolOutput)) &&
@@ -1693,8 +1692,9 @@ async function buildResponsesPayload(
     }
     return assistantReply();
   }
-  if (/tool continuity check/i.test(currentPrompt) && !hasCompletedToolOutput) {
-    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(currentPrompt) });
+  const readPrompt = options.activeTask.prompt ?? "";
+  if (/tool continuity check/i.test(readPrompt) && !hasCompletedToolOutput) {
+    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(readPrompt) });
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = followthroughEvidence();
@@ -1783,9 +1783,9 @@ async function buildResponsesPayload(
   }
   if (
     !hasCompletedToolOutput &&
-    /\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(currentPrompt)
+    /\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(readPrompt)
   ) {
-    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(currentPrompt) });
+    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(readPrompt) });
   }
   if (/visible skill marker/i.test(prompt) && !hasCompletedToolOutput) {
     return buildAssistantEvents("VISIBLE-SKILL-OK");
@@ -1938,13 +1938,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       };
     }
     const responseCompletion = replacement
-      ? readScenarioToolCompletion(toolDeclarationBody, replacement.input, taskPrompt)
+      ? readScenarioToolCompletion(toolDeclarationBody, replacement, taskPrompt)
       : completion;
     const failedRead =
       requestKind === "compaction-summary"
         ? undefined
         : buildFailedReadScenarioEvents(
-            replacement?.input ?? input,
+            replacement ?? input,
             taskPrompt,
             toolDeclarationBody,
             activeTask.projectedReadError,
@@ -2106,16 +2106,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (uxStream) {
         events = uxStream.events;
       } else {
-        const responseBody = replacement
-          ? { ...toolDeclarationBody, input: replacement.input }
-          : body;
+        const responseBody = replacement ? { ...toolDeclarationBody, input: replacement } : body;
         events = await buildResponsesPayload(responseBody, scenarioState, {
-          priorInput: replacement?.priorInput,
-          requestsImage: activeTask.requestsImage,
+          activeTask,
           subagentTurn,
           waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
           requestKind: replacement
-            ? classifyMockOpenAiRequest(replacement.input, responseBody)
+            ? classifyMockOpenAiRequest(replacement, responseBody)
             : requestKind,
           compactionSummaryFaultMode,
           completion: responseCompletion,

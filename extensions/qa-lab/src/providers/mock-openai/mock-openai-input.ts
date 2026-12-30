@@ -36,7 +36,7 @@ const QA_STREAMING_TOOL_PROGRESS_FAMILY_PROMPT_RE =
 const QA_SCENARIO_CONTINUATION_RE =
   /^Continue with (?:the current Matrix QA scenario|the QA scenario plan and report worked, failed, and blocked items)\.$/i;
 
-export function projectedTurns(history: string) {
+function projectedTurns(history: string) {
   const parts = history.split(/(?:^|\n\n)\[([a-zA-Z]+)(?: sender=\{[^\n]*\})?\]\n/u);
   const turns = [];
   for (let i = 1; i < parts.length; i += 2) {
@@ -69,7 +69,19 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
     if (item && isUserTurn(item)) {
       const { current, history } = splitMockConversationContext(extractInputText(item.content));
       const canStart = index === lastUser || boundary?.canLinkAcrossResume === true;
+      const projected = history ? projectedTurns(history) : [];
+      // A resume may put the active request inside the projection. Bind prior
+      // reads to that exact turn so a later tool result cannot replace them.
+      const priorToolOutputs = (end = projected.length) =>
+        [
+          extractAllToolOutputText(input.slice(0, index)),
+          ...projected
+            .slice(0, end)
+            .filter(({ role }) => role === "toolResult")
+            .map(({ text }) => text),
+        ].join("\n");
       yield {
+        priorToolOutputs,
         role: "user",
         currentUser: originIndex === -1 ? index === lastUser : index > originIndex && canStart,
         beforeUnanchoredReceipt:
@@ -80,7 +92,12 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
         item,
         text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, ""),
       };
-      yield* projectedTurns(history).toReversed();
+      for (let i = projected.length - 1; i >= 0; i--) {
+        const turn = projected[i];
+        if (turn) {
+          yield { ...turn, priorToolOutputs: () => priorToolOutputs(i) };
+        }
+      }
     } else if (item?.role === "assistant") {
       yield { role: "assistant", text: extractInputText(item.content, "output_text") };
     }

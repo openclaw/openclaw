@@ -27,9 +27,6 @@ import {
   extractLastUserText,
   extractMockSubagentContext,
   splitMockConversationContext,
-  extractLastMatchingUserTurn,
-  extractAllToolOutputText,
-  projectedTurns,
   extractLatestToolOutput,
   buildSlackMpimHistoryReply,
   extractCurrentRuntimeContextTexts,
@@ -158,10 +155,9 @@ export function buildAssistantText(
   input: ResponsesInputItem[],
   body: Record<string, unknown>,
   toolOutput = "",
-  priorInput?: ResponsesInputItem[],
+  activeTask = resolveActiveScenarioTask(input),
 ) {
-  const turn = extractLastMatchingUserTurn(input);
-  const prompt = turn?.text ?? "";
+  const prompt = extractLastUserText(input);
   const imageCompletionReply = buildImageGenerationCompletionReply(input);
   if (imageCompletionReply) {
     return imageCompletionReply;
@@ -288,25 +284,17 @@ export function buildAssistantText(
       ? "QA-STRANDED-85714"
       : buildStrandedFinalRecoveryText();
   }
-  const { current, history } = splitMockConversationContext(prompt);
+  const taskPrompt = activeTask.prompt ?? "";
   if (
     toolOutput &&
-    (/tool continuity check/i.test(current) || current.includes("QA_MODEL_SWITCH.md"))
+    (/tool continuity check/i.test(taskPrompt) || taskPrompt.includes("QA_MODEL_SWITCH.md"))
   ) {
     const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
-    const beforeSwitch = priorInput ?? input.slice(0, turn?.index);
-    // A projected read sits inside the current user envelope. Keep the
-    // request itself and any late results after it out of the prior reads.
-    const reads = [
-      extractAllToolOutputText(beforeSwitch),
-      ...projectedTurns(history)
-        .filter(({ role }) => role === "toolResult")
-        .map(({ text }) => text),
-    ].join("\n");
+    const reads = activeTask.priorToolOutputs?.() ?? "";
     const previousCode = [...reads.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
       (match) => match[1] !== code,
     )?.[1];
-    const handoff = /tool continuity check/i.test(current)
+    const handoff = /tool continuity check/i.test(taskPrompt)
       ? "Protocol note: model switch handoff confirmed. "
       : "";
     return `${handoff}QA mission: understand this OpenClaw repo from source + docs before acting. ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
@@ -340,7 +328,7 @@ export function buildAssistantText(
   if (/switch(?:ing)? models?/i.test(prompt)) {
     return `Protocol note: model switch acknowledged. Continuing on ${model || "the requested model"}.`;
   }
-  if (mediaPath && resolveActiveScenarioTask(input).requestsImage) {
+  if (mediaPath && activeTask.requestsImage) {
     return `${QA_IMAGE_GENERATION_SUCCESS} Attachment: ${mediaPath}`;
   }
   if (QA_SKILL_WORKSHOP_GIF_PROMPT_RE.test(prompt) && toolOutput) {
@@ -388,7 +376,7 @@ export function buildAssistantText(
   if (forkCompletion) {
     return forkCompletion;
   }
-  if (/forked subagent context qa check/i.test(current)) {
+  if (/forked subagent context qa check/i.test(splitMockConversationContext(prompt).current)) {
     return "Waiting for the forked child to recover the visible code.";
   }
   if (toolOutput && /worked, failed, blocked|worked\/failed\/blocked|follow-up/i.test(prompt)) {
