@@ -164,6 +164,25 @@ async function openAiReply(server: MockServer, input: unknown, options?: Record<
   return outputText(await respondOpenAi(server, input, options));
 }
 
+async function startPendingRead(server: MockServer, native: boolean, sessionId: string) {
+  const options = {
+    tools: native ? NATIVE_CODE_MODE_TOOLS : CODE_MODE_TOOLS,
+    client_metadata: { session_id: sessionId },
+  };
+  const prompt = "Read QA_MODEL_SWITCH.md first.";
+  const exec = outputItem(await respondOpenAi(server, prompt, options));
+  const id = callIdOf(exec, "exec");
+  const output = native
+    ? "Script running with cell ID read-1\nOutput:\n"
+    : JSON.stringify({ status: "waiting", runId: "read-1" });
+  const pending = native
+    ? { type: "custom_tool_call_output", call_id: id, output }
+    : toolResult(id, output);
+  const running = userInputs(prompt, exec, pending);
+  const poll = findToolCall(await respondOpenAi(server, running, options), "wait");
+  return { prompt, exec, output, pending, running, poll };
+}
+
 function readOpenAiPromptResponseText(server: MockServer, prompt: string, ...input: unknown[]) {
   return streamOpenAiText(server, [makeUserInput(prompt), ...input]);
 }
@@ -2958,17 +2977,11 @@ describe("qa mock openai server", () => {
         tools: native ? NATIVE_CODE_MODE_TOOLS : CODE_MODE_TOOLS,
         client_metadata: { session_id },
       });
-      const prompt = "Read QA_MODEL_SWITCH.md first.";
-      const exec = outputItem(await respondOpenAi(server, prompt, options("source")));
-      const id = callIdOf(exec, "exec");
-      const output = native
-        ? "Script running with cell ID read-1\nOutput:\n"
-        : JSON.stringify({ status: "waiting", runId: "read-1" });
-      const pending = native
-        ? { type: "custom_tool_call_output", call_id: id, output }
-        : toolResult(id, output);
-      const running = userInputs(prompt, exec, pending);
-      const poll = findToolCall(await respondOpenAi(server, running, options("source")), "wait");
+      const { prompt, exec, output, pending, running, poll } = await startPendingRead(
+        server,
+        native,
+        "source",
+      );
       const warm = options("warm");
       const initial = { ...warm, tools: [READ_TOOL] };
       const first = findToolCall(await respondOpenAi(server, prompt, initial), "read");
@@ -4930,12 +4943,29 @@ describe("qa mock openai server", () => {
         delivered,
         toolResult("dispatch", output),
       ];
-      for (const ok of [true, false]) {
-        const cold = { ...options, client_metadata: { session_id: `late-read-${ok}` } };
-        const replay = [earlier, ...result(JSON.stringify({ ok })), late];
-        expect(await openAiReply(server, replay, cold)).toBe(
-          ok ? "" : "The previous reply could not be delivered.",
+      const reads: Array<{
+        source: string;
+        calls: unknown[];
+        completed: ReturnType<typeof toolResult>;
+      }> = [{ source: "direct", calls: [earlier], completed: late }];
+      for (const native of [false, true]) {
+        const source = native ? "native" : "guest";
+        const { exec, pending, poll } = await startPendingRead(server, native, source);
+        const fresh = "Read code: bbbbbbbb-2222";
+        const completed = toolResult(
+          callIdOf(poll, "wait"),
+          native ? ["Script completed\nOutput:\n", JSON.stringify(fresh)] : completedResult(fresh),
         );
+        reads.push({ source, calls: [exec, pending, poll], completed });
+      }
+      for (const { source, calls, completed } of reads) {
+        for (const ok of [true, false]) {
+          const cold = { ...options, client_metadata: { session_id: `late-read-${source}-${ok}` } };
+          const replay = [...calls, ...result(JSON.stringify({ ok })), completed];
+          const response = await respondOpenAi(server, replay, cold);
+          expectNoTool(response);
+          expect(outputText(response)).toBe(ok ? "" : "The previous reply could not be delivered.");
+        }
       }
       expect(await openAiReply(server, result('{"ok":true}'), options)).toBe("");
       expect(await openAiReply(server, result('{"ok":false}'), options)).toBe(

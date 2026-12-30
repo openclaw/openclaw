@@ -708,6 +708,15 @@ function hasIssuedYieldAcknowledgement(
   return false;
 }
 
+function resolveScenarioToolCall(
+  input: ResponsesInputItem[],
+  call: ResponsesInputItem | undefined,
+) {
+  const chain = call && findGeneratedCodeModeWaitTarget(input, call);
+  const rootCall = chain?.root ?? call;
+  return { chain, rootCall, completedTool: readScenarioCompletedTool(rootCall) };
+}
+
 function readDeliveryBeforeLateResult(
   input: ResponsesInputItem[],
   latest: ResponsesInputItem,
@@ -722,7 +731,7 @@ function readDeliveryBeforeLateResult(
   const id = readToolOutputCallId(latest);
   const tool =
     findPlan?.(id)?.plannedToolName ??
-    readScenarioCompletedTool(findToolCallByCallId(input, id))?.name;
+    resolveScenarioToolCall(input, findToolCallByCallId(input, id)).completedTool?.name;
   if (tool && tool !== "read") {
     return undefined;
   }
@@ -747,12 +756,13 @@ function readDeliveryBeforeLateResult(
       continue;
     }
     const call = findToolCallByCallId(input, callId);
-    if (call && (input.lastIndexOf(call) < start || input.lastIndexOf(call) >= i)) {
+    const { rootCall, completedTool } = resolveScenarioToolCall(input, call);
+    if (call && (input.lastIndexOf(rootCall ?? call) < start || input.lastIndexOf(call) >= i)) {
       continue;
     }
     const sent = plan?.readReply?.delivery
       ? { name: plan.plannedToolName, args: plan.plannedToolArgs }
-      : readScenarioCompletedTool(call);
+      : completedTool;
     if (
       sent?.name === "message" &&
       isDeepStrictEqual(sent.args, { action: "send", message: answer })
@@ -792,11 +802,9 @@ export function readScenarioToolCompletion(
   const plan = callId ? findPlan?.(callId) : undefined;
   const wire = plan?.matchedWait ?? plan;
   const completedToolCall = findToolCallByCallId(input, wire?.plannedToolCallId ?? latestId);
-  const chain = completedToolCall && findGeneratedCodeModeWaitTarget(input, completedToolCall);
+  const { chain, rootCall, completedTool } = resolveScenarioToolCall(input, completedToolCall);
   const waitTarget = chain?.root;
-  const rootCall = waitTarget ?? completedToolCall;
   const rootCallId = typeof rootCall?.call_id === "string" ? rootCall.call_id : latestId;
-  const completedTool = readScenarioCompletedTool(rootCall);
   const recordedPlan = !rootCall || rootCall.name === "wait" ? plan : undefined;
   const codeModeSurface: MockOpenAiCodeModeExecSurface | undefined =
     plan?.plannedWireToolName === "exec"
