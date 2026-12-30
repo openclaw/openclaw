@@ -188,7 +188,9 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
   let serializedBytes = 0;
   for (let index = metadata.length - 1; index >= 0; index -= 1) {
     const row = metadata[index]!;
-    const keepNewest = options.fallback && index === metadata.length - 1;
+    const keepNewest =
+      index === metadata.length - 1 &&
+      (options.fallback || row.serialized_bytes <= (options.maxNewestBytes ?? 0));
     if (!keepNewest && serializedBytes + row.serialized_bytes > maxBytes) {
       newestContiguousEventCount ??= selected.length;
       continue;

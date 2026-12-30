@@ -160,6 +160,16 @@ it("allows draining reads but withholds pages at forced retirement", async ({ on
   expect(readPage).toHaveBeenCalledTimes(2);
 });
 
+it("keeps the current cutoff when trimming an invalid first timestamp", () => {
+  const now = Date.now();
+  const event = boundAgentHookHistoryEvent(
+    "before_prompt_build",
+    { messages: [{ timestamp: "invalid" }, ...messages] },
+    true,
+  );
+  expect(Reflect.get(event, "contextStartTimestamp")).toBeGreaterThanOrEqual(now);
+});
+
 it("keeps an early opt-out and the growing agent_end cursor past 100 messages", () => {
   const chat = [{ role: "user", content: "#nmem-skip" }, ...messages.slice(1, 106)];
   for (const length of [102, 104, 106]) {

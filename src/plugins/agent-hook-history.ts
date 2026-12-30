@@ -156,7 +156,7 @@ export function boundAgentHookHistoryEvent<T>(hookName: string, event: T, recent
       : undefined;
   return {
     ...(firstTimed
-      ? { contextStartTimestamp: parseDateFirstTimestampMs(firstTimed.timestamp) }
+      ? { contextStartTimestamp: parseDateFirstTimestampMs(firstTimed.timestamp) ?? Date.now() }
       : {}),
     ...event,
     [field]: [...(keepFirst ? [messages[0]] : []), ...messages.slice(from)],

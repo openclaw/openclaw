@@ -127,6 +127,7 @@ export type SessionTranscriptBoundedMessageTailPage = SessionTranscriptMessageEv
 
 export type SessionTranscriptBoundedMessageTailOptions = BoundedMessageRangeOptions & {
   readOnly?: boolean;
+  maxNewestBytes?: number;
   oversizedMessageCheck?: { roles: readonly string[]; includeEarlier?: boolean };
 };
 

@@ -208,8 +208,10 @@ until it’s undefined. Each page lists messages oldest first. The pages and
 when the session ID stays the same. New messages won’t shift earlier pages.
 Restart the read if the chat resets or changes branches.
 
-Each page accepts up to 10,000 messages and 8 MiB. If a single message exceeds
-`maxBytes`, the reader skips it and sets `skippedOversized: true` on that page.
+Each page accepts up to 10,000 messages and 8 MiB. Private fields can push a
+message to the next page. The reader skips a message and sets
+`skippedOversized: true` if its visible content exceeds `maxBytes` or its stored
+event exceeds the 64 MiB read limit.
 
 Read your plugin's settings from `api.pluginConfig` inside `register`. Typed hooks do
 not receive `event.context.pluginConfig`. In hybrid reload mode, editing

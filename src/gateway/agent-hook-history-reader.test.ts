@@ -35,7 +35,7 @@ it("keeps pages in order across an append and flags only the oversized message",
     role: index === 1 ? "toolResult" : "user",
     content: index === 7 ? "x".repeat(4096) : `m${index}`,
     ...(index === 0 ? { __openclaw: { upstreamUserText: "storage only", retained: true } } : {}),
-    ...(index === 1 ? { details: { private: "storage only" } } : {}),
+    ...(index === 1 ? { details: { private: "x".repeat(4096) } } : {}),
   }));
   const events = messages.map((message, i) =>
     messageEvent(`m${i}`, message, i ? `m${i - 1}` : null),

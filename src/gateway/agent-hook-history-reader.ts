@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { SessionTranscriptBoundedMessageTailOptions } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
+  MAX_VISIBLE_MESSAGE_MAX_BYTES,
   MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
   normalizeVisibleMessageLimit,
 } from "../config/sessions/session-accessor.sqlite-visible-cursor.js";
@@ -74,7 +75,13 @@ function createAgentHookHistorySource(
       }
       const page = await readHistoryWindow(
         target,
-        { maxBytes, maxMessages, offset: 0, endExclusive: before },
+        {
+          maxBytes,
+          maxMessages,
+          maxNewestBytes: MAX_VISIBLE_MESSAGE_MAX_BYTES,
+          offset: 0,
+          endExclusive: before,
+        },
         signal,
       );
       signal?.throwIfAborted();
@@ -85,11 +92,16 @@ function createAgentHookHistorySource(
         page.events.length - Math.min(page.events.length, page.newestContiguousEventCount),
       );
       const end = Math.min(before ?? page.totalMessages, page.totalMessages);
-      const nextBefore = end - Math.max(1, contiguous.length);
+      const projected = projectModelContextMessages(contiguous.map(readMessage));
+      const messages =
+        page.serializedBytes > maxBytes
+          ? projected.filter((message) => Buffer.byteLength(JSON.stringify(message)) <= maxBytes)
+          : projected;
+      const nextBefore = end - Math.max(1, messages.length);
       return {
-        messages: projectModelContextMessages(contiguous.map(readMessage)),
+        messages,
         totalMessages: page.totalMessages,
-        ...(contiguous.length === 0 && page.scannedMessages > 0 ? { skippedOversized: true } : {}),
+        ...(messages.length === 0 && page.scannedMessages > 0 ? { skippedOversized: true } : {}),
         ...(nextBefore > 0 ? { nextBefore } : {}),
       };
     },

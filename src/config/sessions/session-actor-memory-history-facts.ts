@@ -120,7 +120,9 @@ export function readSessionActorMemoryBoundedTail(
   if (maxBytes > 0) {
     for (let index = end - 1; index >= start; index -= 1) {
       const row = visibleMessages[index]!;
-      const keepNewest = options.fallback && index === end - 1;
+      const keepNewest =
+        index === end - 1 &&
+        (options.fallback || row.serializedBytes <= (options.maxNewestBytes ?? 0));
       if (!keepNewest && serializedBytes + row.serializedBytes > maxBytes) {
         newestContiguousEventCount ??= selected.length;
         continue;
