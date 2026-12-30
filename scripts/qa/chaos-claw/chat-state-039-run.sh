@@ -103,13 +103,20 @@ timeout -k 3 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --net
     version=$(node -v) || exit 43
     [ "$version" = v24.24.0 ] || exit 44
     corepack --version >/dev/null || exit 45
-    export COREPACK_HOME=/tmp/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-    version=$(corepack pnpm --version) || exit 46
-    [ "$version" = 12.15.0 ] || exit 47
+    command -v curl >/dev/null && command -v tar >/dev/null || exit 53
+    seed=.github/actions/setup-pnpm-store-cache/seed-pnpm-from-image.mjs
+    printf "%s  %s\n" a0e948cc1725d69cef2ab048af498d6ef4c49f640488fe2a28d7bfdd8cff30f7 "$seed" | sha256sum -c --status || exit 54
+    manager=$(node -p 'require("./package.json").packageManager') || exit 55
+    seed_home=$(node "$seed" "$manager") || exit 56
+    case "$seed_home" in "$RUNNER_TEMP"/openclaw-corepack-??????) ;; *) exit 57 ;; esac
+    [ "${seed_home%/*}" = "$RUNNER_TEMP" ] && [ -d "$seed_home" ] && [ ! -L "$seed_home" ] || exit 57
+    export COREPACK_HOME="$seed_home" COREPACK_ENABLE_DOWNLOAD_PROMPT=0
     bin="$COREPACK_HOME/v1/pnpm/12.15.0/node_modules/@pnpm/exe.linux-x64/pnpm"
-    [ -f "$bin" ] && [ -r "$bin" ] || exit 48
+    [ -f "$bin" ] && [ -r "$bin" ] && [ ! -L "$bin" ] || exit 48
     cp "$bin" /tool/pnpm && [ -x /tool/pnpm ] || exit 49
     printf "%s  %s\n" 8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942 /tool/pnpm | sha256sum -c --status || exit 50
+    version=$(COREPACK_ENABLE_NETWORK=0 corepack pnpm --version) || exit 46
+    [ "$version" = 12.15.0 ] || exit 47
     /tool/pnpm install --frozen-lockfile --ignore-scripts --store-dir=/tmp/store || exit 51
     node --input-type=module -e '
       import { accessSync, constants, realpathSync } from "node:fs";
@@ -136,6 +143,11 @@ if (( prep_status != 0 )); then
     50) failure=prep-pnpm-digest ;;
     51) failure=prep-frozen-install ;;
     52) failure=prep-dependency-layout ;;
+    53) failure=prep-seed-tools ;;
+    54) failure=prep-seed-helper-digest ;;
+    55) failure=prep-package-manager-pin ;;
+    56) failure=prep-seed-archives ;;
+    57) failure=prep-seed-home ;;
     124) failure=deadline-prep-run ;;
     125|126|127) failure=prep-container-launch ;;
     *) failure=prep-container-exit ;;
