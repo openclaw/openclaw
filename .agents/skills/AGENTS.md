@@ -61,12 +61,14 @@ node scripts/install-skills.cjs autoreview
 For a pinned release, follow the
 [pinned-source installation guide](https://github.com/openclaw/agent-skills/blob/main/docs/RELEASING.md#installing-a-pinned-source).
 
-For remote proof, use the
-[Crabbox skill installation guide](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers)
+For a first Crabbox install, choose an operator-owned skills directory that
+resolves outside any shared catalog checkout and has no `crabbox` entry. Use the
+[Crabbox agents guide](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md)
 to install the skill from the current Crabbox source.
-If you installed Crabbox from the shared catalog, first move the old skill
-directory or symlink outside the agent's skill directories so the destination
-is empty and any symlink target stays in place.
+
+If you installed Crabbox from the shared catalog, keep that install working
+until you have staged and verified the replacement in a separate, empty
+directory outside your agent's skill paths. Follow the same guide to migrate.
 
 For an explicitly requested transcript, install and read the shared
 [`agent-transcript`](https://github.com/openclaw/agent-skills/blob/main/skills/agent-transcript/SKILL.md)
