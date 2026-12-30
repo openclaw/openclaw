@@ -22,12 +22,13 @@ import {
 } from "./markdown-streaming.ts";
 import {
   appendMarkdownTruncationNotice,
+  HIGHLIGHTABLE_CODE_RE,
   MARKDOWN_CHAR_LIMIT,
   normalizeMarkdownInput,
+  toSanitizedMarkdownHtml,
 } from "./markdown.ts";
 
 let parser: MarkdownIt | undefined;
-const FENCE_LINE_RE = /^ {0,3}(?:```|~~~)/mu;
 const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
 type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode" | "parseLimit"> & {
   prepared?: ChatMessageRenderPreparation;
@@ -257,8 +258,8 @@ export function markdownVisibleTexts(
         truncated?.text.length ?? formattedMarkdown.length,
       );
       if (
-        FENCE_LINE_RE.test(formattedMarkdown.slice(0, boundary)) &&
-        markdownHighlightingPending()
+        markdownHighlightingPending() &&
+        HIGHLIGHTABLE_CODE_RE.test(toSanitizedMarkdownHtml(formattedMarkdown.slice(0, boundary)))
       ) {
         highlightPending = true;
         const shown = live.stable?.markdown;

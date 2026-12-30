@@ -37,13 +37,15 @@ function linkedImageIndices(tokens: readonly { type: string }[]): ReadonlySet<nu
   return linked;
 }
 
-function remoteImageUrl(src: string): URL | null {
+function remoteImageUrl(src: string, relativeLinks: unknown): URL | null {
+  if (relativeLinks === false && !src.startsWith("//") && !URL.canParse(src)) {
+    return null;
+  }
   if (!src || /^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) {
     return null;
   }
   try {
-    const url =
-      typeof document === "undefined" ? new URL(src) : new URL(src, document.baseURI);
+    const url = typeof document === "undefined" ? new URL(src) : new URL(src, document.baseURI);
     return url.protocol === "https:" || url.protocol === "http:" ? url : null;
   } catch {
     return null;
@@ -88,15 +90,11 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
       const renderedLabel = roleMeta
         ? renderAssistantTranscriptRoleImageLabel(roleMeta.text, roleMeta.spans)
         : escapeHtml(alt);
-      if (!remoteImageUrl(src)) {
+      if (!remoteImageUrl(src, env?.relativeLinks)) {
         return renderedLabel;
       }
       const labelText = `${escapeHtml(t("chat.externalImage.notLoaded"))}: ${renderedLabel}`;
-      if (
-        env?.interactiveImages === true &&
-        env?.mode === "document" &&
-        !linkedImage
-      ) {
+      if (env?.interactiveImages === true && env?.mode === "document" && !linkedImage) {
         const title = token.content.trim() ? alt : t("chat.imageLightbox.untitled");
         const label = `<span class="markdown-external-image"><span>${labelText}</span></span>`;
         const button = `<button class="markdown-inline-image-button markdown-inline-image-button--deferred" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title }))}" data-image-src="${escapeHtml(src)}" data-image-alt="${escapeHtml(alt)}">${label}</button>`;
@@ -140,7 +138,7 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
         continue;
       }
       const src = String(token.attrGet("src") ?? "").trim();
-      if (!src || src === href || seen.has(src) || !remoteImageUrl(src)) {
+      if (!src || src === href || seen.has(src) || !remoteImageUrl(src, env?.relativeLinks)) {
         continue;
       }
       seen.add(src);
