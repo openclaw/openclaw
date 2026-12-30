@@ -271,8 +271,8 @@ internal fun rememberChatReaderScrollController(
       createChatReaderStateSaver(sessionKey) {
         val info = listState.layoutInfo
         info.readingItem()?.let { row ->
-          (row.key as? String)?.takeUnless { it == "history-older" || it == "history-newer" }?.let { key ->
-            key to (row.offset + row.size - info.contentHeight).coerceAtLeast(0)
+          (row.key as? String)?.let { key ->
+            key.takeUnless { it == "history-older" || it == "history-newer" }.orEmpty() to (row.offset + row.size - info.contentHeight).coerceAtLeast(0)
           }
         }
       }
