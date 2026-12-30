@@ -22,7 +22,7 @@ struct RootSideRail: View {
         guard self.isPageRootUncovered else { return false }
         guard self.selectedDestination == .chat else { return true }
         guard let model = self.appModel.chatPresentation.viewModel else { return false }
-        return !model.isNewChatDraft && !model.messages.isEmpty
+        return !model.isNewChatDraft
     }
 
     var body: some View {

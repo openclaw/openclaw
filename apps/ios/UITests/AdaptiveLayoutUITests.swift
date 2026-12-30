@@ -56,6 +56,7 @@ final class AdaptiveLayoutUITests: XCTestCase {
         app.launchArguments = [
             "--openclaw-initial-destination", "chat",
             "--openclaw-screenshot-mode",
+            "--openclaw-empty-chat-fixture",
             "--openclaw-ui-test-readiness",
             "-sidebar.pinnedPages", "sessions,cron,usage",
         ]

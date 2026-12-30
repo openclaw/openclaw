@@ -303,6 +303,21 @@ struct CommandSessionsScreen: View {
                 }
                 .axisBehavior(.verticalPreferred)
                 .sharedBackgroundVisibility(.hidden)
+                if let action = self.headerSidebarAction, action.drawerPresentation == nil,
+                   action.sideRail?.isSettledPresented == false
+                {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: self.openSearch) {
+                            RootSidebarIcon(systemName: "magnifyingglass").rootSidebarGlassCircle()
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(OpenClawBrand.textStrong)
+                        .accessibilityLabel(String(localized: "Search"))
+                        .accessibilityIdentifier("Sessions.Search")
+                    }
+                    .axisBehavior(.verticalPreferred)
+                    .sharedBackgroundVisibility(.hidden)
+                }
             }
         }
         .task(id: self.refreshID) {
