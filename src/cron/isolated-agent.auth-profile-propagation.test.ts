@@ -9,6 +9,7 @@ import {
 } from "../agents/cli-backends.test-support.js";
 import type { RunEmbeddedAgentInternalParams as AgentRequest } from "../agents/embedded-agent-runner/run/internal-params.js";
 import {
+  fallbackModelAttemptOptions,
   runFallbackModelAttempt,
   runInitialModelFallbackAttempt,
   type TestModelFallbackRunnerParams,
@@ -79,12 +80,12 @@ function setupClaudeCliBackend(): void {
   });
 }
 
-const oauth = (provider = "openai"): AuthProfileCredential => ({
+const oauth = (provider = "openai", expires = Date.now() + 3_600_000): AuthProfileCredential => ({
   type: "oauth",
   provider,
   access: "synthetic-subscription-access",
   refresh: "synthetic-subscription-refresh",
-  expires: Date.now() + 3_600_000,
+  expires,
   accountId: "synthetic-account",
 });
 
@@ -303,13 +304,13 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).not.toBe(platformId);
   });
 
-  const claudeCliConfig = async (): Promise<OpenClawConfig> => {
-    await saveProfiles({ [claudeProfile]: claudeToken() });
+  const claudeCliConfig = async (profile = claudeToken()): Promise<OpenClawConfig> => {
+    await saveProfiles({ [claudeProfile]: profile });
     setupClaudeCliBackend();
     const cfg = config(claudeRef);
     cfg.agents!.defaults!.models = { [claudeRef]: { agentRuntime: { id: "claude-cli" } } };
     cfg.auth = {
-      profiles: { [claudeProfile]: { provider: "anthropic", mode: "token" } },
+      profiles: { [claudeProfile]: { provider: "anthropic", mode: profile.type } },
       order: { anthropic: [claudeProfile] },
     };
     h.resolveConfiguredModelRefMock.mockReturnValue({
@@ -322,11 +323,40 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     return cfg;
   };
 
-  it.each([undefined, `${claudeRef}@${claudeProfile}`])(
-    "upgrade account choice for Claude CLI forwarding (model=%s)",
-    async (model) => {
-      const cfg = await claudeCliConfig();
-      await saveProfiles({ "claude-cli:metered": { ...apiKey(), provider: "claude-cli" } });
+  it.each(["saved", "pinned", "named backup", "renewed", "refused"])(
+    "upgrade account choice for Claude CLI forwarding (%s)",
+    async (scenario) => {
+      const key = "claude-cli:metered";
+      const model = scenario === "pinned" ? `${claudeRef}@${claudeProfile}` : undefined;
+      const renew = scenario === "renewed" || scenario === "refused";
+      const cfg = await claudeCliConfig(renew ? oauth("anthropic", 1) : claudeToken());
+      await saveProfiles({ [key]: { ...apiKey(), provider: "claude-cli" } });
+      using refresh = vi.spyOn(
+        await import("../agents/auth-profiles/oauth-provider-operations.js"),
+        "refreshOAuthCredential",
+      );
+      if (scenario === "refused") {
+        refresh.mockRejectedValue(new Error("invalid_grant"));
+      } else {
+        refresh.mockResolvedValue({
+          access: "renewed",
+          refresh: "rotated",
+          expires: Date.now() + 3_600_000,
+        });
+      }
+      if (scenario === "named backup") {
+        h.runWithModelFallbackMock.mockImplementation(
+          async (params: TestModelFallbackRunnerParams) => ({
+            result: await params.run("anthropic", claudeModel, {
+              ...fallbackModelAttemptOptions(params, "unknown"),
+              configuredFallbackProfileId: key,
+            }),
+            provider: "anthropic",
+            model: claudeModel,
+            attempts: [],
+          }),
+        );
+      }
       const { resolveSessionAuthSelection } = await vi.importActual<
         typeof import("../agents/auth-profiles/session-override.js")
       >("../agents/auth-profiles/session-override.js");
@@ -352,7 +382,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       expect(h.runCliAgentMock).toHaveBeenCalledOnce();
       expect(h.runCliAgentMock.mock.lastCall?.[0]).toMatchObject({
         provider: "claude-cli",
-        authProfileId: claudeProfile,
+        authProfileId: scenario === "refused" || scenario === "named backup" ? key : claudeProfile,
       });
       expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
     },

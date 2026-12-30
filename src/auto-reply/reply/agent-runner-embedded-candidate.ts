@@ -8,6 +8,7 @@ import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { resolveCronSavedSubscription } from "../../cron/inference-binding.js";
 import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
@@ -134,6 +135,11 @@ export async function runEmbeddedFallbackCandidate(
       let toolResultChain: Promise<void> = Promise.resolve();
       const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
+        savedSubscription: resolveCronSavedSubscription(
+          params.candidateRun.scheduledAutomation?.job,
+          params.provider,
+          params,
+        ),
         beforeRecoveryCompaction: async (recovery) => {
           if (turn.recoveryMemoryFlushFailed) {
             return "skipped: already failed this turn";

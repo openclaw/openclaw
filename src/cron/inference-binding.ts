@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { RunEntryCandidateOptions } from "../agents/embedded-agent-runner/run-entry.types.js";
 import { FailoverError } from "../agents/failover/error.js";
 import type { SavedSubscription } from "../agents/provider-model-route-auth.js";
 import type { CronStoredJob } from "./types.js";
@@ -23,11 +24,16 @@ export function resolveCronLegacyPinnedProfileId(
 }
 
 export function resolveCronSavedSubscription(
-  job: CronStoredJob,
+  job: CronStoredJob | undefined,
   provider: string,
+  attempt: RunEntryCandidateOptions,
 ): SavedSubscription | undefined {
-  const binding = job.inferenceBinding;
+  const binding = job?.inferenceBinding;
   if (
+    !job ||
+    attempt.authProfileId ||
+    attempt.isFallbackRetry ||
+    attempt.modelRoutingProvenance.stage !== "initial" ||
     job.payload.kind !== "agentTurn" ||
     job.runtimeAuthority ||
     job.useTransferredOwnerAccount ||

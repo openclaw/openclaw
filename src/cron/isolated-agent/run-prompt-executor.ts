@@ -345,7 +345,7 @@ export function createCronPromptExecutor(
         canReusePreparedSession = false;
         const liveAuth = resolveLiveAuth(providerOverride);
         const savedSubscription = liveAuth
-          ? resolveCronSavedSubscription(job, providerOverride)
+          ? resolveCronSavedSubscription(job, providerOverride, runOptions)
           : undefined;
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
@@ -532,9 +532,9 @@ export function createCronPromptExecutor(
                       config: params.cfgWithAgentDefaults,
                       agentDir: params.agentDir,
                       sessionBinding: cliSessionBinding,
-                      selected: liveAuth
+                      savedSubscription,
+                      selected: liveAuth?.authProfileId
                         ? {
-                            savedSubscription,
                             authProfileId: liveAuth.authProfileId,
                             authProfileIdSource:
                               liveAuth.authProfileIdSource === "user" ? "user" : "auto",
