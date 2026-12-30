@@ -22,7 +22,12 @@ import type { DiscordExecApprovalConfig } from "openclaw/plugin-sdk/config-contr
 import { logDebug, logError } from "openclaw/plugin-sdk/logging-core";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-grapheme";
-import { buildExecApprovalCustomId, DISCORD_APPROVAL_DECISIONS } from "./approval-custom-id.js";
+import {
+  discordLoginControls,
+  discordLoginKey,
+  buildExecApprovalCustomId,
+  DISCORD_APPROVAL_DECISIONS,
+} from "./approval-custom-id.js";
 import {
   DISCORD_APPROVAL_ALLOWED_MENTIONS,
   formatDiscordApprovalDisplayValue,
@@ -52,6 +57,7 @@ type PendingApproval = {
   discordChannelId: string;
 };
 type DiscordPendingDelivery = {
+  loginNonce?: string;
   body: ReturnType<typeof stripUndefinedFields>;
 };
 type PreparedDeliveryTarget = {
@@ -79,10 +85,16 @@ function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext):
 function createApprovalActionButton(
   view: Pick<PendingApprovalView, "approvalId" | "approvalKind">,
   descriptor: ExecApprovalActionDescriptor,
+  loginNonce?: string,
 ): APIButtonComponent {
   return {
     type: ComponentType.Button,
-    custom_id: buildExecApprovalCustomId(view.approvalId, view.approvalKind, descriptor.decision),
+    custom_id: buildExecApprovalCustomId(
+      view.approvalId,
+      view.approvalKind,
+      descriptor.decision,
+      loginNonce,
+    ),
     label: descriptor.label,
     style:
       descriptor.style === "success"
@@ -116,6 +128,7 @@ function formatCommandPreview(commandText: string, maxChars: number, keepTail = 
 function createApprovalContainer(
   view: ApprovalViewModel,
   reviewUrl?: string,
+  loginNonce?: string,
 ): APIContainerComponent {
   const plugin = view.approvalKind === "plugin";
   const systemAgent = view.approvalKind === "system-agent";
@@ -149,7 +162,7 @@ function createApprovalContainer(
       ? "A plugin action needs your approval."
       : systemAgent
         ? "An OpenClaw change needs your approval."
-        : "A command needs your approval."
+        : view.warningText?.trim() || "A command needs your approval."
     : view.phase === "expired"
       ? "This approval request has expired."
       : view.resolvedBy
@@ -197,7 +210,9 @@ function createApprovalContainer(
     components.push({
       type: ComponentType.ActionRow,
       components: [
-        ...view.actions.map((descriptor) => createApprovalActionButton(view, descriptor)),
+        ...view.actions.map((descriptor) =>
+          createApprovalActionButton(view, descriptor, loginNonce),
+        ),
         ...(reviewUrl
           ? [
               {
@@ -233,7 +248,7 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
   DiscordPendingDelivery,
   PreparedDeliveryTarget,
   PendingApproval,
-  never
+  string[]
 >({
   eventKinds: ["exec", "plugin", "system-agent"],
   availability: {
@@ -269,16 +284,72 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
         view.approvalKind === "exec" &&
         (view.commandText.length > PENDING_COMMAND_LIMIT ||
           (view.commandPreview?.length ?? 0) > PENDING_PREVIEW_LIMIT);
+      const login =
+        view.approvalKind === "exec" &&
+        view.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation);
+      const incomplete = login && (shortened || (view.warningText?.length ?? 0) > 1000);
+      const loginNonce = login && !incomplete ? discordLoginControls.createToken() : undefined;
       const container = createApprovalContainer(
-        view,
-        shortened ? resolveExecApprovalReviewUrl(cfg, view.approvalId) : undefined,
+        incomplete
+          ? {
+              ...view,
+              warningText: "Review the full request in OpenClaw to approve.",
+              actions: view.actions.filter((a) => a.decision === "deny"),
+            }
+          : view,
+        shortened || incomplete ? resolveExecApprovalReviewUrl(cfg, view.approvalId) : undefined,
+        loginNonce,
       );
       return {
+        ...(loginNonce ? { loginNonce } : {}),
         body: stripUndefinedFields(serializePayload(buildExecApprovalPayload(container))),
       };
     },
     buildResolvedResult: buildTerminalApprovalResult,
     buildExpiredResult: buildTerminalApprovalResult,
+  },
+  interactions: {
+    bindPending: ({ entry, accountId, request, view, pendingPayload }) => {
+      const nonce = pendingPayload.loginNonce;
+      if (
+        !nonce ||
+        !accountId ||
+        !entry.discordChannelId ||
+        !entry.discordMessageId ||
+        view.approvalKind !== "exec" ||
+        request.id !== view.approvalId
+      ) {
+        return null;
+      }
+      const tokens: string[] = [];
+      for (const { action } of view.actions) {
+        if (
+          action?.type !== "approval" ||
+          !action.reviewedOperation ||
+          action.decision === "deny"
+        ) {
+          continue;
+        }
+        const token = discordLoginKey(
+          nonce,
+          accountId,
+          entry.discordChannelId,
+          entry.discordMessageId,
+          action.decision,
+        );
+        if (
+          discordLoginControls.register({
+            token,
+            approvalId: view.approvalId,
+            expiresAtMs: view.expiresAtMs,
+          })
+        ) {
+          tokens.push(token);
+        }
+      }
+      return tokens;
+    },
+    unbindPending: ({ binding }) => discordLoginControls.unregister(binding),
   },
   transport: {
     prepareTarget: async ({ cfg, accountId, context, plannedTarget }) => {

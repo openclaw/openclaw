@@ -22,6 +22,7 @@ import {
   listNativeExecApprovalClientLabels,
   supportsNativeExecApprovalClient,
 } from "./exec-approval-surface.js";
+import { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalAllowedDecisions,
   type ExecApprovalDecision,
@@ -50,6 +51,7 @@ export type TypedApprovalActionDescriptor = ExecApprovalActionDescriptor & {
 };
 
 export type ExecApprovalPendingReplyParams = {
+  loginOperation?: string;
   warningText?: string;
   approvalId: string;
   approvalSlug: string;
@@ -106,11 +108,32 @@ type BuildExecApprovalActionDescriptorsParams = {
   approvalCommandId: string;
   ask?: string | null;
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
+  reviewedOperation?: "dynamic-login";
 };
+
+export function resolveLoginReview(params: {
+  command: string;
+  loginOperation?: string | null;
+  warningText?: string | null;
+  expiresAtMs?: number;
+  nowMs?: number;
+}) {
+  return params.loginOperation &&
+    params.command.trim() &&
+    !params.command.endsWith("…[truncated]") &&
+    !params.command.startsWith("[exec approval command exceeds display size limit;") &&
+    (params.warningText === LOGIN_APPROVAL_WARNING ||
+      params.warningText?.startsWith(LOGIN_APPROVAL_WARNING + "\n")) &&
+    params.expiresAtMs !== undefined &&
+    params.expiresAtMs > (params.nowMs ?? Date.now())
+    ? ("dynamic-login" as const)
+    : undefined;
+}
 
 function buildApprovalActionDescriptors(
   approvalCommandId: string,
   allowedDecisions: readonly ExecApprovalReplyDecision[],
+  reviewedOperation?: "dynamic-login",
 ): ExecApprovalActionDescriptor[] {
   const decisions: Pick<ExecApprovalActionDescriptor, "decision" | "label" | "style">[] = [
     { decision: "allow-once", label: "Allow Once", style: "success" },
@@ -121,7 +144,7 @@ function buildApprovalActionDescriptors(
     .filter((descriptor) => allowedDecisions.includes(descriptor.decision))
     .map((descriptor) =>
       Object.assign(descriptor, {
-        command: `/approve ${approvalCommandId} ${descriptor.decision}`,
+        command: `/approve ${reviewedOperation && descriptor.decision !== "deny" ? "--reviewed-login " : ""}${approvalCommandId} ${descriptor.decision}`,
       }),
     );
 }
@@ -131,7 +154,11 @@ export function buildExecApprovalActionDescriptors(
 ): ExecApprovalActionDescriptor[] {
   const approvalCommandId = params.approvalCommandId.trim();
   return approvalCommandId
-    ? buildApprovalActionDescriptors(approvalCommandId, resolveAllowedDecisions(params))
+    ? buildApprovalActionDescriptors(
+        approvalCommandId,
+        resolveAllowedDecisions(params),
+        params.reviewedOperation,
+      )
     : [];
 }
 
@@ -144,16 +171,21 @@ export function buildTypedApprovalActionDescriptors(
   if (!isWellFormedApprovalId(approvalId)) {
     return [];
   }
-  return buildApprovalActionDescriptors(approvalId, resolveAllowedDecisions(params)).map(
-    (descriptor) =>
-      Object.assign(descriptor, {
-        action: {
-          type: "approval",
-          approvalId,
-          approvalKind: params.approvalKind,
-          decision: descriptor.decision,
-        } satisfies TypedApprovalActionDescriptor["action"],
-      }),
+  const reviewedOperation = params.approvalKind === "exec" ? params.reviewedOperation : undefined;
+  return buildApprovalActionDescriptors(
+    approvalId,
+    resolveAllowedDecisions(params),
+    reviewedOperation,
+  ).map((descriptor) =>
+    Object.assign(descriptor, {
+      action: {
+        type: "approval",
+        approvalId,
+        approvalKind: params.approvalKind,
+        decision: descriptor.decision,
+        ...(reviewedOperation && descriptor.decision !== "deny" ? { reviewedOperation } : {}),
+      } satisfies TypedApprovalActionDescriptor["action"],
+    }),
   );
 }
 
@@ -289,14 +321,24 @@ export function getExecApprovalReplyMetadata(
   };
 }
 
+function genericDecisions(
+  params: ExecApprovalPendingReplyParams,
+  decisions = resolveAllowedDecisions(params),
+) {
+  return params.loginOperation ? decisions.filter((decision) => decision === "deny") : decisions;
+}
+
 export function buildExecApprovalPendingReplyPayload(
   params: ExecApprovalPendingReplyParams,
 ): ReplyPayload {
   const approvalCommandId = params.approvalCommandId?.trim() || params.approvalSlug;
-  const allowedDecisions = resolveAllowedDecisions(params);
+  const review = resolveLoginReview(params);
+  const requested = resolveAllowedDecisions(params);
+  const allowedDecisions = genericDecisions(params, requested);
   const descriptors = buildExecApprovalActionDescriptors({
     approvalCommandId,
-    allowedDecisions,
+    allowedDecisions: review ? requested : allowedDecisions,
+    reviewedOperation: review,
   });
   const primaryAction = descriptors[0] ?? null;
   const secondaryActions = descriptors.slice(1);
@@ -306,6 +348,9 @@ export function buildExecApprovalPendingReplyPayload(
     lines.push(warningText);
   }
   lines.push("Approval required.");
+  if (params.loginOperation && !review) {
+    lines.push("Review the full request in OpenClaw to approve.");
+  }
   if (primaryAction) {
     lines.push("Run:");
     lines.push(formatFencedCodeBlock(primaryAction.command, "txt"));
@@ -321,7 +366,7 @@ export function buildExecApprovalPendingReplyPayload(
       ),
     );
   }
-  if (!allowedDecisions.includes("allow-always")) {
+  if (!requested.includes("allow-always")) {
     lines.push("Allow Always is unavailable for this command.");
   }
   const info: string[] = [];
@@ -371,7 +416,7 @@ export function buildTypedExecApprovalPendingReplyPayload(
     presentation: buildTypedApprovalPresentation({
       approvalId: params.approvalId,
       approvalKind: "exec",
-      allowedDecisions: resolveAllowedDecisions(params),
+      allowedDecisions: genericDecisions(params),
     }),
   };
 }

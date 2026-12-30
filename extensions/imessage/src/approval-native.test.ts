@@ -96,3 +96,25 @@ it.each([
 });
 
 it("filters local prompts by agent and session", local.checks.sessionFilters);
+
+it("uses reviewed text for login and binds only a denial reaction", () => {
+  const request = approval.buildExecRequest(DIRECT_TARGET);
+  const payload = imessageApprovalCapability.render?.exec?.buildPendingPayload?.({
+    cfg: approval.buildConfig(),
+    target,
+    nowMs: 0,
+    request: {
+      ...request,
+      expiresAtMs: 60_000,
+      request: {
+        ...request.request,
+        loginOperation: "a".repeat(64),
+        warningText:
+          "Review the whole login operation. Startup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments. Always allow saves this exact command and initial context for this agent on this host. Future runs can execute changed code without asking.",
+      },
+    },
+  });
+  expect(payload?.text).toContain("/approve --reviewed-login exec-1 allow-once");
+  expect(payload?.text).toContain("👎 Deny");
+  expect(payload?.text).not.toContain("👍 Allow Once");
+});

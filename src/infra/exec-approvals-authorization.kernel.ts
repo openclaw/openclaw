@@ -101,8 +101,11 @@ export function assertCurrentUsageAuthorization(params: {
   ) {
     throw new Error("Exec approval changed before execution");
   }
+  const entries = login
+    ? (current.file.agents?.[params.agentId ?? ""]?.allowlist ?? [])
+    : current.allowlist;
   const currentKeys = new Set(
-    current.allowlist
+    entries
       .filter(
         (entry) =>
           (!login ||
@@ -130,6 +133,7 @@ export function assertCurrentUsageAuthorization(params: {
 
 function applyRecordedAllowlistMetadata(params: {
   file: ExecApprovalsFile;
+  authorization: ExecApprovalUsageAuthorization;
   agentId: string | undefined;
   keys: ReadonlySet<string>;
   command: string;
@@ -152,14 +156,19 @@ function applyRecordedAllowlistMetadata(params: {
   const agents = params.file.agents ?? {};
   let changed = false;
   const nextAgents = { ...agents };
-  for (const key of target === "*" ? [target] : ["*", target]) {
+  const login = params.authorization.loginRule;
+  for (const key of login || target === "*" ? [target] : ["*", target]) {
     const existing = agents[key];
     if (!existing?.allowlist) {
       continue;
     }
     let entryChanged = false;
     const nextAllowlist = existing.allowlist.map((entry) => {
-      if (requiresExecApprovalRenewal(entry) || !keys.has(buildAllowlistEntryMatchKey(entry))) {
+      if (
+        (login && entry.id !== login.id) ||
+        requiresExecApprovalRenewal(entry) ||
+        !keys.has(buildAllowlistEntryMatchKey(entry))
+      ) {
         return entry;
       }
       changed = true;

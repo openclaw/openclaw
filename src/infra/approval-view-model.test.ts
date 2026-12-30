@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveApprovalRequestKind } from "./approval-types.js";
 import { buildPendingApprovalView } from "./approval-view-model.js";
+import { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
 import type { ExecApprovalRequest } from "./exec-approvals.js";
 import type { PluginApprovalRequest } from "./plugin-approvals.js";
 
@@ -26,6 +27,26 @@ function approvalAction(
 }
 
 describe("buildPendingApprovalView", () => {
+  it("marks only affirmative actions for a disclosed login offer", () => {
+    const view = (warningText?: string, expiresAtMs = Date.now() + 60_000) =>
+      buildPendingApprovalView({
+        ...approvalRequestBase,
+        expiresAtMs,
+        request: { command: "/bin/echo ok", loginOperation: "a".repeat(64), warningText },
+      });
+    const [once, always, deny] = view(LOGIN_APPROVAL_WARNING).actions;
+    expect(once?.action).toHaveProperty("reviewedOperation", "dynamic-login");
+    expect(always?.action).toHaveProperty("reviewedOperation", "dynamic-login");
+    expect(deny?.action).not.toHaveProperty("reviewedOperation");
+    expect(once?.command).toContain("/approve --reviewed-login ");
+    expect(view(LOGIN_APPROVAL_WARNING + "\nExtra").actions[0]?.action).toHaveProperty(
+      "reviewedOperation",
+    );
+    for (const limited of [view(), view("changed"), view(LOGIN_APPROVAL_WARNING, Date.now() - 1)]) {
+      expect(limited.actions.map((a) => a.decision)).toEqual(["deny"]);
+    }
+    expect(view("different").actions[0]?.action).not.toHaveProperty("reviewedOperation");
+  });
   it("passes command analysis through exec approval views", () => {
     const request: ExecApprovalRequest = {
       ...approvalRequestBase,

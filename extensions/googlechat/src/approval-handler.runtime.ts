@@ -46,6 +46,7 @@ type GoogleChatApprovalHandlerContext = {
 type GoogleChatApprovalActionToken = {
   token: string;
   decision: ExecApprovalDecision;
+  reviewedOperation?: "dynamic-login";
 };
 
 type PreparedGoogleChatTarget = {
@@ -84,6 +85,9 @@ function resolveHandlerAccount(
 function buildPendingSections(view: PendingApprovalView) {
   if (view.approvalKind === "exec") {
     return [
+      ...(view.warningText
+        ? [{ header: "Review", widgets: [buildTextWidget(view.warningText)] }]
+        : []),
       { header: "Command", widgets: [buildCodeWidget(view.commandText)] },
       ...(view.commandPreview && view.commandPreview !== view.commandText
         ? [{ header: "Preview", widgets: [buildCodeWidget(view.commandPreview)] }]
@@ -135,9 +139,23 @@ function buildPendingPayload(params: {
 }) {
   const { actionFunction, nowMs, view, reviewUrl } = params;
   const actionTokens: GoogleChatApprovalActionToken[] = [];
-  const buttons = view.actions.map((action) => {
+  const shortened =
+    view.approvalKind === "exec" &&
+    (view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
+      (view.warningText?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
+      (view.commandPreview?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT);
+  const actions = view.actions.filter(
+    ({ action }) => !shortened || action?.type !== "approval" || !action.reviewedOperation,
+  );
+  const buttons = actions.map((action) => {
     const token = googleChatApprovalControls.createToken();
-    actionTokens.push({ token, decision: action.decision });
+    actionTokens.push({
+      token,
+      decision: action.decision,
+      ...(action.action?.type === "approval" && action.action.reviewedOperation
+        ? { reviewedOperation: action.action.reviewedOperation }
+        : {}),
+    });
     return {
       text: action.label,
       onClick: {
@@ -162,6 +180,9 @@ function buildPendingPayload(params: {
       header: { title, subtitle },
       sections: [
         ...buildPendingSections(view),
+        ...(actions.length < view.actions.length && !reviewUrl
+          ? [{ widgets: [buildTextWidget("Review the full request in OpenClaw to approve.")] }]
+          : []),
         buildMetadataSection(view),
         ...(reviewUrl
           ? [
@@ -186,7 +207,7 @@ function buildPendingPayload(params: {
     expiresAtMs: view.expiresAtMs,
     cardsV2: [card],
     actionTokens,
-    allowedDecisions: view.actions.map((action) => action.decision),
+    allowedDecisions: actions.map((action) => action.decision),
   };
 }
 
@@ -244,6 +265,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         reviewUrl:
           view.approvalKind === "exec" &&
           (view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
+            (view.warningText?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
             (view.commandPreview?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT)
             ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
             : undefined,
@@ -338,6 +360,9 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
           approvalId: request.id,
           approvalKind,
           decision: actionToken.decision,
+          ...(actionToken.reviewedOperation
+            ? { reviewedOperation: actionToken.reviewedOperation }
+            : {}),
           allowedDecisions: pendingPayload.allowedDecisions,
           spaceName: entry.spaceName,
           messageName: entry.messageName,

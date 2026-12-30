@@ -414,7 +414,7 @@ async function evaluateSystemRunPolicyPhase(
           ...parsed,
           nodeId: opts.nodeId,
           overrides: parsed.envOverrides,
-          allowlist: opts.preferMacAppExecHost ? undefined : approvals.allowlist,
+          approvalsFile: opts.preferMacAppExecHost ? undefined : approvals.file,
         })
       : undefined;
   if (login && !login.ok) {

@@ -26,7 +26,11 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/request-url";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { buildTelegramApprovalCallbackData } from "./approval-callback-data.js";
+import {
+  telegramLoginControls,
+  telegramLoginKey,
+  buildTelegramApprovalCallbackData,
+} from "./approval-callback-data.js";
 import {
   buildTelegramNativeExpiredApprovalText,
   buildTelegramNativeResolvedApprovalText,
@@ -60,6 +64,7 @@ type TelegramApprovalTarget = {
   directMessagesTopicId?: number;
 };
 type TelegramPendingDelivery = {
+  loginNonce?: string;
   text: string;
   buttons: ReturnType<typeof resolveTelegramInlineButtons>;
 };
@@ -98,6 +103,18 @@ function buildPendingPayload(params: {
   nowMs: number;
   view: PendingApprovalView;
 }): TelegramPendingDelivery {
+  const decisionButtons = (view: PendingApprovalView, loginNonce?: string) =>
+    view.actions.flatMap((action) => {
+      const approvalAction = action.action;
+      if (!approvalAction || approvalAction.type !== "approval") {
+        return [];
+      }
+      const callbackData = buildTelegramApprovalCallbackData(approvalAction, loginNonce);
+      const style = normalizeTelegramButtonStyle(action.style);
+      return callbackData
+        ? [{ text: action.label, callback_data: callbackData, ...(style ? { style } : {}) }]
+        : [];
+    });
   if (params.approvalKind === "system-agent") {
     const view = params.view;
     if (view.approvalKind !== "system-agent") {
@@ -125,24 +142,16 @@ function buildPendingPayload(params: {
       `Agent: ${view.agentId ?? "unknown"}`,
       `Expires in: ${formatExecApprovalExpiresIn(params.request.expiresAtMs, params.nowMs)}`,
     ];
-    const decisionButtons = view.actions.flatMap((action) => {
-      const approvalAction = action.action;
-      if (!approvalAction || approvalAction.type !== "approval") {
-        return [];
-      }
-      const callbackData = buildTelegramApprovalCallbackData(approvalAction);
-      const style = normalizeTelegramButtonStyle(action.style);
-      return callbackData
-        ? [{ text: action.label, callback_data: callbackData, ...(style ? { style } : {}) }]
-        : [];
-    });
-    const buttons = decisionButtons.length > 0 ? [decisionButtons] : [];
+    const choices = decisionButtons(view);
+    const buttons = choices.length > 0 ? [choices] : [];
     return {
       text: lines.join("\n"),
       buttons: reviewUrl ? [[{ text: "Review in OpenClaw", url: reviewUrl }], ...buttons] : buttons,
     };
   }
   const execView = params.view.approvalKind === "exec" ? params.view : undefined;
+  const request = execView ? (params.request as ExecApprovalRequest).request : undefined;
+  const loginOperation = request?.loginOperation ?? request?.systemRunPlan?.loginOperation;
   const payload =
     params.approvalKind === "plugin"
       ? buildPluginApprovalPendingReplyPayload({
@@ -153,6 +162,7 @@ function buildPendingPayload(params: {
           approvalId: params.request.id,
           approvalSlug: params.request.id.slice(0, 8),
           approvalCommandId: params.request.id,
+          loginOperation,
           warningText: execView?.warningText ?? undefined,
           command: execView?.commandText ?? "",
           cwd: execView?.cwd ?? undefined,
@@ -163,6 +173,27 @@ function buildPendingPayload(params: {
           expiresAtMs: params.request.expiresAtMs,
           nowMs: params.nowMs,
         } satisfies ExecApprovalPendingReplyParams);
+  if (execView && loginOperation) {
+    const text = payload.text ?? "";
+    if (
+      text.length > 4096 ||
+      !execView.actions.some(
+        ({ action }) => action?.type === "approval" && action.reviewedOperation,
+      )
+    ) {
+      return {
+        text: "Review the full request in OpenClaw to approve. ID: " + params.request.id,
+        buttons: [
+          decisionButtons({
+            ...execView,
+            actions: execView.actions.filter((a) => a.decision === "deny"),
+          }),
+        ],
+      };
+    }
+    const loginNonce = telegramLoginControls.createToken();
+    return { text, loginNonce, buttons: [decisionButtons(execView, loginNonce)] };
+  }
   return {
     text: payload.text ?? "",
     buttons: resolveTelegramInlineButtons({
@@ -175,7 +206,7 @@ export const telegramApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
   TelegramPendingDelivery,
   TelegramApprovalTarget,
   TelegramApprovalTarget & { messageId: string },
-  never,
+  string[],
   { text: string }
 >({
   eventKinds: ["exec", "plugin", "system-agent"],
@@ -345,6 +376,47 @@ export const telegramApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
     },
   },
   interactions: {
+    bindPending: ({ entry, accountId, request, view, pendingPayload }) => {
+      const nonce = pendingPayload.loginNonce;
+      if (
+        !nonce ||
+        !accountId ||
+        !entry.chatId ||
+        !entry.messageId ||
+        view.approvalKind !== "exec" ||
+        request.id !== view.approvalId
+      ) {
+        return null;
+      }
+      const tokens: string[] = [];
+      for (const { action } of view.actions) {
+        if (
+          action?.type !== "approval" ||
+          !action.reviewedOperation ||
+          action.decision === "deny"
+        ) {
+          continue;
+        }
+        const token = telegramLoginKey(
+          nonce,
+          accountId,
+          entry.chatId,
+          entry.messageId,
+          action.decision,
+        );
+        if (
+          telegramLoginControls.register({
+            token,
+            approvalId: view.approvalId,
+            expiresAtMs: view.expiresAtMs,
+          })
+        ) {
+          tokens.push(token);
+        }
+      }
+      return tokens;
+    },
+    unbindPending: ({ binding }) => telegramLoginControls.unregister(binding),
     clearPendingActions: async ({ cfg, accountId, context, entry }) => {
       const resolved = resolveHandlerContext({ cfg, accountId, context });
       if (!resolved) {

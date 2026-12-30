@@ -20,6 +20,7 @@ import { telegramApprovalNativeRuntime } from "./approval-handler.runtime.js";
 import { telegramApprovalCapability } from "./approval-native.js";
 import { buildTelegramCanonicalApprovalTerminalText } from "./approval-terminal.js";
 import { telegramPlugin } from "./channel.js";
+import { buildTelegramExecApprovalPendingPayload } from "./exec-approval-forwarding.js";
 import { markdownToTelegramHtml, resolveTelegramHtmlVisibleText } from "./format.js";
 import { parseTelegramTarget } from "./targets.js";
 
@@ -55,6 +56,28 @@ const base = { cfg: {}, accountId: "default", context: { token: "tg-token" } };
 function execRequest(id: string) {
   return { id, request: { command: "echo hi" }, createdAtMs: 0, expiresAtMs: 60_000 };
 }
+it("offers reviewed forwarding commands only with the complete login request", () => {
+  const forward = (command: string) =>
+    buildTelegramExecApprovalPendingPayload({
+      request: {
+        ...execRequest("req-1"),
+        request: {
+          command,
+          loginOperation: "a".repeat(64),
+          warningText:
+            "Review the whole login operation. Startup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments. Always allow saves this exact command and initial context for this agent on this host. Future runs can execute changed code without asking.",
+        },
+      },
+      nowMs: 100,
+    });
+  const offer = forward("sh -lc 'echo hi'");
+  expect(offer.text).toContain("/approve --reviewed-login req-1 allow-once");
+  expect(JSON.stringify(offer.presentation)).not.toContain("allow-once");
+  expect(forward("x".repeat(4096)).text).toBe(
+    "Review the full request in OpenClaw to approve. ID: req-1",
+  );
+});
+
 function systemRequest(
   id: string,
   request: Partial<SystemAgentApprovalRequest["request"]> = {},

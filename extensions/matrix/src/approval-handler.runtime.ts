@@ -14,6 +14,7 @@ import {
   buildApprovalPendingReplyPayload,
   buildPluginApprovalResolvedReplyPayload,
   formatChannelApprovalResolvedLabel,
+  type SystemAgentApprovalRequest,
   type ExecApprovalRequest,
   type PluginApprovalRequest,
 } from "openclaw/plugin-sdk/approval-runtime";
@@ -134,12 +135,14 @@ function buildMatrixApprovalMetadata(params: {
     expiresAtMs: params.view.expiresAtMs,
     metadata: params.view.metadata,
     allowedDecisions: Array.from(params.allowedDecisions),
-    actions: params.view.actions.map((action) => ({
-      decision: action.decision,
-      label: action.label,
-      style: action.style,
-      command: action.command,
-    })),
+    actions: params.view.actions
+      .filter(({ decision }) => params.allowedDecisions.includes(decision))
+      .map((action) => ({
+        decision: action.decision,
+        label: action.label,
+        style: action.style,
+        command: action.command,
+      })),
     ...(params.view.description != null ? { description: params.view.description } : {}),
   };
 
@@ -180,10 +183,17 @@ function buildMatrixApprovalMetadata(params: {
 }
 
 function buildPendingApprovalContent(params: {
+  request: ExecApprovalRequest | PluginApprovalRequest | SystemAgentApprovalRequest;
   view: PendingApprovalView;
   nowMs: number;
 }): PendingApprovalContent {
-  const allowedDecisions = params.view.actions.map((action) => action.decision);
+  const req =
+    params.view.approvalKind === "exec"
+      ? (params.request as ExecApprovalRequest).request
+      : undefined;
+  const loginOperation = req?.loginOperation ?? req?.systemRunPlan?.loginOperation;
+  const choices = params.view.actions.map((action) => action.decision);
+  const allowedDecisions = loginOperation ? choices.filter((choice) => choice === "deny") : choices;
   let payload;
   if (params.view.approvalKind === "plugin") {
     payload = buildPluginApprovalPendingReplyPayload({
@@ -222,7 +232,9 @@ function buildPendingApprovalContent(params: {
       approvalCommandId: params.view.approvalId,
       ask: params.view.ask ?? undefined,
       agentId: params.view.agentId ?? undefined,
-      allowedDecisions,
+      allowedDecisions: choices,
+      loginOperation,
+      warningText: params.view.warningText ?? undefined,
       command: params.view.commandText,
       cwd: params.view.cwd ?? undefined,
       host: params.view.host === "node" ? "node" : "gateway",

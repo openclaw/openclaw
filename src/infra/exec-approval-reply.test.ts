@@ -19,6 +19,7 @@ import {
   getExecApprovalReplyMetadata,
   parseExecApprovalCommandText,
 } from "./exec-approval-reply.js";
+import { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
 
 type PendingOptions = Partial<Parameters<typeof buildExecApprovalPendingReplyPayload>[0]>;
 const pendingOptions = (options: PendingOptions) => ({
@@ -47,6 +48,22 @@ function approvalButtons(approvalId: string, decisions: string[]) {
 }
 
 describe("exec approval reply helpers", () => {
+  it("offers reviewed commands, keeping generic controls limited to denial", () => {
+    const params = {
+      loginOperation: "a".repeat(64),
+      warningText: LOGIN_APPROVAL_WARNING,
+      expiresAtMs: 200,
+      nowMs: 100,
+      approvalCommandId: "req-1",
+    };
+    const offer = typedPending(params);
+    expect(offer.text).toContain("/approve --reviewed-login req-1 allow-once");
+    expect(offer.presentation).toMatchObject(approvalButtons("req-1", ["deny"]));
+    expect(typedPending({ ...params, nowMs: 200 }).text).not.toContain("allow-once");
+    expect(typedPending({ ...params, warningText: "partial" }).text).toContain(
+      "Review the full request",
+    );
+  });
   beforeEach(() => {
     vi.mocked(describeNativeExecApprovalClientSetup).mockReset().mockReturnValue(null);
     vi.mocked(listNativeExecApprovalClientLabels)

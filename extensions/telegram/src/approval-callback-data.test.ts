@@ -8,6 +8,17 @@ import {
 } from "./approval-callback-data.js";
 
 describe("approval callback data", () => {
+  it("does not turn a supplied field into a reviewed callback", () => {
+    const data = buildTelegramApprovalCallbackData({
+      type: "approval",
+      approvalKind: "exec",
+      approvalId: "req",
+      decision: "allow-once",
+      reviewedOperation: "dynamic-login",
+    });
+    expect(data).toBe("tga1:e:o:req");
+    expect(parseTelegramApprovalCallbackData("tga1:l:d:fake")).toBeNull();
+  });
   it.each(["\n"])("does not corrupt callbacks ending in a line terminator", (ending) => {
     const value = `/approve plugin:abc allow-always${ending}`;
     expect(rewriteTelegramApprovalDecisionAlias(value)).toBe(value);

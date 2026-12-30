@@ -15,7 +15,7 @@ import type {
   SystemAgentApprovalViewBase,
 } from "./approval-view-model.types.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
-import { buildTypedApprovalActionDescriptors } from "./exec-approval-reply.js";
+import { buildTypedApprovalActionDescriptors, resolveLoginReview } from "./exec-approval-reply.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,
@@ -125,6 +125,15 @@ function buildApprovalViewBase<TPhase extends ApprovalPhase>(
 
 export function buildPendingApprovalView(request: ApprovalRequestInput): PendingApprovalView {
   const normalizedRequest = normalizeApprovalRequest(request);
+  const exec = normalizedRequest.approvalKind === "exec" ? normalizedRequest.request : undefined;
+  const loginOperation = exec?.loginOperation ?? exec?.systemRunPlan?.loginOperation;
+  const base = buildApprovalViewBase(normalizedRequest, "pending");
+  const reviewedOperation = resolveLoginReview({
+    command: base.approvalKind === "exec" ? base.commandText : "",
+    loginOperation,
+    warningText: exec?.warningText,
+    expiresAtMs: normalizedRequest.expiresAtMs,
+  });
   const allowedDecisions =
     normalizedRequest.approvalKind === "system-agent"
       ? SYSTEM_AGENT_APPROVAL_DECISIONS
@@ -132,11 +141,15 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
         ? resolveCanonicalPluginApprovalRequestAllowedDecisions(normalizedRequest.request)
         : resolveExecApprovalRequestAllowedDecisions(normalizedRequest.request);
   return {
-    ...buildApprovalViewBase(normalizedRequest, "pending"),
+    ...base,
     actions: buildTypedApprovalActionDescriptors({
       approvalCommandId: normalizedRequest.id,
       approvalKind: normalizedRequest.approvalKind,
-      allowedDecisions,
+      reviewedOperation,
+      allowedDecisions:
+        loginOperation && !reviewedOperation
+          ? allowedDecisions.filter((decision) => decision === "deny")
+          : allowedDecisions,
     }),
     expiresAtMs: normalizedRequest.expiresAtMs,
   };

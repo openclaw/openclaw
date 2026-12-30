@@ -340,6 +340,13 @@ extension SettingsProTab {
                     }
                 }
                 if let warningText = pendingApproval.warningText {
+                    if pendingApproval.kind == "exec", warningText.hasPrefix(ExecLoginReview.warning),
+                       pendingApproval.scope?.command != pendingApproval.commandText
+                    {
+                        Text(verbatim: pendingApproval.commandText)
+                            .font(OpenClawType.mono)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(warningText)
                         .font(SettingsType.description)
                         .foregroundStyle(OpenClawBrand.warn)

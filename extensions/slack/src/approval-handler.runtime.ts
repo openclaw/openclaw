@@ -30,7 +30,12 @@ import { logError } from "openclaw/plugin-sdk/logging-core";
 import { inspectTlsCertificateError } from "openclaw/plugin-sdk/provider-http";
 import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import { asBoolean, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { SLACK_APPROVAL_HEADER_BLOCK_ID } from "./approval-actions.js";
+import {
+  decodeSlackApprovalAction,
+  slackLoginControls,
+  slackLoginKey,
+  SLACK_APPROVAL_HEADER_BLOCK_ID,
+} from "./approval-actions.js";
 import { runSlackApprovalMessageUpdate } from "./approval-message-updates.js";
 import {
   isSlackAnyNativeApprovalClientEnabled,
@@ -77,6 +82,7 @@ type SlackPendingApproval = {
   teamId?: string;
 };
 type SlackPendingDelivery = {
+  loginNonce?: string;
   text: string;
   blocks: SlackBlock[];
 };
@@ -170,7 +176,7 @@ function buildSlackApprovalPayload(
           )
         : isSystemAgent
           ? "An OpenClaw change needs your approval."
-          : "A command needs your approval.";
+          : escapeSlackMrkdwn(view.warningText?.trim() || "A command needs your approval.");
   } else if (phase === "resolved") {
     const decisionLabel = formatChannelApprovalResolvedLabel(view);
     heading = `*${approvalName} approval: ${decisionLabel}*`;
@@ -206,6 +212,16 @@ function buildSlackApprovalPayload(
     }
     return { cut, escaped };
   };
+  const login =
+    view.approvalKind === "exec" &&
+    view.phase === "pending" &&
+    view.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation);
+  const { cut: bodyCut, escaped: bodyPreview } = escapeBodyWithin(APPROVAL_TEXT_LIMIT);
+  const incomplete = login && (bodyCut !== bodyText || description.length > APPROVAL_TEXT_LIMIT);
+  if (incomplete) {
+    description = "Review the full request in OpenClaw to approve.";
+  }
+  const loginNonce = login && !incomplete ? slackLoginControls.createToken() : undefined;
   const textBeforeBody = [heading, description, "", bodyLabel].join("\n");
   // Slack keeps the first SLACK_TEXT_LIMIT characters of the message text; fit the body there.
   const fallbackBody = escapeBodyWithin(
@@ -217,7 +233,6 @@ function buildSlackApprovalPayload(
     isPlugin && phase === "pending"
       ? truncateSlackText(description, APPROVAL_TEXT_LIMIT, "preserve")
       : description;
-  const { cut: bodyCut, escaped: bodyPreview } = escapeBodyWithin(APPROVAL_TEXT_LIMIT);
   const blocks: SlackBlock[] = [
     buildSlackApprovalSection(
       `${heading}\n${headerDescription}`,
@@ -231,27 +246,44 @@ function buildSlackApprovalPayload(
   }
   if (phase === "pending") {
     const reviewUrl =
-      cfg && !isPlugin && bodyCut !== bodyText
+      cfg && !isPlugin && (bodyCut !== bodyText || incomplete)
         ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
         : undefined;
     if (reviewUrl) {
       blocks.push(buildSlackApprovalSection(`<${reviewUrl}|Review in OpenClaw>`));
     }
-    blocks.push(
-      ...(resolveSlackReplyBlocks({
+    const actions = incomplete ? view.actions.filter((a) => a.decision === "deny") : view.actions;
+    const controls =
+      resolveSlackReplyBlocks({
         text: "",
-        presentation: buildApprovalPresentationFromActionDescriptors(view.actions),
-      }) ?? []),
-    );
+        presentation: buildApprovalPresentationFromActionDescriptors(actions),
+      }) ?? [];
+    if (loginNonce) {
+      for (const block of controls) {
+        if (block.type !== "actions" || !("elements" in block)) {
+          continue;
+        }
+        for (const element of block.elements) {
+          if (element.type !== "button") {
+            continue;
+          }
+          const action = decodeSlackApprovalAction(element.value);
+          if (action && action.decision !== "deny") {
+            element.value = `openclaw:approval:login:${action.decision}:${loginNonce}`;
+          }
+        }
+      }
+    }
+    blocks.push(...controls);
   }
-  return { text, blocks };
+  return { text, blocks, ...(loginNonce ? { loginNonce } : {}) };
 }
 
 export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdapterAsync<
   SlackPendingDelivery,
   { to: string; threadTs?: string; teamId?: string },
   SlackPendingApproval,
-  never,
+  string[],
   SlackPendingDelivery
 >({
   eventKinds: ["exec", "plugin", "system-agent"],
@@ -289,6 +321,49 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
       kind: "update",
       payload: buildSlackApprovalPayload({ phase: "expired", view }),
     }),
+  },
+  interactions: {
+    bindPending: ({ entry, accountId, request, view, pendingPayload }) => {
+      const nonce = pendingPayload.loginNonce;
+      if (
+        !nonce ||
+        !accountId ||
+        !entry.channelId ||
+        !entry.messageTs ||
+        view.approvalKind !== "exec" ||
+        request.id !== view.approvalId
+      ) {
+        return null;
+      }
+      const tokens: string[] = [];
+      for (const { action } of view.actions) {
+        if (
+          action?.type !== "approval" ||
+          !action.reviewedOperation ||
+          action.decision === "deny"
+        ) {
+          continue;
+        }
+        const token = slackLoginKey(
+          nonce,
+          accountId,
+          entry.channelId,
+          entry.messageTs,
+          action.decision,
+        );
+        if (
+          slackLoginControls.register({
+            token,
+            approvalId: view.approvalId,
+            expiresAtMs: view.expiresAtMs,
+          })
+        ) {
+          tokens.push(token);
+        }
+      }
+      return tokens;
+    },
+    unbindPending: ({ binding }) => slackLoginControls.unregister(binding),
   },
   transport: {
     prepareTarget: ({ plannedTarget }) => {

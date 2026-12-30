@@ -298,3 +298,30 @@ describe("matrixApprovalNativeRuntime", () => {
     },
   );
 });
+
+it("keeps Matrix reaction metadata deny-only alongside the reviewed command", async () => {
+  const warningText =
+    "Review the whole login operation. Startup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments. Always allow saves this exact command and initial context for this agent on this host. Future runs can execute changed code without asking.";
+  const request = {
+    ...handlerContext.request,
+    request: { ...handlerContext.request.request, loginOperation: "a".repeat(64), warningText },
+  };
+  const payload = await matrixApprovalNativeRuntime.presentation.buildPendingPayload({
+    ...handlerContext,
+    request,
+    approvalKind: "exec",
+    nowMs: 100,
+    view: {
+      ...execView,
+      warningText,
+      actions: [
+        ...execView.actions,
+        { decision: "deny", label: "Deny", command: "/approve req-1 deny", style: "danger" },
+      ],
+    },
+  });
+  expect(payload.text).toContain(warningText);
+  expect(payload.text).toContain("/approve --reviewed-login req-1 allow-once");
+  expect(payload.allowedDecisions).toEqual(["deny"]);
+  expect(JSON.stringify(payload.extraContent)).not.toContain("allow-once");
+});

@@ -62,6 +62,17 @@ it("commits only current login permissions and accounts for the exact grant used
   expect(commit(rule, rule)).toMatchObject([
     { lastUsedCommand: usage.command, lastUsedAt: expect.any(Number) },
   ]);
+  const scoped = (main: ExecAllowlistEntry[]) =>
+    applyExecAuthorizationCommit(
+      { version: 1, agents: { "*": { allowlist: [rule] }, main: { allowlist: main } } },
+      {
+        ...usage,
+        matches: [rule],
+        authorization: { ...usage.authorization, loginRule: { id: rule.id, binding } },
+      },
+    );
+  expect(scoped([rule])?.agents?.["*"]?.allowlist?.[0]?.lastUsedAt).toBeUndefined();
+  expect(() => scoped([])).toThrow("Exec approval changed");
   const saved = commit(exact, exact)?.[0];
   expect(saved?.lastUsedAt).toEqual(expect.any(Number));
   expect(saved?.lastUsedCommand).toBeUndefined();

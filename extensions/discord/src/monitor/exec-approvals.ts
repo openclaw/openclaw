@@ -12,7 +12,12 @@ import type {
   DiscordExecApprovalConfig,
   OpenClawConfig,
 } from "openclaw/plugin-sdk/config-contracts";
-import { DISCORD_APPROVAL_DECISIONS, parseExecApprovalData } from "../approval-custom-id.js";
+import {
+  discordLoginControls,
+  discordLoginKey,
+  DISCORD_APPROVAL_DECISIONS,
+  parseExecApprovalData,
+} from "../approval-custom-id.js";
 import {
   DISCORD_APPROVAL_ALLOWED_MENTIONS,
   formatDiscordApprovalDisplayValue,
@@ -37,6 +42,7 @@ type ExecApprovalButtonContext = {
     approvalKind: PendingApprovalView["approvalKind"],
     decision: ExecApprovalDecision,
     senderId: string,
+    loginDelivery?: { channelId: string; messageId: string },
   ) => Promise<ExecApprovalResolveResult>;
 };
 
@@ -130,12 +136,20 @@ export function createExecApprovalButton(
         await interaction.acknowledge();
       } catch {}
 
-      const result = await ctx.resolveApproval(
-        parsed.approvalId,
-        parsed.approvalKind,
-        parsed.action,
-        userId,
-      );
+      const result = parsed.loginControl
+        ? interaction.message
+          ? await ctx.resolveApproval(
+              parsed.approvalId,
+              parsed.approvalKind,
+              parsed.action,
+              userId,
+              {
+                channelId: interaction.message.channelId,
+                messageId: interaction.message.id,
+              },
+            )
+          : ({ ok: false, reason: "not-found" } as const)
+        : await ctx.resolveApproval(parsed.approvalId, parsed.approvalKind, parsed.action, userId);
       if (!result.ok) {
         try {
           await interaction.followUp({
@@ -195,18 +209,35 @@ export function createDiscordExecApprovalButtonContext(params: {
         accountId: params.accountId,
         configOverride: params.config,
       }),
-    resolveApproval: async (approvalId, approvalKind, decision, senderId) => {
+    resolveApproval: async (approvalId, approvalKind, decision, senderId, loginDelivery) => {
       try {
-        const resolution = await resolveApprovalOverGateway({
-          cfg: params.cfg,
-          approvalId,
-          approvalKind,
-          decision,
-          channel: "discord",
-          accountId: params.accountId,
-          senderId,
-        });
-        return { ok: true, resolution };
+        const resolve = (id: string) =>
+          resolveApprovalOverGateway({
+            cfg: params.cfg,
+            approvalId: id,
+            ...(loginDelivery ? { reviewedOperation: "dynamic-login" as const } : {}),
+            approvalKind,
+            decision,
+            channel: "discord",
+            accountId: params.accountId,
+            senderId,
+          });
+        if (loginDelivery) {
+          const token = discordLoginKey(
+            approvalId,
+            params.accountId,
+            loginDelivery.channelId,
+            loginDelivery.messageId,
+            decision,
+          );
+          const settled = await discordLoginControls.settle(token, (entry) =>
+            resolve(entry.approvalId),
+          );
+          return settled.kind === "settled"
+            ? { ok: true, resolution: settled.result }
+            : { ok: false, reason: "not-found" };
+        }
+        return { ok: true, resolution: await resolve(approvalId) };
       } catch (err) {
         return {
           ok: false,

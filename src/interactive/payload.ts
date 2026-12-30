@@ -95,6 +95,7 @@ export type MessagePresentationAction =
       approvalId: string;
       approvalKind: ChannelApprovalKind;
       decision: "allow-once" | "allow-always" | "deny";
+      reviewedOperation?: "dynamic-login";
     }
   | QuestionPresentationAction
   | {

@@ -319,3 +319,20 @@ it("uses the named Chat action when app-url add-on principal binding is absent",
     "https://chat-app.example.test/googlechat",
   );
 });
+
+it("carries review only for the complete Google Chat command", async () => {
+  const view = createPendingView();
+  view.warningText = "Review startup files the agent can edit.";
+  const action = view.actions[0]?.action;
+  if (action?.type !== "approval") {
+    throw new Error("Expected an approval");
+  }
+  action.reviewedOperation = "dynamic-login";
+  const { pendingPayload } = await preparePendingDelivery(view);
+  expect(getTextParagraphText(pendingPayload, "Review")).toContain(view.warningText);
+  expect(pendingPayload.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
+  expect(pendingPayload.actionTokens[1]).not.toHaveProperty("reviewedOperation");
+  view.commandText = "x".repeat(2000);
+  const cut = await preparePendingDelivery(view);
+  expect(cut.pendingPayload.allowedDecisions).toEqual(["deny"]);
+});

@@ -29,10 +29,12 @@ export function buildTelegramExecApprovalPendingPayload(params: {
   request: ExecApprovalRequest;
   nowMs: number;
 }) {
-  return buildTypedExecApprovalPendingReplyPayload({
+  const payload = buildTypedExecApprovalPendingReplyPayload({
     approvalId: params.request.id,
     approvalSlug: params.request.id.slice(0, 8),
     approvalCommandId: params.request.id,
+    loginOperation:
+      params.request.request.loginOperation ?? params.request.request.systemRunPlan?.loginOperation,
     warningText: params.request.request.warningText ?? undefined,
     command: resolveExecApprovalCommandDisplay(params.request.request).commandText,
     cwd: params.request.request.cwd ?? undefined,
@@ -43,4 +45,12 @@ export function buildTelegramExecApprovalPendingPayload(params: {
     expiresAtMs: params.request.expiresAtMs,
     nowMs: params.nowMs,
   });
+  if (
+    (params.request.request.loginOperation ||
+      params.request.request.systemRunPlan?.loginOperation) &&
+    (payload.text?.length ?? 0) > 4096
+  ) {
+    payload.text = "Review the full request in OpenClaw to approve. ID: " + params.request.id;
+  }
+  return payload;
 }

@@ -17,6 +17,7 @@ import { msTeamsApprovalControls } from "./approval-card-actions.js";
 export type MSTeamsApprovalActionToken = {
   token: string;
   decision: ExecApprovalDecision;
+  reviewedOperation?: "dynamic-login";
 };
 
 export type MSTeamsPendingApprovalCard = {
@@ -49,6 +50,9 @@ function buildApprovalSubject(
   }
   if (view.approvalKind === "exec") {
     return [
+      ...(view.phase === "pending" && view.warningText
+        ? [{ type: "TextBlock", text: view.warningText, wrap: true }]
+        : []),
       { type: "TextBlock", text: "Command", weight: "Bolder", wrap: true },
       { type: "TextBlock", text: view.commandText, fontType: "Monospace", wrap: true },
       ...(view.commandPreview && view.commandPreview !== view.commandText
@@ -97,9 +101,15 @@ export function buildMSTeamsPendingApprovalCard(params: {
   const { view, nowMs } = params;
   const kindLabel = formatMSTeamsApprovalKind(view.approvalKind);
   const actionTokens: MSTeamsApprovalActionToken[] = [];
-  const actions = view.actions.map(({ decision, label }) => {
+  const actions = view.actions.map(({ decision, label, action }) => {
     const token = msTeamsApprovalControls.createToken();
-    actionTokens.push({ token, decision });
+    actionTokens.push({
+      token,
+      decision,
+      ...(action?.type === "approval" && action.reviewedOperation
+        ? { reviewedOperation: action.reviewedOperation }
+        : {}),
+    });
     return {
       type: "Action.Submit",
       title: label,

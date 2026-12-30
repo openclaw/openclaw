@@ -816,11 +816,21 @@ describe("node host invoke", () => {
         const save = (
           loginStartup?: { binding: string; expiresAt?: number },
           argPattern = rule.argPattern,
+          wildcard?: string,
         ) =>
           saveExecApprovals({
             version: 1,
             defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
-            agents: { main: { allowlist: [{ ...rule, argPattern, loginStartup }] } },
+            agents: {
+              main: { allowlist: [{ ...rule, argPattern, loginStartup }] },
+              ...(wildcard
+                ? {
+                    "*": {
+                      allowlist: [{ id: "default", pattern: rule.pattern, argPattern: wildcard }],
+                    },
+                  }
+                : {}),
+            },
           });
         const invoke = async (
           command: string,
@@ -855,7 +865,12 @@ describe("node host invoke", () => {
         });
         expect(preview.plan).not.toHaveProperty("loginRule");
         const consent = { binding: preview.loginRule.binding };
-        save(consent);
+        save(consent, rule.argPattern, "^two words$");
+        const overlap = await invoke("system.run.prepare", "two words");
+        expect(JSON.parse(overlap.result.payloadJSON ?? "{}").loginRule).toMatchObject({
+          id: rule.id,
+          active: true,
+        });
         await invoke("system.run", "two words");
         expect(run).toHaveBeenCalledTimes(1);
         for (const nodeId of ["node-2", ""]) {

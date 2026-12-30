@@ -7,6 +7,7 @@ import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
+  ExecApprovalsFile,
 } from "./exec-approvals-core.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import { analyzeArgvCommand } from "./exec-argv-analysis.js";
@@ -189,7 +190,7 @@ export async function prepareLoginOperation(params: {
   host: "gateway" | "node";
   gatewayCommand?: SystemRunMutableFileBindingCommand;
   nodeId?: string;
-  allowlist?: readonly ExecAllowlistEntry[];
+  approvalsFile?: ExecApprovalsFile;
   argv: string[];
   cwd?: string;
   agentId?: string | null;
@@ -201,18 +202,16 @@ export async function prepareLoginOperation(params: {
     return undefined;
   }
   const cwd = params.cwd ?? process.cwd();
-  const execution = await resolveExternalLauncher(argv, { cwd, env, shellCommand: false });
-  if (!execution.resolvedPath) {
+  const resolution = await resolveCommandResolutionFromArgv(argv, cwd, env, process.platform, {
+    useCache: false,
+    literalArgv: true,
+  });
+  if (!resolution?.execution.resolvedPath || resolution.policyBlocked) {
     return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
+  resolution.shellLaunch = await resolveExternalLaunchers({ argv, cwd, env, shellCommand: false });
   const prepared = await prepareSystemRunExecutableIdentityBinding({
-    segments: [
-      {
-        argv: [execution.rawExecutable],
-        raw: execution.rawExecutable,
-        resolution: { kind: "command", execution, policy: execution },
-      },
-    ],
+    segments: [{ argv, raw: argv.join(" "), resolution }],
     env,
     cwd,
     shellCommand: false,
@@ -250,11 +249,21 @@ export async function prepareLoginOperation(params: {
     ]),
   );
   const operation = sha256Hex(JSON.stringify([context, argv]));
-  const rule =
-    params.nodeId && params.agentId && params.allowlist?.length
-      ? await prepareLoginRule({ argv, cwd, env, context, allowlist: params.allowlist })
+  const allowlist =
+    params.agentId && params.agentId !== "*"
+      ? params.approvalsFile?.agents?.[params.agentId]?.allowlist
       : undefined;
-  return { ok: true as const, operation, binding: prepared.binding, rule, execution };
+  const rule =
+    params.nodeId && allowlist?.length
+      ? await prepareLoginRule({ argv, cwd, env, context, allowlist })
+      : undefined;
+  return {
+    ok: true as const,
+    operation,
+    binding: prepared.binding,
+    rule,
+    execution: resolution.shellLaunch.launchers[0] ?? resolution.execution,
+  };
 }
 
 export function buildSystemRunApprovalBinding(params: {
@@ -527,8 +536,6 @@ export type SystemRunMutableFileBinding = {
           kind: "mutable";
           snapshot: SystemRunApprovalFileOperand;
           executable?: never;
-          /** Script named by a login-shell payload; new prompts pin it, saved grants predate it. */
-          loginShellPayload?: true;
         }
       | {
           kind: "mutable";
@@ -738,7 +745,6 @@ async function prepareMutableFileBindingsForArgv(params: {
           kind: "mutable",
           argv: bindingArgv,
           snapshot: payload.snapshot,
-          loginShellPayload: true,
         });
       }
     }

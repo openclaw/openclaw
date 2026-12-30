@@ -607,6 +607,28 @@ describe("hardenApprovedExecutionPaths", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "binds the actual login shell behind an env dispatcher before startup",
+    async () => {
+      const { tmp } = makeScriptFixture("login-dispatch-");
+      const shell = path.join(tmp, "sh");
+      fs.copyFileSync("/bin/sh", shell);
+      const text = "/bin/sh ./run.sh";
+      const command = ["/usr/bin/env", shell, "-lc", text];
+      const prepare = async () => {
+        const result = await buildSystemRunApprovalPlan({ command, rawCommand: text, cwd: tmp });
+        requireSuccess(result);
+        expect(result.plan.argv).toEqual(command);
+        return result.plan.loginOperation;
+      };
+      const initial = await prepare();
+      expect(initial).toBeDefined();
+      expect(await prepare()).toBe(initial);
+      fs.appendFileSync(shell, "changed");
+      expect(await prepare()).not.toBe(initial);
+    },
+  );
+
   it("captures mutable shell script operands in approval plans", async () => {
     const { fixture, tmp } = makeScriptFixture("openclaw-approval-script-plan-");
     await expectMutableFileOperandApprovalPlan(fixture, tmp);

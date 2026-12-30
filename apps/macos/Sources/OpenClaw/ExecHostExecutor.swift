@@ -5,13 +5,18 @@ import OpenClawKit
 enum ExecHostExecutor {
     static func handle(_ request: ExecHostRequest) async -> ExecHostResponse {
         guard !Task.isCancelled else { return self.cancelledResponse() }
-        let validatedRequest: ExecHostValidatedRequest
         switch ExecHostRequestEvaluator.validateRequest(request) {
-        case let .success(request):
-            validatedRequest = request
+        case let .success(validated):
+            return await self.execute(request, validatedRequest: validated)
         case let .failure(error):
             return self.errorResponse(error)
         }
+    }
+
+    private static func execute(
+        _ request: ExecHostRequest,
+        validatedRequest: ExecHostValidatedRequest) async -> ExecHostResponse
+    {
         guard let approvedCwdSnapshot = ExecCommandResolution.captureApprovalCwdSnapshot(request.cwd)
         else {
             return self.errorResponse(
@@ -169,7 +174,17 @@ enum ExecHostExecutor {
                 cwd: approvedCwdSnapshot,
                 env: env,
                 timeout: timeoutSec,
-                executableSnapshots: executableSnapshots)
+                executableSnapshots: executableSnapshots,
+                loginIsCurrent: {
+                    guard let expected = context.loginOperation else { return true }
+                    return ExecLoginApproval.operation(
+                        command: executionCommand,
+                        launchers: context.allowlistResolutions,
+                        cwd: effectiveCwd,
+                        env: request.env,
+                        agentId: context.agentId,
+                        nodeId: request.nodeId) == expected
+                })
         }
         return await self.commandResponse(execution: execution)
     }
@@ -180,7 +195,8 @@ enum ExecHostExecutor {
         cwd: ExecApprovalCwdSnapshot,
         env: [String: String],
         timeout: Double?,
-        executableSnapshots: [ExecApprovalExecutableSnapshot] = []) async -> ShellExecutor.ShellResult
+        executableSnapshots: [ExecApprovalExecutableSnapshot] = [],
+        loginIsCurrent: @escaping @Sendable () -> Bool = { true }) async -> ShellExecutor.ShellResult
     {
         await ShellExecutor.runDetailed(
             command: command,
@@ -189,7 +205,7 @@ enum ExecHostExecutor {
             timeout: timeout,
             beforeSpawn: {
                 guard !Task.isCancelled else { return "SYSTEM_RUN_CANCELLED: execution cancelled" }
-                guard executableSnapshots.allSatisfy({
+                guard loginIsCurrent(), executableSnapshots.allSatisfy({
                     ExecCommandResolution.revalidateApprovalExecutable($0, cwd: cwd.path, env: env)
                 }) else {
                     return "SYSTEM_RUN_DENIED: approved executable changed before execution"

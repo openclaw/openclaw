@@ -2,7 +2,7 @@ import {
   normalizeNullableString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
-import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import type { ExecApprovalsFile, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
   buildCwdBoundHashedArgPattern,
@@ -220,6 +220,7 @@ export async function buildSystemRunApprovalPlan(
   bindApproval = true,
   allowlist: readonly ExecAllowlistEntry[] = [],
   nodeId?: string,
+  approvalsFile?: ExecApprovalsFile,
 ): Promise<
   | {
       ok: true;
@@ -289,7 +290,7 @@ export async function buildSystemRunApprovalPlan(
         env: preparedEnv.env,
         overrides: preparedEnv.overrides,
         nodeId,
-        allowlist,
+        approvalsFile,
       })
     : undefined;
   if (login && !login.ok) {

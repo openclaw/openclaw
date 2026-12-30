@@ -4,6 +4,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { encodeSlackApprovalAction } from "../../approval-actions.js";
+import { slackApprovalNativeRuntime } from "../../approval-handler.runtime.js";
 import { getSlackRuntime } from "../../runtime.js";
 import { createMonitorTestContext } from "../monitor-context.test-support.js";
 import {
@@ -1139,6 +1140,82 @@ describe("registerSlackInteractionEvents", () => {
     });
     expectPrivateReply("Binding updated.");
     expect(enqueueEvent).not.toHaveBeenCalled();
+  });
+
+  it("requires a matching disclosed Slack message before resolving a login", async () => {
+    const nowMs = Date.now();
+    const expiresAtMs = nowMs + 60_000;
+    const warningText = "Review startup files the agent can edit.";
+    const id = "req-123";
+    const request = {
+      id,
+      createdAtMs: nowMs,
+      expiresAtMs,
+      request: { command: "/bin/sh -lc 'echo ok'", warningText, loginOperation: "a".repeat(64) },
+    };
+    const view = {
+      approvalId: id,
+      approvalKind: "exec" as const,
+      phase: "pending" as const,
+      title: "Exec approval",
+      metadata: [],
+      commandText: request.request.command,
+      warningText,
+      expiresAtMs,
+      actions: (["allow-once", "deny"] as const).map((decision) => ({
+        decision,
+        label: decision === "deny" ? "Deny" : "Allow once",
+        style: decision === "deny" ? ("danger" as const) : ("success" as const),
+        command: "/approve " + id + " " + decision,
+        action: {
+          type: "approval" as const,
+          approvalId: id,
+          approvalKind: "exec" as const,
+          decision,
+          ...(decision === "allow-once" ? { reviewedOperation: "dynamic-login" as const } : {}),
+        },
+      })),
+    };
+    const params = {
+      cfg: {},
+      accountId: "default",
+      context: {},
+      request,
+      view,
+      approvalKind: "exec" as const,
+      nowMs,
+    };
+    const pendingPayload =
+      await slackApprovalNativeRuntime.presentation.buildPendingPayload(params);
+    expect(JSON.stringify(pendingPayload)).toContain("files the agent can edit");
+
+    const value = JSON.stringify(pendingPayload.blocks).match(
+      /openclaw:approval:login:allow-once:[a-zA-Z0-9_-]+/,
+    )?.[0];
+    expect(value).toBeDefined();
+    const { ctx, approve } = setupInteractions(execApprovalOptions());
+    currentMessage([
+      actions("exec_actions", [{ ...control("openclaw:approval_button:1:1"), value }]),
+    ]);
+    await approve(value!);
+    await slackApprovalNativeRuntime.interactions?.bindPending?.({
+      ...params,
+      pendingPayload,
+      entry: { channelId: "C1", messageTs: "100.200" },
+    });
+    await approve(value!, { channelId: "C2" });
+    await approve(value!, { userId: "U333" });
+    expect(resolveApproval).not.toHaveBeenCalled();
+    await approve(value!);
+    await approve(value!);
+    expectApproval(ctx.cfg, { reviewedOperation: "dynamic-login" });
+    expect(resolveApproval).toHaveBeenCalledOnce();
+    const cut = await slackApprovalNativeRuntime.presentation.buildPendingPayload({
+      ...params,
+      view: { ...view, commandText: "a".repeat(3600) },
+    });
+    expect(JSON.stringify(cut.blocks)).not.toContain("allow-once");
+    expect(JSON.stringify(cut.blocks)).toContain("deny");
   });
 
   it("resolves typed exec approvals from Slack-private action data", async () => {

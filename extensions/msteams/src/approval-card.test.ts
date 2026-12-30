@@ -147,3 +147,31 @@ it("displays the canonical winning decision when another surface resolved the ap
     expect.objectContaining({ text: "System Agent Approval: Denied" }),
   );
 });
+
+it("binds review to the Teams affirmative while displaying the warning", () => {
+  const warningText = "Review startup files the agent can edit.";
+  const offer = buildMSTeamsPendingApprovalCard({
+    nowMs: 0,
+    view: {
+      ...view,
+      approvalKind: "exec",
+      warningText,
+      actions: view.actions.map((a) => ({
+        label: a.label,
+        decision: a.decision,
+        style: a.style,
+        command: a.command,
+        action: {
+          type: "approval",
+          approvalKind: "exec",
+          approvalId: view.approvalId,
+          decision: a.decision,
+          ...(a.decision === "deny" ? {} : { reviewedOperation: "dynamic-login" as const }),
+        },
+      })),
+    },
+  });
+  expect(JSON.stringify(offer)).toContain(warningText);
+  expect(offer.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
+  expect(offer.actionTokens[1]).not.toHaveProperty("reviewedOperation");
+});

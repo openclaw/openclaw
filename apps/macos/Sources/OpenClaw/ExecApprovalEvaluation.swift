@@ -224,18 +224,51 @@ enum ExecLoginApproval {
             argv, flags: ExecShellWrapperParser.posixInlineFlags)
     }
 
+    static func launchers(command: [String], cwd: String, env: [String: String]) -> [ExecCommandResolution] {
+        let shell = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
+        var resolutions: [ExecCommandResolution] = []
+        let wrappers = command.dropLast(shell.count).filter { $0 != "--" }
+        for name in wrappers {
+            guard let wrapper = ExecCommandResolution.resolve(command: [name], cwd: cwd, env: env),
+                  wrapper.rawExecutable == name else { return [] }
+            resolutions.append(wrapper)
+        }
+        guard let target = ExecCommandResolution.resolve(command: shell, cwd: cwd, env: env),
+              target.rawExecutable == shell.first else { return [] }
+        return resolutions + [target]
+    }
+
+    private static func writable(_ path: String) -> Bool {
+        let manager = FileManager.default
+        let owner = try? manager.attributesOfItem(atPath: path)[.ownerAccountID] as? NSNumber
+        return manager.isWritableFile(atPath: path) || owner?.uint32Value == getuid()
+    }
+
     static func operation(
         command: [String],
-        resolution: ExecCommandResolution,
+        launchers: [ExecCommandResolution],
         cwd: String,
         env: [String: String]?,
         agentId: String?,
         nodeId: String?) -> String?
     {
-        guard let path = resolution.resolvedPath, let real = resolution.resolvedRealPath else { return nil }
+        guard !launchers.isEmpty else { return nil }
+        var identities: [[Any]] = []
+        for launcher in launchers {
+            guard let path = launcher.resolvedPath, let real = launcher.resolvedRealPath,
+                  FileManager.default.isExecutableFile(atPath: real) else { return nil }
+            let url = URL(fileURLWithPath: real)
+            var hash: Any = NSNull()
+            if self.writable(real) || self.writable(url.deletingLastPathComponent().path) {
+                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                      let data = try? Data(contentsOf: url) else { return nil }
+                hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            }
+            identities.append([path, real, hash])
+        }
         let entries = (env ?? [:]).sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
             .map { [$0.key, $0.value] }
-        let context: [Any] = ["node", nodeId as Any, agentId as Any, cwd, entries, [[path, real, NSNull()] as [Any]]]
+        let context: [Any] = ["node", nodeId as Any, agentId as Any, cwd, entries, identities]
         guard let digest = self.digest(context) else { return nil }
         return self.digest([digest, command])
     }
@@ -276,12 +309,14 @@ enum ExecApprovalEvaluator {
         let effectiveDisplayCommand = displayCommand ??
             ExecCommandFormatter.displayString(for: command, rawCommand: rawCommand)
         if ExecLoginApproval.applies(to: command) {
-            let launcher = ExecCommandResolution.resolve(command: command, cwd: effectiveCwd, env: env)
-            let operation = launcher.flatMap {
-                ExecLoginApproval.operation(
-                    command: command, resolution: $0, cwd: effectiveCwd, env: envOverrides,
-                    agentId: normalizedAgentId, nodeId: nodeId)
-            }
+            let launchers = ExecLoginApproval.launchers(command: command, cwd: effectiveCwd, env: env)
+            let operation = ExecLoginApproval.operation(
+                command: command,
+                launchers: launchers,
+                cwd: effectiveCwd,
+                env: envOverrides,
+                agentId: normalizedAgentId,
+                nodeId: nodeId)
             let marker = operation.map { ExecLoginApproval.prefix + $0 }
             let match = approvals.allowlist.first {
                 ($0.source == "allow-always" && $0.pattern == marker && $0.commandText == nil && $0.argPattern == nil)
@@ -294,8 +329,8 @@ enum ExecApprovalEvaluator {
                 ask: ask,
                 askFallback: approvals.agent.askFallback,
                 env: env,
-                resolution: launcher,
-                allowlistResolutions: [launcher].compactMap(\.self),
+                resolution: launchers.last,
+                allowlistResolutions: launchers,
                 boundCommand: operation == nil ? nil : command,
                 allowAlwaysPatterns: normalizedAgentId == nil ? [] : marker
                     .map { [ExecAllowAlwaysPattern(pattern: $0)] } ?? [],

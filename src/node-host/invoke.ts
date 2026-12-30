@@ -622,14 +622,17 @@ export async function handleInvoke(
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
+        const eligibleApprovals =
+          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
+          maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
+            ? execPolicy.approvals
+            : undefined;
         const prepared = await buildSystemRunApprovalPlan(
           params,
           bindApproval,
-          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
-            maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
-            ? execPolicy.approvals.allowlist
-            : undefined,
+          eligibleApprovals?.allowlist,
           frame.nodeId,
+          eligibleApprovals?.file,
         );
         if (!prepared.ok) {
           await response.error(
