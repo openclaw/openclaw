@@ -35,7 +35,7 @@ export function allListenersOwnedByRuntimePid(
   );
 }
 
-export function loopbackListenHexAddresses(endianness: "LE" | "BE" = os.endianness()): string[] {
+function loopbackListenHexAddresses(endianness: "LE" | "BE" = os.endianness()): string[] {
   const toHex = (ipv4: string) => {
     const octets = Buffer.from(ipv4.split(".").map(Number));
     const value = endianness === "LE" ? octets.readUInt32LE(0) : octets.readUInt32BE(0);
