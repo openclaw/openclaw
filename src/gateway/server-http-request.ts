@@ -45,6 +45,7 @@ import {
   setDefaultSecurityHeaders,
   isWebSocketUpgradeRequest,
 } from "./http-common.js";
+import { createNativeAppDeviceLoginResolver } from "./http-device-login.js";
 import {
   finishGatewayHttpAuthorityError,
   runGatewayHttpRequest,
@@ -125,6 +126,7 @@ export function createGatewayHttpRequestHandler(
     getStartup,
   } = opts;
   const getResolvedAuth = opts.getResolvedAuth ?? (() => resolvedAuth);
+  const resolveDeviceLogin = createNativeAppDeviceLoginResolver(clients);
   const loadGatewayConfig = opts.getRuntimeConfig ?? getRuntimeConfig;
   const uiMount = (options: typeof opts) => {
     const { controlUiBasePath } = options;
@@ -334,6 +336,7 @@ export function createGatewayHttpRequestHandler(
         trustedProxies,
         allowRealIpFallback,
         rateLimiter,
+        resolveDeviceLogin,
       };
       const operatorAuth = () => ({
         ...routeAuth,
@@ -540,7 +543,6 @@ export function createGatewayHttpRequestHandler(
           async () =>
             (await loadHandler())(req, res, scopedRequestPath, {
               ...routeAuth,
-              clients,
               basePath: controlUiRouteBasePath,
             }),
           "resource",

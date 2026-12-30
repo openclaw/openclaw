@@ -1437,6 +1437,45 @@ test("keeps a native device-token reconnect within its device and identity grant
     expect(await verifiedProfile(ws, connected)).toBe(profileId);
     expect(responseAuth(connected)?.scopes).toContain("operator.admin");
     expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
+
+    const upload = await rpcReq<{ asset: { assetId: string } }>(ws, "users.background.upload", {
+      expectedAssetId: null,
+      expectedPreference: null,
+      imageBase64: readFileSync(
+        new URL("../../test/fixtures/media/roof-camera-sky.jpg", import.meta.url),
+        "base64",
+      ),
+    });
+    const assetId = expectDefined(upload.payload?.asset.assetId, "saved background");
+    const { host, port } = tailscaleEndpoint(server);
+    const origin = `http://${host}:${port}/__openclaw__`;
+    const nativeRead = (route: string, headerLogin = login, extra: Record<string, string> = {}) =>
+      fetch(origin + route, {
+        headers: {
+          ...extra,
+          authorization: `Bearer ${deviceToken}`,
+          "x-forwarded-for": "100.64.0.1",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "gateway.tailnet.ts.net",
+          "tailscale-user-login": headerLogin,
+        },
+      });
+    const background = `/users/background/${assetId}`;
+    const media = `/assistant-media?source=${encodeURIComponent("media://inbound/missing.jpg")}`;
+    expect((await nativeRead(background)).status).toBe(200);
+    expect((await nativeRead(media)).status).toBe(404);
+    expect(
+      (await nativeRead(background, login, { origin: "https://untrusted.example.test" })).status,
+    ).toBe(401);
+
+    testTailscaleWhois.value = { login: "other@example.com", name: "Other" };
+    expect((await nativeRead(background, "other@example.com")).status).toBe(401);
+    testTailscaleWhois.value = { login, name: "Native Person" };
+
+    ws.close();
+    expect(await waitForWsClose(ws, 1_000)).toBe(true);
+    expect((await nativeRead(background)).status).toBe(401);
+    expect((await nativeRead(media)).status).toBe(401);
   });
   await expectUnchangedPairing(identity.deviceId, ["operator.read"]);
 });

@@ -57,7 +57,6 @@ import {
   getRemoteControlUiIngressContext,
   isOpenClawIdBrowserChannelRequest,
   prepareGatewayIngressAttribution,
-  readPreparedGatewayIngressAttribution,
   PROXY_ATTRIBUTION_REQUIRED_REASON,
 } from "./ingress-attribution.js";
 import {
@@ -117,7 +116,6 @@ type ControlUiReadAuthParams = Omit<GatewayHttpRequestAuthParams, "auth"> & {
   replyOnFailure?: boolean;
   requiredOperatorMethod?: string;
   allowTailscalePresentationRead?: boolean;
-  resolveDeviceLogin?: (identity: HttpOperatorDeviceToken["identity"]) => string | undefined;
   onPluginFrameGrants?: (grants: readonly ControlUiPluginFrameGrantAck[]) => void;
 };
 
@@ -298,7 +296,37 @@ async function checkHttpOperatorCredentials(
               ? ""
               : tailscaleIdentity?.login,
         );
-        if (verified) {
+        let nativeAppLogin: GatewayAuthResult | undefined;
+        if (
+          verified &&
+          !verified.person &&
+          auth.allowTailscale &&
+          ingressAttribution.kind === "tailscale-serve"
+        ) {
+          const login = params.resolveDeviceLogin?.(verified.identity);
+          if (login) {
+            const identity = await ingressAttribution.verifyIdentity();
+            const originFailure = authorizeHttpBrowserOrigin({
+              authSurface: "http",
+              browserOriginPolicy,
+              isLocalClient: false,
+              reason: "origin_not_allowed",
+            });
+            nativeAppLogin = originFailure
+              ? originFailure
+              : identity && matchesVerifiedIdentity(login, identity.login)
+                ? {
+                    ok: true,
+                    method: "device-token",
+                    user: identity.login,
+                    tailscaleIdentity: identity,
+                  }
+                : { ok: false, reason: "device_token_mismatch" };
+          }
+        }
+        if (verified && nativeAppLogin?.ok === false) {
+          resolvedAuthResult = nativeAppLogin;
+        } else if (verified) {
           if (verified.person && getHeader(params.req, "x-openclaw-scopes") !== undefined) {
             verified.scopes = intersectOperatorScopes(
               verified.scopes,
@@ -307,7 +335,7 @@ async function checkHttpOperatorCredentials(
           }
           deviceToken = verified;
           limiter?.reset(clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
-          resolvedAuthResult = {
+          resolvedAuthResult = nativeAppLogin ?? {
             ok: true,
             method: "device-token",
             ...(verified.person
@@ -421,35 +449,14 @@ export async function authorizeControlUiReadRequestOrReply(
     },
     authorizeControlUiReadHttpGatewayConnect,
   );
-  const expectedLogin =
-    deviceToken &&
-    !deviceToken.person &&
-    auth.allowTailscale &&
-    readPreparedGatewayIngressAttribution(params.req)?.kind === "tailscale-serve"
-      ? params.resolveDeviceLogin?.(deviceToken.identity)
-      : undefined;
-  const profileIdentity = expectedLogin
-    ? await authorizeControlUiReadHttpGatewayConnect({
-        auth,
-        req: params.req,
-        browserOriginPolicy: resolveHttpBrowserOriginPolicy(params.req, cfg),
-      })
-    : authResult;
-  if (
-    !profileIdentity.ok ||
-    (expectedLogin && !matchesVerifiedIdentity(expectedLogin, profileIdentity.user ?? ""))
-  ) {
+  if (!authResult.ok) {
     if (params.replyOnFailure !== false) {
-      sendGatewayAuthFailure(
-        params.res,
-        profileIdentity.ok ? { ok: false, reason: "device_token_mismatch" } : profileIdentity,
-        selected.dedicated,
-      );
+      sendGatewayAuthFailure(params.res, authResult, selected.dedicated);
     }
     return null;
   }
   const profileAuth = await checkAuthenticatedHttpUserProfile({
-    authResult: profileIdentity,
+    authResult,
     cfg,
     getRuntimeConfig: params.getRuntimeConfig,
     req: params.req,
