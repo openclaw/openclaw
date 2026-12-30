@@ -546,6 +546,42 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     await expectUnrecordedPreview(root, treeBefore);
   });
 
+  it("leaves an offline WAL agent database untouched during preview", async () => {
+    const { root, stateDir } = await createStateFixture("openclaw-update-offline-wal-");
+    const tempEnv = await createPrivateTempEnv(root);
+    openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } });
+    await closeOpenClawStateDatabaseAsync();
+    const offlineStore = path.join(stateDir, "agents", "offline", "agent", "openclaw-agent.sqlite");
+    await fs.mkdir(path.dirname(offlineStore), { recursive: true });
+    {
+      using db = new DatabaseSync(offlineStore);
+      db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; CREATE TABLE witness (value); INSERT INTO witness VALUES (1)",
+      );
+    }
+    const before = await fs.stat(path.dirname(offlineStore), { bigint: true });
+    const treeBefore = await snapshotTree(path.dirname(offlineStore), true);
+    const result = await runUpdateProcess(
+      root,
+      ["update", "--dry-run", "--no-restart", "--timeout", "1", "--json"],
+      tempEnv,
+      undefined,
+      resolveTestNodeExecPath(),
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      runId: expect.any(String),
+      dryRun: true,
+    });
+    expect(JSON.parse(result.stdout).notes ?? []).not.toContainEqual(
+      expect.stringMatching(/Would refuse update:.*offline/u),
+    );
+    expect((await fs.stat(path.dirname(offlineStore), { bigint: true })).ctimeNs).toBe(
+      before.ctimeNs,
+    );
+    expect(await snapshotTree(path.dirname(offlineStore), true)).toEqual(treeBefore);
+  });
+
   it.each([false, true])(
     "describes Doctor migrations but refuses without staged candidate identity (unknownPlugin=%s)",
     async (unknownPlugin) => {

@@ -39,7 +39,10 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
-import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
+import {
+  isArtifactPreservingStateRead,
+  withArtifactPreservingStateReads,
+} from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
 import { checkGatewayReleasePin } from "../../update/preflight.js";
@@ -534,7 +537,9 @@ export async function preflightUpdateCommandSchemas(params: {
           await resolveDatabaseEngineSelection(context.config, context.env)
             .then((selection) =>
               withDatabaseEngineSelection(selection, () =>
-                discoverDatabases(resolveStateDir(context.env), context.config, context.env),
+                withArtifactPreservingStateReads(() =>
+                  discoverDatabases(resolveStateDir(context.env), context.config, context.env),
+                ),
               ),
             )
             .catch((error: unknown) =>
