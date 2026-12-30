@@ -261,7 +261,7 @@ See [runner limits](https://github.com/openclaw/openclaw/blob/main/contributing/
 
 ## Crabbox repository setup
 
-The [Crabbox skill](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md)
+The [Crabbox skill](https://github.com/openclaw/crabbox/blob/main/skills/crabbox/SKILL.md)
 owns portable lease, trust, sync, and cleanup procedures. This section owns the
 OpenClaw wrapper and workflow inputs. Routine task-needed Crabbox/Testbox use
 and task-owned worktrees do not require another confirmation; preserve unrelated

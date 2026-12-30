@@ -28,7 +28,7 @@ Aim below five seconds per file. Seconds-long tests must catch a failure no chea
 ## Proof policy
 
 - Follow scoped `AGENTS.md`. Run touched tests (`pnpm test <file> --maxWorkers=1`), targeted types, lint and formatting. PR CI owns broad checks. Repeat or expand only for changed inputs, failures or named risks.
-- Use a local host only for trusted work that fits its dependencies and capacity. Even a focused command can load a large compiler graph. For expensive checks, another platform or live tests, see [remote setup](../../../contributing/reference/test/remote-proof.md) and [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md).
+- Use a local host only for trusted work that fits its dependencies and capacity. Even a focused command can load a large compiler graph. For expensive checks, another platform or live tests, see [remote setup](../../../contributing/reference/test/remote-proof.md) and [Crabbox](https://github.com/openclaw/crabbox/blob/main/skills/crabbox/SKILL.md).
 - Request the smallest suitable remote host when ready. If queued, stop only your allocation. Use CI or a safe local scope. Don’t chain providers or overload a host. Report uncovered checks.
 - With publication authority, mark ready after required builds and focused checks pass. If neither host can build, open a draft and name the gap. Require exact-head CI build success before ready or merge.
 - Drafts skip automatic CI. For trusted canonical PRs to `main`, maintainers can use `scripts/pr ci-dispatch <PR>`. Verify the pushed SHA and successful `build-artifacts` coverage. Skips and workflow-ref SHAs don’t count. `build:ci-artifacts` omits full declarations. Link the run and keep unmet gates pending.
