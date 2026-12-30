@@ -1,4 +1,4 @@
-import { consumeJsonish } from "./assistant-text-transforms.js";
+import { consumeJsonish, toolArgumentsStart } from "./assistant-text-transforms.js";
 import { buildCodeSpanIndex } from "./code-spans.js";
 import { stripBlockToolResults } from "./downgraded-tool-call-text.js";
 import {
@@ -100,7 +100,7 @@ export function replyBlockSeparator(
   if (!open) {
     if (
       isMarkdownFenceOpener(state.pendingFenceFragment) &&
-      !isMarkdownFenceOpener(state.pendingFenceFragment + line)
+      (!isMarkdownFenceOpener(state.pendingFenceFragment + line) || /\S[ \t]+\S/.test(line))
     ) {
       return "\n";
     }
@@ -211,6 +211,9 @@ function controlSeparators(
       end = matchDeliveryAudioDirectiveEnd(text, start) ?? reply(start)?.end;
     } else {
       end = start + match[0].length;
+      if (/^\[Tool Call:/i.test(match[0])) {
+        end = toolArgumentsStart(text, end) ?? end;
+      }
       if (!match[0].includes("/") && /^\s*[{[]/.test(text.slice(end))) {
         end = consumeJsonish(text, end) ?? end;
       }

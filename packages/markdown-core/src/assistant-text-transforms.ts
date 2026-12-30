@@ -171,7 +171,13 @@ export function scanLegacyBracketToolCallBlocks(
     !isInsideCode(pendingStart, codeRegions);
   for (const openMatch of text.matchAll(/\[\s*TOOL_(CALL|RESULT)\s*\]/gi)) {
     const openStart = openMatch.index;
-    if (openStart < cursor || isInsideCode(openStart, codeRegions)) {
+    if (
+      openStart < cursor ||
+      isInsideCode(openStart, codeRegions) ||
+      INTERNAL_TRACE_LINE_RE.test(
+        text.slice(text.lastIndexOf("\n", openStart) + 1, openStart).trim(),
+      )
+    ) {
       continue;
     }
     const payloadStart = openStart + openMatch[0].length;
@@ -268,6 +274,19 @@ export type DowngradedToolCallScan = {
   pending: boolean;
 };
 
+export function toolArgumentsStart(input: string, headerEnd: number): number | undefined {
+  let index = skipHorizontalWhitespace(input, headerEnd);
+  index = skipHorizontalWhitespace(input, consumeLineBreak(input, index) ?? index);
+  if (normalizeLowercaseStringOrEmpty(input.slice(index, index + 9)) !== "arguments") {
+    return undefined;
+  }
+  index += 9;
+  if (input[index] === ":") {
+    index++;
+  }
+  return skipHorizontalWhitespace(input, index);
+}
+
 export function scanDowngradedToolCalls(
   input: string,
   protectedRegions?: ReturnType<typeof findCodeRegions>,
@@ -286,23 +305,17 @@ export function scanDowngradedToolCalls(
       continue;
     }
     result += input.slice(cursor, start);
-    let index = skipHorizontalWhitespace(input, start + match[0].length);
-    index = skipHorizontalWhitespace(input, consumeLineBreak(input, index) ?? index);
-    if (normalizeLowercaseStringOrEmpty(input.slice(index, index + 9)) === "arguments") {
-      index += 9;
-      if (input[index] === ":") {
-        index += 1;
-      }
-      if (input[index] === " ") {
-        index += 1;
-      }
-      const payloadEnd = consumeJsonish(input, index);
+    const headerEnd = start + match[0].length;
+    const args = toolArgumentsStart(input, headerEnd);
+    let index = skipHorizontalWhitespace(input, headerEnd);
+    if (args !== undefined) {
+      const payloadEnd = consumeJsonish(input, args);
       if (payloadEnd === null) {
         pending = true;
       } else {
         onClosedPayload?.(start, payloadEnd);
       }
-      index = payloadEnd ?? index;
+      index = payloadEnd ?? args;
     }
     if (!result || result.endsWith("\n") || result.endsWith("\r")) {
       index = consumeLineBreak(input, index) ?? index;

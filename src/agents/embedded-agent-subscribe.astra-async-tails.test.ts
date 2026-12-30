@@ -1355,6 +1355,12 @@ it.each<{
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
   {
+    text: ["```", "const n = 1;\n```"],
+    enforce: false,
+    recover: false,
+    delivered: ["```\nconst n = 1;\n```"],
+  },
+  {
     text: ['[Tool Result for ID lookup]\n{"count":', "1} internal output", "NO_REPLY"],
     enforce: false,
     recover: false,
@@ -1440,6 +1446,7 @@ it.each<{
   },
   ...[
     '<tool_call>{"query":"internal output"}</tool_call>',
+    '[Tool Call: lookup]\nArguments: {"query":"internal output"}',
     '[TOOL_RESULT] {"output":"internal output"} [/TOOL_RESULT]',
     "[[reply_to_current]]",
     "[[reply_to:42]]",
@@ -1679,6 +1686,7 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    "Tool result: [TOOL_RESULT] output: started\n<final>Counter B.</final>\n[TOOL_RESULT] {} [/TOOL_RESULT]",
     '[Tool Result for ID lookup]\n{"output":"ok"}\n<think>Checked.</think><final>Counter B.</final>',
     [
       '[Tool Result for ID lookup]\n{"output":"o',
