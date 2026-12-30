@@ -205,6 +205,7 @@ it("decides why a redacted provider message failed without keeping its text", ()
   expect(decide(new Error(reset))).toEqual({
     classification: { kind: "reason", reason: "timeout" },
     transient: true,
+    transportCopy: expect.stringContaining("Lost the connection to the AI service."),
   });
   expect(
     decide({ status: 401, message: `Incorrect API key provided. api_key: ${secret}` }),

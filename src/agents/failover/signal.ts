@@ -55,6 +55,7 @@ export type FailoverSignal = {
 export type ProviderMessageVerdict = {
   classification: FailoverClassification | null;
   transient: boolean;
+  transportCopy?: string;
 };
 export type FailoverClassification =
   | {

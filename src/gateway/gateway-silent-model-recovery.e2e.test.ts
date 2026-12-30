@@ -113,7 +113,7 @@ function scenarioAgent({
   droppedConnections,
 }: Scenario): string {
   if (droppedConnections) {
-    return backup === "none" ? "refused-solo" : "refused";
+    return backup === "none" ? "dropped-solo" : "dropped";
   }
   if (overloadWaitsSeconds) {
     return backup === "none" ? "overloaded-solo" : "overloaded";
@@ -360,6 +360,11 @@ async function startSuite() {
     },
     "answered",
   );
+  for (const agentId of ["dropped", "dropped-solo"]) {
+    await state.writeJson(`agents/${agentId}/agent/settings.json`, {
+      retry: { provider: { maxRetries: 1 } },
+    });
+  }
   const token = randomUUID();
   const cfg = {
     gateway: { mode: "local", auth: { mode: "token", token } },
@@ -371,6 +376,8 @@ async function startSuite() {
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
+        dropped: refusedAgent([backupRef]),
+        "dropped-solo": refusedAgent([]),
         unreachable: {
           workspace: state.workspaceDir,
           model: { primary: unreachablePrimaryRef, fallbacks: [backupRef] },
@@ -856,16 +863,19 @@ it.each(["answers", "none"] as const)(
       backup,
       droppedConnections: { message: BRACKETED_RESET, count: 100 },
     });
-    expect(outcome.models.length).toBeGreaterThan(2);
-    expect(outcome.models.filter((model) => model === BACKUP)).toHaveLength(
-      backup === "answers" ? 1 : 0,
-    );
+    expect(outcome.models).toEqual([
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      ...(backup === "answers" ? [BACKUP] : []),
+    ]);
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.shown.includes(ANSWER)).toBe(backup === "answers");
     expect(outcome.shown).not.toContain(DROP_SECRET);
     if (backup === "none") {
-      expect(outcome.status).toBe("error");
-      expect(JSON.stringify(outcome.replies)).not.toContain("Malformed diagnostic JSON");
+      const replies = JSON.stringify(outcome.replies);
+      expect(replies).toContain("Lost the connection to the AI service.");
+      expect(replies).not.toContain("Malformed diagnostic JSON");
     }
   },
 );
