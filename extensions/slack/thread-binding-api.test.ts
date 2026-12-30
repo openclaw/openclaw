@@ -580,5 +580,38 @@ describe("Slack DM delivery placement via real WebClient loopback HTTP", () => {
         to: "user:U0OWNER",
       }),
     ).toBeUndefined();
+
+    const lookupFailureHarness = await startLoopbackSlack("D0OWNERDM", {
+      conversationsOpenError: "internal_error",
+    });
+    const lookupFailureResult = await sendMessageSlack(
+      "user:U0OWNER",
+      "Direct fallback announce on transient lookup error",
+      {
+        cfg,
+        client: lookupFailureHarness.client,
+        onPlatformSendDispatch: async () => undefined,
+        onDeliveryResult: () => undefined,
+      },
+    );
+    expect(lookupFailureHarness.getOpenCalls()).toBe(1);
+    expect(lookupFailureResult.channelId).toBe("D0OWNERDM");
+    expect(lookupFailureResult.meta?.slackPreparedRoute).toBeUndefined();
+    const lookupFailurePlacement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: lookupFailureResult.messageId,
+        target: { kind: "channel", id: lookupFailureResult.channelId },
+        meta: lookupFailureResult.meta,
+        receipt: lookupFailureResult.receipt,
+      },
+      "slack",
+    );
+    expect(
+      resolveDeliveryPlacementEvidence(lookupFailurePlacement, {
+        channel: "slack",
+        to: "user:U0OWNER",
+      }),
+    ).toBeUndefined();
   });
 });

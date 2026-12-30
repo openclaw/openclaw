@@ -800,7 +800,7 @@ export async function sendMessageSlack(
           const isMissingScope =
             errorCode === "missing_scope" ||
             (error instanceof Error && /\bmissing_scope\b/i.test(error.message));
-          if (!canPostDirectly || !isMissingScope) {
+          if (!canPostDirectly || (!isMissingScope && Boolean(identity))) {
             throw error;
           }
           sendIdentity = undefined;

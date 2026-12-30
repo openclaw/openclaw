@@ -382,7 +382,7 @@ describe("Slack question finalization", () => {
       };
       delete sendOptions.assertDirectAdapterHandoff;
       const result = await sendMessageSlack(to, text, sendOptions);
-      if (result.meta) {
+      if (result.meta?.slackQuestionActionIds) {
         questionSends.push({ result, progress });
       }
       return result;
@@ -405,9 +405,9 @@ describe("Slack question finalization", () => {
     expectAcceptedQuestion(accepted);
     expect(questionSends).toHaveLength(1);
     const { result: aggregate, progress } = questionSends[0]!;
-    const questionDelivery = progress.find((result) => result.meta);
+    const questionDelivery = progress.find((result) => result.meta?.slackQuestionActionIds);
     expect(progress.length).toBeGreaterThan(1);
-    expect(progress.filter((result) => result.meta)).toEqual([
+    expect(progress.filter((result) => result.meta?.slackQuestionActionIds)).toEqual([
       expect.objectContaining({
         meta: expect.objectContaining({
           slackQuestionActionIds: ["openclaw:question_button:1:1"],
@@ -415,7 +415,9 @@ describe("Slack question finalization", () => {
       }),
     ]);
     expect(
-      progress.some((result) => result.receipt.parts[0]?.kind === "card" && !result.meta),
+      progress.some(
+        (result) => result.receipt.parts[0]?.kind === "card" && !result.meta?.slackQuestionActionIds,
+      ),
     ).toBe(true);
     expect(aggregate.receipt.parts).toMatchObject(
       progress.map((result, index) => ({
@@ -425,10 +427,16 @@ describe("Slack question finalization", () => {
       })),
     );
     expect(questionDelivery?.messageId).not.toBe(aggregate.messageId);
-    expect(jsonRoundTrip(aggregate.meta)).toEqual({
+    const roundTrippedMeta = jsonRoundTrip(aggregate.meta);
+    expect(roundTrippedMeta).toMatchObject({
       slackQuestionActionIds: ["openclaw:question_button:1:1"],
       slackQuestionMessageId: questionDelivery?.messageId,
     });
+    expect(Object.keys(roundTrippedMeta ?? {}).sort()).toEqual([
+      "slackPreparedRoute",
+      "slackQuestionActionIds",
+      "slackQuestionMessageId",
+    ]);
     expect(aggregate.meta?.[SLACK_QUESTION_FINALIZATION_BLOCKS]).toBe(
       questionDelivery?.meta?.[SLACK_QUESTION_FINALIZATION_BLOCKS],
     );
