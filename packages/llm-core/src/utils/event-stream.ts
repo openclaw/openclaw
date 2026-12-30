@@ -818,7 +818,6 @@ function passiveQueueTiming(
   group: object,
   delta: string,
   initial: AssistantEventTiming | undefined,
-  last: AssistantEventTiming | undefined,
 ): AssistantEventTiming | undefined {
   const ranges = passiveArrivals.get(group);
   if (!ranges || (!initial && !ranges.covered)) {
@@ -838,14 +837,7 @@ function passiveQueueTiming(
   }
   return {
     ...initial,
-    deferredText: () => {
-      const origin = materializeTiming(resolve() ?? initial);
-      return {
-        ...origin,
-        last: last?.last ?? origin.last,
-        lastOrder: last?.lastOrder ?? last?.order ?? origin.lastOrder,
-      };
-    },
+    deferredText: () => materializeTiming(resolve() ?? initial),
   };
 }
 
@@ -889,14 +881,13 @@ export function copyAssistantEventTimes(
   projection?: ((tool: ToolCall) => void) | { last: object; observed?: boolean },
 ): void {
   const queued = typeof projection === "object" ? projection : undefined;
-  const last = queued && assistantEventTimes.get(queued.last);
   const initial = assistantEventTimes.get(source);
   const times =
     queued?.observed === false &&
     queued.last !== source &&
     typeof target.delta === "string" &&
     target.delta.length > 0
-      ? passiveQueueTiming(queued, target.delta, initial, last)
+      ? passiveQueueTiming(queued, target.delta, initial)
       : initial;
   const buffered =
     (replayed || (queued && queued.observed !== false && !times)) &&
@@ -913,14 +904,20 @@ export function copyAssistantEventTimes(
   }
   if (times) {
     if (queued) {
+      const last = assistantEventTimes.get(queued.last);
       const arrivals = queuedToolArrivals.get(queued);
-      assistantEventTimes.set(target, {
-        ...times,
-        toolPreview: arrivals?.[0]?.timing.toolPreview ?? times.toolPreview,
-        last: last?.last ?? times.last,
-        lastOrder: last?.lastOrder ?? last?.order ?? times.lastOrder,
-        toolArrivals: arrivals && arrivals.length > 1 ? arrivals : times.toolArrivals,
+      const join = (first: AssistantEventTiming): AssistantEventTiming => ({
+        ...first,
+        toolPreview: arrivals?.[0]?.timing.toolPreview ?? first.toolPreview,
+        last: last?.last ?? first.last,
+        lastOrder: last?.lastOrder ?? last?.order ?? first.lastOrder,
+        toolArrivals: arrivals && arrivals.length > 1 ? arrivals : first.toolArrivals,
       });
+      const combined = join(times);
+      if (times.deferredText) {
+        combined.deferredText = { left: times, join };
+      }
+      assistantEventTimes.set(target, combined);
     } else if (
       typeof projection === "function" &&
       (times.toolPreview || times.toolArrivals) &&

@@ -1816,6 +1816,8 @@ it.each([
     last: undefined,
   },
   { reader: "missing suffix", chunks: ["  ", "check", "ing"], gap: 2, first: 60, last: 60 },
+  { reader: "passive outer", chunks: ["  ", "checking"], first: 60, last: 90 },
+  { reader: "observed outer", chunks: ["  ", "checking"], first: 60, last: 90 },
   { reader: "empty tail", chunks: ["", "checking", ""], first: 60, last: 90 },
 ])(
   "retains both producer times for queued reasoning: reader=$reader",
@@ -1830,10 +1832,11 @@ it.each([
         }
       };
     }
-    const stream = await wrapStreamFnPromoteStandaloneTextToolCalls(
-      () => source,
-      new Set(["read"]),
-    )(openRouterModel, { messages: [] });
+    const wrap = (input: typeof source) =>
+      wrapStreamFnPromoteStandaloneTextToolCalls(() => input, new Set(["read"]))(openRouterModel, {
+        messages: [],
+      });
+    let stream = await wrap(source);
     if (reader === "late") {
       setStreamTimingInterest(stream, true);
     }
@@ -1854,6 +1857,23 @@ it.each([
       );
     }
     source.push({ type: "done", reason: "stop", message }, 100);
+    if (reader.endsWith(" outer")) {
+      const outer = createAssistantMessageEventStream();
+      if (reader === "observed outer") {
+        setStreamTimingInterest(outer, true);
+      }
+      outer.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
+      for await (const event of stream) {
+        if (event.type === "thinking_delta") {
+          const copy = { ...event, contentIndex: 1, partial: message };
+          copyAssistantEventTimes(event, copy);
+          outer.push(copy);
+        }
+      }
+      outer.push({ type: "thinking_delta", contentIndex: 1, partial: message, delta: "" }, 90);
+      outer.push({ type: "done", reason: "stop", message }, 100);
+      stream = await wrap(outer);
+    }
     const seen = [];
     for await (const event of stream) {
       if (event.type === "thinking_delta") {
