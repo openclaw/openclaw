@@ -170,58 +170,61 @@ it("reads each stored turn once through appends, split answers and silent replie
   });
 });
 
-it("recovers older messages from a cursor-free retained archive at the Gateway byte cap", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const sessionId = "legacy-history-recovery";
-    const key = "agent:main:legacy-history-recovery";
-    await captureRuntimeConfigAsyncReader()();
-    await replaceSessionEntry({ agentId: "main", sessionKey: key }, { sessionId, updatedAt: 3 });
-    const target = "x".repeat(6000);
-    const messages = [
-      { role: "user", timestamp: 1, content: target },
-      ...Array.from({ length: 40 }, (_, index) => ({
-        role: "assistant",
-        timestamp: 3,
-        content: [
-          { type: "thinking", thinking: "r".repeat(60_000) },
-          { type: "text", text: `answer ${index}` },
-        ],
-      })),
-    ];
-    const file = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(
-      file,
-      [
-        { type: "session", version: 1, id: sessionId },
-        ...messages.map((message) => ({ type: "message", message })),
-      ]
-        .map((entry) => JSON.stringify(entry))
-        .join("\n") + "\n",
-    );
-    expect(archiveSessionTranscriptPaths({ paths: [file], reason: "reset" })).toHaveLength(1);
-    const { read, work } = scribeHistory(key, 3, createEmbeddedCallGateway());
-    let offset = 0;
-    while (offset < 40) {
-      const page = await read(offset, 40 - offset, 4000);
-      expect(page.contentTruncated).toBe(false);
-      expect(page.olderCursor).toBeUndefined();
-      expect(page.newerCursor).toBeUndefined();
-      assert(typeof page.nextOffset === "number");
-      expect(page.nextOffset).toBeGreaterThan(offset);
-      expect(page.nextOffset).toBeLessThanOrEqual(40);
-      offset = page.nextOffset;
-    }
-    expect(await read(40, 1, 4000)).toMatchObject({ contentTruncated: true });
-    expect(await read(40, 1, 64_000)).toMatchObject({
-      offset: 40,
-      messages: [{ content: target }],
-      contentTruncated: false,
-      hasMore: false,
+it.each([4000, 10_000])(
+  "recovers retained archive messages at the Gateway byte cap (preview=%i)",
+  async (preview) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const sessionId = "legacy-history-recovery";
+      const key = "agent:main:legacy-history-recovery";
+      await captureRuntimeConfigAsyncReader()();
+      await replaceSessionEntry({ agentId: "main", sessionKey: key }, { sessionId, updatedAt: 3 });
+      const target = "x".repeat(6000);
+      const messages = [
+        { role: "user", timestamp: 1, content: target },
+        ...Array.from({ length: 40 }, (_, index) => ({
+          role: "assistant",
+          timestamp: 3,
+          content: [
+            { type: "thinking", thinking: "r".repeat(60_000) },
+            { type: "text", text: `answer ${index}` },
+          ],
+        })),
+      ];
+      const file = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(
+        file,
+        [
+          { type: "session", version: 1, id: sessionId },
+          ...messages.map((message) => ({ type: "message", message })),
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n") + "\n",
+      );
+      expect(archiveSessionTranscriptPaths({ paths: [file], reason: "reset" })).toHaveLength(1);
+      const { read, work } = scribeHistory(key, 3, createEmbeddedCallGateway());
+      let offset = 0;
+      while (offset < 40) {
+        const page = await read(offset, 40 - offset, preview);
+        expect(page.contentTruncated).toBe(false);
+        expect(page.olderCursor).toBeUndefined();
+        expect(page.newerCursor).toBeUndefined();
+        assert(typeof page.nextOffset === "number");
+        expect(page.nextOffset).toBeGreaterThan(offset);
+        expect(page.nextOffset).toBeLessThanOrEqual(40);
+        offset = page.nextOffset;
+      }
+      expect(await read(40, 1, 4000)).toMatchObject({ contentTruncated: true });
+      expect(await read(40, 1, 64_000)).toMatchObject({
+        offset: 40,
+        messages: [{ content: target }],
+        contentTruncated: false,
+        hasMore: false,
+      });
+      expect(work.publicationWindow(key, 3)).toBe(3);
     });
-    expect(work.publicationWindow(key, 3)).toBe(3);
-  });
-});
+  },
+);
 
 it("keeps recorded command outcomes and rejects a differently named shell result", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
