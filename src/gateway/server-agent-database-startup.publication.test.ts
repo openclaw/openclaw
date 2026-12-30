@@ -22,6 +22,7 @@ import {
   refreshPreparedModelRuntimeSnapshots,
   registerPreparedModelRuntimePublicationListener,
 } from "../agents/prepared-model-runtime.js";
+import { getPreparedModelRuntimeStartupStatus } from "../agents/prepared-model-runtime.startup-status.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -367,6 +368,7 @@ async function withInheritedProjection(
   },
   run: (projection: {
     profile: (agentId: string, inherited?: boolean) => Promise<void>;
+    waitForProfile: (agentId: string) => Promise<void>;
     snapshot: (agentId: string) => ReturnType<typeof getPreparedModelRuntimeSnapshot>;
     admission: () => ReturnType<typeof readAgentDatabaseAdmissionRefusal>;
     expectVisible: (agentId: string) => Promise<void>;
@@ -386,14 +388,17 @@ async function withInheritedProjection(
       const input = (agentId: string) => fixture.agentInput(agentId, config());
       const snapshot = (agentId: string) => getPreparedModelRuntimeSnapshot(input(agentId));
       const admission = () => readAgentDatabaseAdmissionRefusal(deferred, { env });
+      const waitForProfile = (agentId: string) => {
+        const pending = getPendingPreparedModelRuntimeReplacement(input(agentId));
+        expect(pending).toBeDefined();
+        return withinTest(pending!, signal);
+      };
       const profile = (agentId: string, inherited = false) => {
         fixture.mocks.mutationListener!({
           agentDir: fixture.state.agentDir(agentId),
           affectsInheritedStores: inherited,
         });
-        const pending = getPendingPreparedModelRuntimeReplacement(input(agentId));
-        expect(pending).toBeDefined();
-        return withinTest(pending!, signal);
+        return waitForProfile(agentId);
       };
       const firstRead = createDeferredCore();
       const resume = createDeferredCore();
@@ -489,6 +494,7 @@ async function withInheritedProjection(
         await run({
           advanceConfig,
           profile,
+          waitForProfile,
           snapshot,
           admission,
           expectVisible,
@@ -538,10 +544,22 @@ it.for(["first", "second"] as const)(
         await releaseStartup();
         expect(snapshot(deferred)).toBeUndefined();
         if (deferred === "second") {
+          expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
+            degraded: true,
+            pendingAgents: ["second"],
+          });
           await expectVisible("first");
         }
         await stall();
-        const reason = admission()?.reason;
+        if (deferred === "second") {
+          expect(getPreparedModelRuntimeStartupStatus()).toEqual({
+            degraded: false,
+            pendingAgents: [],
+          });
+        }
+        const refusal = admission();
+        expect(refusal?.code).toBe("agent-database-inspection-failed");
+        const reason = refusal?.reason;
         expect(reason).toContain("configured model projection");
         expect(reason).toContain("agent second");
         expect(reason).toContain("timed out");
@@ -587,28 +605,19 @@ it.for(["before", "after"] as const)(
     await withInheritedProjection(
       signal,
       { deferred: "first" },
-      async ({ profile, snapshot, releaseStartup, stall, admission }) => {
-        const pending =
-          timing === "before"
-            ? profile("first").then(
-                () => true,
-                () => false,
-              )
-            : undefined;
+      async ({ profile, waitForProfile, snapshot, releaseStartup, stall, admission }) => {
+        const pending = timing === "before" ? profile("first") : undefined;
         await releaseStartup();
-        const gate =
-          pending ??
-          profile("first").then(
-            () => true,
-            () => false,
-          );
+        // Grace releases the startup barrier. Observe the same mutation's owner gate without
+        // triggering a second change, so a dropped or resolved profile waiter fails this test.
+        await pending;
+        const gate = pending ? waitForProfile("first") : profile("first");
+        const rejected = expect(gate).rejects.toThrow("timed out");
         await profile("observer");
         expect(snapshot("first")).toBeUndefined();
         await stall();
         expect(admission()?.reason).toContain("timed out");
-        if (!pending) {
-          expect(await gate).toBe(false);
-        }
+        await rejected;
         expect(snapshot("first")).toBeUndefined();
       },
     );
@@ -842,26 +851,38 @@ it("discards a late sibling projection during database cleanup after a timeout",
   );
 });
 
-it("does not revive a failed admission after a config-only reload during startup", async ({
-  signal,
-}) => {
-  await withInheritedProjection(
-    signal,
-    { deferred: "first" },
-    async ({ releaseStartup, advanceConfig, stall, profile, admission, snapshot }) => {
-      await releaseStartup();
-      advanceConfig();
-      expect(snapshot("observer")?.config.logging?.level).toBe("debug");
-      await stall();
-      expect(admission()?.reason).toContain("timed out");
-      expect(snapshot("observer")?.config.logging?.level).toBe("debug");
-      expect(await expectDispatch(signal, "observer")).toBe("debug");
-      await profile("observer", true);
-      expect(snapshot("observer")).toBeDefined();
-      expect(snapshot("first")).toBeUndefined();
-    },
-  );
-});
+it.for(["first", "second"] as const)(
+  "does not revive a failed %s admission after a config-only reload during startup",
+  async (deferred, { signal }) => {
+    await withInheritedProjection(
+      signal,
+      { deferred },
+      async ({ releaseStartup, advanceConfig, stall, profile, admission, snapshot }) => {
+        await releaseStartup();
+        advanceConfig();
+        expect(snapshot("observer")?.config.logging?.level).toBe("debug");
+        await stall();
+        expect(admission()?.reason).toContain("timed out");
+        if (deferred === "first") {
+          expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
+            degraded: true,
+            pendingAgents: ["second"],
+          });
+        } else {
+          expect(getPreparedModelRuntimeStartupStatus()).toEqual({
+            degraded: false,
+            pendingAgents: [],
+          });
+        }
+        expect(snapshot("observer")?.config.logging?.level).toBe("debug");
+        expect(await expectDispatch(signal, "observer")).toBe("debug");
+        await profile("observer", true);
+        expect(snapshot("observer")).toBeDefined();
+        expect(snapshot(deferred)).toBeUndefined();
+      },
+    );
+  },
+);
 
 it.for(["projection", "profile"] as const)(
   "does not replay a rejected admission on a later profile change (%s)",

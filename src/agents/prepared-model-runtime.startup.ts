@@ -28,27 +28,40 @@ export class PreparedModelRuntimeStartup {
       this.#stage = stage;
       this.update();
     },
-    onPublished: () => this.update(true),
+    onPublished: () => this.update("publish"),
   };
 
-  update(publish = false): void {
-    if (!this.host.isCurrent()) {
+  update(event: "stage" | "publish" | "rejected" = "stage"): void {
+    const current = this.host.isCurrent();
+    // A config-only reload can block publication without replacing this startup epoch.
+    // Its rejection still owns health cleanup, never publication under the old config.
+    const settling = event === "rejected" && this.host.background;
+    if (!current && !settling) {
       return;
     }
-    const configured = [...this.host.owners()].filter((owner) => owner.provenance === "configured");
-    setPreparedModelRuntimeStartupStatus({
-      degraded: this.host.replacement.degraded === true,
-      pendingAgents: configured.flatMap((owner) =>
-        owner.needsRefresh || !owner.snapshot || owner.pending
-          ? [owner.input.agentId ?? owner.input.agentDir]
-          : [],
-      ),
-      stage: this.#stage,
-    });
-    if (publish && this.host.replacement.degraded) {
-      this.host.publish(
-        configured.filter((owner) => owner.snapshot && !owner.needsRefresh && !owner.pending),
-      );
+    const pendingAgents: string[] = [];
+    const ready: PreparedModelRuntimeOwner[] = [];
+    for (const owner of this.host.owners()) {
+      if (owner.provenance !== "configured") {
+        continue;
+      }
+      if (owner.needsRefresh || !owner.snapshot || owner.pending) {
+        pendingAgents.push(owner.input.agentId ?? owner.input.agentDir);
+      } else {
+        ready.push(owner);
+      }
+    }
+    if (settling && pendingAgents.length === 0) {
+      this.complete();
+    } else {
+      setPreparedModelRuntimeStartupStatus({
+        degraded: this.host.replacement.degraded === true,
+        pendingAgents,
+        stage: this.#stage,
+      });
+    }
+    if (current && event !== "stage" && this.host.replacement.degraded) {
+      this.host.publish(ready);
     }
   }
 
@@ -60,8 +73,8 @@ export class PreparedModelRuntimeStartup {
     const timer = setTimeout(() => {
       if (this.host.isCurrent()) {
         this.host.replacement.degraded = true;
-        this.host.onDegraded(() => this.update(true));
-        this.update(true);
+        this.host.onDegraded(() => this.update("publish"));
+        this.update("publish");
         const pending = [...this.host.owners()].filter(
           (owner) => owner.needsRefresh || !owner.snapshot,
         );

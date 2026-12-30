@@ -568,8 +568,8 @@ export function refreshPreparedModelRuntimeSnapshots(
           replyDispatchPublication.remove(deferredAgentIds);
         }
         if (replacement.degraded) {
-          startup?.update(true);
           authPublication.rejectReplacement(replacement, error);
+          startup?.update("rejected");
           pendingModelRuntimeReplacement = undefined;
           return;
         }
