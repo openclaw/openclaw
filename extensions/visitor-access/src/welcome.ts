@@ -197,11 +197,19 @@ function agentFromKey(sessionKey: string): string {
 
 function guestRole(config: OpenClawConfig) {
   const roles = config.gateway?.roles;
-  const role = roles?.definitions[resolveVisitorRole(config)];
-  if (!role) {
-    throw new VisitorAccessError("The guest role is not configured.");
+  try {
+    const role = roles?.definitions[resolveVisitorRole(config)];
+    if (role) {
+      return role;
+    }
+  } catch (error) {
+    if (!(error instanceof VisitorAccessError)) {
+      throw error;
+    }
   }
-  return role;
+  throw new VisitorAccessError(
+    "Guest access is not configured correctly. Ask your Gateway administrator to check the guest role.",
+  );
 }
 
 function chooseGuestAgent(config: OpenClawConfig): string {

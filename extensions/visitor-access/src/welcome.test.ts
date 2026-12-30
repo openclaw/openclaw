@@ -336,6 +336,29 @@ describe("visitor-access.welcome.ensure", () => {
     expect(h.messages.size).toBe(1);
   });
 
+  it("directs an admitted guest to their administrator when role setup changes", async () => {
+    const config = structuredClone(gatewayConfig);
+    const grant = pendingWelcomeGrant();
+    const h = await welcomeHarness([grant], config);
+    const client = guestClient(grant.grantId!);
+    const role = config.gateway!.roles!.definitions.guest!;
+    delete role.modelPolicy;
+
+    expect(await h.welcome.ensure(client)).toEqual({
+      status: "failed",
+      retryable: true,
+      message:
+        "Guest access is not configured correctly. Ask your Gateway administrator to check the guest role.",
+    });
+    expect(h.gateway.request).not.toHaveBeenCalled();
+    expect(h.fixture.grants.get(EMAIL)).toEqual(grant);
+
+    role.modelPolicy = {};
+    expect(await h.welcome.ensure(client)).toMatchObject({ status: "ready", created: true });
+    expect(h.creates()).toHaveLength(1);
+    expect(h.messages.size).toBe(1);
+  });
+
   it.each(["append", "ready commit"] as const)(
     "ends setup cleanly when access is revoked before the %s",
     async (step) => {
