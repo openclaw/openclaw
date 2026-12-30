@@ -97,7 +97,7 @@ class ChatHistoryReaderLayoutTest {
     restoration.setContent {
       ClawDesignTheme {
         val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
-        reader = rememberChatReaderScrollController("gateway|agent|session", timeline, false, historyPaging = ChatHistoryPaging(hasNewer = replaceKeys))
+        reader = rememberChatReaderScrollController("gateway|agent|session", timeline, false, historyPaging = ChatHistoryPaging(hasNewer = true))
         DisposableEffect(Unit) {
           onDispose {
             if (replaceOnDispose) {
@@ -107,7 +107,7 @@ class ChatHistoryReaderLayoutTest {
           }
         }
         readerScope = rememberCoroutineScope()
-        ReaderList(reader, Modifier.height(viewportHeight), hasNewer = replaceKeys) { messageRows(timeline) }
+        ReaderList(reader, Modifier.height(viewportHeight), hasNewer = true) { messageRows(timeline) }
       }
     }
     composeRule.waitForIdle()
@@ -127,13 +127,22 @@ class ChatHistoryReaderLayoutTest {
     composeRule.waitForIdle()
     val restored = composeRule.onNodeWithText("Message 20").assertIsDisplayed().getUnclippedBoundsInRoot()
     assertEquals(updated.top.value, restored.top.value, 1f)
+    if (!replaceKeys) {
+      composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(messages.size + 2) } }
+      composeRule.waitForIdle()
+      val boundary = composeRule.onNodeWithText("Load newer messages").assertIsDisplayed().getUnclippedBoundsInRoot()
+      restoration.emulateSavedInstanceStateRestore()
+      composeRule.waitForIdle()
+      val restoredBoundary = composeRule.onNodeWithText("Load newer messages").assertIsDisplayed().getUnclippedBoundsInRoot()
+      assertEquals("Recreating at the boundary must not revive the previous message bookmark", boundary.top.value, restoredBoundary.top.value, 1f)
+    }
     composeRule.runOnIdle {
       reader.jumpToLatest()
       viewportHeight = 340.dp
     }
     composeRule.waitForIdle()
     composeRule.onNodeWithText("Message 31").assertIsDisplayed()
-    if (replaceKeys) composeRule.onNodeWithText("Load newer messages").assertIsNotDisplayed()
+    composeRule.onNodeWithText("Load newer messages").assertIsNotDisplayed()
   }
 
   @Test
