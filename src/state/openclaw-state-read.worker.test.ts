@@ -16,7 +16,6 @@ import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { closePostgresPool } from "../infra/postgres-sync/pool.js";
 import type { BridgeWorkerData } from "../infra/postgres-sync/protocol.js";
-import { readProcessClockNs } from "../infra/process-clock.js";
 import {
   publishSqliteDatabaseAdmission,
   retireSqliteDatabaseAdmissionForPath,
@@ -439,6 +438,9 @@ describe.each([
   beforeEach(async () => {
     vi.spyOn(control, "runNativeSection");
     vi.resetModules();
+    if (command.type === "backup.runs") {
+      vi.spyOn(Date, "now");
+    }
     loaded.clear();
     holdImport = false;
     importStarted = Promise.withResolvers<void>();
@@ -512,26 +514,37 @@ describe.each([
   });
 
   if (command.type === "backup.runs") {
-    it("keeps the CLI admission deadline when the worker wall clock moves back", async () => {
-      const cliAdmissionDeadlineNs = readProcessClockNs() - 1n;
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() - 10_000);
-      freshAdmission.mockImplementationOnce(() => {
-        throw new StateDatabaseAdmissionPendingError(request.databasePath, "Schema lease pending");
-      });
-      const reply = await mock.handler(
-        {
-          ...request,
-          command,
-          checkFreshAdmission: true,
-          cliAdmissionDeadlineNs,
-        },
-        channel,
-      );
+    it.each(["shared", "host"] as const)(
+      "honors an expired CLI admission budget with a %s clock even after a clock rollback",
+      async (clock) => {
+        const consumed = vi.fn();
+        if (clock === "host") {
+          vi.mocked(channel.request).mockResolvedValueOnce({ input: -1n, consumed });
+        }
+        const cliAdmissionDeadlineNs = clock === "host" ? "host" : process.hrtime.bigint() - 1n;
+        vi.mocked(Date.now).mockReturnValue(Date.now() - 10_000);
+        freshAdmission.mockImplementationOnce(() => {
+          throw new StateDatabaseAdmissionPendingError(
+            request.databasePath,
+            "Schema lease pending",
+          );
+        });
+        const reply = await mock.handler(
+          {
+            ...request,
+            command,
+            checkFreshAdmission: true,
+            cliAdmissionDeadlineNs,
+          },
+          channel,
+        );
 
-      expect(reply).toMatchObject({ ok: false, message: "Schema lease pending" });
-      expect(freshAdmission).toHaveBeenCalledOnce();
-      expect(mock.open).not.toHaveBeenCalled();
-    });
+        expect(reply).toMatchObject({ ok: false, message: "Schema lease pending" });
+        expect(freshAdmission).toHaveBeenCalledOnce();
+        expect(mock.open).not.toHaveBeenCalled();
+        expect(consumed).toHaveBeenCalledTimes(clock === "host" ? 1 : 0);
+      },
+    );
 
     it("checks the filesystem policy once while loading a registered handler", async () => {
       const filesystem = await import("../infra/sqlite-wal-filesystem.js");

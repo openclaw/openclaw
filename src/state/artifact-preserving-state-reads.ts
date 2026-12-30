@@ -7,7 +7,6 @@ import {
   isOneShotCliWorker,
 } from "../infra/database-engine/admission-scope.js";
 import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
-import { readProcessClockNs } from "../infra/process-clock.js";
 import {
   throwSqliteLifecycleErrors,
   SqliteSnapshotCleanupError,
@@ -59,10 +58,12 @@ export function cliStateReadTimeoutMs(): number | undefined {
     : undefined;
 }
 
+export const CLI_ADMISSION_BUDGET_REQUEST = "state.read.cliAdmissionBudget";
+
 export function remainingStateReadAdmissionMs(deadlineNs: bigint | undefined): number {
   return deadlineNs === undefined
     ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS
-    : Math.max(0, Math.ceil(Number(deadlineNs - readProcessClockNs()) / 1_000_000));
+    : Math.max(0, Math.ceil(Number(deadlineNs - process.hrtime.bigint()) / 1_000_000));
 }
 
 export function prepareStateReadAdmission<T>(

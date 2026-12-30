@@ -7,7 +7,6 @@ import {
   prepareStateDatabaseReadAccess,
 } from "../infra/gateway-state-owner.js";
 import { statIfExists } from "../infra/path-existence.js";
-import { readProcessClockNs } from "../infra/process-clock.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { hasVerifiedLiveSqliteOwner } from "../infra/sqlite-live-owner.js";
@@ -149,7 +148,7 @@ export function startOpenClawStateReadOperation(
     cliAdmissionDeadlineNs:
       cliTimeoutMs === undefined
         ? undefined
-        : readProcessClockNs() + BigInt(cliTimeoutMs) * 1_000_000n,
+        : process.hrtime.bigint() + BigInt(cliTimeoutMs) * 1_000_000n,
     signal,
     assertCurrent() {
       signal.throwIfAborted();

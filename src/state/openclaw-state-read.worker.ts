@@ -22,7 +22,10 @@ import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { ownedWorkerBytes } from "../infra/worker-transfer-bytes.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { pluginMetadataReadOperations } from "../plugins/plugin-metadata-state.read.worker.js";
-import { remainingStateReadAdmissionMs } from "./artifact-preserving-state-reads.js";
+import {
+  CLI_ADMISSION_BUDGET_REQUEST,
+  remainingStateReadAdmissionMs,
+} from "./artifact-preserving-state-reads.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import {
@@ -151,10 +154,23 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
+        let deadline = input.cliAdmissionDeadlineNs;
+        if (deadline === "host") {
+          if (!channel) {
+            throw new Error("Missing CLI admission budget channel");
+          }
+          const requestedAt = process.hrtime.bigint();
+          const response = await channel.request(CLI_ADMISSION_BUDGET_REQUEST);
+          response.consumed();
+          if (typeof response.input !== "bigint") {
+            throw new Error("Invalid CLI admission budget");
+          }
+          deadline = requestedAt + response.input;
+        }
         withStateDatabaseColdAdmission(
           {
             databasePath: input.databasePath,
-            busyTimeoutMs: remainingStateReadAdmissionMs(input.cliAdmissionDeadlineNs),
+            busyTimeoutMs: remainingStateReadAdmissionMs(deadline),
           },
           () =>
             openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(

@@ -258,7 +258,7 @@ export type OpenClawStateReadCommand =
       conflictBindings: readonly WorkerPlacementConflictBinding[];
     };
 export type OpenClawStateReadRequest = {
-  cliAdmissionDeadlineNs?: bigint;
+  cliAdmissionDeadlineNs?: bigint | "host";
   postgresTrace?: PostgresTrace;
   context: SqliteWorkerStateContext;
   databasePath: string;
