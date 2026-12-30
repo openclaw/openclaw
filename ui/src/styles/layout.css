@@ -2100,6 +2100,144 @@ div.shell.shell--onboarding {
   display: none;
 }
 
+.sidebar-recent-session__title-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.sidebar-recent-session:not(.sidebar-recent-session--single-line)
+  .sidebar-recent-session__title-row {
+  height: max(24px, var(--sidebar-title-line-height));
+}
+
+.sidebar-recent-session--single-line .sidebar-recent-session__title-row {
+  flex: 1 1 0;
+}
+
+.sidebar-recent-session__details,
+.sidebar-recent-session__preview,
+.sidebar-recent-session__details-endcap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 18px;
+  min-width: 0;
+}
+
+.sidebar-recent-session--single-line .sidebar-recent-session__text {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.sidebar-recent-session--single-line > .sidebar-recent-session__aside {
+  display: flex;
+}
+
+.sidebar-recent-session__subtitle {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(12.5px * var(--control-ui-text-scale));
+  line-height: 18px;
+  letter-spacing: 0;
+  color: var(--session-row-muted, var(--muted));
+}
+
+.session-source-icon {
+  flex: none;
+  margin-inline-end: 6px;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--control-ui-text-scale));
+  color: oklch(from var(--muted) l 0 0);
+}
+
+.session-source-icon > span {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+@media (forced-colors: active) {
+  .session-source-icon .session-css-icon {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
+.sidebar-recent-session__preview {
+  display: contents;
+}
+
+.sidebar-recent-session:not(
+    .sidebar-recent-session--single-line,
+    .sidebar-recent-session--child,
+    :has(.session-row-trail)
+  )
+  .sidebar-recent-session__text:has(.session-row-badge--pull-request) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 6px;
+
+  .sidebar-recent-session__details {
+    display: contents;
+  }
+
+  .sidebar-recent-session__preview {
+    display: flex;
+  }
+
+  .sidebar-recent-session__details-endcap {
+    grid-area: 1 / 2 / 3;
+    align-self: center;
+  }
+}
+
+.sidebar-recent-session__details-endcap {
+  gap: 8px;
+  overflow: hidden;
+  margin-left: auto;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .shell:not(.shell--mobile-nav) .sidebar-recent-session:is(:hover, :focus-within) {
+    .sidebar-recent-session__title-row {
+      grid-area: 1 / 1 / 2 / -1;
+    }
+
+    .sidebar-recent-session__text .sidebar-recent-session__details-endcap {
+      grid-row: 2;
+    }
+  }
+
+  .shell:not(.shell--mobile-nav)
+    .sidebar-recent-session:not(.sidebar-recent-session--team)
+    .sidebar-recent-session__details-endcap:has(
+      .session-row-badges,
+      .viewer-facepile,
+      .session-row-trail
+    ) {
+    padding-inline-end: 7px;
+  }
+
+  .shell:not(.shell--mobile-nav)
+    .sidebar-recent-session:not(.sidebar-recent-session--team):has(> .sidebar-child-session-toggle)
+    .sidebar-recent-session__details-endcap:has(
+      .session-row-badges,
+      .viewer-facepile,
+      .session-row-trail
+    ) {
+    padding-inline-end: 4px;
+  }
+}
+
 .sidebar-online {
   gap: 4px;
   border-radius: 0;
@@ -3919,140 +4057,6 @@ html.openclaw-native-web-chrome
   width: 13px;
   height: 13px;
   stroke-width: 2px;
-}
-
-.sidebar-recent-session__title-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-
-.sidebar-recent-session:not(.sidebar-recent-session--single-line)
-  .sidebar-recent-session__title-row {
-  height: max(24px, var(--sidebar-title-line-height));
-}
-
-.sidebar-recent-session--single-line .sidebar-recent-session__title-row {
-  flex: 1 1 0;
-}
-
-.sidebar-recent-session__details,
-.sidebar-recent-session__preview {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 18px;
-  min-width: 0;
-}
-
-.sidebar-recent-session--single-line .sidebar-recent-session__text {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-}
-
-.sidebar-recent-session--single-line > .sidebar-recent-session__aside {
-  display: flex;
-}
-
-.sidebar-recent-session__subtitle {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(12.5px * var(--control-ui-text-scale));
-  line-height: 18px;
-  letter-spacing: 0;
-  color: var(--session-row-muted, var(--muted));
-}
-
-.session-source-icon {
-  flex: none;
-  margin-inline-end: 6px;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(11px * var(--control-ui-text-scale));
-  color: oklch(from var(--muted) l 0 0);
-}
-
-.session-source-icon > span {
-  display: block;
-  width: 14px;
-  height: 14px;
-}
-
-.sidebar-recent-session__preview {
-  display: contents;
-}
-
-.sidebar-recent-session:not(
-    .sidebar-recent-session--single-line,
-    .sidebar-recent-session--child,
-    :has(.session-row-trail)
-  )
-  .sidebar-recent-session__text:has(.session-row-badge--pull-request) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: 6px;
-
-  .sidebar-recent-session__details {
-    display: contents;
-  }
-
-  .sidebar-recent-session__preview {
-    display: flex;
-  }
-
-  .sidebar-recent-session__details-endcap {
-    grid-area: 1 / 2 / 3;
-    align-self: center;
-  }
-}
-
-.sidebar-recent-session__details-endcap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 18px;
-  min-width: 0;
-  overflow: hidden;
-  margin-left: auto;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .shell:not(.shell--mobile-nav) .sidebar-recent-session:is(:hover, :focus-within) {
-    .sidebar-recent-session__title-row {
-      grid-area: 1 / 1 / 2 / -1;
-    }
-
-    .sidebar-recent-session__text .sidebar-recent-session__details-endcap {
-      grid-row: 2;
-    }
-  }
-
-  .shell:not(.shell--mobile-nav)
-    .sidebar-recent-session:not(.sidebar-recent-session--team)
-    .sidebar-recent-session__details-endcap:has(
-      .session-row-badges,
-      .viewer-facepile,
-      .session-row-trail
-    ) {
-    padding-inline-end: 7px;
-  }
-
-  .shell:not(.shell--mobile-nav)
-    .sidebar-recent-session:not(.sidebar-recent-session--team):has(> .sidebar-child-session-toggle)
-    .sidebar-recent-session__details-endcap:has(
-      .session-row-badges,
-      .viewer-facepile,
-      .session-row-trail
-    ) {
-    padding-inline-end: 4px;
-  }
 }
 
 .sidebar-session-attention-tooltip {

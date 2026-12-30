@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.ts";
+import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   chatSessionListResponse,
@@ -238,6 +240,93 @@ suite.define(() => {
       );
     },
   );
+
+  it("keeps source positions through delayed artwork and a cached reload", async () => {
+    const chat = sessionRow("agent:main:telegram:direct:123", "Workshop", now, {
+      channel: "telegram",
+    });
+    const text = sessionRow("agent:main:campfire:direct:234", "Weekly update", now - 1, {
+      channel: "campfire",
+    });
+    const desk = sessionRow("agent:main:dashboard:desk", "Planning desk", now - 2, {
+      createdVia: "operator",
+    });
+    await suite.withPage(pageOptions, async ({ page }) => {
+      await seedChatSettings(page, suite.server.baseUrl, { navWidth: 300 });
+      const gateway = await installMockGateway(page, {
+        authMethod: "token",
+        authMode: "token",
+        awaitInitialRoster: false,
+        sessionKey: chat.key,
+        sessions: [chat, text, desk],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, chat.key) + "#token=test-token");
+      await rowFor(page, chat.key)
+        .getByRole("link", { name: /Linked to Telegram/ })
+        .waitFor();
+      const hold = createDeferred();
+      const requested = createDeferred();
+      await page.route("**/session-source-icon-*.js", async (route) => {
+        requested.resolve();
+        await hold.promise;
+        await route.continue();
+      });
+      const row = rowFor(page, chat.key);
+      const source = row.locator(".session-source-icon .session-css-icon");
+      const titles = () =>
+        Promise.all(
+          [chat, text, desk].map((session) =>
+            rowFor(page, session.key)
+              .locator(".sidebar-recent-session__name")
+              .evaluate((el) => el.getBoundingClientRect().left),
+          ),
+        );
+      const menu = await openSidebarMenu(page);
+      await menu.getByRole("switch", { name: "Show source icons" }).click();
+      await page.keyboard.press("Escape");
+      try {
+        await requested.promise;
+        const pending = await titles();
+        expect(
+          await rowFor(page, text.key)
+            .getByRole("img", { name: "Linked to Campfire" })
+            .textContent(),
+        ).toBe("Campfire");
+        hold.resolve();
+        await source.waitFor();
+        expect(await titles()).toEqual(pending);
+      } finally {
+        hold.resolve();
+      }
+      const live = await titles();
+      await page
+        .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
+        .waitFor();
+      await page.addInitScript(() => {
+        const mock: MockGatewayWindow = window;
+        mock.openclawControlUiE2eGateway?.deferNext("connect");
+      });
+      await page.reload();
+      await gateway.waitForRequest("connect");
+      await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
+      expect(await titles()).toEqual(live);
+      expect(await channelVisible(row, "Telegram")).toBe(true);
+      await gateway.resolveDeferred("connect");
+      await page.locator('aside.sidebar[data-snapshot-state="live"]').waitFor();
+      expect(await titles()).toEqual(live);
+      await page.emulateMedia({ forcedColors: "active" });
+      await source.waitFor();
+      const paint = await source.evaluate((el) => {
+        const palette = document.createElement("span");
+        palette.style.color = "CanvasText";
+        document.body.append(palette);
+        const foreground = getComputedStyle(palette).color;
+        palette.remove();
+        return { foreground, mask: getComputedStyle(el).backgroundColor };
+      });
+      expect(paint.mask).toBe(paint.foreground);
+    });
+  });
 
   it("distinguishes linked channels without hover on touch", async () => {
     const linked = (channel: string) =>

@@ -59,6 +59,8 @@ const state = json.object({
   hasApproval: optionalBoolean,
 });
 const sessionFields = {
+  channel: optionalText,
+  openClawSession: json.optional(json.literal(true)),
   key: sessionKey,
   label: text,
   agentId: optionalText,

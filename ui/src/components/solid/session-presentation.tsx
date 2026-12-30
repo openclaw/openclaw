@@ -83,6 +83,12 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size:
     </Show>
   );
 }
+
+const channelArtwork = import.meta.glob<string>(
+  "./{clickclack,discord,feishu,googlechat,imessage,irc,line,matrix,mattermost,msteams,nextcloud-talk,nostr,signal,slack,sms,synology-chat,tlon,twitch,whatsapp,zalo,zalouser}/assets/activity.svg",
+  { base: "../../../../extensions", eager: true, import: "default", query: "?url&no-inline" },
+);
+
 const PAIR_TRACE_PATH = "M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z";
 const SessionSourceArtwork = lazy(() => import("./session-source-icon.tsx"));
 
@@ -92,31 +98,38 @@ export function SessionSourceIcon(props: {
   channel?: SidebarRecentSession["channelPresentation"];
   openClaw?: boolean;
 }) {
-  const channel = () =>
-    props.channel && t("sessionHovercard.linkedChannel", { channel: props.channel.channelLabel });
-  const label = () => (props.catalog?.artwork ? props.catalog.label : channel());
-  return (
-    <Show
-      when={props.enabled && (label() || (props.openClaw && !props.catalog))}
-      fallback={<Show when={channel()}>{(name) => <span class="sr-only">{name()}</span>}</Show>}
-    >
+  const content = () => {
+    const { channel, catalog } = props;
+    const linked =
+      channel && t("sessionHovercard.linkedChannel", { channel: channel.channelLabel });
+    if (!props.enabled) {
+      return linked && <span class="sr-only">{linked}</span>;
+    }
+    const label = catalog?.artwork ? catalog.label : linked;
+    if (!label && (!props.openClaw || catalog)) {
+      return null;
+    }
+    const id = channel?.channel;
+    const mark = id === "telegram" ? id : channelArtwork[`./${id}/assets/activity.svg`];
+    return (
       <span
         class="session-source-icon"
-        title={label() ?? t("connection.workspace.header")}
-        role={label() ? "img" : undefined}
-        aria-label={label()}
-        aria-hidden={label() ? undefined : "true"}
+        title={label ?? t("connection.workspace.header")}
+        role={label ? "img" : undefined}
+        aria-label={label}
+        aria-hidden={label ? undefined : "true"}
       >
-        <Loading fallback={<span />}>
-          <SessionSourceArtwork
-            artwork={props.catalog?.artwork}
-            channel={props.channel?.channel}
-            fallback={props.channel?.channelLabel}
-          />
-        </Loading>
+        {channel && !catalog?.artwork && !mark ? (
+          channel.channelLabel
+        ) : (
+          <Loading fallback={<span />}>
+            <SessionSourceArtwork artwork={catalog?.artwork} channelMark={mark} />
+          </Loading>
+        )}
       </span>
-    </Show>
-  );
+    );
+  };
+  return <>{content()}</>;
 }
 
 export function SessionGlyph(props: {

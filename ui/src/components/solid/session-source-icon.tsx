@@ -1,4 +1,3 @@
-import { Show } from "solid-js";
 import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 
 const sidebarArtwork = import.meta.glob<string>(
@@ -13,31 +12,17 @@ const sidebarArtwork = import.meta.glob<string>(
   },
 );
 
-const artwork = import.meta.glob<string>(
-  "../../../../extensions/{clickclack,discord,feishu,googlechat,imessage,irc,line,matrix,mattermost,msteams,nextcloud-talk,nostr,signal,slack,sms,synology-chat,tlon,twitch,whatsapp,zalo,zalouser}/assets/activity.svg",
-  { eager: true, import: "default", query: "?url&no-inline" },
-);
-
-export default function SessionSourceArtwork(props: {
-  artwork?: string;
-  channel?: string;
-  fallback?: string;
-}) {
+export default function SessionSourceArtwork(props: { artwork?: string; channelMark?: string }) {
   const source = () => {
     if (props.artwork) {
       return props.artwork === "beam"
         ? sidebarArtwork["../../../../extensions/beam/assets/activity.svg"]
         : inferControlUiPublicAssetPath(`provider-icons/ProviderIcon-${props.artwork}.svg`);
     }
-    const channel = props.channel;
-    if (!channel || channel === "telegram") {
-      return sidebarArtwork[`../../assets/brand/sidebar-${channel || "openclaw"}.svg`];
+    if (props.channelMark === "telegram") {
+      return sidebarArtwork["../../assets/brand/sidebar-telegram.svg"];
     }
-    return artwork[`../../../../extensions/${channel}/assets/activity.svg`];
+    return props.channelMark ?? sidebarArtwork["../../assets/brand/sidebar-openclaw.svg"];
   };
-  return (
-    <Show when={source()} fallback={props.fallback}>
-      {(url) => <span class="session-css-icon" style={{ "mask-image": `url("${url()}")` }} />}
-    </Show>
-  );
+  return <span class="session-css-icon" style={{ "mask-image": `url("${source()}")` }} />;
 }
