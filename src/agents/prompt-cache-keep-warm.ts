@@ -186,6 +186,7 @@ const sameRoute = (left: Route, right: Route) =>
   left.provider === right.provider && left.model === right.model;
 
 type Series = {
+  expectedSession: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   anchorEntryId: string;
   route: Route;
   ttlMs: number;
@@ -601,6 +602,7 @@ async function readPlan(
   }
   const { pings, pingedAt } = readStoredPromptCacheKeepWarm(entry, last.id, route);
   const series: Series = {
+    expectedSession: { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
     anchorEntryId: last.id,
     route,
     ttlMs,
@@ -1484,6 +1486,7 @@ async function recordCacheTouch(
     },
     {
       kind: "fields",
+      expected: series.expectedSession,
       patch: {
         promptCacheKeepWarm: {
           anchorEntryId: series.anchorEntryId,
