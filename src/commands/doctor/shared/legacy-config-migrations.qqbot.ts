@@ -3,6 +3,7 @@ import {
   normalizeUniqueStringEntries,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
+import { parseAccessGroupAllowFromEntry } from "../../../channels/allow-from.js";
 import {
   getRecord,
   type LegacyConfigMigrationSpec,
@@ -209,9 +210,23 @@ function readPairedIds(accountId?: string): string[] | undefined {
   }
 }
 
+function listAccessGroupMembers(ids: string[], raw: Record<string, unknown>): string[] {
+  const groups = getRecord(raw.accessGroups);
+  return ids.flatMap((id) => {
+    const name = parseAccessGroupAllowFromEntry(id);
+    const group = name === null ? undefined : getRecord(groups?.[name]);
+    const members = group?.type === "message.senders" ? getRecord(group.members) : undefined;
+    return normalizeLegacyAllowFrom([
+      ...normalizeIds(members?.["*"]),
+      ...normalizeIds(members?.qqbot),
+    ]);
+  });
+}
+
 function migrateDirectSenders(
   { entry, inheritedEntry, path, aliasSuffix, changes }: QQBotConfigMigrationParams,
   allowFromBefore: unknown,
+  raw: Record<string, unknown>,
 ) {
   const dmPolicy = entry.dmPolicy ?? "allowlist";
   if (inheritedEntry || (dmPolicy !== "allowlist" && dmPolicy !== "pairing")) {
@@ -230,7 +245,8 @@ function migrateDirectSenders(
   const listed = normalizeIds(entry.directSenderAllowFrom);
   entry.directSenderAllowFrom = uniqueStrings([...listed, ...lost]);
   const paired = readPairedIds(aliasSuffix);
-  const others = paired?.concat(listed).filter((id) => ![...kept, ...lost].includes(id));
+  const allowed = new Set([...kept, ...lost, ...listAccessGroupMembers(lost, raw)]);
+  const others = paired?.concat(listed).filter((id) => !allowed.has(id));
   if (dmPolicy !== "pairing" && others?.length !== 0) {
     changes.push(
       `These people can't message the bot directly any more: ${lost.join(", ")}. They're now in ${path}.directSenderAllowFrom, but that list needs ${path}.dmPolicy "pairing". Doctor didn't set that, because ${others ? `these people could then message the bot too: ${uniqueStrings(others).join(", ")}` : "there may be old pairings, and those people could then message the bot again"}. Run openclaw doctor to see how to check them first.`,
@@ -778,7 +794,7 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         const allowFromBefore = item.entry.allowFrom;
         migrateExecApprovals({ changes, commandsAllowFrom, converting, moved, ...item });
         if (!moved || converting) {
-          migrateDirectSenders({ changes, ...item }, allowFromBefore);
+          migrateDirectSenders({ changes, ...item }, allowFromBefore, raw);
         }
         const kept = normalizeLegacyAllowFrom([
           ...normalizeIds(item.entry.allowFrom),

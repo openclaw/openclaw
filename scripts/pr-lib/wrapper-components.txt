@@ -596,6 +596,7 @@ src/auto-reply/thinking.ts
 src/auto-reply/tokens.ts
 src/bootstrap/node-compiler-args.ts
 src/channels/account-configuration.ts
+src/channels/allow-from.ts
 src/channels/message/adapter.ts
 src/channels/plugins/outbound-message-tool-discovery.ts
 src/channels/bundled-channel-catalog-read.ts
