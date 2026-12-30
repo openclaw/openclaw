@@ -25,7 +25,7 @@ extension DashboardWindowController {
           if (!anchor || anchor.hasAttribute('download') || anchor.hasAttribute('data-file-path')) return;
           if (anchor.target && anchor.target !== '_self' && anchor.target !== '_blank') return;
           const url = new URL(anchor.href, location.href);
-          if (url.protocol !== 'openclaw:') return;
+          if (url.protocol !== 'openclaw:' && url.protocol !== 'onepassword:') return;
           window.webkit.messageHandlers.\(DashboardAppLinkMessageHandler.name).postMessage(url.href);
           event.preventDefault();
         });

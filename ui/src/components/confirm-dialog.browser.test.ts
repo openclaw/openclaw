@@ -185,6 +185,64 @@ describe("promise dialog native focus and dismissal", () => {
   });
 });
 
+describe("shared dialog action row", () => {
+  it.each([
+    [390, 844, "Remove and delete checkout"],
+    [390, 240, "Remove and delete checkout"],
+    [320, 844, "Remove and delete checkout"],
+    [320, 240, "Remove and delete checkout"],
+    [1280, 720, "Remove and delete checkout"],
+    [1280, 720, "Remove the project and delete its checkout from this computer"],
+  ])("keeps buttons even, reachable and in Tab order at %d x %d", async (width, height, label) => {
+    await setViewport(width, height);
+    void showConfirmChoiceDialog({
+      title: "Remove Synthetic project?",
+      message:
+        "People can no longer start sessions in this project. You can keep the cloned checkout on disk or delete it.",
+      confirmLabel: "Remove",
+      alternativeLabel: label,
+      signal: controller.signal,
+    });
+    const { dialog } = await getRenderedModalDialog(document.body);
+    await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+    const row = document.querySelector<HTMLElement>("openclaw-modal-actions")!;
+    const buttons = ["Cancel", label, "Remove"].map(button);
+    const box = (element: Element) => element.getBoundingClientRect();
+    const style = getComputedStyle(row);
+    const left = box(row.parentElement!).left + Number.parseFloat(style.paddingLeft);
+    const right = box(row.parentElement!).right - Number.parseFloat(style.paddingRight);
+    const lines = Map.groupBy(buttons, (action) => Math.round(box(action).top));
+    const fits = width === 1280 && label === "Remove and delete checkout";
+    expect(lines.size === 1).toBe(fits);
+    if (fits) {
+      const start = box(buttons[0]!).left;
+      expect(start).toBeGreaterThan(left + 50);
+      row.classList.add("modal-actions--wide");
+      expect(box(row).left).toBeCloseTo(box(row.parentElement!).left, 0);
+      expect(box(buttons[0]!).left).toBeCloseTo(start, 0);
+      row.classList.remove("modal-actions--wide");
+    }
+    for (const line of lines.values()) {
+      if (!fits) {
+        expect(Math.abs(box(line[0]!).left - left)).toBeLessThanOrEqual(1);
+      }
+      expect(Math.abs(box(line.at(-1)!).right - right)).toBeLessThanOrEqual(1);
+    }
+    expect(box(document.querySelector(".oc-dialog__description")!).bottom).toBeLessThanOrEqual(
+      box(buttons[0]!).top,
+    );
+    const body = document.querySelector<HTMLElement>(".oc-modal-dialog__body")!;
+    body.scrollTop = body.scrollHeight;
+    expect(box(buttons[2]!).bottom).toBeLessThanOrEqual(box(body).bottom + 1);
+    document.querySelector<HTMLElement>(".oc-dialog__close")!.focus();
+    const mac = navigator.platform.includes("Mac") && /Version\/.*Safari/.test(navigator.userAgent);
+    for (const action of buttons) {
+      await (mac ? userEvent.keyboard("{Alt>}{Tab}{/Alt}") : userEvent.tab());
+      expect(document.activeElement).toBe(action);
+    }
+  });
+});
+
 describe("shared text-entry dialog composition", () => {
   it("keeps an IME composition-confirm Enter from submitting the form", async () => {
     const submit = vi.fn(async () => null);

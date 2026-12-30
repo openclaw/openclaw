@@ -182,6 +182,8 @@ async function prepareRoute(route: {
   }));
   await route.checkTools?.(toolBase, bundle, catalog);
   return {
+    prompt: prepared.systemPromptText,
+    definitions,
     promptBytes: Buffer.byteLength(prepared.systemPromptText, "utf8"),
     toolBytes: Buffer.byteLength(JSON.stringify(definitions), "utf8"),
   };
@@ -334,7 +336,7 @@ it("keeps a configured Telegram agent within its prompt and tool budgets", async
       },
     ]),
   );
-  const { promptBytes, toolBytes } = await prepareRoute({
+  const { prompt, definitions, promptBytes, toolBytes } = await prepareRoute({
     sessionKey: "agent:main:telegram:direct:10001",
     attempt: {
       messageProvider: "telegram",
@@ -355,6 +357,16 @@ it("keeps a configured Telegram agent within its prompt and tool budgets", async
       { path: "/workspace/MEMORY.md", content: "# MEMORY.md\n\n- Sam ships on Fridays." },
     ],
   });
+  expect
+    .soft(
+      prompt.includes("Sam ships on Fridays."),
+      "configured prompt is missing the MEMORY.md note",
+    )
+    .toBe(true);
+  const message = definitions.find((tool) => tool.name === "message");
+  expect
+    .soft(message, "configured Telegram message actions")
+    .toHaveProperty("parameters.properties.action.enum", expect.arrayContaining(["send", "react"]));
   expect.soft(promptBytes).toBeLessThanOrEqual(PROMPT_BUDGET_BYTES.configuredAgentSystemPrompt);
   expect.soft(toolBytes).toBeLessThanOrEqual(PROMPT_BUDGET_BYTES.configuredAgentTools);
 });

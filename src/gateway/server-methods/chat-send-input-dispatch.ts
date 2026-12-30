@@ -9,6 +9,7 @@ import {
   mutateSessionGoal,
   type SessionGoalOperationResult,
 } from "../../config/sessions/goals-operations.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
 import {
   composeSessionSourceAssertion,
@@ -64,6 +65,7 @@ import {
   respondRecordedChatSend,
 } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
+import { assertAdoptedChatSendSessionSettings } from "./chat-send-session-settings.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
 import type { ChatSendStorage } from "./chat-send-storage.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
@@ -171,12 +173,14 @@ export async function handleChatSendWithStorage(
   }
   const { imageOrder, prepareAttachmentsMs } = preparedAttachments.value;
   phase?.mark("authority");
+  const limitSourceKey = resolveSessionLimitSource(entry).sessionKey;
   const externalAdmissionParams = {
     runId: clientRunId,
     sessionKey,
-    spawnedBy: entry?.spawnedBy,
+    spawnedBy: limitSourceKey,
     isUncontrolledDashboardChild: Boolean(
-      entry?.spawnedBy &&
+      entry &&
+      limitSourceKey &&
       parseAgentSessionKey(sessionKey)?.rest.startsWith("dashboard:") &&
       !resolveSessionChildController(sessionKey, entry),
     ),
@@ -320,11 +324,14 @@ export async function handleChatSendWithStorage(
       !queuedInputAdmission &&
       ((commitInitialInput && !requiresRuntimeApprovedChatInput(client)) ||
         (admission.localInputAdmission &&
-          request.p.queueMode !== "steer" &&
+          (request.goalStart || request.p.queueMode !== "steer") &&
           !messageInjectionTarget &&
           !isInternalTextSlashCommandTurn &&
           userTurn.baseInput.display !== false &&
           (!systemInputProvenance || systemInputProvenance.kind === "external_user")));
+    if (commitFreshInput) {
+      admission.sourceRef.adapter.foregroundInput = true;
+    }
     const inputAcceptance = context.dedupe.get(`chat:${clientRunId}`);
     admission.setPendingInputCleanup(async () => {
       try {
@@ -369,14 +376,17 @@ export async function handleChatSendWithStorage(
       }
     });
     phase?.mark("persist");
+    const goalMutationTarget = {
+      agentId: session.agentId,
+      sessionKey,
+      storePath,
+      expectedSessionId: admittedSessionId,
+      assertCurrent: assertInputAdmissionCurrent,
+    };
     let goalResult: SessionGoalOperationResult | undefined;
     if (request.goalStart && !admission.initialSessionEntry?.goal) {
       const started = await mutateSessionGoal({
-        agentId: session.agentId,
-        sessionKey,
-        storePath,
-        expectedSessionId: admittedSessionId,
-        assertCurrent: assertInputAdmissionCurrent,
+        ...goalMutationTarget,
         operation: {
           action: "start",
           operationId: clientRunId,
@@ -643,6 +653,7 @@ export async function handleChatSendWithStorage(
     using dispatchHandoff = diagnostics.scope("detail.dispatch.accepted_handoff");
     context.recordClientActivity?.(client);
     const chatSendAckedAtMs = chatSendTiming?.ackedAtMs ?? performance.now();
+    const goalId = goalResult?.goalId;
     releaseBeforeDispatch = undefined;
     const dispatch: StartChatDispatchParams = {
       ...setup,
@@ -671,11 +682,36 @@ export async function handleChatSendWithStorage(
         agentId: session.agentId,
         authorization: sessionMutationAuthorization,
         needsCreationBinding: needsSessionCreationBinding,
+        assertAdoptedSessionSettings: (adoptedEntry) =>
+          assertAdoptedChatSendSessionSettings({
+            admitted: admission.admittedSessionSettings,
+            entry: adoptedEntry,
+            expectedPermissionMode: request.p.expectedPermissionMode,
+            expectedToolOverrides: request.p.expectedToolOverrides,
+          }),
         getSessionInitializationOptions: userTurn.getSessionInitializationOptions,
       }),
       externalAuthorityAdmission,
       injection: {
         finishDecision,
+        settleGoalRefusal: goalId
+          ? async () => {
+              const paused = await mutateSessionGoal({
+                ...goalMutationTarget,
+                operation: { action: "pause", operationId: clientRunId, goalId },
+              });
+              if (paused.sessionEntry) {
+                await publishCommittedSessionGoalChange(context, {
+                  sessionKey,
+                  agentId: session.agentId,
+                  entry: paused.sessionEntry,
+                  actor: gatewayClientSessionCreator(client),
+                  summary: "goal pause",
+                });
+              }
+              return "The Goal was saved and paused. Its objective wasn’t sent because collaborative steering is disabled for someone else’s reply. Resume the Goal when the session is idle.";
+            }
+          : undefined,
         beginCapturedMessageInjection,
         replyContextFieldsPromise,
       },
@@ -706,6 +742,16 @@ export async function handleChatSendWithStorage(
     setupFailure = err;
     dashboardAuthority?.release();
     releaseBeforeDispatch?.();
+    if (
+      commitFreshInput &&
+      inputAdmissionAttempted &&
+      !committedInput &&
+      activeRunAbort.controller.signal.aborted &&
+      admission.sourceRef.adapter.abortStopReason === "rpc"
+    ) {
+      finishAbortedChatSend();
+      return;
+    }
     await handleChatSendSetupError({
       cacheResult: !inputAdmissionAttempted,
       committedInput,

@@ -16,7 +16,7 @@ Several people who trust each other can use the same OpenClaw agent. Each sessio
 Everyone who can operate an agent can make it do anything that agent can do. Session ownership, sidebar visibility, and presence are usability features, not security boundaries. If people must not access each other's sessions, tools, credentials, or files, give them separate agents or separate gateway/host trust boundaries.
 </Warning>
 
-A Control UI administrator (`operator.admin`) can [manage any automation](/automation/cron-jobs#conversational-management) on the Gateway, including other people's.
+A Control UI administrator (`operator.admin`) can [manage any automation](/automation/cron-jobs#conversational-management) on the Gateway, including other people's. An automation still [runs as its owner](/automation/cron-jobs/how-it-works#who-a-job-runs-as) after someone else edits it.
 
 ## World-readable session links
 
@@ -114,6 +114,8 @@ Use the **Owners** section in the sidebar's session filter:
 - **Involving me** shows sessions that you own, wrote in, or were mentioned in. You must be signed in.
 
 **Hide from Involving me** in the session menu hides a session only from your list. A new mention brings it back, and so does **Show in Involving me** under **All owners**.
+
+**Recent sessions** on the New session page also lists only the sessions under **Involving me** when several people use the Gateway. A connection without a personal profile, such as a shared token, lists every session it can read.
 
 **Group by Person** creates a section for each current owner. The **Owners** sort mode orders them by name.
 

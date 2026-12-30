@@ -23,6 +23,7 @@ import {
   withWebKitPhone,
 } from "./browser-dictation-phone-proof.test-support.ts";
 import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
   captureComposerProof,
   installTalkBrowserFixtures,
   TALK_READY_HISTORY_MESSAGE,
@@ -60,9 +61,7 @@ function createDictationMethodResponses() {
 
 const suite = createControlUiE2eSuite({
   name: "Control UI browser dictation status",
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
 });
 
 async function openDictation(
@@ -1004,7 +1003,10 @@ suite.define(() => {
           const request = await gateway.waitForRequest("chat.send");
           expect(request.params).toMatchObject({ message: dictatedDraft });
           await expectDraft(textarea, "");
-          await page.locator(".chat-bubble").getByText(dictatedDraft, { exact: true }).waitFor();
+          await page
+            .locator(waitForCompletion ? ".chat-bubble" : ".chat-queue__item")
+            .getByText(dictatedDraft, { exact: true })
+            .waitFor();
           await capture("dictation-send-pending");
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);
           await gateway.resolveDeferred("chat.send");

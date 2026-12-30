@@ -3,6 +3,10 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/channels/agentmail",
+      "destination": "https://www.agentmail.to/docs/integrations/openclaw"
+    },
+    {
       "source": "/install/bun-compatibility",
       "destination": "/install/bun"
     },
@@ -3530,6 +3534,7 @@
                   },
                   "gateway/portals",
                   "web/notifications",
+                  "web/remote-access",
                   "web/dashboard",
                   "web/dashboards",
                   "web/urls",
@@ -3959,6 +3964,8 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.23",
+                  "releases/2026.12.22",
                   "releases/2026.12.21",
                   "releases/2026.12.20",
                   "releases/2026.12.19",

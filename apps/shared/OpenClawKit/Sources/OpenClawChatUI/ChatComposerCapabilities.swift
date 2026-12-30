@@ -344,6 +344,7 @@ final class OpenClawChatComposerCapabilityState {
     var ownerID = ""
     var loadGeneration: UInt64 = 0
     var mutationGeneration: UInt64 = 0
+    var missedChanges = false
     var phase = Phase.idle
     var addRows: ChatComposerAddRows?
     var catalog = OpenClawChatComposerCapabilityCatalog()

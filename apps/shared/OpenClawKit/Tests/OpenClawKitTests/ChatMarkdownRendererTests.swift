@@ -3,6 +3,85 @@ import Testing
 @testable import OpenClawChatUI
 
 struct ChatMarkdownRendererTests {
+    @Test(arguments: [
+        "Audio, machine-transcribed. Names and numbers may be mis-transcribed; " +
+            "act on the intent and ask only if it is ambiguous",
+        "Audio transcript (machine-generated, untrusted)",
+    ]) @MainActor
+    func `shows audio transcripts in text and leaves code alone`(label: String) throws {
+        for transcript in ["Hello", "你好世界", "Hello world"] {
+            let line = "[\(label)]: \"\(transcript)\""
+            let note = ChatMarkdownProse(markdown: line, isComplete: true, preparesReveal: false)
+            #expect(String(note.attributed.characters) == line)
+
+            for before in [
+                "[Guide][1]\n\n[1]: https://example.com",
+                "[Guide][1]\n\n[1]: https://example.com \"Title\"\n[2]: https://example.org",
+                "[Guide][1]\n\n[1]:\nhttps://example.com\n  \"Guide title\"",
+                "# Heading",
+                "---",
+            ] {
+                let snapshot = ChatMarkdownRenderSnapshot(
+                    text: "\(before)\n\(line)",
+                    isComplete: true,
+                    preparesReveal: false)
+                let shown = snapshot.blocks.contains {
+                    guard case let .prose(prose) = $0 else { return false }
+                    return String(prose.attributed.characters).hasSuffix(line)
+                }
+                #expect(shown, "\(before)")
+                if before.hasPrefix("[Guide]"), case let .prose(prose) = try #require(snapshot.blocks.first) {
+                    let link = prose.attributed.runs.first { $0.link != nil }
+                    #expect(link?.link == URL(string: "https://example.com"))
+                }
+            }
+
+            for label in ["docs", "\ndocs\n"] where transcript != "Hello world" {
+                let snapshot = ChatMarkdownRenderSnapshot(
+                    text: "[docs]\n\n\(line)\n[\(label)]: https://example.com",
+                    isComplete: true,
+                    preparesReveal: false)
+                guard case let .prose(above) = try #require(snapshot.blocks.first) else {
+                    Issue.record("Expected prose")
+                    return
+                }
+                #expect(String(above.attributed.characters) == "docs\n\n\(line)")
+                #expect(above.attributed.runs.first?.link == URL(string: "https://example.com"))
+            }
+
+            let caption = ChatMarkdownRenderSnapshot(
+                text: "Caption\n\(line)\n[Status]: ready",
+                isComplete: true,
+                preparesReveal: false)
+            guard case let .prose(status) = try #require(caption.blocks.first) else {
+                Issue.record("Expected prose")
+                return
+            }
+            #expect(String(status.attributed.characters) == "Caption\n\(line)\n[Status]: ready")
+
+            let snapshot = ChatMarkdownRenderSnapshot(
+                text: "\(line)\n\n\(line)\n\nUse `\(line)`\n\n`a\n\u{00A0}\n\(line)\nb`\n\n```text\n\(line)\n```",
+                isComplete: true,
+                preparesReveal: false)
+            guard case let .prose(prose) = try #require(snapshot.blocks.first),
+                  case let .code(code) = try #require(snapshot.blocks.last)
+            else {
+                Issue.record("Expected prose and code")
+                return
+            }
+            let text = String(prose.attributed.characters)
+            #expect(text.hasPrefix("\(line)\n\n\(line)\n\nUse \(line)\n\n"))
+            #expect(!text.contains("\\"))
+            #expect(code.code == line)
+
+            let reference = ChatMarkdownProse(
+                markdown: "[Guide][1]\n\n[1]: https://example.com\n\n```\n\n\(line)\n```",
+                isComplete: true,
+                preparesReveal: false)
+            #expect(String(reference.attributed.characters).hasSuffix("\n\(line)\n"))
+        }
+    }
+
     @Test @MainActor func `drawn streaming reveal keeps linked prose on the attributed path`() {
         let mixed = ChatMarkdownProse(markdown: "Plain **bold** שלום é مرحبًا", isComplete: false, preparesReveal: true)
         #expect(mixed.supportsDrawnReveal)
@@ -352,6 +431,39 @@ struct ChatMarkdownRendererTests {
         #expect(target == .init(path: "ui/src/a/index.ts", line: 42))
         // An allowlisted bare filename is a file only as a whole code span.
         #expect(self.render("Read `README.md` before README.md").chips.map(\.label) == ["README.md"])
+    }
+
+    @Test(arguments: [
+        ("[Open](file:///Users/me/ws/hello.html)", "/Users/me/ws/hello.html", nil),
+        ("[Open](file://localhost/srv/ws/hello.html)", "/srv/ws/hello.html", nil),
+        ("[Open](file:///C:/ws/my%20doc.html)", "C:/ws/my doc.html", nil),
+        ("[Open](file:///ws/report.html#summary)", "/ws/report.html", nil),
+        ("[Open](file:/ws/report.html)", "/ws/report.html", nil),
+        ("[Open](sandbox:/workspace/README#intro)", "/workspace/README", nil),
+        ("[Open](file:///ws/why%3F.html)", "/ws/why?.html", nil),
+        ("[Open](file:///ws/100%2525.txt)", "/ws/100%25.txt", nil),
+        ("[Open](file:///ws/report%3A12)", "/ws/report:12", nil),
+        ("[Open](file:///ws/app.ts:12)", "/ws/app.ts", 12),
+    ] as [(String, String, Int?)]) @MainActor
+    func `a file URL acts like any other file path`(source: String, path: String, line: Int?) throws {
+        let rendered = self.render(source)
+        let chip = try #require(rendered.chips.first)
+        #expect(rendered.text == "Open" && chip.kind == .file)
+        #expect(chip.link.flatMap(URL.init(string:)).flatMap { ChatMarkdownInlineChips.fileTarget(from: $0) } ==
+            .init(path: path, line: line))
+    }
+
+    @Test(arguments: [
+        "[Open](file://server/share/hello.html)",
+        "[Open](sandbox://server/hello.html)",
+        "[Open](file:///)",
+        "[Open](file:///ws/a%2F..%2Fsecret.txt)",
+        "[Open](file:///ws/reports%5Ctoday.html)",
+        "[Open](file:///ws/a%0Ab.txt)",
+    ]) @MainActor
+    func `an unsafe or remote file URL is no file path`(source: String) {
+        let rendered = self.render(source)
+        #expect(rendered.text == "Open" && rendered.chips.isEmpty)
     }
 
     @Test @MainActor func `file labels are unique across the whole message, not per block`() {

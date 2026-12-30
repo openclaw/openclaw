@@ -6,7 +6,6 @@ import {
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
@@ -20,6 +19,7 @@ import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import { captureCronCreatorSession } from "./cron-input-validation.js";
 import {
+  readCommittedCronCreatorChannels,
   resolveCronJobId,
   respondCronJobNotFound,
   respondInvalidCronParams,
@@ -76,7 +76,7 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
   "cron.bind",
   validateCronBindParams,
   async (options) => {
-    const { params, respond, context, client, signal } = options;
+    const { params, respond, context, client } = options;
     const { hasCurrentClientAuthority } = options;
     const { assertCurrent: sessionMutationCommitGuard } =
       readGatewayRequestMutationAuthority(options);
@@ -116,7 +116,7 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
       capture = await captureCronCreatorSession(
         job,
         callerScope,
-        { client, context, signal, hasCurrentClientAuthority },
+        { client, context, hasCurrentClientAuthority, unchanged: true },
         cfg,
       );
     } catch (err) {
@@ -172,15 +172,6 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
         },
         {
           bindSourceConversation: sourceConversation,
-          ...(capture.operatorSource
-            ? {
-                operatorSource: capture.operatorSource,
-                operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-                  ...job,
-                  sourceConversation,
-                }),
-              }
-            : {}),
           sessionEntryCurrent: creator.sessionEntryCurrent,
           commitGuard,
         },
@@ -196,14 +187,14 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
       respondInvalidCronParams(respond, "cron.bind", formatErrorMessage(err));
       return;
     } finally {
-      capture.disposeOperatorSource?.();
+      capture.release?.();
     }
     context.logGateway.info("cron: job bound to parent conversation", { jobId });
     respond(
       true,
       {
-        ...cronJobReadView(bound),
-        bound: { operatorSource: context.cron.getJob(jobId)?.operatorSource !== undefined },
+        ...cronJobReadView(bound, await readCommittedCronCreatorChannels(context, bound)),
+        bound: { operatorSource: false },
       },
       undefined,
     );

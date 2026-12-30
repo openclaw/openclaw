@@ -19,6 +19,7 @@ import {
   waitForControlUiInitialRoster,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { pickerValue } from "../test-helpers/select-picker-e2e.ts";
 import { createCatalogAcquisitionDiagnostics } from "./catalog-acquisition.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -203,10 +204,13 @@ suite.define(() => {
           acquisitionDiagnostics.observe(page);
           page.on("response", collectAsset);
           page.on("websocket", (socket) => {
+            const observedFrames = new ControlUiWebSocketFrames();
+            socket.on("close", () => observedFrames.dispose());
             requests.length = 0;
             replies.clear();
             catalogPublicationPending = false;
             socket.on("framesent", ({ payload }) => {
+              observedFrames.sent(payload);
               const frame = requireRecord(JSON.parse(payload.toString()));
               if (
                 frame.type === "req" &&
@@ -219,7 +223,11 @@ suite.define(() => {
               }
             });
             socket.on("framereceived", ({ payload }) => {
-              const frame = requireRecord(JSON.parse(payload.toString()));
+              const observed = observedFrames.received(payload);
+              if (!observed?.complete) {
+                return;
+              }
+              const frame = requireRecord(JSON.parse(observed.text));
               if (
                 frame.type === "event" &&
                 typeof frame.event === "string" &&
@@ -633,7 +641,9 @@ suite.define(() => {
         async ({ page }) => {
           await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
             const server = socket.connectToServer();
+            const observedFrames = new ControlUiWebSocketFrames();
             socket.onMessage((message) => {
+              observedFrames.sent(message);
               const frame = requireRecord(JSON.parse(message.toString()));
               if (frame.type === "req" && frame.method !== "connect") {
                 frames.push({ direction: "sent", frame });
@@ -645,7 +655,12 @@ suite.define(() => {
               server.send(message);
             });
             server.onMessage((message) => {
-              const frame = requireRecord(JSON.parse(message.toString()));
+              const observed = observedFrames.received(message);
+              if (!observed?.complete) {
+                socket.send(message);
+                return;
+              }
+              const frame = requireRecord(JSON.parse(observed.text));
               const catalogReply = typeof frame.id === "string" && catalogRequests.has(frame.id);
               if (
                 catalogReply ||

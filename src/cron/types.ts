@@ -63,6 +63,14 @@ export type CronDelivery = {
   failureDestination?: CronFailureDestination;
 };
 
+export type CronDeliveryPlan = Pick<
+  CronDelivery,
+  "mode" | "target" | "directPolicy" | "channel" | "to" | "threadId" | "accountId"
+> & {
+  source: "delivery";
+  requested: boolean;
+};
+
 type CronCompletionDestination = {
   mode: "webhook";
   to?: string;
@@ -156,15 +164,21 @@ export type CronRunDiagnostic = CronRunDiagnostics["entries"][number];
 
 export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>;
 
+type MissingCreatorChannel = {
+  kind: "missing-creator-channel";
+};
+
 export type CronRunErrorClassification =
   | { kind: "reason"; reason: FailoverReason }
-  | { kind: "permanent"; recovery?: "schedule" | "enable" }
+  | MissingCreatorChannel
+  | { kind: "permanent"; recovery?: "schedule" | "enable" | "occurrence" }
   | { kind: "session-conflict" }
   | { kind: "transient-preflight" }
   | { kind: "aborted" };
 
 export type CronFailureNotificationDetail =
   | { kind: "invalid-target" }
+  | (MissingCreatorChannel & { source?: "payload" | "trigger" })
   | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }
   | { kind: "command-timeout"; mode: "wall-clock" | "no-output" }
@@ -174,7 +188,9 @@ export type CronFailureNotificationDetail =
       code: CronTriggerFailureCode;
     }
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
-  | { kind: "agent-stall"; classification: string };
+  | { kind: "sender-not-owner" }
+  | { kind: "agent-stall"; classification: string }
+  | { kind: "token-budget"; tokenBudget: number };
 
 export type CronAuthRecovery =
   | { kind: "none" }
@@ -288,6 +304,8 @@ type CronExternalContent = {
   externalContentSource?: HookExternalContentSource;
 };
 
+type CronFailureScope = "run" | "trigger";
+
 export type CronJobState = Omit<
   CronJobWire["state"],
   "admissionDeferred" | "deliverySuppressionReason" | "lastStatus"
@@ -322,8 +340,14 @@ export type CronJobState = Omit<
     repairId?: string;
   }[];
   failureAlertIncident?: {
+    /** Identity of the current routed renewal, independent of the aggregate incident. */
+    renewalAlert?: { scope: CronFailureScope; signature: string; cooldownMs?: number };
+    /** A condition can recover while the agent run still needs renewal. */
+    renewalOutcomes?: Partial<
+      Record<CronFailureScope, { id: string; atMs: number; signature: string }>
+    >;
     signature?: string;
-    scope: "run" | "trigger";
+    scope: CronFailureScope;
   };
   lastFailureNotificationId?: string;
   scheduleErrorCount?: number;
@@ -345,6 +369,13 @@ export type CronTriggerFailureCode =
   | "plugin_reload_failed"
   | "tool_budget_exceeded";
 
+export type CronScriptFailure = {
+  kind: "error";
+  code: CronTriggerFailureCode;
+  error: string;
+  errorClassification?: MissingCreatorChannel;
+};
+
 export type CronTriggerEvaluationResult =
   | {
       kind: "evaluated";
@@ -353,7 +384,7 @@ export type CronTriggerEvaluationResult =
       state?: unknown;
       checks?: AutomationChecks;
     }
-  | { kind: "error"; code: CronTriggerFailureCode; error: string };
+  | CronScriptFailure;
 
 export type CronJob = CronJobBase<
   CronSchedule,
@@ -400,19 +431,23 @@ export type CronToolsAllowProvenance =
         }
     ));
 
+export type CronAccessSource = {
+  kind: "gateway" | "openclaw-id";
+  lineage?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage;
+  watcher?: "owner" | CronAuthenticatedChannelRequester;
+  ownerScript?: true;
+  unsigned?: true;
+};
+
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
   openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
     wasEnabled: boolean;
   };
-  requiresOperatorSource?: true;
-  pluginCommand?: PluginCommandSchedule;
-  operatorSource?: {
-    source: import("../gateway/operator-run-recovery-source.codec.js").RestartRecoveryOperatorSource;
-    executionRevision: string;
-    directGatewayCapture?: boolean;
-  };
+  scopeLimit?: string[];
+  accessSource?: CronAccessSource;
+  guestLimit?: import("../agents/participation-ceiling.js").BoundParticipationCeiling;
   ownerTransferPending?: true;
-  useTransferredOwnerAccount?: true;
+  pluginCommand?: PluginCommandSchedule;
   inferenceBinding?: import("./inference-binding.js").CronInferenceBinding;
   systemEventAccount?: "session";
   sourceConversation?: {
@@ -420,7 +455,6 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
     sessionId: string;
     lifecycleRevision?: string;
   };
-  streamOperatorSource?: import("./stream-operator-source.js").CronStreamOperatorSource;
   streamSandbox?: CronStreamSandboxTarget;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
   createdActor?: SessionCreatedActor;

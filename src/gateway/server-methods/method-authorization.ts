@@ -115,7 +115,7 @@ export function authorizeGatewayMethod(
         : errorShape(ErrorCodes.FORBIDDEN, "publication transport method denied"),
     };
   }
-  if (!client?.connect || method === "health") {
+  if (!client?.connect || method === "health" || method === "health.ping") {
     return { error: null };
   }
   const roleRaw = client.connect.role ?? "operator";

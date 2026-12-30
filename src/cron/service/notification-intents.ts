@@ -56,11 +56,15 @@ export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
 export function resolveCronNotificationQueueOwner(
   job: CronNotificationJob,
   kind: CronNotificationIntent["kind"],
+  bindOwnerConversation = false,
 ) {
-  const owner = kind === "auto-disabled" ? job.owner : undefined;
-  const ownerSessionKey = owner?.sessionKey?.trim() || undefined;
+  const ownerSessionKey =
+    kind === "auto-disabled" || bindOwnerConversation
+      ? job.owner?.sessionKey?.trim() || undefined
+      : undefined;
+  const owner = kind === "auto-disabled" || ownerSessionKey ? job.owner : undefined;
   const sessionKey =
-    kind === "failure-alert"
+    kind === "failure-alert" && !ownerSessionKey
       ? resolveCronDeliverySessionKey({
           sessionTarget: job.sessionTarget,
           sessionKey: job.sessionKey,
@@ -71,11 +75,16 @@ export function resolveCronNotificationQueueOwner(
     normalizeOptionalAgentId(parseAgentSessionKey(ownerSessionKey)?.agentId) ??
     normalizeOptionalAgentId(job.agentId) ??
     normalizeOptionalAgentId(parseAgentSessionKey(sessionKey)?.agentId);
-  return { agentId, sessionKey };
+  return {
+    agentId,
+    sessionKey,
+    conversationKey: bindOwnerConversation ? ownerSessionKey : undefined,
+  };
 }
 
 export type CronFailureAlertRoute = {
   target?: CronDelivery["target"];
+  listedOwnerOnly?: true;
   directPolicy?: CronDelivery["directPolicy"];
   channel: CronMessageChannel;
   to?: string;
@@ -129,17 +138,23 @@ export function resolveCronFailureAlertSessionRoute(
   return { sessionKey };
 }
 
+export type FailureAlertTargetMatches = Record<string, "conversation" | "recipient" | null>;
+
 export type ResolvedFailureAlert = CronFailureAlertRoute & {
   after: number;
   cooldownMs: number;
   includeSkipped: boolean;
 };
 
-type CronFailureAlertNotification = {
-  kind: "failure-alert";
+export type CronSessionNotice = {
   skipRepairAfterPost?: true;
-  plainOnly?: true;
-  hadPotentialSideEffects?: true;
+  noticeMode?: "owner-post" | "post-or-queue";
+};
+
+type CronFailureAlertNotification = CronSessionNotice & {
+  kind: "failure-alert";
+  skipSessionFallback?: true;
+  ownerFallbackText?: string;
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;
@@ -147,7 +162,7 @@ type CronFailureAlertNotification = {
 };
 
 export type CronNotificationIntent = { routing?: CronNotificationRouting } & (
-  | { kind: "auto-disabled"; job: CronNotificationJob; text: string; skipRepairAfterPost?: true }
+  | (CronSessionNotice & { kind: "auto-disabled"; job: CronNotificationJob; text: string })
   | {
       kind: "failure-repair";
       job: CronNotificationJob;

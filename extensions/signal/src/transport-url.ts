@@ -15,9 +15,6 @@ export function normalizeSignalTransportUrl(value: string): string {
     throw new Error(`Signal transport URL unsupported protocol: ${explicitScheme}:`);
   }
   const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`);
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`Signal transport URL unsupported protocol: ${parsed.protocol}`);
-  }
   if (parsed.username || parsed.password) {
     throw new Error("Signal transport URL must not include credentials");
   }

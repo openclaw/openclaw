@@ -472,6 +472,7 @@ export async function runCliFallbackCandidate(
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
             beforePrompt: scheduledNoticePrompt(params.runId),
+            execCompletion: turn.followupRun.run.internalEventExecution?.execCompletion,
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:
@@ -518,9 +519,10 @@ export async function runCliFallbackCandidate(
             )
               ? {}
               : {
-                  persistStoppedFirstCliSession: (binding) =>
+                  persistStoppedFirstCliSession: (binding, options) =>
                     persistStoppedFirstSession({
                       binding,
+                      replacesInvalidatedSessionId: options?.replacesInvalidatedSessionId,
                       expectedSession: sessionEntry,
                       sessionStore: turn.activeSessionStore,
                     }),

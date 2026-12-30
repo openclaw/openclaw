@@ -28,10 +28,10 @@ Select **Talk to your Home agent** in the sidebar footer, or press
 as the Home page, and you can dock it on the right or bottom. It uses the agent
 selected in the agent switcher.
 
-Your next message can include what you are working on: the current page, session,
-workspace, and file path. Expand **Working on** to check it, or use
-**Remove work context** to leave it out. To quote something, select text and use
-**Attach selected text**. This does not give the Home agent extra access.
+Messages you send there tell the agent which page or session is open beside it,
+including the session's title, workspace, and open file. The conversation doesn't show
+this. To quote something, select text and use **Add to Home agent**. This does not give
+the Home agent extra access.
 
 For system setup and repair, open **Settings → Ask OpenClaw**.
 

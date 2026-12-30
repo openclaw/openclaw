@@ -10,7 +10,10 @@ import { WorktreeRestoreError, WorktreeSlotLimitError } from "./errors.js";
 import { worktreePathExists, WORKTREE_CHECKOUT_TIMEOUT_MS } from "./git.js";
 import { oweRecreatedNotice, readOwedRecreatedNotice } from "./recreated-notice.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktree } from "./registry-read.js";
-import { retireMissingRegistryWorktree } from "./registry-retirement.js";
+import {
+  isWorktreeStorageAvailable,
+  retireMissingRegistryWorktree,
+} from "./registry-retirement.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import {
   observeMissingSessionWorktree,
@@ -30,14 +33,14 @@ export type SessionWorktreeObservation = {
   record: ManagedWorktreeRecord | undefined;
   missing?: true;
   freshRestorable?: true;
-  storageUnavailable?: true;
+  restoreBlockedBy?: "storage-unavailable" | "local-workspace-projection";
 };
 
 export function sessionWorktreeAvailability(
   observation: SessionWorktreeObservation | null | undefined,
   sessionKey?: string,
 ): SessionWorktreeAvailability | undefined {
-  if (observation?.storageUnavailable) {
+  if (observation?.restoreBlockedBy) {
     return undefined;
   }
   const record = observation?.record;
@@ -96,23 +99,21 @@ export class SessionWorktreeUnavailableError extends SessionWorkStartInvalidated
     id: string,
     label: string | undefined,
     availability: Exclude<SessionWorktreeAvailability, "ready">,
-    storageUnavailable: boolean,
+    blockedBy: SessionWorktreeObservation["restoreBlockedBy"],
   ) {
     const session = describeSession(label);
     super(
-      storageUnavailable
-        ? `${session} worktree storage is temporarily unavailable. Reconnect or mount the original storage, then retry. The registered checkout is retained.`
-        : availability === "unavailable"
-          ? `${session} worktree was removed. OpenClaw can't restore it automatically. Ask an admin to recover the original workspace, or start a new session.`
-          : `${session} worktree was removed. Send a message in ${label ? "that" : "this"} session to restore it.`,
+      blockedBy === "local-workspace-projection"
+        ? `${session} worktree was removed. A local copy may contain unsaved changes. Ask an admin to recover those files before continuing, or start a new session.`
+        : blockedBy === "storage-unavailable"
+          ? `${session} worktree storage is temporarily unavailable. Reconnect or mount the original storage, then retry. The registered checkout is retained.`
+          : availability === "unavailable"
+            ? `${session} worktree was removed. OpenClaw can't restore it automatically. Ask an admin to recover the original workspace, or start a new session.`
+            : `${session} worktree was removed. Send a message in ${label ? "that" : "this"} session to restore it.`,
     );
     log.warn("Session worktree unavailable", {
       worktreeId: id,
-      reason: storageUnavailable
-        ? "storage-unavailable"
-        : availability === "unavailable"
-          ? "unavailable"
-          : "restore-required",
+      reason: blockedBy ?? (availability === "unavailable" ? "unavailable" : "restore-required"),
     });
   }
 }
@@ -130,7 +131,13 @@ export async function reconcileSessionWorktreeAvailability(
     const protectedByProjection = await hasLocalWorkspaceProjection(record.id, env);
     assertCurrent();
     if (protectedByProjection) {
-      return { record, missing: true };
+      const online = await isWorktreeStorageAvailable(record);
+      assertCurrent();
+      return {
+        record,
+        missing: true,
+        restoreBlockedBy: online ? "local-workspace-projection" : "storage-unavailable",
+      };
     }
     const retirement = await retireMissingRegistryWorktree(env, record, Date.now(), assertCurrent);
     if (retirement.protection === "checkout-reappeared") {
@@ -139,7 +146,7 @@ export async function reconcileSessionWorktreeAvailability(
     return {
       record: retirement.record,
       missing: true,
-      ...(retirement.protection === "storage-unavailable" ? { storageUnavailable: true } : {}),
+      restoreBlockedBy: retirement.protection,
     };
   }
   if (!record && recoveryTarget) {
@@ -229,11 +236,13 @@ export async function resolveSessionWorktree(params: {
   const availability = sessionWorktreeAvailability(observation);
   if (
     params.deferRestore &&
-    (availability === "removed-snapshot" || availability === "removed-fresh")
+    (availability === "removed-snapshot" ||
+      availability === "removed-fresh" ||
+      observation.restoreBlockedBy)
   ) {
     return undefined;
   }
-  if (params.restore && availability !== "ready" && !observation.storageUnavailable) {
+  if (params.restore && availability !== "ready" && !observation.restoreBlockedBy) {
     const recreated = !worktree?.snapshotRef || observation.missing === true;
     assertCurrent();
     await params.restore.onStart?.();
@@ -275,7 +284,7 @@ export async function resolveSessionWorktree(params: {
       binding.id,
       params.label,
       availability && availability !== "ready" ? availability : "unavailable",
-      observation.storageUnavailable === true,
+      observation.restoreBlockedBy,
     );
   }
   return {

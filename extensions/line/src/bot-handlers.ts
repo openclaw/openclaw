@@ -2,6 +2,7 @@ import type { webhook } from "@line/bot-sdk";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
+  isChannelPartialDeliveryError,
   logInboundDrop,
   matchesMentionPatterns,
   implicitMentionKindWhen,
@@ -60,6 +61,7 @@ import {
 import { resolveLineGroupConfigEntry } from "./group-keys.js";
 import { hasAnyLineMention, isLineBotMentioned } from "./mentions.js";
 import { quotesLineBotMessage } from "./outbound-message-log.js";
+import { deliverLinePushBatches } from "./push-recovery.js";
 import {
   isLineQuestionPostbackData,
   parseLineQuestionPostbackData,
@@ -67,7 +69,13 @@ import {
 } from "./question-postback.js";
 import { getLineRuntime } from "./runtime.js";
 import { lineReplyFailureAction } from "./send-retry.js";
-import { getLineGroupName, getUserDisplayName, pushMessageLine, replyMessageLine } from "./send.js";
+import {
+  getLineGroupName,
+  getUserDisplayName,
+  pushMessagesLine,
+  replyMessageLine,
+} from "./send.js";
+import { boundLineTextMessages, resolveLineTextLimit } from "./text-limit.js";
 import type { ResolvedLineAccount } from "./types.js";
 import type { LineWebhookTurnAdoptionLifecycle } from "./webhook-spool.js";
 
@@ -115,6 +123,7 @@ async function sendLineHandlerText(params: {
   replyToken?: string;
   pushTarget: string;
   logLabel: string;
+  resendWhenUnclear?: boolean;
   authorize?: () => boolean | Promise<boolean>;
 }): Promise<void> {
   const { context, logLabel, text } = params;
@@ -124,25 +133,35 @@ async function sendLineHandlerText(params: {
     channelAccessToken: context.account.channelAccessToken,
     ...(params.authorize ? { authorize: params.authorize } : {}),
   };
+  const textLimit = resolveLineTextLimit(sendOptions);
+  let pending = boundLineTextMessages([{ type: "text", text }], textLimit);
   if (params.replyToken) {
     if (params.authorize && !(await params.authorize())) {
       return;
     }
     try {
-      await replyMessageLine(params.replyToken, [{ type: "text", text }], sendOptions);
-      return;
+      const batch = pending.slice(0, 5);
+      await replyMessageLine(params.replyToken, batch, sendOptions);
+      pending = pending.slice(batch.length);
     } catch (err) {
       logVerbose(`${logLabel}: ${String(err)}`);
-      if (lineReplyFailureAction(err) !== "push") {
+      const mayPush = params.resendWhenUnclear
+        ? !isChannelPartialDeliveryError(err)
+        : lineReplyFailureAction(err) === "push";
+      if (!mayPush) {
         return;
       }
     }
   }
-  if (params.authorize && !(await params.authorize())) {
+  if (pending.length === 0 || (params.authorize && !(await params.authorize()))) {
     return;
   }
   try {
-    await pushMessageLine(params.pushTarget, text, sendOptions);
+    await deliverLinePushBatches({
+      messages: pending,
+      textLimit,
+      push: (batch) => pushMessagesLine(params.pushTarget, batch, sendOptions),
+    });
   } catch (err) {
     logVerbose(`${logLabel}: ${String(err)}`);
   }
@@ -161,6 +180,7 @@ async function sendLinePairingReply(params: {
       return "lineUserId";
     }
   })();
+  let codeCreated = false;
   await createChannelPairingChallengeIssuer({
     channel: "line",
     accountId: context.account.accountId,
@@ -175,6 +195,7 @@ async function sendLinePairingReply(params: {
     senderId,
     senderIdLine: `Your ${idLabel}: ${senderId}`,
     onCreated: () => {
+      codeCreated = true;
       logVerbose(`line pairing request sender=${senderId}`);
     },
     sendPairingReply: (text) =>
@@ -184,6 +205,7 @@ async function sendLinePairingReply(params: {
         replyToken,
         pushTarget: `line:${senderId}`,
         logLabel: `line pairing reply failed for ${senderId}`,
+        resendWhenUnclear: codeCreated,
       }),
   });
 }

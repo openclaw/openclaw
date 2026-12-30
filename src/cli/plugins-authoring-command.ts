@@ -223,8 +223,10 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
 export async function collectPluginsValidationResult(
   opts: PluginsValidateOptions,
 ): Promise<PluginsValidationResult> {
-  const rootDir = path.resolve(opts.root ?? process.cwd());
-  const entryPath = resolveEntryPath(rootDir, opts.entry);
+  const rootInput = nonEmptyPluginPathOption(opts.root, "--root");
+  const entry = nonEmptyPluginPathOption(opts.entry, "--entry");
+  const rootDir = path.resolve(rootInput ?? process.cwd());
+  const entryPath = resolveEntryPath(rootDir, entry);
   const entryRelative = normalizeRelativePath(rootDir, entryPath);
   const packageManifest = readPackageManifest(rootDir);
   const manifestResult = withPluginCache(createPluginCache(), () =>

@@ -5,17 +5,21 @@ import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { resolveAgentToolSurfacePlan } from "../../tool-surface-model-plan.js";
 import { resolvePromptHistoryId } from "../session-prompt-history-id.js";
 import { matchesSystemPromptModel, parseSystemPromptRouteKey } from "../session-prompt-state.js";
-import { readToolSurfaceCheckpoint } from "../session-tool-checkpoint.js";
+import { readToolCheckpointSource } from "../session-tool-checkpoint.js";
 import { selectSessionToolPolicyDigest } from "./participation-tool-series.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agentId: string) {
   const manager = attempt.sessionManager;
-  if (!manager || attempt.sessionPersistence !== "detached" || attempt.compactionForbidden) {
+  if (
+    !manager ||
+    attempt.sessionPersistence !== "detached" ||
+    (attempt.compactionForbidden && !attempt.reuseChatPrompt)
+  ) {
     return undefined;
   }
   const entries = manager[sessionManagerReadTranscriptBranch]();
-  const pin = readToolSurfaceCheckpoint(entries);
+  const { pin } = readToolCheckpointSource(entries);
   const route = parseSystemPromptRouteKey(pin?.routeKey);
   // A detached flush reuses the saved surface, even if a fresh turn would select Code Mode.
   const surface = typeof route?.surface === "string" ? route.surface.split(":", 1)[0] : undefined;

@@ -2,6 +2,8 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { shellViewport } from "../../app/shell-viewport.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { t } from "../../i18n/index.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -513,8 +515,12 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     state: ChatPageHost,
     question: string,
     draft = "",
+    images: ChatAttachment[] = [],
   ): Promise<boolean> {
     if (this.sideChatLoading || !this.onPaneSessionChange || this.state !== state) {
+      if (images.length && this.state === state) {
+        showToast({ severity: "error", message: t("chat.sendErrors.newSessionFailed") });
+      }
       return false;
     }
     const parentSessionKey = state.sessionKey;
@@ -553,6 +559,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
           },
           question,
           draft,
+          images,
         ))
       );
     } catch (error) {

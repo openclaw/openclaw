@@ -57,6 +57,7 @@ const CHAT_ABORT_DIAGNOSTIC_REASONS = [
   "talk",
   "interrupt",
   "watchdog",
+  "workspace-preparation",
   "external_signal",
 ] as const;
 export type ChatAbortDiagnosticReason = (typeof CHAT_ABORT_DIAGNOSTIC_REASONS)[number];
@@ -72,6 +73,20 @@ export function createAgentRunDirectAbortError(cause: ChatAbortDiagnosticReason)
 
 export function createCausedAbortError(cause: ChatAbortDiagnosticReason): CausedAbortError {
   return Object.assign(createAbortError("This operation was aborted"), { abortCause: cause });
+}
+
+export function createAgentRunDeadlineError(): DOMException {
+  return Object.assign(new DOMException("Subagent run timed out", "TimeoutError"), {
+    abortCause: "timeout" as const,
+  });
+}
+
+export function isAgentRunDeadlineError(value: unknown): value is DOMException {
+  return (
+    value instanceof DOMException &&
+    isSignalTimeoutReason(value) &&
+    asOptionalRecord(value)?.abortCause === "timeout"
+  );
 }
 
 export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReason {

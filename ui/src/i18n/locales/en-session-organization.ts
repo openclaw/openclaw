@@ -285,7 +285,7 @@ const enSessionOrganization = {
     sort: "Sort",
     subagentCountOne: "1 subagent",
     subagentCountOther: "{count} subagents",
-    viaChannel: "via {channel}",
+    viaChannel: sharedSessions.viaChannel,
     viaAutomation: "via automation",
     alsoShow: "Also show",
     globalSession: "Global session",

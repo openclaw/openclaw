@@ -392,8 +392,35 @@ struct ChatAgentAvatar: View {
     let name: String?
     let tint: Color?
     var size: CGFloat = 30
+    var image: OpenClawPlatformImage?
 
     var body: some View {
+        self.artwork
+            .overlay(
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+            .shadow(color: (self.tint ?? OpenClawChatTheme.accent).opacity(0.18), radius: 8, y: 4)
+            .accessibilityLabel(self.name.map {
+                String(
+                    format: String(localized: "%@ avatar"),
+                    $0)
+            } ?? String(localized: "Agent avatar"))
+    }
+
+    @ViewBuilder
+    private var artwork: some View {
+        if let image {
+            OpenClawPlatformImageFactory.image(image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: self.size, height: self.size)
+                .clipShape(Circle())
+        } else {
+            self.badge
+        }
+    }
+
+    private var badge: some View {
         Text(self.displayText)
             .font(OpenClawChatTypography.avatar(size: self.fontSize))
             .foregroundStyle(.white)
@@ -410,15 +437,6 @@ struct ChatAgentAvatar: View {
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing)))
-            .overlay(
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
-            .shadow(color: (self.tint ?? OpenClawChatTheme.accent).opacity(0.18), radius: 8, y: 4)
-            .accessibilityLabel(self.name.map {
-                String(
-                    format: String(localized: "%@ avatar"),
-                    $0)
-            } ?? String(localized: "Agent avatar"))
     }
 
     private var displayText: String {
@@ -451,7 +469,8 @@ struct ChatAssistantAvatar: View {
             text: self.identity.avatarText,
             name: self.identity.name,
             tint: self.identity.avatarTint,
-            size: self.size)
+            size: self.size,
+            image: self.identity.avatarImage)
     }
 }
 
@@ -462,6 +481,7 @@ struct ChatAssistantIdentity: Equatable {
     var recoveryName: String?
     var avatarText: String?
     var avatarTint: Color?
+    var avatarImage: OpenClawPlatformImage?
 }
 
 extension EnvironmentValues {
@@ -507,7 +527,7 @@ struct ChatGatewayResources: Equatable {
 }
 
 /// Reads the accent itself, so a Gateway accent change repaints user bubbles without re-running them.
-private struct ChatUserBubbleSurface: View {
+struct ChatUserBubbleSurface: View {
     @Environment(\.openClawChatUserAccent) private var accent
     @Environment(\.openClawChatPeer) private var peer
     @Environment(\.colorScheme) private var colorScheme
@@ -974,8 +994,13 @@ extension ChatMessageBubble {
         let textColor = self.textColor
         let shouldRenderBubble = self.shouldRenderBubble
         let toolActivityItems = self.toolActivityItems
+        #if os(iOS)
+        let spacing: CGFloat = toolActivityItems.isEmpty ? 6 : 0
+        #else
+        let spacing: CGFloat = 6
+        #endif
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: spacing) {
             if shouldRenderBubble {
                 if self.isUser {
                     #if os(iOS)
@@ -1182,10 +1207,23 @@ extension ChatMessageBubble {
         let parts = ChatAssistantMediaContent.ordered(
             in: self.message, text: text, includeThinking: self.displayOptions.contains(.reasoning))
         let gallery = ChatImageViewerItem.gallery(in: self.message.content)
+        var counts: [AssistantTextSegment.Kind: Int] = [:]
+        let offsets = parts.indices.map { index in
+            defer {
+                if index < parts.count - 1, case let .text(prose) = parts[index] {
+                    counts.merge(
+                        AssistantTextSegment.codeCounts(
+                            in: prose, includesThinking: self.displayOptions.contains(.reasoning)),
+                        uniquingKeysWith: +)
+                }
+            }
+            return counts
+        }
         return ForEach(parts.indices, id: \.self) { index in
             switch parts[index] {
             case let .text(prose):
                 self.assistantText(prose, color: color)
+                    .environment(\.openClawChatFragmentCodeOffsets, offsets[index])
             case let .plugin(id, name):
                 self.pluginTile?(id, name)
             case let .attachments(range):
@@ -1939,8 +1977,12 @@ struct ChatOutboxStatusLabel: View {
             ("Confirming…", "checkmark.circle", "Sent, waiting for chat history confirmation")
         case let .failed(reason) where reason == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError:
             ("Delivery unknown", "questionmark.circle", "Delivery unconfirmed, touch and hold to retry or delete")
-        case .failed:
-            ("Not sent", "exclamationmark.circle", "Not sent, touch and hold to retry or delete")
+        case let .failed(reason):
+            if let dropped = ChatDroppedInput(error: reason) {
+                (dropped.title, "exclamationmark.circle", dropped.title)
+            } else {
+                ("Not sent", "exclamationmark.circle", "Not sent, touch and hold to retry or delete")
+            }
         }
     }
 }
@@ -2078,6 +2120,15 @@ private struct ChatReasoningDisclosure<Content: View>: View {
 }
 #endif
 
+extension AssistantTextSegment {
+    static func codeCounts(in text: String, includesThinking: Bool) -> [Kind: Int] {
+        guard ChatMarkdownBlock.mayHoldCode(text) else { return [:] }
+        return AssistantTextParser.segments(from: text, includeThinking: includesThinking).reduce(into: [:]) {
+            $0[$1.kind, default: 0] += ChatMarkdownBlock.codeCount(in: $1.text)
+        }
+    }
+}
+
 extension AssistantTextSegment.Kind {
     @MainActor @ViewBuilder
     fileprivate func render(
@@ -2102,11 +2153,15 @@ private struct ChatAssistantTextBody: View {
     let markdownVariant: ChatMarkdownVariant
     let includesThinking: Bool
     let textColor: Color
+    #if os(iOS)
+    @Environment(\.openClawChatFragmentCodeOffsets) private var offsets
+    #endif
 
     var body: some View {
         let segments = AssistantTextParser.segments(from: self.text, includeThinking: self.includesThinking)
         return VStack(alignment: .leading, spacing: 10) {
-            ForEach(segments) { segment in
+            ForEach(Array(segments.enumerated()), id: \.element.id) { entry in
+                let segment = entry.element
                 segment.kind.render(defaultColor: self.textColor) { color in
                     ChatMarkdownRenderer(
                         text: segment.text,
@@ -2117,6 +2172,14 @@ private struct ChatAssistantTextBody: View {
                         isComplete: true)
                         .chatMarkdownFileLinks()
                 }
+                #if os(iOS)
+                .environment(\.openClawChatCodeIsReasoning, segment.kind == .thinking)
+                    .environment(
+                        \.openClawChatCodeOffset,
+                        self.offsets[segment.kind, default: 0] + segments[..<entry.offset]
+                            .filter { $0.kind == segment.kind }
+                            .reduce(0) { $0 + ChatMarkdownBlock.codeCount(in: $1.text) })
+                #endif
             }
         }
     }
@@ -2205,6 +2268,14 @@ struct ChatStreamingAssistantTextBody: View {
                         reveal: reveal)
                         .chatMarkdownFileLinks()
                 }
+                #if os(iOS)
+                .transformEnvironment(\.openClawChatCodeIsReasoning) {
+                        if !self.isListItem { $0 = segment.kind == .thinking }
+                    }
+                    .chatCodeOffset(self.snapshot.segments[..<entry.offset]
+                        .filter { $0.kind == segment.kind }
+                        .reduce(0) { $0 + $1.markdown.blocks.reduce(0) { $0 + $1.codeCount } })
+                #endif
             }
         }
     }

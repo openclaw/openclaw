@@ -46,6 +46,7 @@ export async function commitRecoveredVisibleMessages(
       threadId: entry.threadId,
       producer: entry.session,
       provenance: entry.transcriptProvenance,
+      displayOnly: entry.transcriptDisplayOnly,
       expectedGeneration: entry.sessionGeneration
         ? { sessionKey: entry.sessionGeneration.sessionKey }
         : undefined,

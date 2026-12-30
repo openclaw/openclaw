@@ -61,6 +61,7 @@ export function menuRenderInputs(
         skill.name,
         skill.emoji,
         skill.enabled,
+        skill.baseEnabled,
         skill.missingDeps,
         skill.blocked,
         skill.learned,

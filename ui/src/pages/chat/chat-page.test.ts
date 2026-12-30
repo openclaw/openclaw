@@ -367,23 +367,30 @@ describe("chat page split layout host", () => {
     expect(loadSettings().chatSplitLayout).toBeUndefined();
   });
 
-  it("replaces a cold literal main route after canonical defaults resolve", async () => {
-    const { navigation, canonicalLocation } = await coldPage("ship");
-    await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledOnce());
-    navigation.replace.mockClear();
+  it.each(["original", "consumed"] as const)(
+    "replaces a cold route from its %s source",
+    async (sourceKind) => {
+      const { navigation, canonicalLocation } = await coldPage("ship");
+      await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledOnce());
+      navigation.replace.mockClear();
+      if (sourceKind === "consumed") {
+        window.history.replaceState({}, "", "/chat/research/workspace");
+      }
 
-    canonicalLocation.resolve({
-      pathname: "/chat/research",
-      search: "?draft=ship&panel=details",
-      hash: "",
-    });
-    await vi.waitFor(() =>
-      expect(navigation.replace).toHaveBeenCalledWith(
-        "chat",
-        location("/chat/research", "?panel=details"),
-      ),
-    );
-  });
+      canonicalLocation.resolve({
+        pathname: "/chat/research",
+        search: "?draft=ship&panel=details",
+        hash: "",
+      });
+      await vi.waitFor(() =>
+        expect(navigation.replace).toHaveBeenCalledWith(
+          "chat",
+          location("/chat/research", "?panel=details"),
+          location("/chat/research/workspace", sourceKind === "original" ? "?draft=ship" : ""),
+        ),
+      );
+    },
+  );
 
   it.each(["route", "draft"] as const)(
     "does not let a cold chat canonicalization replace a newer %s",
@@ -418,6 +425,7 @@ describe("chat page split layout host", () => {
     expect(navigation.replace).toHaveBeenCalledWith(
       "dashboard",
       location("/dashboard/main/deploy-monitor-12345678"),
+      location("/chat"),
     );
   });
 

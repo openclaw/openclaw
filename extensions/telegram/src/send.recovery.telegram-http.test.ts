@@ -169,7 +169,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
     resetGlobalHookRunner();
     vi.restoreAllMocks();
   });
-  const deliverThroughCore = async (payload: ReplyPayload) => {
+  const deliverThroughCore = async (payload: ReplyPayload, status = "sent") => {
     const plugin = createOutboundTestPlugin({ id: "telegram", outbound: telegramOutbound });
     setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
     try {
@@ -182,7 +182,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
         deps: { telegram: sendMessageTelegram },
         payloads: [payload],
       });
-      expect(result).toMatchObject({ status: "sent" });
+      expect(result).toMatchObject({ status });
     } finally {
       resetPluginRuntimeStateForTest();
     }
@@ -1219,7 +1219,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
       [name, "reply", extra] as const,
     ]),
   )("sends text, never the audio, for a refused spoken answer with %s on %s", async (...row) => {
-    const [, entry, extra] = row;
+    const [name, entry, extra] = row;
     rejections.push(voiceForbidden);
     const payload = {
       mediaUrl: voicePath,
@@ -1227,7 +1227,8 @@ describe("Telegram send recovery conformance over HTTP", () => {
       spokenText: "Only spoken",
       ...extra,
     };
-    await (entry === "reply" ? deliver([payload]) : deliverThroughCore(payload));
+    const status = /(presentation|channel) buttons/.test(name) ? "partial_failed" : "sent";
+    await (entry === "reply" ? deliver([payload]) : deliverThroughCore(payload, status));
     expectMethods("sendVoice", "sendMessage");
   });
 

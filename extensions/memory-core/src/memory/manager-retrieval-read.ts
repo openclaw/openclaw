@@ -33,6 +33,7 @@ export type MemoryDatabaseFacts = {
   revision: number;
   hasIndexedChunks: boolean;
   hasSemanticChunks: boolean;
+  hasIndexedSessions: boolean;
   invalidatedSources: MemorySource[];
   hasVectorTable: boolean;
   vectorState: ReturnType<typeof resolveMemoryVectorIndexState>;
@@ -41,7 +42,13 @@ export type MemoryDatabaseFacts = {
 
 const corpusFacts = new WeakMap<
   EngineConnection,
-  { revision: number; memory: boolean; sessions: boolean; hasSemanticChunks: boolean }
+  {
+    revision: number;
+    memory: boolean;
+    sessions: boolean;
+    hasSemanticChunks: boolean;
+    hasIndexedSessions: boolean;
+  }
 >();
 
 export function readMemoryDatabaseFacts(
@@ -53,7 +60,7 @@ export function readMemoryDatabaseFacts(
   const query = getNodeSqliteKysely<{
     memory_index_meta: { key: string; value: string };
     memory_index_state: { id: number; revision: number };
-    memory_index_chunks: { model: string };
+    memory_index_chunks: { model: string; source: string };
     memory_index_sources: { source: string; hash: string };
   }>(db);
   const row = executeSqliteQueryTakeFirstSync(
@@ -102,6 +109,15 @@ export function readMemoryDatabaseFacts(
                   .where("model", "!=", "fts-only"),
               ),
             ],
+            [
+              "hasIndexedSessions",
+              eb.exists(
+                eb
+                  .selectFrom("memory_index_chunks")
+                  .select("model")
+                  .where("source", "=", "sessions"),
+              ),
+            ],
           ] as const
         ).map(([name, probe]) =>
           (retained
@@ -126,6 +142,7 @@ export function readMemoryDatabaseFacts(
       memory: Boolean(row.memory),
       sessions: Boolean(row.sessions),
       hasSemanticChunks: Boolean(row.hasSemanticChunks),
+      hasIndexedSessions: Boolean(row.hasIndexedSessions),
     });
   }
   const metadata = parseMemoryIndexMetadata(row.serialized);
@@ -134,6 +151,7 @@ export function readMemoryDatabaseFacts(
     revision: row.revision,
     hasIndexedChunks: Boolean(row.hasIndexedChunks),
     hasSemanticChunks: Boolean(row.hasSemanticChunks),
+    hasIndexedSessions: Boolean(row.hasIndexedSessions),
     invalidatedSources: (["memory", "sessions"] as const).filter((source) => row[source]),
     hasVectorTable,
     vectorState: resolveMemoryVectorIndexState({
@@ -173,6 +191,7 @@ export function readMemoryRetrievalIndexState(db: EngineConnection) {
     return {
       meta: facts.meta,
       hasIndexedChunks: facts.hasIndexedChunks,
+      hasIndexedSessions: facts.hasIndexedSessions,
       hasFtsContent: false,
       vectorState: facts.vectorState,
     };
@@ -180,6 +199,9 @@ export function readMemoryRetrievalIndexState(db: EngineConnection) {
   const { meta } = readMemoryIndexMetadata(db);
   const hasIndexedChunks =
     db.prepare("SELECT 1 FROM memory_index_chunks LIMIT 1").get() !== undefined;
+  const hasIndexedSessions =
+    db.prepare("SELECT 1 FROM memory_index_chunks WHERE source = 'sessions' LIMIT 1").get() !==
+    undefined;
   const hasFtsContent =
     !hasIndexedChunks &&
     tableExists(db, MEMORY_INDEX_FTS_TABLE) &&
@@ -196,7 +218,7 @@ export function readMemoryRetrievalIndexState(db: EngineConnection) {
               .get() !== undefined,
         })
       : { state: "empty" as const };
-  return { meta, hasIndexedChunks, hasFtsContent, vectorState };
+  return { meta, hasIndexedChunks, hasIndexedSessions, hasFtsContent, vectorState };
 }
 
 export type MemoryRecallQuery = {

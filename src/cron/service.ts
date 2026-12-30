@@ -8,7 +8,7 @@ import { acceptsCronScriptPayload } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
 import {
   countOpenClawIdJobs,
-  matchesOpenClawIdJob,
+  selectOpenClawIdJobs,
   type OpenClawIdScheduleLineage,
 } from "./service/openclaw-id-impact.js";
 import * as eventOps from "./service/ops-event.js";
@@ -29,9 +29,20 @@ import {
   createCronServiceState,
   prepareCronServiceStore,
 } from "./service/state.js";
-import { captureCronServiceMutationSource, hasCurrentCronStore } from "./service/store.js";
+import {
+  captureCronServiceMutationSource,
+  hasCurrentCronStore,
+  confirmCronCreatorChannels,
+} from "./service/store.js";
 import type { CronReauthorization } from "./store/job-mutations.types.js";
-import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
+import type { CronCreatorChannelCheck } from "./tools-allow.js";
+import type {
+  CronFailureNotificationDetail,
+  CronJob,
+  CronJobCreate,
+  CronJobPatch,
+  CronStoredJob,
+} from "./types.js";
 import type { DeferredHookWake } from "./wake-contract.js";
 
 export type { CronEvent } from "./types.js";
@@ -234,31 +245,36 @@ export class CronService implements CronServiceContract {
     return await mutationOps.suspendOpenClawIdJobs(this.state, lineage, assertCurrent);
   }
 
-  async stopOpenClawIdRuns(lineage: OpenClawIdScheduleLineage) {
-    const { stopWorkStartedBy } = await import("../gateway/chat-abort-stop-work.js");
+  async stopOpenClawIdRuns() {
+    const { stopScheduledWorkAndWait } = await import("../gateway/chat-abort-stop-work.js");
     const { store, stopped } = this.state;
     if (!store || stopped || !hasCurrentCronStore(this.state)) {
       return undefined;
     }
+    const scheduledJobs = selectOpenClawIdJobs(store.jobs);
     const source = captureCronServiceMutationSource(this.state);
     source.assertCurrent();
-    return stopWorkStartedBy({
+    return await stopScheduledWorkAndWait({
       stateIdentityKey: source.context.admission.identity.key,
       storeKey: source.storeKey,
-      scheduledJobs: store.jobs.filter((job) => matchesOpenClawIdJob(job, lineage) === true),
+      scheduledJobs,
       reason: "OpenClaw ID access removed.",
     });
   }
 
-  openClawIdResetImpact(lineage: OpenClawIdScheduleLineage) {
+  openClawIdResetImpact() {
     const { store, stopped } = this.state;
     return store && !stopped && hasCurrentCronStore(this.state)
-      ? countOpenClawIdJobs(store.jobs, lineage)
+      ? countOpenClawIdJobs(store.jobs)
       : null;
   }
 
   getLoadedJobs(): readonly CronStoredJob[] | undefined {
     return this.state.store?.jobs;
+  }
+
+  async readCreatorChannels(jobId: string, check: CronCreatorChannelCheck) {
+    return (await confirmCronCreatorChannels(this.state, new Map([[jobId, check]]))).get(jobId);
   }
 
   async readJob(id: string): Promise<CronStoredJob | undefined> {
@@ -286,8 +302,9 @@ export class CronService implements CronServiceContract {
     error: string,
     statePatch: Partial<CronJob["state"]>,
     source?: { scheduleKey: string; identity: string },
+    detail?: CronFailureNotificationDetail,
   ): Promise<void> {
-    await streamOps.recordExternalFailure(this.state, id, error, statePatch, source);
+    await streamOps.recordExternalFailure(this.state, id, error, statePatch, source, detail);
   }
 
   async updateExternalState(

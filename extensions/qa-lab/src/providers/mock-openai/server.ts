@@ -1305,6 +1305,7 @@ async function buildResponsesPayload(
     currentPrompt,
     allInputText,
     hasCompletedToolOutput,
+    hasCompletedYield: completedToolName === "sessions_yield",
     providerVariant,
     scenarioState,
   };

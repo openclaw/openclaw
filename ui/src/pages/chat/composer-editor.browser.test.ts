@@ -90,6 +90,10 @@ function fixture(
     clipboard,
     raw: () => raw,
     mentions: () => mentions,
+    select(next: readonly HumanMention[]) {
+      mentions = next;
+      syncComposerInput(input);
+    },
     inputEvents,
   };
 }
@@ -369,6 +373,24 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     ]);
   });
 
+  it("keeps a person's invitation level when a copy of their chip is pasted", () => {
+    const f = fixture(kind, "Ask @Alex after", 230, [
+      { profileId: "alex-one", start: 4, end: 9, access: "suggest" },
+    ]);
+    selectComposerInput(f.input, 4, 9);
+    const clipboard = new DataTransfer();
+    f.clipboard("copy", clipboard);
+    selectComposerInput(f.input, 15, 15);
+    f.clipboard("paste", clipboard);
+    f.clipboard("paste", bobClipboard());
+    expect(f.raw()).toBe("Ask @Alex after @Alex @Bob");
+    expect(f.mentions()).toEqual([
+      { profileId: "alex-one", start: 4, end: 9, access: "suggest" },
+      { profileId: "alex-one", start: 16, end: 21, access: "suggest" },
+      { profileId: "bob", start: 22, end: 26 },
+    ]);
+  });
+
   it("renders the selected person as one sent-style chip with real avatar width and honest wrapping", async () => {
     const f = fixture(kind);
     await layout();
@@ -501,6 +523,29 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     expect(f.raw()).toBe("Ask Hi ! after");
     expect(f.inputEvents.at(-1)?.inputType).toBe("historyRedo");
     expect(composerInputHasFocus(f.input)).toBe(true);
+  });
+
+  it("restores a deleted mention's invitation level on undo and keeps newer levels for the others", async () => {
+    const alex = { profileId: "alex-one", start: 4, end: 9 } as const;
+    const pasted = { profileId: "bob", start: 14, end: 18 } as const;
+    const bob = { profileId: "bob", start: 19, end: 23, access: "suggest" } as const;
+    const f = fixture(kind, "Ask @Alex and @Bob @Bob", 230, [
+      { ...alex, access: "send" },
+      pasted,
+      bob,
+    ]);
+    focusComposerInput(f.input);
+    selectComposerInput(f.input, 23, 23);
+    await userEvent.keyboard("{Backspace}");
+    expect(f.raw()).toBe("Ask @Alex and @Bob ");
+    f.select([{ ...alex, access: "read" }, pasted]);
+    await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+    expect(f.raw()).toBe("Ask @Alex and @Bob @Bob");
+    expect(f.mentions()).toEqual([
+      { ...alex, access: "read" },
+      { ...pasted, access: "suggest" },
+      bob,
+    ]);
   });
 
   it("copies and cuts plain raw @Name, pastes raw text and keeps offsets unchanged", async () => {

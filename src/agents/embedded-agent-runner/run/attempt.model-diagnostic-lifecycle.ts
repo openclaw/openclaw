@@ -47,7 +47,7 @@ import {
   modelUsageTimelineAttributes,
 } from "../../../infra/diagnostics-timeline.js";
 import { withModelTransportContext } from "../../../llm/model-transport-context.js";
-import type { ModelRequestHeaders } from "../../../llm/types.js";
+import type { HistoryUsage, ModelRequestHeaders } from "../../../llm/types.js";
 import { createModelCallStreamProgressReporter } from "../../../logging/diagnostic-model-stream-progress.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { recordReasoningSuppressedDiagnostic } from "../../../logging/diagnostic-session-state.js";
@@ -77,12 +77,16 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   onStarted?: (callId: string) => void;
   onFinished?: (callId: string) => void;
+  /** Receives what a reply reported, once its request ends, also when it broke off or was stopped. */
+  onReplyUsage?: (usage: HistoryUsage) => void;
   onOutputDelta?: (kind: ModelOutputDeltaKind) => void;
   onTerminal?: () => void;
   onSucceeded?: (startedAt: number) => void;
   onAgentEvent?: (event: EmbeddedAgentEvent) => void | Promise<void>;
   suppressPluginHooks?: boolean;
   requestTimeoutMs?: number;
+  headersTimeoutMs?: number;
+  providerRetryMaxRetries?: number;
   priority?: "interactive" | "background";
   purpose?: ModelCallEventBase["purpose"];
 };
@@ -114,6 +118,16 @@ function isModelOutputDelta(chunk: unknown): chunk is { type: ModelOutputDeltaKi
     typeof chunk.delta === "string" &&
     chunk.delta.length > 0
   );
+}
+
+function reportedReplyUsage(chunk: unknown): HistoryUsage | undefined {
+  if (!isRecord(chunk)) {
+    return undefined;
+  }
+  const reply =
+    chunk.type === "done" ? chunk.message : chunk.type === "error" ? chunk.error : chunk.partial;
+  // SAFETY: assistant stream events carry an assistant message, whose usage has this shape.
+  return isRecord(reply) && isRecord(reply.usage) ? (reply.usage as HistoryUsage) : undefined;
 }
 
 function boundedTimelineAttribute(value: string | undefined): string | undefined {
@@ -214,6 +228,17 @@ export function createModelLifecycle(params: {
     priority: params.ctx.priority,
     maxRetryDelayMs: params.options?.maxRetryDelayMs,
     timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs),
+    headersTimeoutMs:
+      params.ctx.headersTimeoutMs !== undefined &&
+      [
+        "openai-completions",
+        "openai-responses",
+        "anthropic-messages",
+        "google-generative-ai",
+        "google-interactions",
+      ].includes(params.ctx.api ?? "")
+        ? clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.headersTimeoutMs)
+        : undefined,
     onRateLimitWait: (retryAt: number) => {
       const delayMs = Math.max(0, retryAt - Date.now());
       reportStatus({
@@ -318,13 +343,16 @@ export function createModelLifecycle(params: {
   if (traceparent) {
     headers[TRACEPARENT_HEADER_NAME] = traceparent;
   }
-  const requestOptions = {
+  const requestOptions: NonNullable<ModelCallStreamOptions> = {
     ...options,
     requestId: callId,
     ...((options?.headers || traceparent) && { headers }),
     onPayload: markModelPayloadObserver(onPayload, originalOnPayload),
     onResponse,
   };
+  if (ctx.providerRetryMaxRetries !== undefined) {
+    requestOptions.openclawProviderRetryManaged = true;
+  }
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
     observer.state.requestPayloadBytes = bytes;
     emitDiagnosticsTimelineEvent(
@@ -495,6 +523,7 @@ export function createModelLifecycle(params: {
   }
   let terminalNotified = false;
   let finishedNotified = false;
+  let replyUsage: HistoryUsage | undefined;
   const notifyFinished = () => {
     if (!finishedNotified) {
       finishedNotified = true;
@@ -502,6 +531,9 @@ export function createModelLifecycle(params: {
       clearWait();
       signal?.removeEventListener("abort", clearWait);
       params.ctx.onFinished?.(callId);
+      if (replyUsage) {
+        params.ctx.onReplyUsage?.(replyUsage);
+      }
     }
   };
   try {
@@ -533,6 +565,9 @@ export function createModelLifecycle(params: {
         reportStatus({ phase: "preparing_tool" });
       }
       observer.observeResponseChunk(startedAt, chunk);
+      if (params.ctx.onReplyUsage) {
+        replyUsage = reportedReplyUsage(chunk) ?? replyUsage;
+      }
       reportStreamProgress(observer.state.terminalEventEmitted ? undefined : callId);
       if (params.ctx.onOutputDelta && isModelOutputDelta(chunk)) {
         params.ctx.onOutputDelta(chunk.type);
