@@ -26,7 +26,6 @@ import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
-import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import type { AutomationChecks } from "../automation-checks-schema.js";
 import {
   resolveCronDeliveryDefaultsScope,
@@ -75,7 +74,6 @@ import {
   type CronSessionNotice,
   type FailureAlertTargetMatches,
   type ResolvedFailureAlert,
-  resolveCronFailureAlertSessionRoute,
 } from "./notification-intents.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
@@ -435,55 +433,21 @@ function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
-export function resolveDeclaredAlertMove(
-  state: Parameters<typeof resolveFailureAlert>[0],
-  previous: CronStoredJob,
-  next: CronStoredJob,
-) {
-  if (!next.failureAlert || !next.failureAlert.accountId) {
-    return undefined;
-  }
-  const before = resolveFailureAlert(state, previous);
-  const after = resolveFailureAlert(state, next);
-  if (
-    before?.mode !== "announce" ||
-    after?.mode !== "announce" ||
-    before.channel === after.channel
-  ) {
-    return undefined;
-  }
-  const [last, named] = before.channel === "last" ? [before, after] : [after, before];
-  if (last.channel !== "last") {
-    return { channel: named.channel };
-  }
-  const agentId = tryResolveCronJobEffectiveAgentId(
-    next,
-    state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-  );
-  if (!agentId) {
-    return undefined;
-  }
-  const { sessionKey } = resolveCronFailureAlertSessionRoute(next, agentId, last);
-  const ownChatOnly = next.sessionTarget === "current";
-  return { channel: named.channel, lookup: { agentId, sessionKey, ownChatOnly } };
-}
-
 export function prepareDeclaredFailureAlert(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,
-  moved: boolean,
 ) {
   const { delivery, failureAlert: original } = next;
   if (!original) {
     return undefined;
   }
   const before = original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
-  if (!moved && before && before.channel === "last" && before.to && before.to === delivery?.to) {
+  if (before && before.channel === "last" && before.to && before.to === delivery?.to) {
     return undefined;
   }
   const candidate = { ...next, failureAlert: { ...original } };
-  retargetFailureDelivery(state, previous, candidate, { delivery }, moved);
+  retargetFailureDelivery(state, previous, candidate, { delivery });
   const { failureAlert } = candidate;
   const prior = previous.delivery?.failureDestination;
   const unpinned = !hasJobFailureDestination({ ...next, failureAlert }, "announce");
@@ -511,7 +475,6 @@ export function retargetFailureDelivery(
   previous: CronStoredJob,
   next: CronStoredJob,
   requested: CronJobPatch,
-  alertMoved = false,
 ): CronJobPatch {
   let patch = requested;
   const destination = next.delivery?.failureDestination;
@@ -532,10 +495,7 @@ export function retargetFailureDelivery(
     return clearRetargetedCronDeliveryAccount(route, change || {}, before, after, true);
   }
   const clearNested = clearAccount("failureDestination");
-  if (alertMoved && next.failureAlert) {
-    delete next.failureAlert.accountId;
-  }
-  const clearAlert = alertMoved || clearAccount("failureAlert");
+  const clearAlert = clearAccount("failureAlert");
   if (clearAlert) {
     patch = { ...patch, failureAlert: { ...requested.failureAlert, accountId: null } };
   }
