@@ -133,20 +133,31 @@ export async function prepareConfigOwnerChange(
   };
 }
 
-function* listsReplacedByObjects(
+type ChangedList = { path: string; keys: string[] | null };
+
+function* listsTouchedByPatch(
   base: unknown,
   patch: unknown,
-  path: string[] = [],
-): Generator<string[]> {
-  if (!isPlainObject(patch)) {
-    return;
-  }
+  path = "",
+  keys: string[] | null = [],
+): Generator<ChangedList> {
   if (Array.isArray(base)) {
-    yield path;
+    yield { path, keys };
+    if (Array.isArray(patch)) {
+      for (const entry of base.filter(isPlainObject)) {
+        yield* listsTouchedByPatch(entry, entry, `${path}[]`, null);
+      }
+    }
   } else if (isPlainObject(base)) {
-    for (const [key, value] of Object.entries(patch)) {
-      if (Object.hasOwn(base, key)) {
-        yield* listsReplacedByObjects(base[key], value, [...path, key]);
+    const removed = !isPlainObject(patch);
+    for (const [key, value] of Object.entries(base)) {
+      if (removed || Object.hasOwn(patch, key)) {
+        yield* listsTouchedByPatch(
+          value,
+          removed ? null : patch[key],
+          formatConfigPatchPath(path, key),
+          keys && [...keys, key],
+        );
       }
     }
   }
@@ -190,10 +201,10 @@ function buildConfigOwnerPatch(
     owner.config,
   );
   const seenReplacePaths = new Set(replacePaths);
-  for (const path of replaceObjectPaths) {
-    if (!isPlainObject(getAtPath(change.next, path).value)) {
-      continue;
-    }
+  const replacedObjects = replaceObjectPaths.filter((path) =>
+    isPlainObject(getAtPath(change.next, path).value),
+  );
+  for (const path of replacedObjects) {
     for (const base of [change.previous, owner.config]) {
       const replacePath = formatArrayReplacePath(base, path);
       if (replacePath && !seenReplacePaths.has(replacePath)) {
@@ -202,26 +213,21 @@ function buildConfigOwnerPatch(
       }
     }
   }
-  // Different lists can share one dotted path, so infer consent only when all of them were named.
-  const inferred = new Map<string, boolean>();
+  const everyListNamed = new Map<string, boolean>();
   for (const base of [change.previous, owner.config]) {
-    for (const path of listsReplacedByObjects(base, patch)) {
-      const replacePath = path.reduce(formatConfigPatchPath, "");
-      const named = replaceObjectPaths.some((root) => root.every((key, i) => key === path[i]));
-      inferred.set(replacePath, named && inferred.get(replacePath) !== false);
+    for (const { path, keys } of listsTouchedByPatch(base, patch)) {
+      const named =
+        keys !== null && replacedObjects.some((root) => root.every((key, i) => key === keys[i]));
+      everyListNamed.set(path, named && everyListNamed.get(path) !== false);
     }
   }
   const confirmed = normalizeConfigPatchReplacePaths(replacePaths);
-  for (const [replacePath, named] of inferred) {
-    // Skip text the Gateway would rewrite, and "[]", its notation for entries of ID-keyed lists.
-    if (
-      named &&
-      replacePaths.length < MAX_REPLACE_PATHS &&
-      !replacePath.includes("[]") &&
-      !confirmed.has(replacePath) &&
-      normalizeConfigPatchReplacePaths([replacePath]).has(replacePath)
-    ) {
-      replacePaths.push(replacePath);
+  for (const [path, named] of everyListNamed) {
+    const encodedPath = [path, `${path}[]`].find((candidate) =>
+      normalizeConfigPatchReplacePaths([candidate]).has(path),
+    );
+    if (named && encodedPath && !confirmed.has(path) && replacePaths.length < MAX_REPLACE_PATHS) {
+      replacePaths.push(encodedPath);
     }
   }
   if (

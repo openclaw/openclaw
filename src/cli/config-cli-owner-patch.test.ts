@@ -239,6 +239,28 @@ describe("bindConfigOwner", () => {
     ]);
   });
 
+  it.each([
+    { name: "a literal [] suffix", key: "rules[]", next: { "rules[]": { mode: "all" } } },
+    { name: "a repeated [] suffix", key: "rules[][]", next: { "rules[][]": { mode: "all" } } },
+    { name: "a literal [] inside a key", key: "rules[]a", next: { "rules[]a": { mode: "all" } } },
+    { name: "a trailing space", key: "rules ", next: { "rules ": { mode: "all" } } },
+    { name: "a removed list", key: "rules[]", next: {} },
+    { name: "a list swapped for a list", key: "rules[]", next: { "rules[]": ["y"] } },
+  ])("confirms a list below the named object by its exact key: $name", async ({ key, next }) => {
+    const base = ["agents", "entries", "main", "params"];
+    const cfg = (lists: Record<string, unknown>): OpenClawConfig => ({
+      agents: { entries: { main: { params: { group: { "stages[]": lists } } } } },
+    });
+    const change = { previous: cfg({ [key]: ["x"] }), next: cfg(next) };
+    const confirmed = async (roots: string[][]) => {
+      const request = await commitThroughOwner(change, {}, {}, roots);
+      return normalizeConfigPatchReplacePaths(request.replacePaths);
+    };
+    const path = `agents.entries.main.params.group.stages[].${key}`;
+    expect(await confirmed([[...base, "group"]])).toContain(path);
+    expect(await confirmed([])).not.toContain(path);
+  });
+
   it("does not let an inferred confirmation push a request over the path limit", async () => {
     const cfg = (rules: unknown, lists: Record<string, unknown> = {}): OpenClawConfig => ({
       agents: { entries: { main: { params: { group: { rules, ...lists } } } } },
