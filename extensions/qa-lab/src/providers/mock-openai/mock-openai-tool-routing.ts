@@ -977,7 +977,8 @@ export function readScenarioToolCompletion(
           ? "The previous reply is pending delivery."
           : receiptState === "partial"
             ? "The previous reply was partially delivered. Check the conversation before retrying."
-            : receiptState === "failed" || hasToolErrorOutput(toolJson, toolOutput)
+            : receiptState === "failed" ||
+                (receiptState !== "settled" && hasToolErrorOutput(toolJson, toolOutput))
               ? "The previous reply could not be delivered."
               : "",
     readState: completedToolName === "read" ? receiptState : undefined,

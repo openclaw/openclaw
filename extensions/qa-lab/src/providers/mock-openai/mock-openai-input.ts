@@ -770,8 +770,8 @@ export function readToolOutputState(
     ) {
       return "queued";
     }
-    if (delivery && delivery.status !== "settled") {
-      return "failed";
+    if (delivery) {
+      return !failed && delivery.status === "settled" ? "settled" : "failed";
     }
   }
   if (failed) {
@@ -791,7 +791,8 @@ export function extractAllToolOutputText(input: ResponsesInputItem[], findPlan?:
         return "";
       }
       const text = stringifyFunctionCallOutput(item.output);
-      return readToolOutputState(item, text, plan?.plannedToolName) === "completed" ? text : "";
+      const state = readToolOutputState(item, text, plan?.plannedToolName);
+      return state === "completed" || state === "settled" ? text : "";
     })
     .filter(Boolean)
     .join("\n");

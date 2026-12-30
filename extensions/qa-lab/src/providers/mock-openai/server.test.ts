@@ -5123,12 +5123,12 @@ describe("qa mock openai server", () => {
         { native: false, wait: false, status: "failed" },
         { native: false, wait: true, status: "suppressed" },
         { native: true, wait: false, status: "suppressed" },
+        { native: false, wait: true, status: "partial" },
+        { native: true, wait: false, status: "partial" },
         { native: false, wait: true, status: "completed" },
         { native: true, wait: false, status: "failed" },
         { native: true, wait: true, status: "terminated" },
         { native: true, wait: false, status: "completed" },
-        { native: false, wait: true, status: "partial" },
-        { native: true, wait: false, status: "partial" },
       ]) {
         const { native, wait, status } = scenario;
         const session = {
@@ -5156,7 +5156,13 @@ describe("qa mock openai server", () => {
         const ok = status === "completed";
         const suppressed = status === "suppressed";
         const partiallySent = status === "partial";
-        const receipt = partiallySent ? partialReceipt : suppressed ? { status } : { ok };
+        const receipt = partiallySent
+          ? partialReceipt
+          : suppressed
+            ? { status }
+            : ok
+              ? { message: { id: "sent", text: answer, threadId: "failed-build" } }
+              : { ok };
         const output = native
           ? [
               textBlock(
@@ -5176,6 +5182,17 @@ describe("qa mock openai server", () => {
         );
       }
       expect(await openAiReply(server, result('{"ok":true}'), options)).toBe("");
+      const acknowledged = JSON.stringify({
+        message: { id: "sent", text: answer, threadId: "not found" },
+      });
+      const confirmed = await respondOpenAi(server, result(acknowledged), options);
+      expectNoTool(confirmed);
+      expect(outputText(confirmed)).toBe("");
+      for (const output of ["Message not found", '{"status":"failure"}']) {
+        const failed = await respondOpenAi(server, result(output), options);
+        expectNoTool(failed);
+        expect(outputText(failed)).toBe("The previous reply could not be delivered.");
+      }
       for (const status of ["delivery_queued", "review_pending"]) {
         const receipt = { status, delivered: false, message: "Do not resend." };
         const response = await respondOpenAi(server, result(JSON.stringify(receipt)), options);
@@ -5300,7 +5317,7 @@ describe("qa mock openai server", () => {
           options,
         );
       };
-      const mixed = `Previous read code ${oldCode}, and the file now contains ${newCode}.`;
+      const mixed = `Previous read code ${oldCode}, and the file now contains ${newCode}. The previous attempt failed.`;
       findToolCall(await respondOpenAi(server, retained(mixed, firstReport), options), "read");
       const mismatch = await linked(mixed, "cccccccc-3333");
       if (mode === "wire") {
@@ -5330,7 +5347,10 @@ describe("qa mock openai server", () => {
       const input = retained(mixed, firstReport, proof, quote(mixed));
       const delivery = findToolCall(await respondOpenAi(server, input, sending), "message");
       expect(callArgs(delivery)).toEqual({ action: "send", message: mixed });
-      const sent = toolResult(callIdOf(delivery, "message"), '{"ok":true}');
+      const sent = toolResult(
+        callIdOf(delivery, "message"),
+        JSON.stringify({ message: { id: "sent", text: mixed } }),
+      );
       const settled = await respondOpenAi(server, [...input, delivery, sent], sending);
       expectNoTool(settled);
       expect(outputText(settled)).toBe("");
