@@ -188,8 +188,7 @@ export function cacheSessionBranchSummaries(
     current &&
     (isSameTranscript(current, snapshot)
       ? (current.maxSeq ?? -1) > (snapshot.maxSeq ?? -1)
-      : (current.scan || current.writeToken === undefined) &&
-        !isSameTranscript(current, previous))
+      : (current.scan || current.writeToken === undefined) && !isSameTranscript(current, previous))
   ) {
     return;
   }
