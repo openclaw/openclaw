@@ -38,6 +38,7 @@ import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
 import { SessionGlyph, SessionRowBadges } from "./solid/session-presentation.tsx";
+import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
 export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
@@ -240,27 +241,16 @@ function renderCatalogHostGroup(
               </span>
             </span>
           </a>
-          <span class="sidebar-recent-session__aside session-row-aside">
-            <span class="session-row-actions">
-              <button
-                ref={(node) => (controls.catalogMenu = node)}
-                class="session-action"
-                data-catalog-session-menu="true"
-                type="button"
-                aria-label={`${t("chat.sidebar.openSessionMenu")}: ${label()}`}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen() ? "true" : "false"}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  const trigger = event.currentTarget;
-                  const rect = trigger.getBoundingClientRect();
-                  openMenu(rect.right, rect.bottom + 4, trigger);
-                }}
-              >
-                <Icon name="moreHorizontal" />
-              </button>
-            </span>
-          </span>
+          <SidebarSessionActions
+            kind="catalog"
+            label={label()}
+            expanded={menuOpen()}
+            triggerRef={(node) => (controls.catalogMenu = node)}
+            onMenu={(trigger) => {
+              const rect = trigger.getBoundingClientRect();
+              openMenu(rect.right, rect.bottom + 4, trigger);
+            }}
+          />
         </div>
       );
     };

@@ -42,6 +42,7 @@ import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import "./tooltip.ts";
 import { SidebarSessionSubtitle } from "./solid/session-presentation.tsx";
+import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
 
 const SidebarSessionRename = lazy(() => import("./sidebar-session-rename.tsx"));
 
@@ -391,73 +392,61 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           <span class="sidebar-child-session-toggle__count">{childCount()}</span>
         </button>
       </Show>
-      <span class="sidebar-recent-session__aside session-row-aside">
-        <span class="session-row-actions">
-          {}
-          <Show when={session().snapshot ? session().snapshot?.pinnable !== false : pinnable()}>
-            <button
-              class="session-action session-action--pin"
-              ref={(element) => (controls.pin = element)}
-              data-sidebar-session-pin="true"
-              type="button"
-              aria-label={t(
-                personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession",
-              )}
-              disabled={!canToggleSessionPin(session())}
-              onClick={() => host().sessionOrganizer.setPersonalSessionPin(actionSession().key)}
-            >
-              <Icon name="pin" />
-            </button>
-          </Show>
+      <SidebarSessionActions
+        kind="live"
+        label={label()}
+        expanded={menuOpen()}
+        disabled={Boolean(host().sidebarSnapshot)}
+        triggerRef={(element) => (controls.menu = element)}
+        onMenu={(trigger) => host().toggleSessionMenu(actionSession(), trigger)}
+      >
+        <Show when={session().snapshot ? session().snapshot?.pinnable !== false : pinnable()}>
           <button
-            class="session-action"
-            ref={(element) => (controls.archive = element)}
-            data-sidebar-session-archive="true"
+            class="session-action session-action--pin"
+            ref={(element) => (controls.pin = element)}
+            data-sidebar-session-pin="true"
             type="button"
-            title={(() => {
-              const access = archiveAccess();
-              return access.allowed ? archiveLabel() : access.reason;
-            })()}
-            aria-label={`${archiveLabel()}: ${label()}`}
-            disabled={!archiveAccess().allowed || !archiveAllowed() || archiving()}
-            onClick={(event: MouseEvent) => {
-              event.stopPropagation();
-              const target = actionSession();
-              if (target.archived) {
-                void host().sessionOrganizer.patchSession(
-                  target,
-                  {
-                    archived: false,
-                  },
-                  {
-                    sessionScope: true,
-                  },
-                );
-              } else {
-                void host().sessionOrganizer.archiveSessionWithUndo(target, rowElement);
-              }
-            }}
+            aria-label={t(
+              personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession",
+            )}
+            disabled={!canToggleSessionPin(session())}
+            onClick={() => host().sessionOrganizer.setPersonalSessionPin(actionSession().key)}
           >
-            <Icon name={archived() ? "archiveRestore" : "archive"} />
+            <Icon name="pin" />
           </button>
-          <button
-            class="session-action session-action--touch-menu"
-            ref={(element) => (controls.menu = element)}
-            data-sidebar-session-menu="true"
-            disabled={Boolean(host().sidebarSnapshot)}
-            type="button"
-            aria-label={`${t("chat.sidebar.openSessionMenu")}: ${label()}`}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen() ? "true" : "false"}
-            onClick={(event) => {
-              event.stopPropagation();
-              host().toggleSessionMenu(actionSession(), event.currentTarget);
-            }}
-          >
-            <Icon name="moreHorizontal" />
-          </button>
-        </span>
-      </span>
+        </Show>
+        <button
+          class="session-action"
+          ref={(element) => (controls.archive = element)}
+          data-sidebar-session-archive="true"
+          type="button"
+          title={(() => {
+            const access = archiveAccess();
+            return access.allowed ? archiveLabel() : access.reason;
+          })()}
+          aria-label={`${archiveLabel()}: ${label()}`}
+          disabled={!archiveAccess().allowed || !archiveAllowed() || archiving()}
+          onClick={(event: MouseEvent) => {
+            event.stopPropagation();
+            const target = actionSession();
+            if (target.archived) {
+              void host().sessionOrganizer.patchSession(
+                target,
+                {
+                  archived: false,
+                },
+                {
+                  sessionScope: true,
+                },
+              );
+            } else {
+              void host().sessionOrganizer.archiveSessionWithUndo(target, rowElement);
+            }
+          }}
+        >
+          <Icon name={archived() ? "archiveRestore" : "archive"} />
+        </button>
+      </SidebarSessionActions>
     </div>
   );
   return row;
