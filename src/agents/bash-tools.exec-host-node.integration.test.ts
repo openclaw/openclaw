@@ -1003,9 +1003,24 @@ it.each([
   },
 );
 
-it.each(["older app", "older node", "updated", "changed after prepare"])(
-  "checks the permanent approval writer on a delegated node (%s)",
-  async (version) => {
+it.each([
+  { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "updated", prepareMs: 30_000, probeMs: 2_500 },
+  { version: "changed after prepare", prepareMs: 8_000, probeMs: 500 },
+])(
+  "checks the permanent approval writer on a delegated node ($version)",
+  async ({ version, prepareMs, probeMs }) => {
+    if (version === "older node") {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", '{"exec.node-prepare":0,"exec.companion-probe":-1}');
+      onTestCleanup(() => {
+        vi.unstubAllEnvs();
+      });
+    } else if (version !== "older app") {
+      setRuntimeConfigSnapshot({
+        timeouts: { "exec.node-prepare": prepareMs, "exec.companion-probe": probeMs },
+      });
+    }
     nodeHost.app = true;
     onTestCleanup(() => {
       nodeHost.app = false;
@@ -1029,12 +1044,15 @@ it.each(["older app", "older node", "updated", "changed after prepare"])(
     const once = version === "older app" || version === "older node";
     const decision = once ? "allow-once" : "allow-always";
     resolveDecision({ decision });
-    const result = await executeWithApproval();
+    const { signal } = new AbortController();
+    const result = await executeWithApproval({ signal });
     const prepare = rpc.mock.calls.find((call) => call[2]?.command === "system.run.prepare");
-    const probeTimeout = capability.mock.calls[0]?.[0].timeoutMs;
-    expect(probeTimeout).toBeGreaterThan(0);
-    expect(probeTimeout).toBeLessThan(prepare?.[1].timeoutMs);
-    expect(prepare?.[2].timeoutMs).toBe(prepare?.[1].timeoutMs);
+    expect(prepare?.[1].timeoutMs).toBe(prepareMs);
+    expect(prepare?.[2].timeoutMs).toBe(prepareMs);
+    expect(prepare?.[3].signal).toBe(signal);
+    expect(capability.mock.calls.map(([probe]) => probe.timeoutMs)).toEqual(
+      once ? [probeMs] : [probeMs, probeMs],
+    );
     const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
     if (once) {
       expect(approval).toMatchObject({

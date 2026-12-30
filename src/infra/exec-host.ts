@@ -2,13 +2,13 @@ import crypto from "node:crypto";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/node-permissions.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approvals.js";
 import { CWD_ARG_V2 } from "./exec-command-resolution.js";
 import { EXEC_HOST_RESPONSE_GRACE_MS } from "./exec-host-timeout.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
 
 const EXEC_HOST_MAX_REQUEST_BYTES = 1024 * 1024;
-const EXEC_HOST_APPROVAL_PROBE_TIMEOUT_MS = 1_000;
 
 export type ExecHostRequest = {
   command: string[];
@@ -64,7 +64,7 @@ export async function supportsExecHostApprovalFormat(
   deadline = Infinity,
 ): Promise<boolean> {
   const timeoutMs = Math.min(
-    EXEC_HOST_APPROVAL_PROBE_TIMEOUT_MS,
+    resolveTimeoutMs("exec.companion-probe", 1_000),
     Math.floor((deadline - performance.now()) / 2),
   );
   if (!socketPath || !token || timeoutMs <= 0) {

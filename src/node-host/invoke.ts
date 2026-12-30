@@ -275,10 +275,8 @@ export async function handleInvoke(
   const invocationClient = createNodeHostInvocationClient(client, runtime.signal);
   try {
     const command = frame.command ?? "";
-    const prepareDeadline =
-      command === "system.run.prepare" && frame.timeoutMs && frame.timeoutMs > 0
-        ? performance.now() + frame.timeoutMs
-        : undefined;
+    const deadline =
+      frame.timeoutMs && frame.timeoutMs > 0 ? performance.now() + frame.timeoutMs : undefined;
     const response = createNodeInvokeResponder(invocationClient, frame);
     if (
       (command === NODE_WORKER_DESKTOP_COMPUTER_COMMAND && !runtime.workerComputer) ||
@@ -606,7 +604,7 @@ export async function handleInvoke(
                   (await supportsExecHostApprovalFormat(
                     execPolicy.approvals,
                     runtime.signal,
-                    prepareDeadline,
+                    deadline,
                   )),
               }
             : {}),
@@ -657,6 +655,7 @@ export async function handleInvoke(
     await handleSystemRunInvoke({
       params,
       skillBins,
+      deadline,
       signal: runtime.signal,
       runCommand,
       sendNodeEvent: async (event, payload) => {

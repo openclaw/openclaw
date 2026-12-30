@@ -6,6 +6,7 @@ import {
   SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
   type SystemRunExecutionContext,
 } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isGatewayCredentialsRequiredError } from "../gateway/call.js";
 import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
 import {
@@ -432,7 +433,7 @@ export async function prepareNodeSystemRun(params: {
           ),
         )
       : params.target.env;
-  const prepareTimeoutMs = 15_000;
+  const prepareTimeoutMs = resolveTimeoutMs("exec.node-prepare", 15_000);
   const prepareRaw = await callGatewayTool(
     "node.invoke",
     { timeoutMs: prepareTimeoutMs },
@@ -454,6 +455,7 @@ export async function prepareNodeSystemRun(params: {
       },
       idempotencyKey: crypto.randomUUID(),
     },
+    { signal: params.request.signal },
   );
   const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload);
   if (!prepared) {

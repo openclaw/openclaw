@@ -268,9 +268,15 @@ with any of these flags.
 
 ### Node host
 
-Apply the same document with `openclaw approvals set --node <id|name|ip> --stdin` (or `--file <path>`), and inspect it
-with `openclaw approvals get --node <id|name|ip>`. `openclaw exec-policy` does not change node approvals, and
-`exec-policy set --host node` is rejected.
+Apply with `openclaw approvals set --node <id|name|ip> --stdin` (or `--file <path>`).
+Inspect with `openclaw approvals get --node <id|name|ip>`. `exec-policy` cannot change node approvals or set `--host node`.
+
+For slow macOS companions, adjust [`timeouts`](/gateway/configuration-reference#operation-timeouts).
+
+| Key                    | Type         | Default | Scope                                                                                                        |
+| ---------------------- | ------------ | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `exec.node-prepare`    | Integer (ms) | 15000   | Gateway preparation request                                                                                  |
+| `exec.companion-probe` | Integer (ms) | 1000    | Node checks before offering and applying permanent approval, each capped at half the caller's remaining time |
 
 ### Session and turn shortcuts
 
@@ -281,18 +287,15 @@ A stricter approvals document on the host still wins, except in a full-permissio
 
 ## Allowlist (per agent)
 
-Allowlist patterns:
-
 - Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
 - Bare names: `rg` matches via `PATH` only, never `./rg` or `/tmp/rg`.
 
-For `host=node`, the Gateway cannot see the node's `PATH`. Use a full path or **Always allow here**.
+The Gateway cannot see node `PATH`. Use absolute paths or **Always allow here**.
 
 Use agent ID `main`. Writes to `agents.default` fail. `openclaw doctor --fix`
 [migrates older policies](/gateway/doctor/config-migrations#exec-approval-policy).
 
-Commands that OpenClaw cannot analyze never match automatically. Some are rejected in every mode; see
-[Commands exec rejects](/tools/exec#commands-exec-rejects).
+Commands OpenClaw cannot analyze never match automatically. [Some always fail](/tools/exec#commands-exec-rejects).
 
 ### Restricting arguments with argPattern
 
@@ -338,11 +341,11 @@ After recovery, verify affected jobs before resuming.
 
 In allowlist mode:
 
-- Chains (`&&`, `||`, `;`) are allowed when every part is allowed.
-- Redirections and command substitution (`$()` and backticks) are not supported. For literal text, use single quotes.
-- `NAME=value cmd` never passes on the allowlist alone. Standalone assignments such as `NAME=value; cmd` also fail allowlist analysis, even when the value is literal or single-quoted.
-- Arithmetic loops (`for ((…))`) also fail allowlist analysis. If OpenClaw cannot bind an approval to the command, it denies the request before prompting.
-- The macOS app treats any command with shell syntax as not allowed, unless the shell itself is allowlisted.
+- Chains (`&&`, `||`, `;`) require every part to match.
+- Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
+- Allowlisting alone cannot authorize `NAME=value cmd` or `NAME=value; cmd`, even with literal or single-quoted values.
+- Arithmetic loops (`for ((…))`) fail analysis. OpenClaw denies commands it cannot bind to approval before prompting.
+- The macOS app requires an allowlisted shell for shell syntax.
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
@@ -351,9 +354,8 @@ BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
 After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
 or those with blank arguments may offer only **Allow once** or **Deny**.
 
-Upgrades can stop unattended jobs without deleting rules. For an unverified
-interpreter such as a private Bash installation, separately approve the exact
-executable, arguments and working directory.
+Upgrades can stop unattended jobs without deleting rules. For unverified interpreters
+like private Bash builds, approve the exact executable, arguments and working directory separately.
 
 Linux node login startup can change directories, affecting relative launchers,
 `PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail

@@ -145,6 +145,7 @@ export async function resolveEffectiveSystemRunExecPolicy(params: {
 type HandleSystemRunInvokeOptions = {
   params: SystemRunParams;
   skillBins: SkillBinsProvider;
+  deadline?: number;
   signal?: AbortSignal;
   runCommand: typeof runCommand;
   sendNodeEvent?: (event: string, payload: ExecEventPayload) => Promise<void>;
@@ -730,7 +731,7 @@ async function executeSystemRunPhase(
         : phase.approvalDecision;
     if (
       macApprovalDecision === "allow-always" &&
-      !(await supportsExecHostApprovalFormat(phase.approvals, opts.signal))
+      !(await supportsExecHostApprovalFormat(phase.approvals, opts.signal, opts.deadline))
     ) {
       await phase.deny(
         "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
