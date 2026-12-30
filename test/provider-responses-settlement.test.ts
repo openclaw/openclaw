@@ -1869,7 +1869,7 @@ it.each([
 it.each(
   ["sdk", "runner"].flatMap((wrapper) =>
     [false, true].flatMap((timingEnabled) =>
-      ([false, true, "late", "unset"] as const).flatMap((reader) =>
+      ([false, true, "late", "unset", "prequeued"] as const).flatMap((reader) =>
         (reader || timingEnabled
           ? ["plain"]
           : ["plain", "held first", "held last", "live first", "buffered first"]
@@ -1882,7 +1882,7 @@ it.each(
   async ({ wrapper, timingEnabled, reader, delivery }) => {
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
-    if (reader !== "unset" && reader !== "late") {
+    if (typeof reader === "boolean") {
       setStreamTimingInterest(source, reader);
     }
     const base: StreamFn = () => source;
@@ -1895,16 +1895,18 @@ it.each(
       {},
       { observeOutputTiming: timingEnabled, onEndpoint },
     );
-    const stream = await invoke(
-      openRouterModel,
-      {
-        messages: [],
-        tools: [{ name: "read", description: "Read", parameters: { type: "object" } }],
-      },
-      options,
-    );
-    if (reader === "late") {
-      setStreamTimingInterest(stream, true);
+    const open = () =>
+      invoke(
+        openRouterModel,
+        {
+          messages: [],
+          tools: [{ name: "read", description: "Read", parameters: { type: "object" } }],
+        },
+        options,
+      );
+    const prepared = reader === "prequeued" ? undefined : await open();
+    if (prepared && reader === "late") {
+      setStreamTimingInterest(prepared, true);
     }
     const marker = "<function=read><parameter=path>pending";
     const tool: ToolCall = {
@@ -1921,7 +1923,7 @@ it.each(
     const observed = timingEnabled || reader === true || reader === "late";
     const independent = observed && !timingEnabled;
     const mixed = delivery !== "plain";
-    const whitespace = independent || delivery.startsWith("held");
+    const whitespace = independent || reader === "prequeued" || delivery.startsWith("held");
     const bufferedFirst = delivery === "held first" || delivery === "buffered first";
     const fragments = whitespace ? ["  ", '{"path":"here"}'] : ['{"path":', '"here"}'];
     for (const [i, delta] of fragments.entries()) {
@@ -1939,6 +1941,7 @@ it.each(
     }
     source.push({ type: "done", reason: "toolUse", message });
     source.end(message);
+    const stream = prepared ?? (await open());
     const received = [];
     for await (const event of stream) {
       if (event.type === "toolcall_delta") {
@@ -1959,7 +1962,7 @@ it.each(
         timed: observed,
         arrivals: observed
           ? [
-              [40, !independent],
+              [40, !whitespace],
               [70, true],
             ]
           : undefined,

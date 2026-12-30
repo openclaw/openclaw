@@ -822,7 +822,7 @@ function passiveQueueTiming(
 ): AssistantEventTiming | undefined {
   const ranges = passiveArrivals.get(group);
   if (!ranges || (!initial && !ranges.covered)) {
-    return initial;
+    return undefined;
   }
   const resolve = () => {
     const index = delta.search(/\S/u);
@@ -892,7 +892,10 @@ export function copyAssistantEventTimes(
   const last = queued && assistantEventTimes.get(queued.last);
   const initial = assistantEventTimes.get(source);
   const times =
-    queued?.observed === false && typeof target.delta === "string"
+    queued?.observed === false &&
+    queued.last !== source &&
+    typeof target.delta === "string" &&
+    target.delta.length > 0
       ? passiveQueueTiming(queued, target.delta, initial, last)
       : initial;
   const buffered =
