@@ -209,6 +209,7 @@ async function stageSandboxMediaIntoWorkspace(
     return EMPTY_STAGE_RESULT;
   }
 
+  const reuseContent = Boolean(sandbox) || effectiveWorkspaceDir === workspaceDir;
   const inputDirectory = stagedInputDirectory(crypto.randomUUID());
   const staged = new Map<number, string>();
   await using _ = {
@@ -258,24 +259,25 @@ async function stageSandboxMediaIntoWorkspace(
     }
     const fileName = allocateStagedFileName(source, usedNames);
     const relativeDest = path.posix.join(inputDirectory, fileName);
-    const dest = path.join(effectiveWorkspaceDir, relativeDest);
+    let stagedDest = relativeDest;
     let downloadedMediaUri: string | undefined;
     const stageSource = async (sourcePath: string) => {
       if (!remoteBridge) {
-        await runWorkspaceFilesystemOperation(
+        stagedDest = await runWorkspaceFilesystemOperation(
           {
             kind: "stage-input",
             dir: effectiveWorkspaceDir,
             sourcePath,
             destination: relativeDest,
             prepareDirectory: stagingReady ? undefined : inputDirectory,
+            reuseContent,
             maxBytes: streamedStagingMaxBytes,
           },
           { filesystem, assertHost: assertCurrent },
           undefined,
           abortSignal,
         );
-        stagingReady = true;
+        stagingReady ||= stagedDest === relativeDest;
         return;
       }
       {
@@ -418,7 +420,7 @@ async function stageSandboxMediaIntoWorkspace(
       continue;
     }
 
-    const stagedPath = sandbox ? relativeDest : dest;
+    const stagedPath = sandbox ? stagedDest : path.join(effectiveWorkspaceDir, stagedDest);
     staged.set(entry.index, stagedPath);
     const originalUrl = media[entry.index]?.url;
     const rewritesUrl = await isUrlAliasForStagedSource({
