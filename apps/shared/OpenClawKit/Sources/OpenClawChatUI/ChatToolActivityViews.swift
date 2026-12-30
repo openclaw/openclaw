@@ -1114,8 +1114,14 @@ struct ChatToolActivityRowContent: View {
         }
     }
 
+    private var collapsedLayout: AnyLayout {
+        self.dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: self.collapsedAlignment, spacing: Self.collapsedSpacing))
+    }
+
     private var collapsedRow: some View {
-        HStack(alignment: self.collapsedAlignment, spacing: Self.collapsedSpacing) {
+        self.collapsedLayout {
             #if os(iOS)
             ChatToolRowLabel(asset: ChatToolIcon.asset(
                 for: self.display.name, icon: self.display.icon, args: self.displayCall.args))

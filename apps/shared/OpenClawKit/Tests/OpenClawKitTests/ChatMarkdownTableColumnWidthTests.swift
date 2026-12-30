@@ -87,4 +87,15 @@ struct ChatMarkdownTableColumnWidthTests {
         // that it needs a scroller.
         #expect(!ChatMarkdownTableView.overflowsReplyWidth(cardWidth: 0, columns: 6))
     }
+
+    @Test func `larger text scrolls instead of splitting words across narrow columns`() {
+        #expect(!ChatMarkdownTableView.overflowsReplyWidth(cardWidth: 370, columns: 3))
+        #expect(ChatMarkdownTableView.overflowsReplyWidth(cardWidth: 370, columns: 3, textScale: 3))
+        let width = ChatMarkdownTableView.scrollingColumnWidth(
+            cardWidth: 370,
+            alignments: [.leading, .leading, .leading],
+            textScale: 3)
+        #expect(width >= 3 * ChatMarkdownTableView.minimumScrollingColumnWidth)
+        #expect(width < 370)
+    }
 }

@@ -423,6 +423,7 @@ struct ChatMarkdownTableView: View {
     static let minimumScrollingColumnWidth: CGFloat = 104
 
     @Environment(\.self) private var environment
+    @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
 
     @State private var measuredWidth: CGFloat?
     /// The enclosing message's file labels; nil where file links are off.
@@ -463,15 +464,22 @@ struct ChatMarkdownTableView: View {
     /// and scrolls instead. The reply width is measured and the columns are bounded before this
     /// decision is taken: comparing ideal widths (what a `ViewThatFits` candidate does) would only
     /// ever see the unwrapped grid, which would send every table to the unbounded scroller.
-    static func overflowsReplyWidth(cardWidth: CGFloat, columns: Int) -> Bool {
+    static func overflowsReplyWidth(cardWidth: CGFloat, columns: Int, textScale: CGFloat = 1) -> Bool {
         guard cardWidth > 0 else { return false }
         let width = Self.sharedColumnWidth(cardWidth: cardWidth, columns: columns)
-        let readableMinimum = Self.minimumColumnWidth
+        let readableMinimum = Self.minimumColumnWidth * max(textScale, 1)
         return width < readableMinimum
     }
 
-    static func scrollingColumnWidth(cardWidth: CGFloat, alignments: [HorizontalAlignment]) -> CGFloat {
+    static func scrollingColumnWidth(
+        cardWidth: CGFloat,
+        alignments: [HorizontalAlignment],
+        textScale: CGFloat = 1) -> CGFloat
+    {
         let visible = cardWidth - Self.cardPadding
+        let minimum = min(
+            Self.minimumScrollingColumnWidth * max(textScale, 1),
+            max(visible - Self.columnSpacing, Self.minimumScrollingColumnWidth))
         for cut in alignments.indices.dropFirst().reversed() {
             let share: CGFloat = switch alignments[cut] {
             case .trailing: 0.9
@@ -479,13 +487,16 @@ struct ChatMarkdownTableView: View {
             default: 0.45
             }
             let width = (visible - Self.columnSpacing * CGFloat(cut)) / (CGFloat(cut) + share)
-            if width >= Self.minimumScrollingColumnWidth { return width }
+            if width >= minimum { return width }
         }
-        return Self.minimumScrollingColumnWidth
+        return minimum
     }
 
     private var scrollsHorizontally: Bool {
-        self.alwaysScrolls || Self.overflowsReplyWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
+        self.alwaysScrolls || Self.overflowsReplyWidth(
+            cardWidth: self.cardWidth,
+            columns: self.table.header.count,
+            textScale: self.textScale)
     }
 
     /// Width every cell is laid out at. Only tables whose fit still depends on the actual reply
@@ -495,9 +506,10 @@ struct ChatMarkdownTableView: View {
             #if os(iOS)
             return Self.scrollingColumnWidth(
                 cardWidth: self.cardWidth,
-                alignments: self.table.header.indices.map(self.columnAlignment))
+                alignments: self.table.header.indices.map(self.columnAlignment),
+                textScale: self.textScale)
             #else
-            return Self.minimumColumnWidth
+            return Self.minimumColumnWidth * max(self.textScale, 1)
             #endif
         }
         guard self.cardWidth > 0 else { return nil }
