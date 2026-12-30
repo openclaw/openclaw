@@ -99,7 +99,7 @@ it.
 | DeepInfra image generation                       | `deepinfra/black-forest-labs/FLUX-1-schnell`                                                        | `DEEPINFRA_API_KEY`                            |
 | fal Krea 2 expressive/style-directed generation  | `fal/krea/v2/medium/text-to-image`                                                                  | `FAL_KEY`                                      |
 | fal GPT Image 2.5                                | `fal/openai/gpt-image-2.5/flare/text-to-image` or `fal/openai/gpt-image-2.5/sunburst/text-to-image` | `FAL_KEY`                                      |
-| OpenRouter image generation                      | `openrouter/google/gemini-3.1-flash-image-preview`                                                  | `OPENROUTER_API_KEY`                           |
+| OpenRouter image generation                      | `openrouter/google/gemini-3.1-flash-image`                                                          | `OPENROUTER_API_KEY`                           |
 | LiteLLM image generation                         | `litellm/gpt-image-2`                                                                               | `LITELLM_API_KEY`                              |
 | Microsoft Foundry MAI image generation           | `microsoft-foundry/<deployment-name>`                                                               | `AZURE_OPENAI_API_KEY` or Entra ID             |
 | Google Gemini image generation                   | `google/gemini-nano-banana-2.1` (default), `google/gemini-nano-banana-3`                            | `GEMINI_API_KEY` or `GOOGLE_API_KEY`           |
@@ -217,7 +217,7 @@ unsupported output hints and reports them in `ignoredOverrides`. Results show th
           primary: "openai/gpt-image-2",
           timeoutMs: 180000,
           fallbacks: [
-            "openrouter/google/gemini-3.1-flash-image-preview",
+            "openrouter/google/gemini-3.1-flash-image",
             "google/gemini-3.1-flash-image",
             "fal/fal-ai/flux/dev",
           ],
@@ -344,7 +344,7 @@ DeepInfra also supports editing.
 
   </Accordion>
   <Accordion title="OpenRouter image models">
-    Use the `openrouter/` prefix, for example `openrouter/google/gemini-3.1-flash-image-preview`. Built-in
+    Use the `openrouter/` prefix, for example `openrouter/google/gemini-3.1-flash-image`. Built-in
     shortcuts include `google/gemini-3.1-flash-image`, `google/gemini-3-pro-image`, and
     `openai/gpt-5.4-image-2`.
 
