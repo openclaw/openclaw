@@ -41,15 +41,13 @@ The prompt names which conversations (active only, or active and archived) and
 how far back to start (today, the last 30 or 90 days, or any time, in the
 owner's time zone).
 
-1. **Checkpoint.** For scheduled batches, the planner reads checkpoints and
-   returns the relevant cursors. Go to step 2. Otherwise look up
-   `Knowledge scribe checkpoint · Learn from conversations`
-   with `knowledge_lookup`. The planner also reads numbered `· Part N` notes.
-   Use its `previousCursors` across all parts. Each entry records the session key and the
-   time of the last learned message. New rows also carry the observed list
-   activity and publication request ID. Existing Markdown entries keep their
-   progress. If an entry is ambiguous, verify its original time and normalize
-   only that entry before continuing.
+1. **Checkpoint.** The planner reads the private checkpoint root note and its
+   numbered `· Part N` notes for both scheduled and manual runs. Use its
+   `previousCursors` across all parts. Entries preserve the last learned message
+   time, listing activity, and publication request ID. Publication rolls over
+   automatically; do not move or rewrite checkpoint rows by hand to make room.
+   If a tool reports an ambiguous legacy entry, verify its original time before
+   correcting that entry.
 2. **List.** `sessions_list` with `agentId` from Runtime, `archived: false` for
    active only or `"all"` to include archived, and `excludeSubagents: true`.
    Omit `activeOnly`: it filters for runs in progress, not unarchived chats.

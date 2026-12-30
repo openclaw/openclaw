@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
-import type { RememberInput } from "./remember-contract.js";
+import type { FinishConversationInput, RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { createKnowledgeService } from "./service.js";
 import { canonical } from "./storage-types.js";
@@ -23,6 +23,7 @@ import {
 import { digest } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
+const checkpointTitle = "Knowledge scribe checkpoint · Learn from conversations";
 type SavedRevision = { id: string; revision: number; hash: string };
 const fence = ({ id, revision, hash }: SavedRevision) => ({
   id,
@@ -144,7 +145,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     {
       requestId: randomUUID(),
       type: "note",
-      title: "Knowledge scribe checkpoint · Learn from conversations",
+      title: checkpointTitle,
       body: [
         `- Session \`${legacy.sessionKey}\` — ${stamp}`,
         `- Session \`${tabbed.sessionKey}\`\t${stamp}`,
@@ -350,6 +351,754 @@ it.each([
     expect(f.retainedChunks()).toBe(0);
   },
 );
+it("reads legacy checkpoint parts and rolls over without editing a full checkpoint", async () => {
+  const f = await fixture();
+  const title = "Knowledge scribe checkpoint · Learn from conversations";
+  const through = 1_800_000_000_000;
+  const legacy = { sessionKey: "agent:main:legacy-part", updatedAt: through - 1 };
+  const full = "x".repeat(23_950);
+  for (const [part, body] of [
+    [title, full],
+    [
+      title + " · Part 2",
+      `- ${legacy.sessionKey} — ${new Date(legacy.updatedAt).toISOString()}\n${full.slice(0, 10_000)}`,
+    ],
+  ] as const) {
+    const saved = await f.service.save_page(
+      { title: part, body, type: "note", requestId: randomUUID() },
+      f.owner,
+    );
+    expect(saved.state).toBe("published");
+  }
+  const sources = [{ sessionKey: "agent:main:new-window", updatedAt: through }, legacy];
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject({
+    pending: [sources[0]!.sessionKey],
+    covered: [{ ...legacy, through: legacy.updatedAt }],
+  });
+  const result = await f.service.finish_conversation(
+    { sessionKey: sources[0]!.sessionKey, through, lessons: [] },
+    f.owner,
+  );
+  expect(result.state).toBe("published");
+  expect((await f.record(result.items![0]!.id)).record!.title).toBe(title + " · Part 3");
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject({
+    pending: [],
+    covered: [
+      { ...sources[0], through },
+      { ...legacy, through: legacy.updatedAt },
+    ],
+  });
+});
+
+it.each(["", "\t"])(
+  "keeps a distinct tab-separated session whose key ends in punctuation during rollover (suffix %j)",
+  async (suffix) => {
+    const f = await fixture();
+    const through = 1_800_000_000_000;
+    const sessionKey = "agent:main:notes";
+    const neighbor = { sessionKey: sessionKey + ".", updatedAt: through - 1 };
+    const old = `${sessionKey}\t${new Date(through - 1).toISOString()}\t`;
+    const otherRow = `${neighbor.sessionKey}\t${new Date(neighbor.updatedAt).toISOString()}${suffix}`;
+    for (const [title, body] of [
+      [checkpointTitle, old + "\n" + "x".repeat(10_000)],
+      [checkpointTitle + " · Part 2", otherRow],
+    ] as const) {
+      await f.service.save_page({ title, body, type: "note", requestId: randomUUID() }, f.owner);
+    }
+    const sources = [{ sessionKey, updatedAt: through }, neighbor];
+    const input = { sessionKey, through, lessons: [] };
+    const result = await f.service.finish_conversation(input, f.owner);
+    const saved = (await f.record(result.items![0]!.id)).record!;
+    expect(saved.title).toBe(checkpointTitle + " · Part 2");
+    expect(saved.body?.split("\n")).toContain(otherRow);
+    expect(await f.service.finish_conversation(input, f.owner)).toMatchObject({
+      alreadyPublished: true,
+      requestId: result.requestId,
+    });
+    const plan = {
+      pending: [],
+      covered: [
+        { ...sources[0], through },
+        { ...neighbor, through: neighbor.updatedAt },
+      ],
+    };
+    expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject(plan);
+  },
+);
+
+it("publishes the shorter listed chat without borrowing its punctuated neighbor's cutoff", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const sessionKey = "agent:main:notes";
+  const neighbor = { sessionKey: sessionKey + ".", updatedAt: through + 10_000 };
+  const sources = [{ sessionKey, updatedAt: through }, neighbor];
+  const root = await f.service.save_page(
+    {
+      title: checkpointTitle,
+      body: `${sessionKey}\t${new Date(through - 10_000).toISOString()}\n`,
+      type: "note",
+      requestId: randomUUID(),
+    },
+    f.owner,
+  );
+  const part = await f.service.save_page(
+    {
+      title: checkpointTitle + " · Part 2",
+      body: `- ${neighbor.sessionKey} ${new Date(neighbor.updatedAt).toISOString()}\n`,
+      type: "note",
+      requestId: randomUUID(),
+    },
+    f.owner,
+  );
+  const partId = part.id;
+  const before = (await f.record(partId)).record;
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => through };
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject({
+    pending: [sessionKey],
+    covered: [{ ...neighbor, through: neighbor.updatedAt }],
+    previousCursors: [{ sessionKey, through: through - 10_000 }],
+  });
+  const result = await f.service.finish_conversation({ sessionKey, through, lessons: [] }, f.owner);
+  expect(result.items?.map(({ id }) => id)).toEqual([root.id]);
+  expect((await f.record(partId)).record).toEqual(before);
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject({
+    pending: [],
+    covered: [
+      { ...sources[0], through },
+      { ...neighbor, through: neighbor.updatedAt },
+    ],
+  });
+});
+
+it("plans unread history when a stale marker in the root matches the listing again", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const sessionKey = "agent:main:legacy-markers";
+  const source = { sessionKey, updatedAt: through + 20 };
+  for (const [title, marker] of [
+    [checkpointTitle, source.updatedAt],
+    [checkpointTitle + " · Part 2", through + 10],
+  ] as const) {
+    await f.service.save_page(
+      {
+        title,
+        body: [sessionKey, new Date(through).toISOString(), marker].join("\t"),
+        type: "note",
+        requestId: randomUUID(),
+      },
+      f.owner,
+    );
+  }
+  expect(await f.service.plan_conversations({ sources: [source] }, f.owner)).toEqual({
+    pending: [sessionKey],
+    covered: [],
+    previousCursors: [{ sessionKey, through }],
+  });
+  expect(
+    await f.service.plan_conversations(
+      { sources: [{ ...source, updatedAt: through + 10 }] },
+      f.owner,
+    ),
+  ).toEqual({ pending: [], covered: [{ ...source, updatedAt: through + 10, through }] });
+});
+
+it("keeps a legacy cursor when a continuation marks the same session skipped", async () => {
+  const f = await fixture();
+  const title = "Knowledge scribe checkpoint · Learn from conversations";
+  const sessionKey = "agent:main:legacy";
+  const through = 1_800_000_000_000;
+  const previous = through - 1;
+  for (const [part, body] of [
+    [title, `- ${sessionKey} — ${new Date(previous).toISOString()}\n${"x".repeat(10_000)}`],
+    [title + " · Part 2", `- ${sessionKey} — skipped\n${"x".repeat(10_000)}`],
+  ] as const) {
+    expect(
+      (
+        await f.service.save_page(
+          { title: part, body, type: "note", requestId: randomUUID() },
+          f.owner,
+        )
+      ).state,
+    ).toBe("published");
+  }
+  expect(
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt: previous }] }, f.owner),
+  ).toMatchObject({ pending: [], covered: [{ sessionKey, through: previous }] });
+  const excerpt = "The team chose glass for underwater legibility.";
+  const input = {
+    sessionKey,
+    through,
+    lessons: [{ kind: "decision" as const, text: excerpt, excerpt }],
+  };
+  const result = await f.service.finish_conversation(input, f.owner);
+  expect(result.state).toBe("published");
+  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
+  expect((await f.record(result.items![0]!.id)).record!.title).toBe(title + " · Part 3");
+  expect(await f.service.finish_conversation(input, f.owner)).toMatchObject({
+    alreadyPublished: true,
+    requestId: result.requestId,
+    items: result.items,
+  });
+  expect(
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner),
+  ).toMatchObject({ pending: [], covered: [{ sessionKey, through }] });
+});
+
+it("refuses uncertain legacy checkpoints instead of relearning the chats", async () => {
+  const cases = [
+    ["a time and a skip note", ["- {key} — {time} (1 tool message skipped)"]],
+    [
+      "a skip note and the time on the next line",
+      ["- {key} — 1 tool message skipped\n  through: {time}"],
+    ],
+    ["a time and a skip note about another chat", ["- {key} — {time} ({other} skipped)"]],
+    [
+      "a skip note about another chat, then the time",
+      ["- {key} — {other} skipped\n  through: {time}"],
+    ],
+    ["a skip note naming another chat", ["- {key} — skipped, continued in {other}"]],
+    ["a later timed skip note after a valid row", ["- {key} — {old}\n- {key} — {time} (skipped)"]],
+    ["a later timed skip note before a valid row", ["- {key} — {time} (skipped)\n- {key} — {old}"]],
+    [
+      "a valid row and a later skip note with its time on the next line",
+      ["- {key} — {old}\n- {key} — skipped\n  through: {time}"],
+    ],
+    ["a skip timestamp without a zone", ["- {key} — 2027-01-15 08:00:00 (skipped)"]],
+    ["an adjacent timestamp without a zone", ["- {key} — skipped\n  through: 2027-01-15T08:00:00"]],
+  ] as const;
+  const f = await fixture();
+  const title = "Knowledge scribe checkpoint · Learn from conversations";
+  const through = 1_800_000_000_000;
+  const stamp = new Date(through).toISOString();
+  const old = new Date(through - 60_000).toISOString();
+  const sources = cases.map((_, n) => ({
+    sessionKey: "agent:main:legacy-" + n,
+    updatedAt: through,
+  }));
+  const root = cases.map(([, [body]], n) =>
+    body!
+      .replaceAll("{key}", sources[n]!.sessionKey)
+      .replaceAll("{other}", "agent:main:other-" + n)
+      .replaceAll("{old}", old)
+      .replaceAll("{time}", stamp),
+  );
+  const split = { sessionKey: "agent:main:legacy-split", updatedAt: through };
+  root.push(`- ${split.sessionKey} — ${old}`);
+  for (const [part, body] of [
+    [title, root.join("\n")],
+    [title + " · Part 2", `- ${split.sessionKey} — ${stamp} (agent:main:split-other skipped)`],
+  ] as const) {
+    expect(
+      (
+        await f.service.save_page(
+          { title: part, body, type: "note", requestId: randomUUID() },
+          f.owner,
+        )
+      ).state,
+    ).toBe("published");
+  }
+  for (const source of [...sources, split]) {
+    const error = "The saved checkpoint for " + source.sessionKey + " is ambiguous";
+    await expect(f.service.plan_conversations({ sources: [source] }, f.owner)).rejects.toThrow(
+      error,
+    );
+    await expect(
+      f.service.finish_conversation(
+        { sessionKey: source.sessionKey, through: through + 1, lessons: [] },
+        f.owner,
+      ),
+    ).rejects.toThrow(error);
+  }
+});
+
+it("plans and publishes past a timed skip covered in a newer checkpoint note", async () => {
+  const f = await fixture();
+  const title = "Knowledge scribe checkpoint · Learn from conversations";
+  const sessionKey = "agent:main:legacy";
+  const through = 1_800_000_000_000;
+  for (const [part, body] of [
+    [
+      title,
+      [
+        `${sessionKey}\t${new Date(through - 2).toISOString()}`,
+        `- ${sessionKey} — ${new Date(through - 1).toISOString()} (skipped)`,
+      ].join("\n"),
+    ],
+    [title + " · Part 2", `${sessionKey}\t${new Date(through).toISOString()}`],
+  ] as const) {
+    expect(
+      (
+        await f.service.save_page(
+          { title: part, body, type: "note", requestId: randomUUID() },
+          f.owner,
+        )
+      ).state,
+    ).toBe("published");
+  }
+  const plan = (updatedAt: number) =>
+    f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner);
+  expect(await plan(through)).toMatchObject({ pending: [], covered: [{ sessionKey, through }] });
+  expect(await plan(through + 1)).toMatchObject({ pending: [sessionKey] });
+  const excerpt = "The team chose a green marker for the trail.";
+  const input = {
+    sessionKey,
+    through: through + 1,
+    lessons: [{ kind: "decision" as const, text: excerpt, excerpt }],
+  };
+  const result = await f.service.finish_conversation(input, f.owner);
+  expect(result.state).toBe("published");
+  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
+  expect(await f.service.finish_conversation(input, f.owner)).toMatchObject({
+    alreadyPublished: true,
+    requestId: result.requestId,
+    items: result.items,
+  });
+  expect(await plan(through + 1)).toMatchObject({
+    pending: [],
+    covered: [{ sessionKey, through: through + 1 }],
+  });
+});
+
+it("recovers only the published window among equal-time receipts, in either order", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const stamp = new Date(through).toISOString();
+  const inputs = ["first", "last"].map((name) => ({
+    sessionKey: "agent:main:" + name,
+    through,
+    lessons: [],
+  }));
+  let updatedAt = through + 10;
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
+  const first = await f.service.finish_conversation(inputs[0]!, f.owner);
+  const last = await f.service.finish_conversation(inputs[1]!, f.owner);
+  const receipts = [first.requestId, last.requestId];
+  const rows = inputs.flatMap(({ sessionKey }) =>
+    receipts.map((id) => [sessionKey, stamp, updatedAt, id].join("\t")),
+  );
+  const invalid = "agent:main:unpublished";
+  rows.push([invalid, stamp, updatedAt, first.requestId].join("\t"));
+  const edited = await f.service.save_page(
+    {
+      ...fence(last.items![0]!),
+      title: checkpointTitle,
+      type: "note",
+      requestId: randomUUID(),
+      body: rows.join("\n"),
+    },
+    f.owner,
+  );
+  expect(edited.state).toBe("published");
+  const plan = () =>
+    f.service.plan_conversations(
+      {
+        sources: inputs.map(({ sessionKey }) => ({ sessionKey, updatedAt })),
+      },
+      f.owner,
+    );
+  updatedAt++;
+  expect((await plan()).previousCursors).toEqual(
+    inputs.map(({ sessionKey }) => ({ sessionKey, through, recoverBoundary: true })),
+  );
+  expect(
+    (await f.service.plan_conversations({ sources: [{ sessionKey: invalid, updatedAt }] }, f.owner))
+      .previousCursors,
+  ).toEqual([{ sessionKey: invalid, through }]);
+  for (const [n, input] of inputs.entries()) {
+    const result = await f.service.finish_conversation(input, f.owner);
+    expect(result).toMatchObject({
+      alreadyPublished: true,
+      requestId: receipts[n],
+      checkpointReceipt: { state: "published" },
+    });
+  }
+  expect(await plan()).toEqual({
+    pending: [],
+    covered: inputs.map(({ sessionKey }, n) => ({
+      sessionKey,
+      through,
+      updatedAt,
+      requestId: receipts[n],
+    })),
+  });
+});
+
+it("refreshes one checkpoint even when the same boundary spans 25 or 26 notes", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const stamp = new Date(through).toISOString();
+  const windows: { count: number; input: FinishConversationInput; requestId: string }[] = [];
+  let updatedAt = through + 20;
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
+  for (const count of [25, 26]) {
+    const input = { sessionKey: "agent:main:parts-" + count, through, lessons: [] };
+    const first = await f.service.finish_conversation(input, f.owner);
+    windows.push({ count, input, requestId: first.requestId });
+  }
+  const seeded = await f.service.publish_batch(
+    {
+      requestId: randomUUID(),
+      expectedVaultId: f.config.vaultId,
+      expectedOntologyFingerprint: (await f.service.status({}, f.owner)).ontologyFingerprint,
+      items: Array.from({ length: 25 }, (_, index) => ({
+        key: "part" + (index + 2),
+        kind: "page" as const,
+        input: {
+          title: checkpointTitle + " · Part " + (index + 2),
+          type: "note",
+          body: windows
+            .filter(({ count }) => count >= index + 2)
+            .map(({ input, requestId }) =>
+              [input.sessionKey, stamp, updatedAt, requestId].join("\t"),
+            )
+            .join("\n"),
+        },
+      })),
+    },
+    f.owner,
+  );
+  expect(seeded.state).toBe("published");
+  for (const { input, requestId } of windows.toReversed()) {
+    const { sessionKey } = input;
+    const plan = () =>
+      f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner);
+    for (const delta of [10, 5, 20, 10]) {
+      updatedAt = through + delta;
+      expect((await plan()).previousCursors).toEqual([
+        { sessionKey, through, recoverBoundary: true },
+      ]);
+      const again = await f.service.finish_conversation(input, f.owner);
+      expect(again).toMatchObject({
+        alreadyPublished: true,
+        requestId,
+        checkpointReceipt: { state: "published" },
+      });
+      expect(again.checkpointReceipt?.items?.map((item) => item.key)).toEqual(["checkpoint"]);
+      expect(await plan()).toEqual({
+        pending: [],
+        covered: [{ sessionKey, through, updatedAt, requestId }],
+      });
+    }
+  }
+});
+
+it.each([
+  ["overlapping Markdown", " —", 0],
+  ["bare", "", -60_000],
+  ["colon", ":", -60_000],
+  ["period", ".", -60_000],
+])("replaces the %s cursor when a longer row rolls over", async (_, suffix, delta) => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const sessionKey = "agent:main:legacy";
+  const stamp = new Date(through).toISOString();
+  const old = new Date(through + delta).toISOString();
+  for (const [title, body] of [
+    [checkpointTitle, `${sessionKey}\t${stamp}\t\t${randomUUID()}\n${"x".repeat(23_000)}`],
+    [checkpointTitle + " · Part 2", `- ${sessionKey}${suffix} ${old}\n`],
+  ] as const) {
+    expect(
+      (await f.service.save_page({ title, body, type: "note", requestId: randomUUID() }, f.owner))
+        .state,
+    ).toBe("published");
+  }
+  const updatedAt = through + 60_005;
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
+  const later = { sessionKey, through: through + 60_000, lessons: [] };
+  const result = await f.service.finish_conversation(later, f.owner);
+  expect(result.state).toBe("published");
+  expect(
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner),
+  ).toEqual({
+    pending: [],
+    covered: [{ sessionKey, updatedAt, through: later.through, requestId: result.requestId }],
+  });
+});
+
+it.each(["`KEY`", "**KEY**", '"KEY"', "[KEY]", "KEY:", "KEY."])(
+  "reads a decorated legacy key in a tab row without overwriting it (%s)",
+  async (spelling) => {
+    const f = await fixture();
+    const sessionKey = "agent:main:decorated";
+    const through = 1_800_000_000_000;
+    const updatedAt = through + 10;
+    const legacyRow = [
+      spelling.replace("KEY", sessionKey),
+      new Date(through).toISOString(),
+      "",
+    ].join("\t");
+    await f.service.save_page(
+      { title: checkpointTitle, body: legacyRow, type: "note", requestId: randomUUID() },
+      f.owner,
+    );
+    expect(
+      await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner),
+    ).toMatchObject({ pending: [sessionKey], previousCursors: [{ sessionKey, through }] });
+    const result = await f.service.finish_conversation(
+      { sessionKey, through: updatedAt, lessons: [] },
+      f.owner,
+    );
+    expect((await f.record(result.items![0]!.id)).record!.body?.split("\n")).toContain(legacyRow);
+    expect(
+      await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner),
+    ).toMatchObject({ pending: [], covered: [{ sessionKey, through: updatedAt }] });
+  },
+);
+
+it.each(["dated footer", "tab remark"])(
+  "plans unrelated chats alongside a valid cursor with a %s",
+  async (layout) => {
+    const f = await fixture();
+    const sessionKey = "agent:main:with-reminder";
+    const other = { sessionKey: "agent:main:unrelated", updatedAt: 1_800_000_000_001 };
+    const through = 1_800_000_000_000;
+    const stamp = new Date(through).toISOString();
+    const body =
+      layout === "dated footer"
+        ? `${sessionKey}\t${stamp}\n- ${sessionKey} — 1 tool message skipped\n\nLast processed: ${new Date(through + 1).toISOString()}`
+        : [sessionKey, stamp, through + 10, randomUUID(), "(1 tool message skipped)"].join("\t");
+    const updatedAt = layout === "dated footer" ? through : through + 10;
+    await f.service.save_page(
+      { title: checkpointTitle, body, type: "note", requestId: randomUUID() },
+      f.owner,
+    );
+    expect(
+      await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }, other] }, f.owner),
+    ).toMatchObject({ pending: [other.sessionKey], covered: [{ sessionKey, through }] });
+  },
+);
+
+it("retains a verified cursor beside an unqualified skip time", async () => {
+  const f = await fixture();
+  const sessionKey = "agent:main:legacy";
+  const through = 1_800_000_000_000;
+  const updatedAt = through + 5;
+  await f.service.save_page(
+    {
+      title: checkpointTitle,
+      body: `- ${sessionKey} — 2027-01-15 07:00:00 (1 tool message skipped)\n${sessionKey}\t${new Date(through).toISOString()}\t${updatedAt}\t${randomUUID()}`,
+      type: "note",
+      requestId: randomUUID(),
+    },
+    f.owner,
+  );
+  expect(
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner),
+  ).toMatchObject({ pending: [], covered: [{ through }] });
+});
+
+it("rejects unresolved skip progress in planning and finishing", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const cases = [
+    "skipped\nreason:\tempty\n  through: 2027-01-15T08:00:00.000Z",
+    "skipped\n  reason: empty\n  through: 2027-01-15T08:00:00.000Z",
+    "skipped\n\n  through: 2027-01-15T08:00:00.000Z",
+    "skipped\n  reason: empty\n\n  metadata: legacy\n  through: 2027-01-15T08:00:00.000Z",
+    "skipped\n  reason: empty\n  through: yesterday",
+    "2027-01-15 (skipped)",
+    "01/15/2027 8:00 AM (skipped)",
+    "1800000000 (skipped)",
+    "skipped\n  saved up to 2027-01-15T08:00:00.000Z",
+  ].map((note, n) => ({ sessionKey: "agent:main:skip-" + n, note }));
+  const saved = await f.service.save_page(
+    {
+      title: checkpointTitle,
+      body: cases.map(({ sessionKey, note }) => `- ${sessionKey} — ${note}`).join("\n"),
+      type: "note",
+      requestId: randomUUID(),
+    },
+    f.owner,
+  );
+  expect(saved.state).toBe("published");
+  for (const { sessionKey, note } of cases) {
+    const error = "The saved checkpoint for " + sessionKey + " is ambiguous";
+    await expect(
+      f.service.plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner),
+      note,
+    ).rejects.toThrow(error);
+    await expect(
+      f.service.finish_conversation({ sessionKey, through, lessons: [] }, f.owner),
+      note,
+    ).rejects.toThrow(error);
+  }
+});
+
+it.each([true, false])(
+  "refreshes split markers after a verified read (receipt in root: %s)",
+  async (root) => {
+    const f = await fixture();
+    const title = "Knowledge scribe checkpoint · Learn from conversations";
+    const sessionKey = "agent:main:split";
+    const through = 1_800_000_000_000;
+    const input = { sessionKey, through, lessons: [] };
+    const source = { sessionKey, updatedAt: through + 10 };
+    const plan = () => f.service.plan_conversations({ sources: [source] }, f.owner);
+    if (!root) {
+      await f.service.save_page(
+        {
+          title: title + " · Part 2",
+          body: "Other entries",
+          type: "note",
+          requestId: randomUUID(),
+        },
+        f.owner,
+      );
+    }
+    f.owner.tool.toolBindings = { knowledge_finish_conversation: () => source.updatedAt };
+    const first = await f.service.finish_conversation(input, f.owner);
+    await f.service.save_page(
+      {
+        title: root ? title + " · Part 2" : title,
+        body: [sessionKey, new Date(through).toISOString(), through + 20].join("\t"),
+        type: "note",
+        requestId: randomUUID(),
+      },
+      f.owner,
+    );
+    f.owner.tool.toolBindings = { knowledge_finish_conversation: () => "covered" };
+    expect(await f.service.finish_conversation(input, f.owner)).toEqual({
+      ...first,
+      alreadyPublished: true,
+    });
+    f.owner.tool.toolBindings = { knowledge_finish_conversation: () => source.updatedAt };
+    expect((await plan()).pending).toEqual(root ? [sessionKey] : []);
+    for (const delta of [8, 5]) {
+      source.updatedAt = through + delta;
+      const refreshed = await f.service.finish_conversation(input, f.owner);
+      expect(refreshed.requestId).toBe(first.requestId);
+      expect(refreshed.checkpointReceipt?.state).toBe("published");
+      expect(await plan()).toEqual({
+        pending: [],
+        covered: [{ ...source, through, requestId: first.requestId }],
+      });
+    }
+  },
+);
+
+it("reads a qualified continuation after a local archive time", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const source = { sessionKey: "agent:main:legacy", updatedAt: through };
+  await f.service.save_page(
+    {
+      title: checkpointTitle,
+      body: `- ${source.sessionKey} — archived 2027-01-15 07:00\n  through: ${new Date(through).toISOString()}`,
+      type: "note",
+      requestId: randomUUID(),
+    },
+    f.owner,
+  );
+  expect(await f.service.plan_conversations({ sources: [source] }, f.owner)).toEqual({
+    pending: [],
+    covered: [{ ...source, through }],
+  });
+});
+
+it("refreshes a lower observed activity marker without republishing the window", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const sessionKey = "agent:main:refresh";
+  const input = { sessionKey, through, lessons: [] };
+  let updatedAt = through + 20;
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
+  const first = await f.service.finish_conversation(input, f.owner);
+  updatedAt = through + 10;
+  const source = { sessionKey, updatedAt };
+  const plan = () => f.service.plan_conversations({ sources: [source] }, f.owner);
+  expect((await plan()).pending).toHaveLength(1);
+  const { checkpointReceipt, ...replay } = await f.service.finish_conversation(input, f.owner);
+  expect(replay).toEqual({ ...first, alreadyPublished: true });
+  expect(checkpointReceipt?.items?.map((item) => item.key)).toEqual(["checkpoint"]);
+  expect(await plan()).toEqual({
+    pending: [],
+    covered: [{ ...source, through, requestId: first.requestId }],
+  });
+});
+
+it("keeps newer listing activity while recovering a receipt from an older note", async () => {
+  const f = await fixture();
+  const title = "Knowledge scribe checkpoint · Learn from conversations";
+  const sessionKey = "agent:main:legacy";
+  const through = 1_800_000_000_000;
+  const excerpt = "The team chose a yellow marker for the trail.";
+  const input = {
+    sessionKey,
+    through,
+    lessons: [{ kind: "decision" as const, text: excerpt, excerpt }],
+  };
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => through + 1 };
+  const result = await f.service.finish_conversation(input, f.owner);
+  expect(result.state).toBe("published");
+  const source = { sessionKey, updatedAt: through + 2 };
+  expect(
+    (
+      await f.service.save_page(
+        {
+          title: title + " · Part 2",
+          body: [sessionKey, new Date(through).toISOString(), source.updatedAt].join("\t"),
+          type: "note",
+          requestId: randomUUID(),
+        },
+        f.owner,
+      )
+    ).state,
+  ).toBe("published");
+  const plan = () => f.service.plan_conversations({ sources: [source] }, f.owner);
+  const covered = { ...source, through, requestId: result.requestId };
+  expect(await plan()).toEqual({ pending: [], covered: [covered] });
+  expect(await f.service.finish_conversation(input, f.owner)).toEqual({
+    ...result,
+    alreadyPublished: true,
+  });
+  expect(await plan()).toEqual({ pending: [], covered: [covered] });
+});
+
+it("keeps progress that is newer than a timed skip note in the same checkpoint", async () => {
+  const f = await fixture();
+  const sessionKey = "agent:main:legacy";
+  const through = 1_800_000_000_000;
+  const skipped = new Date(through - 60_000).toISOString();
+  const saved = await f.service.save_page(
+    {
+      title: checkpointTitle,
+      body: `${sessionKey}\t${new Date(through).toISOString()}\n- ${sessionKey} — ${skipped} (skipped)\n`,
+      type: "note",
+      requestId: randomUUID(),
+    },
+    f.owner,
+  );
+  expect(saved.state).toBe("published");
+  expect(
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner),
+  ).toMatchObject({ pending: [], covered: [{ sessionKey, through }] });
+});
+
+it("refuses a case-variant root checkpoint in planning and finishing", async () => {
+  const f = await fixture();
+  const sessionKey = "agent:main:legacy";
+  const through = 1_800_000_000_000;
+  expect(
+    (
+      await f.service.save_page(
+        {
+          title: "Knowledge scribe checkpoint · Learn from Conversations",
+          body: `${sessionKey}\t${new Date(through).toISOString()}`,
+          type: "note",
+          requestId: randomUUID(),
+        },
+        f.owner,
+      )
+    ).state,
+  ).toBe("published");
+  const error = "The conversation checkpoint does not resolve to one exact note.";
+  await expect(
+    f.service.plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner),
+  ).rejects.toThrow(error);
+  await expect(
+    f.service.finish_conversation({ sessionKey, through: through + 1, lessons: [] }, f.owner),
+  ).rejects.toThrow(error);
+});
 
 it("asks for the source capitalization when a quoted passage starts mid-sentence", async () => {
   const f = await fixture();
