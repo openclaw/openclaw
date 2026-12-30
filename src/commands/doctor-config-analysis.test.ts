@@ -469,6 +469,20 @@ describe("origin warnings", () => {
     expect(await collectWarnings({ channels: { qqbot: { enabled: true, accounts } } })).toEqual([]);
   });
 
+  it.each([
+    [{ groupPolicy: "allowlist" }, true],
+    [{ groupPolicy: "allowlist", groupAllowFrom: ["qqbot:m1"] }, true],
+    [{ groupPolicy: "allowlist", groupAllowFrom: ["M1", "GROUP1"] }, false],
+    [{ groupPolicy: "allowlist", groupAllowFrom: ["*"] }, false],
+    [{ groupPolicy: "disabled" }, false],
+    [{}, false],
+  ])("notes QQBot accounts that answer in no group: %j", async (groups, noted) => {
+    const qqbot = { appId: "app-1", allowFrom: ["M1"], ...groups };
+    expect(await collectWarnings({ channels: { qqbot } })).toEqual(
+      noted ? [expect.stringContaining("The bot answers in no group")] : [],
+    );
+  });
+
   it("notes QQBot accounts whose allowFrom names no one", async () => {
     const locked = "openclaw:approval-disabled";
     const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };

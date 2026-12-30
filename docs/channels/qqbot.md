@@ -166,16 +166,21 @@ Notes:
 
 ### Access policy
 
-- `allowFrom` / `groupAllowFrom` gate who can chat with the bot in C2C /
-  group contexts. `dmPolicy` / `groupPolicy` (`open` | `allowlist` | `disabled`)
-  control the enforcement mode. `dmPolicy` defaults to `allowlist` once
-  `allowFrom` has a concrete (non-wildcard) entry, otherwise `open`.
-  `groupPolicy` defaults to `allowlist` once either `groupAllowFrom` or
-  `allowFrom` has a concrete entry, otherwise `open`.
+- `allowFrom` lists the people who can message the bot directly. `dmPolicy`
+  (`open` | `allowlist` | `disabled`) controls whether the list applies.
+- `groupAllowFrom` lists the groups where the bot answers, by group OpenID.
+  Everyone in an allowed group can use the bot; you can't limit a group to
+  certain people. `groupPolicy` (`open` | `allowlist` | `disabled`) controls
+  whether the list applies. Without `groupPolicy`, the list applies once it has
+  an entry; without any entry, the bot answers in every group.
+- In older versions, `groupAllowFrom` listed people. `openclaw doctor --fix`
+  keeps groups open if everyone could use the bot there. If only certain people
+  could, it sets `groupPolicy: "allowlist"`, and the bot answers in a group once
+  you add that group's OpenID.
 - `contextVisibility` controls whose quoted messages the agent sees: `"all"`
   (default), `"allowlist"`, or `"allowlist_quote"`. See [Groups](/channels/groups#context-visibility-and-allowlists).
 - "Auth: allowlist" slash commands require an explicit non-wildcard entry in
-  `allowFrom` (or `groupAllowFrom` for group invocations) regardless of
+  `allowFrom`, also in groups, regardless of
   `dmPolicy` / `groupPolicy` — see [Slash commands](#slash-commands).
 
 ### Multi-account setup
@@ -234,7 +239,7 @@ group, then mention it or configure the group to run without a mention.
   channels: {
     qqbot: {
       groupPolicy: "allowlist",
-      groupAllowFrom: ["member_openid"],
+      groupAllowFrom: ["GROUP_OPENID"],
       groups: {
         "*": {
           requireMention: true,
@@ -361,24 +366,23 @@ Each bot has its own set of user OpenIDs. An OpenID received by Bot A **cannot**
 
 ## Slash commands
 
-| Command              | Auth      | Scope        | Description                                                                    |
-| -------------------- | --------- | ------------ | ------------------------------------------------------------------------------ |
-| `/bot-ping`          | —         | any          | Latency test                                                                   |
-| `/bot-help`          | —         | any          | List all commands                                                              |
-| `/bot-me`            | —         | private only | Show the sender's QQ user ID (openid) for `allowFrom` / `groupAllowFrom` setup |
-| `/bot-version`       | —         | private only | Show the OpenClaw framework version and plugin version                         |
-| `/bot-upgrade`       | —         | private only | Show the QQBot upgrade guide link                                              |
-| `/bot-approve`       | allowlist | private only | Manage command-execution approval config (on / off / always / reset / status)  |
-| `/bot-logs`          | allowlist | private only | Export recent gateway logs as a file                                           |
-| `/bot-clear-storage` | allowlist | private only | Delete cached downloads under the QQBot media directory                        |
-| `/bot-streaming`     | allowlist | private only | Toggle C2C streaming replies                                                   |
-| `/bot-group-allways` | allowlist | private only | Toggle the default group activation mode (mention-required vs. always-on)      |
+| Command              | Auth      | Scope        | Description                                                                   |
+| -------------------- | --------- | ------------ | ----------------------------------------------------------------------------- |
+| `/bot-ping`          | —         | any          | Latency test                                                                  |
+| `/bot-help`          | —         | any          | List all commands                                                             |
+| `/bot-me`            | —         | private only | Show the sender's QQ user ID (openid) for `allowFrom` setup                   |
+| `/bot-version`       | —         | private only | Show the OpenClaw framework version and plugin version                        |
+| `/bot-upgrade`       | —         | private only | Show the QQBot upgrade guide link                                             |
+| `/bot-approve`       | allowlist | private only | Manage command-execution approval config (on / off / always / reset / status) |
+| `/bot-logs`          | allowlist | private only | Export recent gateway logs as a file                                          |
+| `/bot-clear-storage` | allowlist | private only | Delete cached downloads under the QQBot media directory                       |
+| `/bot-streaming`     | allowlist | private only | Toggle C2C streaming replies                                                  |
+| `/bot-group-allways` | allowlist | private only | Toggle the default group activation mode (mention-required vs. always-on)     |
 
 Append `?` to any command for usage help (for example `/bot-upgrade ?`).
 
 "Auth: allowlist" commands additionally require the sender's openid in an
-explicit non-wildcard `allowFrom` list (`groupAllowFrom` takes precedence for
-group-issued commands, falling back to `allowFrom`). A wildcard
+explicit non-wildcard `allowFrom` list, also in groups. A wildcard
 `allowFrom: ["*"]` permits chat but not these commands.
 
 Native exec approvals are enabled by default, and approval buttons follow the same

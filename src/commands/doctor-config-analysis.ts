@@ -323,6 +323,14 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
       const text = `These people can use the QQBot admin commands, including approvals, although commands.allowFrom doesn't name them: ${extra.join(", ")}. To stop that, remove them from ${entryPath}.allowFrom, and if that leaves no one, put "openclaw:approval-disabled" there instead. They can still chat where dmPolicy or groupPolicy is "open".`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
+    const groups = normalizeLegacyAllowFrom(entry.groupAllowFrom);
+    if (
+      entry.groupPolicy === "allowlist" &&
+      groups.every((id) => id !== "*" && people.includes(id))
+    ) {
+      const text = `The bot answers in no group, because ${entryPath}.groupAllowFrom doesn't name one. QQBot 2 expects group OpenIDs there, not people. To allow a group, add its group OpenID; everyone in that group can then use the bot. To keep groups off, set ${entryPath}.groupPolicy to "disabled".`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
     const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
     if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
       const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${operators && !moved ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
