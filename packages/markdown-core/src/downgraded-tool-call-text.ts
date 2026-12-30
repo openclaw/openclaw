@@ -152,6 +152,9 @@ function resultEnd(input: string, headerEnd: number, end: number): number {
   if (after === null) {
     return end;
   }
+  if (after > 0 && /^\s*<\s*final(?:\s|>)/i.test(rest.slice(after))) {
+    return headerEnd + after;
+  }
   const next = rest.slice(after).search(NEXT_TOOL_HEADER);
   return next < 0 ? end : headerEnd + after + next;
 }

@@ -7,7 +7,10 @@ import {
   type FenceScanState,
 } from "./fences.js";
 import { findFinalTagMatches } from "./final-tags.js";
+import { createInlineReplyTagReader, matchDeliveryAudioDirectiveEnd } from "./inline-reply-tags.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
+import { TOOL_CALL_QUICK_RE } from "./tool-call-xml-transform.js";
+import { parseXmlTagAt } from "./xml-tag-at.js";
 
 function isPotentialTrailingFinalTagFragment(fragment: string): boolean {
   if (!fragment.startsWith("<") || fragment.includes(">")) {
@@ -161,6 +164,66 @@ function replyBlockSeparators(
   return separators;
 }
 
+function joinSplitControls(
+  parts: readonly string[],
+  separators: readonly string[],
+): readonly string[] {
+  if (parts.length < 2 || !parts.some((part) => /[<[]/.test(part))) {
+    return parts;
+  }
+  const text = parts.join("");
+  const reply = createInlineReplyTagReader(text);
+  let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
+  let adjusted: string[] | undefined;
+  let index = 0;
+  let boundary = parts[0]?.length ?? 0;
+  let padding = 0;
+  for (const match of text.matchAll(
+    /<|\[\[|\[\s*\/?\s*TOOL_(?:CALL|RESULT)\s*\]|\[Tool Call:[^\]]*\]/gi,
+  )) {
+    const start = match.index;
+    let end: number | undefined;
+    if (match[0] === "<") {
+      const tag = parseXmlTagAt(text, start);
+      if (
+        !tag ||
+        tag.isTruncated ||
+        !TOOL_CALL_QUICK_RE.test(text.slice(start, tag.contentStart))
+      ) {
+        continue;
+      }
+      end = tag.end;
+    } else if (match[0] === "[[") {
+      end = matchDeliveryAudioDirectiveEnd(text, start) ?? reply(start)?.end;
+    } else {
+      end = start + match[0].length;
+    }
+    if (end === undefined) {
+      continue;
+    }
+    while (boundary <= start && index + 1 < parts.length) {
+      index++;
+      padding += separators[index]?.length ?? 0;
+      boundary += parts[index]?.length ?? 0;
+    }
+    if (boundary >= end) {
+      continue;
+    }
+    code ??= buildCodeSpanIndex(parts.map((part, i) => (separators[i] ?? "") + part).join(""));
+    if (code.isInside(start + padding)) {
+      continue;
+    }
+    adjusted ??= separators.slice();
+    while (boundary < end && index + 1 < parts.length) {
+      index++;
+      padding += separators[index]?.length ?? 0;
+      adjusted[index] = "";
+      boundary += parts[index]?.length ?? 0;
+    }
+  }
+  return adjusted ? mergeReplyFragments(parts, adjusted) : parts;
+}
+
 function separateFinalFence(
   parts: readonly string[],
   separators: readonly string[],
@@ -219,10 +282,14 @@ export function assembleReplyBlocks(
   if (source !== parts) {
     separators = replyBlockSeparators(source, remainingFromLast);
   }
-  const blocks = source.some((part) => part.includes("["))
-    ? stripBlockToolResults(source, separators)
-    : source;
-  if (blocks !== source) {
+  const joined = joinSplitControls(source, separators);
+  if (joined !== source) {
+    separators = replyBlockSeparators(joined, remainingFromLast);
+  }
+  const blocks = joined.some((part) => part.includes("["))
+    ? stripBlockToolResults(joined, separators)
+    : joined;
+  if (blocks !== joined) {
     separators = replyBlockSeparators(blocks, remainingFromLast);
   }
   return mergeReplyFragments(blocks, separators);

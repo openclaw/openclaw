@@ -1354,6 +1354,26 @@ it.each<{
   { text: "<final></final>", recover: true, delivered: [answer] },
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
+  ...[
+    '<tool_call>{"query":"internal output"}</tool_call>',
+    '[TOOL_RESULT] {"output":"internal output"} [/TOOL_RESULT]',
+    "[[reply_to_current]]",
+    "[[reply_to:42]]",
+    "[[audio_as_voice]]",
+  ].flatMap((marker) =>
+    splitAtEveryBoundary(marker).map(([left, right]) => ({
+      text: [left, right + " NO_REPLY"],
+      enforce: false,
+      recover: false,
+      delivered: [],
+    })),
+  ),
+  {
+    text: ["~~~xml\n<tool_", "call>{}</tool_call>\n~~~"],
+    enforce: false,
+    recover: false,
+    delivered: ["~~~xml\n<tool_\ncall>{}</tool_call>\n~~~"],
+  },
   ...["NO_REPLY", "Counter B."].map((reply) => ({
     text: ['[Tool Result for ID lookup]\n{"output":"prefix\\', '"internal output"}', reply],
     enforce: false,
@@ -1575,6 +1595,7 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    '[Tool Result for ID lookup]\n{"output":"<final>internal output</final>"}\n<final>Counter B.</final>',
     "<think>Checking.\nTool result: couldn't open file</think>\n<final>Counter B.</final>",
     "[TOOL_RESULT] output: couldn't read the file [/TOOL_RESULT]\n<final>Counter B.</final>",
     "Tool result: <output><think></output>\n<final>Counter B.</final>",
