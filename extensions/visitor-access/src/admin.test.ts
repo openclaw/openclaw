@@ -3,7 +3,7 @@ import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-r
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import { registerVisitorAdmin } from "./admin.js";
-import { visitorErrorText } from "./errors.js";
+import { VisitorAccessError, visitorErrorText } from "./errors.js";
 import { visitorRuntimeStore } from "./runtime.js";
 import { DAY_MS, NOW, useVisitorFixtures, visitorFixture } from "./visitors.test-support.js";
 
@@ -80,6 +80,52 @@ it("keeps management behind live admin authority and refuses broader selectors",
     { code: "UNAVAILABLE" },
   ]);
   expect(fixture.authorize(["a@example.test"])).toBeUndefined();
+});
+
+it("certifies rejection only before any invitation effect", async () => {
+  const { fixture, call } = setup();
+  fixture.resolveGitHubAccount.mockResolvedValueOnce({
+    error: { statusCode: 404, message: "Not found", credentialConfigured: false },
+  });
+  const rejected = await call("invite", { github: "missing", days: 7, note: "Keep this note" });
+  expect(rejected).toMatchObject([
+    false,
+    undefined,
+    {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("was not found"),
+      details: { mutationAccepted: false },
+    },
+  ]);
+  expect(fixture.grants.size).toBe(0);
+  expect(fixture.fetcher).not.toHaveBeenCalled();
+  fixture.resolveGitHubAccount.mockRejectedValueOnce(new Error("Internal lookup detail"));
+  expect(await call("invite", { github: "sample", days: 7 })).toEqual([
+    false,
+    undefined,
+    {
+      code: "UNAVAILABLE",
+      message:
+        "Visitor access operation failed. Check gateway health and retry; use visitor_list to inspect drift.",
+      details: { mutationAccepted: false },
+    },
+  ]);
+  expect(fixture.grants.size).toBe(0);
+  expect(fixture.fetcher).not.toHaveBeenCalled();
+  fixture.cloudflare.beforeWrite = async () => {
+    throw new VisitorAccessError("GitHub login missing was not found. Check the login and retry.");
+  };
+  const partial = await call("invite", { github: "sample", days: 7 });
+  expect(partial).toEqual([
+    false,
+    undefined,
+    {
+      code: "INVALID_REQUEST",
+      message:
+        "Cloudflare request failed; check connectivity and retry. Policy state may need reconciliation.",
+    },
+  ]);
+  expect(fixture.grants.has("github:42")).toBe(true);
 });
 
 it("preserves the existing access description for visitor tools", async () => {

@@ -2,7 +2,7 @@ import { getGatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-reques
 import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
 import type { VisitorAccessConfig } from "./config.js";
-import { VisitorAccessError } from "./errors.js";
+import { VisitorAccessError, VisitorMutationRejected } from "./errors.js";
 import { visitorRuntimeStore, type VisitorRuntime } from "./runtime.js";
 import { grantIdSchema } from "./visitor-input.js";
 import type { VisitorInventoryDetails } from "./visitor-list.js";
@@ -73,9 +73,12 @@ export function registerVisitorAdmin(
             respond(true, details);
           }
         } catch (error) {
+          const rejected = error instanceof VisitorMutationRejected;
+          const cause = rejected ? error.cause : error;
           respond(false, undefined, {
-            code: error instanceof VisitorAccessError ? "INVALID_REQUEST" : "UNAVAILABLE",
+            code: cause instanceof VisitorAccessError ? "INVALID_REQUEST" : "UNAVAILABLE",
             message: runtime.errorText(error),
+            ...(rejected ? { details: { mutationAccepted: false } } : {}),
           });
         }
       },

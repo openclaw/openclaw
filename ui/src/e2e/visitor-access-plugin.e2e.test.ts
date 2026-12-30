@@ -72,6 +72,155 @@ suite.define(() => {
       expect(await gateway.getRequests(list)).toHaveLength(0);
     });
   });
+  it("retains editable invite fields only for a certified pre-write rejection", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const gateway = await installNativePluginMockGateway(page, {
+        ...scenario,
+        operatorScopes: ["operator.admin"],
+        methodResponses: {
+          [list]: { ...inventory, counts: { ...inventory.counts, recorded: 0 }, grants: [] },
+          [invite]: { ...invitation, outcome: "invited" },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
+      const surface = page.locator(".visitor-admin");
+      const button = (name: string) => surface.getByRole("button", { name, exact: true });
+      await button("Invite visitor").click();
+      await surface.getByLabel("Invite by").selectOption("github");
+      await surface.getByLabel("GitHub login").fill("missing");
+      await surface.getByLabel("Days from now").fill("7");
+      await surface.getByLabel("Note for the visitor").fill("Keep this note");
+      const rejection = await gateway.deferNext(invite);
+      await button("Create invitation").click();
+      await gateway.waitForRequest(invite, { after: rejection });
+      const message = "GitHub login missing was not found. Check the login and retry.";
+      await gateway.rejectDeferred(invite, {
+        code: "INVALID_REQUEST",
+        message,
+        details: { mutationAccepted: false },
+      });
+      await surface.getByRole("alert").getByText(message, { exact: true }).waitFor();
+      expect(await button("Create invitation").isEnabled()).toBe(true);
+      expect(await surface.getByLabel("Days from now").inputValue()).toBe("7");
+      expect(await surface.getByLabel("Note for the visitor").inputValue()).toBe("Keep this note");
+      await surface.getByLabel("GitHub login").fill("river");
+      await gateway.setMethodResponse(list, inventory);
+      await button("Create invitation").click();
+      await surface.getByText("Invitation ready", { exact: true }).waitFor();
+      const requests = await gateway.getRequests(invite);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]?.params).toEqual({ github: "river", days: 7, note: "Keep this note" });
+      await button("Invite visitor").click();
+      await surface.getByLabel("Sign-in email").fill("other@example.test");
+      const uncertain = await gateway.deferNext(invite);
+      await button("Create invitation").click();
+      await gateway.waitForRequest(invite, { after: uncertain });
+      await gateway.rejectDeferred(invite, { code: "INVALID_REQUEST", message });
+      await surface
+        .getByRole("alert")
+        .getByText(/outcome could not be confirmed/)
+        .waitFor();
+      expect(await button("Create invitation").isDisabled()).toBe(true);
+    });
+  });
+  it("recovers a later-page grant without re-locking successful pagination", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const secondCursor = "v1:" + "a".repeat(64) + ":1";
+      const thirdCursor = "v1:" + "a".repeat(64) + ":2";
+      const first = {
+        ...inventory.grants[0],
+        grantId: "128c0384-bab6-45f5-a2e6-80a0e9179d06",
+        githubAccountId: 41,
+      };
+      const third = {
+        ...inventory.grants[0],
+        grantId: "827ed0b1-63b5-411b-b97c-4db201833d58",
+        githubAccountId: 43,
+      };
+      const firstPage = {
+        ...inventory,
+        counts: { ...inventory.counts, recorded: 3 },
+        grants: [first],
+        nextCursor: secondCursor,
+        omitted: 2,
+      };
+      const secondPage = {
+        ...firstPage,
+        grants: [inventory.grants[0]],
+        nextCursor: thirdCursor,
+        omitted: 1,
+      };
+      const thirdPage = { ...firstPage, grants: [third], nextCursor: null, omitted: 0 };
+      const gateway = await installNativePluginMockGateway(page, {
+        ...scenario,
+        operatorScopes: ["operator.admin"],
+        methodResponses: { [list]: firstPage, [renew]: { ...invitation, outcome: "renewed" } },
+      });
+      await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
+      const surface = page.locator(".visitor-admin");
+      const button = (name: string) => surface.getByRole("button", { name, exact: true });
+      const row = surface.getByRole("article").filter({ hasText: "GitHub account 42" });
+      await gateway.setMethodResponse(list, secondPage);
+      await button("Show more (2 remaining)").click();
+      await row.getByRole("button", { name: "Renew", exact: true }).click();
+      const deferred = await gateway.deferNext(renew);
+      await button("Confirm renewal").click();
+      await gateway.waitForRequest(renew, { after: deferred });
+      await gateway.setMethodResponse(list, firstPage);
+      await reconnectMockGateway(page, gateway);
+      await surface
+        .getByRole("alert")
+        .getByText(/outcome could not be confirmed/)
+        .waitFor();
+      await button("Review visitor list").click();
+      await surface.getByRole("dialog").waitFor({ state: "hidden" });
+      await button("Show more (2 remaining)").waitFor();
+      await expect.poll(() => button("Refresh").isEnabled()).toBe(true);
+      expect(await button("Invite visitor").isDisabled()).toBe(true);
+      expect(await row.count()).toBe(0);
+      await gateway.setMethodResponse(list, {
+        ...secondPage,
+        grants: [{ ...inventory.grants[0], expiresAt: null }],
+      });
+      await button("Show more (2 remaining)").click();
+      await row.getByText("No expiry", { exact: true }).waitFor();
+      await expect
+        .poll(() => row.getByRole("button", { name: "Renew", exact: true }).isEnabled())
+        .toBe(true);
+      await gateway.setMethodResponse(list, thirdPage);
+      await button("Show more (1 remaining)").click();
+      await surface
+        .getByRole("article")
+        .getByText(/GitHub account 43/)
+        .waitFor();
+      await expect
+        .poll(() => row.getByRole("button", { name: "Renew", exact: true }).isEnabled())
+        .toBe(true);
+      expect(await gateway.getRequests(renew)).toHaveLength(1);
+      await gateway.setMethodResponse(list, {
+        ...firstPage,
+        counts: { ...firstPage.counts, recorded: 2 },
+        nextCursor: "v1:" + "b".repeat(64) + ":1",
+        omitted: 1,
+      });
+      await button("Refresh").click();
+      await button("Show more (1 remaining)").waitFor();
+      await expect.poll(() => button("Refresh").isEnabled()).toBe(true);
+      expect(await button("Invite visitor").isDisabled()).toBe(true);
+      await gateway.setMethodResponse(list, {
+        ...thirdPage,
+        counts: { ...thirdPage.counts, recorded: 2 },
+      });
+      await button("Show more (1 remaining)").click();
+      await surface
+        .getByRole("article")
+        .getByText(/GitHub account 43/)
+        .waitFor();
+      await expect.poll(() => button("Invite visitor").isEnabled()).toBe(true);
+      expect(await row.count()).toBe(0);
+      expect(await gateway.getRequests(renew)).toHaveLength(1);
+    });
+  });
   it("keeps an interrupted renewal unresolved until the refreshed grant is reviewed", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await installNativePluginMockGateway(page, {

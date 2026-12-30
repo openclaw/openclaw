@@ -12,6 +12,11 @@ import "./control-ui.css";
 
 type Grant = VisitorInventory["grants"][number];
 type Intent = { action: "invite" } | { action: "renew" | "revoke"; grant: Grant };
+type Recovery = {
+  message: string;
+  grantId?: string;
+  phase: "refresh" | "locate" | "ready";
+};
 type Cancellation = {
   outcome: VisitorRevokeDetails["outcome"];
   stop: VisitorRevokeDetails["stop"]["status"];
@@ -32,6 +37,19 @@ function grantLabel(grant: Grant) {
     .join(" · ");
 }
 
+function isRejectedMutation(error: unknown) {
+  if (!(error instanceof Error) || !("details" in error)) {
+    return false;
+  }
+  const details = error.details;
+  return (
+    details !== null &&
+    typeof details === "object" &&
+    "mutationAccepted" in details &&
+    details.mutationAccepted === false
+  );
+}
+
 function available(host: ControlUiHost) {
   return !host.signal.aborted && host.connection.canAdmin;
 }
@@ -41,9 +59,17 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
   const [busy, setBusy] = createSignal(true);
   const disabled = () => busy() || !props.connected;
   const [failure, setFailure] = createSignal("");
-  const [writeFailure, setWriteFailure] = createSignal("");
-  const [refreshRequired, setRefreshRequired] = createSignal(false);
-  const actionsDisabled = () => disabled() || refreshRequired();
+  const [recovery, setRecovery] = createSignal<Recovery>();
+  const writeFailure = () => {
+    const current = recovery();
+    return current
+      ? current.message +
+          (current.phase === "locate"
+            ? " Use Show more to inspect the affected invitation or finish the inventory."
+            : "")
+      : "";
+  };
+  const actionsDisabled = () => disabled() || Boolean(recovery() && recovery()?.phase !== "ready");
   const [notice, setNotice] = createSignal("");
   const [invitation, setInvitation] = createSignal<VisitorInviteDetails>();
   const [intent, setIntent] = createSignal<Intent>();
@@ -53,14 +79,19 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
   let pending = false;
 
   async function load(cursor?: string) {
-    if (!props.current() || !props.host.connection.connected || pending) {
+    if (
+      !props.current() ||
+      !props.host.connection.connected ||
+      pending ||
+      (cursor && recovery()?.phase === "refresh")
+    ) {
       return;
     }
     pending = true;
     setBusy(true);
     setFailure("");
-    if (writeFailure()) {
-      setRefreshRequired(true);
+    if (!cursor) {
+      setRecovery((current) => current && { ...current, phase: "refresh" });
     }
     try {
       const page = await props.host.request<VisitorInventory>(
@@ -79,9 +110,13 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
             }
           : page,
       );
-      if (!cursor) {
-        setRefreshRequired(false);
-      }
+      setRecovery((current) => {
+        if (!current || (cursor && current.phase === "ready")) {
+          return current;
+        }
+        const found = current.grantId && page.grants.some((row) => row.grantId === current.grantId);
+        return { ...current, phase: found || !page.nextCursor ? "ready" : "locate" };
+      });
     } catch (error) {
       if (props.current()) {
         setFailure("Could not load visitors. Refresh to try again. " + describe(error));
@@ -106,7 +141,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
     setGithub(false);
     setForever(false);
     setFailure("");
-    setWriteFailure("");
+    setRecovery(undefined);
   }
 
   async function submit(form: HTMLFormElement) {
@@ -163,11 +198,23 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
       await load();
     } catch (error) {
       if (props.current()) {
-        setRefreshRequired(true);
-        setWriteFailure(
-          "The operation outcome could not be confirmed. Review the visitor list before trying again. " +
-            describe(error),
-        );
+        if (isRejectedMutation(error)) {
+          setFailure(describe(error));
+        } else {
+          const label =
+            selected.action === "invite"
+              ? String(data.get("identity")).trim()
+              : grantLabel(selected.grant);
+          setRecovery({
+            message:
+              "The operation outcome could not be confirmed for " +
+              label +
+              ". Review the visitor list before trying again. " +
+              describe(error),
+            ...(selected.action === "invite" ? {} : { grantId: selected.grant.grantId }),
+            phase: "refresh",
+          });
+        }
       }
     } finally {
       pending = false;
@@ -339,7 +386,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
               </For>
               <Show when={page().nextCursor}>
                 <button
-                  disabled={disabled()}
+                  disabled={disabled() || recovery()?.phase === "refresh"}
                   onClick={() => void load(page().nextCursor ?? undefined)}
                 >
                   Show more ({page().omitted} remaining)

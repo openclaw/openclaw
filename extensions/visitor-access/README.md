@@ -122,9 +122,13 @@ alone does not prove this invitation was used; no first-sign-in time is recorded
 **Revoke** ends just the selected invitation, not other grants or staff access.
 Both actions require confirmation. If an operation is interrupted, its warning
 survives reconnect and refresh. Choose **Review visitor list**, inspect the
-current grant, and only then open a new action if needed. If the refresh fails,
-mutation actions stay disabled until **Refresh** successfully loads the list.
-The administrator page does not change designated-owner tool access.
+current grant, and only then open a new action if needed. If it is on a later
+page, continue with **Show more** until that grant is visible or the inventory
+is complete. Failed reads keep the unresolved recovery state; successful later
+pages do not lock an already recovered grant again. A confirmed pre-write
+rejection, such as a missing GitHub login, keeps the form editable with its
+chosen duration and note. The administrator page does not change designated-owner
+tool access.
 
 ## Invite, inspect, and revoke visitors
 

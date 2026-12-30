@@ -9,7 +9,7 @@ import type {
 import type { ReadVisitorGatewayAccess } from "./access.js";
 import { visitorTargetKey, type VisitorTarget, type VisitorPolicyClient } from "./cloudflare.js";
 import type { VisitorAccessConfig } from "./config.js";
-import { VisitorAccessError } from "./errors.js";
+import { VisitorAccessError, VisitorMutationRejected } from "./errors.js";
 import {
   compareAndSetGrantOnboarding,
   invitationMetadata,
@@ -392,101 +392,110 @@ export class VisitorAccessService {
     { includeSignInStatus = true } = {},
   ): Promise<{ text: string; details: VisitorInviteDetails }> {
     return this.serialize(async () => {
-      const store = this.actionStore(assertCurrent);
-      const input =
-        operation === "renew"
-          ? parseVisitorInput(renewalSchema, raw)
-          : parseVisitorInput(inviteSchema, raw);
-      if (input.forever && input.days !== undefined) {
-        throw new VisitorAccessError("Choose days or forever: true, not both.");
-      }
-      const days = input.days ?? this.readLimits().defaultTtlDays;
-      let expiresAt: number | null = null;
-      if (!input.forever) {
-        if (!days) {
-          throw new VisitorAccessError(
-            "No default duration is configured. Pass days or explicitly pass forever: true.",
-          );
+      let mutationStarted = false;
+      try {
+        const store = this.actionStore(assertCurrent);
+        const input =
+          operation === "renew"
+            ? parseVisitorInput(renewalSchema, raw)
+            : parseVisitorInput(inviteSchema, raw);
+        if (input.forever && input.days !== undefined) {
+          throw new VisitorAccessError("Choose days or forever: true, not both.");
         }
-        expiresAt = Date.now() + days * DAY_MS;
-      }
-      const { target, githubLogin: resolvedLogin } =
-        "grantId" in input
-          ? await this.renewalTarget(store, input.grantId)
-          : await this.resolveTarget(input);
-      if (typeof target === "number") {
-        this.policy.assertGithubConfigured();
-      }
-      const key = visitorTargetKey(target);
-      const previous = await store.lookup(key);
-      const now = Date.now();
-      const githubLogin = resolvedLogin ?? previous?.githubLogin;
-      const provenance = invitedVia?.slice(0, 256) ?? previous?.invitedVia;
-      const grant: VisitorGrant = {
-        ...(typeof target === "string" ? { email: target } : { githubAccountId: target }),
-        ...(githubLogin ? { githubLogin } : {}),
-        ...(provenance ? { invitedVia: provenance } : {}),
-        ...invitationMetadata(previous, { invitedBy, note: input.note }, now),
-        createdAt: previous?.createdAt ?? now,
-        expiresAt,
-      };
-      const accountSeats = await this.policy.readAccountSeats(assertCurrent);
-      let gatewayAccess = "";
-      let invitationLogin = resolvedLogin;
-      await this.policy.update(async (targets) => {
-        const entries = await store.entries();
-        const known = new Set([
-          ...targets.map(visitorTargetKey),
-          ...entries.map((entry) => entry.key),
-        ]);
-        const { maxVisitors } = this.readLimits();
-        if (!known.has(key) && known.size >= maxVisitors) {
-          throw new VisitorAccessError(
-            `Visitor limit (${maxVisitors}) reached. Revoke an existing visitor before inviting another.`,
-          );
+        const days = input.days ?? this.readLimits().defaultTtlDays;
+        let expiresAt: number | null = null;
+        if (!input.forever) {
+          if (!days) {
+            throw new VisitorAccessError(
+              "No default duration is configured. Pass days or explicitly pass forever: true.",
+            );
+          }
+          expiresAt = Date.now() + days * DAY_MS;
         }
-        const access = await this.readAccess(typeof target === "number" ? [target] : []);
-        access.assertInvitable(target);
-        gatewayAccess = access.describe(target, { includeSignInStatus });
-        if (operation === "renew" && typeof target === "number") {
-          invitationLogin = access.githubLogin(target);
+        const { target, githubLogin: resolvedLogin } =
+          "grantId" in input
+            ? await this.renewalTarget(store, input.grantId)
+            : await this.resolveTarget(input);
+        if (typeof target === "number") {
+          this.policy.assertGithubConfigured();
         }
-        if (!previous) {
-          await this.registerGrant({ ...grant, expiresAt: now }, store);
+        const key = visitorTargetKey(target);
+        const previous = await store.lookup(key);
+        const now = Date.now();
+        const githubLogin = resolvedLogin ?? previous?.githubLogin;
+        const provenance = invitedVia?.slice(0, 256) ?? previous?.invitedVia;
+        const grant: VisitorGrant = {
+          ...(typeof target === "string" ? { email: target } : { githubAccountId: target }),
+          ...(githubLogin ? { githubLogin } : {}),
+          ...(provenance ? { invitedVia: provenance } : {}),
+          ...invitationMetadata(previous, { invitedBy, note: input.note }, now),
+          createdAt: previous?.createdAt ?? now,
+          expiresAt,
+        };
+        const accountSeats = await this.policy.readAccountSeats(assertCurrent);
+        let gatewayAccess = "";
+        let invitationLogin = resolvedLogin;
+        await this.policy.update(async (targets) => {
+          const entries = await store.entries();
+          const known = new Set([
+            ...targets.map(visitorTargetKey),
+            ...entries.map((entry) => entry.key),
+          ]);
+          const { maxVisitors } = this.readLimits();
+          if (!known.has(key) && known.size >= maxVisitors) {
+            throw new VisitorAccessError(
+              `Visitor limit (${maxVisitors}) reached. Revoke an existing visitor before inviting another.`,
+            );
+          }
+          const access = await this.readAccess(typeof target === "number" ? [target] : []);
+          access.assertInvitable(target);
+          gatewayAccess = access.describe(target, { includeSignInStatus });
+          if (operation === "renew" && typeof target === "number") {
+            invitationLogin = access.githubLogin(target);
+          }
+          mutationStarted = true;
+          if (!previous) {
+            await this.registerGrant({ ...grant, expiresAt: now }, store);
+          }
+          return [...new Set([...targets, target])];
+        }, assertCurrent);
+        const continuous =
+          previous &&
+          grantIdSchema.safeParse(previous.grantId).success &&
+          (previous.expiresAt === null || previous.expiresAt > Date.now());
+        const grantId = continuous ? grantIdSchema.parse(previous.grantId) : randomUUID();
+        grant.grantId = grantId;
+        if (!continuous) {
+          grant.onboarding = { state: "pending", updatedAt: now };
         }
-        return [...new Set([...targets, target])];
-      }, assertCurrent);
-      const continuous =
-        previous &&
-        grantIdSchema.safeParse(previous.grantId).success &&
-        (previous.expiresAt === null || previous.expiresAt > Date.now());
-      const grantId = continuous ? grantIdSchema.parse(previous.grantId) : randomUUID();
-      grant.grantId = grantId;
-      if (!continuous) {
-        grant.onboarding = { state: "pending", updatedAt: now };
+        await this.registerGrant(
+          grant,
+          continuous
+            ? this.actionStore(() => {
+                assertCurrent();
+                if (previous.expiresAt !== null && previous.expiresAt <= Date.now()) {
+                  throw new VisitorAccessError(
+                    "The previous visitor grant expired before renewal was recorded. Check the grant and invite again.",
+                  );
+                }
+              })
+            : store,
+        );
+        return visitorInviteResult({
+          accountSeats,
+          renewed: previous !== undefined,
+          target,
+          grant: { ...grant, grantId, githubLogin: invitationLogin },
+          gatewayAccess,
+          signInUrl,
+          noteSupplied: input.note !== undefined,
+        });
+      } catch (error) {
+        if (!mutationStarted) {
+          throw new VisitorMutationRejected(error);
+        }
+        throw error;
       }
-      await this.registerGrant(
-        grant,
-        continuous
-          ? this.actionStore(() => {
-              assertCurrent();
-              if (previous.expiresAt !== null && previous.expiresAt <= Date.now()) {
-                throw new VisitorAccessError(
-                  "The previous visitor grant expired before renewal was recorded. Check the grant and invite again.",
-                );
-              }
-            })
-          : store,
-      );
-      return visitorInviteResult({
-        accountSeats,
-        renewed: previous !== undefined,
-        target,
-        grant: { ...grant, grantId, githubLogin: invitationLogin },
-        gatewayAccess,
-        signInUrl,
-        noteSupplied: input.note !== undefined,
-      });
     }, assertCurrent);
   }
 
