@@ -85,6 +85,7 @@ export type StartupStateSchemaReader = () =>
   | undefined;
 
 export type OpenClawDatabasePreflightOptions = {
+  schemaInventoryOnly?: true;
   takeStateSchemaReader?: StartupStateSchemaReader;
   env: NodeJS.ProcessEnv;
   onAgentDatabaseChecked?: (candidates: number) => Promise<void>;

@@ -112,6 +112,7 @@ export function recordAgentDatabaseRecoveryInspection(
 }
 
 export function collectAgentDatabasePreflightTargets(options: {
+  schemaInventoryOnly?: true;
   env: NodeJS.ProcessEnv;
   registeredDatabases: readonly AgentTarget[];
   deletionJournal: AgentDeletionJournalDisposition;
@@ -146,6 +147,7 @@ export function collectAgentDatabasePreflightTargets(options: {
   }
   if (purpose === "maintenance" && options.configuredAgentDatabaseTargets !== undefined) {
     const discovery = discoverAgentDatabaseMigrationTargets({
+      schemaInventoryOnly: options.schemaInventoryOnly,
       env: options.env,
       configuredAgentDatabaseTargets: configuredTargets,
       registeredAgentDatabases: registeredDatabases,

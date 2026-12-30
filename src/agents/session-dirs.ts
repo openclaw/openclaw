@@ -73,6 +73,15 @@ export function resolveAgentSessionDirsFromAgentsDirSync(
   includeDirName?: (dirName: string) => boolean,
   configured: readonly string[] = [],
 ): string[] {
+  return listAgentSessionDirPathsSync(agentsDir, includeDirName).filter(
+    (sessionsDir) => !isLeftoverFolder(path.dirname(sessionsDir), configured),
+  );
+}
+
+export function listAgentSessionDirPathsSync(
+  agentsDir: string,
+  includeDirName?: (dirName: string) => boolean,
+): string[] {
   let entries: Dirent[];
   try {
     entries = fsSync.readdirSync(agentsDir, { withFileTypes: true });
@@ -80,9 +89,7 @@ export function resolveAgentSessionDirsFromAgentsDirSync(
     return ignoreMissingPath(err) ?? [];
   }
 
-  return mapAgentSessionDirs(agentsDir, entries, includeDirName).filter(
-    (sessionsDir) => !isLeftoverFolder(path.dirname(sessionsDir), configured),
-  );
+  return mapAgentSessionDirs(agentsDir, entries, includeDirName);
 }
 
 export async function resolveAgentSessionDirs(stateDir: string): Promise<string[]> {

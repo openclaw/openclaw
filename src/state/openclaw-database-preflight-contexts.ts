@@ -69,6 +69,7 @@ export async function preflightOpenClawDatabaseSchemaContexts(options: {
         supportedVersions: options.supportedVersions,
         preserveSourceArtifacts: options.preserveSourceArtifacts,
         configuredAgentDatabaseTargets: [],
+        schemaInventoryOnly: true,
         configuredAgentDatabaseCandidatePaths: [
           ...new Set(group.configuredAgentDatabaseCandidatePaths),
         ],

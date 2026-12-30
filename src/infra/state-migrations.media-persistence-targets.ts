@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { resolveAgentSessionDirsFromAgentsDirSync } from "../agents/session-dirs.js";
+import {
+  listAgentSessionDirPathsSync,
+  resolveAgentSessionDirsFromAgentsDirSync,
+} from "../agents/session-dirs.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { isSessionArchiveArtifactName } from "../config/sessions/artifacts.js";
@@ -86,6 +89,7 @@ export function prepareAgentDatabaseMigrationDiscovery(params: {
 }
 
 export function discoverAgentDatabaseMigrationTargets(params: {
+  schemaInventoryOnly?: true;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   registeredAgentDatabases: readonly { agentId: string; path: string }[];
   deletionJournal?: AgentDeletionJournalDisposition;
@@ -161,7 +165,9 @@ export function discoverAgentDatabaseMigrationTargets(params: {
   const agentsDir = path.join(activeStateDir, "agents");
   const configured = params.configuredAgentDatabaseTargets.map((target) => target.agentId);
   try {
-    const dirs = resolveAgentSessionDirsFromAgentsDirSync(agentsDir, undefined, configured);
+    const dirs = params.schemaInventoryOnly
+      ? listAgentSessionDirPathsSync(agentsDir)
+      : resolveAgentSessionDirsFromAgentsDirSync(agentsDir, undefined, configured);
     for (const sessionsDir of dirs) {
       const agentDir = path.dirname(sessionsDir);
       const databaseDir = path.join(agentDir, "agent");
