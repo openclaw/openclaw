@@ -31,7 +31,7 @@ const fixture: typeof fixtureData = JSON.parse(
 
 const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
-function tracedInvocation(payload: unknown) {
+function tracedInvocation(payload: unknown, maxBytes?: number) {
   const caller = createDiagnosticTraceContext();
   onTestFinished(
     registerDiagnosticTracePropagationBridge({
@@ -42,24 +42,26 @@ function tracedInvocation(payload: unknown) {
     }),
   );
   return runWithDiagnosticTraceContext(caller, () =>
-    serializeNodeEvent("node.invoke.request", payload),
+    serializeNodeEvent("node.invoke.request", payload, maxBytes),
   );
 }
 
 describe("node invocation lifecycle contract", () => {
   it.each([
-    { bytes: 16 * 1024 * 1024 - 72, traced: true },
-    { bytes: 16 * 1024 * 1024 - 32, traced: false },
-    { bytes: MAX_PAYLOAD_BYTES, traced: false },
+    { bytes: 1024 * 1024 - 32, maxBytes: undefined, traced: false },
+    { bytes: 1024 * 1024 - 72, maxBytes: 1024 * 1024, traced: true },
+    { bytes: 1024 * 1024 - 32, maxBytes: 1024 * 1024, traced: false },
+    { bytes: 16 * 1024 * 1024 - 32, maxBytes: undefined, traced: false },
+    { bytes: MAX_PAYLOAD_BYTES, maxBytes: MAX_PAYLOAD_BYTES, traced: false },
   ])(
-    "preserves the node receive budget for a $bytes byte invocation (traced=$traced)",
-    ({ bytes, traced }) => {
+    "preserves a $bytes byte invocation with receive budget $maxBytes (traced=$traced)",
+    ({ bytes, maxBytes, traced }) => {
       const event = "node.invoke.request";
       const payload = { ...fixture.request.canonical, paramsJSON: JSON.stringify("é") };
       const padding = bytes - Buffer.byteLength(JSON.stringify({ type: "event", event, payload }));
       payload.paramsJSON = JSON.stringify("é" + "x".repeat(padding));
-      const serialized = tracedInvocation(payload);
-      expect(Buffer.byteLength(serialized)).toBe(traced ? 16 * 1024 * 1024 : bytes);
+      const serialized = tracedInvocation(payload, maxBytes);
+      expect(Buffer.byteLength(serialized)).toBe(traced ? maxBytes : bytes);
       expect(JSON.parse(serialized).payload).toEqual(
         traced ? { ...payload, traceparent } : payload,
       );
@@ -68,7 +70,9 @@ describe("node invocation lifecycle contract", () => {
 
   it("returns the exported caller on progress and result frames, not in command parameters", async () => {
     const request = buildNodeInvokeRequest(fixture.request.canonical);
-    const frame = coerceNodeInvokePayload(JSON.parse(tracedInvocation(request)).payload)!;
+    const frame = coerceNodeInvokePayload(
+      JSON.parse(tracedInvocation(request, MAX_PAYLOAD_BYTES)).payload,
+    )!;
     const frames: RequestFrame[] = [];
     const pending = new GatewayPendingRequests({ createRequestId: () => "reply" });
     const sender = {
