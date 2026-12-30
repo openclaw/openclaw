@@ -79,8 +79,9 @@ does not start or stop Talk on a device.
 
 ### Change the voice during a call
 
-These methods need `operator.talk`. For `get` and `set`, exactly one active call must match. Send
-`voiceSessionId` if you have more than one, or `sessionKey` if only one belongs to that session.
+These methods need `operator.talk`. Use the Gateway connection that owns the call. For `get` and
+`set`, exactly one active call must match. Send `voiceSessionId` if you have more than one, or
+`sessionKey` if only one belongs to that session.
 
 | Method                | Params                                             | Use                                                                                                                                                                                                      |
 | --------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -229,10 +229,12 @@ Three rules apply to every write:
 
 ### Call actions from a Gateway client
 
-- `sessions.github.publish` takes `sessionKey`, a required `idempotencyKey`, and the `publish`
-  parameters above. It needs `operator.sessions.write`.
-- `sessions.github.readiness` checks the current request for `sessionKey`. Pass `requestId` to check a
-  specific request. Use `operator.read` or, where authorized, `operator.sessions.read`.
+- `sessions.github.publish` needs `operator.sessions.write`, `sessionKey` and `idempotencyKey`.
+  You can supply `title`, `body`, `draft` and a publisher `selection`. Only the agent can pass
+  `workspacePath`.
+- `sessions.github.readiness` checks the latest shared publication for `sessionKey`. Pass
+  `requestId` to check a specific request. Use `operator.read` or, where authorized,
+  `operator.sessions.read`.
 - `sessions.github.action` runs the other actions. It takes `sessionKey`, `action`, and the
   parameters above. `merge` needs `operator.write`. The rest need `operator.sessions.write`.
 
@@ -383,8 +385,8 @@ a PR this conversation did not publish, send `pullRequestUrl` on each call, with
 Do not submit a replacement for a failed or unconfirmed request: the push or PR may have
 succeeded.
 
-1. Call `readiness` with the `requestId` to see the last failure and any wait time. From a Gateway
-   client, call `sessions.github.readiness` with `sessionKey` and `requestId`.
+1. Check the request with `readiness`. From a Gateway client, pass `sessionKey` and `requestId` to
+   `sessions.github.readiness` for a shared publication or `sessions.github.status` for a personal one.
 2. Inspect the branch and PR on GitHub.
 3. Fix the reported access, network, or repository problem. The Gateway log has the
    recovery warning, and accounts are in **Settings → Profile → GitHub accounts**.
