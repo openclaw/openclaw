@@ -75,7 +75,19 @@ These tools are blocked over HTTP even when policy allows them:
 | `automations` (alias `cron`), `gateway`, `plugins`, `openclaw`   | Change the Gateway.                              |
 | `nodes`, `computer`, `mobile_ui`, `portal`                       | Control other devices or open network access.    |
 
-If an HTTP client needs to create independent sessions, add `sessions_create` to `gateway.tools.allow`. This does not unblock `sessions_spawn`.
+### Upgrading direct session clients
+
+Before upgrading, add `sessions_create` to `gateway.tools.allow` if your HTTP or
+[WebSocket `tools.invoke`](/gateway/protocol/operator-methods#tools) clients need
+independent session creation. Keep existing entries. Otherwise HTTP returns
+`404` and the RPC result reports `ok: false` with `error.code: not_found`.
+Allowing `sessions_create` does not enable `sessions_spawn`, or vice versa.
+
+If you enable `sessions_spawn` for direct calls, visible child sessions inherit
+the caller's tool restrictions at creation. To let those sessions create
+independent sessions, allow both tools **before spawning**. Changing the list
+later does not clear a saved restriction. Start a new child after updating the
+policy. Upgrading does not add restrictions to existing session records.
 
 Change the list with `gateway.tools`:
 
