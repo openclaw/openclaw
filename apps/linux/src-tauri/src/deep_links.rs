@@ -393,7 +393,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
-    IndexPackage,
+    PackageIndex(Option<usize>),
     RepairCommand,
     Offer {
         user_defaults: bool,
@@ -550,7 +550,7 @@ fn update_cached_handler(
 enum PackageLauncher {
     DropsUrl,
     ForwardsUrl,
-    UserEntry,
+    UserEntry { advertises: bool },
     Missing,
     Other,
 }
@@ -939,11 +939,14 @@ fn saved_registration(
     let mut selected = None;
     let mut higher_default = false;
     let mut check_association = true;
-    let mut index_package = matches!(launcher, PackageLauncher::UserEntry)
-        && !installed
-        && user_cache.is_empty()
-        && gio.is_empty()
-        && xdg == package;
+    let user_package = matches!(launcher, PackageLauncher::UserEntry { .. });
+    let cached_package = user_package && user_cache.iter().any(|id| id == package);
+    let declared_package = matches!(launcher, PackageLauncher::UserEntry { advertises: true });
+    let mut index_package =
+        declared_package && user_cache.is_empty() && gio.is_empty() && xdg == package;
+    if cached_package && !declared_package {
+        return Ok(Registration::PackageIndex(None));
+    }
     let mut added = false;
     let mut removed = false;
     let mut desktop_router = false;
@@ -982,7 +985,15 @@ fn saved_registration(
                 }
             }
             if associations {
-                index_package &= !lists_handler(&entry, "Removed Associations", mime, package);
+                if user_package
+                    && lists_handler(&entry, "Removed Associations", mime, package)
+                    && !lists_handler(&entry, "Added Associations", mime, package)
+                {
+                    if cached_package {
+                        return Ok(Registration::PackageIndex(None));
+                    }
+                    index_package = false;
+                }
                 let lists = |group| lists_handler(&entry, group, mime, generated);
                 // GIO can still select a desktop default from a lower
                 // directory. Resolve it before applying a shared removal.
@@ -1228,8 +1239,8 @@ fn saved_registration(
     }
     // Generic XDG scans desktop files without an index. GIO needs the
     // association indexed even if XDG already found the stock package.
-    if index_package {
-        return Ok(Registration::IndexPackage);
+    if index_package && !backup_conflict(application_directories(), mime, &[package]) {
+        return Ok(Registration::PackageIndex(Some(0)));
     }
     let unindexed_package =
         gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
@@ -1244,7 +1255,7 @@ fn saved_registration(
             .as_ref()
             .filter(|old| old.offline)
             .map_or("", |old| old.id.as_str());
-        let stock = if matches!(launcher, PackageLauncher::Other) {
+        let stock = if user_package || matches!(launcher, PackageLauncher::Other) {
             ""
         } else {
             package
@@ -1478,7 +1489,7 @@ fn register_handler(
         let command = entry.value("Desktop Entry", "Exec").ok();
         let exec = command.as_deref().map(OsStr::new);
         if entry.value("Desktop Entry", "Name").ok().as_deref() != Some(product.as_str())
-            || custom_launch(&entry)?
+            || custom_launch(&entry).unwrap_or(true)
             || !owns_entry(&launcher, Some(&path), exec)?
         {
             PackageLauncher::Other
@@ -1494,12 +1505,10 @@ fn register_handler(
             // A bare PATH command can work even when the resolved path
             // needs quoting. Keep the working package in that case too.
             let binary = glib::find_program_in_path(name);
-            if binary.is_some()
-                && path == applications.join(&launcher)
-                && !path.is_symlink()
-                && lists_handler(&entry, "Desktop Entry", "MimeType", &mime)
-            {
-                PackageLauncher::UserEntry
+            if binary.is_some() && path == applications.join(&launcher) && !path.is_symlink() {
+                PackageLauncher::UserEntry {
+                    advertises: lists_handler(&entry, "Desktop Entry", "MimeType", &mime),
+                }
             } else if binary.is_some_and(|command| {
                 appimage.is_some()
                     || needs_quotes
@@ -1575,15 +1584,15 @@ fn register_handler(
         (installed, may_offer, legacy_profile),
         (&prior_order, advertises),
     )?;
-    // The user's own stock launcher already receives generic opens.
-    // Index that declaration for GIO without creating a competing ID.
-    if matches!(action, Registration::IndexPackage) {
+    // Keep the user-local package's declaration and its index in sync
+    // without editing its file or creating a competing desktop ID.
+    if let Registration::PackageIndex(position) = action {
         begin_write()?;
         return update_cached_handler(
             &applications.join("mimeinfo.cache"),
             &mime,
             &launcher,
-            Some(0),
+            position,
             &[],
         );
     }
@@ -1805,10 +1814,10 @@ fn register_handler(
                 {
                     return false;
                 }
-                // A move can leave both resolvers pointing at other apps.
-                // Trust the recorded command, independent of discovery.
+                // Adopting an in-place per-desktop choice must not
+                // rewrite the command that other sessions still use.
+                record_only = previous == target && (preserve_discovery || selection_only);
                 if keep {
-                    record_only = preserve_discovery && previous == target;
                     let eligible = match registered.as_deref() {
                         None => previous == target,
                         Some(saved) if matches_record(command, &previous, saved) => {
