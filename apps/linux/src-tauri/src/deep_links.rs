@@ -1051,17 +1051,7 @@ fn saved_registration(
                         .iter()
                         .any(|id| others.contains(&id.as_str()) && active(id))
                 {
-                    // Lower shared defaults can legitimately disagree. A
-                    // higher per-desktop choice still owns its command.
-                    if !matches!(
-                        selected,
-                        Some(Registration::Selected {
-                            desktop_only: true,
-                            ..
-                        })
-                    ) {
-                        selected = Some(Registration::Keep);
-                    }
+                    selected = Some(Registration::Keep);
                     others.clear();
                 }
                 continue;
@@ -1155,12 +1145,12 @@ fn saved_registration(
                     && !rest.iter().any(|id| id.as_str() == leader),
             });
             others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
-            // Both resolvers can fall through to a shared router, or XDG
-            // can stop at our stale slot. A lower GIO fallback must not
-            // block repair of the higher choice in this session.
+            // A per-desktop first choice still owns its command when
+            // GIO and XDG disagree on a lower fallback. Merely appearing
+            // later in that list must not displace a working selection.
             if !offline_choice
                 && first.as_str() == generated
-                && (no_xdg || xdg == gio || (indexed && xdg == generated))
+                && (desktop_only || no_xdg || xdg == gio || (indexed && xdg == generated))
             {
                 others.clear();
             }
