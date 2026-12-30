@@ -470,15 +470,13 @@ const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
 
 const isWithdrawn = (item: Waiting) => item.parts.every((part) => part.withdrawn);
 
-const isStopped = (item: Waiting) =>
-  isWithdrawn(item) ||
-  ownersOf(item).some(
-    ({ signal }) => signal.aborted && !isAgentRunRestartAbortReason(signal.reason),
-  );
+const isStoppedOwner = ({ signal }: ExecRequestOwner) =>
+  signal.aborted && !isAgentRunRestartAbortReason(signal.reason);
+
+const isStopped = (item: Waiting) => isWithdrawn(item) || ownersOf(item).some(isStoppedOwner);
 
 const stopCause = (owners: readonly ExecRequestOwner[]) =>
-  resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
-  "user-stop";
+  resolveStoppedResultEndCause(owners.find(isStoppedOwner)?.signal.reason) ?? "user-stop";
 
 async function end(
   waiting: Waiting[],
