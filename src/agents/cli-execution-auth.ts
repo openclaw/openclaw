@@ -134,9 +134,8 @@ export function selectCliExecutionAuthProfile(params: {
         ) {
           if (
             key &&
-            (credential.type === "token"
-              ? credential.tokenRef
-              : policy?.oauthRefreshOwner === "core" && !hasUsableOAuthCredential(credential))
+            (credential.type === "token" ||
+              (policy?.oauthRefreshOwner === "core" && !hasUsableOAuthCredential(credential)))
           ) {
             return { ...key, pendingSubscriptionId: profileId };
           }

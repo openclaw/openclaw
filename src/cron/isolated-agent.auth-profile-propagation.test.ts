@@ -361,6 +361,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     "renewed",
     "refused",
     "unavailable",
+    "unavailable inline",
     "stopped",
     "other model cooldown",
     "same model cooldown",
@@ -369,15 +370,19 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const model = scenario === "pinned" ? `${claudeRef}@${claudeProfile}` : undefined;
     const stop = scenario === "stopped" ? new AbortController() : undefined;
     const renew = ["renewed", "refused", "stopped"].includes(scenario);
-    const unavailable: AuthProfileCredential = {
-      type: "token",
-      provider: "anthropic",
-      tokenRef: { source: "env", provider: "default", id: "MISSING_CLAUDE_TOKEN" },
-    };
+    const missing = scenario === "unavailable" || scenario === "unavailable inline";
+    const unavailable: AuthProfileCredential =
+      scenario === "unavailable inline"
+        ? { type: "token", provider: "anthropic", token: "${MISSING_CLAUDE_TOKEN}" }
+        : {
+            type: "token",
+            provider: "anthropic",
+            tokenRef: { source: "env", provider: "default", id: "MISSING_CLAUDE_TOKEN" },
+          };
     const sameModel = scenario === "same model cooldown";
     const otherModel = scenario === "other model cooldown";
     const cfg = await claudeCliConfig(
-      scenario === "unavailable" ? unavailable : renew ? oauth("anthropic", 1) : claudeToken(),
+      missing ? unavailable : renew ? oauth("anthropic", 1) : claudeToken(),
       sameModel ? claudeModel : otherModel ? "claude-sonnet-4-6" : undefined,
     );
     if (scenario !== "no binding") {
@@ -442,7 +447,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       expect(result.status).toBe("error");
       return;
     }
-    const keepKey = sameModel || ["refused", "unavailable", "named backup"].includes(scenario);
+    const keepKey = sameModel || missing || scenario === "refused" || scenario === "named backup";
     expect(result.status, result.error).toBe("ok");
     expect(h.runCliAgentMock).toHaveBeenCalledOnce();
     expect(h.runCliAgentMock.mock.lastCall?.[0]).toMatchObject({
