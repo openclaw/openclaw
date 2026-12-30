@@ -66,7 +66,6 @@ export type SessionTranscriptBoundedActiveContext = {
   version: SessionTranscriptContextVersion;
   opaqueParents: Map<string, string | null>;
   parents: Map<string, string | null>;
-  /** Ranges follow the active branch. Side appends need a slot map back to events, including the header. */
   firstKeptEventIndexes?: readonly number[];
   firstKeptRanges: Map<string, { startIndex: number; endIndex: number; truncated?: true }>;
   persistedSuffixStartSeq: number;

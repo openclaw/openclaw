@@ -31,8 +31,6 @@ export function readBoundedRetentionPositions(
   }
   const missing = [...ids].filter((id) => !positions.has(id));
   if (missing.length > 0) {
-    // A side append can store the anchor after its child. Only the actual read
-    // fence bounds storage, not the last materialized row.
     const anchors = executeSqliteQuerySync(
       projection.database.db,
       selectActiveTranscriptIdentityRows(projection.database)
@@ -48,8 +46,6 @@ export function readBoundedRetentionPositions(
     }
   }
   if (projection.hasUnindexedPrefix) {
-    // Resolve the first active occurrence across imported and indexed rows
-    // even when the original anchor fell outside the materialized suffix.
     const unresolved = new Set(ids);
     for (const row of iterateUnindexedActiveTranscriptNavigation(projection, {
       eventIds: [...ids],

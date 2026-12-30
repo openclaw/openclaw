@@ -4,7 +4,8 @@ import { Logger } from "tslog";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { sessionManagerReadInitialContext } from "../../agents/sessions/session-manager-current-turn.js";
+import { buildSessionContext, SessionManager } from "../../agents/sessions/session-manager.js";
 import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
@@ -38,6 +39,7 @@ import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { restoreHeldTranscriptEntries } from "./session-actor-transcript-replica.js";
 import { expectForkTurn, forkTurnCases } from "./session-fork-turn.test-support.js";
+import { buildSessionResetBoundaryEvent } from "./session-reset-boundary-event.js";
 import {
   createRetainedPlacementHistory,
   createTightPlacementHistory,
@@ -129,37 +131,69 @@ it("keeps later reads working when a background-result placement payload is unav
     ).toHaveLength(4);
   }));
 
-it("reports an unavailable background-result placement on the synchronous read paths", () =>
+it("reports only the first unavailable result per read without exposing identifiers", () =>
   withOpenClawTestState({ label: "dangling-placement-reporting" }, async (state) => {
     const scope = await seedScope(state, "dangling-reporting");
     const manager = await SessionManager.openAsync(scope);
+    const valid = makeAgentAssistantMessage({
+      provider: "openclaw",
+      model: "automation-result",
+      content: [{ type: "text", text: "Available" }],
+    });
+    const pending = { ...valid, excludeFromContext: true, openclawModelPlacement: "pending" };
+    const validId = await manager.appendMessageAsync(pending);
+    assert(validId);
     const entryId = await manager.appendMessageAsync(
       makeAgentUserMessage({ content: "First", timestamp: 1 }),
     );
     assert(entryId);
     await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
       afterEntryId: entryId,
-      resultEntryIds: ["never-persisted-result"],
+      resultEntryIds: ["never-persisted-result", validId, "another-absent-result", validId],
     });
     await manager.appendMessageAsync(makeAgentUserMessage({ content: "Second", timestamp: 2 }));
     await waitForSessionTranscriptProjection(scope);
     const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => {});
     try {
+      const checkReport = () => {
+        const reports = warn.mock.calls
+          .map(([record]) => record as { event?: string })
+          .filter((record) => record?.event === "background-result-placement-unavailable");
+        expect(reports).toEqual([
+          {
+            event: "background-result-placement-unavailable",
+            resultEntryIdHash: redactIdentifier("never-persisted-result"),
+          },
+        ]);
+        warn.mockClear();
+      };
       readSessionTranscriptContextMessages(scope, (context) => [...context]);
-      readSessionTranscriptBoundedActiveContextCore(scope, {
-        maxBytes: 16384,
-        maxEvents: 10,
+      checkReport();
+      readSessionTranscriptBoundedActiveContextCore(scope, { maxBytes: 16384, maxEvents: 10 });
+      checkReport();
+      const expected = [
+        { role: "user", content: "First" },
+        { role: "assistant", content: valid.content },
+        { role: "user", content: "Second" },
+      ];
+      expect(manager.buildSessionContext().messages).toMatchObject(expected);
+      checkReport();
+      expect(buildSessionContext(manager.getBranch()).messages).toMatchObject(expected);
+      checkReport();
+      expect((await manager[sessionManagerReadInitialContext]()).messages).toMatchObject(expected);
+      checkReport();
+      const boundary = buildSessionResetBoundaryEvent({
+        events: manager.getBranch(),
+        context: "preserve-tail",
+        reason: "daily",
       });
-      const reports = warn.mock.calls
-        .map(([record]) => record as { event?: string })
-        .filter((record) => record?.event === "background-result-placement-unavailable");
-      expect(reports.length).toBeGreaterThanOrEqual(2);
-      for (const report of reports) {
-        expect(report).toEqual({
-          event: "background-result-placement-unavailable",
-          resultEntryIdHash: redactIdentifier("never-persisted-result"),
-        });
-      }
+      expect(boundary.firstKeptEntryId).toBe(entryId);
+      checkReport();
+      warn.mockImplementation(() => {
+        throw new Error("diagnostic sink unavailable");
+      });
+      expect(manager.buildSessionContext().messages).toMatchObject(expected);
+      checkReport();
     } finally {
       warn.mockRestore();
     }

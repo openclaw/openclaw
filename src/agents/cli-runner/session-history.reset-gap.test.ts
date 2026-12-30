@@ -48,25 +48,45 @@ async function createSession() {
   };
 }
 
+async function appendPendingResult(manager: SessionManager, text: string) {
+  const pending = {
+    ...buildAssistantMessage({
+      model: { api: "cli", provider: "openclaw", id: "automation-result" },
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      usage: buildUsageWithNoCost({}),
+    }),
+    excludeFromContext: true,
+    openclawModelPlacement: "pending",
+  };
+  const id = await manager.appendMessageAsync(pending);
+  assert(id);
+  return id;
+}
+
+it("keeps the latest caller request when a result placed after it exceeds the history budget", async () => {
+  const manager = SessionManager.inMemory();
+  const result = await appendPendingResult(manager, "a".repeat(4 * 1024 * 1024));
+  const text = "q".repeat(2 * 1024 * 1024);
+  const question = await manager.appendMessageAsync(makeUserMessage(text, 1234));
+  assert(question);
+  await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+    afterEntryId: question,
+    resultEntryIds: [result],
+  });
+  const params = { sessionManager: manager };
+  const expected = [{ role: "user", content: text }];
+  expect(await loadCliSessionContextEngineMessages(params)).toMatchObject(expected);
+  expect((await loadCliSessionPromptContext(params)).reseedMessages).toMatchObject(expected);
+  expect(manager.getEntry(result)).toMatchObject({
+    message: { openclawModelPlacement: "pending", excludeFromContext: true },
+  });
+});
+
 it("replays placed results once in marker order through both caller-owned CLI history reads", async () => {
   const { manager } = await createSession();
-  const append = async (text: string) => {
-    const pending = {
-      ...buildAssistantMessage({
-        model: { api: "cli", provider: "openclaw", id: "automation-result" },
-        content: [{ type: "text", text }],
-        stopReason: "stop",
-        usage: buildUsageWithNoCost({}),
-      }),
-      excludeFromContext: true,
-      openclawModelPlacement: "pending",
-    };
-    const id = await manager.appendMessageAsync(pending);
-    assert(id);
-    return id;
-  };
-  const first = await append("one");
-  const second = await append("two");
+  const first = await appendPendingResult(manager, "one");
+  const second = await appendPendingResult(manager, "two");
   const question = await manager.appendMessageAsync(makeUserMessage("Question", 1234));
   assert(question);
   await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {

@@ -164,7 +164,6 @@ it.each(["reset", "branch_summary"] as const)(
     expect(fitted.rows.map((row) => row.seq)).toEqual([3, 4, 5, 6]);
     expect(fitted.unavailableResultId).toBe("old");
     expect(fitted.firstBackgroundId).toBe("new");
-    // A marker retained from before the cut still needs its own source.
     const retained = fitBackgroundResultDependencies(rows.slice(1, 3).toReversed(), rows, 0);
     expect(retained.rows.map((row) => row.seq)).toEqual([0, 1, 2, 6]);
     expect(retained.unavailableResultId).toBeUndefined();

@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isRuntimeContextCarrier } from "../../../packages/agent-core/src/harness/messages.js";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { getOpenClawSystemUpdateKind } from "../../../packages/agent-core/src/operator-messages.js";
+import { reportUnavailableBackgroundResult } from "../../config/sessions/session-background-result-dependencies.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
@@ -450,7 +451,10 @@ export class SessionManagerEntries extends SessionManagerAppend {
   }
 
   buildSessionContext(): SessionContext {
-    return buildCoreSessionContext(this.getBranch() as CoreSessionTreeEntry[]) as SessionContext;
+    return buildCoreSessionContext(
+      this.getBranch() as CoreSessionTreeEntry[],
+      reportUnavailableBackgroundResult,
+    ) as SessionContext;
   }
 
   getToolResultProjectionEntries() {

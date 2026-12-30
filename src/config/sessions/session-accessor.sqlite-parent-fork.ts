@@ -469,8 +469,6 @@ export function resolveParentForkContextSource(
   snapshot: SessionTranscriptBoundedActiveContext,
   labels?: Iterable<TranscriptEvent>,
 ): ParentForkSourceTranscript | null {
-  // The compact fork relinks events in storage order. Interleaved branches
-  // need the same full tree traversal as the persisted fork reader.
   const context =
     snapshot.requiresFullFork || snapshot.firstKeptEventIndexes
       ? null

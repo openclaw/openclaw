@@ -162,8 +162,10 @@ export function* iterateSessionContextEntries<T extends SessionTreeEntry>(
 
 export function* iterateSessionContextEntryFacts<T extends SessionContextEntryFact>(
   pathEntries: readonly T[],
+  onUnavailableResult?: (id: string) => void,
 ) {
   yield* iterateContextSource(pathEntries, {
+    onUnavailableResult,
     promptBoundary: (entry) => entry.promptBoundary,
     placement: (entry) => {
       if (entry.placementResultIds && "invalid" in entry.placementResultIds) {
@@ -198,8 +200,6 @@ function* iterateContextSource<T extends ContextEntry>(
     if (!placement) {
       return undefined;
     }
-    // Resolve only preceding results in this conversation. Reset retention visits
-    // its kept range twice, so rewind the pending index if selection starts over.
     if (at < cursor) {
       cursor = 0;
       pending.clear();
@@ -219,7 +219,6 @@ function* iterateContextSource<T extends ContextEntry>(
     for (const id of placement) {
       const result = pending.get(id);
       if (!result) {
-        // Keep one diagnostic per read, even when reset selection visits the marker twice.
         onUnavailableResult?.(id);
         onUnavailableResult = undefined;
         continue;
@@ -345,7 +344,10 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
   return message;
 }
 
-export function buildSessionContext(pathEntries: readonly SessionTreeEntry[]): SessionContext {
+export function buildSessionContext(
+  pathEntries: readonly SessionTreeEntry[],
+  onUnavailableResult?: (id: string) => void,
+): SessionContext {
   let thinkingLevel = "off";
   let model: { provider: string; modelId: string } | null = null;
   for (const entry of pathEntries) {
@@ -361,5 +363,11 @@ export function buildSessionContext(pathEntries: readonly SessionTreeEntry[]): S
       model = { provider: entry.message.provider, modelId: entry.message.model };
     }
   }
-  return { messages: Array.from(iterateSessionContextMessages(pathEntries)), thinkingLevel, model };
+  return {
+    messages: Array.from(
+      iterateSessionContextMessages(pathEntries, undefined, onUnavailableResult),
+    ),
+    thinkingLevel,
+    model,
+  };
 }

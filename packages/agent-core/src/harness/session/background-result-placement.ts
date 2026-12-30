@@ -8,7 +8,6 @@ export type BackgroundResultPlacement = {
   resultEntryIds: string[];
 };
 
-/** Compaction keeps pending deliveries. A reset or a branch summary starts a new conversation. */
 export function retiresPendingBackgroundResults(type: unknown): boolean {
   return type === "reset" || type === "branch_summary";
 }

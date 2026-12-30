@@ -108,8 +108,6 @@ export function selectBoundedContextNavigation<T extends ContextRow>(
   },
 ) {
   const { parents, leafId, injected, firstBackgroundId, headerOffset } = options;
-  // Keep storage slots aligned with resident rows and held payloads. Side appends
-  // can put a newer turn before its parent, so navigation follows the active path.
   const order = rows.some(
     (row, index) => index > 0 && row.activePosition < rows[index - 1]!.activePosition,
   )
@@ -134,8 +132,6 @@ export function selectBoundedContextNavigation<T extends ContextRow>(
     ) {
       cuts.push({ id: entry.id, firstId: entry.firstKeptEntryId, end: index });
     }
-    // Only a retained result requires a path across an injected compaction.
-    // A reset or detached settings alone must never restore earlier history.
     const connect = event !== injected || (hasBackground && entry.type === "compaction");
     const parentId = parents.has(entry.id) ? parents.get(entry.id) : entry.parentId;
     if (
@@ -162,8 +158,6 @@ export function selectBoundedContextNavigation<T extends ContextRow>(
     if (first === undefined || first > at(end).activePosition) {
       continue;
     }
-    // A kept anchor may itself be outside the byte window. Find its first
-    // surviving descendant before the cut, excluding detached settings.
     let start = 0;
     let upper = end;
     while (start < upper) {

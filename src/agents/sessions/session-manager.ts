@@ -19,6 +19,7 @@ import {
 } from "../../config/sessions/session-accessor.sqlite-model-context.js";
 import { sanitizeTranscriptMessageForStorage } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptMessageSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
+import { reportUnavailableBackgroundResult } from "../../config/sessions/session-background-result-dependencies.js";
 import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
@@ -218,7 +219,7 @@ export class SessionManager extends SessionManagerBranching {
   }
 
   async [sessionManagerReadInitialContext](options?: { historyGuard?: boolean }) {
-    const restore = (branch: SessionEntry[]) => {
+    const restore = (branch: SessionEntry[], onUnavailableResult?: (id: string) => void) => {
       const through = this.getHeader()?.inheritedThrough;
       this[sessionManagerInheritedMessages] = through?.length
         ? () => {
@@ -232,7 +233,7 @@ export class SessionManager extends SessionManagerBranching {
                 );
           }
         : undefined;
-      return buildCoreSessionContext(branch);
+      return buildCoreSessionContext(branch, onUnavailableResult);
     };
     if (
       options?.historyGuard &&
@@ -256,7 +257,7 @@ export class SessionManager extends SessionManagerBranching {
       return buildInitialContext(
         this[sessionManagerReadTranscriptBranch](),
         undefined,
-        restore,
+        (entries) => restore(entries, reportUnavailableBackgroundResult),
         this.pendingWritableTranscriptEntries,
       );
     }

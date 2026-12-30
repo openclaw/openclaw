@@ -23,8 +23,6 @@ export function fitBackgroundResultDependencies<
   unavailableResultId?: string;
   firstBackgroundId?: string;
 } {
-  // Candidates follow the active branch. A side append can store a child before its
-  // parent, so only use branch positions to decide which results a marker can see.
   const placements = new Map<number, { ids: readonly string[]; after: number; before: number }>();
   let after = -1;
   const sources = new Map<string, number>();
@@ -45,7 +43,6 @@ export function fitBackgroundResultDependencies<
     }
     const placement = readBackgroundResultPlacement(entry);
     if (placement) {
-      // Fitting runs newest first, but each marker resolves in its own original scope.
       placements.set(row.seq, { ids: placement.resultEntryIds, after, before: position });
       for (const id of placement.resultEntryIds) {
         pending.delete(id);
@@ -86,8 +83,6 @@ export function fitBackgroundResultDependencies<
   }
   let unavailableResultId: string | undefined;
   let truncated = false;
-  // Keep the newest turn when an older placement cannot fit. Side appends can
-  // reverse storage order, so restore sequence order only after fitting.
   for (const row of selectedNewestFirst) {
     const additions = new Map<number, Row>();
     if (!retained.has(row.seq)) {
@@ -116,7 +111,6 @@ export function fitBackgroundResultDependencies<
       truncated = true;
       break;
     }
-    // A marker cut by the byte budget never entered the read.
     unavailableResultId ??= missing;
     for (const addition of additions.values()) {
       retained.set(addition.seq, addition);
@@ -139,7 +133,6 @@ export function fitBackgroundResultDependencies<
   };
 }
 
-/** Bound diagnostics to one opaque identifier per read, even for a long stale list. */
 export function reportUnavailableBackgroundResult(id?: string): void {
   if (id === undefined) {
     return;
@@ -149,7 +142,5 @@ export function reportUnavailableBackgroundResult(id?: string): void {
       event: "background-result-placement-unavailable",
       resultEntryIdHash: redactIdentifier(id),
     });
-  } catch {
-    // A diagnostic sink must not make a recoverable session unreadable again.
-  }
+  } catch {}
 }

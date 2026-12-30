@@ -60,8 +60,6 @@ export function createManualCompactRecords(sessionId: string, cwd?: string) {
   ];
 }
 
-// The same branch can be written in multiple orders. The picked leaf defines
-// the next turn even when its marker or compaction has a higher storage sequence.
 function placementEntries(sessionId: string) {
   const timestamp = "2026-10-12T00:00:00.000Z";
   const header = { type: "session", version: 3, id: sessionId };
@@ -101,8 +99,6 @@ function placementEntries(sessionId: string) {
   return { header, pending, kept, summary, marker, next, leaf };
 }
 
-// The initial budget admits a turn and its marker, but adding the marker's
-// result would displace the turn.
 export function createTightPlacementHistory(sessionId: string, summaryStoredLast: boolean) {
   const { header, pending, kept, summary, marker, next, leaf } = placementEntries(sessionId);
   const events = [
@@ -142,8 +138,6 @@ export function createRetainedPlacementHistory(
     "anchor-last": [turn, placed, cut, question],
   }[order];
   const events = [header, pending, ...stored, { ...leaf, parentId: pending.id }];
-  // An extra slot admits the original anchor. Without it the placement is
-  // the first kept entry and still owns the exact same result.
   const windows = [3, 4].map((maxEvents) => {
     const dropped = maxEvents === 3;
     return {

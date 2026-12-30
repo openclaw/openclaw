@@ -1,6 +1,7 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { reportUnavailableBackgroundResult } from "../../config/sessions/session-background-result-dependencies.js";
 import { bindCacheTtlProjectionPrefixes } from "../../config/sessions/session-cache-ttl-prefix.js";
 import {
   isIndexedSessionEntry,
@@ -462,7 +463,10 @@ export function buildSessionContext(
     current = current.parentId ? byId.get(current.parentId) : undefined;
   }
   path.reverse();
-  return buildCoreSessionContext(path as CoreSessionTreeEntry[]) as SessionContext;
+  return buildCoreSessionContext(
+    path as CoreSessionTreeEntry[],
+    reportUnavailableBackgroundResult,
+  ) as SessionContext;
 }
 
 export function buildSessionTree(

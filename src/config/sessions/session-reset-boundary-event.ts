@@ -8,6 +8,7 @@ import {
   type SessionContextEntryFact,
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import type { SessionTreeEntry } from "../../../packages/agent-core/src/harness/types.js";
+import { reportUnavailableBackgroundResult } from "./session-background-result-dependencies.js";
 import { selectRecentUserAssistantReplayRecords } from "./transcript-replay.js";
 import { selectSessionTranscriptLeafControlledPath } from "./transcript-tree.js";
 
@@ -65,7 +66,7 @@ function projectLatestBoundaryWindow(
     }
   }
   const projected = Array.from(
-    iterateSessionContextEntryFacts([...rows.keys()]),
+    iterateSessionContextEntryFacts([...rows.keys()], reportUnavailableBackgroundResult),
     ({ entry, placement }) => {
       const row = rows.get(entry)!;
       return placement && row.type === "message"
