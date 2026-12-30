@@ -2766,6 +2766,82 @@ describe("buildGatewayCronService", () => {
           },
         });
         await state.cron.run(missingFinalOutputFact.id, "force");
+
+        const makeSentAnnounce = (text: string, messageId: string) => ({
+          status: "sent" as const,
+          payloads: [{ text }],
+          results: [{ channel: "telegram", messageId }],
+          receipt: {
+            primaryPlatformMessageId: messageId,
+            platformMessageIds: [messageId],
+            parts: [{ platformMessageId: messageId, kind: "text" as const, index: 0 }],
+            sentAt: 0,
+          },
+        });
+
+        const announcedHeartbeatCommand = await addCommandJob(
+          state,
+          "announced-heartbeat-command",
+          'console.log("HEARTBEAT_OK")',
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
+          },
+        );
+        mocks.announce.mockResolvedValueOnce(makeSentAnnounce("HEARTBEAT_OK", "cmd-hb-1"));
+        await state.cron.run(announcedHeartbeatCommand.id, "force");
+
+        const announcedOutputCommand = await addCommandJob(
+          state,
+          "announced-output-command",
+          'console.log("Backup completed")',
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
+          },
+        );
+        mocks.announce.mockResolvedValueOnce(makeSentAnnounce("Backup completed", "cmd-ok-1"));
+        await state.cron.run(announcedOutputCommand.id, "force");
+
+        const announcedHeartbeatScript = await addScriptJob(
+          state,
+          "announced-heartbeat-script",
+          'return { notify: "HEARTBEAT_OK" };',
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
+          },
+        );
+        mocks.script.mockResolvedValueOnce({
+          kind: "completed",
+          notify: "HEARTBEAT_OK",
+          stateChanged: false,
+        });
+        mocks.announce.mockResolvedValueOnce(makeSentAnnounce("HEARTBEAT_OK", "script-hb-1"));
+        await state.cron.run(announcedHeartbeatScript.id, "force");
+
+        const announcedOutputScript = await addScriptJob(
+          state,
+          "announced-output-script",
+          'return { notify: "Script digest ready" };',
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
+          },
+        );
+        mocks.script.mockResolvedValueOnce({
+          kind: "completed",
+          notify: "Script digest ready",
+          stateChanged: false,
+        });
+        mocks.announce.mockResolvedValueOnce(
+          makeSentAnnounce("Script digest ready", "script-ok-1"),
+        );
+        await state.cron.run(announcedOutputScript.id, "force");
       },
       {
         broadcast: (event, payload, opts) => {
@@ -2781,7 +2857,7 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(12);
+    expect(finished).toHaveLength(16);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
@@ -2849,6 +2925,36 @@ describe("buildGatewayCronService", () => {
     expect(
       (finished[11]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
     ).not.toHaveProperty("replyOrigins");
+    expect(finished[12]?.payload).toMatchObject({ deliveryStatus: "delivered" });
+    expect(finished[12]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(
+      (finished[12]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("hasOutput");
+    expect(finished[13]?.payload).toMatchObject({ deliveryStatus: "delivered" });
+    expect(finished[13]?.opts).toMatchObject({
+      cronNotification: {
+        hasOutput: true,
+        effectiveAgentId: "main",
+        replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
+      },
+    });
+    expect(finished[14]?.payload).toMatchObject({ deliveryStatus: "delivered" });
+    expect(finished[14]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(
+      (finished[14]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("hasOutput");
+    expect(finished[15]?.payload).toMatchObject({ deliveryStatus: "delivered" });
+    expect(finished[15]?.opts).toMatchObject({
+      cronNotification: {
+        hasOutput: true,
+        effectiveAgentId: "main",
+        replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
+      },
+    });
   });
 
   it("keeps restart-resume history bookkeeping out of cronNotification eligibility", async () => {

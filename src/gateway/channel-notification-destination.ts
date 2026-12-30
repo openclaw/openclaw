@@ -214,15 +214,11 @@ function resolvedRouteMatchesCandidate(params: {
   return false;
 }
 
-async function filterUnrepliedMessages<T extends ChannelNotificationCandidate>(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  messages: readonly T[];
-  repliedOrigins: readonly NonNullable<NotificationIntent["replyOrigin"]>[];
-}): Promise<T[]> {
-  const { cfg, agentId, messages, repliedOrigins } = params;
+type ResolvedReplyOriginTarget = NonNullable<NotificationIntent["replyOrigin"]> & { to: string };
+
+function createOutboundSessionRouteResolver(cfg: OpenClawConfig, agentId: string) {
   const routeCache = new Map<string, Promise<ChannelOutboundSessionRoute | null>>();
-  const resolveDestination = (
+  return (
     messaging: ChannelMessagingAdapter,
     channelId: string,
     accountId: string,
@@ -251,66 +247,53 @@ async function filterUnrepliedMessages<T extends ChannelNotificationCandidate>(p
     }
     return pending;
   };
-  const remaining: T[] = [];
-  for (const candidate of messages) {
-    const candidateThreadId = normalizeThreadId(candidate.target.threadId);
-    const matchingOrigins = repliedOrigins.filter(
-      (replied): replied is NonNullable<NotificationIntent["replyOrigin"]> & { to: string } =>
-        Boolean(replied.to) &&
-        routeMatches(replied, candidate.identity) &&
-        normalizeThreadId(replied.threadId) === candidateThreadId,
+}
+
+async function matchesResolvedReplyOrigin(params: {
+  cfg: OpenClawConfig;
+  candidate: ChannelNotificationCandidate;
+  messaging: ChannelMessagingAdapter;
+  matchingOrigins: readonly ResolvedReplyOriginTarget[];
+  resolveDestination: ReturnType<typeof createOutboundSessionRouteResolver>;
+}): Promise<boolean> {
+  const { cfg, candidate, messaging, matchingOrigins, resolveDestination } = params;
+  const candidateThreadId = normalizeThreadId(candidate.target.threadId);
+  let candidateRoute: ChannelOutboundSessionRoute | null | undefined;
+  for (const replied of matchingOrigins) {
+    const originThreadId = normalizeThreadId(replied.threadId);
+    const originRoute = await resolveDestination(
+      messaging,
+      candidate.identity.channelId,
+      candidate.identity.accountId,
+      replied.to,
+      originThreadId,
     );
-    if (matchingOrigins.length === 0) {
-      remaining.push(candidate);
+    if (!originRoute) {
       continue;
     }
-    const messaging = getLoadedChannelPlugin(candidate.identity.channelId)?.messaging;
-    if (!messaging?.resolveOutboundSessionRoute) {
-      remaining.push(candidate);
-      continue;
-    }
-    let candidateRoute: ChannelOutboundSessionRoute | null | undefined;
-    let matched = false;
-    for (const replied of matchingOrigins) {
-      const originThreadId = normalizeThreadId(replied.threadId);
-      const originRoute = await resolveDestination(
+    if (candidateRoute === undefined) {
+      candidateRoute = await resolveDestination(
         messaging,
         candidate.identity.channelId,
         candidate.identity.accountId,
-        replied.to,
-        originThreadId,
+        candidate.target.to,
+        candidateThreadId,
       );
-      if (!originRoute) {
-        continue;
-      }
-      if (candidateRoute === undefined) {
-        candidateRoute = await resolveDestination(
-          messaging,
-          candidate.identity.channelId,
-          candidate.identity.accountId,
-          candidate.target.to,
-          candidateThreadId,
-        );
-      }
-      if (
-        resolvedRouteMatchesCandidate({
-          cfg,
-          candidate,
-          messaging,
-          originRoute,
-          originThreadId,
-          candidateRoute,
-        })
-      ) {
-        matched = true;
-        break;
-      }
     }
-    if (!matched) {
-      remaining.push(candidate);
+    if (
+      resolvedRouteMatchesCandidate({
+        cfg,
+        candidate,
+        messaging,
+        originRoute,
+        originThreadId,
+        candidateRoute,
+      })
+    ) {
+      return true;
     }
   }
-  return remaining;
+  return false;
 }
 
 function isApprovalAlreadyForwarded(params: {
@@ -566,62 +549,84 @@ export function createChannelNotificationDestination(params: {
       return 0;
     }
     const { cfg, url } = prepared;
-    const messages =
-      repliedOrigins.length > 0
-        ? await filterUnrepliedMessages({
-            cfg,
-            agentId: intent.agentId ?? DEFAULT_AGENT_ID,
-            messages: prepared.messages,
-            repliedOrigins,
-          })
-        : prepared.messages;
-    if (messages.length === 0) {
-      return 0;
-    }
+    const agentId = intent.agentId ?? DEFAULT_AGENT_ID;
     const agentName = readNotificationAgentName(intent, cfg);
-    const summary = messages.some((message) => message.detailLevel === "detailed")
-      ? await intent.readSummary?.()
-      : undefined;
-    if (
-      intent.questionPending?.() === false ||
-      (intent.recipient && !intent.recipient.isCurrent()) ||
-      (approval && !approval.isCurrent())
-    ) {
-      return 0;
+    type PreparedMessage = (typeof prepared.messages)[number];
+    const immediateMessages: PreparedMessage[] = [];
+    const deferredMessages: Array<{
+      message: PreparedMessage;
+      messaging: ChannelMessagingAdapter;
+      matchingOrigins: ResolvedReplyOriginTarget[];
+    }> = [];
+    for (const message of prepared.messages) {
+      if (repliedOrigins.length === 0) {
+        immediateMessages.push(message);
+        continue;
+      }
+      const candidateThreadId = normalizeThreadId(message.target.threadId);
+      const matchingOrigins = repliedOrigins.filter(
+        (replied): replied is ResolvedReplyOriginTarget =>
+          Boolean(replied.to) &&
+          routeMatches(replied, message.identity) &&
+          normalizeThreadId(replied.threadId) === candidateThreadId,
+      );
+      const messaging =
+        matchingOrigins.length > 0
+          ? getLoadedChannelPlugin(message.identity.channelId)?.messaging
+          : undefined;
+      if (messaging?.resolveOutboundSessionRoute) {
+        deferredMessages.push({ message, messaging, matchingOrigins });
+      } else {
+        immediateMessages.push(message);
+      }
     }
-    const sends = messages.map((message) => ({
-      message,
-      result: sendDurableMessageBatchCore({
-        cfg,
-        channel: message.identity.channelId,
-        to: message.target.to,
-        accountId: message.identity.accountId,
-        ...(message.target.threadId !== undefined ? { threadId: message.target.threadId } : {}),
-        payloads: [
-          buildNotificationChatPayload({
-            copy: renderNotificationCopy(
-              intent,
-              message.detailLevel,
-              { sessionLabel: message.sessionLabel, agentName },
-              summary,
-            ),
-            ...(url ? { url } : {}),
-          }),
-        ],
-        skipQueue: true,
-      }),
-    }));
-    let sent = 0;
-    for (const { message, result } of sends) {
+    const isIntentCurrent = () =>
+      !(
+        intent.questionPending?.() === false ||
+        (intent.recipient && !intent.recipient.isCurrent()) ||
+        (approval && !approval.isCurrent())
+      );
+    let summaryPromise: Promise<string | undefined> | undefined;
+    let summaryRequested = false;
+    const readSummaryOnce = (): Promise<string | undefined> | undefined => {
+      if (!summaryRequested) {
+        summaryRequested = true;
+        summaryPromise = intent.readSummary?.();
+      }
+      return summaryPromise;
+    };
+    const sendPreparedMessage = async (
+      message: PreparedMessage,
+      summary: string | undefined,
+    ): Promise<boolean> => {
       try {
-        const outcome = await result;
+        const outcome = await sendDurableMessageBatchCore({
+          cfg,
+          channel: message.identity.channelId,
+          to: message.target.to,
+          accountId: message.identity.accountId,
+          ...(message.target.threadId !== undefined ? { threadId: message.target.threadId } : {}),
+          payloads: [
+            buildNotificationChatPayload({
+              copy: renderNotificationCopy(
+                intent,
+                message.detailLevel,
+                { sessionLabel: message.sessionLabel, agentName },
+                summary,
+              ),
+              ...(url ? { url } : {}),
+            }),
+          ],
+          skipQueue: true,
+        });
         if (outcome.status === "failed" || outcome.status === "partial_failed") {
           throw outcome.error;
         }
         if (outcome.status === "sent") {
-          sent += 1;
           noteChannelNotificationReachability(message.identity, undefined);
+          return true;
         }
+        return false;
       } catch (error) {
         const reason = getLoadedChannelPlugin(
           message.identity.channelId,
@@ -632,7 +637,7 @@ export function createChannelNotificationDestination(params: {
         });
         if (reason) {
           noteChannelNotificationReachability(message.identity, reason);
-          continue;
+          return false;
         }
         log.warn("channel notification delivery failed", {
           category: intent.category,
@@ -640,9 +645,50 @@ export function createChannelNotificationDestination(params: {
           error: formatErrorMessage(error),
           retry: false,
         });
+        return false;
       }
-    }
-    return sent;
+    };
+    const deferredTasks =
+      deferredMessages.length > 0
+        ? (() => {
+            const resolveDestination = createOutboundSessionRouteResolver(cfg, agentId);
+            return deferredMessages.map(async ({ message, messaging, matchingOrigins }) => {
+              const matched = await matchesResolvedReplyOrigin({
+                cfg,
+                candidate: message,
+                messaging,
+                matchingOrigins,
+                resolveDestination,
+              });
+              if (matched) {
+                return 0;
+              }
+              const summary =
+                message.detailLevel === "detailed" ? await readSummaryOnce() : undefined;
+              if (!isIntentCurrent()) {
+                return 0;
+              }
+              return (await sendPreparedMessage(message, summary)) ? 1 : 0;
+            });
+          })()
+        : [];
+    const immediateTask = (async (): Promise<number> => {
+      if (immediateMessages.length === 0) {
+        return 0;
+      }
+      const summary = immediateMessages.some((message) => message.detailLevel === "detailed")
+        ? await readSummaryOnce()
+        : undefined;
+      if (!isIntentCurrent()) {
+        return 0;
+      }
+      const results = await Promise.all(
+        immediateMessages.map((message) => sendPreparedMessage(message, summary)),
+      );
+      return results.filter(Boolean).length;
+    })();
+    const counts = await Promise.all([immediateTask, ...deferredTasks]);
+    return counts.reduce((total, count) => total + count, 0);
   };
 
   return {

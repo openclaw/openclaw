@@ -1874,7 +1874,7 @@ describe("cron trigger cadence", () => {
     },
   );
 
-  it("normalizes no-announce script notify tokens and structured results for completion alerts", async () => {
+  it("normalizes script notify tokens and structured results for completion alerts", async () => {
     const runScriptJob = vi
       .fn<NonNullable<CronServiceDeps["runScriptJob"]>>()
       .mockResolvedValueOnce({ status: "ok", notify: "HEARTBEAT_OK" })
@@ -1890,11 +1890,23 @@ describe("cron trigger cadence", () => {
         status: "ok",
         deliverySuppressionReason: "silent",
         result: { outcome: "done", summary: "Suppressed result" },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        notify: "HEARTBEAT_OK",
+        delivered: true,
+        deliveryAttempted: true,
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        notify: "Backup complete",
+        delivered: true,
+        deliveryAttempted: true,
       });
     const h = await createHarness({ runScriptJob });
     try {
       await h.cron.start();
-      const job = await h.cron.add(
+      const noneJob = await h.cron.add(
         watcher({
           name: "no-announce-script-alerts",
           trigger: undefined,
@@ -1903,14 +1915,25 @@ describe("cron trigger cadence", () => {
         }),
       );
       for (let i = 0; i < 4; i += 1) {
-        await h.cron.run(job.id, "force");
+        await h.cron.run(noneJob.id, "force");
+      }
+      const announcedJob = await h.cron.add(
+        watcher({
+          name: "announced-script-alerts",
+          trigger: undefined,
+          delivery: { mode: "announce", channel: "telegram", to: "42" },
+          payload: { kind: "script", script: "return {};" },
+        }),
+      );
+      for (let i = 0; i < 2; i += 1) {
+        await h.cron.run(announcedJob.id, "force");
       }
       const finishedOutputs = h.events.flatMap((event, index) =>
         event.action === "finished"
           ? [h.eventContexts[index]?.completionNotification?.hasFinalOutput]
           : [],
       );
-      expect(finishedOutputs).toEqual([false, true, false, false]);
+      expect(finishedOutputs).toEqual([false, true, false, false, false, true]);
     } finally {
       h.cron.stop();
     }

@@ -147,9 +147,7 @@ export async function executeScriptCronJob(
     hasFinalOutput:
       result.deliverySuppressionReason === undefined &&
       result.result?.outcome !== "no_change" &&
-      (result.delivered === true ||
-        normalizedNotify !== undefined ||
-        normalizedResultSummary !== undefined),
+      (normalizedNotify !== undefined || normalizedResultSummary !== undefined),
     deliveryAttempted: result.deliveryAttempted,
     deliveryError: result.deliveryError,
     deliverySuppressionReason: result.deliverySuppressionReason,
