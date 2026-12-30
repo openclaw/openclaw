@@ -60,6 +60,7 @@ import {
 import type { SlackUnfurlOptions } from "./post-message-payload.js";
 import {
   annotateSlackPostResult,
+  annotateSlackReceiptWorkspace,
   createSlackSendReceiptFromResults,
   type SlackSendResult,
 } from "./send-results.js";
@@ -722,6 +723,9 @@ export async function reconcileSlackUnknownSend(
           retryCount: ctx.retryCount,
         });
         if (scan.reconciliation.status === "sent") {
+          if (scan.reconciliation.receipt && recipient.teamId) {
+            annotateSlackReceiptWorkspace(scan.reconciliation.receipt, channelId, recipient.teamId);
+          }
           return scan.reconciliation;
         }
         if (

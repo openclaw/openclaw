@@ -12,12 +12,25 @@ import type {
   MessageReceiptSourceResult,
 } from "./types.js";
 
-const receiptTeamIdKey = Symbol.for("openclaw.messageAction.teamId");
+const receiptDestinationKey = Symbol.for("openclaw.messageReceipt.destination");
 
-export function readMessageReceiptTeamId(part?: MessageReceiptPart): string | undefined {
-  return part && receiptTeamIdKey in part && typeof part[receiptTeamIdKey] === "string"
-    ? part[receiptTeamIdKey].toUpperCase()
-    : undefined;
+export function annotateMessageReceiptPartDestination(
+  part: MessageReceiptPart,
+  destination: string | undefined,
+): void {
+  const normalized = normalizeOptionalString(destination);
+  if (!normalized) {
+    return;
+  }
+  Object.assign(part, { [receiptDestinationKey]: normalized });
+}
+
+export function readMessageReceiptPartDestination(part?: MessageReceiptPart): string | undefined {
+  if (!part || !(receiptDestinationKey in part)) {
+    return undefined;
+  }
+  const value = part[receiptDestinationKey];
+  return typeof value === "string" ? normalizeOptionalString(value) : undefined;
 }
 
 type MessageReceiptInputResult = MessageReceiptSourceResult & {

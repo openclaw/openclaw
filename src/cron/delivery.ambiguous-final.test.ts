@@ -810,9 +810,8 @@ describe("automation results after an ambiguous transport failure", () => {
   );
 
   it("preserves Slack workspace qualification on confirmed Enterprise announcement receipts", async () => {
-    const { createMessageReceiptFromOutboundResults } =
+    const { annotateMessageReceiptPartDestination, createMessageReceiptFromOutboundResults } =
       await import("../channels/message/receipt.js");
-    const teamIdSymbol = Symbol.for("openclaw.messageAction.teamId");
     let seq = 0;
     const outbound: ChannelOutboundAdapter = {
       deliveryMode: "direct",
@@ -826,7 +825,7 @@ describe("automation results after an ambiguous transport failure", () => {
         });
         if (accountId === "enterprise") {
           for (const part of receipt.parts) {
-            Object.assign(part, { [teamIdSymbol]: "T123" });
+            annotateMessageReceiptPartDestination(part, "team:T123:channel:D789");
           }
         }
         return {

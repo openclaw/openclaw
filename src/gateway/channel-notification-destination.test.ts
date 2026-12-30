@@ -1315,7 +1315,8 @@ describe("channel notification destination", () => {
       };
     });
 
-    const teamIdSymbol = Symbol.for("openclaw.messageAction.teamId");
+    const { annotateMessageReceiptPartDestination } =
+      await import("../channels/message/receipt.js");
     const receipts: Array<{
       channel: string;
       accountId?: string;
@@ -1331,15 +1332,13 @@ describe("channel notification destination", () => {
         _admittedReasoning?: unknown,
         onConfirmed?: (confirmed: boolean) => void,
       ) => {
-        const part = Object.assign(
-          {
-            platformMessageId: "1700.1",
-            kind: "text" as const,
-            index: 0,
-            raw: { channel: "slack", messageId: "1700.1", channelId: "D123" },
-          },
-          { [teamIdSymbol]: "T1" },
-        );
+        const part = {
+          platformMessageId: "1700.1",
+          kind: "text" as const,
+          index: 0,
+          raw: { channel: "slack", messageId: "1700.1", channelId: "D123" },
+        };
+        annotateMessageReceiptPartDestination(part, "team:T1:channel:D123");
         params.onDeliveryResult?.({
           channel: "slack",
           messageId: "1700.1",
@@ -1448,8 +1447,11 @@ describe("channel notification destination", () => {
       }
       return null;
     });
+    const destination = createChannelNotificationDestination({
+      getRuntimeConfig: () => cfg,
+    });
     const skippedSummary = vi.fn(async () => "Should not summarize for duplicate Slack only.");
-    const firstDelivery = deliver({
+    const firstDelivery = destination.deliver({
       category: "scheduled-task-finished",
       title: "Automation finished",
       body: "Check Automations in OpenClaw.",
@@ -1507,7 +1509,7 @@ describe("channel notification destination", () => {
       return null;
     });
     const sharedSummary = vi.fn(async () => "Finished the report.");
-    const secondDelivery = deliver({
+    const secondDelivery = destination.deliver({
       category: "scheduled-task-finished",
       title: "Automation finished",
       body: "Check Automations in OpenClaw.",
@@ -1547,6 +1549,132 @@ describe("channel notification destination", () => {
         .map(([call]) => call.channel)
         .toSorted((left, right) => left.localeCompare(right)),
     ).toEqual(["slack", "telegram"]);
+  });
+
+  it("re-authorizes deferred cron chat notifications at the publication boundary after alias lookup", async () => {
+    const directRoute = (peerId: string) => ({
+      sessionKey: `agent:research:slack:direct:${peerId.toLowerCase()}`,
+      baseSessionKey: `agent:research:slack:direct:${peerId.toLowerCase()}`,
+      chatType: "direct" as const,
+      peer: { kind: "direct" as const, id: peerId },
+      from: `slack:${peerId}`,
+      to: `user:${peerId}`,
+    });
+    const runDeferredCase = async (
+      mutateWhileLookupPending: (state: { allowReceive: { value: boolean } }) => void,
+    ) => {
+      mocks.send.mockClear();
+      mocks.links.clear();
+      mocks.linkOwners.clear();
+      mocks.preferences.clear();
+      link("alice", SLACK, TELEGRAM);
+      enable("alice", [
+        [
+          SLACK,
+          {
+            enabled: true,
+            categories: { scheduledTaskFinished: true },
+            detailLevel: "identified",
+          },
+        ],
+        [
+          TELEGRAM,
+          {
+            enabled: true,
+            categories: { scheduledTaskFinished: true },
+            detailLevel: "private",
+          },
+        ],
+      ]);
+      mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) => ({
+        kind: "direct",
+        to: senderId === "42" ? "42" : `user:${senderId}`,
+      }));
+      const lookupStarted = createDeferred<void>();
+      const lookupGate = createDeferred<ReturnType<typeof directRoute> | null>();
+      mocks.resolveOutboundSessionRoute.mockImplementation(
+        async ({ target }: { target: string }) => {
+          if (target === "D999") {
+            lookupStarted.resolve();
+            return await lookupGate.promise;
+          }
+          if (target === "user:U1") {
+            return directRoute("U1");
+          }
+          return null;
+        },
+      );
+      const allowReceive = { value: true };
+      const destination = createChannelNotificationDestination({
+        getRuntimeConfig: () => cfg,
+      });
+      const pending = destination.deliver({
+        category: "scheduled-task-finished",
+        title: "Automation finished",
+        body: "Check Automations in OpenClaw.",
+        identifiedBody: "Secret Briefing finished. Check Automations in OpenClaw.",
+        tag: "openclaw-cron-finished-deferred-auth",
+        path: "automations?job=secret&run=run-1",
+        agentId: "research",
+        sessionKeys: ["agent:research:main"],
+        requiredScopes: ["operator.read"],
+        urgency: "normal",
+        canReceive: () => allowReceive.value,
+        replyOrigins: [{ channel: "slack", accountId: "work", to: "D999" }],
+      });
+      await lookupStarted.promise;
+      await vi.waitFor(() => {
+        expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
+      });
+      mutateWhileLookupPending({ allowReceive });
+      lookupGate.resolve(directRoute("U9"));
+      await pending;
+      return mocks.send.mock.calls.map(([call]) => ({
+        channel: call.channel,
+        text: call.payloads[0]?.text,
+      }));
+    };
+
+    const unlinkedCalls = await runDeferredCase(() => {
+      mocks.linkOwners.delete(JSON.stringify([SLACK.channelId, SLACK.accountId, SLACK.senderId]));
+    });
+    expect(unlinkedCalls.map((call) => call.channel)).toEqual(["telegram"]);
+
+    const revokedAccessCalls = await runDeferredCase(({ allowReceive }) => {
+      allowReceive.value = false;
+    });
+    expect(revokedAccessCalls.map((call) => call.channel)).toEqual(["telegram"]);
+
+    const disabledCategoryCalls = await runDeferredCase(() => {
+      enable("alice", [
+        [
+          SLACK,
+          {
+            enabled: true,
+            categories: { scheduledTaskFinished: false },
+            detailLevel: "identified",
+          },
+        ],
+      ]);
+    });
+    expect(disabledCategoryCalls.map((call) => call.channel)).toEqual(["telegram"]);
+
+    const downgradedCopyCalls = await runDeferredCase(() => {
+      enable("alice", [
+        [
+          SLACK,
+          {
+            enabled: true,
+            categories: { scheduledTaskFinished: true },
+            detailLevel: "private",
+          },
+        ],
+      ]);
+    });
+    expect(downgradedCopyCalls.map((call) => call.channel)).toEqual(["telegram", "slack"]);
+    const slackCall = downgradedCopyCalls.find((call) => call.channel === "slack");
+    expect(slackCall?.text).toContain("Automation finished");
+    expect(slackCall?.text).not.toContain("Secret Briefing");
   });
 
   it("routes retired deleted isolated one-shots to automations activity and keeps surviving shared chats linked", async () => {

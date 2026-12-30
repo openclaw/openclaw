@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { readMessageReceiptTeamId } from "../channels/message/receipt.js";
+import type { MessageReceiptPart } from "../channels/message/types.js";
 import {
   getProgressPost,
   visibleMessageText,
@@ -9,7 +9,12 @@ import type { MessagingToolSend } from "./embedded-agent-messaging.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
 
 const appliedMutation = Symbol.for("openclaw.messageAction.appliedMutation");
-export { readMessageReceiptTeamId };
+const receiptTeamId = Symbol.for("openclaw.messageAction.teamId");
+export function readMessageReceiptTeamId(part?: MessageReceiptPart): string | undefined {
+  return part && receiptTeamId in part && typeof part[receiptTeamId] === "string"
+    ? part[receiptTeamId].toUpperCase()
+    : undefined;
+}
 
 export function applyProgressPostMutation(
   posts: ProgressPost[],

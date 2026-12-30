@@ -252,4 +252,75 @@ describe("sendMessageSlack Enterprise listener scope", () => {
     );
     expect(countSlackTextUtf8Bytes(update.mock.calls[0]![0].text)).toBe(SLACK_EDIT_TEXT_MAX_BYTES);
   });
+
+  it("stamps workspace-qualified receipt destinations on Enterprise DM sends and leaves single-workspace sends bare", async () => {
+    const { createMessageReceiptFromOutboundResults } =
+      await import("openclaw/plugin-sdk/channel-outbound");
+    const destinationSymbol = Symbol.for("openclaw.messageReceipt.destination");
+    const enterpriseClient = Object.assign(createEnterpriseClient(), {
+      conversations: {
+        open: vi.fn(async () => ({ ok: true, channel: { id: "D789" } })),
+      },
+    });
+    enterpriseClient.chat.postMessage.mockResolvedValueOnce({
+      ok: true,
+      ts: "1700.1",
+      channel: "D789",
+    });
+    getSlackWriteClientMock.mockReturnValue(enterpriseClient);
+    install("default", "enterprise");
+
+    const enterpriseSent = await sendMessageSlack(
+      "team:T123:user:U456",
+      "Enterprise briefing ready.",
+      {
+        cfg: ENTERPRISE_CFG,
+        token: "xoxb-enterprise",
+        deliveryQueueId: "queue-enterprise-1",
+      },
+    );
+    expect(enterpriseSent.channelId).toBe("D789");
+    expect(enterpriseSent.receipt.parts).toMatchObject([
+      {
+        [Symbol.for("openclaw.messageAction.teamId")]: "T123",
+        [destinationSymbol]: "team:T123:channel:D789",
+      },
+    ]);
+    const wrapped = createMessageReceiptFromOutboundResults({
+      results: [
+        {
+          channel: "slack",
+          messageId: enterpriseSent.messageId,
+          target: { kind: "channel", id: enterpriseSent.channelId },
+          receipt: enterpriseSent.receipt,
+        },
+      ],
+    });
+    expect(wrapped.parts).toMatchObject([
+      {
+        [destinationSymbol]: "team:T123:channel:D789",
+      },
+    ]);
+
+    const workspaceClient = Object.assign(createEnterpriseClient(), {
+      conversations: {
+        open: vi.fn(async () => ({ ok: true, channel: { id: "D789" } })),
+      },
+    });
+    workspaceClient.chat.postMessage.mockResolvedValueOnce({
+      ok: true,
+      ts: "1700.2",
+      channel: "D789",
+    });
+    getSlackWriteClientMock.mockReturnValue(workspaceClient);
+    install("default", "workspace");
+
+    const workspaceSent = await sendMessageSlack("user:U456", "Workspace briefing ready.", {
+      cfg: ENTERPRISE_CFG,
+      token: "xoxb-workspace",
+      deliveryQueueId: "queue-workspace-1",
+    });
+    expect(workspaceSent.channelId).toBe("D789");
+    expect(Reflect.get(workspaceSent.receipt.parts[0]!, destinationSymbol)).toBeUndefined();
+  });
 });
