@@ -12,6 +12,7 @@ import {
   type LockPayload,
 } from "../../infra/gateway-lock-payload.js";
 import { resolveGatewayLockPaths } from "../../infra/gateway-lock.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 import {
@@ -28,6 +29,12 @@ import {
   service,
 } from "./test-helpers/lifecycle-core-harness.js";
 
+const readOwnerAsync = vi.hoisted(() => vi.fn());
+vi.mock("../../infra/gateway-owner-lease.js", async (original) => {
+  const actual = await original<typeof import("../../infra/gateway-owner-lease.js")>();
+  readOwnerAsync.mockImplementation(actual.readGatewayOwnerLeaseAsync);
+  return { ...actual, readGatewayOwnerLeaseAsync: readOwnerAsync };
+});
 vi.mock("../../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime.js")>()),
   defaultRuntime: lifecycleTestRuntime,
@@ -231,6 +238,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       ["absent", "gateway"],
       ["absent", "foreign process"],
       ["absent", "timeout"],
+      ["locked", "gateway"],
       ["dead", "gateway"],
       ["dead", "foreign process"],
       ["dead", "timeout"],
@@ -244,6 +252,15 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
           publishOwner(retired.pid);
           writeLegacyLock(retired);
           await stopServingChild(retired.pid);
+        }
+        if (previous === "locked") {
+          const locked = new StateDatabaseOfflineMaintenanceError(
+            "state.sqlite",
+            "startup maintenance",
+            native.pid,
+            true,
+          );
+          readOwnerAsync.mockRejectedValueOnce(locked).mockRejectedValueOnce(locked);
         }
         const waiting = Promise.withResolvers<void>();
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

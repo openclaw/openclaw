@@ -28,6 +28,7 @@ import { sleep } from "../utils/sleep.js";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "./gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "./gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "./gateway-owner-lease.read.js";
+import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
 import { tryAcquireGatewayStateOwner } from "./gateway-state-owner.js";
 import {
   executeSqliteQuerySync,
@@ -98,8 +99,15 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
   opts.assertCurrent();
+  const readOwner = (readSignal?: AbortSignal) =>
+    readGatewayOwnerLeaseAsync({ env: opts.env, signal: readSignal }).catch((error: unknown) => {
+      if (error instanceof StateDatabaseOfflineMaintenanceError) {
+        return undefined;
+      }
+      throw error;
+    });
   try {
-    const owner = await readGatewayOwnerLeaseAsync({ env: opts.env, signal });
+    const owner = await readOwner(signal);
     opts.assertCurrent();
     if (owner && owner.state !== "dead") {
       return undefined;
@@ -136,10 +144,7 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
     }
     const deadline = Date.now() + resolveGatewayStartupTiming().deadlineMs;
     while (true) {
-      const published = await readGatewayOwnerLeaseAsync({
-        env: opts.env,
-        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-      });
+      const published = await readOwner(AbortSignal.timeout(Math.max(1, deadline - Date.now())));
       signal?.throwIfAborted();
       opts.assertCurrent();
       if (published && published.state !== "dead") {

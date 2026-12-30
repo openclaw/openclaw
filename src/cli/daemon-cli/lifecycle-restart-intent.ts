@@ -1,11 +1,8 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { resolveLaunchAgentLabel } from "../../daemon/launchd-label.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { assertGatewayServiceUpdateCurrent } from "../../daemon/service-update-authority.js";
 import type { GatewayService } from "../../daemon/service.js";
 import { resolveSystemdServiceName } from "../../daemon/systemd-service-files.js";
-import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
-import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
 import {
   clearGatewayRestartIntentSync,
@@ -16,20 +13,9 @@ import {
   writeGatewayRestartIntentSync,
   writeGatewayServiceRestartIntentSync,
 } from "../../infra/restart-intent.js";
-import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { releaseOpenClawStateDatabaseCustody } from "../../state/openclaw-state-db-cache.js";
 
-const STARTUP_WAIT_MS = 60_000;
-const STARTUP_POLL_MS = 500;
-
-function isGatewayOwnerPending(env: NodeJS.ProcessEnv): boolean {
-  try {
-    const owner = readGatewayOwnerLease({ env });
-    return !owner || owner.state === "dead";
-  } catch (error) {
-    return error instanceof StateDatabaseOfflineMaintenanceError;
-  }
-}
+const MAX_REPLACED_PROCESSES = 3;
 
 export function createServiceRestartIntent(params: {
   serviceNoun: string;
@@ -38,8 +24,8 @@ export function createServiceRestartIntent(params: {
 }) {
   let recorded = false;
   let env = process.env;
-  const record = async () => {
-    const runtime = await params.service.readRuntime(process.env).catch(() => null);
+  const readRuntime = () => params.service.readRuntime(process.env).catch(() => null);
+  const record = async (runtime: Awaited<ReturnType<typeof readRuntime>>) => {
     assertGatewayServiceUpdateCurrent();
     const nativeService = process.platform === "linux" || process.platform === "darwin";
     let service: GatewayRestartIntentService | undefined;
@@ -93,32 +79,20 @@ export function createServiceRestartIntent(params: {
       if (params.serviceNoun !== "Gateway" || recorded) {
         return;
       }
-      const deadline = performance.now() + STARTUP_WAIT_MS;
-      let lastAttempt = false;
-      for (;;) {
+      let runtime = await readRuntime();
+      for (let replaced = 0; ; replaced += 1) {
         try {
-          return await record();
+          return await record(runtime);
         } catch (error) {
-          if (
-            lastAttempt ||
-            !(error instanceof GatewayRestartPreparationError) ||
-            (error.reason !== "serving-owner" && error.reason !== "intent-recording") ||
-            performance.now() >= deadline
-          ) {
+          const current =
+            error instanceof GatewayRestartPreparationError && replaced < MAX_REPLACED_PROCESSES
+              ? await readRuntime()
+              : runtime;
+          if (current?.pid === runtime?.pid) {
             throw error;
           }
+          runtime = current;
         }
-        let pending = isGatewayOwnerPending(env);
-        lastAttempt = !pending;
-        do {
-          await delay(STARTUP_POLL_MS, undefined, { signal: getAsyncWorkSignal() });
-          const runtime = await params.service.readRuntime(process.env).catch(() => null);
-          if (runtime?.status !== "running") {
-            lastAttempt = true;
-            break;
-          }
-          pending = isGatewayOwnerPending(env);
-        } while (pending && performance.now() < deadline);
       }
     },
     clear: () => {
