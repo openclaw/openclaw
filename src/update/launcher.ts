@@ -18,7 +18,7 @@ const UNSIGNED_LAUNCHER = String.raw`#!/usr/bin/env node
 // OpenClaw launcher format: ${LAUNCHER_FORMAT}
 import fs from "node:fs";
 import path from "node:path";
-import { fork, spawn } from "node:child_process";
+import { fork, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const prefix = path.dirname(fileURLToPath(import.meta.url));
@@ -48,7 +48,7 @@ let literal = false;
 let informational = false;
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
-  if (literal || !arg.startsWith("-")) positionals.push(arg);
+  if (literal || !arg.startsWith("-") || (arg === "--update" && !positionals.length)) positionals.push(arg);
   else if (arg === "--") literal = true;
   else if (valueFlags.has(arg)) i++;
   else if (["-h", "--help", "-V", "--version"].includes(arg)) informational = true;
@@ -76,6 +76,15 @@ function writeTrial(record) {
 ${LEGACY_ROLLBACK_SOURCE}
 ${MANIFEST_RESTORE_SOURCE}
 ${LINK_SOURCE}
+const privatePaths = "$ErrorActionPreference='Stop';$s=[Security.Principal.SecurityIdentifier];$ok=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544';foreach($p in $paths.Split('|')){$a=[IO.Directory]::GetAccessControl($p);if($ok -notcontains $a.GetOwner($s).Value){exit 1};foreach($r in $a.GetAccessRules($true,$true,$s)){if($r.AccessControlType -eq 'Allow' -and ($ok+'S-1-3-0') -notcontains $r.IdentityReference.Value -and ([int]$r.FileSystemRights -band 0x500D0156)){exit 1}}};exit 0";
+function releaseRoot() {
+  finishSwitch(); try { fs.lstatSync(path.join(slot, "dist")); return slot; } catch (error) { if (error.errno !== -4094) return slot; }
+  if (!informational && ["update", "--update"].includes(positionals[0]) && positionals[1] !== "status") { console.error("Windows could not open the link needed for this update. Your current installation is still in place. If you’re using SSH, retry the update in PowerShell directly on the Windows PC."); process.exit(1); }
+  const releases = path.join(prefix, "releases"), root = linked(fs.readlinkSync(slot)), paths = [prefix, releases, path.dirname(root), root, path.join(root, "dist")];
+  if (!/^\w[\w.-]*[\\/]openclaw$/.test(path.relative(releases, root)) || !paths.every((dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())) return null;
+  const shell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", "$paths=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + Buffer.from(paths.join("|")).toString("base64") + "'));" + privatePaths], { stdio: "ignore", windowsHide: true, timeout: 15000 }).status === 0 ? root : null;
+}
 const failedAttempts = new Map();
 function attemptKey(trial, n) {
   return JSON.stringify([trial.runId, trial.target, trial.buildId, n]);
@@ -137,9 +146,9 @@ function startRule(trial) {
   return trial;
 }
 
-if (!gatewayRun) {
-  finishSwitch();
-  process.argv[1] = path.join(slot, "dist", "entry.js");
+const selectedRoot = releaseRoot();
+if (!gatewayRun || !selectedRoot) {
+  process.argv[1] = path.join(selectedRoot ?? slot, "dist", "entry.js");
   // Before activation the slot can still select the entry currently awaiting this launcher.
   await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
@@ -225,10 +234,7 @@ if (!gatewayRun) {
     // A child that did not start this trial cannot settle it via later IPC or exit.
     function readChildTrial() {
       const current = readOwnTrial();
-      if (current?.phase === "trial" && (trial?.phase !== "trial" || current.target !== trial.target)) {
-        return null;
-      }
-      return current;
+      return current?.phase === "trial" && (trial?.phase !== "trial" || current.target !== trial.target) ? null : current;
     }
     const startedAt = Date.now();
     let deadline = trial?.phase === "trial" ? trial.createdAt + budget : 0;
@@ -236,7 +242,7 @@ if (!gatewayRun) {
     let budgetExpired = false;
     let usageExitCode;
     const expireBudget = () => { budgetExpired = true; stopChild(15000); };
-    child = fork(path.join(slot, "dist", "index.js"), childArgs, {
+    child = fork(path.join(releaseRoot() ?? slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",
