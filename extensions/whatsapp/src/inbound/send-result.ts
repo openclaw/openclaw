@@ -76,6 +76,15 @@ export function listWhatsAppDeliveredMessageIdentities(
   return identities;
 }
 
+const nativeReplyAbsentMessages = new WeakSet<WAMessage>();
+
+export function markWhatsAppNativeReplyAbsent(result: WAMessage | undefined) {
+  if (result) {
+    nativeReplyAbsentMessages.add(result);
+  }
+  return result;
+}
+
 const activityAccountedWhatsAppSendResults = new WeakSet<WhatsAppSendResult>();
 const logicalWhatsAppDeliveryActivity = new AsyncLocalStorage<{
   accountedAccountIds: Set<string>;
@@ -232,10 +241,16 @@ export function normalizeWhatsAppSendResult(
   if (!key) {
     throw createWhatsAppProviderNotAcceptedError(kind);
   }
+  const receipt = createWhatsAppSendReceipt(kind, [key]);
+  if (result && nativeReplyAbsentMessages.has(result)) {
+    for (const part of receipt.parts) {
+      part.nativeReplyAbsent = true;
+    }
+  }
   return {
     kind,
     messageId: key.id,
-    receipt: createWhatsAppSendReceipt(kind, [key]),
+    receipt,
     keys: [key],
     providerAccepted: true,
   };

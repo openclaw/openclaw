@@ -981,6 +981,28 @@ describe("diagnostic event plugin usage attribution", () => {
     };
   }
 
+  it("ignores producer-supplied cron labels on direct and queued diagnostics", async () => {
+    const otel = vi.fn<Listener>();
+    onTrusted(markTrustedOtelDiagnosticListener(otel));
+    const producer = { errorMessage: "synthetic error", cronJob: { id: "unrelated" } };
+    emitPrivate({ type: "message.processed", channel: "cron", outcome: "completed" }, producer);
+    emitPrivate(
+      {
+        type: "harness.run.completed",
+        harnessId: "openclaw",
+        runId: "other",
+        durationMs: 1,
+        outcome: "completed",
+      },
+      producer,
+    );
+    await drain();
+    expect(otel.mock.calls.map((call) => call[2])).toEqual([
+      { errorMessage: "synthetic error" },
+      { errorMessage: "synthetic error" },
+    ]);
+  });
+
   it("keeps host plugin attribution private and unforgeable", () => {
     const publicEvents = captureEvents(onInternal);
     const trustedEvents = captureEvents(onTrusted);

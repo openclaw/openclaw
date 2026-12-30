@@ -284,10 +284,12 @@ function createLoopbackClient(options: ConstructorParameters<typeof MatrixClient
 }
 
 function mockEncryptedRoom() {
-  matrixJsClient.getRoom.mockReturnValue({
-    hasEncryptionStateEvent: () => true,
-    getMyMembership: () => "join",
-  });
+  matrixJsClient.getRoom.mockReturnValue(
+    Object.assign(new EventEmitter(), {
+      hasEncryptionStateEvent: () => true,
+      getMyMembership: () => "join",
+    }),
+  );
   matrixJsClient.getCrypto.mockReturnValue({ isEncryptionEnabledInRoom: vi.fn(async () => true) });
 }
 
@@ -1362,11 +1364,11 @@ describe("MatrixClient request hardening", () => {
     };
     const originalVersion = manifest.version;
     const syncStop = matrixJsClient.classicSyncStop;
-    manifest.version = "44.0.1";
+    manifest.version = "45.4.1";
     try {
       const client = createSdkClient();
       await expect(client.quiesceSync()).rejects.toThrow(
-        "Matrix sync quiesce requires matrix-js-sdk 44.0.0; found 44.0.1",
+        "Matrix sync quiesce requires matrix-js-sdk 45.4.0; found 45.4.1",
       );
       expect(syncStop).not.toHaveBeenCalled();
       expect(matrixJsClient.stopClient).not.toHaveBeenCalled();

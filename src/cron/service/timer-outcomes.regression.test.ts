@@ -14,13 +14,13 @@ import {
   operatorRefusalText,
   refuseMissingCronPinnedAccount,
 } from "../../gateway/operator-refusal.js";
-import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
 import { buildScheduledExecutionContext } from "../execution-context.js";
-import { CronOperatorSourceError } from "../operator-source-error.js";
+import { CronHostRefusalError } from "../host-refusal.js";
+import { CronTokenBudgetReachedError } from "../isolated-agent/run-token-budget.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
@@ -43,7 +43,7 @@ import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { executeJobCore } from "./timer-execution.js";
-import { applyJobResult } from "./timer-outcomes.js";
+import { applyJobResult, applyOutcomeToAuthoritativeJob } from "./timer-outcomes.js";
 import { isRunnableJob } from "./timer-runnable.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
 
@@ -95,7 +95,7 @@ it("keeps a command trigger's consecutive failure count when paused-parent wordi
           return {
             result: buildScheduledExecutionContext(job, {
               trigger: "cron",
-              occurrence: { runId: run.runId, executionRevision: "" },
+              occurrence: { runId: run.runId },
               agentId: run.agentId,
               runSessionKey: run.runSessionKey,
               agentMainSessionKey: "agent:main:main",
@@ -267,12 +267,12 @@ it.each(["trigger", "payload"] as const)(
   "keeps the legacy hash for a source refusal inside a typed %s failure",
   (source) => {
     const { job, apply } = outcomeFixture(startedAt);
-    const legacy = new CronOperatorSourceError(
+    const legacy = new CronHostRefusalError(
       new Error(
         "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
       ),
     ).message;
-    const current = new CronOperatorSourceError(new OperatorRefusalError("sign-in-ended")).message;
+    const current = new CronHostRefusalError(new OperatorRefusalError("sign-in-ended")).message;
     const details = cronScriptFailureMetadata(source, "internal_error");
     const diagnostic = " | Synthetic detail";
     const legacyError = formatCronScriptFailure(source, "internal_error", legacy + diagnostic);
@@ -347,14 +347,14 @@ it.each([
   },
   {
     name: "operator-source recovery envelope with an unrelated cause",
-    error: new CronOperatorSourceError(
+    error: new CronHostRefusalError(
       new Error("OpenClaw did not start this request. Provider unavailable."),
     ).message,
     metadata: { errorClassification: { kind: "permanent" } as const },
   },
   {
     name: "unrelated leading text before a real operator-source envelope",
-    error: "Provider failed. " + new CronOperatorSourceError(new Error(sandboxRefusal)).message,
+    error: "Provider failed. " + new CronHostRefusalError(new Error(sandboxRefusal)).message,
     metadata: { errorClassification: { kind: "permanent" } as const },
   },
   {
@@ -394,6 +394,84 @@ it("retains the last meaningful result across quiet checks and execution failure
     expect(job.state.lastDurationMs).toBe(20);
     expect(job.state.lastMeaningfulResult).toEqual(meaningfulResult);
   }
+});
+
+it("turns a finished automation off after its run and tells its owner", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt);
+  const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
+  const nextCheck = { delayMs: Infinity };
+  apply({ status: "ok", result });
+  expect(job.enabled).toBe(true);
+  expect(deferredNotifications).toEqual([]);
+  apply({ status: "ok", result, nextCheck, delivered: true });
+  expect(job).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  expect(job.state.autoDisabled).toBeUndefined();
+  expect(deferredNotifications).toMatchObject([
+    { kind: "auto-disabled", text: expect.stringContaining("is finished and now off") },
+  ]);
+  expect(JSON.stringify(deferredNotifications)).not.toContain(result.summary);
+});
+
+it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
+  "keeps the normal schedule when a stop has no recorded result: %o",
+  (pacing) => {
+    const { job, apply } = outcomeFixture(startedAt, { pacing });
+    apply({ status: "ok", nextCheck: { delayMs: Infinity } });
+    expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: startedAt + 60_000 } });
+  },
+);
+
+it("keeps an automation on when its final report could not be delivered", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    delivery: { mode: "webhook", to: "https://example.com/hook" },
+  });
+  const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
+  apply({ status: "ok", result, nextCheck: { delayMs: Infinity }, completionStatus: "failed" });
+  expect(job.enabled).toBe(true);
+  expect(JSON.stringify(deferredNotifications)).not.toContain("now off");
+});
+
+it("keeps an automation on when the user changed it while its old task was finishing", () => {
+  const { state, job, deferredNotifications } = outcomeFixture(startedAt);
+  const finished: Parameters<typeof applyOutcomeToAuthoritativeJob>[2] = {
+    jobId: job.id,
+    job: structuredClone(job),
+    status: "ok",
+    completionStatus: "succeeded",
+    deliveryState: {
+      status: "not-requested",
+      failureNotification: { status: "not-requested" },
+    },
+    errorReason: undefined,
+    result: { outcome: "done", summary: "Postgres is dropped." },
+    nextCheck: { delayMs: Infinity },
+    startedAt,
+    endedAt: startedAt + 10,
+  };
+  job.payload = { kind: "agentTurn", message: "Remind me about the MySQL move" };
+  applyOutcomeToAuthoritativeJob(state, job, finished, { deferredNotifications });
+  expect(job.enabled).toBe(true);
+  finished.job.payload = job.payload;
+  applyOutcomeToAuthoritativeJob(state, job, finished, { deferredNotifications });
+  expect(job.enabled).toBe(false);
+});
+
+it("cancels the planned time when a reminder started early turns itself off", () => {
+  const planned = startedAt + 60_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(planned).toISOString() },
+  });
+  job.state.nextRunAtMs = planned;
+  const result = { outcome: "done", summary: "Already handled." } as const;
+  apply({ status: "ok", result }, { scheduleMode: "preserve" });
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: planned } });
+  apply(
+    { status: "ok", completionStatus: "succeeded", result, nextCheck: { delayMs: Infinity } },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
 });
 
 function outcomeFixture(
@@ -482,36 +560,12 @@ it("preserves a deferred one-shot restart retry through schedule maintenance", (
   expect(isRunnableJob({ job, nowMs: retryAtMs })).toBe(true);
 });
 
-const operatorSource: RestartRecoveryOperatorSource = {
-  version: 1,
-  agentId: "main",
-  sessionKey: "agent:main:watcher-owner",
-  sourceRunId: "creator-run",
-  snapshot: {
-    profileId: "fixture-operator",
-    scopes: ["operator.write"],
-    assignedRole: null,
-    githubLogin: null,
-    grant: null,
-    aliasBindingIds: [],
-    authPolicy: {
-      generation: "",
-      grantGeneration: "fixture-generation",
-      role: "operator",
-      authMethod: "token",
-    },
-    controlUiAdmin: true,
-    localOperator: false,
-    sourceIngress: "control-ui",
-  },
-};
-
 it.each(["aborted", "internal_error"] as const)(
   "a key-linked watcher whose condition ends with %s stays enabled",
   (code) => {
     const { job, apply } = outcomeFixture(startedAt, {
       trigger: { script: "return { fire: false }" },
-      operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+      ownerProfileId: "fixture-operator",
     });
     apply({
       status: "error",
@@ -1042,7 +1096,7 @@ it.each([
     for (const text of texts) {
       expect(text).not.toContain("in a row");
     }
-    const refusalText = texts.find((text) => text?.includes("Cause: automation-account-missing"));
+    const refusalText = texts.find((text) => text?.includes("pinned inference account"));
     expect(refusalText).toContain("Its pinned inference account no longer exists.");
     expect(refusalText).not.toContain("Cause: unknown");
 
@@ -1068,11 +1122,11 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
 it.each([
   { failure: "command exited with code 1", argv: [process.execPath, "-e", "process.exit(1)"] },
   { failure: "ENOENT", argv: ["openclaw-command-that-does-not-exist"] },
-])("rearms a source-bound one-shot on Enable after $failure", async ({ argv, failure }) => {
+])("rearms a one-shot on Enable after $failure", async ({ argv, failure }) => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
     payload: { kind: "command", argv },
-    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    ownerProfileId: "fixture-operator",
   });
   const result = await runCronCommandJob({ job });
   expect(result.error).toContain(failure);
@@ -1092,13 +1146,45 @@ it.each([
   expect(nextJob.state.nextRunAtMs).toBe(now);
 });
 
+it.each<{ name: string; overrides: Partial<CronStoredJob> }>([
+  {
+    name: "an operator-owned event subscription",
+    overrides: {
+      schedule: { kind: "event", source: "mcp-events", options: {} },
+      ownerProfileId: "fixture-operator",
+    },
+  },
+  {
+    name: "a conversation scribe after its third stopped run",
+    overrides: {
+      declarationKey: "knowledge:scribe:conversations",
+      schedule: { kind: "cron", expr: "0 12 * * *", tz: "UTC" },
+      payload: {
+        kind: "agentTurn",
+        message:
+          "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+      },
+      state: { consecutiveErrors: 2 },
+    },
+  },
+])("keeps $name on after a token budget stops one run", ({ overrides }) => {
+  const { job, apply } = outcomeFixture(startedAt, overrides);
+  apply({
+    status: "error",
+    error: "This run used at least 6,000 tokens and reached its token budget of 5,000.",
+    errorClassification: new CronTokenBudgetReachedError(5_000, 6_000).errorClassification,
+  });
+  expect(job.enabled).toBe(true);
+  expect(job.state.lastRunStatus).toBe("error");
+});
+
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt + 60_000).toISOString() },
-    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    ownerProfileId: "fixture-operator",
   });
   apply(
-    { status: "error", errorClassification: { kind: "permanent" } },
+    { status: "error", errorClassification: { kind: "permanent" }, executionStarted: false },
     { scheduleMode: "preserve" },
   );
   expect(job.enabled).toBe(false);

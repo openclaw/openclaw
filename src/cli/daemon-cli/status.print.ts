@@ -25,6 +25,7 @@ import { classifySystemdUnavailableDetail } from "../../daemon/systemd-unavailab
 import { resolveControlUiLinks } from "../../gateway/control-ui-links.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { formatOpenClawPathLookupCommand } from "../../infra/openclaw-path-lookup.js";
+import { formatPortCommandLine } from "../../infra/ports-format.js";
 import { formatGatewayRestartHandoffDiagnostic } from "../../infra/restart-handoff.js";
 import { isWSLEnv } from "../../infra/wsl.js";
 import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
@@ -49,6 +50,7 @@ import {
 } from "./shared.js";
 import type { DaemonStatus } from "./status.gather.js";
 import {
+  maskStatusCommandLines,
   renderPortDiagnosticsForCli,
   resolvePortListeningAddresses,
 } from "./status.port-format.js";
@@ -57,7 +59,7 @@ import { printExtraGatewayServices } from "./status.print-extra-services.js";
 export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; deep?: boolean }) {
   if (opts.json) {
     defaultRuntime.writeJson({
-      ...status,
+      ...maskStatusCommandLines(status),
       extraServices: status.extraServices.map(({ sourcePath: _sourcePath, ...service }) => service),
       service: projectDaemonServiceForJson(status.service, { includeDefinitionPaths: false }),
     });
@@ -419,9 +421,8 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       const direction = ` ${connection.direction}`;
       const command = connection.command ? ` ${connection.command}` : "";
       const address = connection.address ? ` ${connection.address}` : "";
-      const commandLine = connection.commandLine
-        ? ` cmd=${displayPath(connection.commandLine)}`
-        : "";
+      const displayedCommandLine = connection.commandLine && formatPortCommandLine(connection);
+      const commandLine = displayedCommandLine ? ` cmd=${displayPath(displayedCommandLine)}` : "";
       const connectionLine = terminalText`${pid}${ppid}${direction}${command}${address}${commandLine}`;
       defaultRuntime.log(`  ${infoText(connectionLine)}`);
     }

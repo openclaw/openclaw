@@ -29,10 +29,14 @@ import {
 } from "../../shared/assistant-error-format.js";
 import { plainTextProviderRejection } from "../../shared/provider-rejection-text.js";
 import { refusedProviderRoutePresentation } from "../../shared/provider-run-failure-presentation.js";
-import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
+import {
+  formatRunFailurePresentationText,
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+} from "../../shared/run-failure-notice.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   appendProviderErrorDetail,
+  formatDataPolicyErrorCopy,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
   renderModelLoadFailureCopy,
@@ -203,6 +207,10 @@ export function formatAssistantErrorText(
   if (diskSpaceCopy) {
     return diskSpaceCopy;
   }
+  const dataPolicyCopy = formatDataPolicyErrorCopy(raw);
+  if (dataPolicyCopy) {
+    return dataPolicyCopy;
+  }
   const runtimeCopy = RUNTIME_FAILURE_COPY[providerRuntimeFailureKind];
   if (runtimeCopy) {
     return runtimeCopy;
@@ -281,9 +289,11 @@ export function formatAssistantErrorText(
     return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
-  const transportCopy = formatTransportErrorCopy(
-    msg.errorCode && isKnownTransportErrorCode(msg.errorCode) ? `${raw} ${msg.errorCode}` : raw,
-  );
+  const transportCopy =
+    classifiedFacts.signal.messageVerdict?.transportCopy ??
+    formatTransportErrorCopy(
+      msg.errorCode && isKnownTransportErrorCode(msg.errorCode) ? `${raw} ${msg.errorCode}` : raw,
+    );
   if (transportCopy) {
     return transportCopy;
   }
@@ -397,6 +407,9 @@ export function formatUserFacingAssistantError(
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
+  }
+  if (!facts.storageFailure && rawError === HISTORY_SUMMARY_FAILED_MESSAGE) {
+    return { text: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}` };
   }
   const credentialCopy = formatGatewayCredentialError(
     rawError,

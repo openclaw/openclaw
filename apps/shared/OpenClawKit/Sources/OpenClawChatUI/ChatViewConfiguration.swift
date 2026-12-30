@@ -48,12 +48,19 @@ struct ChatSlashPanelAnchor: PreferenceKey {
         let composer: OpenClawChatComposer
     }
 
-    static var defaultValue: Presentation? {
-        nil
+    struct Value {
+        var panel: Presentation?
+        var pills: Anchor<CGRect>?
     }
 
-    static func reduce(value: inout Presentation?, nextValue: () -> Presentation?) {
-        value = nextValue() ?? value
+    static var defaultValue: Value {
+        Value()
+    }
+
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let next = nextValue()
+        value.panel = next.panel ?? value.panel
+        value.pills = next.pills ?? value.pills
     }
 }
 
@@ -96,7 +103,7 @@ extension OpenClawChatComposer {
 
 /// Only an explicitly requested draft takes focus, after the covering drawer finishes closing.
 struct ChatNewDraftFocus: ViewModifier {
-    @Environment(\.openClawChatIsObscured) private var isObscured
+    @OpenClawChatObscured private var isObscured
     let composer: OpenClawChatComposer
 
     func body(content: Content) -> some View {
@@ -207,9 +214,11 @@ struct ChatLoadFailure: Equatable {
 
     let errorText: String
     let reason: Reason
+    let catchingUp: Bool
 
-    init(errorText: String, error: any Error) {
+    init(errorText: String, error: any Error, catchingUp: Bool = false) {
         self.errorText = errorText
+        self.catchingUp = catchingUp
         self.reason = Self.timedOut(error) ? .timedOut : .unrecognized
     }
 

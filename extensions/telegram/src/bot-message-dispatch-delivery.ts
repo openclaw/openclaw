@@ -513,6 +513,7 @@ export async function deliverFinalAnswerText(
   onPlatformSendDispatch?: () => Promise<void>,
   assertPlatformSendAuthorized?: () => void,
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T,
+  onPlatformSendRejected?: () => Promise<void>,
 ): Promise<LaneDeliveryResult> {
   turn.previewLifecycle.beginFinalDelivery();
   const transcriptFinal = await turn.resolveCurrentTurnTranscriptFinal();
@@ -576,6 +577,7 @@ export async function deliverFinalAnswerText(
               turn.answerLane.stream?.currentMessageSnapshot()?.replyToMessageId)),
       promptContextSequence,
       onPlatformSendDispatch,
+      onPlatformSendRejected,
       assertPlatformSendAuthorized,
       bindPendingFinalDelivery,
     });
@@ -612,6 +614,18 @@ export async function finalizePendingAnswerBlockDraft(turn: Turn): Promise<void>
   }
   await deliverFinalAnswerText(turn, block.payload, content, block.buttons);
   turn.activeAnswerBlockDelivery = undefined;
+}
+
+export async function deliverQueuedNotice(turn: Turn, text: string): Promise<string[]> {
+  const { receipt } = await deliverReplies({
+    ...createDeliveryBaseOptions(turn),
+    replies: [{ text, isStatusNotice: true }],
+    replyToMode: "off",
+    replyQuoteText: undefined,
+    transcriptMirror: undefined,
+    silent: true,
+  });
+  return receipt?.platformMessageIds ?? [];
 }
 
 export async function deliverFallback(turn: Turn, reply: ReplyPayload, silent: boolean) {

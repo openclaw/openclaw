@@ -188,7 +188,9 @@ struct OpenClawChatComposer: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-composer-model-sign-in-notice")
             }
+            #if !os(iOS)
             self.viewModel.inlineComposerNotice.map(ChatComposerRestoredNotice.init)
+            #endif
             self.lifecycleComposer
             if self.viewModel.modelCatalogMessage != nil || self.showsModelSignInRow {
                 HStack {
@@ -319,6 +321,11 @@ struct OpenClawChatComposer: View {
     #else
     private var platformComposer: some View {
         self.styledComposer
+            .onDrop(of: [.image], isTargeted: nil) { providers in
+                guard self.isAttachmentInputEnabled else { return false }
+                return OpenClawChatAttachmentCaptureOwner(viewModel: self.viewModel)
+                    .addDroppedImages(providers) != nil
+            }
             .onChange(of: self.focusRequest) { _, _ in self.isFocused = true }
             .onChange(of: self.isComposerEnabled) { _, isEnabled in
                 if !isEnabled {
@@ -658,7 +665,7 @@ struct OpenClawChatComposer: View {
         ChatComposerSection { self.editorContent }
             #if os(iOS)
                 .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { bounds in
-                    self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil
+                    .init(panel: self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil)
                 }
                 .onChange(of: self.slashCommandsUnavailable, initial: true) { _, unavailable in
                     self.postSlashCommandsStatus(unavailable: unavailable)

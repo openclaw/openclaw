@@ -46,6 +46,21 @@ type ProfileFixture = Profiler.Profile & {
   timeDeltas: number[];
 };
 
+function readRowsNode(): Profiler.ProfileNode {
+  return {
+    id: 2,
+    callFrame: {
+      functionName: "readRows",
+      scriptId: "12",
+      url: "/fixture/openclaw/src/state/read.js",
+      lineNumber: 20,
+      columnNumber: 4,
+    },
+    hitCount: 2,
+    positionTicks: [{ line: 21, ticks: 2 }],
+  };
+}
+
 function profile(): ProfileFixture {
   return {
     nodes: [
@@ -60,18 +75,7 @@ function profile(): ProfileFixture {
         },
         children: [2, 3],
       },
-      {
-        id: 2,
-        callFrame: {
-          functionName: "readRows",
-          scriptId: "12",
-          url: "/fixture/openclaw/src/state/read.js",
-          lineNumber: 20,
-          columnNumber: 4,
-        },
-        hitCount: 2,
-        positionTicks: [{ line: 21, ticks: 2 }],
-      },
+      readRowsNode(),
       {
         id: 3,
         callFrame: {
@@ -503,22 +507,13 @@ describe("diagnostic CPU profile owner", () => {
   it.each(["BUN_INSPECT", "BUN_INSPECT_CONNECT_TO"])(
     "refuses %s debugger ownership on Bun only",
     async (variable) => {
-      const original = Object.getOwnPropertyDescriptor(process.versions, "bun");
-      try {
-        vi.stubEnv(variable, "ws://127.0.0.1:9229/fixture");
-        Object.defineProperty(process.versions, "bun", { configurable: true, value: "fixture" });
-        expect(await capture()).toMatchObject({ status: "unavailable", reason: "conflict" });
-        expect(native.connect).not.toHaveBeenCalled();
-        Object.defineProperty(process.versions, "bun", { configurable: true, value: undefined });
-        expect(await capture()).toMatchObject({ status: "complete" });
-        expect(native.connect).not.toHaveBeenCalled();
-      } finally {
-        if (original) {
-          Object.defineProperty(process.versions, "bun", original);
-        } else {
-          Reflect.deleteProperty(process.versions, "bun");
-        }
-      }
+      vi.stubEnv(variable, "ws://127.0.0.1:9229/fixture");
+      Object.defineProperty(process.versions, "bun", { configurable: true, value: "fixture" });
+      expect(await capture()).toMatchObject({ status: "unavailable", reason: "conflict" });
+      expect(native.connect).not.toHaveBeenCalled();
+      Object.defineProperty(process.versions, "bun", { configurable: true, value: undefined });
+      expect(await capture()).toMatchObject({ status: "complete" });
+      expect(native.connect).not.toHaveBeenCalled();
     },
   );
 
@@ -701,7 +696,7 @@ describe("diagnostic CPU profile owner", () => {
       const value: Profiler.Profile = profile();
       if (limit === "nodes") {
         value.nodes = Array.from({ length: 16_385 }, (_, index) => ({
-          ...profile().nodes[1],
+          ...readRowsNode(),
           id: index + 1,
           ...(index < 16_384 ? { children: [index + 2] } : {}),
         }));

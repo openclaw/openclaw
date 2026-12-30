@@ -22,6 +22,12 @@ if (!inline) {
   throw new Error("Missing dependency-free wrapper Git owner");
 }
 
+const verificationShell = `GIT_EXEC=$(command -v git)
+pr_git() { git "$@"; }
+${wrapper.slice(wrapper.indexOf("pr_batch_wrapper_git() {"), wrapper.indexOf("\nEOF_WRAPPER_GIT\n}") + "\nEOF_WRAPPER_GIT\n}".length)}
+${wrapper.slice(wrapper.indexOf("verify_pr_workflow_source() {"), wrapper.indexOf("\nadmit_pr_workflow_binding() {"))}
+canonical_repo_root=$1`;
+
 function fixture() {
   const root = realpathSync(temps.make("pr-workflow-binding-"));
   const env = {
@@ -84,10 +90,38 @@ function fixture() {
     git(["update-ref", ref, commit]);
     return commit;
   };
-  return { root, git, source, record, run, write };
+  return { root, env, git, source, record, run, write };
 }
 
 describe.skipIf(process.platform === "win32")("native workflow binding storage", () => {
+  it("verifies literal inventory paths and rejects empty components", () => {
+    const f = fixture();
+    const inventory = "scripts/pr-lib/wrapper-components.txt";
+    const component = "scripts/a [1].txt";
+    mkdirSync(join(f.root, "scripts/pr-lib"), { recursive: true });
+    writeFileSync(join(f.root, "scripts/pr"), wrapper);
+    writeFileSync(join(f.root, component), "expected");
+    writeFileSync(join(f.root, inventory), `${inventory}\n${component}\n`);
+    f.git(["add", "scripts"]);
+    f.git(["commit", "-qm", "wrapper components"]);
+    writeFileSync(join(f.root, "scripts/a 1.txt"), "glob match");
+
+    const command = `set -euo pipefail
+${verificationShell}
+original_ifs=$IFS
+verify_pr_workflow_source HEAD "$1"
+[[ $IFS == "$original_ifs" && $- != *f* ]]`;
+    const verify = () =>
+      spawnSync("/bin/bash", ["-c", command, "verify", f.root], { cwd: f.root, env: f.env }).status;
+    expect(verify()).toBe(0);
+    writeFileSync(join(f.root, component), "changed");
+    expect(verify()).toBe(1);
+    writeFileSync(join(f.root, component), "expected");
+    writeFileSync(join(f.root, inventory), `${inventory}\n\n${component}\n`);
+    f.git(["commit", "-qm", "empty component", "--", inventory]);
+    expect(verify()).toBe(1);
+  });
+
   it("hands off an unlinked read-only selection without prompting on a terminal", () => {
     const f = fixture();
     mkdirSync(join(f.root, "scripts/pr-lib"), { recursive: true });
@@ -107,11 +141,7 @@ describe.skipIf(process.platform === "win32")("native workflow binding storage",
     writeFileSync(
       launcher,
       `set -euo pipefail
-GIT_EXEC=$(command -v git)
-pr_git() { git "$@"; }
-${wrapper.slice(wrapper.indexOf("pr_batch_wrapper_git() {"), wrapper.indexOf("\nEOF_WRAPPER_GIT\n}") + "\nEOF_WRAPPER_GIT\n}".length)}
-${wrapper.slice(wrapper.indexOf("verify_pr_workflow_source() {"), wrapper.indexOf("\nadmit_pr_workflow_binding() {"))}
-canonical_repo_root=$1
+${verificationShell}
 PR_WORKFLOW_PR=123
 PR_WORKFLOW_BINDING_OID=$2
 PR_WORKFLOW_BOOTSTRAP=0

@@ -673,9 +673,10 @@ it
           { timeout: 15_000 },
         );
         if (!privateContinuation && !retryingRequester) {
-          const before = await client.request<{ messages: unknown[] }>("chat.history", {
-            sessionKey: rootKey,
-          });
+          const before = await vi.waitFor(
+            () => client!.request<{ messages: unknown[] }>("chat.history", { sessionKey: rootKey }),
+            { timeout: 15_000 },
+          );
           expect(JSON.stringify(before.messages)).not.toContain("CAPTURED_CUSTODY_RESULT");
         }
         if (retryingRequester) {
@@ -820,7 +821,7 @@ it
           expect(readCapturedInputs()).toHaveLength(1);
           expect(
             readRestartSession(instance.state.agentDir("main"), rootKey)?.resumeAfterRestart,
-          ).toBeUndefined();
+          ).toMatchObject({ directChat: true });
         }
         if (kind === "captured") {
           expect(readRun(childRunId)).toMatchObject({ execution: { status: "running" } });
@@ -858,17 +859,6 @@ it
         await instance.startGateway();
         client = await connect(revoked ? observer : requester);
         phase = "completion delivery after restart";
-        if (spawnedRequester) {
-          const followup = await client.request<{ runId: string }>("chat.send", {
-            sessionKey: rootKey,
-            message: "Continue from the child result you already received.",
-            idempotencyKey: randomUUID(),
-            deliver: false,
-          });
-          expect(
-            await client.request("agent.wait", { runId: followup.runId, timeoutMs: 15_000 }),
-          ).toMatchObject({ status: "ok" });
-        }
         const expectCapturedDelivery = () => {
           expect(readRun(capturedRunId!)).toMatchObject({
             delivery: revoked
@@ -929,7 +919,7 @@ it
               expect(JSON.stringify(readRequesterEvents())).toContain("NESTED_CHILD_RECONCILED");
             }
             if (interruptAnnounce && !unconsumedAnnounce) {
-              expect(rootReceivedRecovery).toBe(!spawnedRequester && !refusesInterruptedAnnounce);
+              expect(rootReceivedRecovery).toBe(!refusesInterruptedAnnounce);
             }
             const rootEntry = readRestartSession(instance.state.agentDir("main"), rootKey);
             expect(rootEntry).toBeDefined();
@@ -938,7 +928,7 @@ it
           },
           { timeout: 30_000 },
         );
-        if (checkSettleRecovery) {
+        if (checkSettleRecovery || spawnedRequester) {
           expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
         }
         if (refusesInterruptedAnnounce && !revoked) {
@@ -989,7 +979,7 @@ it
           expect(rootReceivedRecovery).toBe(false);
         }
         expect(readCapturedInputs()).toHaveLength(1);
-        if (checkSettleRecovery) {
+        if (checkSettleRecovery || spawnedRequester) {
           expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
         }
         if (kind === "captured" || kind === "stale-settle-requester") {

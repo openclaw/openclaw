@@ -229,25 +229,33 @@ async function ensureControlledPage(page: Page, pageErrors: string[], expectedBu
   if (!registration.controlled) {
     await page.reload();
   }
-  await page.waitForFunction(() => navigator.serviceWorker?.controller?.state === "activated");
+  await waitForActiveWorkerBuild(page, expectedBuildId);
   await page.evaluate(async () => {
     await (await navigator.serviceWorker.ready).update();
   });
 }
 
 async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Promise<void> {
-  const isActive = async (buildId: string) => {
+  const readActiveBuild = async () => {
     const registration = await navigator.serviceWorker.getRegistration();
     const worker = registration?.active;
+    const state = () => ({
+      active: registration?.active?.state ?? null,
+      installing: registration?.installing?.state ?? null,
+      waiting: registration?.waiting?.state ?? null,
+      controlsPage: Boolean(
+        worker && registration?.active === worker && navigator.serviceWorker.controller === worker,
+      ),
+    });
+    const current = state();
     if (
-      !registration ||
       !worker ||
-      worker.state !== "activated" ||
-      registration.installing ||
-      registration.waiting ||
-      navigator.serviceWorker.controller !== worker
+      !current.controlsPage ||
+      current.active !== "activated" ||
+      current.installing ||
+      current.waiting
     ) {
-      return false;
+      return current;
     }
     const channel = new MessageChannel();
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -258,22 +266,22 @@ async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Pr
         channel.port1.start();
         worker.postMessage({ type: "sw-version-probe" }, [channel.port2]);
       });
-      return (
-        registration.active === worker &&
-        navigator.serviceWorker.controller === worker &&
-        worker.state === "activated" &&
-        !registration.installing &&
-        !registration.waiting &&
-        message?.type === "sw-updated" &&
-        message.version === buildId
-      );
+      return { ...state(), reply: message };
     } finally {
       clearTimeout(timeout);
       channel.port1.close();
       channel.port2.close();
     }
   };
-  await expect.poll(() => page.evaluate(isActive, expectedBuildId)).toBe(true);
+  await expect
+    .poll(() => page.evaluate(readActiveBuild))
+    .toMatchObject({
+      active: "activated",
+      installing: null,
+      waiting: null,
+      controlsPage: true,
+      reply: { type: "sw-updated", version: expectedBuildId },
+    });
 }
 
 async function fetchControlledAsset(

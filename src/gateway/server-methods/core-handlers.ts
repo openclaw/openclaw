@@ -64,6 +64,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./exec-approvals.js").then((module) => module.execApprovalsHandlers),
   fs: () => import("./fs.js").then((module) => module.fsHandlers),
   health: () => import("./health.js").then((module) => module.healthHandlers),
+  "health-ping": async () => ({ "health.ping": ({ respond }) => respond(true) }),
   logs: () => import("./logs.js").then((module) => module.logsHandlers),
   "memory-search": () => import("./memory-search.js").then((module) => module.memorySearchHandlers),
   mentions: () => import("./mentions.js").then((module) => module.mentionHandlers),
@@ -119,6 +120,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "sessions-diff": () => import("./sessions-diff.js").then((module) => module.sessionsDiffHandlers),
   "sessions-abort": () =>
     import("./sessions-abort.js").then((module) => module.sessionAbortHandlers),
+  "sessions-force-kill": () =>
+    import("./sessions-force-kill.js").then((module) => module.sessionForceKillHandlers),
   "sessions-compact": () =>
     import("./sessions-compact.js").then((module) => module.sessionCompactHandlers),
   "sessions-trajectory-archive": () =>
@@ -168,6 +171,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "session-companion-rpc": () =>
     import("../session-companion-rpc.js").then((module) => module.sessionCompanionHandlers),
   "hooks-status": () => import("./hooks-status.js").then((module) => module.hooksStatusHandlers),
+  sandbox: () => import("./sandbox.js").then((module) => module.sandboxHandlers),
   skills: () => import("./skills.js").then((module) => module.skillsHandlers),
   system: () => import("./system.js").then((module) => module.systemHandlers),
   presence: () => import("./presence.js").then((module) => module.presenceHandlers),

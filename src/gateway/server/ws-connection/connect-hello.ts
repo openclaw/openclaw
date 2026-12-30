@@ -31,6 +31,10 @@ import {
   resolveRuntimeServiceVersion,
 } from "../../../version.js";
 import { resolveChatAttachmentPolicy } from "../../chat-attachment-policy.js";
+import {
+  acceptsSessionReplyParts,
+  SESSION_REPLY_PARTS,
+} from "../../control-ui-bootstrap-contract.js";
 import { resolveControlUiIdentity } from "../../control-ui-identity.js";
 import {
   listControlUiPluginTabs,
@@ -236,12 +240,16 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.CHAT_SEND_ROUTING_CONTRACT,
         ...(controlUiBuildSource === "bundled" &&
         context.configSnapshot.gateway?.controlUi?.enabled !== false
-          ? [GATEWAY_SERVER_CAPS.CONTROL_UI_BROWSER_FOCUS]
+          ? [
+              GATEWAY_SERVER_CAPS.CONTROL_UI_BROWSER_FOCUS,
+              GATEWAY_SERVER_CAPS.CONTROL_UI_DASHBOARD_PANELS,
+            ]
           : []),
         GATEWAY_SERVER_CAPS.GATEWAY_HTTP_AUTHORIZATION,
         GATEWAY_SERVER_CAPS.GATEWAY_RESTART_TARGET_SAFE,
         GATEWAY_SERVER_CAPS.IOS_AGENT_FINISHED,
         GATEWAY_SERVER_CAPS.LOCAL_STATE_OWNER_ROUTING,
+        GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_AGENT,
         GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
         GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID,
         GATEWAY_SERVER_CAPS.MODELS_AUTH_LOGIN_OWNER,
@@ -295,6 +303,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.PROGRESS_CARD_AGENT_SCOPE,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
         GATEWAY_SERVER_CAPS.SESSION_SIDE_CHAT,
+        ...(acceptsSessionReplyParts(connectParams) ? [SESSION_REPLY_PARTS] : []),
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS)
           ? [GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS]
           : []),
@@ -304,6 +313,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.SESSION_ABORT_KEEPS_QUEUE,
         GATEWAY_SERVER_CAPS.SESSION_APPROVAL_RECIPIENTS,
         GATEWAY_SERVER_CAPS.SESSION_LIST_EXCLUDE_SUBAGENT_KEYS,
+        ...(role === "operator" ? [GATEWAY_SERVER_CAPS.SESSION_MESSAGE_ORDER] : []),
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_MODEL_CATALOG,
         GATEWAY_SERVER_CAPS.PERSONAL_SESSION_PINS,
         ...(supportsSessionArchiveUndo(activityClient, context.configSnapshot)
@@ -558,6 +568,7 @@ export async function sendGatewayHello(
           nodeSession.connectedAtMs,
           undefined,
           { nodeId: nodeSession.nodeId, key: pairingGeneration },
+          nodeSession,
         );
         if (!connection.recorded) {
           logGateway.warn(`failed to record last connect for ${nodeSession.nodeId}: not paired`);

@@ -229,6 +229,44 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
     });
   }));
 
+it("recognizes a combined command result after losing its commit confirmation", () =>
+  withFixture(async ({ rows }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const to = chatRef({ ...scope, storePath });
+    const first = { id: "exec:first", to, kind: "exec" as const, text: "first" };
+    const second = { ...first, id: "exec:second", text: "second" };
+    await owe(first);
+    await owe(second);
+    let writes = 0;
+    using _ = interceptPendingInputWorker((store, context) => {
+      let admitted: admission.SqliteWorkerOperationAdmission | undefined;
+      context.onAdmission = (value) => {
+        admitted = value;
+      };
+      return {
+        execute: async (command, options) => {
+          const result = await store.execute(command, options);
+          if (command.type === "session.pendingInputs.mutate") {
+            writes++;
+            const observed = expectDefined(admitted, "Expected a native admission");
+            expect(observed.settlement?.kind).toBe("completed");
+            vi.spyOn(observed, "settlement", "get").mockReturnValue({
+              ...observed.settlement,
+              kind: "unknown",
+            });
+            throw new Error("Lost fold confirmation");
+          }
+          return result;
+        },
+      };
+    });
+    await fold({ ...first, text: "first\nsecond" }, [second]);
+    expect(writes).toBe(1);
+    expect(rows("session_pending_inputs", "idempotency_key, state")).toEqual([
+      { idempotency_key: first.id, state: "queued" },
+    ]);
+  }));
+
 it.each(["first", "last"])("refuses a shared exec turn after its %s result is stopped", (stopped) =>
   withFixture(async ({ rows }) => {
     const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
