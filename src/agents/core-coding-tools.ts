@@ -72,7 +72,6 @@ function wrapWorkspaceSkillRead(
   localRead: AnyAgentTool<ReadToolDetails>,
   skills: SkillReadResources["skills"] | undefined,
   options: CoreCodingToolsOptions,
-  canViewImage: () => boolean,
 ): AnyAgentTool<ReadToolDetails> {
   const remoteSkills = skills?.filter((skill) => resolveSkillFileHost(skill) === "workspace") ?? [];
   const localSkills = skills?.filter((skill) => resolveSkillFileHost(skill) !== "workspace") ?? [];
@@ -134,7 +133,6 @@ function wrapWorkspaceSkillRead(
         maxBytes: resolveAdaptiveReadMaxBytes(options),
         modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
         modelHasVision: options.modelHasVision,
-        canViewImage,
         operations: {
           resolvePath: () => sourcePath,
           resolveQueueKey: (filePath) => `workspace-skill:${filePath}`,
@@ -332,7 +330,20 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       );
     }
     let viewerAvailable = false;
-    const canViewImage = () => viewerAvailable;
+    // read also admits linked worktrees and skill resources outside the viewer's workspace.
+    const canViewImage = (filePath: string) => {
+      if (!viewerAvailable) {
+        return false;
+      }
+      if (sandbox && sandboxFsBridge) {
+        const { containerPath } = sandboxFsBridge.resolvePath({
+          filePath,
+          cwd: sandbox.workspaceDir,
+        });
+        return relativePathInsideSandboxRoot(sandbox.containerWorkdir, containerPath) !== null;
+      }
+      return relativePathInsideSandboxRoot(options.containmentRoot, filePath) !== null;
+    };
     const read = sandboxRoot
       ? createSandboxedReadTool({
           root: sandboxRoot,
@@ -391,7 +402,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           cwd: options.codingRoot,
         });
     const readWithSkills = wrapReadToolWithSkillContent(
-      sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options, canViewImage),
+      sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options),
       skills?.map((skill) => ({
         filePath: resolveSkillReadPath(skill),
         readContent: skill.readContent,

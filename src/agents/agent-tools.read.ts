@@ -539,7 +539,7 @@ type SandboxToolParams = {
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
-  canViewImage?: () => boolean;
+  canViewImage?: import("./sessions/tools/read.js").ReadToolOptions["canViewImage"];
   onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
 };
 
