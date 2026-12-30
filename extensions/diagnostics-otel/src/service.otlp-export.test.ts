@@ -860,6 +860,7 @@ test("keeps label attempts on the requesting turn even after it ends", async () 
   await waitForDiagnosticEventsDrained();
   await label(http);
   end?.(200, false);
+  await label(createChildDiagnosticTraceContext(http));
   await waitForDiagnosticEventsDrained();
   await service.stop?.(ctx);
   const spans = receiver.capturedSpans;
@@ -877,7 +878,7 @@ test("keeps label attempts on the requesting turn even after it ends", async () 
     (span) => span.name === "openclaw.run" || span.name === "openclaw.message.processed",
   )) {
     const calls = spans.filter((span) => span.parentSpanId === root.spanId);
-    expect(calls).toHaveLength(root.name === "openclaw.run" ? 6 : 2);
+    expect(calls).toHaveLength(root.name === "openclaw.run" ? 6 : root.parentSpanId ? 4 : 2);
     for (const call of calls) {
       expect(call).toMatchObject({
         name: "openclaw.model.usage",

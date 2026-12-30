@@ -91,20 +91,33 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
+const backgroundOwner = new AsyncContext<{ purpose: BackgroundOperation; spanId?: string }>(
+  Symbol.for("openclaw.backgroundOperationOwner"),
+);
+
 export function runWithBackgroundCompletionTrace<T>(
   purpose: BackgroundOperation,
   run: () => Promise<T>,
 ): Promise<T> {
-  if (purpose === "conversation-label") {
-    const active = getActiveDiagnosticTraceContext();
-    if (active) {
-      let turn: DiagnosticTraceContext | undefined;
-      try {
-        turn = tracePropagationState.activeBridge?.resolveTurnContext?.(active);
-      } catch {}
-      if (turn) {
-        return runWithDiagnosticTraceContext(turn, run);
-      }
+  const active = getActiveDiagnosticTraceContext();
+  const owner = backgroundOwner.getStore();
+  if (
+    (purpose === "conversation-label" || purpose === "skill-diet") &&
+    owner?.purpose === purpose &&
+    active?.spanId &&
+    active.spanId === owner.spanId
+  ) {
+    return run();
+  }
+  const execute = (context: DiagnosticTraceContext) =>
+    backgroundOwner.run({ purpose, spanId: context.spanId }, run);
+  if (purpose === "conversation-label" && active) {
+    let turn: DiagnosticTraceContext | undefined;
+    try {
+      turn = tracePropagationState.activeBridge?.resolveTurnContext?.(active);
+    } catch {}
+    if (turn) {
+      return runWithDiagnosticTraceContext(turn, () => execute(turn));
     }
   }
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
@@ -115,7 +128,7 @@ export function runWithBackgroundCompletionTrace<T>(
     } catch {}
     let failed = true;
     try {
-      const result = await run();
+      const result = await execute(trace);
       failed = false;
       return result;
     } finally {

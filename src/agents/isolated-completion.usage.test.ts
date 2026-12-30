@@ -11,7 +11,6 @@ import {
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
-import { runWithBackgroundCompletionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
@@ -92,27 +91,19 @@ it("keeps rejected primary and fallback usage in one fresh trace per background 
       "skill-diet",
     ] as const) {
       events.length = 0;
-      const run = () =>
-        runUtilityCompletion({
-          ...fixtures.isolatedRequest({ purpose }),
-          config: {
-            agents: {
-              defaults: {
-                utilityModel: { primary: "openai/gpt-test", fallbacks: ["openai/gpt-backup"] },
-              },
+      await runUtilityCompletion({
+        ...fixtures.isolatedRequest({ purpose }),
+        config: {
+          agents: {
+            defaults: {
+              utilityModel: { primary: "openai/gpt-test", fallbacks: ["openai/gpt-backup"] },
             },
           },
-          useUtilityModel: true,
-          classifyResult: ({ model }) =>
-            model === "gpt-test"
-              ? { message: "invalid JSON", code: "invalid_response" }
-              : undefined,
-        });
-      if (purpose === "conversation-label" || purpose === "skill-diet") {
-        await runWithBackgroundCompletionTrace(purpose, run);
-      } else {
-        await run();
-      }
+        },
+        useUtilityModel: true,
+        classifyResult: ({ model }) =>
+          model === "gpt-test" ? { message: "invalid JSON", code: "invalid_response" } : undefined,
+      });
       expect(events.map((e) => e.purpose)).toEqual([purpose, purpose]);
       const root = events[0]?.trace;
       assert(root?.parentSpanId);

@@ -43,6 +43,7 @@ import { isCrustaceanSlug } from "../agents/session-slug.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -114,7 +115,9 @@ function mockSessionUpdate(
 function pendingLabel(once = false) {
   const started = createDeferredCore();
   const label = createDeferredCore<string>();
+  let parent: string | undefined;
   const generate = () => {
+    parent = getActiveDiagnosticTraceContext()?.spanId;
     started.resolve();
     return label.promise;
   };
@@ -123,7 +126,13 @@ function pendingLabel(once = false) {
   } else {
     mocks.generate.mockImplementation(generate);
   }
-  return { ...label, started: started.promise };
+  return {
+    ...label,
+    started: started.promise,
+    get parent() {
+      return parent;
+    },
+  };
 }
 
 function expectCalls(count: number, ...fns: Array<{ mock: { calls: unknown[][] } }>) {
@@ -1369,6 +1378,11 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       vi.useFakeTimers();
       const first = pendingLabel(true);
       const reply = createDeferredCore();
+      let retryParent: string | undefined;
+      mocks.generate.mockImplementationOnce(async () => {
+        retryParent = getActiveDiagnosticTraceContext()?.spanId;
+        return "Release Planning";
+      });
       const pending = maybeGenerateDashboardSessionTitle({
         ...titleParams(),
         cfg: {
@@ -1388,6 +1402,8 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       reply.resolve();
       await expect(pending).resolves.toBe(true);
       expect(mocks.load().displayName).toBe("Release Planning");
+      expect(retryParent).toBeDefined();
+      expect(retryParent).toBe(first.parent);
       expect(
         mocks.generate.mock.calls.map(([request]) => [request.deadline, request.timeoutMs]),
       ).toEqual([

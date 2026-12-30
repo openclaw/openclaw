@@ -319,9 +319,7 @@ export function createDiagnosticsTraceRuntime(
     };
     return (
       find(traceContext.spanId) ??
-      (traceContext.httpRequest || traceContext.parentKind === "http"
-        ? undefined
-        : find(traceContext.parentSpanId))
+      (traceContext.httpRequest ? undefined : find(traceContext.parentSpanId))
     );
   };
   const trackInternalOrTrustedSpan = (
