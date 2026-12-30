@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveGatewaySessionDisplayName } from "../../gateway/session-utils-display.js";
+import { prepareSessionEntryPatch } from "../../plugin-sdk/session-store-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
@@ -114,4 +115,81 @@ it("publishes private Telegram topic renames when conversation label is the send
     topicName: "Test 5",
     updatedAt: 123,
   });
+});
+
+it("projects Discord thread titles to the Gateway row without retitling shared or Telegram rows", async () => {
+  const storePath = path.join(tempDirs.make("openclaw-discord-thread-title-"), "sessions.json");
+  const threadKey = "agent:main:discord:channel:999";
+  const threadScope = { storePath, sessionKey: threadKey };
+  await replaceSessionEntry(threadScope, { sessionId: "thread", updatedAt: 123 });
+  await recordInboundSessionMeta({
+    ...threadScope,
+    ctx: {
+      Provider: "discord",
+      Surface: "discord",
+      ChatType: "channel",
+      From: "discord:channel:999",
+      To: "channel:999",
+      GroupSubject: "#general",
+      GroupChannel: "#general",
+      GroupSpace: "1578088371077644418",
+      TopicName: "Slow nightly backup",
+      SessionKey: threadKey,
+    },
+  });
+  const recorded = loadSessionEntry(threadScope);
+  expect(recorded).toMatchObject({ topicName: "Slow nightly backup", groupChannel: "#general" });
+  expect(resolveGatewaySessionDisplayName(threadKey, recorded ?? undefined)).toBe(
+    "Slow nightly backup",
+  );
+
+  // A later display-only rename patches topicName in place; recency is preserved.
+  await prepareSessionEntryPatch({
+    agentId: "main",
+    storePath,
+    sessionKey: threadKey,
+    preserveActivity: true,
+    prepare: (entry) =>
+      entry.topicName === "Renamed by hand" ? null : { topicName: "Renamed by hand" },
+  });
+  const renamed = loadSessionEntry(threadScope);
+  expect(renamed?.updatedAt).toBe(recorded?.updatedAt);
+  expect(resolveGatewaySessionDisplayName(threadKey, renamed ?? undefined)).toBe("Renamed by hand");
+
+  // Shared-main turns carry no TopicName, so the main row keeps the parent label.
+  const mainKey = "agent:main:main";
+  const mainScope = { storePath, sessionKey: mainKey };
+  await replaceSessionEntry(mainScope, { sessionId: "main", updatedAt: 456 });
+  await recordInboundSessionMeta({
+    ...mainScope,
+    ctx: {
+      Provider: "discord",
+      Surface: "discord",
+      ChatType: "channel",
+      From: "discord:channel:999",
+      To: "channel:999",
+      GroupSubject: "#general",
+      GroupChannel: "#general",
+      GroupSpace: "1578088371077644418",
+      SessionKey: mainKey,
+    },
+  });
+  const main = loadSessionEntry(mainScope);
+  expect(main?.topicName).toBeUndefined();
+  expect(resolveGatewaySessionDisplayName(mainKey, main ?? undefined)).not.toBe(
+    "Slow nightly backup",
+  );
+
+  // Existing Telegram forum rows keep the group title ahead of the topic name.
+  const telegramKey = "agent:main:telegram:group:-100123";
+  const telegramScope = { storePath, sessionKey: telegramKey };
+  await replaceSessionEntry(telegramScope, {
+    sessionId: "telegram",
+    updatedAt: 789,
+    groupChannel: "#Project Team",
+    topicName: "Planning",
+  });
+  expect(
+    resolveGatewaySessionDisplayName(telegramKey, loadSessionEntry(telegramScope) ?? undefined),
+  ).toBe("#Project Team");
 });

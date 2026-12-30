@@ -51,6 +51,7 @@ export type DiscordReplyDeliveryPlan = {
 
 export type DiscordAutoThreadContext = {
   createdThreadId: string;
+  createdThreadName?: string;
   From: string;
   To: string;
   OriginatingTo: string;
@@ -78,4 +79,5 @@ export type MaybeCreateDiscordAutoThreadParams = {
   combinedBody: string;
   cfg: OpenClawConfig;
   agentId: string;
+  groupScope?: "main" | "per-group";
 };

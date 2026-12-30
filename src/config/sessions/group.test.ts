@@ -56,6 +56,47 @@ describe("buildGroupDisplayTitle", () => {
     expect(buildGroupDisplayTitle({ groupChannel: "general", subject: "Topic" })).toBe("#general");
   });
 
+  it("prefers a named Discord thread over the parent channel label", () => {
+    expect(
+      buildGroupDisplayTitle({
+        provider: "discord",
+        groupChannel: "#general",
+        space: "1578088371077644418",
+        topicName: "Slow nightly backup",
+      }),
+    ).toBe("Slow nightly backup");
+    expect(
+      buildGroupDisplayTitle({
+        provider: "discord",
+        subject: "OpenClaw Devs",
+        topicName: "Slow nightly backup",
+      }),
+    ).toBe("OpenClaw Devs / Slow nightly backup");
+    expect(
+      buildGroupDisplayTitle({
+        provider: "discord",
+        subject: "#general",
+        topicName: "Slow nightly backup",
+      }),
+    ).toBe("Slow nightly backup");
+  });
+
+  it("keeps the existing group title precedence for non-Discord providers", () => {
+    expect(
+      buildGroupDisplayTitle({
+        provider: "telegram",
+        groupChannel: "#Project Team",
+        topicName: "Planning",
+      }),
+    ).toBe("#Project Team");
+    expect(buildGroupDisplayTitle({ provider: "telegram", topicName: "Planning" })).toBe(
+      "Planning",
+    );
+    expect(
+      buildGroupDisplayTitle({ subject: "OpenClaw Devs", topicName: "Slow nightly backup" }),
+    ).toBe("OpenClaw Devs / Slow nightly backup");
+  });
+
   it("falls back to the chat subject, then the space, then undefined", () => {
     expect(buildGroupDisplayTitle({ subject: "OpenClaw Devs" })).toBe("OpenClaw Devs");
     expect(buildGroupDisplayTitle({ space: "Acme" })).toBe("Acme");
