@@ -521,18 +521,18 @@ describe("openHarnessToolLoopback", () => {
       notifySessionTarget: { agentId: "main", sessionKey: QUESTION_AUTHORITY.sessionKey },
     });
     addSession(exec);
-    state.unsettledChildren = "child" in testCase ? [{ state: testCase.child }] : [];
+    state.unsettledChildren = testCase.child ? [{ state: testCase.child }] : [];
     await capture.onPause?.("Turn yielded.", "Waiting for the build.");
     if (collect) {
       acknowledgeNotifyOnExitFrom(exec, exec);
     }
-    if ("messageWait" in testCase) {
+    if (testCase.messageWait) {
       await capture.onPause?.("Turn yielded.", "Waiting for the build.", true);
     }
     const facts = await loopback.close();
     expect(facts.yieldDetected).toBe(paused);
     expect(facts.yieldKeepsReply).toBe(paused);
-    expect(facts.yieldMessageWaitRegistered).toBe("messageWait" in testCase || undefined);
+    expect(facts.yieldMessageWaitRegistered).toBe(testCase.messageWait);
     expect(facts.yieldAcknowledgment).toBe(paused && "Waiting for the build.");
   });
 
