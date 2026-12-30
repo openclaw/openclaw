@@ -403,15 +403,16 @@ a publisher handle such as `@alice` or `@your-org`. Publishing for an organizati
 
 ## Snapshots and refresh
 
-A session picks up changed skills on its next turn. Managed library skills keep their revision until you
-attach or refresh them.
+Detected skill changes apply on the next turn. Managed library skills
+keep their revision until you attach or refresh them.
 
 The agent reuses skill instructions it already read in the conversation. After you edit a skill, ask the agent
 to read it again or start a new session.
 
 OpenClaw looks for changes when you install, update, remove, or edit a skill, change skill config, or start the
-Gateway. With `skills.load.watch` enabled (the default), it also watches the skill files. To reload the skill
-list at once, open Skills in the Control UI and choose Refresh. Refresh does not make the agent reread
+Gateway. With `skills.load.watch` enabled (the default), it also watches the skill files.
+File edits usually appear within seconds. If one is missed, OpenClaw can take up to 30 minutes to notice it.
+To reload the skill list at once, open Skills in the Control UI and choose Refresh. Refresh does not make the agent reread
 instructions already in the conversation.
 
 **Remote macOS nodes:** if the Gateway runs on Linux and a **macOS node** is connected with

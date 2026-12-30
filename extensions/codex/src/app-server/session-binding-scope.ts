@@ -46,6 +46,8 @@ export function scopeCodexRunBindingStore(params: {
         mapIdentity(identity),
         mapHistoryOwner(identity, owner),
       ),
+    prepareGuard: (identity, assertBinding) =>
+      params.bindingStore.prepareGuard(mapIdentity(identity), assertBinding),
     readMany: (identities) => params.bindingStore.readMany(identities.map(mapIdentity)),
     readNativeSubagentAssignments: async (identity, owner, childThreadId, onAcknowledged) => {
       const restore = (row: CodexNativeSubagentPendingAssignment) => ({

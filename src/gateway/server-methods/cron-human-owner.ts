@@ -7,6 +7,7 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
+import { cronRunsHostCommand } from "../../cron/human-owner.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -19,12 +20,11 @@ import {
   readResidentUserProfileId,
 } from "../../state/user-profile-list.js";
 import { resolveOpenClawIdOwnerProfile } from "../openclaw-id/owner-account.js";
-import { sameScheduleLineage } from "../openclaw-id/schedule-lineage.js";
 import {
   currentOwnerDevicePrincipal,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
-import { CronPermissionRefusal } from "../operator-refusal.js";
+import { AutomationEditError, CronPermissionRefusal } from "../operator-refusal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
@@ -70,16 +70,7 @@ export function matchesSharedCronOwner(
   job: CronStoredJob,
   authority: OpenClawIdTunnelPrincipal["authority"],
 ): boolean {
-  const source = job.operatorSource?.source.snapshot;
-  const saved = source?.openclawIdPrincipal;
-  return Boolean(
-    authority &&
-    job.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
-    source?.profileId === GATEWAY_OWNER_PROFILE_ID &&
-    saved?.kind === "owner" &&
-    saved.authority &&
-    sameScheduleLineage(saved.authority, authority),
-  );
+  return Boolean(authority && job.ownerProfileId === GATEWAY_OWNER_PROFILE_ID);
 }
 
 export function captureHumanCronAccess(client: GatewayClient | null | undefined) {
@@ -242,7 +233,7 @@ export async function prepareCronOwnerChange(
     return undefined;
   }
   if (client?.internal?.agentRuntimeIdentity) {
-    throw new TypeError("Change the human owner from the Automations page.");
+    throw new AutomationEditError("ownerOnPage");
   }
   const selection = await prepareUserProfileSelectionAuthority(patch.ownerProfileId);
   if (!selection) {
@@ -258,11 +249,10 @@ export async function prepareCronOwnerChange(
 
 function isHostCommand(job: CronStoredJob, patch?: CronJobPatch) {
   return (
-    job.payload.kind === "command" ||
-    job.schedule.kind === "on-exit" ||
+    cronRunsHostCommand(job) ||
     patch?.payload?.kind === "command" ||
     patch?.schedule?.kind === "on-exit" ||
-    ((job.schedule.kind === "stream" || patch?.schedule?.kind === "stream") && !job.streamSandbox)
+    (patch?.schedule?.kind === "stream" && !job.streamSandbox)
   );
 }
 
@@ -311,6 +301,16 @@ export function keepPromptName(
     patch.displayName = null;
   }
   delete patch.name;
+}
+
+export function canTakeCronJobOwnership(job: CronStoredJob): boolean {
+  return !(
+    job.runtimeAuthority ||
+    job.streamSandbox ||
+    job.payload.kind === "command" ||
+    job.schedule.kind === "stream" ||
+    job.schedule.kind === "on-exit"
+  );
 }
 
 export function isAnotherPersonsCronJob(

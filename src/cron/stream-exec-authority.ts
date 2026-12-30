@@ -20,11 +20,9 @@ export type CronStreamExecMutation = {
 };
 
 export function cronStreamExecApprovalBinding(mutation: CronStreamExecMutation): string {
-  const { operatorSource, ...job } = mutation.job;
   return JSON.stringify([
     mutation.method,
-    resolveCronJobConfigRevision({ ...job, createdAtMs: 0 }),
-    operatorSource?.source ?? null,
+    resolveCronJobConfigRevision({ ...mutation.job, createdAtMs: 0 }),
     mutation.previousJob ? resolveCronJobConfigRevision(mutation.previousJob) : null,
   ]);
 }
