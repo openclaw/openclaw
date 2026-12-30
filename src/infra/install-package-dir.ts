@@ -9,6 +9,14 @@ import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { FsSafeError, pathExists } from "./fs-safe.js";
+import {
+  readGitDirectoryPointerTarget,
+  readGitMetadataDirectories,
+  readGitMetadataPrefix,
+  readGitObjectStorageDependencies,
+  resolveGitStoragePath,
+} from "./git-root.js";
+import type { GitSourceLocation } from "./git-source.js";
 import { runInstallCommand } from "./install-command.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { sanitizeManifestForNpmInstall } from "./install-package-manifest.js";
@@ -27,7 +35,7 @@ import { formatNpmCommandFailureOutput } from "./install-source-utils.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { movePackageRoot } from "./package-update-filesystem.js";
-import { isPathStrictlyInside } from "./path-guards.js";
+import { isPathInside, isPathStrictlyInside } from "./path-guards.js";
 import { createSafeNpmInstallArgs, createSafeNpmInstallEnv } from "./safe-package-install.js";
 import { copyWindowsJunction } from "./windows-junction-copy.js";
 
@@ -92,22 +100,210 @@ function isInstallBaseChangedError(error: unknown): boolean {
   return error instanceof Error && error.message === INSTALL_BASE_CHANGED_ERROR_MESSAGE;
 }
 
+// The checkout and the paths stored in gitfiles can have different encodings.
+// Use a one-to-one byte projection on POSIX for all three paths, including
+// commondir. Only filesystem calls convert those paths back to buffers.
+function checkGitSourceOverlap(
+  origin: string | Buffer,
+  targetDir: string,
+  originGitDir?: string | Buffer,
+): boolean | "unresolved-storage" {
+  const windows = process.platform === "win32";
+  const encoding = windows ? "utf8" : "latin1";
+  const project = (name: string | Buffer) => Buffer.from(name).toString(encoding);
+  const native = (name: string) => (windows ? name : Buffer.from(name, encoding));
+  const real = (name: string) =>
+    fsSync.realpathSync.native(native(name), { encoding: "buffer" }).toString(encoding);
+  const root = project(targetDir);
+  const traversesTarget = (entry: string) =>
+    (windows || !entry.split("/").includes("..")) && isPathInside(root, entry);
+  const inside = (name: string) => {
+    const paths = new Set<string>();
+    if (!resolveGitStoragePath(name, paths, () => {}, encoding)) {
+      throw new Error("Cannot resolve the Git source path. Check the checkout and retry.");
+    }
+    return [...paths].some(traversesTarget);
+  };
+  const pointer = (file: string, prefix: string) =>
+    readGitDirectoryPointerTarget(file, prefix, 0, encoding);
+
+  const source = project(origin);
+  if (inside(source)) {
+    return true;
+  }
+  // Preserve POSIX bytes while checking Git storage. Bound directory and link
+  // traversal; inspect a linked namespace only after checking its path.
+  const usesTargetStorage = (dir: string): boolean | "unresolved-storage" => {
+    try {
+      for (const name of ["packed-refs", "shallow"]) {
+        const file = path.join(dir, name);
+        if (fsSync.lstatSync(native(file), { throwIfNoEntry: false })?.isSymbolicLink()) {
+          if (inside(file)) {
+            return true;
+          }
+          if (!fsSync.statSync(native(file)).isFile()) {
+            return "unresolved-storage";
+          }
+        }
+      }
+      const roots = [path.join(dir, "refs"), path.join(dir, "reftable")];
+      // Check packs and loose-object fanout directories in the primary and
+      // alternate stores. Only directory entries and links are needed.
+      const stores: string[] = [];
+      const objects = readGitObjectStorageDependencies(dir, () => {}, encoding, {
+        allowMissingAlternates: true,
+        onObjectDirectory: (objectDir) => stores.push(objectDir),
+      });
+      if (objects.paths.some(traversesTarget)) {
+        return true;
+      }
+      if (!objects.complete) {
+        return "unresolved-storage";
+      }
+      for (const store of stores) {
+        roots.push(path.join(store, "pack"));
+        for (const name of fsSync.readdirSync(native(store), { encoding })) {
+          if (/^[0-9a-f]{2}$/i.test(name)) {
+            roots.push(path.join(store, name));
+          }
+        }
+      }
+      const pending = roots
+        .filter((entry) => fsSync.lstatSync(native(entry), { throwIfNoEntry: false }))
+        .map((entry) => ({ entry, depth: 0 }));
+      const visited = new Set<string>();
+      let remaining = 100_000;
+      for (let next = pending.pop(); next; next = pending.pop()) {
+        if (next.depth > 64) {
+          return "unresolved-storage";
+        }
+        if (inside(next.entry)) {
+          return true;
+        }
+        const resolved = real(next.entry);
+        if (visited.has(resolved)) {
+          continue;
+        }
+        visited.add(resolved);
+        const stat = fsSync.statSync(native(resolved));
+        if (stat.isFile()) {
+          continue;
+        }
+        if (!stat.isDirectory()) {
+          return "unresolved-storage";
+        }
+        const directory = fsSync.opendirSync(native(resolved), { encoding });
+        try {
+          for (let child = directory.readSync(); child; child = directory.readSync()) {
+            // Regular files cannot redirect traversal. A large loose-object
+            // store should consume only the budget for directories and links.
+            if (!child.isDirectory() && !child.isSymbolicLink()) {
+              continue;
+            }
+            if (--remaining < 0) {
+              return "unresolved-storage";
+            }
+            pending.push({ entry: path.join(resolved, child.name), depth: next.depth + 1 });
+          }
+        } finally {
+          directory.closeSync();
+        }
+      }
+    } catch {
+      return "unresolved-storage";
+    }
+    return false;
+  };
+  if (
+    fsSync.statSync(origin).isFile() &&
+    /^# v[23] git bundle\n/.test(readGitMetadataPrefix(origin, 16))
+  ) {
+    return false;
+  }
+  if (typeof origin === "string") {
+    const normalizedOrigin = origin.replace(windows ? /[\\/]+$/ : /\/+$/, "");
+    const useMetadata =
+      originGitDir === undefined ||
+      (typeof originGitDir === "string" &&
+        originGitDir !== origin &&
+        originGitDir !== normalizedOrigin);
+    if (useMetadata) {
+      const metadata = readGitMetadataDirectories(origin);
+      if (metadata) {
+        return (
+          metadata.paths.some((entry) => traversesTarget(project(entry))) ||
+          usesTargetStorage(project(metadata.commonDir))
+        );
+      }
+    }
+  }
+  // Git accepts a worktree, a bare directory, or the gitfile itself. Prefer the
+  // Git directory validated during acquisition so an invalid .git entry does not
+  // hide a bare repository's own object alternates.
+  const marker = `${source}${path.sep}.git`;
+  const entry =
+    originGitDir !== undefined
+      ? project(originGitDir)
+      : fsSync.existsSync(native(marker))
+        ? marker
+        : source;
+  if (entry !== source && inside(entry)) {
+    return true;
+  }
+  const gitDir = fsSync.statSync(native(entry)).isFile() ? pointer(entry, "gitdir: ") : entry;
+  if (inside(gitDir)) {
+    return true;
+  }
+  const common = `${gitDir}${path.sep}commondir`;
+  const hasCommon = fsSync.existsSync(native(common));
+  const commonDir = hasCommon ? pointer(common, "") : gitDir;
+  if (hasCommon && (inside(common) || inside(commonDir))) {
+    return true;
+  }
+  return usesTargetStorage(real(commonDir));
+}
+
 // A source nested inside the target would be deleted with the backup after publish.
-// The target itself is a safe source because it is staged before it moves.
-// The source also must not contain stageParentDir, which receives the staged copy.
-function describeInstallSourceOverlap(params: {
+// Only a verbatim directory copy can safely replace its own source.
+// A recursive copy must not include its staging directory. Git clones only committed files.
+export function describeInstallSourceOverlap(params: {
   sourceDir?: string;
   sourceArchivePath?: string;
+  sourceOrigins?: readonly GitSourceLocation[];
   targetDir: string;
   stageParentDir: string;
 }): string | undefined {
   const targetDir = resolvePathViaExistingAncestorSync(params.targetDir);
-  const inputs = [params.sourceDir, params.sourceArchivePath].filter(
-    (input) => input !== undefined,
-  );
-  for (const input of inputs) {
-    if (isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input))) {
+  // Preserve both a link entry (even through an aliased parent) and its referent.
+  function overlaps(input: string): boolean {
+    return (
+      isPathStrictlyInside(params.targetDir, input) ||
+      isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input)) ||
+      isPathStrictlyInside(
+        targetDir,
+        path.join(resolvePathViaExistingAncestorSync(path.dirname(input)), path.basename(input)),
+      )
+    );
+  }
+  for (const input of [params.sourceDir, params.sourceArchivePath]) {
+    if (input !== undefined && overlaps(input)) {
       return `source ${input} is inside the install directory ${params.targetDir}`;
+    }
+  }
+  if (params.sourceArchivePath) {
+    const entries = new Set<string>();
+    resolveGitStoragePath(params.sourceArchivePath, entries, () => {});
+    if ([...entries].some((entry) => isPathInside(targetDir, entry))) {
+      return `source ${params.sourceArchivePath} is inside the install directory ${params.targetDir}`;
+    }
+  }
+  for (const { originPath, originGitDir } of params.sourceOrigins ?? []) {
+    const overlap = checkGitSourceOverlap(originPath, targetDir, originGitDir);
+    if (overlap === "unresolved-storage") {
+      return "Cannot verify Git storage. Check the checkout’s ref, pack and shallow file links before retrying.";
+    }
+    if (overlap) {
+      return `source ${originPath.toString()} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
     }
   }
   return describeInstallStagingOverlap(params.sourceDir, params.stageParentDir);
@@ -187,7 +383,9 @@ export async function installPackageDir<
   sourceDir?: string;
   /** Local archive that sourceDir was extracted from; the install must not delete it. */
   sourceArchivePath?: string;
+  sourceOrigins?: readonly GitSourceLocation[];
   targetDir: string;
+  installBaseMode?: number;
   mode: "install" | "update";
   timeoutMs: number;
   workTimeoutMs?: number | null;
@@ -244,6 +442,7 @@ export async function installPackageDir<
     const sourceOverlap = describeInstallSourceOverlap({
       sourceDir: params.sourceDir,
       sourceArchivePath: params.sourceArchivePath,
+      sourceOrigins: params.sourceOrigins,
       targetDir: params.targetDir,
       stageParentDir,
     });
@@ -251,7 +450,7 @@ export async function installPackageDir<
       return { ok: false, error: `${params.copyErrorPrefix}: ${sourceOverlap}` };
     }
     if (!params.publishDependenciesOnly) {
-      await fs.mkdir(installBaseDir, { recursive: true });
+      await fs.mkdir(installBaseDir, { recursive: true, mode: params.installBaseMode });
     }
     initialInstallBaseRealPath = await fs.realpath(installBaseDir);
     await assertCanonicalPathWithinBase({

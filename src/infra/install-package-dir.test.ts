@@ -11,6 +11,7 @@ import { expectedNpmCommand } from "../test-utils/npm-command.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import {
   copyPackageDirInstallTransactionRequest,
+  describeInstallSourceOverlap,
   installPackageDir,
   requestDeferredPackageDirInstall,
   resolvePackageDirInstallTransaction,
@@ -278,6 +279,196 @@ describe("installPackageDir", () => {
     });
     await expectText(targetDir, "old");
     await expectText(targetDir, "archive", "release.tgz");
+    await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
+  });
+
+  it.runIf(process.platform !== "win32").each(["inside", "outside"])(
+    "preserves an archive link %s the target and its referent",
+    async (location) => {
+      const { fixtureRoot, sourceDir, targetDir } = await createFixture("archive-link");
+      const alias = path.join(fixtureRoot, "alias");
+      await fs.symlink(targetDir, alias);
+      const inside = path.join(alias, "input.tgz");
+      const outside = path.join(fixtureRoot, "archive.tgz");
+      const [link, archive] = location === "inside" ? [inside, outside] : [outside, inside];
+      await fs.writeFile(archive, "archive");
+      await fs.symlink(archive, link);
+
+      const result = await installPackageDir({
+        ...updateOptions(sourceDir, targetDir),
+        sourceArchivePath: link,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("inside the install directory"),
+      });
+      expect(await fs.readlink(link)).toBe(archive);
+      expect(await fs.readFile(archive, "utf8")).toBe("archive");
+      await expectText(targetDir, "old");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "checks intermediate archive links before publication",
+    async () => {
+      const { fixtureRoot, targetDir, installBaseDir } = await createFixture("archive-link-chain");
+      const archive = path.join(fixtureRoot, "external.tgz");
+      const link = path.join(targetDir, "entry.tgz");
+      const input = path.join(fixtureRoot, "input.tgz");
+      await fs.writeFile(archive, "archive");
+      await fs.symlink(archive, link);
+      await fs.symlink(link, input);
+      expect(
+        describeInstallSourceOverlap({
+          sourceArchivePath: input,
+          targetDir,
+          stageParentDir: installBaseDir,
+        }),
+      ).toContain("inside the install directory");
+      expect(await fs.readFile(input, "utf8")).toBe("archive");
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(
+      ["packed-refs", "refs/heads/fixture", "shallow"].flatMap((ref) =>
+        ["target", "external", "unresolved", "common"].map((location) => ({ ref, location })),
+      ),
+    )("checks linked $ref without publishing ($location)", async ({ ref, location }) => {
+    const { fixtureRoot, sourceDir, targetDir, installBaseDir } =
+      await createFixture("linked-refs");
+    const gitDir = path.join(sourceDir, ".git");
+    const commonDir = location === "common" ? path.join(fixtureRoot, "common") : gitDir;
+    await fs.mkdir(gitDir);
+    await fs.mkdir(path.join(commonDir, "objects"), { recursive: true });
+    if (commonDir !== gitDir) {
+      await fs.writeFile(path.join(gitDir, "commondir"), `${commonDir}\n`);
+    }
+    const storage = path.join(
+      location === "target" || location === "common" ? targetDir : fixtureRoot,
+      "refs-data",
+    );
+    if (location !== "unresolved") {
+      await fs.writeFile(storage, "fixture refs");
+    }
+    const link = path.join(commonDir, ref);
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(storage, link);
+    const overlap = describeInstallSourceOverlap({
+      sourceOrigins: [{ originPath: sourceDir, originGitDir: gitDir }],
+      targetDir,
+      stageParentDir: installBaseDir,
+    });
+    if (location === "external") {
+      expect(overlap).toBeUndefined();
+    } else if (location === "unresolved") {
+      expect(overlap).toContain("Cannot verify Git storage");
+    } else {
+      expect(overlap).toContain("overlaps the install directory");
+    }
+    expect(await fs.readlink(link)).toBe(storage);
+    if (location !== "unresolved") {
+      expect(await fs.readFile(link, "utf8")).toBe("fixture refs");
+    }
+    await expectText(targetDir, "old");
+  });
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(
+      [
+        "refs/heads",
+        "objects/pack",
+        "reftable",
+        "alternate/pack",
+        "objects/ab",
+        "alternate/cd",
+      ].flatMap((storage) =>
+        ["external", "target", "nested"].map((location) => ({ storage, location })),
+      ),
+    )(
+    "checks linked $storage directory without publishing ($location)",
+    async ({ storage, location }) => {
+      const { fixtureRoot, sourceDir, targetDir, installBaseDir } =
+        await createFixture("ref-directory");
+      const gitDir = path.join(sourceDir, ".git");
+      await fs.mkdir(path.join(gitDir, "refs"), { recursive: true });
+      await fs.mkdir(path.join(gitDir, "objects"));
+      if (storage.startsWith("alternate/")) {
+        await fs.mkdir(path.join(gitDir, "alternate"));
+        await fs.mkdir(path.join(gitDir, "objects", "info"));
+        await fs.writeFile(path.join(gitDir, "objects", "info", "alternates"), "../alternate\n");
+      }
+      const namespace = path.join(location === "target" ? targetDir : fixtureRoot, "backing");
+      await fs.mkdir(namespace);
+      await fs.symlink(namespace, path.join(gitDir, storage));
+      const file = path.join(namespace, storage === "reftable" ? "tables.list" : "fixture");
+      if (location === "nested") {
+        await fs.symlink(path.join(targetDir, "marker.txt"), file);
+      } else {
+        await fs.writeFile(file, "old");
+      }
+      const overlap = describeInstallSourceOverlap({
+        sourceOrigins: [{ originPath: sourceDir, originGitDir: gitDir }],
+        targetDir,
+        stageParentDir: installBaseDir,
+      });
+      if (location === "external") {
+        expect(overlap).toBeUndefined();
+      } else {
+        expect(overlap).toContain("overlaps the install directory");
+      }
+      expect(await fs.readFile(file, "utf8")).toBe("old");
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["absent", "dangling", "target", "linked-target"])(
+    "distinguishes a retired alternate from unresolved Git storage (%s)",
+    async (location) => {
+      const { fixtureRoot, sourceDir, targetDir, installBaseDir } =
+        await createFixture("alternate");
+      const objects = path.join(sourceDir, ".git", "objects");
+      await fs.mkdir(path.join(objects, "info"), { recursive: true });
+      const alternate = path.join(location === "target" ? targetDir : fixtureRoot, "retired");
+      if (location === "dangling" || location === "linked-target") {
+        await fs.symlink(
+          path.join(location === "linked-target" ? targetDir : fixtureRoot, "missing"),
+          alternate,
+        );
+      }
+      await fs.writeFile(path.join(objects, "info", "alternates"), `${alternate}\n`);
+      const overlap = describeInstallSourceOverlap({
+        sourceOrigins: [{ originPath: sourceDir }],
+        targetDir,
+        stageParentDir: installBaseDir,
+      });
+      if (location === "absent" || location === "dangling") {
+        expect(overlap).toBeUndefined();
+      } else {
+        expect(overlap).toContain("overlaps the install directory");
+      }
+      await expectText(targetDir, "old");
+    },
+  );
+
+  it.each(["target", "nested"])("protects a Git origin at the %s directory", async (location) => {
+    const { installBaseDir, sourceDir, targetDir } = await createFixture("case");
+    const sourceOriginPath = location === "target" ? targetDir : path.join(targetDir, "repo");
+    await fs.mkdir(path.join(sourceOriginPath, ".git"), { recursive: true });
+    await fs.writeFile(path.join(sourceOriginPath, ".git", "HEAD"), "ref: refs/heads/main");
+
+    const result = await installPackageDir({
+      ...updateOptions(sourceDir, targetDir),
+      sourceOrigins: [{ originPath: sourceOriginPath }],
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: `failed to copy plugin: source ${sourceOriginPath} overlaps the install directory ${targetDir}. Move or clone the checkout outside the install directory and retry.`,
+    });
+    await expectText(sourceOriginPath, "ref: refs/heads/main", ".git/HEAD");
+    await expectText(targetDir, "old");
     await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
   });
 

@@ -6,11 +6,15 @@ import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, hasErrnoCode } from "../../infra/errors.js";
-import { acquireGitSource } from "../../infra/git-source.js";
+import { acquireGitSource, type GitSourceLocation } from "../../infra/git-source.js";
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
 import { withInstallWorkspace } from "../../infra/install-source-utils.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { isImmutableGitCommitRef, parseGitPluginSpec } from "../../plugins/git-source-spec.js";
+import {
+  isImmutableGitCommitRef,
+  parseGitPluginSpec,
+  resolveLocalGitSourcePath,
+} from "../../plugins/git-source-spec.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import { resolveUserPath } from "../../utils.js";
 import {
@@ -81,6 +85,7 @@ function resolveChosenSkillName(params: {
 async function installLocalSkillDir(
   params: Omit<SkillSourceInstallParams, "spec"> & {
     sourceDir: string;
+    sourceOrigins?: readonly GitSourceLocation[];
     sourceSpec: string;
     source: "path" | "git";
     fallbackLabel: string;
@@ -140,6 +145,7 @@ async function installLocalSkillDir(
     workspaceDir: params.workspaceDir,
     slug,
     extractedRoot: rootRealPath,
+    sourceOrigins: params.sourceOrigins,
     mode: params.force ? "update" : "install",
     timeoutMs: params.timeoutMs,
     logger: params.logger,
@@ -213,6 +219,7 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
       ...parsed,
       repoDir,
       refMode: "resolve-remote",
+      resolveOriginPath: params.force ? resolveLocalGitSourcePath : undefined,
       timeoutMs: params.timeoutMs,
       commandEnv: () => ({
         baseEnv: {},
@@ -244,6 +251,7 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
     return await installLocalSkillDir({
       ...params,
       sourceDir: exportDir,
+      sourceOrigins: acquired.origins,
       sourceSpec: redactSensitiveUrlLikeString(parsed.normalizedSpec),
       source: "git",
       fallbackLabel: path.basename(parsed.label),
