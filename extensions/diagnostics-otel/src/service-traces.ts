@@ -230,7 +230,7 @@ export function createDiagnosticsTraceRuntime(
   const exportedContext = (
     traceContext: DiagnosticTraceContext | undefined,
     owner?: string,
-    parentless?: Context,
+    parentless?: Context | null,
   ) => {
     if (!traceContext) {
       return parentless;
@@ -250,12 +250,14 @@ export function createDiagnosticsTraceRuntime(
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
     parentless?: Context,
-  ) =>
-    exportedContext(
-      internalOrTrustedTraceContext(evt, metadata),
+  ) => {
+    const scope = internalOrTrustedTraceContext(evt, metadata);
+    return exportedContext(
+      scope,
       trustedSpanAliasOwner(evt),
-      parentless,
+      evt.type === "exec.process.completed" && scope?.spanId ? null : parentless,
     );
+  };
   const resolvedTraceParent = (scope: DiagnosticTraceContext | undefined, owner?: string) => {
     const parent = exportedContext(scope, owner, ROOT_CONTEXT);
     return parent === null ? (explicitParentContext(scope) ?? null) : parent;

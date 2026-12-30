@@ -4,13 +4,30 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 
+enum ChatSessionRowsRequest {
+    static func send<Value>(
+        _ params: [String: AnyCodable],
+        isolation _: isolated (any Actor)? = #isolation,
+        request: ([String: AnyCodable]) async throws -> Value) async throws -> Value
+    {
+        do {
+            return try await request(params)
+        } catch let error as GatewayResponseError where
+            params["ifRowsRevision"] != nil && error.method == "sessions.list" &&
+            error.code == "INVALID_REQUEST" &&
+            error.message == "invalid sessions.list params: at root: unexpected property 'ifRowsRevision'"
+        {
+            return try await request(params.filter { $0.key != "ifRowsRevision" })
+        }
+    }
+}
+
 struct ChatSessionRosterPageQuery: Hashable {
-    let authority: UInt64
     let gatewayID: String?
+    let profileID: String?
     let agentID: String?
     let limit: Int
     let offset: Int
-    let archived: Bool
 }
 
 struct ChatSessionRosterSnapshot: Sendable {
@@ -126,36 +143,26 @@ extension NodeAppModel {
         var params = base.params
         params["includeDerivedTitles"] = AnyCodable(true)
         let query = ChatSessionRosterPageQuery(
-            authority: self.operatorAuthorityGeneration,
             gatewayID: self.chatTranscriptCacheGatewayID,
+            profileID: self.sidebarProfileID,
             agentID: agentID,
             limit: limit,
-            offset: offset,
-            archived: archived)
-        let previous = search == nil ? self.rosterPages[query] : nil
+            offset: offset)
+        let keepsRows = search == nil && !archived
+        let previous = keepsRows ? self.rosterPages[query] : nil
         if limit > 1 {
             params["ifRowsRevision"] = AnyCodable(previous?.rowsRevision.map { "delta:\($0)" } ?? "")
         }
-        func requestPage(_ params: [String: AnyCodable]) async throws -> OpenClawChatSessionsListResponse {
-            try await self.operatorSession.request(
-                method: base.method,
-                params: params,
-                timeoutMs: base.timeoutMs,
-                ifCurrentRoute: route,
-                as: OpenClawChatSessionsListResponse.self)
-        }
         let response: Result<OpenClawChatSessionsListResponse, Error>
         do {
-            do {
-                response = try await .success(requestPage(params))
-            } catch let error as GatewayResponseError where
-                params["ifRowsRevision"] != nil && error.method == "sessions.list" &&
-                error.code == "INVALID_REQUEST" &&
-                error.message == "invalid sessions.list params: at root: unexpected property 'ifRowsRevision'"
-            {
-                params.removeValue(forKey: "ifRowsRevision")
-                response = try await .success(requestPage(params))
-            }
+            response = try await .success(ChatSessionRowsRequest.send(params) { params in
+                try await self.operatorSession.request(
+                    method: base.method,
+                    params: params,
+                    timeoutMs: base.timeoutMs,
+                    ifCurrentRoute: route,
+                    as: OpenClawChatSessionsListResponse.self)
+            })
         } catch {
             response = .failure(error)
         }
@@ -163,9 +170,9 @@ extension NodeAppModel {
             throw CancellationError()
         }
         if let page = try response.get().applied(to: previous) {
-            if search == nil, page.rowsRevision != nil {
+            if keepsRows, page.rowsRevision != nil {
                 self.rosterPages = self.rosterPages.filter {
-                    $0.key.authority == query.authority && $0.key.gatewayID == query.gatewayID &&
+                    $0.key.gatewayID == query.gatewayID && $0.key.profileID == query.profileID &&
                         $0.key.agentID == query.agentID
                 }
                 self.rosterPages[query] = page
