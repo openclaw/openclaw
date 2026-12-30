@@ -3,6 +3,8 @@ import { hostname } from "node:os";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { readGatewayDispatchConfig } from "../config/gateway-dispatch-config.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
@@ -476,7 +478,7 @@ async function requestGatewayStop(
   if (!target || !ownership.pids.includes(target.pid)) {
     return false;
   }
-  let dispatched = false;
+  let waitMs = 0;
   try {
     if (
       rootPid !== undefined &&
@@ -484,6 +486,8 @@ async function requestGatewayStop(
     ) {
       return false;
     }
+    const cfg = getRuntimeConfigSnapshot() ?? readGatewayDispatchConfig({ env: ownership.env });
+    const stopMs = resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS, cfg);
     const { callGatewayCli } = await import("../gateway/call.js");
     await callGatewayCli({
       method: "gateway.stop.request",
@@ -498,19 +502,15 @@ async function requestGatewayStop(
         assertGatewayServiceUpdateCurrent();
         assertCurrent?.();
         ownership.assertProcessCurrent(target.pid);
-        dispatched = true;
+        waitMs = stopMs;
       },
     });
   } catch (error) {
     if (isGatewayProtocolResponseError(error)) {
-      dispatched = false;
+      waitMs = 0;
     }
   }
-  const waitMs = resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS);
-  return await waitForProcessExit(
-    target.pid,
-    dispatched ? Math.min(waitMs, deadline?.remainingMs() ?? waitMs) : 0,
-  );
+  return await waitForProcessExit(target.pid, Math.min(waitMs, deadline?.remainingMs() ?? waitMs));
 }
 
 export async function terminateStartupGateway(

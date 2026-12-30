@@ -4,6 +4,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveConfigPath } from "../config/paths.js";
 import type { GatewayOwnerLeaseIdentity } from "../infra/gateway-owner-lease.types.js";
 import {
   getWindowsCmdExePath,
@@ -584,25 +585,31 @@ describe("Windows Startup launcher", () => {
   );
 
   it.each([
-    { action: "stop", timeouts: undefined, remainingMs: undefined, waitsMs: 330_000 },
-    { action: "restart", timeouts: 5_000, remainingMs: undefined, waitsMs: 5_000 },
-    { action: "stop", timeouts: 600_000, remainingMs: undefined, waitsMs: 600_000 },
-    { action: "stop", timeouts: 0, remainingMs: undefined, waitsMs: 330_000 },
-    { action: "restart", timeouts: undefined, remainingMs: 20_000, waitsMs: 20_000 },
-    { action: "stop", timeouts: 5_000, remainingMs: 20_000, waitsMs: 5_000 },
-    { action: "restart", timeouts: undefined, remainingMs: 0, waitsMs: 0 },
+    { action: "stop", source: "default", waitsMs: 330_000 },
+    { action: "restart", source: "config", timeouts: 5_000, waitsMs: 5_000 },
+    { action: "stop", source: "config", timeouts: 600_000, waitsMs: 600_000 },
+    { action: "stop", source: "config", timeouts: 0, waitsMs: 330_000 },
+    { action: "stop", source: "env", timeouts: 5_000, waitsMs: 5_000 },
+    { action: "restart", source: "default", remainingMs: 20_000, waitsMs: 20_000 },
+    { action: "stop", source: "config", timeouts: 5_000, remainingMs: 20_000, waitsMs: 5_000 },
+    { action: "restart", source: "default", remainingMs: 0, waitsMs: 0 },
   ])(
-    "$action ends a Gateway that accepted and hangs after $waitsMs ms (setting=$timeouts, caller has $remainingMs ms)",
-    async ({ action, timeouts, remainingMs, waitsMs }) => {
+    "$action ends a Gateway that accepted and hangs after $waitsMs ms (setting=$timeouts from $source, caller has $remainingMs ms)",
+    async ({ action, source, timeouts, remainingMs, waitsMs }) => {
       await withWindowsEnv("openclaw-win-startup-wait-", async ({ env }) => {
-        if (timeouts !== undefined) {
-          vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway.service-stop": timeouts }));
-        }
         let now = performance.now();
         vi.spyOn(performance, "now").mockImplementation(() => now);
         const { taskkilled } = await mockLoginItemGateway(env, (pid) => {
           now += pid === 4242 ? waitsMs / 5 : 0;
         });
+        if (timeouts !== undefined) {
+          const settings = { "gateway.service-stop": timeouts };
+          if (source === "env") {
+            vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify(settings));
+          } else {
+            await fs.writeFile(resolveConfigPath(env), JSON.stringify({ timeouts: settings }));
+          }
+        }
         const signal = new AbortController().signal;
         let acceptedAt = Number.NaN;
         callGatewayCli.mockImplementation(async (options) => {
