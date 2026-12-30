@@ -96,9 +96,11 @@ describe("speech provider registry", () => {
       isConfiguredAsync: async ({ providerConfig }) =>
         configured && providerConfig.apiKey === "fixture-key",
     });
-    const fallback = provider("fallback", { autoSelectOrder: 2 });
+    const fallback = provider("fallback", { autoSelectOrder: 2, models: ["voice"] });
     const availableProviders = [first, fallback];
-    const config = resolveTtsConfig({});
+    const config = resolveTtsConfig({
+      agents: { defaults: { voiceModel: { fallbacks: ["fallback/voice"] } } },
+    });
     const registry = createSpeechProviderRegistry({
       getProvider: (id) => availableProviders.find((entry) => entry.id === id),
       listProviders: () => availableProviders,
@@ -107,6 +109,11 @@ describe("speech provider registry", () => {
     expect(await resolveTtsProviderAsync(config, "/unused", registry, {})).toBe("first");
     configured = false;
     expect(await resolveTtsProviderAsync(config, "/unused", registry, {})).toBe("fallback");
+    configured = true;
+    const explicit = resolveTtsConfig({
+      agents: { defaults: { voiceModel: { primary: "fallback/voice" } } },
+    });
+    expect(await resolveTtsProviderAsync(explicit, "/unused", registry, {})).toBe("fallback");
   });
 
   it("orders normalized speech-eligible providers once for status", () => {

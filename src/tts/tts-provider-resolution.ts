@@ -401,13 +401,17 @@ function* ttsProviderChoices(
     yield { chosen: normalizeConfiguredSpeechProviderId(config.provider) ?? config.provider };
     return;
   }
-  const voiceProvider = resolveConfiguredSpeechVoiceModelRefs(effectiveCfg, undefined, registry)[0]
-    ?.provider;
+  const providers = sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry);
+  const voiceProvider = resolveSupportedVoiceModelRefs({
+    config: normalizeSpeechVoiceModelConfig(effectiveCfg?.agents?.defaults?.voiceModel, providers)
+      .primary,
+    providers,
+  })[0]?.provider;
   if (voiceProvider && registry.getSpeechProvider(voiceProvider, effectiveCfg)) {
     yield { chosen: voiceProvider };
     return;
   }
-  for (const provider of sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry)) {
+  for (const provider of providers) {
     yield { candidate: provider };
   }
 }
