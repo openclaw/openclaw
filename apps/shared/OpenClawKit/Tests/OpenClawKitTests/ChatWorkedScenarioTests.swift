@@ -31,7 +31,6 @@ private struct ChatWorkedScenario: Decodable, CustomTestStringConvertible {
         while directory.path != "/" {
             let candidate = directory.appendingPathComponent("test/fixtures/chat-worked-fold-scenarios.json")
             if let data = try? Data(contentsOf: candidate) {
-                // A decoding failure yields no arguments, which `scenario file loads` reports.
                 return (try? JSONDecoder().decode(File.self, from: data).scenarios) ?? []
             }
             directory.deleteLastPathComponent()

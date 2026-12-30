@@ -6,7 +6,6 @@ import { collapseCompletedTurnWork } from "./chat-turn-presentation.ts";
 
 type Scenario = { name: string; messages: unknown[]; worked: string[]; inline: string[] };
 
-// ChatWorkedScenarioTests.swift runs the same file through the Apple transcript.
 const { scenarios } = JSON.parse(
   readFileSync(
     new URL("../../../../test/fixtures/chat-worked-fold-scenarios.json", import.meta.url),

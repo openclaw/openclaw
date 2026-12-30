@@ -493,6 +493,15 @@ function groupChatItemSegment(
         currentGroup.visibleContent,
       ) !== preparation.assistantMessageKind(item.message, visibleContent);
 
+    const endsInFailure = (message: unknown) =>
+      preparation.assistantMessageIsInterrupted(message) ||
+      asRecord(message)?.stopReason === "error";
+    const splitsReplyOutcome =
+      role === "assistant" &&
+      currentGroup?.role === "assistant" &&
+      preparation.assistantMessageKind(item.message, visibleContent) === "reply" &&
+      endsInFailure(currentGroup.messages.at(-1)?.message) !== endsInFailure(item.message);
+
     const next = preparedItems[index + 1];
     const nextMessage = next?.kind === "message" ? next : undefined;
     const view = nextMessage?.normalized.content[0];
@@ -508,6 +517,7 @@ function groupChatItemSegment(
       !currentGroup ||
       startsViewActivity ||
       startsProjectedTurn ||
+      splitsReplyOutcome ||
       Boolean(
         readAutomationRun(item.message) ||
         readAutomationRun(currentGroup.messages[0]?.message) ||

@@ -205,6 +205,14 @@ function failedAttemptGroups(turn: TurnRenderItem[]): ReadonlySet<MessageGroup> 
   const unresolved = new Set<MessageGroup>();
   const later = new Map<string | undefined, boolean>();
   let followingRunId: string | undefined;
+  const firstBoundary = new Map<string, number>();
+  groups.forEach((group, index) => {
+    if (group.runId !== undefined && !firstBoundary.has(group.runId)) {
+      if (boundaryFailed(group) !== undefined) {
+        firstBoundary.set(group.runId, index);
+      }
+    }
+  });
   for (let index = groups.length - 1; index >= 0; index -= 1) {
     const group = groups[index]!;
     const ownOutcome = boundaryFailed(group);
@@ -217,7 +225,13 @@ function failedAttemptGroups(turn: TurnRenderItem[]): ReadonlySet<MessageGroup> 
     if (ownOutcome !== undefined || group.runId !== undefined) {
       followingRunId = group.runId;
     }
-    const outcome = ownOutcome ?? later.get(group.runId ?? followingRunId) ?? later.get(undefined);
+    // An earlier outcome of a known run outranks a later untagged reply.
+    const settledEarlier =
+      group.runId !== undefined && (firstBoundary.get(group.runId) ?? index) < index;
+    const outcome =
+      ownOutcome ??
+      later.get(group.runId ?? followingRunId) ??
+      (settledEarlier ? undefined : later.get(undefined));
     if (outcome === undefined) {
       unresolved.add(group);
     } else if (outcome) {

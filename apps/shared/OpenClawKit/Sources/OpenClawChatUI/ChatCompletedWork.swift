@@ -349,6 +349,14 @@ extension ChatTranscriptRow {
         var unresolved = Set<Int>()
         var later: [String?: Bool] = [:]
         var followingRunID: String?
+        var firstBoundary: [String: Int] = [:]
+        for cursor in turn.indices {
+            if let message = turn[cursor].workMessage, let runID = message.workRunID,
+               firstBoundary[runID] == nil, boundaryFailed(message) != nil
+            {
+                firstBoundary[runID] = cursor
+            }
+        }
         for cursor in turn.indices.reversed() {
             guard let message = turn[cursor].workMessage else { continue }
             let runID = message.workRunID
@@ -358,7 +366,10 @@ extension ChatTranscriptRow {
                 later[runID] = ownOutcome
             }
             if ownOutcome != nil || runID != nil { followingRunID = runID }
-            switch ownOutcome ?? later[runID ?? followingRunID] ?? later[String?.none] {
+            // An earlier outcome of a known run outranks a later untagged reply.
+            let settledEarlier = runID.flatMap { firstBoundary[$0] }.map { $0 < cursor } ?? false
+            let untagged = settledEarlier ? nil : later[String?.none]
+            switch ownOutcome ?? later[runID ?? followingRunID] ?? untagged {
             case true?: failed.insert(cursor)
             case nil: unresolved.insert(cursor)
             case false?: break
