@@ -150,6 +150,12 @@ describe("fal image-generation provider", () => {
     {
       model: "krea/v2/medium/text-to-image",
       outputFormat: "jpeg",
+      size: "1024 x 1536",
+      mode: "generate",
+    },
+    {
+      model: "krea/v2/medium/text-to-image",
+      outputFormat: "jpeg",
       requested: "21:9",
       applied: "2.35:1",
       mode: "generate",
@@ -197,6 +203,15 @@ describe("fal image-generation provider", () => {
       requested: "16:9",
       applied: "16:9",
       mode: "edit",
+    },
+    {
+      model: "fal-ai/nano-banana-2",
+      outputFormat: "png",
+      size: "1200x1800",
+      requested: "2:3",
+      applied: "2:3",
+      mode: "generate",
+      output: Buffer.from(encodePngRgba(Buffer.alloc(1024 * 1536 * 4), 1024, 1536)),
     },
     {
       model: "fal-ai/nano-banana-2",

@@ -104,6 +104,7 @@ it.each([
   { size: "4096x2048" },
   { size: "2896x2896" },
   { size: "3072x768" },
+  { size: "1024 x 1536" },
   { size: "bogus" },
   { aspectRatio: "4:1" },
   { resolution: "4K" as const },

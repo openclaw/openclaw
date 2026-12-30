@@ -279,12 +279,15 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
   };
 }
 
-function parseSize(raw: string | undefined): { width: number; height: number } | null {
+function parseSize(
+  raw: string | undefined,
+  pattern = /^(\d{2,5})x(\d{2,5})$/iu,
+): { width: number; height: number } | null {
   const trimmed = raw?.trim();
   if (!trimmed) {
     return null;
   }
-  const match = /^(\d+)\s*x\s*(\d+)$/iu.exec(trimmed);
+  const match = pattern.exec(trimmed);
   if (!match) {
     return null;
   }
@@ -470,8 +473,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
             `${FAL_GROK_IMAGINE_MODEL}/quality/edit`,
             FAL_KREA_2_MEDIUM_MODEL,
             FAL_KREA_2_LARGE_MODEL,
-            `${FAL_NANO_BANANA_MODEL}-2`,
-            `${FAL_NANO_BANANA_MODEL}-2/edit`,
+            ...FAL_NANO_BANANA_2_MODELS,
           ].flatMap((model) => {
             const aspectRatios = resolveFalImageModelSchema(model).aspectRatios;
             return aspectRatios ? [[model, [...aspectRatios]] as const] : [];
@@ -532,8 +534,11 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       if (isGptImage25 && req.size && req.size !== "auto" && !parseSize(req.size)) {
         throw new Error("fal GPT Image 2.5 size must be WIDTHxHEIGHT or auto");
       }
+      const isNanoBanana2 = FAL_NANO_BANANA_2_MODELS.includes(requestedModel);
       let imageSize: FalImageSize | undefined;
-      if (isGptImage25 && req.size === "auto") {
+      if (isNanoBanana2) {
+        imageSize = parseSize(req.size, /^(\d+)\s*x\s*(\d+)$/iu) ?? undefined;
+      } else if (isGptImage25 && req.size === "auto") {
         imageSize = "auto";
       } else if (isGptImage25 && req.aspectRatio && !req.size) {
         const { width, height } = aspectRatioToDimensions(req.aspectRatio, 1536);
@@ -585,21 +590,25 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           ? normalized
           : "medium";
       }
-      let sizeDerivedAspectRatio: string | undefined;
+      let sizeHintRatio: string | undefined;
       if (schema.geometry === "native_aspect_ratio") {
         if (req.resolution && schema.referenceImages === "image_style_references") {
           throw new Error("fal Krea 2 supports aspectRatio but not resolution overrides");
         }
         let nativeAspectRatio = req.aspectRatio?.trim();
         const allowedAspectRatios = schema.aspectRatios;
-        const sizeForAspectRatio = parseSize(req.size);
+        const sizeForAspectRatio = req.size ? imageSize : undefined;
         if (nativeAspectRatio) {
           if (allowedAspectRatios && !allowedAspectRatios.includes(nativeAspectRatio)) {
             throw new Error(
               `${schema.referenceLimitLabel} supports aspectRatio values: ${allowedAspectRatios.join(", ")}`,
             );
           }
-        } else if (allowedAspectRatios && sizeForAspectRatio) {
+        } else if (
+          allowedAspectRatios &&
+          sizeForAspectRatio &&
+          typeof sizeForAspectRatio !== "string"
+        ) {
           const targetRatio = sizeForAspectRatio.width / sizeForAspectRatio.height;
           nativeAspectRatio = allowedAspectRatios.reduce<string | undefined>((best, candidate) => {
             if (!best) {
@@ -609,12 +618,12 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
               ? candidate
               : best;
           }, undefined);
-          if (FAL_NANO_BANANA_2_MODELS.includes(requestedModel)) {
-            sizeDerivedAspectRatio = nativeAspectRatio;
-          }
         }
         if (nativeAspectRatio) {
           requestBody.aspect_ratio = nativeAspectRatio;
+          if (isNanoBanana2 && sizeForAspectRatio) {
+            sizeHintRatio = nativeAspectRatio;
+          }
         }
         if (req.resolution && schema.referenceImages === "image_urls") {
           const allowedResolutions = schema.resolutions;
@@ -722,14 +731,14 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           images,
           model,
           metadata:
-            payload.prompt || sizeDerivedAspectRatio
+            payload.prompt || sizeHintRatio
               ? {
                   ...(payload.prompt ? { prompt: payload.prompt } : {}),
-                  ...(sizeDerivedAspectRatio
+                  ...(sizeHintRatio
                     ? {
                         requestedSize: req.size,
-                        normalizedAspectRatio: sizeDerivedAspectRatio,
-                        aspectRatioDerivedFromSize: true,
+                        normalizedAspectRatio: sizeHintRatio,
+                        ...(req.aspectRatio ? {} : { aspectRatioDerivedFromSize: true }),
                       }
                     : {}),
                 }

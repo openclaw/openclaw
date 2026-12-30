@@ -234,13 +234,16 @@ async function runImageGeneration(
         if (
           sanitized.size &&
           result.metadata?.requestedSize === sanitized.size &&
-          result.metadata?.aspectRatioDerivedFromSize === true &&
-          typeof providerAspectRatio === "string"
+          typeof providerAspectRatio === "string" &&
+          (result.metadata?.aspectRatioDerivedFromSize === true ||
+            providerAspectRatio === sanitized.aspectRatio)
         ) {
-          sanitized.normalization.aspectRatio = {
-            applied: providerAspectRatio,
-            derivedFrom: "size",
-          };
+          if (!sanitized.aspectRatio) {
+            sanitized.normalization.aspectRatio = {
+              applied: providerAspectRatio,
+              derivedFrom: "size",
+            };
+          }
           delete sanitized.normalization.size;
           sanitized.size = undefined;
         }
