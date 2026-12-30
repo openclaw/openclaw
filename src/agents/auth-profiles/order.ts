@@ -2,6 +2,7 @@ import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   type ProviderAuthAliasLookupParams,
@@ -285,12 +286,14 @@ export function resolveAuthProfileOrderWithMetadata(
       .map((entry) => entry.profileId),
     ...(params.enforceQuotaReserve ? [] : quotaReserveProfileIds),
   ];
+  // A provider set to another auth mode never needed these accounts, so they block nothing.
+  const reserveIgnored = quotaReserveProfileIds.length > 0 && usesConfiguredKeyRoute(cfg, provider);
   return prependAuthProfilePin(
     {
       profileIds: ordered,
-      hasExplicitOrder: explicitOrder !== undefined,
+      hasExplicitOrder: explicitOrder !== undefined && !(reserveIgnored && ordered.length === 0),
       ...(allProfilesExpired ? { unavailableReason: "expired" as const } : {}),
-      ...(quotaReserveProfileIds.length > 0 ? { quotaReserveProfileIds } : {}),
+      ...(quotaReserveProfileIds.length > 0 && !reserveIgnored ? { quotaReserveProfileIds } : {}),
     },
     preferredProfile &&
       ordered.includes(preferredProfile) &&
@@ -298,6 +301,11 @@ export function resolveAuthProfileOrderWithMetadata(
       ? preferredProfile
       : undefined,
   );
+}
+
+function usesConfiguredKeyRoute(cfg: OpenClawConfig | undefined, provider: string): boolean {
+  const auth = resolveMergedModelProviderConfig(cfg, provider)?.auth;
+  return auth === "api-key" || auth === "aws-sdk";
 }
 
 export function resolveAuthProfileOrder(params: ResolveAuthProfileOrderParams): string[] {

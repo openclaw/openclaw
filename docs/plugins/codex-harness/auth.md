@@ -52,13 +52,13 @@ When 20% or less is left in any usage window the account reports, including mode
 
 - An account you choose yourself keeps working below its reserve.
 - If current usage can't be confirmed, OpenClaw doesn't pick the account automatically. A reading counts for up to 10 minutes.
-- If every account is held back, OpenClaw uses your [model fallbacks](/concepts/model-failover#model-fallback), or stops with a message that names the reserve. It doesn't switch to an API key from the environment.
+- If every account is held back, OpenClaw uses your [model fallbacks](/concepts/model-failover#model-fallback), or stops with a message that names the reserve. It doesn't switch to an API key from the environment. A provider you set to `auth: "api-key"` keeps using its key.
 - A bound Codex chat doesn't use model fallbacks for this: when every eligible account is at its reserve, it refuses the message even if you configured a backup model.
 - A turn that is already running can go below the reserve.
 - `/codex review`, `/codex goal set`, `/codex goal resume`, and Codex compaction are refused when the thread's account is at its reserve. Pausing or clearing a goal still works.
 - Codex continues a goal by itself, without asking OpenClaw. Threads on an account with a reserve are therefore loaded with goals off, so goals don't continue on their own there.
 
-`/status` lists skipped accounts, without their names in group chats. The reserve is off by default, takes 0 to 99, and has no effect on API keys or other providers.
+`/status` lists skipped accounts, without their names in group chats. The reserve is off by default, takes 0 to 99, and has no effect on API keys, other providers, or ChatGPT sign-ins that use token sharing, which report no subscription usage.
 
 ### Environment isolation
 

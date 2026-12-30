@@ -10,6 +10,7 @@ import {
   selectAgentHarnessForPreparedModelProviders,
 } from "../harness/selection.js";
 import { projectPreparedModelProvider } from "../harness/support.js";
+import { resolveSharedNativeLoginRoute } from "../harness/support.js";
 import type { AgentHarnessImplementation } from "../harness/types.js";
 import {
   ensureAuthProfileStoreAsync,
@@ -165,19 +166,6 @@ export async function prepareCompactionHarnessAuth(params: {
     allowKeychainPrompt: false,
   });
   const usesPickedProfile = params.authProfileIdSource === "user" && Boolean(params.authProfileId);
-  if (!params.reusableRuntimeAuthPlan && !usesPickedProfile) {
-    await refreshAuthProfileQuotaReserves({
-      cfg: params.config,
-      store: runtimeAuthProfileStore,
-      agentDir: params.agentDir,
-      providers: [params.provider],
-      route: {
-        modelId: params.modelId,
-        modelApi: params.model?.api,
-        modelBaseUrl: params.model?.baseUrl,
-      },
-    });
-  }
   const harnessSelectionParams = {
     provider: params.provider,
     modelId: params.modelId,
@@ -204,6 +192,28 @@ export async function prepareCompactionHarnessAuth(params: {
         ...harnessSelectionParams,
         modelProvider: projectPreparedModelProvider({ model: params.model }),
       });
+  const usesNativeLogin =
+    initialHarness !== undefined &&
+    resolveSharedNativeLoginRoute({
+      harness: initialHarness,
+      provider: params.provider,
+      modelId: params.modelId,
+      config: params.config,
+      agentId: params.runtimePolicyAgentId,
+    }) !== undefined;
+  if (!params.reusableRuntimeAuthPlan && !usesPickedProfile && !usesNativeLogin) {
+    await refreshAuthProfileQuotaReserves({
+      cfg: params.config,
+      store: runtimeAuthProfileStore,
+      agentDir: params.agentDir,
+      providers: [params.provider],
+      route: {
+        modelId: params.modelId,
+        modelApi: params.model?.api,
+        modelBaseUrl: params.model?.baseUrl,
+      },
+    });
+  }
   const prepare = (harness: AgentHarnessImplementation) => {
     try {
       return {

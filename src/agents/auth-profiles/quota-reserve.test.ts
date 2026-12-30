@@ -276,6 +276,47 @@ describe("auth profile quota reserve", () => {
     }
   });
 
+  it("leaves a held subscription out of an explicitly configured API-key route", async () => {
+    const store = twoAccounts();
+    delete store.profiles[secondary];
+    const cfg: OpenClawConfig = {
+      ...reservePrimary,
+      models: {
+        providers: {
+          openai: { baseUrl: "https://api.openai.com/v1", auth: "api-key", models: [] },
+        },
+      },
+    };
+    vi.stubEnv("OPENAI_API_KEY", "synthetic-configured-key");
+    try {
+      const prepared = prepareAuthFixture({
+        provider: "openai",
+        modelId: "gpt-5.5",
+        config: cfg,
+        env: process.env,
+        authProfileStore: store,
+      });
+      expect(prepared.attempts).toMatchObject([
+        { kind: "direct", plan: { selectedAuthMode: "api-key" } },
+      ]);
+      await expect(select(cfg, store)).resolves.toBeUndefined();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("ignores a reserve on a sign-in that reports no subscription usage", async () => {
+    const store = twoAccounts();
+    store.profiles[primary] = { ...credential("primary"), authFlow: "chatgpt-token-sharing" };
+
+    await expect(select(reservePrimary, store)).resolves.toBe(primary);
+    expect(readQuotaReserveState({ cfg: reservePrimary, store, profileId: primary })).toBe(
+      undefined,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("keeps protected accounts out while usage is unknown and rechecks after a short wait", async () => {
     usage.set("primary", "unavailable");
     const store = twoAccounts();

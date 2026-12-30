@@ -8,6 +8,7 @@ import {
 } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import { FailoverError } from "../failover/error.js";
+import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 import type { QuotaReading } from "./usage-wham.js";
 
@@ -64,7 +65,14 @@ function reservePercentFor(
   return reserve &&
     credential &&
     credential.type !== "api_key" &&
-    normalizeProviderId(credential.provider) === "openai"
+    normalizeProviderId(credential.provider) === "openai" &&
+    // Token-sharing sign-ins report no subscription usage, so a reserve would hold them forever.
+    (credential.type !== "oauth" ||
+      resolveProviderModelAuthPolicy({
+        provider: credential.provider,
+        mode: credential.type,
+        authFlow: credential.authFlow,
+      }).authRequirement === "subscription")
     ? reserve
     : undefined;
 }

@@ -48,6 +48,7 @@ export async function loadRunAuthProfileStore(params: {
   inheritedAuthDir?: string;
   pluginHarnessOwnsTransport: boolean;
   harnessId?: string;
+  usesNativeLogin?: boolean;
 }): Promise<{
   store: AuthProfileStore;
   lockedProfileId?: string;
@@ -111,7 +112,7 @@ export async function loadRunAuthProfileStore(params: {
         params.agentDir,
         authStoreOptions,
       )));
-  if (!lockedProfileId) {
+  if (!lockedProfileId && !params.usesNativeLogin) {
     const { harnessAuthProvider } = buildAgentRuntimeAuthPlan({
       provider: params.provider,
       harnessId: params.harnessId,
@@ -210,6 +211,16 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     inheritedAuthDir: params.preparedModelRuntime?.inheritedAuthDir,
     pluginHarnessOwnsTransport: params.getAgentHarness().id !== "openclaw",
     harnessId: params.getAgentHarness().id,
+    usesNativeLogin:
+      params.nativeSessionRuntime?.auth === "native" ||
+      (params.nativeModelOwned &&
+        resolveSharedNativeLoginRoute({
+          harness: params.getAgentHarness(),
+          provider: params.provider,
+          modelId: params.modelId,
+          config: runParams.config,
+          agentId: runParams.agentId,
+        }) !== undefined),
   });
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
