@@ -87,24 +87,35 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
       const { line: keyLine, col } = lineCounter.linePos(key.range[0]);
       const source = expectDefined(frontmatter.at(keyLine - 1), "frontmatter key source line");
       if (col === 1 && key.source !== undefined && /^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(key.source)) {
-        const capture = source
-          .slice(key.range[1] - key.range[0])
-          .replace(/^\s*:/, "")
-          .trim();
-        entries.push({
-          key: key.source,
-          value: isScalar(value)
-            ? scalarText(value)
-            : isCollection(value) && value.flow && value.range
-              ? frontmatterSource
-                  .slice(key.range[1], value.range[1])
-                  .replace(/^\s*:\s*/, "")
-                  .trimEnd()
-              : capture === ""
-                ? stringify(value, { verifyAliasOrder: false }).trimEnd()
-                : unquote(capture),
-          line: keyLine + 1,
-        });
+        let text: string;
+        if (isScalar(value)) {
+          text = scalarText(value);
+        } else if (isCollection(value) && value.flow && value.range) {
+          // Preserve tags, anchors and everything inside the flow delimiters.
+          const prefix = frontmatterSource
+            .slice(key.range[1], value.range[0])
+            .replace(/^\s*:\s*/, "");
+          const body = frontmatterSource.slice(value.range[0], value.range[1]);
+          if (value.commentBefore) {
+            const props = prefix.replace(/(^|\s)#[^\n]*/g, "$1").trim();
+            text = props ? props + " " + body : body;
+          } else {
+            text = prefix + body;
+          }
+        } else if (isCollection(value)) {
+          value.commentBefore = null;
+          text = stringify(value, { verifyAliasOrder: false }).trimEnd();
+        } else {
+          const capture = source
+            .slice(key.range[1] - key.range[0])
+            .replace(/^\s*:/, "")
+            .trim();
+          text =
+            capture === ""
+              ? stringify(value, { verifyAliasOrder: false }).trimEnd()
+              : unquote(capture);
+        }
+        entries.push({ key: key.source, value: text, line: keyLine + 1 });
       }
     }
     return { entries, endLine: closeIndex };
