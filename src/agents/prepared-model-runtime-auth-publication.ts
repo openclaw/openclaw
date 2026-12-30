@@ -271,17 +271,17 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   rejectReplacement(
     { gateId, deferredAgentIds }: PreparedModelRuntimeReplacement,
     error: Error,
-  ): void {
+  ): ReadonlySet<PreparedModelRuntimeOwner> | undefined {
     const transaction = this.#transaction;
     if (!transaction || (transaction.adoptedBy && transaction.adoptedBy !== gateId)) {
-      return;
+      return undefined;
     }
     const adopted = transaction.adoptedBy === gateId;
     if (!deferredAgentIds?.size) {
       if (adopted) {
         this.reject(transaction, error);
       }
-      return;
+      return undefined;
     }
     const failed = adopted
       ? [...transaction.ownerGates.keys()]
@@ -297,7 +297,9 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     );
     if (!transaction.ownerGates.size) {
       this.#transaction = undefined;
+      return transaction.publishedOwners;
     }
+    return undefined;
   }
 
   async drain(params: {

@@ -774,9 +774,13 @@ it.for([
         watching = true;
         let settled = false;
         let republished = false;
+        let replayStatus: ReturnType<typeof getPreparedModelRuntimeStartupStatus>;
         const unregister = registerPreparedModelRuntimePublicationListener(({ phase }) => {
           if (phase === "published" && snapshot("observer")) {
             republished = true;
+            if (!snapshot(deferred)) {
+              replayStatus = getPreparedModelRuntimeStartupStatus();
+            }
           }
         });
         let independent: Promise<void> | undefined;
@@ -836,6 +840,10 @@ it.for([
             await nextEventLoopTurn();
             expect(admission()?.code).toBe("agent-database-inspection-pending");
             expect(snapshot("second")).toBeDefined();
+            expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
+              degraded: true,
+              pendingAgents: ["first", "observer"],
+            });
           }
           expect(settled).toBe(false);
           expect(snapshot("observer")).toBeUndefined();
@@ -849,6 +857,9 @@ it.for([
         }
         await Promise.all([writer, independent, finishing]);
         expect(republished).toBe(true);
+        if (!reject) {
+          expect(replayStatus).toMatchObject({ degraded: true, pendingAgents: ["first"] });
+        }
         const status = getPreparedModelRuntimeStartupStatus();
         if (partial) {
           expect(status).toMatchObject({ degraded: true, pendingAgents: ["second"] });
@@ -870,6 +881,7 @@ it.for([
 );
 
 it("settles an independent profile queued during failed admission replay", async ({ signal }) => {
+  using catalogs = vi.spyOn(refreshScope, "refreshCommittedProviderCatalogs");
   let duringReplay: (() => void) | undefined;
   await withInheritedProjection(
     signal,
@@ -897,6 +909,12 @@ it("settles an independent profile queued during failed admission replay", async
       expect(await rejected).toBe(true);
       expect(independent).toBeDefined();
       await independent;
+      await nextEventLoopTurn();
+      expect(
+        catalogs.mock.calls
+          .flatMap(([owners]) => [...owners].map((owner) => owner.input.agentId))
+          .toSorted(),
+      ).toEqual(["observer", "second"]);
       expect(admission()?.reason).toContain("deferred profile projection interrupted");
       expect(snapshot("first")).toBeUndefined();
       expect(snapshot("observer")).toBeDefined();

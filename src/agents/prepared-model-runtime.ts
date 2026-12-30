@@ -602,8 +602,8 @@ export function refreshPreparedModelRuntimeSnapshots(
           replyDispatchPublication.remove(deferredAgentIds);
         }
         if (replacement.degraded) {
-          authPublication.rejectReplacement(replacement, error);
-          startup?.update("rejected");
+          const published = authPublication.rejectReplacement(replacement, error);
+          startup?.update("rejected", published);
           pendingModelRuntimeReplacement = undefined;
           return;
         }
@@ -804,8 +804,11 @@ async function drainPendingAuthMutations(
       }),
     publishOwners: (publishedOwners) => {
       replyDispatchPublication.replace(publishedOwners);
-      if (!pendingModelRuntimeReplacement) {
-        PreparedModelRuntimeStartup.settleRemaining(owners.values());
+      if (!getBlockingReplacement()) {
+        PreparedModelRuntimeStartup.updateRemaining(
+          owners.values(),
+          !pendingModelRuntimeReplacement,
+        );
       }
     },
     commit,
