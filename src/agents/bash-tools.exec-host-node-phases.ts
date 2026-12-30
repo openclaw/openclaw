@@ -286,12 +286,13 @@ export function buildNodeSystemRunInvoke(params: {
   suppressNotifyOnExit?: boolean;
 }): Pick<Parameters<typeof invokeNodeSystemRun>[0], "invoke" | "invokeWaitMs"> {
   const { prepared, request } = params;
-  const { runTimeoutMs, invokeDeadlineMs, invokeWaitMs } = resolveNodeExecTimeouts(
-    request.timeoutSec,
-    request.defaultTimeoutSec,
-    prepared.execHost,
-    params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
-  );
+  const { runTimeoutMs, invokeDeadlineMs, invokeWaitMs, companionInvokeReserveMs } =
+    resolveNodeExecTimeouts(
+      request.timeoutSec,
+      request.defaultTimeoutSec,
+      prepared.execHost,
+      params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
+    );
   const machine = params.target.machine;
   if (machine) {
     const invoke = async () => {
@@ -319,6 +320,7 @@ export function buildNodeSystemRunInvoke(params: {
       executionContext: params.target.executionContext,
       ...(request.pty === true ? { pty: true } : {}),
       timeoutMs: runTimeoutMs,
+      ...(companionInvokeReserveMs !== undefined ? { companionInvokeReserveMs } : {}),
       agentId: prepared.agentId,
       sessionKey: prepared.sessionKey,
       ...(request.turnSourceChannel != null

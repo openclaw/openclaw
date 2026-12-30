@@ -1009,6 +1009,8 @@ it.each([
   { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
   { version: "updated once", prepareMs: 65_000, probeMs: 30_000 },
   { version: "slow recheck", prepareMs: 15_000, probeMs: 30_000 },
+  { version: "slow untimed recheck", prepareMs: 15_000, probeMs: 30_000 },
+  { version: "updated untimed", prepareMs: 15_000, probeMs: 1_000 },
   { version: "changed after prepare", prepareMs: 8_000, probeMs: 500 },
 ])(
   "checks the permanent approval writer on a delegated node ($version)",
@@ -1034,7 +1036,8 @@ it.each([
     if (version === "changed after prepare") {
       capability.mockResolvedValueOnce(true);
     }
-    if (version === "slow recheck") {
+    const slow = version.startsWith("slow");
+    if (slow) {
       capability
         .mockResolvedValueOnce(true)
         .mockImplementationOnce(async ({ timeoutMs }) => (timeoutMs >= 28_000 ? true : null));
@@ -1053,13 +1056,18 @@ it.each([
     const decision = once ? "allow-once" : "allow-always";
     resolveDecision({ decision });
     const { signal } = new AbortController();
-    const result = await executeWithApproval({ signal, timeoutSec: 60 });
+    const untimed = version.includes("untimed");
+    const result = await executeWithApproval({
+      signal,
+      timeoutSec: untimed ? 0 : 60,
+      defaultTimeoutSec: 60,
+    });
     const prepare = rpc.mock.calls.find((call) => call[2]?.command === "system.run.prepare");
     expect(prepare?.[1].timeoutMs).toBe(prepareMs);
     expect(prepare?.[2].timeoutMs).toBe(prepareMs);
     expect(prepare?.[3].signal).toBe(signal);
     const checks = capability.mock.calls.map(([probe]) => probe.timeoutMs);
-    if (version === "slow recheck") {
+    if (slow) {
       expect(checks).toHaveLength(2);
       expect(checks[0]).toBeLessThanOrEqual(7_500);
       expect(checks[1]).toBeLessThanOrEqual(15_000);
@@ -1075,7 +1083,7 @@ it.each([
     } else {
       expect(approval?.unavailableDecisions).toBeUndefined();
     }
-    if (version === "changed after prepare" || version === "slow recheck") {
+    if (version === "changed after prepare" || slow) {
       expect(result.details).toMatchObject({
         aggregated: expect.stringContaining("companion app"),
       });
@@ -1085,11 +1093,12 @@ it.each([
       expect(companion).toHaveBeenCalledTimes(1);
       expect(companion.mock.calls[0]?.[0].request).toMatchObject({
         approvalDecision: decision,
-        timeoutMs: 60_000,
+        timeoutMs: untimed ? 0 : 60_000,
       });
       const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
-      expect(run?.[2].timeoutMs).toBe(once ? 85_000 : 150_000);
-      expect(run?.[1].timeoutMs).toBe(once ? 90_000 : 155_000);
+      const deadline = (untimed ? 65_000 : 85_000) + (once ? 0 : prepareMs);
+      expect(run?.[2].timeoutMs).toBe(deadline);
+      expect(run?.[1].timeoutMs).toBe(deadline + 5_000);
     }
   },
 );

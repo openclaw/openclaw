@@ -736,7 +736,7 @@ async function executeSystemRunPhase(
         phase.approvals,
         opts.signal,
         opts.deadline,
-        phase.timeoutMs,
+        opts.params,
       ))
     ) {
       await phase.deny(

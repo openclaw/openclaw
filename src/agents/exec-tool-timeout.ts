@@ -58,18 +58,25 @@ export function resolveNodeExecTimeouts(
   defaultTimeoutSec: number,
   execHost?: "app",
   companionProbeMs = 0,
-): { runTimeoutMs: number; invokeDeadlineMs: number; invokeWaitMs: number } {
+): {
+  runTimeoutMs: number;
+  invokeDeadlineMs: number;
+  invokeWaitMs: number;
+  companionInvokeReserveMs?: number;
+} {
   const runTimeoutSec = resolveExecLifetime(timeoutSec, defaultTimeoutSec, false).killAfterSec;
   const baseTimeoutSec =
     Number.isFinite(runTimeoutSec) && runTimeoutSec > 0 ? runTimeoutSec : defaultTimeoutSec;
   const invokeGraceMs =
-    execHost === "app"
-      ? companionProbeMs + (runTimeoutSec > 0 ? EXEC_HOST_INVOKE_GRACE_MS : NODE_INVOKE_GRACE_MS)
-      : NODE_INVOKE_GRACE_MS;
-  const invokeDeadlineMs =
+    execHost === "app" && runTimeoutSec > 0 ? EXEC_HOST_INVOKE_GRACE_MS : NODE_INVOKE_GRACE_MS;
+  const baseInvokeMs =
     !Number.isFinite(baseTimeoutSec) || baseTimeoutSec <= 0
       ? 10_000
       : Math.max(10_000, addSafeTimeoutDelayGraceMs(baseTimeoutSec * 1000, invokeGraceMs));
+  const recheck = execHost === "app" && companionProbeMs > 0;
+  const invokeDeadlineMs = recheck
+    ? addSafeTimeoutDelayGraceMs(baseInvokeMs, companionProbeMs)
+    : baseInvokeMs;
   return {
     runTimeoutMs:
       Number.isFinite(runTimeoutSec) && runTimeoutSec > 0
@@ -77,6 +84,7 @@ export function resolveNodeExecTimeouts(
         : 0,
     invokeDeadlineMs,
     invokeWaitMs: addSafeTimeoutDelayGraceMs(invokeDeadlineMs, 5_000),
+    ...(recheck && runTimeoutSec <= 0 ? { companionInvokeReserveMs: baseInvokeMs } : {}),
   };
 }
 

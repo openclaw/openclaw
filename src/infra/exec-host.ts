@@ -1,5 +1,8 @@
 import crypto from "node:crypto";
-import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
+import {
+  addTimerTimeoutGraceMs,
+  asPositiveSafeInteger,
+} from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/node-permissions.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
@@ -60,8 +63,14 @@ function signedExecHostMessage(
 
 export type ExecHostDeadline = { at: number; timeoutMs: number };
 
-function reservedExecTimeMs(timeoutMs: number, runMs: number): number {
-  if (runMs <= 0 || timeoutMs <= runMs) {
+type ExecHostTiming = { timeoutMs?: number | null; companionInvokeReserveMs?: number };
+
+function reservedExecTimeMs(timeoutMs: number, run: ExecHostTiming): number {
+  const runMs = run.timeoutMs ?? 0;
+  if (runMs <= 0) {
+    return asPositiveSafeInteger(run.companionInvokeReserveMs) ?? 0;
+  }
+  if (timeoutMs <= runMs) {
     return 0;
   }
   if (timeoutMs > runMs + EXEC_HOST_INVOKE_GRACE_MS) {
@@ -76,10 +85,10 @@ export async function supportsExecHostApprovalFormat(
   { socketPath, token }: { socketPath: string; token: string },
   signal?: AbortSignal,
   deadline?: ExecHostDeadline,
-  runTimeoutMs = 0,
+  run?: ExecHostTiming,
 ): Promise<boolean> {
   const remainingMs = Math.floor((deadline?.at ?? Infinity) - performance.now());
-  const reservedMs = deadline ? reservedExecTimeMs(deadline.timeoutMs, runTimeoutMs) : 0;
+  const reservedMs = deadline && run ? reservedExecTimeMs(deadline.timeoutMs, run) : 0;
   const timeoutMs = Math.min(
     resolveTimeoutMs("exec.companion-probe", 1_000),
     Math.floor(remainingMs / 2),

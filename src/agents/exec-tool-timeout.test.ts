@@ -21,16 +21,25 @@ describe("resolveExecLifetime", () => {
     [30, "app", 30_000, 55_000, 60_000],
     [undefined, "app", 120_000, 145_000, 150_000],
     [0, "app", 0, 125_000, 130_000],
-    [0, "app", 0, 140_000, 145_000, 15_000],
+    [0, "app", 0, 140_000, 145_000, 15_000, 125_000],
     [60, "app", 60_000, 2_147_483_647, 2_147_483_647, 2_147_483_647],
     [2_147_483, "app", 2_147_483_000, 2_147_483_647, 2_147_483_647],
   ] as const)(
     "keeps the command deadline separate from the %s second %s node transport",
-    (seconds, host, runTimeoutMs, invokeDeadlineMs, invokeWaitMs, probeMs?: number) => {
+    (
+      seconds,
+      host,
+      runTimeoutMs,
+      invokeDeadlineMs,
+      invokeWaitMs,
+      probeMs?: number,
+      companionInvokeReserveMs?: number,
+    ) => {
       expect(resolveNodeExecTimeouts(seconds, 120, host, probeMs)).toEqual({
         runTimeoutMs,
         invokeDeadlineMs,
         invokeWaitMs,
+        companionInvokeReserveMs,
       });
     },
   );
