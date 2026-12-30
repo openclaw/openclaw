@@ -663,6 +663,16 @@ fn saved_registration(
         )
     };
     let backup = |id: &str| !id.is_empty() && id != gio && id != generated;
+    // A working backup can live only in the system index. Advertising a
+    // new user launcher would put it first even after a database rebuild.
+    let has_backup = || {
+        use gtk::gio::{prelude::AppInfoExt, AppInfo};
+
+        AppInfo::all_for_type(mime).iter().any(|app| {
+            app.id()
+                .is_none_or(|id| backup(id.as_str()) && Some(id.as_str()) != bare)
+        })
+    };
     let mut selected = None;
     let mut higher_default = false;
     let mut check_association = true;
@@ -780,7 +790,8 @@ fn saved_registration(
                         // A new user entry can hide a system backup.
                         && !rest.iter().any(|id| backup(id.as_str()))
                         && (name == "mimeapps.list" || user_defaults)
-                        && literal_default(&file, mime, gio);
+                        && literal_default(&file, mime, gio)
+                        && (rest.iter().any(|id| id.as_str() == generated) || !has_backup());
                     selected = Some(if offer {
                         Registration::Offer { user_defaults }
                     } else {

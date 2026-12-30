@@ -954,8 +954,22 @@ class GatewaySwitchFixture(GatewayFixture):
             backup.write_text(
                 f"[Desktop Entry]\nType=Application\nName=Backup\nExec=/usr/bin/echo backup %u\nMimeType={mime};\n"
             )
-            preferences.write_text(f"[Default Applications]\n{mime}={system_router.name};\n")
+            primary = f"[Default Applications]\n{mime}={system_router.name};\n".encode()
+            preferences.write_bytes(primary)
             system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};{system_router.name};\n")
+            app = restart_for_registration(inner)
+            if generated.exists() or cache.exists() or preferences.read_bytes() != primary:
+                raise RuntimeError("A new AppImage changed discovery ahead of an indexed system backup")
+            if shutil.which("update-desktop-database"):
+                self.chrome.command("update-desktop-database", str(applications))
+            offline = system_router.rename(system_router.with_suffix(".offline"))
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "backup openclaw://dashboard":
+                    raise RuntimeError("A fresh image displaced a backup found only in the system index")
+            offline.rename(system_router)
+            expect_handler(system_router.name)
+            cache.unlink(missing_ok=True)
+            system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
             saved_prefix = os.environ.get("XDG_MENU_PREFIX")
             for prefix in ("", "xfce-", "kde-"):
                 # The session holding the backup can start later.
