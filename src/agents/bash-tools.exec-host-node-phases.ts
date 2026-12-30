@@ -41,6 +41,7 @@ import {
   installedNodeLauncherName,
   matchesCwdBoundArgPattern,
   preparedLauncherBinding,
+  type CommandResolution,
   type ShellLauncher,
 } from "../infra/exec-command-resolution.js";
 import { isWindowsShellWrapperAllowlistBlocked } from "../infra/exec-policy.js";
@@ -49,7 +50,7 @@ import {
   isBlockedShellWrapperCommand,
   resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
-import { buildNodeShellCommand } from "../infra/node-shell.js";
+import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
   parsePreparedSystemRunPayload,
@@ -104,6 +105,7 @@ type PreparedNodeRun = {
 type NodeApprovalAnalysis = {
   analysisOk: boolean;
   unverifiedLegacyLauncher?: "env" | "nice";
+  unverifiedLauncherParent?: boolean;
   allowlistSatisfied: boolean;
   remoteAllowlistSatisfied: boolean;
   durableApprovalSatisfied: boolean;
@@ -124,6 +126,52 @@ type NodePolicyCommandEval = {
   cwd: string | undefined;
   allowlistEval: Awaited<ReturnType<typeof evaluateShellAllowlistWithAuthorization>>;
 };
+
+function coversWindowsDispatch(
+  resolution: CommandResolution | null | undefined,
+  prepared: PreparedNodeRun,
+) {
+  const { cwd, allowAlwaysCoverage: coverage } = prepared;
+  if (
+    !cwd ||
+    cwd !== prepared.plan.cwd ||
+    !path.win32.isAbsolute(cwd) ||
+    !resolution?.dispatch ||
+    resolution.policyBlocked ||
+    !resolution.effectiveArgv ||
+    !coverage?.complete ||
+    coverage.patterns.length !== resolution.dispatch.length + 1
+  ) {
+    return false;
+  }
+  const chain = [
+    ...resolution.dispatch,
+    { ...resolution.execution, argv: resolution.effectiveArgv },
+  ];
+  return chain.every((entry, index) => {
+    const { rawExecutable, argv } = entry;
+    const rule = coverage.patterns[index];
+    if (!rule || !path.win32.isAbsolute(rule.pattern)) {
+      return false;
+    }
+    const bare = path.win32.basename(rawExecutable) === rawExecutable;
+    const invocation = bare ? rawExecutable : path.win32.resolve(cwd, rawExecutable);
+    const requested = invocation.toLowerCase();
+    const selected = (bare ? path.win32.basename(rule.pattern) : rule.pattern).toLowerCase();
+    if (rule.argPattern === buildCwdBoundHashedArgPattern(argv, cwd, "win32")) {
+      return selected === requested || selected === requested + ".exe";
+    }
+    return (
+      !bare &&
+      rule.argPattern ===
+        buildCwdBoundHashedArgPattern(argv, cwd, "win32", {
+          ...entry,
+          resolvedPath: invocation,
+          resolvedRealPath: rule.pattern,
+        })
+    );
+  });
+}
 
 function resolveNodeDispatch(
   launchers: ShellLauncher[],
@@ -634,6 +682,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     transport.length === params.prepared.argv.length &&
     transport.every((arg, index) => arg === params.prepared.argv[index]);
   const isNodeTransport = preparedShellPayload === params.request.command && sameArgv;
+  const windows = isWindowsNodePlatform(params.target.platform);
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
     : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
@@ -654,18 +703,21 @@ export async function analyzeNodeApprovalRequirement(params: {
       "The node changed the requested wrapper command. OpenClaw stopped before execution.",
     );
   }
-  const preparedDispatch = isNodeTransport
-    ? resolveNodeDispatch(
-        autoReviewBindingEval.segments.flatMap(({ resolution }) => resolution?.dispatch ?? []),
-        params.prepared,
-        approvalCwd,
-        params.target.platform,
-      )
-    : undefined;
-  const coversDispatch =
-    preparedDispatch !== null &&
-    preparedDispatch?.reusable !== false &&
-    dispatch.every(({ argv }) => preparedDispatch?.resolved.has(JSON.stringify(argv)));
+  const preparedDispatch =
+    isNodeTransport && !windows
+      ? resolveNodeDispatch(
+          autoReviewBindingEval.segments.flatMap(({ resolution }) => resolution?.dispatch ?? []),
+          params.prepared,
+          approvalCwd,
+          params.target.platform,
+        )
+      : undefined;
+  const windowsDispatch = windows && isNodeTransport && dispatch.length > 0;
+  const coversDispatch = windowsDispatch
+    ? coversWindowsDispatch(autoReviewBindingEval.segments[0]?.resolution, params.prepared)
+    : preparedDispatch !== null &&
+      preparedDispatch?.reusable !== false &&
+      dispatch.every(({ argv }) => preparedDispatch?.resolved.has(JSON.stringify(argv)));
   let analysisOk = baseAllowlistEval.analysisOk;
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;
@@ -793,12 +845,14 @@ export async function analyzeNodeApprovalRequirement(params: {
               exactDurableApprovalSatisfied,
               nodeCommandDurableApprovalSatisfied,
               allowlistEval,
-              durableApprovalSatisfied: hasDurableExecApproval({
-                analysisOk: allowlistEval.analysisOk,
-                segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
-                allowlist,
-                commandText: uncertainCwd ? undefined : entry.command,
-              }),
+              durableApprovalSatisfied: windowsDispatch
+                ? exactDurableApprovalSatisfied
+                : hasDurableExecApproval({
+                    analysisOk: allowlistEval.analysisOk,
+                    segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
+                    allowlist,
+                    commandText: uncertainCwd ? undefined : entry.command,
+                  }),
             };
           }),
         );
@@ -826,7 +880,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     isWindowsShellWrapperAllowlistBlocked({
       security: params.prepared.execPolicy?.security ?? params.hostSecurity,
       shellWrapperInvocation: preparedShellPayload !== null,
-      isWindows: normalizeLowercaseStringOrEmpty(params.target.platform).startsWith("win"),
+      isWindows: windows,
       cmdInvocation: transportExecutable === "cmd.exe" || transportExecutable === "cmd",
     })
   ) {
@@ -861,10 +915,12 @@ export async function analyzeNodeApprovalRequirement(params: {
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
   const inspection = segmentsForInspection(autoReviewBindingEval.segments);
-  const companionShellLauncher =
-    params.prepared.execHost === "app" && isNodeTransport && dispatch.length > 0;
+  const oneShotLauncher =
+    (params.prepared.execHost === "app" && isNodeTransport && dispatch.length > 0) ||
+    (windowsDispatch && !coversDispatch);
   const coverage = params.prepared.allowAlwaysCoverage;
   const legacyLauncher =
+    !windows &&
     preparedDispatch === null &&
     coverage?.complete &&
     !coverage.dispatch &&
@@ -876,6 +932,10 @@ export async function analyzeNodeApprovalRequirement(params: {
     analysisOk,
     unverifiedLegacyLauncher:
       legacyLauncher === "env" || legacyLauncher === "nice" ? legacyLauncher : undefined,
+    unverifiedLauncherParent:
+      !windows &&
+      preparedDispatch === null &&
+      dispatch.some(({ rawExecutable }) => hasLauncherParent(rawExecutable)),
     allowlistSatisfied,
     remoteAllowlistSatisfied,
     durableApprovalSatisfied,
@@ -889,7 +949,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     ),
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
-    allowAlwaysPersistence: companionShellLauncher
+    allowAlwaysPersistence: oneShotLauncher
       ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
       : await resolveAllowAlwaysPersistenceDecision({
           agentId: params.prepared.agentId,

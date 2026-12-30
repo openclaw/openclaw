@@ -1,6 +1,8 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type { ExecCommandAnalysis } from "./exec-command-analysis-types.js";
+import type { ExecCommandAnalysis, ExecCommandSegment } from "./exec-command-analysis-types.js";
 import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
+import { buildNodeShellCommand } from "./node-shell.js";
+import { formatExecCommand } from "./shell-wrapper-resolution.js";
 
 const WINDOWS_UNSUPPORTED_TOKENS = new Set([
   "&",
@@ -119,6 +121,20 @@ export function isDirectWindowsShellPayload(command: string): boolean {
   return (
     stripWindowsShellWrapper(source) === (source.match(POWERSHELL_CALL_OPERATOR)?.[1] ?? source)
   );
+}
+
+export function isLiteralWindowsDispatch(command: string, segment: ExecCommandSegment): boolean {
+  return Boolean(
+    segment.resolution?.dispatch &&
+    !segment.resolution.policyBlocked &&
+    segment.argv.every((arg) => /^[a-zA-Z0-9_./:\\=-]*$/u.test(arg)) &&
+    formatExecCommand(segment.argv) === command,
+  );
+}
+
+export function isNodeCmdTransport(argv: string[], command: string): boolean {
+  const transport = buildNodeShellCommand(command, "win32");
+  return argv.length === transport.length && transport.every((arg, index) => argv[index] === arg);
 }
 
 function stripWindowsShellWrapperOnce(command: string): string {

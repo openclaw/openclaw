@@ -1729,6 +1729,88 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it("reviews and launches the same literal Windows wrapper arguments as unattended replay", async () => {
+    await withMockedWindowsPlatform(async () => {
+      const cwd = fixtureDir("literal-dispatch-");
+      const shell = executable(cwd, "powershell");
+      const launcher = executable(cwd, "nice");
+      const receiver = executable(cwd, "pwsh");
+      const script = path.join(cwd, "job.ps1");
+      fs.writeFileSync(script, "exit 19");
+      const installed = vi
+        .spyOn(commandResolution, "isInstalledPowerShell")
+        .mockImplementation(async (execution) => execution.resolvedRealPath === shell);
+      try {
+        const prefix = [shell, "-NoProfile", "-NonInteractive", "-Command"];
+        const payload = [launcher, "-n", "3", receiver, "/file", script];
+        const native = [
+          launcher,
+          "-n",
+          "3",
+          shell,
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          script,
+        ];
+        for (const expected of [payload, [...payload, ""], [...native, ""]]) {
+          const command = [...prefix, formatExecCommand(expected)];
+          const prepared = await prepareCwd(command, cwd);
+          requireApprovalPlan(prepared);
+          expect(prepared.plan.commandText).toBe(formatExecCommand(expected));
+          expect(prepared.plan.commandPreview).toBeNull();
+          const approval = { preparedPlan: prepared.plan, approvalDecision: "allow-once" } as const;
+          expect(runArgv((await runLocal(approval)).runCommand)).toEqual(expected);
+          fs.appendFileSync(script, " ");
+          expect((await runLocal(approval)).runCommand).not.toHaveBeenCalled();
+        }
+        installed.mockResolvedValue(false);
+        const line = payload.join(" ");
+        const privateShell = await prepareCwd([...prefix, line], cwd);
+        if (privateShell.ok) {
+          expect(privateShell.plan.argv).toEqual([...prefix, line]);
+        } else {
+          expect(privateShell.reason).toBe("unsupported-command-shape");
+        }
+      } finally {
+        installed.mockRestore();
+      }
+    });
+  });
+
+  it("binds the Windows launcher and child under the stock cmd transport through approval", async () => {
+    await withMockedWindowsPlatform(async () => {
+      const cwd = fixtureDir("cmd-launcher-");
+      const launcher = executable(cwd, "nice");
+      const child = executable(cwd, "report");
+      const expected = [launcher, "-n", "3", child, "ok"];
+      const command = buildNodeShellCommand(expected.join(" "), "win32");
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      const approval = {
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        approvalDecision: "allow-once",
+      } as const;
+      expect(runArgv((await runLocal(approval)).runCommand)).toEqual(expected);
+      for (const file of [launcher, child]) {
+        const stale = await runLocal({
+          ...approval,
+          commitExecAuthorization: async (params) => {
+            const assertCurrent = await commitExecAuthorizationLocked(params);
+            fs.appendFileSync(file, "changed");
+            return assertCurrent;
+          },
+        });
+        expect(stale.runCommand).not.toHaveBeenCalled();
+        expectError(stale.sendInvokeResult, "approval script operand changed");
+        fs.writeFileSync(file, "");
+      }
+    });
+  });
+
   it("binds the direct Windows child while wrapped PowerShell approval is pending", async () => {
     const windowsApprovalWorker = process.platform === "win32";
     await withMockedWindowsPlatform(async () => {

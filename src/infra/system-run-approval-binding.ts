@@ -61,6 +61,8 @@ import {
 import {
   analyzeWindowsShellCommand,
   isDirectWindowsShellPayload,
+  isLiteralWindowsDispatch,
+  isNodeCmdTransport,
 } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
@@ -309,6 +311,24 @@ function isPowerShellCommand(argv: string[]): boolean {
 export async function resolvePreparedFileOperandSnapshot(
   params: Parameters<typeof resolveMutableFileOperandSnapshot>[0],
 ): ReturnType<typeof resolveMutableFileOperandSnapshot> {
+  const command = params.argv[4];
+  if (process.platform === "win32" && command && isNodeCmdTransport(params.argv, command)) {
+    const analysis = await analyzeWindowsShellCommand({ ...params, command });
+    const segment = analysis.segments[0];
+    if (segment && isLiteralWindowsDispatch(command, segment)) {
+      const payload = await resolvePreparedFileOperandSnapshot({
+        ...params,
+        argv: segment.argv,
+        shellCommand: extractShellCommandFromArgv(segment.argv),
+      });
+      if (!payload.ok) {
+        return payload;
+      }
+      return payload.snapshot
+        ? { ok: true, snapshot: { ...payload.snapshot, argvIndex: 4 } }
+        : { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
+  }
   const file = await resolveMutableFileOperandSnapshot(params);
   if (!file.ok || !isDispatchWrapperExecutable(params.argv[0] ?? "")) {
     return file;

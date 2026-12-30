@@ -93,6 +93,7 @@ import {
 import {
   analyzeWindowsShellCommand,
   isDirectWindowsShellPayload,
+  isLiteralWindowsDispatch,
 } from "./windows-shell-command.js";
 
 function hasShellLineContinuation(command: string): boolean {
@@ -1336,6 +1337,41 @@ function isResolvedWindowsDispatchPayload(
         exe.rawExecutable === exe.resolvedPath,
     )
   );
+}
+
+export async function resolveLiteralWindowsFileDispatch(
+  argv: string[],
+  command: string,
+  cwd?: string,
+): Promise<string[] | undefined> {
+  const shell = argv[0];
+  if (
+    !shell ||
+    !path.isAbsolute(shell) ||
+    !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(shell)) ||
+    argv.length !== 5 ||
+    argv[4] !== command ||
+    argv[1]?.toLowerCase() !== "-noprofile" ||
+    argv[2]?.toLowerCase() !== "-noninteractive" ||
+    argv[3]?.toLowerCase() !== "-command"
+  ) {
+    return;
+  }
+  const analysis = await analyzeWindowsShellCommand({ command, cwd });
+  const segment = analysis.segments[0];
+  const resolution = segment?.resolution;
+  const receiver = resolution?.effectiveArgv;
+  if (
+    !segment ||
+    !receiver ||
+    !isLiteralWindowsDispatch(command, segment) ||
+    !isResolvedWindowsDispatchPayload(command, segment) ||
+    !resolvePowerShellFileScriptArgv({ segment: { ...segment, argv: receiver }, cwd })
+  ) {
+    return;
+  }
+  const outer = await resolveCommandResolutionFromArgv([shell], cwd);
+  return outer && (await isInstalledPowerShell(outer.execution)) ? segment.argv : undefined;
 }
 
 async function collectAllowAlwaysPatterns(

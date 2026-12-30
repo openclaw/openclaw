@@ -139,11 +139,13 @@ async function reviewNodeHostCommand(
     allowAlwaysPersistence,
   } = approvalAnalysis;
   const reasons = allowAlwaysPersistence.kind === "one-shot" ? allowAlwaysPersistence.reasons : [];
-  const upgradeHint = reasons.includes("companion-upgrade-required")
-    ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
-    : reasons.includes("node-upgrade-required")
-      ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
-      : undefined;
+  const upgradeHint = approvalAnalysis.unverifiedLauncherParent
+    ? "The node could not verify the launcher path. Update the node or explicitly select an independently authorized equivalent path without '..'."
+    : reasons.includes("companion-upgrade-required")
+      ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
+      : reasons.includes("node-upgrade-required")
+        ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
+        : undefined;
   const renewalHint = upgradeHint ? `\n${upgradeHint}` : (approvalAnalysis.renewalHint ?? "");
   const approvalDecisionAsk =
     nodeApprovalPolicyKnown && nodeAsk !== undefined ? maxAsk(hostAsk, nodeAsk) : "always";

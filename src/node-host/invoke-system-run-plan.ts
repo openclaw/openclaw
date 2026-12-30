@@ -2,6 +2,7 @@ import {
   normalizeNullableString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveLiteralWindowsFileDispatch } from "../infra/exec-approvals-allowlist.js";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
@@ -217,7 +218,7 @@ export async function buildSystemRunApprovalPlan(
 ): Promise<
   { ok: true; plan: SystemRunApprovalPlan; env: Record<string, string> } | SystemRunBindingFailure
 > {
-  const command = resolveSystemRunCommandRequest({
+  let command = resolveSystemRunCommandRequest({
     command: params.command,
     rawCommand: params.rawCommand,
   });
@@ -226,6 +227,21 @@ export async function buildSystemRunApprovalPlan(
   }
   if (command.argv.length === 0) {
     return { ok: false, message: "command required" };
+  }
+  const { previewText } = command;
+  let cwd = readNonBlankString(params.cwd);
+  if (bindApproval && process.platform === "win32" && command.shellPayload) {
+    const dispatch = await resolveLiteralWindowsFileDispatch(
+      command.argv,
+      command.shellPayload,
+      cwd,
+    );
+    if (dispatch) {
+      command = resolveSystemRunCommandRequest({ command: dispatch });
+      if (!command.ok) {
+        return { ok: false, message: command.message };
+      }
+    }
   }
   const assignmentError = getEnvAssignmentError(command.argv);
   if (assignmentError) {
@@ -238,7 +254,6 @@ export async function buildSystemRunApprovalPlan(
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
     };
   }
-  let cwd = readNonBlankString(params.cwd);
   if (!bindApproval) {
     try {
       cwd = await realpathForExec(cwd ?? process.cwd());
@@ -263,8 +278,7 @@ export async function buildSystemRunApprovalPlan(
     return preparedEnv;
   }
   const commandText = formatExecCommand(hardening.argv);
-  const commandPreview =
-    command.previewText && command.previewText !== commandText ? command.previewText : null;
+  const commandPreview = previewText && previewText !== commandText ? previewText : null;
   const mutableFileOperand = bindApproval
     ? await resolvePreparedFileOperandSnapshot({
         argv: hardening.argv,

@@ -24,6 +24,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
+import { isLiteralWindowsDispatch, isNodeCmdTransport } from "../infra/windows-shell-command.js";
 import type { RunResult } from "./invoke-types.js";
 
 type SystemRunAllowlistAnalysis = ExecAllowlistAnalysis & {
@@ -133,6 +134,18 @@ export async function resolveSystemRunExecArgv(params: {
   authorizationPlan: ExecAuthorizationPlan | undefined;
 }): Promise<string[] | null> {
   const execArgv = params.plannedAllowlistArgv ?? params.argv;
+  const segment = params.segments[0];
+  if (
+    params.isWindows &&
+    (params.security === "allowlist" || params.policy.approvedByAsk) &&
+    params.shellCommand &&
+    segment &&
+    params.segments.length === 1 &&
+    isNodeCmdTransport(params.argv, params.shellCommand) &&
+    isLiteralWindowsDispatch(params.shellCommand, segment)
+  ) {
+    return resolvePlannedSegmentArgv(segment);
+  }
   if (
     params.security !== "allowlist" ||
     params.policy.approvedByAsk ||

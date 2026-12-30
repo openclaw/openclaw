@@ -22,7 +22,10 @@ import {
 } from "../infra/agent-run-registry.js";
 import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
-import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import {
+  createExecApprovalPolicySnapshot,
+  readExecApprovalsSnapshot,
+} from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
@@ -47,6 +50,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
+import { analyzeNodeApprovalRequirement } from "./bash-tools.exec-host-node-phases.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
@@ -1312,6 +1316,111 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.each([true, false])(
+  "reuses only complete Windows node wrapper approvals (bare=%s)",
+  async (bare) => {
+    const platform = "win32";
+    const agentId = "main";
+    const cwd = "C:\\work";
+    const policy = { security: "allowlist", ask: "off" } as const;
+    const launcher = "C:\\tools\\nice.exe";
+    const child = "C:\\tools\\report.exe";
+    const args = [bare ? "report.exe" : child, "ok"];
+    const wrapped = [bare ? "nice.exe" : launcher, "-n", "3", ...args];
+    const command = wrapped.join(" ");
+    const argv = buildNodeShellCommand(command, platform);
+    const commandText = formatExecCommand(argv);
+    const grant = (pattern: string, tokens: string[]) => ({
+      pattern,
+      argPattern: buildCwdBoundHashedArgPattern(tokens, cwd, platform),
+    });
+    const wrapperRule = grant(launcher, wrapped);
+    const childRule = grant(child, args);
+    const patterns = [wrapperRule, childRule];
+    const analyze = async (reported = patterns, saved = patterns, complete = true) => {
+      const file = applyAllowAlwaysDecision({
+        agentId,
+        file: { version: 1, defaults: policy },
+        decision: { kind: "patterns", patterns: saved, commandText },
+      });
+      if (!file) {
+        throw new Error("missing Windows approval");
+      }
+      return analyzeNodeApprovalRequirement({
+        request: { ...request, ...policy, command, workdir: cwd, agentId },
+        target: { nodeId: "windows", env: {}, argv, platform, supportsSystemRunPrepare: true },
+        prepared: {
+          argv,
+          rawCommand: commandText,
+          cwd,
+          agentId,
+          sessionKey: undefined,
+          execPolicy: policy,
+          plan: {
+            argv,
+            commandText,
+            commandPreview: command,
+            cwd,
+            agentId,
+            sessionKey: null,
+            policySnapshot: createExecApprovalPolicySnapshot({ file, agentId }),
+          },
+          allowAlwaysCoverage: { complete, patterns: reported },
+        },
+        hostSecurity: policy.security,
+        hostAsk: policy.ask,
+      });
+    };
+    for (const saved of [[childRule], [wrapperRule]]) {
+      expect((await analyze(patterns, saved)).durableApprovalSatisfied).toBe(false);
+    }
+    for (const reported of [
+      [childRule],
+      [wrapperRule],
+      [childRule, wrapperRule],
+      [grant(launcher, [...wrapped, "changed"]), childRule],
+      [wrapperRule, grant(child, [...args, "changed"])],
+      [grant("C:\\tools\\env.exe", wrapped), childRule],
+      [
+        grant(launcher, wrapped),
+        {
+          ...childRule,
+          argPattern: buildCwdBoundHashedArgPattern(args, "C:\\elsewhere", platform),
+        },
+      ],
+    ]) {
+      const result = await analyze(reported, reported);
+      expect(result.durableApprovalSatisfied).toBe(false);
+      expect(result.allowAlwaysPersistence.kind).toBe("one-shot");
+    }
+    expect(
+      (await analyze([grant("C:\\other\\nice.exe", wrapped), childRule])).durableApprovalSatisfied,
+    ).toBe(false);
+    expect((await analyze(patterns, patterns, false)).durableApprovalSatisfied).toBe(false);
+    if (!bare) {
+      const target = "C:\\tools\\real\\nice.exe";
+      const pair = [
+        {
+          pattern: target,
+          argPattern: buildCwdBoundHashedArgPattern(wrapped, cwd, platform, {
+            kind: "executable",
+            executableName: "nice",
+            rawExecutable: launcher,
+            resolvedPath: launcher,
+            resolvedRealPath: target,
+          }),
+        },
+        childRule,
+      ];
+      expect((await analyze(pair, pair)).durableApprovalSatisfied).toBe(true);
+      expect((await analyze(patterns, pair)).durableApprovalSatisfied).toBe(false);
+    }
+    const result = await analyze();
+    expect(result.durableApprovalSatisfied).toBe(true);
+    expect(result.allowAlwaysPersistence).toMatchObject({ kind: "patterns", patterns });
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "checks a parent component on the node and rechecks it before launch",
   async () => {
@@ -1421,6 +1530,9 @@ it.skipIf(process.platform === "win32")(
     const command = "nice -n 1 " + request.command;
     const run = (text: string) => execute({ security: "allowlist", ask: "off", command: text });
     await expect(run(command)).rejects.toThrow(/installed path for nice.*update the node/);
+    await expect(run("/usr/bin/../bin/" + command)).rejects.toThrow(
+      /update the node.*authorized.*\.\./i,
+    );
     expect(invokeCount).toBe(0);
     expect((await run("/usr/bin/" + command)).details.status).toBe("completed");
     const pending = executeWithApproval({ command });

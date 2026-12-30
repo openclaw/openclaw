@@ -252,8 +252,8 @@ OpenClaw's exec policy also applies to managed Claude sessions, even if their ba
 
 ### Local shortcut
 
-`openclaw exec-policy preset yolo` changes both policies on this machine. Stop the Gateway first: the command refuses to
-run while a Gateway uses the same state. For remote hosts, use `openclaw approvals set --gateway` or
+`openclaw exec-policy preset yolo` sets both local policies. Stop any Gateway using that state first.
+Remotely, use `openclaw approvals set --gateway` or
 `--node <id|name|ip>`.
 
 | Preset     | `host`    | `security`  | `ask`     | `askFallback` |
@@ -262,14 +262,14 @@ run while a Gateway uses the same state. For remote hosts, use `openclaw approva
 | `cautious` | `gateway` | `allowlist` | `on-miss` | `deny`        |
 | `deny-all` | `gateway` | `deny`      | `off`     | `deny`        |
 
-To set fields one by one, use
+Set individual fields with
 `openclaw exec-policy set --host <auto|sandbox|gateway|node> --security <deny|allowlist|full> --ask <off|on-miss|always> --ask-fallback <deny|allowlist|full>`
-with any of these flags.
+using any subset.
 
 ### Node host
 
-Apply with `openclaw approvals set --node <id|name|ip> --stdin` (or `--file <path>`).
-Inspect with `openclaw approvals get --node <id|name|ip>`. `exec-policy` cannot change node approvals or set `--host node`.
+Use `openclaw approvals set --node <id|name|ip> --stdin` (or `--file <path>`) and
+`openclaw approvals get --node <id|name|ip>`. `exec-policy` cannot change node approvals or set `--host node`.
 
 For slow macOS companions, adjust [`timeouts`](/gateway/configuration-reference#operation-timeouts).
 
@@ -314,14 +314,14 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` entries to allow only `python3 safe.py`.
 
-Update Gateway, nodes, and macOS companion together. On macOS/Linux, `openclaw approvals get`
+Update nodes first, then Gateway and macOS companion. On macOS/Linux, `openclaw approvals get`
 marks generated `cwd-argv:v1` rules `renew` (`renew on POSIX` for unknown targets).
-Pause dependent jobs. Review interactively with the same host, agent, and directory
-(`ask: "on-miss"`, `allowAlways: true`). **Always allow here** runs the command and binds
-arguments and directory. Verify before resuming.
+Pause affected jobs. Review on the same host, agent, and directory
+(`ask: "on-miss"`, `allowAlways: true`). **Always allow here** runs and binds the
+command to those arguments and directory. Verify before resuming.
 
-If only generated target grants cover a wrapped symlink, keep them.
-Verify both paths and review via the link.
+Keep generated symlink target grants. When they alone cover a wrapped link,
+verify both paths and review via the link.
 
 Before downgrading, [back up each host](/install/backups) with `openclaw backup create --verify`.
 Older versions ignore renewed rules and `openclaw doctor --fix` can delete them.
@@ -353,10 +353,12 @@ In allowlist mode:
   `NO_COLOR`, and `FORCE_COLOR`.
 
 Approve wrappers (`flock`, `nice`, `sandbox-exec`) separately, even around safe bins.
-Verified system `env` without modifiers needs only child approval.
-For wrapped Windows shells, approve arguments and use absolute paths.
-For unattended private wrappers and interpreters, approve exact paths, arguments, and directories.
+Unmodified verified system `env` needs only child approval.
+Use absolute paths and approve arguments for wrapped Windows shells.
+Unattended private wrappers and interpreters need exact paths, arguments, and directories.
 For unrecognized `env` or `nice`, specify paths or update nodes.
+For unverifiable POSIX launchers containing `..`, update the node or choose an
+authorized equivalent without `..`. Older Gateways may miss node-only paths.
 
 The macOS app needs read access for wrapper approvals.
 In shells, `nice` or `env` may offer only **Allow once** and **Deny**.
@@ -380,8 +382,8 @@ For allowlisted interpreters (`python3`, `node`), set `tools.exec.strictInlineEv
 
 ## Safe bins (stdin-only)
 
-`tools.exec.safeBins` lists small filter programs that may run in allowlist mode **without** an allowlist entry. They can
-only read from stdin: file arguments and path-like arguments are rejected.
+`tools.exec.safeBins` lets stdin filters run **without** an allowlist entry in allowlist mode.
+OpenClaw rejects file and path-like arguments.
 
 <Warning>
 Do **not** add interpreters or runtimes (`python3`, `node`, `ruby`, `bash`,
