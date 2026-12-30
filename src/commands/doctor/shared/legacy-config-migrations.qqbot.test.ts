@@ -58,37 +58,73 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ).toBe(true);
   });
 
+  const onlyM1 = { groupSenderAllowFrom: ["M1"] };
   it.each([
-    { entry: {}, expected: "open" },
-    { entry: { allowFrom: [] }, expected: "open" },
-    { entry: { allowFrom: ["*"] }, expected: "open" },
-    { entry: { allowFrom: ["M1", "*"] }, expected: "open" },
-    { entry: { groupPolicy: "allowlist", allowFrom: ["*"] }, expected: "open" },
-    { entry: { allowFrom: ["M1"] }, expected: "allowlist" },
-    { entry: { allowFrom: ["M1"], groupAllowFrom: [] }, expected: "allowlist" },
-    { entry: { allowFrom: ["*"], groupAllowFrom: ["M1"] }, expected: "allowlist" },
-    { entry: { allowFrom: ["*"], groupAllowFrom: "M1" }, expected: "allowlist" },
-    { entry: { allowFrom: ["*"], groupAllowFrom: [""] }, expected: "allowlist" },
-    { entry: { allowFrom: "M1" }, expected: "allowlist" },
-    { entry: { allowFrom: locked }, expected: "allowlist" },
-    { entry: { dmPolicy: "open", allowFrom: locked }, expected: undefined },
-    { entry: { allowFrom: ["M1"], groupAllowFrom: ["*"] }, expected: undefined },
-    { entry: { groupPolicy: "allowlist" }, expected: "allowlist" },
-    { entry: { groupPolicy: "allowlist", allowFrom: ["M1"] }, expected: "allowlist" },
-    { entry: { groupPolicy: "open", allowFrom: ["M1"] }, expected: "open" },
-    { entry: { groupPolicy: "disabled", allowFrom: ["*"] }, expected: "disabled" },
-  ])("converts who can use the bot in groups: $entry", ({ entry, expected }) => {
+    [{}, { groupPolicy: "open" }],
+    [{ allowFrom: [] }, { groupPolicy: "open" }],
+    [{ allowFrom: ["*"] }, { groupPolicy: "open" }],
+    [{ allowFrom: ["M1", "*"] }, { groupPolicy: "open" }],
+    [{ groupPolicy: "allowlist", allowFrom: ["*"] }, { groupPolicy: "open" }],
+    [{ allowFrom: ["qqbot:m1"] }, onlyM1],
+    [{ allowFrom: ["M1", ...locked] }, onlyM1],
+    [{ groupPolicy: "allowlist", allowFrom: ["M1"] }, onlyM1],
+    [{ allowFrom: ["*"], groupAllowFrom: ["M1"] }, onlyM1],
+    [{ groupPolicy: "allowlist", allowFrom: ["M2"], groupAllowFrom: ["M1"] }, onlyM1],
+    [{ allowFrom: locked }, { groupPolicy: "disabled" }],
+    [{ dmPolicy: "open", allowFrom: locked }, {}],
+    [{ groupPolicy: "allowlist" }, { groupPolicy: "disabled" }],
+    [
+      { groupPolicy: "allowlist", groupAllowFrom: ["*"] },
+      { groupPolicy: "allowlist", groupAllowFrom: ["*"] },
+    ],
+    [{ groupPolicy: "open", allowFrom: ["M1"] }, { groupPolicy: "open" }],
+    [{ groupPolicy: "disabled", allowFrom: ["M1"] }, { groupPolicy: "disabled" }],
+  ])("keeps who can use the bot in groups: %j", (entry, expected) => {
+    installed.load = () => ({ qqbot: {} });
     const { config, qqbot } = migrateChannel({ ...entry, accounts: { work: entry } });
-    expect(qqbot?.groupPolicy).toBe(expected);
-    expect(getRecord(getRecord(qqbot?.accounts)?.work)?.groupPolicy).toBe(expected);
+    const work = getRecord(getRecord(qqbot?.accounts)?.work) ?? {};
+    for (const { groupPolicy, groupAllowFrom, groupSenderAllowFrom } of [qqbot ?? {}, work]) {
+      expect({ groupPolicy, groupAllowFrom, groupSenderAllowFrom }).toEqual(expected);
+    }
     const again = migrate(config);
     expect(again.changes).toEqual([]);
     expect(again.config).toEqual(config);
   });
 
   it.each([
+    [{ groupPolicy: "allowlist", execApprovals: {} }, "disabled"],
+    [{ dmPolicy: "open", allowFrom: locked, execApprovals: {} }, undefined],
+  ])("keeps command users out of the group settings: %j", (qqbot, groupPolicy) => {
+    installed.load = () => ({ qqbot: {} });
+    const raw = { commands: { allowFrom: { qqbot: ["M9"] } }, channels: { qqbot } };
+    const first = migrate(raw).config;
+    const entry = getRecord(getRecord(first.channels)?.qqbot);
+    expect(entry?.groupPolicy).toBe(groupPolicy);
+    expect(entry?.groupSenderAllowFrom).toBeUndefined();
+    expect(migrate(first).config).toEqual(first);
+  });
+
+  it.each([
+    [{}, undefined, false],
+    [{}, "2026.12.23", false],
+    [{}, "2026.7.35", true],
+    [{ qqbot: {} }, "2026.12.23", true],
+    [{ "openclaw-qqbot": { version: "2.0.5" } }, "2026.7.35", false],
+    [{ qqbot: {}, "openclaw-qqbot": { version: "2.0.5" } }, "2026.12.23", false],
+  ])("knows if a group list names people: records %j, version %s", (records, version, people) => {
+    installed.load = () => records;
+    const groups = { groupPolicy: "allowlist", groupAllowFrom: ["ID1"] };
+    const raw = { meta: { lastTouchedVersion: version }, channels: { qqbot: groups } };
+    expect(migrate(raw).qqbot).toMatchObject(people ? { groupSenderAllowFrom: ["ID1"] } : groups);
+    expect(
+      findLegacyConfigIssues(raw).some((issue) => issue.message.includes("group access")),
+    ).toBe(people);
+  });
+
+  it.each([
     [{ allowFrom: ["M1"] }, {}, true],
-    [{ allowFrom: ["M1"], groupPolicy: "allowlist" }, {}, false],
+    [{ allowFrom: ["M1"], groupPolicy: "allowlist" }, {}, true],
+    [{ allowFrom: ["M1"], groupSenderAllowFrom: ["M1"] }, {}, false],
     [{ ...groupsOff, allowFrom: ["M1"], accounts: { work: { allowFrom: ["M1"] } } }, {}, true],
     [{ allowFrom: ["M1"] }, { "openclaw-qqbot": {} }, false],
     [
@@ -101,23 +137,29 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(findLegacyConfigIssues({ channels: { qqbot } })).toHaveLength(found ? 1 : 0);
   });
 
-  const everyone = { dmPolicy: "open", allowFrom: locked, groupPolicy: "open" };
-  const noOne = { dmPolicy: "allowlist", allowFrom: locked, groupPolicy: "allowlist" };
   it.each([
-    ["2.0.3", { dmPolicy: "allowlist", groupPolicy: "allowlist" }, everyone],
-    ["2.0.4", { ...noOne, allowFrom: [], groupAllowFrom: [] }, { ...everyone, groupAllowFrom: [] }],
-    ["2.0.5", { dmPolicy: "allowlist", groupPolicy: "allowlist" }, noOne],
-    ["2.0.3", noOne, { ...noOne, groupPolicy: "open" }],
-    [
-      "2.0.3",
-      { ...groupsOff, dmPolicy: "disabled" },
-      { ...groupsOff, dmPolicy: "disabled", allowFrom: locked },
-    ],
-  ])("keeps who QQBot %s lets in with empty lists: %j", (version, entry, expected) => {
+    ["2.0.3", { groupPolicy: "allowlist" }, "open"],
+    ["2.0.4", { groupPolicy: "allowlist", groupAllowFrom: [] }, "open"],
+    ["2.0.5", { groupPolicy: "allowlist" }, "allowlist"],
+    ["2.0.3", { groupPolicy: "allowlist", groupAllowFrom: ["GROUP1"] }, "allowlist"],
+    ["2.0.3", { groupPolicy: "disabled" }, "disabled"],
+  ])("keeps the groups QQBot %s answers in: %j", (version, groups, expected) => {
     installed.load = () => ({ "openclaw-qqbot": { version } });
+    const entry = { dmPolicy: "allowlist", ...groups };
     const { config, qqbot } = migrateChannel({ ...entry, accounts: { work: entry } });
-    expect(qqbot).toEqual({ ...expected, accounts: { work: expected } });
+    const converted = { ...entry, groupPolicy: expected, allowFrom: locked };
+    expect(qqbot).toEqual({ ...converted, accounts: { work: converted } });
     expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("keeps access groups that could use the bot in groups", () => {
+    installed.load = () => ({ qqbot: {} });
+    const { qqbot } = migrateChannel({ groupAllowFrom: ["accessGroup:oncall", "m1"] });
+    expect(qqbot).toMatchObject({ groupSenderAllowFrom: ["accessGroup:oncall", "M1"] });
+    expect(migrateChannel({ allowFrom: ["accessGroup:oncall"] }).qqbot).toEqual({
+      allowFrom: ["ACCESSGROUP:ONCALL"],
+      groupSenderAllowFrom: ["accessGroup:oncall"],
+    });
   });
 
   it("leaves group access alone once QQBot 2 is installed", () => {
@@ -257,6 +299,15 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     const second = migrate(config);
     expect(second.changes).toEqual([]);
     expect(second.config).toEqual(config);
+  });
+
+  it("leaves group access alone in recent settings without install records", () => {
+    const raw = {
+      meta: { lastTouchedVersion: "2026.12.23" },
+      channels: { qqbot: { allowFrom: ["M1"] } },
+    };
+    expect(findLegacyConfigIssues(raw)).toEqual([]);
+    expect(migrate(raw).config).toEqual(raw);
   });
 
   it.each([{ qqbot: {} }, { "openclaw-qqbot": {} }])(

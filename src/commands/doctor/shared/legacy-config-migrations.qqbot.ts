@@ -2,11 +2,13 @@ import {
   normalizeUniqueStringEntries,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
+import { parseAccessGroupAllowFromEntry } from "../../../channels/allow-from.js";
 import {
   getRecord,
   type LegacyConfigMigrationSpec,
   type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
+import { compareOpenClawVersions } from "../../../config/version.js";
 import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../../../plugins/installed-plugin-index-record-reader.js";
 import {
@@ -98,64 +100,89 @@ export function isQQBotMovedToTencent(): boolean {
   return Boolean(readMovedQQBotRecord());
 }
 
-function installedQQBotTreatsEmptyListAsEveryone(): boolean {
+export function installedQQBotTreatsEmptyListAsEveryone(): boolean {
   const record = readMovedQQBotRecord();
   return /^2\.0\.[0-4]$/.test(record?.resolvedVersion ?? record?.version ?? "");
 }
 
-function isEmptyAllowlist(policy: unknown, list: unknown): boolean {
-  return policy === "allowlist" && (list == null || (Array.isArray(list) && list.length === 0));
+function isEmptyList(value: unknown): boolean {
+  return value == null || (Array.isArray(value) && value.length === 0);
 }
 
-function resolveLegacyGroupPolicy(
+function isFromPreviousQQBot(raw: Record<string, unknown> | undefined): boolean {
+  try {
+    const records = loadInstalledPluginIndexInstallRecordsSync();
+    if (records.qqbot || records["openclaw-qqbot"]) {
+      return !records["openclaw-qqbot"];
+    }
+  } catch {
+    return false;
+  }
+  const version = getRecord(raw?.meta)?.lastTouchedVersion;
+  return typeof version === "string" && compareOpenClawVersions(version, "2026.8.1") === -1;
+}
+
+function resolveLegacyGroupAccess(
   entry: Record<string, unknown>,
-): "open" | "allowlist" | undefined {
+  raw?: Record<string, unknown>,
+): "open" | "disabled" | string[] | undefined {
   const { groupPolicy, groupAllowFrom } = entry;
+  const ownList = !isEmptyList(groupAllowFrom);
   if (isQQBotMovedToTencent()) {
-    return isEmptyAllowlist(groupPolicy, groupAllowFrom) &&
-      installedQQBotTreatsEmptyListAsEveryone()
+    return groupPolicy === "allowlist" && !ownList && installedQQBotTreatsEmptyListAsEveryone()
       ? "open"
       : undefined;
   }
-  const ownList =
-    groupAllowFrom != null && !(Array.isArray(groupAllowFrom) && groupAllowFrom.length === 0);
-  const list = normalizeLegacyAllowFrom(ownList ? groupAllowFrom : entry.allowFrom);
-  if (groupPolicy !== undefined && (groupPolicy !== "allowlist" || ownList)) {
+  if (
+    Object.hasOwn(entry, "groupSenderAllowFrom") ||
+    (groupPolicy !== undefined && groupPolicy !== "allowlist") ||
+    ((ownList || getRecord(raw?.meta)?.lastTouchedVersion) && !isFromPreviousQQBot(raw))
+  ) {
     return undefined;
   }
+  const ids = normalizeIds(ownList ? groupAllowFrom : entry.allowFrom);
+  const list = ids.flatMap((id) =>
+    parseAccessGroupAllowFromEntry(id) ? id : normalizeLegacyAllowFrom([id]),
+  );
   if (list.includes("*")) {
     return ownList ? undefined : "open";
   }
-  if (!ownList && list.length === 0 && !isUnusableAllowFrom(entry.allowFrom)) {
-    return groupPolicy === undefined ? "open" : undefined;
+  const people = list.filter((id) => id !== APPROVALS_DISABLED_SENTINEL);
+  if (people.length > 0) {
+    return uniqueStrings(people);
   }
-  const onlyMarker = !ownList && list.every((id) => id === APPROVALS_DISABLED_SENTINEL);
-  return groupPolicy !== undefined || (onlyMarker && entry.dmPolicy === "open")
-    ? undefined
-    : "allowlist";
+  if (ownList) {
+    return undefined;
+  }
+  if (groupPolicy === undefined && isEmptyList(entry.allowFrom)) {
+    return "open";
+  }
+  return groupPolicy === undefined && entry.dmPolicy === "open" ? undefined : "disabled";
 }
 
-function migrateGroupAccess(params: QQBotConfigMigrationParams): void {
-  const groupPolicy = resolveLegacyGroupPolicy(params.entry);
-  if (!groupPolicy || params.inheritedEntry) {
+function migrateGroupAccess(
+  { entry, inheritedEntry, path, changes }: QQBotConfigMigrationParams,
+  raw: Record<string, unknown>,
+) {
+  const access = resolveLegacyGroupAccess(entry, raw);
+  if (!access || inheritedEntry) {
     return;
   }
-  params.entry.groupPolicy = groupPolicy;
-  params.changes.push(
-    groupPolicy === "open"
-      ? `Set ${params.path}.groupPolicy=open, so everyone in a group can still use the bot with QQBot 2.`
-      : `Set ${params.path}.groupPolicy=allowlist. Only certain people could use the bot in groups before, and QQBot 2 can only allow whole groups. To allow a group, add its group OpenID to ${params.path}.groupAllowFrom; everyone in that group can then use the bot.`,
-  );
-}
-
-function migrateEmptyAllowFrom({ entry, path, changes }: QQBotConfigMigrationParams): void {
-  if (
-    isEmptyAllowlist(entry.dmPolicy, entry.allowFrom) &&
-    installedQQBotTreatsEmptyListAsEveryone()
-  ) {
-    entry.dmPolicy = "open";
-    changes.push(`Set ${path}.dmPolicy=open, so everyone can still message the bot.`);
+  if (Array.isArray(access)) {
+    entry.groupSenderAllowFrom = access;
+    delete entry.groupPolicy;
+    delete entry.groupAllowFrom;
+    changes.push(
+      `The same people as before can use the bot in groups. Their IDs are now in ${path}.groupSenderAllowFrom.`,
+    );
+    return;
   }
+  entry.groupPolicy = access;
+  changes.push(
+    access === "open"
+      ? `Everyone in a group can use this bot, as before the update. To limit that, list the people who may use it in ${path}.groupSenderAllowFrom.`
+      : `The bot answers in no group, as before the update. To change that, set ${path}.groupPolicy to "open" and list the people who may use it in ${path}.groupSenderAllowFrom.`,
+  );
 }
 
 function hasConfiguredFilter(value: unknown): boolean {
@@ -616,10 +643,17 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
           });
         },
       },
-      qqbotEntryRule(
-        'QQBot group access must be set for Tencent QQBot 2.0. Run "openclaw doctor --fix".',
-        (entry, inheritedEntry) => !inheritedEntry && resolveLegacyGroupPolicy(entry) !== undefined,
-      ),
+      {
+        path: ["channels", "qqbot"],
+        message:
+          'QQBot group access must be set for Tencent QQBot 2.0. Run "openclaw doctor --fix".',
+        match: (value, root) =>
+          hasQQBotEntryMatching(
+            value,
+            (entry, inheritedEntry) =>
+              !inheritedEntry && resolveLegacyGroupAccess(entry, root) !== undefined,
+          ),
+      },
       ...PREVIOUS_ENTRY_RULES.map((rule) => qqbotEntryRule(...rule)),
     ],
     apply: (raw, changes) => {
@@ -661,8 +695,7 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
           defaultAccountIds.has(item.aliasSuffix) ||
           (usesRootGroups && hasLegacyGroupTools({ groups: rootGroups }));
         migrateClientSecretFile({ raw, changes, ...item });
-        migrateGroupAccess({ changes, ...item });
-        migrateEmptyAllowFrom({ changes, ...item });
+        migrateGroupAccess({ changes, ...item }, raw);
         listed = uniqueStrings([...listed, ...normalizeLegacyAllowFrom(item.entry.allowFrom)]);
         migrateExecApprovals({ changes, commandsAllowFrom, converting, ...item });
         const kept = normalizeLegacyAllowFrom(item.entry.allowFrom);

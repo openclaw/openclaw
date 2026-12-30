@@ -30,6 +30,7 @@ import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations
 import {
   APPROVALS_DISABLED_SENTINEL,
   normalizeLegacyAllowFrom,
+  installedQQBotTreatsEmptyListAsEveryone,
   isQQBotMovedToTencent,
   resolveLegacyQQBotCommandsAllowFrom,
 } from "./doctor/shared/legacy-config-migrations.qqbot.js";
@@ -326,9 +327,10 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
     const groups = normalizeLegacyAllowFrom(entry.groupAllowFrom);
     if (
       entry.groupPolicy === "allowlist" &&
+      !(groups.length === 0 && installedQQBotTreatsEmptyListAsEveryone()) &&
       groups.every((id) => id !== "*" && people.includes(id))
     ) {
-      const text = `The bot answers in no group, because ${entryPath}.groupAllowFrom doesn't name one. QQBot 2 expects group OpenIDs there, not people. To allow a group, add its group OpenID; everyone in that group can then use the bot. To keep groups off, set ${entryPath}.groupPolicy to "disabled".`;
+      const text = `The bot answers in no group, because ${entryPath}.groupAllowFrom doesn't name one. QQBot 2 expects group OpenIDs there, not people. To allow a group, add its group OpenID. Everyone in that group can then use the bot, unless ${entryPath}.groupSenderAllowFrom is set; then only the people listed there can. To keep groups off, set ${entryPath}.groupPolicy to "disabled".`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
     const locked = first === APPROVALS_DISABLED_SENTINEL && !second;

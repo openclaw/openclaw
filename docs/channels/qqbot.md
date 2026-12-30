@@ -169,14 +169,18 @@ Notes:
 - `allowFrom` lists the people who can message the bot directly. `dmPolicy`
   (`open` | `allowlist` | `disabled`) controls whether the list applies.
 - `groupAllowFrom` lists the groups where the bot answers, by group OpenID.
-  Everyone in an allowed group can use the bot; you can't limit a group to
-  certain people. `groupPolicy` (`open` | `allowlist` | `disabled`) controls
-  whether the list applies. Without `groupPolicy`, the list applies once it has
-  an entry; without any entry, the bot answers in every group.
+  `groupPolicy` (`open` | `allowlist` | `disabled`) controls whether the list
+  applies. Without `groupPolicy`, the list applies once it has an entry; without
+  any entry, the bot answers in every group.
+- `groupSenderAllowFrom` lists the people who can use the bot in those groups.
+  The bot ignores everyone else there, except for `/bot-help`, `/bot-ping` and
+  `/bot-version`. An empty list lets no one in. While it's set, the bot
+  no longer adds earlier group messages to the current one. Each account needs
+  its own list.
 - In older versions, `groupAllowFrom` listed people. `openclaw doctor --fix`
-  keeps groups open if everyone could use the bot there. If only certain people
-  could, it sets `groupPolicy: "allowlist"`, and the bot answers in a group once
-  you add that group's OpenID.
+  moves them to `groupSenderAllowFrom`, so the same people can use the bot.
+- OpenClaw versions without `groupSenderAllowFrom` ignore it. Before you go back
+  to one, set `groupPolicy: "disabled"`, or everyone in a group can use the bot.
 - `contextVisibility` controls whose quoted messages the agent sees: `"all"`
   (default), `"allowlist"`, or `"allowlist_quote"`. See [Groups](/channels/groups#context-visibility-and-allowlists).
 - "Auth: allowlist" slash commands require an explicit non-wildcard entry in
@@ -371,7 +375,7 @@ Each bot has its own set of user OpenIDs. An OpenID received by Bot A **cannot**
 | `/bot-ping`          | —         | any          | Latency test                                                                  |
 | `/bot-help`          | —         | any          | List all commands                                                             |
 | `/bot-me`            | —         | private only | Show the sender's QQ user ID (openid) for `allowFrom` setup                   |
-| `/bot-version`       | —         | private only | Show the OpenClaw framework version and plugin version                        |
+| `/bot-version`       | —         | any          | Show the OpenClaw framework version and plugin version                        |
 | `/bot-upgrade`       | —         | private only | Show the QQBot upgrade guide link                                             |
 | `/bot-approve`       | allowlist | private only | Manage command-execution approval config (on / off / always / reset / status) |
 | `/bot-logs`          | allowlist | private only | Export recent gateway logs as a file                                          |
