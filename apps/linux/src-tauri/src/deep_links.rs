@@ -565,6 +565,64 @@ fn installed_handler(id: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+fn read_desktop(path: &Path, bytes: &mut Vec<u8>, limit: u64) -> std::io::Result<bool> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    bytes.clear();
+    file.take(limit + 1).read_to_end(bytes)?;
+    Ok(bytes.len() as u64 <= limit)
+}
+
+#[cfg(target_os = "linux")]
+fn generic_program(entry: &str) -> Option<&str> {
+    // Both generic xdg-open versions read Exec without checking TryExec
+    // or requiring GLib to parse the rest of the desktop file.
+    let mut desktop = false;
+    for line in entry.lines() {
+        if line.starts_with('[') {
+            desktop = line == "[Desktop Entry]";
+        } else if desktop {
+            if let Some(exec) = line.strip_prefix("Exec=") {
+                return exec.split_ascii_whitespace().next();
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn generic_handler(dir: &Path, id: &str) -> bool {
+    if !id.ends_with(".desktop") || id.contains('/') {
+        return false;
+    }
+    // Check the same two filenames as xdg-open, including vendor/app.
+    let nested = id
+        .split_once('-')
+        .filter(|(prefix, _)| !matches!(*prefix, "" | "." | ".."));
+    std::iter::once(dir.join(id))
+        .chain(nested.map(|(prefix, file)| dir.join(prefix).join(file)))
+        .any(|path| {
+            if !path.is_file() {
+                return false;
+            }
+            let mut bytes = Vec::new();
+            !read_desktop(&path, &mut bytes, 1024 * 1024).unwrap_or(false)
+                || generic_program(&String::from_utf8_lossy(&bytes))
+                    .and_then(glib::find_program_in_path)
+                    .is_some()
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn resolved_handler(id: &str) -> bool {
+    installed_handler(id) || application_directories().any(|dir| generic_handler(&dir, id))
+}
+
+#[cfg(target_os = "linux")]
 fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
     // Generic xdg-mime anchors a mimeapps.list key at column zero but
     // searches defaults.list without that anchor. Neither permits a space
@@ -628,11 +686,7 @@ fn declared_backup(
     mime: &str,
     candidate: impl Fn(&str) -> bool,
 ) -> std::io::Result<bool> {
-    use std::{
-        collections::HashSet,
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-    };
+    use std::{collections::HashSet, os::unix::fs::MetadataExt};
 
     // Generic xdg-mime searches desktop files recursively when there is
     // no index. GIO omits even valid declarations while Exec is offline.
@@ -689,14 +743,8 @@ fn declared_backup(
                 if !index && !candidate(&id) {
                     continue;
                 }
-                let file = std::fs::File::options()
-                    .read(true)
-                    .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-                    .open(path)?;
-                bytes.clear();
                 let limit = remaining.min(1024 * 1024);
-                file.take(limit + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > limit {
+                if !read_desktop(&path, &mut bytes, limit)? {
                     return Ok(true);
                 }
                 remaining -= bytes.len() as u64;
@@ -712,10 +760,7 @@ fn declared_backup(
                     if !index && error.matches(glib::KeyFileError::Parse) {
                         // Generic XDG greps for the type and extracts Exec
                         // even if a different line is invalid for GIO.
-                        if String::from_utf8_lossy(&bytes).lines().any(|line| {
-                            line.strip_prefix("Exec=")
-                                .is_some_and(|v| !v.trim().is_empty())
-                        }) {
+                        if generic_program(&String::from_utf8_lossy(&bytes)).is_some() {
                             return Ok(true);
                         }
                         continue;
@@ -806,7 +851,7 @@ fn saved_registration(
     let query_failed = xdg.is_none();
     let xdg = xdg.unwrap_or_default();
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
-    let installed_xdg = std::cell::LazyCell::new(|| installed_handler(xdg));
+    let installed_xdg = std::cell::LazyCell::new(|| resolved_handler(xdg));
     let active = |id: &str| !id.is_empty() && (id == gio || (id == xdg && *installed_xdg));
     let mut others: Vec<_> = [xdg, gio]
         .into_iter()
@@ -1396,9 +1441,11 @@ fn register_handler(
                 PackageLauncher::Missing
             }
         } else if command.as_deref() == Some(&format!("{} %u", name.to_string_lossy())) {
-            // A portable launch is not a repair of a working package.
-            // Generic XDG may reach the DEB before its first reindex.
-            if appimage.is_some() && glib::find_program_in_path(name).is_some() {
+            // A separate build must not replace an unindexed package.
+            // Generic XDG can already deliver to the binary on PATH.
+            if glib::find_program_in_path(name).is_some_and(|command| {
+                appimage.is_some() || command.canonicalize().ok().as_ref() != Some(&exe)
+            }) {
                 PackageLauncher::Other
             } else {
                 PackageLauncher::ForwardsUrl
@@ -1558,7 +1605,7 @@ fn register_handler(
                 !id.is_empty()
                     && id != generated
                     && (id != launcher || !drops_url)
-                    && installed_handler(id)
+                    && resolved_handler(id)
             }),
             _ => false,
         };
@@ -1691,6 +1738,17 @@ fn register_handler(
                 else {
                     return false;
                 };
+                // A working generic command can be the saved default or
+                // a backup. Keep it when the new command would be GIO-only
+                // and no separate route can still receive generic opens.
+                if needs_quotes
+                    && !quoted_fallback
+                    && !command.starts_with('"')
+                    && previous != target
+                    && glib::find_program_in_path(&previous).is_some()
+                {
+                    return false;
+                }
                 // A move can leave both resolvers pointing at other apps.
                 // Trust the recorded command, independent of discovery.
                 if keep {
@@ -1698,16 +1756,10 @@ fn register_handler(
                     let eligible = match registered.as_deref() {
                         None => previous == target,
                         Some(saved) if matches_record(command, &previous, saved) => {
-                            // A generic opener can still select an indexed
-                            // backup but fail to run its new quoted command.
+                            // A live backup still needs the version checks below.
                             previous == target
                                 || !previous.exists()
-                                || (cached
-                                    && advertises
-                                    && appimage.is_some()
-                                    && (!needs_quotes
-                                        || command.starts_with('"')
-                                        || glib::find_program_in_path(&previous).is_none()))
+                                || (cached && advertises && appimage.is_some())
                         }
                         Some(saved) => {
                             // Tauri appends the package command on rollback.
@@ -2148,6 +2200,15 @@ mod tests {
         std::fs::create_dir(vendor.join(".backup")).unwrap();
         std::fs::write(vendor.join(".backup/old.desktop"), &declaration).unwrap();
         let backup = vendor.join("backup.desktop");
+        let generic = declaration.replace("Exec=/missing", "TryExec=/missing\nExec=/usr/bin/echo");
+        std::fs::write(&backup, format!("{generic}invalid line\n")).unwrap();
+        assert!(generic_handler(&applications, "vendor-backup.desktop"));
+        assert!(!generic_handler(
+            &applications,
+            "../elsewhere/backup.desktop"
+        ));
+        assert!(!generic_handler(&applications, "..-backup.desktop"));
+        assert!(generic_program("[Desktop Action Edit]\nExec=/usr/bin/echo").is_none());
         std::fs::write(&backup, declaration.replace(mime, &format!("{mime}-aot"))).unwrap();
         std::os::unix::fs::symlink(&applications, vendor.join("loop")).unwrap();
         assert!(!inspect());
