@@ -21,6 +21,7 @@ import {
   memoryNoteReader,
   openWorkspace,
   retiredMemoryFiles,
+  skipLinkedFolder,
 } from "./doctor-retired-memory-files.js";
 import { retiredMemoryEvents } from "./retired-memory-events.js";
 
@@ -92,7 +93,12 @@ async function workspacePlan(workspaceDir: string, agentIds: string[], { context
   const files = await openWorkspace(workspaceDir);
   const notes = files ? memoryNoteReader(files) : undefined;
   const unreadable: unknown[] = [];
-  const sources = files ? await retiredMemoryFiles(files, (error) => unreadable.push(error)) : [];
+  const sources = files
+    ? await retiredMemoryFiles(files, (error) => unreadable.push(error)).catch(skipLinkedFolder)
+    : [];
+  if (!sources) {
+    return undefined;
+  }
   const corpusPaths = new Set(sources.filter((file) => file.corpus).map((file) => file.relative));
   const checkpoints = new Map<string, () => Promise<void>>();
   const rows: Array<() => Promise<void>> = [];
@@ -278,10 +284,10 @@ async function workspacePlan(workspaceDir: string, agentIds: string[], { context
 }
 
 export async function planRetiredMemoryState(input: Input) {
-  const plans: Awaited<ReturnType<typeof workspacePlan>>[] = [];
+  const plans: NonNullable<Awaited<ReturnType<typeof workspacePlan>>>[] = [];
   for (const { workspaceDir, agentIds } of await workspaces(input)) {
     const plan = await workspacePlan(workspaceDir, agentIds, input);
-    if (plan.rows.length || plan.sources.length || plan.unreadable.length) {
+    if (plan && (plan.rows.length || plan.sources.length || plan.unreadable.length)) {
       plans.push(plan);
     }
   }
@@ -322,7 +328,7 @@ export const dreamingStateMigration: PluginDoctorStateMigration = {
     for (const { workspaceDir: dir, agentIds } of await workspaces(params)) {
       const files = await openWorkspace(dir);
       if (files) {
-        const sources = await retiredMemoryFiles(files);
+        const sources = (await retiredMemoryFiles(files).catch(skipLinkedFolder)) ?? [];
         if (sources.some((file) => file.corpus)) {
           for (const owner of await agentTargets(agentIds, params.env)) {
             resources.push({ path: owner.path, kind: "sqlite" });

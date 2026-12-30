@@ -219,7 +219,7 @@ it("keeps mixed files, links and unrelated events, retaining only live quotation
 });
 
 it.runIf(process.platform !== "win32").each(["memory", "memory/.dreams"])(
-  "leaves retired files behind a linked %s folder alone",
+  "leaves retired state alone until a linked %s folder can be inspected",
   async (linked) => {
     const { rootDir, workspaceDir } = fixture;
     const shared = path.join(rootDir, "shared");
@@ -234,6 +234,11 @@ it.runIf(process.platform !== "win32").each(["memory", "memory/.dreams"])(
     await fs.rm(link, { recursive: true, force: true });
     await fs.mkdir(path.dirname(link), { recursive: true });
     await fs.symlink(shared, link);
+    const claim = {
+      key: "memory:claim:0123456789ab",
+      path: "memory/.dreams/session-corpus/2026-06-01.txt",
+    };
+    await put(state.SHORT_TERM_RECALL_NAMESPACE, claim.key, claim);
 
     await expect(migration.collectBackupResources?.(input())).resolves.toEqual([]);
     await expect(migration.detectLegacyState(input())).resolves.toBeNull();
@@ -242,6 +247,12 @@ it.runIf(process.platform !== "win32").each(["memory", "memory/.dreams"])(
       warnings: [],
     });
     await expect(fs.readFile(recall, "utf8")).resolves.toBe('{"version":1,"entries":{}}');
+    expect(await rows(state.SHORT_TERM_RECALL_NAMESPACE)).toMatchObject([{ value: claim }]);
+
+    await fs.rm(link);
+    await fs.mkdir(link);
+    await migrate();
+    expect(await rows(state.SHORT_TERM_RECALL_NAMESPACE)).toEqual([]);
   },
 );
 
