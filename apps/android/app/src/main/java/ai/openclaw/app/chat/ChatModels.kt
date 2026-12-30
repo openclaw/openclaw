@@ -226,7 +226,6 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val activity: ChatAgentActivity? = null,
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
-  @kotlinx.serialization.Transient val isSyntheticMissingResult: Boolean = false,
 )
 
 @Serializable

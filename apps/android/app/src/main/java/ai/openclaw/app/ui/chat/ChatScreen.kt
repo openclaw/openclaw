@@ -3070,7 +3070,7 @@ private fun ToolActivityItem(
   val resultPresentation = completedToolResultPresentation(tool)
   val routineProgress = tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.hasFailedOutcome
   if (kind == CompletedToolKind.Progress && ((routineProgress && tool.arguments != null) || !resultPresentation.expandable)) {
-    ProgressToolReceipt(resultPresentation.outcome ?: progressReceiptLabel(tool))
+    ProgressToolReceipt(tool)
     return
   }
   val context = LocalContext.current
@@ -3297,7 +3297,7 @@ private fun CompletedCommandOutput(
 }
 
 @Composable
-private fun ProgressToolReceipt(label: String) {
+private fun ProgressToolReceipt(tool: ChatToolActivity) {
   Row(
     modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(vertical = 6.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3310,7 +3310,7 @@ private fun ProgressToolReceipt(label: String) {
       tint = ClawTheme.colors.textMuted,
     )
     Text(
-      text = label,
+      text = progressReceiptLabel(tool),
       modifier = Modifier.weight(1f),
       style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Normal),
       color = ClawTheme.colors.textMuted,

@@ -664,9 +664,6 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
           owner.runId = message.runId
           lookup[message.runId] = owner
         }
-        if (owner.activity.isSyntheticMissingResult && tool.result == null && !tool.isSyntheticMissingResult) {
-          owner.activity = owner.activity.copy(result = null, isSyntheticMissingResult = false)
-        }
         owner.activity = mergeToolActivity(owner.activity, tool)
         // A received result settles the call even when its display text is empty.
         owner.pending = false
@@ -704,7 +701,6 @@ private fun mergeToolActivity(
     name = previous.name.takeUnless { it == "tool" } ?: next.name,
     detail = previous.detail ?: next.detail,
     result = next.result ?: previous.result,
-    isSyntheticMissingResult = if (next.result != null) next.isSyntheticMissingResult else previous.isSyntheticMissingResult,
     isError = previous.isError || next.isError,
     arguments = previous.arguments ?: next.arguments,
     activity = if (next.activityPrepared) next.activity else previous.activity,

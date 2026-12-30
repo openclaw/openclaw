@@ -380,7 +380,6 @@ class ChatCompletedWorkLayoutTest {
     capture("explicit-live-completion")
     assertions.checkSucceeds { confirmed.assert(hasText("Ran commands")) }
     assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Ran a script")).assertIsDisplayed() }
-    assertions.checkSucceeds { composeRule.onNode(hasText(nativeString("Ran a script")) and hasClickAction()).assertDoesNotExist() }
     assertEquals(stored, model.chatMessages.value)
     resetLiveTools()
     showToolResults(emptyList())
@@ -605,9 +604,7 @@ class ChatCompletedWorkLayoutTest {
     worked.performClick()
     toolGroup().assert(hasText("Ran commands")).performClick()
     val scriptRow = composeRule.onNodeWithText(nativeString("Ran a script")).assertIsDisplayed()
-    assertions.checkSucceeds { scriptRow.assert(hasClickAction().not()) }
     if (scriptRow.fetchSemanticsNode().config.contains(SemanticsActions.OnClick)) scriptRow.performClick()
-    assertions.checkSucceeds { composeRule.onNodeWithText("aborted").assertDoesNotExist() }
     composeRule.onNodeWithText(EARLIER).assertIsDisplayed()
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
     capture("mixed-provisional-expanded")
@@ -993,7 +990,7 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
     showToolResults(listOf(provisional, toolResult("clear-result", "progress_card", "Progress card cleared", false, toolCallId = "provisional-progress")))
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
-    for ((suffix, arguments) in listOf("clear" to "{}", "note" to """{"markdown":"Checking files"}""")) {
+    for ((suffix, arguments, label) in listOf(Triple("clear", "{}", "Progress cleared"), Triple("note", """{"markdown":"Checking files"}""", "Progress note updated"))) {
       val id = "uncertain-progress-$suffix"
       val warning = """[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","summary":"Outcome unknown"}]"""
       showToolResults(
@@ -1004,8 +1001,8 @@ class ChatCompletedWorkLayoutTest {
       uncertain.performClick()
       assertions.checkSucceeds {
         composeRule
-          .onNode(hasText("Outcome unknown") and hasClickAction().not())
-          .assertExists("Explicit receipt uncertainty must survive the $suffix arguments")
+          .onNode(hasText(label) and hasClickAction().not())
+          .assertExists("Progress receipts must keep the web wording for $suffix arguments")
           .assertIsDisplayed()
       }
       uncertain.performClick()

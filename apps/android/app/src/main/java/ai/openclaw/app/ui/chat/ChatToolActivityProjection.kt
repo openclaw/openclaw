@@ -111,7 +111,6 @@ internal fun PreparedChatHistory.projectToolActivity(
           tool.copy(
             name = if (resolvedName != null) displayCall.name else tool.name,
             arguments = tool.arguments?.takeUnless { it.isEmpty() && argumentName != "progress_card" && argumentName != "update_plan" } ?: displayArgs,
-            result = if (completed && tool.isSyntheticMissingResult) null else tool.result,
             isError = tool.isError || call.isError == true,
             activityPrepared = tool.activityPrepared || call.activity != null,
             activity =
