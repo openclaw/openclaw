@@ -1,7 +1,7 @@
 import { visibleFinalText } from "./final-tags.js";
 import { leadingDeliveryDirectiveEnd } from "./inline-reply-tags.js";
 import { stripReasoningTagsFromMarkdown } from "./reasoning-tags-batch.js";
-import { isSilentReplyText } from "./silent-reply.js";
+import { isInternalFormattingArtifact, isSilentReplyText } from "./reply-tokens.js";
 import { stripToolCallXmlTags } from "./tool-call-xml-transform.js";
 
 export function resolveReplyDisposition(
@@ -21,5 +21,8 @@ export function resolveReplyDisposition(
   if (isSilentReplyText(body)) {
     return "silent";
   }
-  return body && (!enforceFinalTag || hasMarkup) ? "visible" : "empty";
+  if (!body || (enforceFinalTag && !hasMarkup) || isInternalFormattingArtifact(body)) {
+    return "empty";
+  }
+  return "visible";
 }

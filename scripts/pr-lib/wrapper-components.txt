@@ -2930,7 +2930,7 @@ packages/markdown-core/src/reasoning-tag-syntax.ts
 packages/markdown-core/src/reasoning-tags-batch.ts
 packages/markdown-core/src/reasoning-tags.ts
 packages/markdown-core/src/reply-disposition.ts
-packages/markdown-core/src/silent-reply.ts
+packages/markdown-core/src/reply-tokens.ts
 packages/markdown-core/src/tool-call-xml-transform.ts
 packages/markdown-core/src/xml-tag-at.ts
 packages/media-core/src/base64.ts
