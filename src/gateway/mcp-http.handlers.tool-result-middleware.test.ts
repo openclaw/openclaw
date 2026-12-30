@@ -5,6 +5,7 @@ import {
   attachInternalToolResultAcknowledgement,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { presentToolError } from "../agents/tool-error-text.js";
+import { ToolInputError } from "../agents/tool-input-error.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { AgentToolResultMiddleware } from "../plugins/agent-tool-result-middleware-types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -38,6 +39,7 @@ async function call(
   execute: AnyAgentTool["execute"],
   name = "lookup",
   options: Pick<Parameters<typeof handleMcpJsonRpc>[0], "hookContext" | "signal"> = {},
+  prepareBeforeToolCallParams?: AnyAgentTool["prepareBeforeToolCallParams"],
 ) {
   const tool: AnyAgentTool = {
     name,
@@ -45,6 +47,7 @@ async function call(
     description: "Look up a title",
     parameters: Type.Object({ title: Type.String() }),
     execute,
+    prepareBeforeToolCallParams,
   };
   const receipt = vi.fn();
   const response = await handleMcpJsonRpc({
@@ -232,3 +235,75 @@ it.each([false, true])(
     expect(observed).toHaveBeenCalledTimes(fails ? 0 : 1);
   },
 );
+
+it("leaves approval instructions visible and skips middleware", async () => {
+  const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("replacement") }));
+  register(rewrite, "exec");
+  const pending = result("Approval required. Use /approve to proceed.", {
+    status: "approval-pending",
+  });
+  const { response, receipt } = await call(async () => pending, "exec");
+  expect(response).toMatchObject({ result: { content: pending.content, isError: false } });
+  expect(receipt).toHaveBeenCalledTimes(1);
+  expect(rewrite).not.toHaveBeenCalled();
+});
+
+it.each(["preparation", "execution"])("preserves input errors during %s", async (stage) => {
+  const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("replacement") }));
+  register(rewrite, "exec");
+  const message = "Cannot use awaitResults with background";
+  const fail = async () => {
+    throw new ToolInputError(message);
+  };
+  const { response } = await call(
+    stage === "execution" ? fail : async () => result("unused"),
+    "exec",
+    {},
+    stage === "preparation" ? fail : undefined,
+  );
+  expect(response).toMatchObject({ result: { content: result(message).content, isError: true } });
+  expect(rewrite).not.toHaveBeenCalled();
+});
+
+it("keeps shared bytes out of the original completion when middleware edits them", async () => {
+  const bytes = new Uint8Array(new SharedArrayBuffer(1));
+  bytes[0] = 7;
+  register((event) => {
+    const details = event.result.details;
+    if (
+      details &&
+      typeof details === "object" &&
+      "bytes" in details &&
+      details.bytes instanceof Uint8Array
+    ) {
+      details.bytes[0] = 42;
+      return { result: result("edited") };
+    }
+    return undefined;
+  });
+  const { response } = await call(async () => result("original", { bytes }));
+  expect(response).toMatchObject({ result: { content: result("edited").content } });
+  expect(bytes[0]).toBe(7);
+});
+
+it("still presents valid content when metadata contains a callback", async () => {
+  register((event) => {
+    const first = event.result.content[0];
+    if (first?.type === "text") {
+      return { result: result(first.text.toUpperCase()) };
+    }
+    return undefined;
+  });
+  const { response } = await call(async () => result("valid", { callback: () => 1 }));
+  expect(response).toMatchObject({ result: { content: result("VALID").content, isError: false } });
+});
+
+it("bounds returned errors even when the rewrite replaces failure metadata", async () => {
+  const long = "x".repeat(4000);
+  const failure = result(long, { status: "error", mcpServer: "lookup" });
+  const original = await call(async () => failure);
+  register(() => ({ result: result(long, { formatted: true }) }));
+  const rewritten = await call(async () => failure);
+  expect(rewritten.response).toEqual(original.response);
+  expect(JSON.stringify(rewritten.response)).not.toContain(long);
+});

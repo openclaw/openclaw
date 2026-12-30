@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { deserialize, serialize } from "node:v8";
 import type { ContentBlock } from "@modelcontextprotocol/client";
 import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -16,11 +17,13 @@ import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
+  isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
 } from "../agents/tool-execution-error.js";
 import {
   readToolResultDetails,
+  readToolResultStatus,
   resolveToolResultFailureKind,
 } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
@@ -66,6 +69,20 @@ function normalizeToolCallContent(result: unknown): ContentBlock[] {
       text: stringifyMcpContent(result),
     },
   ];
+}
+
+// Copy typed arrays by value. structuredClone shares the backing store of a SharedArrayBuffer.
+function copyMiddlewareValue<T>(value: T): T {
+  return deserialize(serialize(value));
+}
+
+function copyMiddlewareDetails(details: unknown): unknown {
+  try {
+    return copyMiddlewareValue(details);
+  } catch {
+    // Opaque plugin metadata (e.g. callbacks) belongs to the original completion.
+    return undefined;
+  }
 }
 
 export async function handleMcpJsonRpc(params: {
@@ -131,7 +148,6 @@ export async function handleMcpJsonRpc(params: {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
       const errorSource = { toolName, toolCallId: `mcp-${crypto.randomUUID()}` };
-      let resultArgs: Record<string, unknown> | undefined;
       const execution = await executeMcpLoopbackToolCall({
         tool,
         ...errorSource,
@@ -139,18 +155,7 @@ export async function handleMcpJsonRpc(params: {
         hookContext: params.hookContext,
         signal: params.signal,
         authorizeToolCall: params.authorizeToolCall,
-        onToolCallResult: (call) => {
-          if (
-            (call.outcome === "completed" ||
-              call.outcome === "failed" ||
-              call.outcome === "timed_out") &&
-            !params.signal?.aborted &&
-            !readToolExecutionRefusal(call.result)
-          ) {
-            resultArgs = call.args;
-          }
-          params.onToolCallResult?.(call);
-        },
+        onToolCallResult: params.onToolCallResult,
         onToolCallPrepared: params.onToolCallPrepared,
         present: (result, isError) => ({ result, isError }),
       });
@@ -165,6 +170,7 @@ export async function handleMcpJsonRpc(params: {
             }
           : execution.value.result;
       const failed = "message" in execution || execution.value.isError;
+      const resultArgs = execution.middlewareArgs;
       const handlers = resultArgs
         ? listAgentToolResultMiddlewareRegistrations("openclaw", toolName)
         : [];
@@ -176,13 +182,16 @@ export async function handleMcpJsonRpc(params: {
           handlers.map((entry) => entry.handler),
         );
         try {
-          const event = structuredClone({
-            ...errorSource,
-            args: resultArgs,
-            result: raw,
-            isError: failed,
-          });
-          result = (await apply(event)) ?? raw;
+          result =
+            (await apply({
+              ...errorSource,
+              args: copyMiddlewareValue(resultArgs),
+              result: {
+                content: copyMiddlewareValue(raw.content),
+                details: copyMiddlewareDetails(raw.details),
+              },
+              isError: failed,
+            })) ?? raw;
         } catch {
           return toolError("Tool output unavailable due to post-processing error.");
         }
@@ -197,8 +206,13 @@ export async function handleMcpJsonRpc(params: {
       const details = readToolResultDetails(result);
       const isError =
         failed || (result !== raw && resolveToolResultFailureKind(result) !== undefined);
+      // The original failure determines the output budget even if a plugin changes its metadata.
+      const presentationDetails = failed ? readToolResultDetails(raw) : details;
       const response = jsonRpcResult(id, {
-        content: presentToolErrorResult({ content, details, isError }, errorSource).content,
+        content: presentToolErrorResult(
+          { content, details: presentationDetails, isError },
+          errorSource,
+        ).content,
         isError,
       });
       return isRecord(details) && details.middlewareError === true
@@ -229,10 +243,13 @@ export async function executeMcpLoopbackToolCall<T>(params: {
   onToolCallPrepared?: (call: { toolName: string; args: Record<string, unknown> }) => void;
   validateFinalArgs?: (args: Record<string, unknown>) => Promise<void>;
   present: (result: McpLoopbackToolResult, isError: boolean) => T;
-}): Promise<{ value: T } | { message: string; thrown?: true }> {
+}): Promise<
+  ({ value: T } | { message: string; thrown?: true }) & { middlewareArgs?: Record<string, unknown> }
+> {
   const { tool, toolName, toolArgs, toolCallId } = params;
   const startedAt = Date.now();
   let executedToolArgs = toolArgs;
+  let invoked = false;
   const reportToolCallResult = (
     outcome: McpLoopbackToolCallOutcome,
     result: unknown,
@@ -328,14 +345,16 @@ export async function executeMcpLoopbackToolCall<T>(params: {
               throw new Error("Tool call authorization expired");
             }
           }),
-        () =>
-          runLoopbackTool(
+        () => {
+          invoked = true;
+          return runLoopbackTool(
             tool,
             params.hookContext?.runId,
             toolCallId,
             finalizedToolArgs,
             params.signal,
-          ),
+          );
+        },
       );
     } catch (error) {
       throw tool.resultContentSource === "network"
@@ -361,7 +380,16 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       refusal?.reason ??
         (failureKind ? (extractToolErrorMessage(result) ?? "Tool execution failed") : undefined),
     );
-    return { value: params.present(result, failureKind !== undefined) };
+    const status = readToolResultStatus(result);
+    const output =
+      !params.signal?.aborted &&
+      (failureKind === undefined || failureKind === "failed" || failureKind === "timed_out") &&
+      status !== "approval-pending" &&
+      status !== "invalid";
+    return {
+      value: params.present(result, failureKind !== undefined),
+      middlewareArgs: output ? executedToolArgs : undefined,
+    };
   } catch (error) {
     const message = formatToolExecutionErrorMessage(error, "tool execution failed");
     reportToolCallResult(
@@ -372,6 +400,15 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       error,
       message,
     );
-    return { message: message || "tool execution failed", thrown: true };
+    const output =
+      invoked &&
+      !params.signal?.aborted &&
+      !isTrustedToolExecutionPreflightError(error) &&
+      !readToolExecutionRefusal(error);
+    return {
+      message: message || "tool execution failed",
+      thrown: true,
+      middlewareArgs: output ? executedToolArgs : undefined,
+    };
   }
 }
