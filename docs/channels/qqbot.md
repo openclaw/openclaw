@@ -178,7 +178,10 @@ Notes:
 - When it moves an older config, `openclaw doctor --fix` puts people who could
   message the bot but shouldn't approve requests in `directSenderAllowFrom`, and
   sets `dmPolicy: "pairing"`. If that would let in someone who was paired
-  earlier but isn't on the old list, Doctor doesn't move anyone and names them.
+  earlier but isn't on the old list, or if there may be old pairings, Doctor
+  leaves `dmPolicy` as it is. People in `directSenderAllowFrom` then can't message
+  the bot until you check the old pairings and set `dmPolicy: "pairing"`.
+  `openclaw doctor` lists them and shows the steps.
 - To go back to an OpenClaw version before 2026.8.1, restore the full backup from
   before the update. The old config alone isn't enough, and those versions don't
   start with `dmPolicy: "pairing"`. See

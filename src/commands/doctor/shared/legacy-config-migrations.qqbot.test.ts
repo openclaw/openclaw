@@ -521,12 +521,19 @@ describe("Tencent QQBot 2.0 config migrations", () => {
           channels: { qqbot: { ...entry, accounts: { work: entry } } },
         });
         const moved = { dmPolicy: "pairing", allowFrom: m9, directSenderAllowFrom: ["M1"] };
-        const same = { ...groupsOff, dmPolicy, allowFrom: m9 };
+        const waiting = { ...groupsOff, ...moved, dmPolicy };
         expect(qqbot).toEqual({
-          ...(moves ? { ...groupsOff, ...moved } : same),
-          accounts: { work: file ? same : { ...groupsOff, ...moved } },
+          ...(moves ? { ...groupsOff, ...moved } : waiting),
+          accounts: { work: file ? waiting : { ...groupsOff, ...moved } },
         });
-        expect(changes.some((line) => line.includes("any more: M1. "))).toBe(!moves);
+        const stopped = changes.filter((line) => line.includes("any more: M1. "));
+        expect(stopped.length > 0).toBe(!moves);
+        expect(stopped.some((line) => line.includes("again: M2."))).toBe(!moves && !file);
+        const again = migrate({
+          commands: { allowFrom: { qqbot: ["M9"] } },
+          channels: { qqbot: structuredClone(qqbot) },
+        });
+        expect(again.qqbot).toEqual(qqbot);
       });
     },
   );

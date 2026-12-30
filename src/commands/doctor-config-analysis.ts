@@ -320,7 +320,7 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
     compareOpenClawVersions(configBeforeRepair.meta?.lastTouchedVersion, "2026.8.1") === -1 &&
     isQQBotMovedToTencent(cfg);
   const entriesBefore = listQQBotConfigEntries(getRecord(configBeforeRepair.channels?.qqbot) ?? {});
-  for (const { entry, path: entryPath } of accounts) {
+  for (const { entry, path: entryPath, aliasSuffix } of accounts) {
     const listed = normalizeLegacyAllowFrom(entry.allowFrom);
     const accessGroups = listed.filter((id) => /^accessgroup:/iu.test(id));
     const people = listed.filter((id) => !accessGroups.includes(id));
@@ -368,7 +368,11 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
       note(sanitizeDoctorNote(text), "QQBot");
     }
     const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
-    if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
+    const waiting = [entry.directSenderAllowFrom ?? []].flat().map(String).join(", ");
+    if (waiting && (entry.dmPolicy ?? "allowlist") === "allowlist") {
+      const text = `These people can't message the bot directly: ${waiting}. They're in ${entryPath}.directSenderAllowFrom, which only works with ${entryPath}.dmPolicy "pairing". People paired earlier could then message the bot too, so check them first: 1. As an owner, send the bot "/allowlist list dm account=${aliasSuffix ?? "default"}". 2. To remove someone listed there as paired, set commands.config to true and send "/allowlist remove dm store <ID> account=${aliasSuffix ?? "default"}". 3. Set ${entryPath}.dmPolicy to "pairing".`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    } else if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
       const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${operators && !moved ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }

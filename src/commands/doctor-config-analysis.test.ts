@@ -549,6 +549,23 @@ describe("origin warnings", () => {
     },
   );
 
+  it.each([
+    [undefined, ["M1", "accessGroup:oncall"], true],
+    ["allowlist", ["M1", "accessGroup:oncall"], true],
+    ["allowlist", [], false],
+    ["pairing", ["M1"], false],
+    ["disabled", ["M1"], false],
+  ])("notes QQBot people who wait for pairing: %s, %j", async (dmPolicy, people, noted) => {
+    const work = { appId: "app-2", dmPolicy, allowFrom: ["M9"], directSenderAllowFrom: people };
+    const notes = await collectWarnings({
+      channels: { qqbot: { appId: "app-1", allowFrom: ["M9"], accounts: { work } } },
+    });
+    expect(notes).toEqual(
+      noted ? [expect.stringContaining("directly: M1, accessGroup:oncall. They're in")] : [],
+    );
+    expect(notes.join("\n").includes('"/allowlist list dm account=work"')).toBe(noted);
+  });
+
   it("notes QQBot accounts whose allowFrom names no one", async () => {
     const locked = "openclaw:approval-disabled";
     const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };

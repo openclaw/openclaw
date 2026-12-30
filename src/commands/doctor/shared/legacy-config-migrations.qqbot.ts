@@ -226,19 +226,19 @@ function migrateDirectSenders(
   if (lost.length === 0) {
     return;
   }
-  const others = readPairedIds(aliasSuffix)?.filter((id) => ![...kept, ...lost].includes(id));
-  if (dmPolicy !== "pairing" && others?.length !== 0) {
-    changes.push(
-      `These people can't message the bot directly any more: ${lost.join(", ")}. Doctor didn't move them to ${path}.directSenderAllowFrom, because people paired earlier could then message the bot again (${others?.join(", ") ?? "their list couldn't be read"}). Check the saved pairings, then add the people there and set ${path}.dmPolicy to "pairing".`,
-    );
-    return;
-  }
   entry.allowFrom = kept.length > 0 ? kept : [APPROVALS_DISABLED_SENTINEL];
-  entry.dmPolicy = "pairing";
   entry.directSenderAllowFrom = uniqueStrings([
     ...normalizeIds(entry.directSenderAllowFrom),
     ...lost,
   ]);
+  const others = readPairedIds(aliasSuffix)?.filter((id) => ![...kept, ...lost].includes(id));
+  if (dmPolicy !== "pairing" && others?.length !== 0) {
+    changes.push(
+      `These people can't message the bot directly any more: ${lost.join(", ")}. They're now in ${path}.directSenderAllowFrom, but that list needs ${path}.dmPolicy "pairing". Doctor didn't set that, because ${others ? `people paired earlier could then message the bot again: ${others.join(", ")}` : "there may be old pairings, and those people could then message the bot again"}. Run openclaw doctor to see how to check them first.`,
+    );
+    return;
+  }
+  entry.dmPolicy = "pairing";
   changes.push(
     `These people can still message the bot directly: ${lost.join(", ")}. They're now in ${path}.directSenderAllowFrom, which needs ${path}.dmPolicy "pairing". That list doesn't let them approve requests or run admin commands. Anyone else who writes to the bot now gets a pairing code instead of no answer, and can't use the bot until you approve it.`,
   );
