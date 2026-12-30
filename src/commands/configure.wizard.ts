@@ -1,5 +1,4 @@
 import nodePath from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -12,6 +11,7 @@ import { describeCodexNativeWebSearch } from "../agents/codex-native-web-search.
 import { formatCliCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshotForWrite, resolveGatewayPort } from "../config/config.js";
 import { logConfigUpdated } from "../config/logging.js";
+import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createChannelSetupHooks, setupChannels } from "../flows/channel-setup.js";
 import { validateGatewayPortInput } from "../gateway/gateway-config-prompts.shared.js";
@@ -373,6 +373,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
 
     let nextConfig = { ...baseConfig };
     let mergeBaseConfig = structuredClone(baseConfig);
+    let savedHash = currentBaseHash;
     let channelRemoved = false;
     let hasPendingConfig = shouldPromptGatewayRunMode && nextConfig.gateway?.mode !== "local";
     if (hasPendingConfig) {
@@ -399,8 +400,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       }
       return resolveOnboardingAgentTarget(nextConfig, setupAgentId);
     };
-    let chosenGatewayPort: number | undefined;
-    const currentGatewayPort = () => chosenGatewayPort ?? resolveGatewayPort(nextConfig);
+    let gatewayPort = resolveGatewayPort(baseConfig);
     let didPersistConfig = false;
     let daemonSetupOutcome: DaemonSetupOutcome | undefined;
     let healthCheckOutcome: GatewayHealthCheckOutcome | undefined;
@@ -410,12 +410,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       if (!hasPendingConfig) {
         return;
       }
-      const allowConfigSizeDrop =
-        channelRemoved &&
-        isDeepStrictEqual(
-          { ...nextConfig, channels: undefined },
-          { ...mergeBaseConfig, channels: undefined },
-        );
       nextConfig = applyWizardMetadata(nextConfig, {
         command: "configure",
         mode: metadataMode,
@@ -425,15 +419,29 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         previousConfig: mergeBaseConfig,
       });
 
-      const committed = await writeWizardConfigFile(nextConfig, {
-        allowConfigSizeDrop,
-        mergeBase: mergeBaseConfig,
-        writeOptions: configWriteOwnership,
-      });
+      const save = (unchangedFile?: { allowConfigSizeDrop: true; baseHash: string }) =>
+        writeWizardConfigFile(nextConfig, {
+          ...unchangedFile,
+          mergeBase: mergeBaseConfig,
+          writeOptions: configWriteOwnership,
+        });
+      const committed = await (channelRemoved && savedHash
+        ? save({ allowConfigSizeDrop: true, baseHash: savedHash }).catch((error: unknown) => {
+            if (!(error instanceof ConfigMutationConflictError)) {
+              throw error;
+            }
+            note(
+              "The config changed while the wizard was open. If this save is refused, run the command again.",
+              "Config",
+            );
+            return save();
+          })
+        : save());
+      savedHash = committed.persistedHash ?? undefined;
+      channelRemoved = false;
       mergeBaseConfig = structuredClone(committed.nextConfig);
       await channelSetup.runPostWriteHooks(committed.path);
       nextConfig = committed.nextConfig;
-      channelRemoved = false;
       hasPendingConfig = false;
       didPersistConfig = true;
       logConfigUpdated(runtime);
@@ -502,9 +510,9 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           onPostWriteHook: channelSetup.onPostWriteHook,
         });
       } else {
-        const { channels } = nextConfig;
+        const before = nextConfig.channels;
         nextConfig = await removeChannelConfigWizard(nextConfig);
-        channelRemoved = nextConfig.channels !== channels;
+        channelRemoved = nextConfig.channels !== before;
       }
     };
 
@@ -536,8 +544,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           previousLocalGateway: saved?.mode === "local" ? saved : undefined,
         });
         nextConfig = gateway.config;
-        chosenGatewayPort =
-          gateway.port === resolveGatewayPort(mergeBaseConfig) ? undefined : gateway.port;
+        gatewayPort = gateway.port;
         didConfigureGateway = true;
       },
       channels: configureChannelsSection,
@@ -558,29 +565,21 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         );
       },
       daemon: async () => {
-        if (nextConfig.gateway?.mode !== "local") {
-          note(
-            `The saved gateway.mode is no longer "local", so the Gateway service was not set up. To run the Gateway on this machine, run \`${formatCliCommand("openclaw configure --section daemon")}\` and choose Local.`,
-            "Gateway",
-          );
-          daemonSetupOutcome = "skipped";
-          return;
-        }
         if (!didConfigureGateway) {
           const portInput = await prompts.text({
             message: "Gateway port for service install",
-            initialValue: String(currentGatewayPort()),
+            initialValue: String(gatewayPort),
             validate: validateGatewayPortInput,
           });
-          chosenGatewayPort = parseTcpPort(portInput) ?? currentGatewayPort();
+          gatewayPort = parseTcpPort(portInput) ?? gatewayPort;
         }
-        daemonSetupOutcome = await maybeInstallDaemon({ port: currentGatewayPort() });
+        daemonSetupOutcome = await maybeInstallDaemon({ port: gatewayPort });
       },
       health: async () => {
         healthCheckOutcome = await runGatewayHealthCheck({
           cfg: nextConfig,
           runtime,
-          port: currentGatewayPort(),
+          port: gatewayPort,
           daemonSetupOutcome,
         });
       },
@@ -664,7 +663,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       completionMessage = `Daemon setup ${daemonSetupOutcome === "succeeded" ? "completed" : "skipped"}.`;
     }
 
-    if (shouldSkipGatewaySummary || nextConfig.gateway?.mode === "remote") {
+    if (shouldSkipGatewaySummary) {
       const remoteUrl = normalizeOptionalString(nextConfig.gateway?.remote?.url);
       if (remoteUrl) {
         note(
@@ -681,7 +680,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
     const bind = nextConfig.gateway?.bind ?? "loopback";
     const linkParams = {
       bind,
-      port: currentGatewayPort(),
+      port: gatewayPort,
       customBindHost: nextConfig.gateway?.customBindHost,
       basePath: nextConfig.gateway?.controlUi?.basePath,
       tlsEnabled: nextConfig.gateway?.tls?.enabled === true,

@@ -371,46 +371,6 @@ describe("runConfigureWizard", () => {
     expect(mocks.clackSelect).toHaveBeenCalledOnce();
     expect(written()).toEqual(config);
   });
-  it.each([
-    {
-      change: "a confirmed removal and a later account deletion",
-      confirm: true,
-      sections: undefined,
-      saves: [true, false],
-    },
-    { change: "a declined removal", confirm: false, sections: undefined, saves: [false, false] },
-    {
-      change: "a removal and a web answer",
-      confirm: true,
-      sections: ["web", "channels"],
-      saves: [false],
-    },
-  ] as const)(
-    "sets the config size drop allowance for $change",
-    async ({ confirm, sections, saves }) => {
-      const discord = { token: "synthetic-token" };
-      agentConfig({ gateway: { mode: "local" }, channels: { discord, slack: {} } });
-      queueWizardPrompts({
-        select: [
-          ...(sections ? [] : ["local", "channels"]),
-          "remove",
-          { kind: "channel", id: "discord" },
-          { kind: "done" },
-          ...(sections ? [] : ["channels", "configure", "__continue"]),
-        ],
-        confirm: [...(sections ? [false, false] : []), confirm],
-      });
-      mocks.setupChannels.mockImplementationOnce(async (config) => ({ ...config, channels: {} }));
-
-      await runConfigureWizard(sections ? { sections: [...sections] } : {});
-
-      const writes = mocks.replaceConfigFile.mock.calls.map(([params]) => params);
-      expect(writes.map(({ writeOptions }) => writeOptions?.allowConfigSizeDrop === true)).toEqual(
-        saves,
-      );
-      expect(writes[0]?.nextConfig.channels?.discord).toEqual(confirm ? undefined : discord);
-    },
-  );
   it("rejects non-interactive configure before prompting (#93953)", async () => {
     const runtime = mocks.runtime;
     mocks.isTerminalInteractive.mockReturnValue(false);

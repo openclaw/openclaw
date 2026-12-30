@@ -90,26 +90,6 @@ it("commits selected sections in canonical order before installing the configure
   expect(mocks.writeConfigFile).toHaveBeenCalledOnce();
 });
 
-it.each([
-  { answer: "a service port", section: "daemon", port: 18789 },
-  { answer: "an unchanged gateway port", section: "gateway", port: 18790 },
-])("checks port $port after $answer when another port is saved", async ({ section, port }) => {
-  localGateway();
-  queueWizardPrompts({
-    select: ["local", section, "model", "health", "__continue"],
-    confirm: [],
-    text: "18789",
-  });
-  maybeInstallDaemon.mockResolvedValueOnce("succeeded");
-  mocks.writeConfigFile.mockImplementationOnce(async () => {
-    mocks.resolveGatewayPort.mockReturnValue(18790);
-  });
-
-  await configure();
-
-  expectRequest(mocks.healthCommand, { localPortOverride: port }, expect.anything());
-});
-
 it("commits every interactive section before running the next section", async () => {
   queue("local", "model", "gateway", "channels", "configure", "__continue");
   const { events } = recordSectionWrites(18789);

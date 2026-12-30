@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand } from "../cli/command-format.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import { setConfigValueAtPath } from "../config/config-paths.js";
 import { createConfigIO, resolveGatewayPort } from "../config/config.js";
@@ -166,12 +165,7 @@ export async function writeWizardConfigFile(
         : {}),
       ...(opts.baseSnapshot ? { baseSnapshot: opts.baseSnapshot } : {}),
     },
-    transform: (current, context) => {
-      if (opts.mergeBase && opts.allowConfigSizeDrop && !context.snapshot.valid) {
-        throw new ConfigMutationConflictError(
-          `Config became invalid while setup was open. This change was not saved. Run \`${formatCliCommand("openclaw config validate")}\` to see the problem. Fix the file or run \`${formatCliCommand("openclaw doctor --fix")}\`, then try again.`,
-        );
-      }
+    transform: (current) => {
       const nextConfig = opts.mergeBase
         ? projectSetupConfigChanges(current, opts.mergeBase, config)
         : config;
