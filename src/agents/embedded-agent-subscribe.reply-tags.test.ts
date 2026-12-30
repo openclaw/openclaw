@@ -83,6 +83,21 @@ describe("fenced block streaming", () => {
     },
   );
 
+  it.each(["```", "~~~"])(
+    "separates adjacent %s examples with different languages",
+    async (marker) => {
+      const { emit, subscription, chunks } = fenceHarness(true);
+      const first = marker + "ts\nconst n = 1;\n" + marker;
+      const second = marker + "python\nn = 1\n" + marker;
+      const message = textAssistant("<final>\n" + first);
+      message.content.push({ type: "text", text: second + "\n</final>" });
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(first + "\n" + second);
+    },
+  );
+
   it("preserves an indented held fence boundary across a tool flush", async () => {
     const prefix = "Intro\n\n  ~~~";
     const tail = "xml\n  <final>literal</final>\n  ~~~\n\n<think>private</think>After";

@@ -2,6 +2,7 @@ import {
   createReasoningTagTextPartitioner,
   type ReasoningTagTextPartitioner,
 } from "../../../packages/markdown-core/src/reasoning-tags.js";
+import { joinReplyBlocks } from "../../../packages/markdown-core/src/reply-blocks.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import {
   parseInlineDirectives,
@@ -14,6 +15,7 @@ import { findReplyEnvelopeStart } from "./tagged-reply-control.js";
 
 type ConsumeOptions = {
   final?: boolean;
+  textBlock?: boolean;
 };
 
 export type StreamingDirectiveAccumulator = {
@@ -78,7 +80,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
   let protocolResolved = false;
   let probeEnvelope = true;
   let envelopeParser: ReasoningTagTextPartitioner | undefined;
-  let envelopeSource = "";
+  const envelopeSource: string[] = [];
   let visibleHead = "";
   let probeTail = "";
   let insideFinalEnvelope = false;
@@ -97,7 +99,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     protocolResolved = false;
     probeEnvelope = true;
     envelopeParser = undefined;
-    envelopeSource = "";
+    envelopeSource.length = 0;
     visibleHead = "";
     probeTail = "";
     insideFinalEnvelope = false;
@@ -127,12 +129,17 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
         if (!options?.final && visibleHead !== "<final>" && "<final>".startsWith(visibleHead)) {
           const probe = probeTail + prepared;
           probeTail = probe.slice(-6);
-          if (envelopeSource || /<final>/i.test(probe)) {
-            envelopeSource += prepared;
+          if (envelopeSource.length || /<final>/i.test(probe)) {
+            envelopeSource.push(prepared);
             return null;
           }
         } else {
-          prepared = envelopeSource + prepared;
+          if (envelopeSource.length) {
+            envelopeSource.push(prepared);
+            prepared = options?.textBlock
+              ? joinReplyBlocks(envelopeSource)
+              : envelopeSource.join("");
+          }
           if (visibleHead === "<final>") {
             const source = sourceText + pendingProtocol + prepared;
             const start = findReplyEnvelopeStart(source);
@@ -147,7 +154,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
           }
           probeEnvelope = false;
           envelopeParser = undefined;
-          envelopeSource = "";
+          envelopeSource.length = 0;
         }
       }
     }

@@ -4,6 +4,7 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { joinReplyBlocks } from "../../packages/markdown-core/src/reply-blocks.js";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../agents/delivery-evidence-values.js";
 import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
@@ -279,10 +280,7 @@ function inferredText(message: unknown, phase: AssistantPhase | undefined) {
     return null;
   }
   return phase
-    ? blocks[phase]
-        .map((block) => block.text)
-        .filter((text) => text.trim())
-        .join("\n")
+    ? joinReplyBlocks(blocks[phase].map((block) => block.text).filter((text) => text.trim()))
     : "";
 }
 

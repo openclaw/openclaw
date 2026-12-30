@@ -14,6 +14,7 @@ import { stripModelSpecialTokens } from "./model-special-token-transform.js";
 import { stripReasoningTagsFromMarkdown } from "./reasoning-tags-batch.js";
 import { isInternalFormattingArtifact, isSilentReplyText } from "./reply-tokens.js";
 import { stripToolCallXmlTags } from "./tool-call-xml-transform.js";
+import { trimTextPreservingCode } from "./trim-code-text.js";
 
 const stripTools = (text: string) =>
   stripToolCallXmlTags(text, {
@@ -46,7 +47,7 @@ function filterDeliveryText(source: string): string {
 export function resolveReplyDisposition(
   source: string,
   enforceFinalTag: boolean,
-): "empty" | "silent" | "visible" {
+): { disposition: "empty" | "silent" } | { disposition: "visible"; text: string } {
   const answer = source.includes("<")
     ? stripReasoningTagsFromMarkdown(source, { mode: "strict", scope: "all" })
     : source;
@@ -54,12 +55,14 @@ export function resolveReplyDisposition(
   const hasMarkup = text.includes("<");
   const selected = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;
   const visible = selected === text ? text : filterDeliveryText(selected);
-  const body = stripInvisibleAssistantText(stripDeliveryDirectives(visible)).trim();
+  const body = trimTextPreservingCode(
+    stripInvisibleAssistantText(stripDeliveryDirectives(visible)),
+  );
   if (isSilentReplyText(body)) {
-    return "silent";
+    return { disposition: "silent" };
   }
   if (!body || (enforceFinalTag && !hasMarkup) || isInternalFormattingArtifact(body)) {
-    return "empty";
+    return { disposition: "empty" };
   }
-  return "visible";
+  return { disposition: "visible", text: body };
 }

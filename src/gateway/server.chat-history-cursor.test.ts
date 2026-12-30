@@ -420,6 +420,12 @@ describe("chat.history cursor catch-up", () => {
 
   test.each([
     { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
+    { text: "Checking again. <final>Counter B.</final>", enforce: true, replies: ["Counter B."] },
+    {
+      text: "Checking again. <final>Counter B.</final>",
+      enforce: false,
+      replies: ["Checking again. Counter B."],
+    },
     { text: ["<fin", "al>Counter B.</final>"], enforce: true, replies: ["Counter B."] },
     { text: ["<final>Counter B.</fi", "nal>"], enforce: true, replies: ["Counter B."] },
     {
@@ -445,7 +451,7 @@ describe("chat.history cursor catch-up", () => {
       replies: [],
     },
   ])(
-    "reopens a blocked call without publishing control text: $text",
+    "reopens a blocked call without publishing control text: $text (enforced=$enforce)",
     async ({ text, enforce, replies, followUp }) => {
       const { context, storePath } = await createCursorSession([]);
       const scope = currentScope(storePath);
@@ -467,6 +473,16 @@ describe("chat.history cursor catch-up", () => {
       await agent.prompt("Where is the counter?");
       expect(reads).toHaveLength(19);
       const saved = (await SessionManager.openAsync(scope)).getBranch();
+      if (text === "Checking again. <final>Counter B.</final>") {
+        expect(
+          saved.some(
+            (row) =>
+              row.type === "message" &&
+              row.message.role === "assistant" &&
+              row.message.content.some((block) => block.type === "text" && block.text === text),
+          ),
+        ).toBe(true);
+      }
       expect(
         saved.some(
           (row) =>

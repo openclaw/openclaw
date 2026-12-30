@@ -37,7 +37,7 @@ export function hasUnphasedAnswerBesideCommentary(message: AssistantMessage): bo
 export function resolvePostToolAnswer(
   message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
   enforceFinalTag = false,
-): "final_answer" | "unphased" | "silent" | "media" | undefined {
+): { kind: "final_answer" | "unphased" | "silent" | "media"; displayText?: string } | undefined {
   if (
     message.endTurn === false ||
     (message.stopReason !== "stop" && message.stopReason !== "toolUse")
@@ -61,14 +61,18 @@ export function resolvePostToolAnswer(
     }
     answer.push(block.text);
   }
+  const source = joinReplyBlocks(answer);
+  const reply = resolveReplyDisposition(source, enforceFinalTag);
+  if (reply.disposition === "visible") {
+    return {
+      kind: marked ? "final_answer" : "unphased",
+      ...(enforceFinalTag && reply.text !== source ? { displayText: reply.text } : {}),
+    };
+  }
   if (message.openclawDelivery?.mediaUrls?.some((url) => url.trim())) {
-    return "media";
+    return { kind: "media" };
   }
-  const disposition = resolveReplyDisposition(joinReplyBlocks(answer), enforceFinalTag);
-  if (disposition === "visible") {
-    return marked ? "final_answer" : "unphased";
-  }
-  return disposition === "silent" ? "silent" : undefined;
+  return reply.disposition === "silent" ? { kind: "silent" } : undefined;
 }
 
 export function hasFinalAnswerAfterToolCalls(

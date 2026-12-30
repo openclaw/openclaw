@@ -530,7 +530,7 @@ export async function streamAgentResponse(
                       content: [block],
                     },
                     config.enforceFinalTag,
-                  ) === "final_answer" &&
+                  )?.kind === "final_answer" &&
                     !hasFinalAnswerAfterToolCalls(
                       {
                         stopReason: message.stopReason,
@@ -868,12 +868,37 @@ export async function streamAgentResponse(
               openclawSplitAnswer: true,
             };
           }
-          if (answer === "silent" && finalMessage.display === undefined) {
-            finalMessage = { ...finalMessage, display: false };
-          }
+          const settleReply = (message: AssistantMessage & { display?: boolean }) => {
+            if (
+              !answer ||
+              message.endTurn === false ||
+              message.stopReason !== "stop" ||
+              signal?.aborted ||
+              message.display !== undefined ||
+              "openclawDisplayContent" in message
+            ) {
+              return message;
+            }
+            if (answer.kind === "silent") {
+              return { ...message, display: false };
+            }
+            if (!answer.displayText) {
+              return message;
+            }
+            const display = message.content.filter((block) => block.type !== "text");
+            return {
+              ...message,
+              openclawDisplayContent: [...display, { type: "text", text: answer.displayText }],
+            };
+          };
           if (split) {
-            commitAnswer = commitFragment;
-            if (partialIndex === undefined && !signal?.aborted && answer && answer !== "silent") {
+            commitAnswer = (message) => commitFragment(settleReply(message));
+            if (
+              partialIndex === undefined &&
+              !signal?.aborted &&
+              answer &&
+              answer.kind !== "silent"
+            ) {
               if (repeatDecision && shouldHoldForSettlement(result.content)) {
                 await repeatDecision;
               }
@@ -895,7 +920,7 @@ export async function streamAgentResponse(
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
             }
             finalMessage = await commitFragment(
-              finalMessage,
+              settleReply(finalMessage),
               progress && !answer ? "progress" : undefined,
             );
             if (executedIds.size > 0) {

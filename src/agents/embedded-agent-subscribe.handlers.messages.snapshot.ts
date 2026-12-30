@@ -71,7 +71,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
     parts.push({ separator, index });
     rawText += part;
     const preparedStart = protocol.sourceText.length;
-    protocol.consume(part, { final: final && options?.final !== false });
+    protocol.consume(part, { final: final && options?.final !== false, textBlock: true });
     const preparedPart = protocol.sourceText.slice(preparedStart);
     const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
     const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
@@ -134,7 +134,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
     (("display" in message && message.display === false) ||
       (ctx.params.enforceFinalTag &&
         isSilentReplyText(blockReply.text) &&
-        resolveReplyDisposition(rawText, true) === "silent"));
+        resolveReplyDisposition(rawText, true).disposition === "silent"));
   let text: string | undefined = silent ? "" : undefined;
   return {
     get text() {

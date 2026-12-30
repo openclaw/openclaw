@@ -81,11 +81,15 @@ export function replyBlockSeparator(
   if (!state.pendingFenceFragment) {
     return "\n";
   }
-  return state.fence?.open &&
-    !next.startsWith(state.fence.open.markerChar) &&
-    !scanFenceSpans(state.pendingFenceFragment, state.fence).state.open
-    ? "\n"
-    : "";
+  const open = state.fence?.open;
+  if (!open || scanFenceSpans(state.pendingFenceFragment, state.fence).state.open) {
+    return "";
+  }
+  const line = next.split("\n", 1)[0] ?? "";
+  const extended =
+    next.startsWith(open.markerChar) &&
+    !scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open;
+  return extended ? "" : "\n";
 }
 
 export function assembleReplyBlocks(blocks: readonly string[]): readonly string[] {
