@@ -177,9 +177,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private catalogRelationKey: string | undefined;
   get sessionCatalogProfileRelation(): SessionCatalogProfileRelation | undefined {
     return selectSessionCatalogProfileRelation(
-      this.sessionCatalogs.length === 0
-        ? this.sessionCatalogLive.supportsProfileRelation
-        : this.sessionCatalogs.some((catalog) => catalog.capabilities.profileRelation),
+      this.sessionCatalogLive.supportsProfileRelation,
       this.inputs.sidebarSessionOwnerFilter(),
       this.context.gateway.snapshot.selfUser?.id,
     );

@@ -315,6 +315,13 @@ export class SessionCatalogLiveState {
       );
     }
     const currentHost = currentCatalog?.hosts.find((host) => host.hostId === freshHost.hostId);
+    if (
+      event.catalog.capabilities.profileRelation === true &&
+      this.isCurrentRequest(event.progressId) &&
+      (this.requestGeneration !== null || currentCatalog?.pending || currentHost?.pending)
+    ) {
+      this.supportsProfileRelation = true;
+    }
     const nextHost = nextCatalog.hosts.find((host) => host.hostId === freshHost.hostId);
     const sameCatalogMetadata =
       currentCatalog !== undefined &&
@@ -482,7 +489,18 @@ export async function refreshSessionCatalogsLive(params: {
       pageDepths = changedDepths;
     } while (pageDepths.size > 0);
     live.resetRetry();
-    live.supportsProfileRelation = catalogs.some((catalog) => catalog.capabilities.profileRelation);
+    if (result.catalogs.some((catalog) => catalog.capabilities.profileRelation === true)) {
+      live.supportsProfileRelation = true;
+    } else if (
+      result.catalogs.every(
+        (catalog) =>
+          !catalog.pending &&
+          !catalog.error &&
+          catalog.hosts.every((host) => !host.pending && !host.error),
+      )
+    ) {
+      live.supportsProfileRelation = false;
+    }
     params.applyFinal(catalogs);
     live.requestGeneration = null;
     await params.continueRefresh();

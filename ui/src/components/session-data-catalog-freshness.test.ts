@@ -510,6 +510,128 @@ it("sends the incoming viewer's relation on the first automatic replacement list
   expect(request.mock.calls.at(-1)?.[1]).not.toHaveProperty("profileRelation");
 });
 
+function relationPage(id: string) {
+  const page = sharedPage(id);
+  page.catalogs[0]!.capabilities.profileRelation = true;
+  return page;
+}
+
+it.each(["aggregate", "progress"])(
+  "keeps Involving me through mixed provider replacement after %s support",
+  async (source) => {
+    const outgoing = createDeferred<ReturnType<typeof sharedPage>>();
+    const incoming = createDeferred<ReturnType<typeof sharedPage>>();
+    const request = createGatewayRequestMock()
+      .mockReturnValueOnce(outgoing.promise)
+      .mockReturnValueOnce(incoming.promise)
+      .mockResolvedValue(relationPage("later"));
+    const { gateway, owner } = await mountTab(request, { id: "first", name: "First" });
+    const publish = (index: number, page: ReturnType<typeof sharedPage>) =>
+      gateway.publishEvent("sessions.catalog.host", {
+        agentId: "main",
+        progressId: (request.mock.calls[index]![1] as { progressId: string }).progressId,
+        catalog: page.catalogs[0],
+      });
+    if (source === "aggregate") {
+      outgoing.resolve(relationPage("old"));
+    } else {
+      publish(0, relationPage("old"));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expectRows(owner, ["old"]);
+    storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "next", {
+      ownerId: null,
+      involvingMe: true,
+    });
+    gateway.publish({ selfUser: { id: "next", name: "Next" } });
+    owner.refreshPresentation();
+    expect(owner.sessionCatalogs).toEqual([]);
+    const relation = { relationship: "involving", target: { type: "me" } };
+    expect(owner.sessionCatalogProfileRelation).toEqual(relation);
+    if (source === "progress") {
+      outgoing.resolve(sharedPage("late"));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(owner.sessionCatalogs).toEqual([]);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]?.[1]).toHaveProperty("profileRelation", relation);
+    const native = catalogFixture(["native"]);
+    const current = relationPage("current");
+    const nativeFirst = source === "aggregate";
+    publish(1, nativeFirst ? native : current);
+    publish(0, relationPage("stale"));
+    await vi.advanceTimersByTimeAsync(0);
+    owner.refreshPresentation();
+    expectRows(owner, [nativeFirst ? "native" : "current"]);
+    expect(owner.sessionCatalogs).toHaveLength(1);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(owner.sessionCatalogProfileRelation).toEqual(relation);
+    publish(1, nativeFirst ? current : native);
+    owner.refreshPresentation();
+    const catalogs = [...current.catalogs, ...native.catalogs];
+    expect(owner.sessionCatalogs).toEqual(catalogs);
+    incoming.resolve({ catalogs });
+    await vi.advanceTimersByTimeAsync(0);
+    owner.refreshPresentation();
+    expect(owner.sessionCatalogs).toEqual(catalogs);
+    expect(request).toHaveBeenCalledTimes(2);
+    await owner.refreshSessionCatalogs();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls[2]?.[1]).toHaveProperty("profileRelation", relation);
+    expectRows(owner, ["later"]);
+  },
+);
+
+it("keeps support across incomplete lists but forgets it on final absence and client change", async () => {
+  const absent = createDeferred<ReturnType<typeof catalogFixture>>();
+  const rediscover = createDeferred<ReturnType<typeof relationPage>>();
+  const pending = catalogFixture([]);
+  pending.catalogs[0]!.pending = true;
+  const failed = catalogFixture([]);
+  failed.catalogs[0]!.hosts[0]!.error = { code: "unavailable", message: "offline" };
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(relationPage("old"))
+    .mockResolvedValueOnce(pending)
+    .mockResolvedValueOnce(failed)
+    .mockReturnValueOnce(absent.promise)
+    .mockReturnValueOnce(rediscover.promise)
+    .mockResolvedValue(relationPage("again"));
+  const { owner, gateway } = await mountTab(request, { id: "first", name: "First" });
+  storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "next", {
+    ownerId: null,
+    involvingMe: true,
+  });
+  gateway.publish({ selfUser: { id: "next", name: "Next" } });
+  owner.refreshPresentation();
+  await vi.advanceTimersByTimeAsync(0);
+  const relation = { relationship: "involving", target: { type: "me" } };
+  expect(owner.sessionCatalogProfileRelation).toEqual(relation);
+  await owner.refreshSessionCatalogs();
+  expect(owner.sessionCatalogProfileRelation).toEqual(relation);
+  const check = owner.refreshSessionCatalogs();
+  expect(request).toHaveBeenCalledTimes(4);
+  for (const [, params] of request.mock.calls.slice(1)) {
+    expect(params).toHaveProperty("profileRelation", relation);
+  }
+  absent.resolve(catalogFixture(["native"]));
+  await check;
+  expect(owner.sessionCatalogProfileRelation).toBeUndefined();
+  owner.refreshPresentation();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(request.mock.calls[4]?.[1]).not.toHaveProperty("profileRelation");
+  rediscover.resolve(relationPage("again"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(owner.sessionCatalogProfileRelation).toEqual(relation);
+  const next = createGatewayRequestMock().mockResolvedValue(catalogFixture(["replacement"]));
+  gateway.publish({ client: createTestGatewayClient(next) });
+  expect(owner.sessionCatalogs).toEqual([]);
+  owner.refreshPresentation();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(next.mock.calls[0]?.[1]).not.toHaveProperty("profileRelation");
+  expectRows(owner, ["replacement"]);
+});
+
 it("keeps profile-less pages while presentation synchronizes during reconnect", async () => {
   const head = createDeferred<ReturnType<typeof sharedPage>>();
   const request = createGatewayRequestMock()
