@@ -116,6 +116,13 @@ not mean the operation finished or was approved; wait for the final response.
 - `terminal.upload`, `device.scopes.waitUpgrade`, `exec.approval.waitDecision`, and `plugin.approval.waitDecision`
 - `agent.wait` and `question.waitAnswer` when they wait at least 60 seconds
 
+`tts.speak` receipts need a separate opt-in on top of `long-operation-receipts-v1`.
+Offer both capabilities to get the early `{status: "accepted"}` for speech synthesis.
+`long-operation-receipts-v1` predates speech receipts: a Control UI that offers only v1
+(including the released v2026.12.22 build) settles `tts.speak` on its first successful
+response and would drop the later audio if it received a receipt. Those clients keep the
+single final audio response.
+
 ### Profile binding
 
 Profile binding makes sure an action runs as the person you expect. Use it only when
