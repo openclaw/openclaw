@@ -236,12 +236,14 @@ function matchesLegacyCommittedMedia(
   }
   metadata.media = next.media.map((item) => {
     const fact = asOptionalRecord(item);
-    if (fact?.source !== "quote" && fact?.source !== "unknown") {
-      return item;
-    }
-    const kind = resolveMediaFactKind(fact);
-    if (kind !== "audio" && kind !== "video" && !(kind === "image" && fact.source === "quote")) {
-      return item;
+    if (fact?.source !== "quote") {
+      if (fact?.source !== "unknown") {
+        return item;
+      }
+      const kind = resolveMediaFactKind(fact);
+      if (kind !== "audio" && kind !== "video") {
+        return item;
+      }
     }
     const { source: _source, ...legacy } = fact;
     return legacy;

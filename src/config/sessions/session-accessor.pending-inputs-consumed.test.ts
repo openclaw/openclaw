@@ -1164,3 +1164,45 @@ it("rejects changing a fresh direct image to a quote after receipt retirement", 
     "conflicts with the committed input",
   );
 });
+it.each([
+  ["document", "application/pdf", "note.pdf"],
+  ["sticker", "image/webp", "badge.webp"],
+] as const)("binds %s source only when recorded at acceptance", async (kind, contentType, file) => {
+  const { buildPersistedUserTurnMessage } = await import("../../sessions/user-turn-transcript.js");
+  for (const legacy of [true, false]) {
+    const id = `${kind}-${legacy}`;
+    const make = (quoted: boolean, name: string = file) =>
+      buildPersistedUserTurnMessage({
+        text: "see",
+        idempotencyKey: id + ":user",
+        media: [
+          {
+            kind,
+            contentType,
+            url: `media://inbound/${name}`,
+            ...(quoted ? { source: "quote" as const } : {}),
+          },
+        ],
+      });
+    const accepted = make(false);
+    if (legacy) {
+      Reflect.deleteProperty(accepted["__openclaw"]!, "mediaSourceRecorded");
+    }
+    const original = await stage(id, { message: accepted });
+    await promote(original);
+    await finish(original);
+    expect(pendingRows("input_id")).toEqual([]);
+    await expect(
+      request(id, { trackCompletion: true, message: make(true, "other-" + file) }),
+    ).rejects.toThrow("conflicts with the committed input");
+    if (legacy) {
+      const retry = await stage(id, { trackCompletion: true, message: make(true) });
+      expect(retry.message).toEqual(accepted);
+      await finish(retry);
+    } else {
+      await expect(request(id, { trackCompletion: true, message: make(true) })).rejects.toThrow(
+        "conflicts with the committed input",
+      );
+    }
+  }
+});

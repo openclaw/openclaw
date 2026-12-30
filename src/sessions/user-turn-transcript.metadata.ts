@@ -127,8 +127,7 @@ export function buildPersistedUserTurnMetadata(
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
     ...(normalizedMedia.some((fact) => {
       const kind = resolveMediaFactKind(fact);
-      // An explicit quote already identifies its source. Mark a missing source on new direct images.
-      return kind === "audio" || kind === "video" || (kind === "image" && !fact.source);
+      return !fact.source || kind === "audio" || kind === "video";
     })
       ? { mediaSourceRecorded: true }
       : {}),
