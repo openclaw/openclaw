@@ -80,6 +80,55 @@ defineDiscordVoiceTests((harness) => {
     },
   );
 
+  const controlText = "Cancelled the active OpenClaw run.";
+  it.each([
+    ["Thursday at two. ", "Thursday at two."],
+    ["Thursday at 2. ", "Thursday at two."],
+    ["Thursday at 2. ", "I heard " + controlText + " earlier."],
+  ] as const)(
+    "keeps audible words when a later item repeats a control acknowledgement (%s -> %s)",
+    async (item, confirmed) => {
+      harness.controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
+        ok: true,
+        mode: "cancel",
+        sessionKey: "discord:g1:c1",
+        sessionId: "embedded-active",
+        active: true,
+        queued: false,
+        target: "embedded_run",
+        message: controlText,
+        speak: true,
+        show: true,
+        suppress: false,
+      });
+      const { f, batch, provider, rows } = await askWithPendingBatch(false);
+      batch.resolve();
+      await f.entry.processingQueue;
+      await harness.emitFinalRealtimeUserTranscript(provider, "cancel");
+      await vi.waitFor(() => expect(harness.controlRealtimeVoiceAgentRunMock).toHaveBeenCalled());
+      const before = harness.realtimeSessionMock.handleBargeIn.mock.calls.length;
+      provider.onAssistantTranscriptItem?.(controlText);
+      provider.onTranscript?.("assistant", controlText, true);
+      provider.onResponseDone?.({ status: "completed" });
+      provider.onEvent?.({ direction: "server", type: "response.created" });
+      const player = harness.getLastAudioPlayer();
+      const plays = player.play.mock.calls.length;
+      provider.audioSink.sendAudio(Buffer.alloc(96000, 1));
+      await vi.waitFor(() => expect(player.play.mock.calls.length).toBeGreaterThan(plays));
+      provider.onAssistantTranscriptItem?.(item);
+      provider.onAssistantTranscriptItem?.(controlText);
+      expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
+      provider.onTranscript?.("assistant", confirmed + " " + controlText, true);
+      await stopTranscripts();
+      expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
+      expect(
+        rows()
+          .filter(([who]) => who === "Assistant")
+          .map(([, words]) => words),
+      ).toEqual([controlText, confirmed]);
+    },
+  );
+
   it("records a final assistant reply once, after the question it follows", async () => {
     const { f, batch, provider, rows } = await askWithPendingBatch();
     provider.onTranscript?.("assistant", "Thursday", false);

@@ -226,7 +226,7 @@ export class DiscordRealtimeSpeakerSession {
         this.playback.drainQueuedExactSpeechMessages();
       }
     };
-    let itemSuppressed: boolean | undefined;
+    const playbackItems: { text: string; suppressed: boolean }[] = [];
     this.bridge = this.harness.createBridge({
       provider: resolved.provider,
       capabilities,
@@ -271,11 +271,13 @@ export class DiscordRealtimeSpeakerSession {
         },
       },
       onAssistantTranscriptItem: (text) => {
-        itemSuppressed =
-          this.playback.suppressDuplicateControlSpeech(text) || itemSuppressed === true;
+        playbackItems.push({
+          text,
+          suppressed: this.playback.suppressDuplicateControlSpeech(text),
+        });
       },
       onIncompleteTranscript: () => {
-        itemSuppressed = undefined;
+        playbackItems.length = 0;
         this.recording.endReply();
       },
       onTranscript: (role, text, isFinal) => {
@@ -286,16 +288,31 @@ export class DiscordRealtimeSpeakerSession {
           this.recording.beginReply(this.playback.activeExactSpeech());
         }
         if (isFinal && role === "assistant") {
-          const duplicate = itemSuppressed ?? this.playback.suppressDuplicateControlSpeech(text);
-          itemSuppressed = undefined;
+          const items = playbackItems.splice(0);
+          let recorded = text;
+          if (!items.length) {
+            if (this.playback.suppressDuplicateControlSpeech(text)) {
+              recorded = "";
+            }
+          } else if (items.map((item) => item.text).join("") === text) {
+            recorded = items
+              .filter((item) => !item.suppressed)
+              .map((item) => item.text)
+              .join("");
+          } else {
+            // A revised answer can still end in an unchanged, suppressed acknowledgement.
+            const last = items.at(-1);
+            if (items.length > 1 && last?.suppressed && text.endsWith(last.text)) {
+              recorded = text.slice(0, -last.text.length);
+            }
+          }
           if (
-            !duplicate &&
             !this.playback.isDiscardedUnheard() &&
             this.outputEnabled &&
             !this.policy.handlesAgentConsult &&
-            text.trim()
+            recorded.trim()
           ) {
-            this.recording.reply(text.trim(), this.playback.activeExactSpeech());
+            this.recording.reply(recorded.trim(), this.playback.activeExactSpeech());
           } else {
             this.recording.endReply();
           }
@@ -340,7 +357,7 @@ export class DiscordRealtimeSpeakerSession {
           (event.direction === "client" && event.type === "session.continuity.reset") ||
           (event.direction === "server" && event.type === "response.created")
         ) {
-          itemSuppressed = undefined;
+          playbackItems.length = 0;
         }
         this.handleBridgeEvent(event);
         if (event.direction === "client" && event.type === "session.reconnect.ready") {
@@ -353,7 +370,7 @@ export class DiscordRealtimeSpeakerSession {
         }
         this.markProviderGenerationObserved();
         this.recording.endReply();
-        itemSuppressed = undefined;
+        playbackItems.length = 0;
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
           logger.info(

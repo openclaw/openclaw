@@ -500,17 +500,32 @@ export class XaiRealtimeVoiceBridge
             }
           }
           if (this.acceptsEvent(connection)) {
-            const terminalTranscript = output
-              .filter((item) => item.type === "message" && item.role === "assistant")
-              .flatMap((item) => (Array.isArray(item.content) ? item.content.filter(isRecord) : []))
-              .map((content) =>
-                typeof content.transcript === "string"
-                  ? content.transcript
-                  : typeof content.text === "string"
-                    ? content.text
-                    : "",
-              )
-              .join("");
+            const messages = output.filter(
+              (item) => item.type === "message" && item.role === "assistant",
+            );
+            const keyed =
+              this.config.onIncompleteTranscript &&
+              !this.assistantTranscript.has("") &&
+              messages.every((item) => typeof item.id === "string" && item.id);
+            let terminalTranscript = "";
+            for (const item of messages) {
+              const text = (Array.isArray(item.content) ? item.content.filter(isRecord) : [])
+                .map((part) =>
+                  typeof part.transcript === "string"
+                    ? part.transcript
+                    : typeof part.text === "string"
+                      ? part.text
+                      : "",
+                )
+                .join("");
+              if (keyed && typeof item.id === "string") {
+                if (text) {
+                  this.assistantTranscript.set(item.id, text);
+                }
+              } else {
+                terminalTranscript += text;
+              }
+            }
             this.flushAssistantTranscript(terminalTranscript, outcome.status !== "completed");
           }
           if (this.outputResponse) {

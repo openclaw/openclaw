@@ -6,7 +6,7 @@ import type {
 } from "openclaw/plugin-sdk/realtime-voice";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
 import { buildXaiRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 
@@ -386,4 +386,27 @@ it("delivers buffered deltas to an item-only observer before the legacy final", 
     { speaker: "assistant", text: "Stop now", final: true },
   ]);
   expect(result.callbackOrder).toEqual(["transcript", "transcript", "item:Stop now", "transcript"]);
+});
+
+it("keeps the first item when terminal output revises only the second", async () => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.done", item_id: "a", text: "First. " },
+      { type: "response.output_text.done", item_id: "b", text: "Draft." },
+      terminal("completed", {
+        output: [
+          {
+            type: "message",
+            role: "assistant",
+            id: "b",
+            content: [{ type: "output_text", text: "Second." }],
+          },
+        ],
+      }),
+    ],
+    { onIncompleteTranscript: vi.fn() },
+  );
+  expect(result.transcripts).toEqual([
+    { speaker: "assistant", text: "First. Second.", final: true },
+  ]);
 });
