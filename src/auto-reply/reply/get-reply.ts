@@ -921,10 +921,7 @@ async function resolveReplyFromConfig(
         throw new Error(ownershipError);
       }
       if (worktreeEntry.worktree) {
-        await scheduledAutomation.occurrence.admitRequester({
-          agentId,
-          operatorAuthority: preparedReplyOpts?.operatorAuthority,
-        });
+        await scheduledAutomation.occurrence.admitRequester({ agentId });
       }
     }
     if (sessionKey && worktreeEntry.worktree) {

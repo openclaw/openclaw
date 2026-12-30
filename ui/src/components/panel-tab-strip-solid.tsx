@@ -26,6 +26,7 @@ export type PanelTabStripProps<T extends SolidPanelTabStripTab> = {
   tabs: T[];
   renderIcon?: (tab: Accessor<T>) => SolidJSX.Element;
   activeId: string | null;
+  ariaLabel: string;
   ariaControls: string | ((tab: T) => string);
   onSelect: (id: string, event: MouseEvent | KeyboardEvent) => void;
   focusOwner?: TabFocus;
@@ -198,6 +199,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
         ref={groupRef}
         class={["oc-tabs tabstrip", { "tabstrip--desktop": props.presentation === "desktop" }]}
         role="tablist"
+        aria-label={props.ariaLabel}
         aria-orientation="horizontal"
         onScroll={() => scheduleMeasurement()}
       >

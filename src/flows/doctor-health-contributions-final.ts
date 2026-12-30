@@ -360,6 +360,7 @@ export function resolveFinalDoctorHealthContributions(params: {
             const runWithPluginMetadataSnapshot = (ctx as DoctorHealthCheckContext)
               .runWithPluginMetadataSnapshot;
             return collectWorkspaceStatusHealthFindings(ctx.cfg, {
+              env: ctx.env,
               pluginVersionReadiness,
               ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
             });
@@ -375,6 +376,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { collectWorkspaceStatusHealthFindings } =
           await import("../commands/doctor-workspace-status.js");
         const findings = collectWorkspaceStatusHealthFindings(ctx.cfg, {
+          env: ctx.env,
           pluginVersionReadiness,
           ...(ctx.runWithPluginMetadataSnapshot
             ? { runWithPluginMetadataSnapshot: ctx.runWithPluginMetadataSnapshot }

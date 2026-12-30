@@ -5,7 +5,7 @@ import {
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
-import { recordObservedProviderAuthResolution } from "../agents/model-auth-failure-provenance.js";
+import { recordObservedProviderAuthResolution } from "../agents/model-auth-failure-provenance-context.js";
 import type {
   ProviderRequestCapability,
   ProviderRequestTransport,

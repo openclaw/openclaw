@@ -306,6 +306,7 @@ async function runCommandAttempts(
         model: recovery.model,
         thinkLevel: effectiveTurnThinkLevel,
         thinkingCatalog: effectiveTurnThinkingCatalog,
+        fastMode: params.opts.fastMode,
         profiles: {
           authProfileId: recovery.authProfileId,
           authProfileIdSource: recovery.authProfileIdSource,
@@ -315,6 +316,10 @@ async function runCommandAttempts(
         operatorAuthority: params.opts.operatorAuthority,
       }),
       recoveryContextTokenBudget: recovery.contextTokenBudget,
+      preflightAdmission: recovery.preflightAdmission,
+      onlyAccount: recovery.onlyAccount,
+      servedSpeed: recovery.servedSpeed,
+      reuseChatPrompt: recovery.reuseChatPrompt,
       defaultModel: recovery.model,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       sessionEntry: entry,

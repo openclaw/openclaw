@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { advanceCronActiveJobGeneration } from "./active-jobs.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import { cronScriptFailureMetadata } from "./script-failure.js";
@@ -155,6 +156,28 @@ describe("CronService failure repair", () => {
           );
         }
       }),
+  );
+
+  it(
+    "alerts once while the owner's access is missing",
+    repairCase(async (f) => {
+      f.runIsolatedAgentJob.mockResolvedValue({
+        status: "error",
+        error: operatorRefusalText("role-denies", "run this automation"),
+        executionStarted: false,
+      });
+      const job = await f.addJob("waiting for access", {
+        ...owned,
+        schedule: { kind: "every", everyMs: 60_000 },
+        failureAlert: {},
+      });
+      for (let run = 0; run < 3; run++) {
+        await f.cron.run(job.id, "force");
+        vi.setSystemTime(Date.now() + 60_000);
+      }
+      expectNotifications(f, 0, 1);
+      expect(f.cron.getJob(job.id)?.enabled).toBe(true);
+    }),
   );
 
   it(
@@ -671,11 +694,9 @@ describe("CronService failure repair", () => {
             error: "missing creator channel",
             errorClassification: {
               kind: "missing-creator-channel",
-              requiresGatewayAuthorization: false,
             },
             failureNotificationDetail: {
               kind: "missing-creator-channel",
-              requiresGatewayAuthorization: false,
             },
           },
         },
@@ -697,7 +718,7 @@ describe("CronService failure repair", () => {
           }
           expectNotifications(f, 0, Number(inherited), 1);
           expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
-            expect.stringContaining('toolsAllowMode to "exact"'),
+            expect.stringContaining("ask the agent to save this automation's tools again"),
             expect.objectContaining({ sessionKey: ownerSessionKey, noticeMode: "owner-post" }),
           );
           const text = f.enqueueSessionEvent.mock.calls[0]?.[0];
