@@ -487,3 +487,61 @@ it("does not wait for later speech after the bound input settles", async () => {
   expect(attempts).toBe(1);
   expect(saved).toEqual(["Answer A."]);
 });
+it("retains known fallback when Stop follows audio closure but precedes batch", async () => {
+  const { session, speak, capture, stop, saved } = meeting();
+  const r = session();
+  speak(r);
+  const input = new DiscordRealtimeRecordingInput(false);
+  const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+  input.noteReceipt(receipt);
+  r.attach(input, { id: "owner", label: "Owner" });
+  input.submit(receipt);
+  r.transcript("Q?");
+  r.reply("A.");
+  input.seal("audio");
+  const drains = [...capture.recordingDrains].map((d) => d("stop"));
+  await stop();
+  await Promise.all(drains);
+  input.seal("batch");
+  expect(saved).toEqual(["Q?", "A."]);
+});
+it("publishes fallback question before unrelated later batch success", async () => {
+  const { session, speak, capture, stop, saved, storage } = meeting();
+  const r = session();
+  const endA = speak(r, false);
+  r.transcript("QA?");
+  r.reply("AA.");
+  const b = new DiscordRealtimeRecordingInput(false);
+  const receipt = { capture, recordingEpoch: 1n, startedAt: 2 };
+  b.noteReceipt(receipt);
+  r.attach(b, { id: "owner", label: "Owner" });
+  b.submit(receipt);
+  endA();
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  const attempts = storage.attempts;
+  b.seal("audio");
+  b.seal("batch");
+  await stop();
+  expect.soft(attempts).toBe(1);
+  expect(saved).toEqual(["QA?", "AA."]);
+});
+it("keeps carried answer independent from later original input", async () => {
+  const { session, speak, capture, stop, saved, storage } = meeting();
+  const original = session();
+  const next = session();
+  speak(original);
+  const speech = { text: "AA.", capture, recordable: true, recording: original };
+  original.beginReply(speech);
+  const endB = speak(original, false);
+  next.reply("AA.", speech);
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  const attempts = storage.attempts;
+  endB();
+  await stop();
+  expect(attempts).toBe(1);
+  expect(saved).toEqual(["AA."]);
+});

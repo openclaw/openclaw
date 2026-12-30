@@ -239,6 +239,7 @@ export class DiscordRealtimeRecording {
       speaker,
       reply: false,
       ready: false,
+      input: this.latestInputs.find((input) => input.hasAudio),
       saved: createDeferred(),
     });
   }
@@ -266,7 +267,11 @@ export class DiscordRealtimeRecording {
     owner.enqueueReply(
       text,
       speech,
-      speech?.recordable === undefined ? response?.input : undefined,
+      speech?.recordable === undefined
+        ? response?.input
+        : owner !== this && owner.responding?.input?.replyCapture === speech.capture
+          ? owner.responding?.input
+          : undefined,
     );
   }
 
@@ -351,21 +356,19 @@ export class DiscordRealtimeRecording {
     if (this.stopped) {
       return;
     }
-    let fallback = this.unavailable;
-    for (const input of this.inputs) {
-      if (
-        boundary !== "stop" ||
-        (!this.unavailable && !input.batchDisabled) ||
-        !input.eligible ||
-        !input.receiving
-      ) {
-        return;
+    for (const row of this.rows) {
+      if (row.reply || row.ready) {
+        continue;
       }
-      fallback = true;
-    }
-    if (fallback) {
-      for (const row of this.rows) {
-        row.ready ||= !row.reply;
+      const input = row.input;
+      if (input?.eligible && input.replyCapture === row.capture) {
+        row.ready =
+          (input.complete && input.unavailable) ||
+          (boundary === "stop" &&
+            (this.unavailable || input.batchDisabled) &&
+            (input.receiving || input.audioClosed));
+      } else if (!input && !this.inputs.size) {
+        row.ready = this.unavailable;
       }
     }
   }
