@@ -3,7 +3,6 @@ import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agent
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
-import { captureInboundRequesterOrigin } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
 import { deriveSessionGoalStartId } from "../../config/sessions/goals-operation-policy.js";
 import {
@@ -27,7 +26,10 @@ import { isProgressCardRefreshInputProvenance } from "../../sessions/input-prove
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { captureSourcePolicy } from "../../sessions/source-policy.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
-import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
+import {
+  getUserTurnTranscriptAdmissionOwner,
+  readUserTurnRequesterOrigin,
+} from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { continueAgentInputRecovery } from "../../state/agent-database-preparation-context.js";
@@ -486,7 +488,7 @@ export async function handleChatSendWithStorage(
                         toolOverrides: recoveryEntry?.toolOverrides,
                       },
                     },
-                    captureInboundRequesterOrigin(ctx, sessionKey),
+                    readUserTurnRequesterOrigin(userTurnRecorder),
                   ),
                   memoryImport: request.toolBindings?.knowledge_scribe,
                 })),
