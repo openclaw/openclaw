@@ -102,8 +102,10 @@ keep the Gateway connection open through acknowledgement. Reconnecting cancels t
 2. Use `talk.client.create` or `talk.session.create` respectively. Keep the original transport and
    `capabilities`. Pass the event's `sessionKey` and `voice`, and set `voiceChangeId` to
    `event.changeId`. Omit `voiceSessionId`.
-3. When ready, send `talk.voice.complete` with the same `changeId`, `outcome: "ready"` and the new
-   `voiceSessionId` returned by create. If creation fails, send the `changeId` and `outcome: "failed"`.
+3. Read `voiceSessionId` from `talk.client.create` or `sessionId` from `talk.session.create`.
+   When the replacement is ready, send that value as `voiceSessionId` in `talk.voice.complete`
+   with the same `changeId` and `outcome: "ready"`. If creation fails, send the `changeId` and
+   `outcome: "failed"`.
 
 If `phase` is `"cancelled"`, the change failed or timed out.
 
