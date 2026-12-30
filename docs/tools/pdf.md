@@ -86,7 +86,7 @@ Used for every other provider. OpenClaw extracts text from the selected pages. I
 
 ### Long answers
 
-Each answer is limited to 4,096 output tokens, or fewer if the model's own limit is lower. Google models in native mode use the model's default limit instead. If the provider reports that the answer reached its limit, the result includes a `[Partial answer: ...]` notice. To get the rest of a long transcription, translation, or set of tables, ask for fewer pages at a time.
+How long an answer can be depends on the model and provider. Where OpenClaw sets the limit, it is usually 4,096 output tokens. If the provider reports that the answer reached its limit, the result includes a `[Partial answer: ...]` notice. To get the rest of a long transcription, translation, or set of tables, ask for fewer pages at a time.
 
 ## Config
 
