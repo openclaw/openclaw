@@ -401,7 +401,9 @@ async function buildResponsesPayload(
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
   const assistantReply = () =>
-    buildAssistantEvents(buildAssistantText(input, body, options.priorInput));
+    buildAssistantEvents(
+      buildAssistantText(input, body, options.completion.rawToolOutput, options.priorInput),
+    );
   if (options.requestKind === "compaction-summary") {
     return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
   }

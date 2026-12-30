@@ -27,7 +27,7 @@ import {
   extractLastUserText,
   extractMockSubagentContext,
   splitMockConversationContext,
-  extractToolOutput,
+  extractLastMatchingUserTurn,
   extractLatestToolOutput,
   buildSlackMpimHistoryReply,
   extractCurrentRuntimeContextTexts,
@@ -155,14 +155,15 @@ export function buildImageGenerationCompletionReply(input: ResponsesInputItem[])
 export function buildAssistantText(
   input: ResponsesInputItem[],
   body: Record<string, unknown>,
+  toolOutput: string,
   priorInput?: ResponsesInputItem[],
 ) {
-  const prompt = extractLastUserText(input);
+  const turn = extractLastMatchingUserTurn(input);
+  const prompt = turn?.text ?? "";
   const imageCompletionReply = buildImageGenerationCompletionReply(input);
   if (imageCompletionReply) {
     return imageCompletionReply;
   }
-  const toolOutput = extractToolOutput(input);
   const scenarioToolOutput =
     toolOutput ||
     (/thread memory check|session memory ranking check|memory tools check|repo contract followthrough check/i.test(
@@ -290,9 +291,8 @@ export function buildAssistantText(
     (/tool continuity check/i.test(prompt) || prompt.includes("QA_MODEL_SWITCH.md"))
   ) {
     const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
-    const history = priorInput?.length
-      ? extractAllRequestTexts([...priorInput, ...input], body)
-      : allInputText;
+    const beforeSwitch = priorInput ?? input.slice(0, turn?.index);
+    const history = extractAllRequestTexts(beforeSwitch, body);
     const previousCode = [...history.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
       (match) => match[1] !== code,
     )?.[1];

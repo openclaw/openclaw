@@ -1438,17 +1438,17 @@ describe("qa mock openai server", () => {
           }
         : toolResult(call_id, JSON.stringify(compactionWriteResult.value));
       const marker = "Protocol note: replay unsafe after write.";
-      const late = options("late-read");
-      const root = outputItem(await respondOpenAi(server, compactionPrompt, late));
+      const lateRead = options("late-read");
+      const root = outputItem(await respondOpenAi(server, compactionPrompt, lateRead));
       const read = functionCall("read", { path: "before.txt" }, "previous-read");
       const stale = { ...toolResult("previous-read", "previous task"), is_error: true };
       const issued = { ...pending, call_id: callIdOf(root, "exec") };
       const mixed = userInputs(read, compactionPrompt, issued, stale);
-      const poll = findToolCall(await respondOpenAi(server, mixed, late), "wait");
-      expect(findToolCall(await respondOpenAi(server, [issued], late), "wait")).toEqual(poll);
+      const poll = findToolCall(await respondOpenAi(server, mixed, lateRead), "wait");
+      expect(findToolCall(await respondOpenAi(server, [issued], lateRead), "wait")).toEqual(poll);
       const settled = toolResult(`${callIdOf(poll, "wait")}|${String(poll.id)}`, result.output);
       expect(
-        await openAiReply(server, userInputs(read, compactionPrompt, settled, stale), late),
+        await openAiReply(server, userInputs(read, compactionPrompt, settled, stale), lateRead),
       ).toBe(marker);
       expect((await readDebug(server)).toolOutputCallId).toBe(settled.call_id);
 
@@ -3566,6 +3566,39 @@ describe("qa mock openai server", () => {
       expect(text).toContain(word);
     }
     expect((await readDebug(server)).imageInputCount).toBe(1);
+  });
+
+  it("uses the selected read and the previous turn when an old result crosses a model switch", async () => {
+    const server = await startMockServer();
+    const options = { tools: [READ_TOOL], client_metadata: { session_id: "switch-reads" } };
+    const read = async (prompt: string, code: string, model = "gpt-5.6-luna") => {
+      const call = findToolCall(await respondOpenAi(server, prompt, { ...options, model }), "read");
+      return toolResult(callIdOf(call, "read"), `Read code: ${code}`);
+    };
+    const first = "Read QA_KICKOFF_TASK.md first.";
+    const primary = "Read QA_MODEL_SWITCH.md first.";
+    const followup =
+      "Tool continuity check: reread QA_MODEL_SWITCH.md and include both read codes.";
+    const alternate = "gpt-5.6-luna-alt";
+    const old = await read(first, "aaaaaaaa-1111");
+    await openAiReply(server, userInputs(first, old), options);
+    const previous = await read(primary, "bbbbbbbb-2222");
+    await openAiReply(server, userInputs(primary, previous), options);
+    const current = await read(followup, "cccccccc-3333", alternate);
+    for (const results of [
+      [current, old],
+      [old, current],
+    ]) {
+      const answer = await openAiReply(
+        server,
+        userInputs(first, old, primary, previous, followup, ...results),
+        { ...options, model: alternate },
+      );
+      expect((await readDebug(server)).toolOutputCallId).toBe(current.call_id);
+      expect(answer).toContain("bbbbbbbb-2222");
+      expect(answer).toContain("cccccccc-3333");
+      expect(answer).not.toContain("aaaaaaaa-1111");
+    }
   });
 
   it("rereads the current model-switch turn before reporting continuity", async () => {
