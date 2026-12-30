@@ -7,7 +7,11 @@ import {
 } from "../cron/scheduled-tool-policy.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 
-export type ScheduledOwnerSender = Readonly<{ messageProvider: string; senderId: string }>;
+export type ScheduledOwnerSender = Readonly<{
+  messageProvider: string;
+  senderId: string;
+  senderAliases?: readonly string[];
+}>;
 
 export type ScheduledToolPolicyContext = (
   | Extract<CronScheduledToolPolicy, { mode: "trusted" }>

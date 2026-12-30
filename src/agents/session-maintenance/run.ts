@@ -74,6 +74,8 @@ export type SessionMaintenanceRequest = {
   lifecycleGeneration: string;
   startedAt: number;
   oneShotCliRun?: boolean;
+  /** The turn yielded: only an early summary starts behind it. */
+  earlySummaryOnly?: boolean;
   compactionPending?: true;
   /** Compaction count of a ready early summary: the notes of the history it replaces are due. */
   earlySummaryReady?: number;
@@ -146,6 +148,10 @@ export function createSessionMaintenanceFollowup(params: {
     | "thinkingCatalog"
     | "skipProviderRuntimeHints"
     | "thinkLevel"
+    | "fastMode"
+    | "fastModeOverride"
+    | "fastModeAutoOnSeconds"
+    | "fastModeAutoOnSecondsOverride"
     | "verboseLevel"
     | "timeoutMs"
     | "senderIsOwner"
@@ -195,6 +201,10 @@ export function createSessionMaintenanceFollowup(params: {
       thinkingCatalog: run.thinkingCatalog,
       skipProviderRuntimeHints: run.skipProviderRuntimeHints,
       thinkLevel: run.thinkLevel,
+      fastMode: run.fastMode,
+      fastModeOverride: run.fastModeOverride,
+      fastModeAutoOnSeconds: run.fastModeAutoOnSeconds,
+      fastModeAutoOnSecondsOverride: run.fastModeAutoOnSecondsOverride,
       verboseLevel: run.verboseLevel ?? "off",
       timeoutMs: run.timeoutMs,
       senderIsOwner: false,
@@ -282,6 +292,7 @@ export function scheduleSessionMaintenance(
                     ...request,
                     prepared: { ...prepared, cfg: getRuntimeConfig() },
                     startedAt: Date.now(),
+                    earlySummaryOnly: false,
                     earlySummaryReady,
                   });
                 }
@@ -290,6 +301,9 @@ export function scheduleSessionMaintenance(
                 log.warn(`Early compaction summary failed: ${formatErrorMessage(error)}`);
               }),
           );
+        }
+        if (request.earlySummaryOnly) {
+          return;
         }
         const currentRegistry = gatewayOwner ? gatewayOwner.current() : pluginRegistry;
         if (!currentRegistry) {
@@ -436,6 +450,7 @@ export function scheduleSessionMaintenance(
                                 return;
                               }
                               const { outcome } = await memory.runMemoryFlushIfNeeded({
+                                backgroundMaintenance: true,
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",

@@ -45,10 +45,12 @@ public struct OpenClawChatSessionObserverDigest: Codable, Sendable, Hashable {
 public struct OpenClawChatThinkingLevelOption: Codable, Identifiable, Sendable, Hashable {
     public let id: String
     public let label: String
+    public let fallback: Bool?
 
-    public init(id: String, label: String) {
+    public init(id: String, label: String, fallback: Bool? = nil) {
         self.id = id
         self.label = label
+        self.fallback = fallback
     }
 }
 
@@ -697,7 +699,12 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
     var lastRunId: String?
+    var backgroundProcessCount: Int?
     var yieldWaitReasons: [String]?
+    var awaitsPromisedResult: Bool {
+        self.yieldWaitReasons?.contains { $0 != "message" } == true
+    }
+
     public var hasActiveSubagentRun: Bool?
     public var subagentRunState: String?
     public var swarmGroupId: String?

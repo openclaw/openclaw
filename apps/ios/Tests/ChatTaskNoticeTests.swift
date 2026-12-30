@@ -90,6 +90,52 @@ final class ChatTaskNoticeTests: XCTestCase {
         XCTAssertEqual(try self.rowTexts(XCTUnwrap(page)), Self.visible)
     }
 
+    func testSavedNoticesNameTheSubagentsThatFinished() async throws {
+        func notice(_ id: String, _ children: String) -> String {
+            #"""
+            {"role":"custom","customType":"subagent-completion-notice","display":true,"content":"Task update saved.",
+             "details":{"waiting":false,"completions":[\#(children)]},"__openclaw":{"id":"\#(id)"}}
+            """#
+        }
+        func child(_ run: String, _ name: String, _ outcome: String? = nil) -> String {
+            let ending = outcome.map { #","outcome":"\#($0)""# } ?? ""
+            return #"{"runId":"\#(run)","sessionKey":"agent:main:subagent:\#(name)","label":"\#(name)"\#(ending)}"#
+        }
+        let messages = try self.messages("[" + [
+            #"{"role":"user","content":"Check it","__openclaw":{"id":"ask"}}"#,
+            notice("first", child("1", "tests", "failed")),
+            notice("second", child("2", "tests", "failed")),
+            notice("third", child("3", "docs")),
+            notice("again", child("3", "docs")),
+            notice("retry", child("5", "tests")),
+            #"{"role":"assistant","content":"Done","__openclaw":{"id":"reply"}}"#,
+            notice("unnamed", child("4", "lint", "update")),
+        ].joined(separator: ",") + "]")
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        await cache.storeCanonicalTranscript(
+            sessionKey: "main", agentID: nil, messages: messages, canonicalMessageIdempotencyKeys: [])
+        let reopened = await cache.loadTranscript(sessionKey: "main")
+
+        for source in [messages, reopened] {
+            let rows = ChatDelegatedActivity.inserting(in: ChatTranscriptRow.build(from: source)) { _ in true }
+            XCTAssertEqual(rows.count, 3)
+            guard case let .delegatedActivity(line) = rows[1], case let .completion(children) = line.kind else {
+                return XCTFail("The finished subagents have no row")
+            }
+            XCTAssertEqual(children.map(\.label), ["tests", "docs", "tests"])
+            XCTAssertEqual(children.map(\.outcome), ["failed", nil, nil])
+            let export = ChatTranscriptExporter.markdown(sessionTitle: "Notices", sessionKey: "main", messages: source)
+            XCTAssertTrue(export.contains("Done"))
+            XCTAssertFalse(export.contains("Task update saved."))
+        }
+    }
+
     func testHistorySettlesNoticesSavedWithoutAType() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

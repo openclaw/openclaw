@@ -1003,7 +1003,10 @@ suite.define(() => {
           const request = await gateway.waitForRequest("chat.send");
           expect(request.params).toMatchObject({ message: dictatedDraft });
           await expectDraft(textarea, "");
-          await page.locator(".chat-bubble").getByText(dictatedDraft, { exact: true }).waitFor();
+          await page
+            .locator(waitForCompletion ? ".chat-bubble" : ".chat-queue__item")
+            .getByText(dictatedDraft, { exact: true })
+            .waitFor();
           await capture("dictation-send-pending");
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);
           await gateway.resolveDeferred("chat.send");

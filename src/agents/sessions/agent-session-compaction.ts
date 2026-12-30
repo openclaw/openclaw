@@ -966,6 +966,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       tokensBefore?: number;
       announced?: AnnouncedCompaction;
       onError?: (error: unknown) => void;
+      onExtensionCancel?: () => void;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
@@ -1018,6 +1019,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
+        onExtensionCancel: options.onExtensionCancel,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.precomputed
           ? { precomputed: options.precomputed, onCheckpointFits: start }

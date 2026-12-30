@@ -111,6 +111,34 @@ it.each(["before", "sleep", "busy", "ready", "busy-output"])("settles %s waits",
   expect([runtime.log, runtime.error].every((fn) => !vi.mocked(fn).mock.calls.length)).toBe(true);
 });
 
+const resume = (json?: boolean) =>
+  runGatewayResume({ rpcOpts: {}, suspensionId: "suspension-1", json }, { callGateway, runtime });
+
+it.each([
+  [false, null],
+  [true, {}],
+  [false, { resumed: "false" }],
+] as const)("rejects malformed resume replies (json=%s, reply=%j)", async (json, reply) => {
+  callGateway.mockResolvedValue(reply);
+  await expect(resume(json)).rejects.toMatchObject({
+    name: "ExpectedCliError",
+    message:
+      "The Gateway reply didn’t confirm whether it resumed. Try again, or contact the Gateway admin if the problem persists.",
+  });
+  expect(runtime.log).not.toHaveBeenCalled();
+  expect(runtime.writeJson).not.toHaveBeenCalled();
+});
+
+it("writes a confirmed resume reply when cancelled in flight", async () => {
+  const scope = new AsyncWorkScope();
+  callGateway.mockImplementation(async () => {
+    scope.beginClose();
+    return { resumed: true };
+  });
+  await scope.run(() => resume(true));
+  expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ resumed: true });
+});
+
 it.each([
   [true, "Gateway resumed."],
   [

@@ -83,8 +83,9 @@ If your config is invalid, the install stops. Run `openclaw doctor --fix` first.
 ClawHub and OpenClaw's own catalog are trusted sources. For npm, git, a local path, an archive, or a
 marketplace, the command asks you to confirm. In a script, pass `--force` after you review the source.
 
-`--force` also replaces an installed plugin, and keeps it disabled if it was disabled. For a normal
-upgrade, use [`openclaw plugins update`](/cli/plugins/uninstall-and-update#update) instead.
+Use `--force` to replace a plugin you copied from a local directory or archive. If the plugin was
+disabled, it stays disabled. For other sources, see
+[`openclaw plugins update`](/cli/plugins/uninstall-and-update#update).
 
 `--force` does not skip capability consent, `security.installPolicy`, or other safety checks.
 
