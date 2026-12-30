@@ -37,7 +37,6 @@ import {
   hasCompactionOutputRecoveryMarker,
 } from "./mock-openai-compaction-summaries.js";
 import {
-  type ResponsesInputItem,
   type StreamEvent,
   type MockOpenAiRequestKind,
   type MockCompactionSummaryFaultMode,
@@ -1692,7 +1691,8 @@ async function buildResponsesPayload(
     }
     return assistantReply();
   }
-  const readPrompt = options.activeTask.prompt ?? "";
+  // A standalone scenario continuation still carries the kickoff request.
+  const readPrompt = options.activeTask.prompt ?? currentPrompt;
   if (/tool continuity check/i.test(readPrompt) && !hasCompletedToolOutput) {
     return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(readPrompt) });
   }
@@ -1916,9 +1916,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       (!attachedWrite || newWriteAfterResult) &&
       (activeTask.startsTask ||
         replacesUnanchoredCall ||
-        // A bare resume can precede the first retained call and result.
-        // Leave recovery open until there is a task or an issued plan.
-        (requestKind === "agent-initial" && !prior.started && activeTask.prompt !== undefined));
+        // A resume can quote an older task before its first retained receipt.
+        // Only an authored request or a write checkpoint can start it here.
+        (requestKind === "agent-initial" &&
+          !prior.started &&
+          (activeTask.userItem !== undefined || compactionTask)));
     // Resolve ownership against the previous task before retiring its plans.
     const replacement =
       startsTask &&
@@ -2195,11 +2197,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     });
     if (recorded.outcome === "success") {
       if (plan.plannedToolCallId) {
+        // Even a projected prompt can issue a fresh call. Its receipt now
+        // belongs to this task, so a later replay cannot open another one.
         task.issued.add(recorded);
-      }
-      // A retained result can trigger a new exec without its original call.
-      // Its next receipt belongs to the issued plan, even without echoed history.
-      if (plan.plannedToolName === "sessions_yield" || plan.plannedWireToolName === "exec") {
         task.started = true;
         task.promptDigest ??= promptDigest;
       }

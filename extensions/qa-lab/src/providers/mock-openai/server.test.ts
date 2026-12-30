@@ -108,6 +108,10 @@ const emptySummaryMarker = "QA-COMPACTION-EMPTY-RECOVERED-SUMMARY";
 const reasoningSummaryMarker = "QA-COMPACTION-REASONING-RECOVERED-SUMMARY";
 const checkpointHeadings = CHECKPOINT_SECTIONS.map((section) => `## ${section}`);
 
+function project(prior: string, request: string) {
+  return `<conversation_context>\n${prior}\n</conversation_context>\n\nCurrent user request:\n${request}`;
+}
+
 function checkpointInput(conversation: string) {
   return [
     { role: "user", content: conversation },
@@ -1336,26 +1340,61 @@ describe("qa mock openai server", () => {
     expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
-  it("keeps recovery open after a bare resume until the first ordered write arrives", async () => {
+  it.each(["bare", "projected"])(
+    "keeps recovery open after a %s resume until the first ordered write arrives",
+    async (mode) => {
+      const server = await startMockServer();
+      const options = { client_metadata: { session_id: "resume-before-replay" } };
+      const write = functionCall("write", compactionWriteArgs, "retained");
+      const receipt = toolResult(
+        "retained",
+        "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+      );
+      const marker = "Protocol note: replay unsafe after write.";
+      const answer = async (input: string | unknown[]) => {
+        const response = await respondOpenAi(server, input, options);
+        expectNoTool(response);
+        return outputText(response);
+      };
+      const resume = "Continue after compaction.";
+      const prior = "[user]\nSummarize the ferry timetable.";
+      expect(await answer(mode === "bare" ? resume : project(prior, resume))).not.toBe(marker);
+      if (mode === "bare") {
+        expect(await answer([receipt])).not.toBe(marker);
+      }
+      expect(await answer([write, receipt])).toBe(marker);
+      expect(await answer([receipt])).toBe(marker);
+      expect(await answer("Summarize the ferry timetable.")).not.toBe(marker);
+      expect(await answer([write, receipt])).not.toBe(marker);
+    },
+  );
+
+  it("binds calls issued from projected history before accepting a retained write", async () => {
     const server = await startMockServer();
-    const options = { client_metadata: { session_id: "resume-before-replay" } };
-    const write = functionCall("write", compactionWriteArgs, "retained");
-    const receipt = toolResult(
-      "retained",
-      "Successfully wrote 35 bytes to compaction-retry-summary.txt",
-    );
+    const resume = (prompt: string) => project(`[user]\n${prompt}`, "Continue after compaction.");
+    const read = { client_metadata: { session_id: "projected-read" }, tools: [READ_TOOL] };
+    const prompt = resume("Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.");
+    const call = findToolCall(await respondOpenAi(server, prompt, read), "read");
+    expect(callArgs(call)).toEqual({ path: "QA_MODEL_SWITCH.md" });
     const marker = "Protocol note: replay unsafe after write.";
-    const answer = async (input: string | unknown[]) => {
-      const response = await respondOpenAi(server, input, options);
-      expectNoTool(response);
-      return outputText(response);
-    };
-    expect(await answer("Continue after compaction.")).not.toBe(marker);
-    expect(await answer([receipt])).not.toBe(marker);
-    expect(await answer([write, receipt])).toBe(marker);
-    expect(await answer([receipt])).toBe(marker);
-    expect(await answer("A separate task.")).not.toBe(marker);
-    expect(await answer([write, receipt])).not.toBe(marker);
+    const replay = (write: Record<string, unknown>) => [
+      write,
+      toolResult(
+        callIdOf(write, "write"),
+        "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+      ),
+    ];
+    const retained = functionCall("write", compactionWriteArgs, "retained");
+    expect(await openAiReply(server, replay(retained), read)).not.toBe(marker);
+
+    const compacted = { client_metadata: { session_id: "projected-write" } };
+    const write = findToolCall(
+      await respondOpenAi(server, resume(compactionPrompt), compacted),
+      "write",
+    );
+    expect(callArgs(write)).toEqual(compactionWriteArgs);
+    expect(await openAiReply(server, replay(retained), compacted)).not.toBe(marker);
+    expect(await openAiReply(server, replay(write), compacted)).toBe(marker);
   });
 
   it("restores only a complete current write replay on the first request", async () => {
@@ -3643,8 +3682,6 @@ describe("qa mock openai server", () => {
       ].join("\n\n");
       const followup = "Tool continuity check: reread `QA_MODEL_SWITCH.md` and give both codes.";
       const resume = "Continue after compaction.";
-      const project = (prior: string, request: string) =>
-        `<conversation_context>\n${prior}\n</conversation_context>\n\nCurrent user request:\n${request}`;
       const resumedHistory = `${history}\n\n[user]\n${followup}`;
       const prompt =
         mode === "projected resume" ? project(resumedHistory, resume) : project(history, followup);
