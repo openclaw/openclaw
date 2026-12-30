@@ -69,7 +69,7 @@ export class GoogleLivePendingCalls {
   private utteranceOpen = false;
   private readonly ownUtterance = { end: false, transcript: false };
 
-  constructor(private readonly send: (response: ToolResponse, answerOf?: string) => boolean) {}
+  constructor(private readonly send: (responses: ToolResponse[], answerOf?: string) => boolean) {}
 
   get(hostCallId: string): Pick<GoogleLivePendingCall, "name" | "turn"> | undefined {
     const call = this.calls.get(hostCallId);
@@ -94,7 +94,7 @@ export class GoogleLivePendingCalls {
     const call = working.length === 1 ? working[0] : undefined;
     if (call?.working && nowMs - call.working.atMs <= REPEATED_CALL_JOIN_WINDOW_MS) {
       try {
-        this.send(silentResponse(call.working.response, callId));
+        this.send([silentResponse(call.working.response, callId)]);
         call.ids.push(callId);
         return true;
       } catch {}
@@ -127,7 +127,7 @@ export class GoogleLivePendingCalls {
       return false;
     }
     try {
-      this.send(silentResponse(answer.response, callId));
+      this.send([silentResponse(answer.response, callId)]);
       answer.ids = [...answer.ids, callId];
       return true;
     } catch {
@@ -141,25 +141,20 @@ export class GoogleLivePendingCalls {
     if (!call) {
       return;
     }
-    const repeatable = call.working !== undefined && !call.closed;
-    if (final) {
-      call.closed = true;
-    }
-    for (const [index, copy] of addressed(response, call.ids).entries()) {
-      if (index > 0) {
-        this.sendSilent(copy);
-      } else if (!this.send(copy, final ? hostCallId : undefined) && final) {
-        call.answerQueued = true;
-        return;
-      }
-    }
     if (!final) {
+      this.send(addressed(response, call.ids));
       call.working = { response, atMs: Date.now() };
       return;
     }
-    this.calls.delete(hostCallId);
     const { name, args, connection, ids } = call;
+    const repeatable = call.working !== undefined && !call.closed;
+    call.closed = true;
     this.answered = this.answered.filter((answer) => !answersCall(answer, name, args, connection));
+    if (!this.send(addressed(response, ids), hostCallId)) {
+      call.answerQueued = true;
+      return;
+    }
+    this.calls.delete(hostCallId);
     if (repeatable && connection && isReplayable(response)) {
       this.answered.push({ name, args, response, sentAtMs: Date.now(), connection, ids });
     }
@@ -168,19 +163,9 @@ export class GoogleLivePendingCalls {
   sendQueuedAnswer(hostCallId: string, response: ToolResponse): void {
     const call = this.calls.get(hostCallId);
     this.calls.delete(hostCallId);
-    for (const [index, copy] of addressed(response, call?.ids ?? []).entries()) {
-      if (index > 0) {
-        this.sendSilent(copy);
-      } else {
-        this.send(copy);
-      }
+    if (call) {
+      this.send(addressed(response, call.ids));
     }
-  }
-
-  private sendSilent(copy: ToolResponse): void {
-    try {
-      this.send(copy);
-    } catch {}
   }
 
   cancel(providerCallId: string): string | undefined {

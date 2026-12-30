@@ -1027,13 +1027,15 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     }
   }
 
-  private sendToolResponse(response: FunctionResponse, answerOf?: string): boolean {
+  private sendToolResponse(responses: FunctionResponse[], answerOf?: string): boolean {
     const session = this.session;
     if (session && (!this.resumingSession || this.sessionConfigured)) {
-      session.sendToolResponse({ functionResponses: [response] });
+      session.sendToolResponse({ functionResponses: responses });
       return true;
     }
-    this.queueToolResponseForReconnect(response, answerOf);
+    for (const response of answerOf === undefined ? responses : responses.slice(0, 1)) {
+      this.queueToolResponseForReconnect(response, answerOf);
+    }
     return false;
   }
 

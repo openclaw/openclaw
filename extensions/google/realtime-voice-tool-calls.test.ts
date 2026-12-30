@@ -10,6 +10,10 @@ import { GoogleLivePendingCalls } from "./realtime-voice-tool-calls.js";
 
 const CONSULT = "openclaw_agent_consult";
 const ANSWER = "It starts at 3.";
+const STILL_WORKING = {
+  result:
+    "OpenClaw is still working on this. The result will be spoken when it is ready. Do not start it again.",
+};
 const TURN = { spoke: false };
 const CONSULT_TOOL: RealtimeVoiceTool = {
   type: "function",
@@ -71,6 +75,7 @@ async function connectBridge(model = "gemini-3.8-live") {
     working: (callId: string) =>
       void bridge.submitToolResult(callId, { status: "working" }, { willContinue: true }),
     final: (callId: string, text = ANSWER) => void bridge.submitToolResult(callId, { text }),
+    stillWorking: (callId: string) => void bridge.submitToolResult(callId, STILL_WORKING),
     cancelByHost: (callId: string) =>
       void bridge.submitToolResult(callId, buildRealtimeVoiceAgentCancelProviderResult()),
     sendUserTurn: (text: string) => bridge.sendUserMessage?.(text),
@@ -78,14 +83,13 @@ async function connectBridge(model = "gemini-3.8-live") {
 }
 type Results = Awaited<ReturnType<typeof connectBridge>>;
 function sent(): unknown[] {
-  return sendToolResponse.mock.calls.map(([params]) => {
-    const { id, scheduling, willContinue } = params.functionResponses[0];
-    return [id, scheduling, willContinue];
-  });
+  return sendToolResponse.mock.calls
+    .flatMap(([params]) => params.functionResponses)
+    .map(({ id, scheduling, willContinue }) => [id, scheduling, willContinue]);
 }
 function answers(): unknown[] {
   return sendToolResponse.mock.calls
-    .map(([params]) => params.functionResponses[0])
+    .flatMap(([params]) => params.functionResponses)
     .filter((response) => response.willContinue !== true)
     .map((response) => [response.id, response.scheduling, response.response.text]);
 }
@@ -345,13 +349,17 @@ describe("Google Live repeated consult call", () => {
     ]);
   });
 
-  it("answers the first call even when the repeat can no longer be reached", async () => {
+  it("gives both calls the answer when the host sends it again after a failed send", async () => {
     const results = await connectRepeated();
-    sendToolResponse.mockImplementationOnce(() => undefined);
     failNextSend();
+    expect(() => results.final("first", "Three.")).toThrow("socket closed");
+    sendToolResponse.mockClear();
+    results.final("first");
 
-    expect(() => results.final("first")).not.toThrow();
-    expect(sent().at(-2)).toEqual(["first", "WHEN_IDLE", undefined]);
+    expect(answers()).toEqual([
+      ["first", "WHEN_IDLE", ANSWER],
+      ["repeated", "SILENT", ANSWER],
+    ]);
   });
 
   it("leaves a repeat its own call on a model that cannot continue tool results", async () => {
@@ -449,24 +457,6 @@ describe("Google Live repeated consult call", () => {
       ["other-repeated", "WHEN_IDLE", "A release."],
       ["first", "WHEN_IDLE", "Three."],
       ["repeated", "SILENT", "Three."],
-    ]);
-  });
-
-  it("still sends the next waiting answer when a repeat cannot be reached after the reconnect", async () => {
-    vi.useFakeTimers();
-    const results = await connectRepeated();
-    callConsult("other", "What is planned?");
-    await dropTransport();
-    results.final("first", "Three.");
-    results.final("other", "A release.");
-    sendToolResponse.mockImplementationOnce(() => undefined);
-    failNextSend();
-    receive({ setupComplete: {} });
-
-    expect(answers()).toEqual([
-      ["first", "WHEN_IDLE", "Three."],
-      ["repeated", "SILENT", "Three."],
-      ["other", "WHEN_IDLE", "A release."],
     ]);
   });
 
@@ -572,19 +562,21 @@ describe("Google Live consult call repeated after its answer", () => {
 
   it("repeats the still-working notice of a consult that outlasted the voice limit instead of starting it again", async () => {
     vi.useFakeTimers();
-    const notice = "OpenClaw is still working on this. Do not start it again.";
     const results = await connectBridge();
     callConsult("first", ASKED);
     results.working("first");
     vi.advanceTimersByTime(120_000);
-    results.final("first", notice);
+    results.stillWorking("first");
     callConsult("repeated", ASKED);
 
     expect(results.started()).toEqual(["first"]);
-    expect(answers()).toEqual([
-      ["first", "WHEN_IDLE", notice],
-      ["repeated", "SILENT", notice],
+    expect(sent().slice(1)).toEqual([
+      ["first", "WHEN_IDLE", undefined],
+      ["repeated", "SILENT", undefined],
     ]);
+    expect(sendToolResponse.mock.lastCall?.[0].functionResponses[0].response).toEqual(
+      STILL_WORKING,
+    );
   });
 
   it("gives each repeat the latest answer to its own question", async () => {
@@ -686,6 +678,20 @@ describe("Google Live consult call repeated after its answer", () => {
     ]);
   });
 
+  it("does not repeat an older answer when a newer one for the same question failed to send", async () => {
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    callConsult("second", ASKED);
+    results.working("first");
+    results.working("second");
+    results.final("first");
+    failNextSend();
+    expect(() => results.final("second", "Eight.")).toThrow("socket closed");
+    callConsult("third", ASKED);
+
+    expect(results.started()).toEqual(["first", "second", "third"]);
+  });
+
   it("runs a consult of its own for another question or another tool", async () => {
     const results = await connectAnswered();
     callConsult("other-question", "How many legs does an ant have?");
@@ -734,7 +740,7 @@ describe("Google Live consult call repeated after its answer", () => {
     ],
   ] as const)("gives a repeat of two consults for one question %s", (_case, last, answered) => {
     const connection = {};
-    const send = vi.fn((_response: { response?: unknown }) => true);
+    const send = vi.fn((_responses: { response?: unknown }[]) => true);
     const calls = new GoogleLivePendingCalls(send);
     calls.receive("first", CONSULT, { question: ASKED }, connection, TURN);
     calls.receive("second", CONSULT, { question: ASKED }, connection, TURN);
@@ -746,7 +752,7 @@ describe("Google Live consult call repeated after its answer", () => {
     expect(calls.receive("repeated", CONSULT, { question: ASKED }, connection, TURN)).toBe(
       answered,
     );
-    expect(send.mock.lastCall?.[0].response).toEqual(last);
+    expect(send.mock.lastCall?.[0][0]?.response).toEqual(last);
   });
 
   it("runs a consult of its own when two identical ones still work after a third was answered", () => {
