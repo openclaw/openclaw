@@ -71,8 +71,12 @@ export function resolveVisitorRole(config: VisitorRuntimeConfig): string {
   }
   const problems = visitorRoleProblems(role);
   if (problems.length) {
+    const recovery =
+      role.accessPolicyPlugin === "visitor-access"
+        ? "Correct the existing guest role in place."
+        : "If this is your dedicated guest role, correct it in place. For a staff default: Keep staff roles unchanged and configure a separate guest role in gateway.roles.definitions. Assign staff roles before changing gateway.roles.default.";
     throw new VisitorAccessError(
-      `Visitor Access needs a dedicated guest role, not changes to a staff role. Keep staff roles unchanged and configure a separate guest role in gateway.roles.definitions. Assign staff roles before changing gateway.roles.default. Missing guest role requirements: ${problems.join(" ")}`,
+      `${recovery} Missing guest role requirements: ${problems.join(" ")}`,
     );
   }
   return name;

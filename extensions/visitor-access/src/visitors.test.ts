@@ -148,7 +148,7 @@ describe("VisitorAccessService", () => {
     ],
     [
       "sandbox is inherited",
-      /^Visitor Access needs a dedicated guest role, not changes to a staff role\. Keep staff roles unchanged and configure a separate guest role in gateway\.roles\.definitions\. Assign staff roles before changing gateway\.roles\.default\. Missing guest role requirements: Set sandbox to "required"\.$/,
+      /^Correct the existing guest role in place\. Missing guest role requirements: Set sandbox to "required"\.$/,
       guestRoles({ sandbox: "inherit" }),
     ],
     [
