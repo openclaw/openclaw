@@ -89,19 +89,23 @@ These methods need `operator.talk`. Use the Gateway connection that owns the cal
 | `talk.voice.set`      | `voice`, `sessionKey?`, `voiceSessionId?`          | Switches to one of `voices`. Fails if `canChange` is `false` or another change is pending. Returns `status: "applied"` when done, or at once if the voice is already in use. Times out after 60 seconds. |
 | `talk.voice.complete` | `changeId`, `outcome`, `voiceSessionId?`, `error?` | The client in the call, not an agent, reports `ready` or `failed`. `ready` needs the new call's `voiceSessionId`.                                                                                        |
 
-`canChange` is `true` when `voices` is not empty and the client included `"voice-selection"` in
-`capabilities` when it created the call. That client handles `talk.voice.change`, also while its own
-`talk.voice.set` is waiting:
+For a managed agent run, the call owner applies the change directly. No client acknowledgement
+is needed. For client calls, `canChange` requires available `voices` and `"voice-selection"` in
+the call's `capabilities`.
 
-- `phase: "requested"`: close the call identified by `voiceSessionId`. Keep the Gateway connection
-  open for the replacement and acknowledgement. Reconnecting cancels the change. Use
-  `talk.client.close` and `talk.client.create` for a client-owned call, or `talk.session.close` and
-  `talk.session.create` for a realtime relay. Pass the same `capabilities`, the event's `sessionKey`
-  and `voice`, and `voiceChangeId` set to its `changeId`. Omit `voiceSessionId` when creating the new
-  call. When the new call is ready, send `talk.voice.complete` with
-  that `changeId`, `outcome: "ready"`, and the `voiceSessionId` that create returned. If the new call
-  fails, send `outcome: "failed"`.
-- `phase: "cancelled"`: the change failed or timed out.
+Handle `talk.voice.change` even while `talk.voice.set` is waiting. When `phase` is `"requested"`,
+keep the Gateway connection open through acknowledgement. Reconnecting cancels the change.
+
+1. Close only the voice call. For a client-owned call, use `talk.client.close` with
+   `{ sessionKey: event.sessionKey, voiceSessionId: event.voiceSessionId }`. For a realtime relay,
+   use `talk.session.close` with `{ sessionId: event.voiceSessionId }`.
+2. Use `talk.client.create` or `talk.session.create` respectively. Keep the original transport and
+   `capabilities`. Pass the event's `sessionKey` and `voice`, and set `voiceChangeId` to
+   `event.changeId`. Omit `voiceSessionId`.
+3. When ready, send `talk.voice.complete` with the same `changeId`, `outcome: "ready"` and the new
+   `voiceSessionId` returned by create. If creation fails, send the `changeId` and `outcome: "failed"`.
+
+If `phase` is `"cancelled"`, the change failed or timed out.
 
 ### Text to speech
 
