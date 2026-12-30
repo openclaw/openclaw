@@ -365,7 +365,7 @@ describe("sessions.changed coalescing", () => {
     await expectNoIds(...(change === "projection" ? invalidation : [incomplete]), incomplete);
   });
 
-  it.each(["patch", "send"])("keeps both invalidations with a trailing %s", async (last) => {
+  it.each(["patch", "send"])("carries the catalog change on the latest %s", async (last) => {
     const { emit, flush } = inputEvents();
     emit({ reason: "create" }, send(0), { reason: "patch", catalogChanged: true }, send(1));
     if (last === "patch") {
@@ -373,12 +373,17 @@ describe("sessions.changed coalescing", () => {
     }
     const delivered = await flush();
     const staged = { reason: "send", inputIds: [inputId(0), inputId(1)] };
-    const patch = { reason: "patch", catalogChanged: true };
-    const trailing = last === "patch" ? [staged, patch] : [patch, staged];
-    expect(delivered).toMatchObject([{ reason: "create" }, ...trailing]);
-    const ordinary = delivered[last === "patch" ? 2 : 1];
-    expect(ordinary).not.toHaveProperty("inputIds");
-    expect(ordinary).not.toHaveProperty("inputIdsIncomplete");
+    if (last === "send") {
+      expect(delivered).toMatchObject([{ reason: "create" }, { ...staged, catalogChanged: true }]);
+      return;
+    }
+    expect(delivered).toMatchObject([
+      { reason: "create" },
+      staged,
+      { reason: "patch", catalogChanged: true },
+    ]);
+    expect(delivered[2]).not.toHaveProperty("inputIds");
+    expect(delivered[2]).not.toHaveProperty("inputIdsIncomplete");
   });
 
   it("makes the session desktop ready during roster backoff and fences late list responses", async () => {

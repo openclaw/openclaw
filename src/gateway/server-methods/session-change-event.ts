@@ -1,4 +1,3 @@
-import { CHAT_INPUT_ECHO } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
@@ -37,7 +36,7 @@ import {
   resolveSessionSubscriptionKeys,
 } from "../session-subscription-keys.js";
 import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
-import type { GatewayClient, GatewayRequestContext } from "./types.js";
+import type { GatewayRequestContext } from "./types.js";
 
 type SessionChangedPayload = SessionEventInputs & {
   sessionKey?: string;
@@ -79,7 +78,7 @@ type PendingSessionChange = {
   context: SessionChangeContext;
   owner: SessionChangeOwner;
   key: string;
-  trailing: SessionChange[];
+  trailing: Map<"row" | "send" | "queued", SessionChange>;
   catalogChanged: boolean;
   due: boolean;
   firstDeferredAt?: number;
@@ -92,7 +91,6 @@ const SESSIONS_CHANGED_MAX_WAIT_MS = 500;
 const log = createSubsystemLogger("gateway/session-events");
 const sessionChangeOwners = new WeakMap<object, SessionChangeOwner>();
 const pendingSessionChanges = new Set<PendingSessionChange>();
-const lacksInputEcho = (client: GatewayClient) => !client.connect.caps?.includes(CHAT_INPUT_ECHO);
 
 function ownerFor(context: object): SessionChangeOwner {
   let owner = sessionChangeOwners.get(context);
@@ -183,6 +181,7 @@ function broadcastSessionsChanged(
   const [eventAgentId, routingAgentId, compatibilityOwnerAgentId] = scope;
   const routingOptions = {
     ...(routingAgentId ? { agentId: routingAgentId } : {}),
+    ...(echoOnly ? { sessionInputEchoOnly: true } : {}),
     dropIfSlow: true,
   };
   const eventPayload = {
@@ -214,8 +213,7 @@ function broadcastSessionsChanged(
         ...routingOptions,
         ...resolvePrivateSessionEventBroadcastScope(sessionKey, scope),
         dropIfSlow: false,
-        prepareSessionProjection: () => (client) =>
-          lacksInputEcho(client) ? undefined : { payload: notice },
+        prepareSessionProjection: () => () => ({ payload: notice }),
       });
     }
     if (payload.sessionKey) {
@@ -270,7 +268,6 @@ function broadcastSessionsChanged(
       ? {
           prepareSessionProjection: prepareSessionEventProjection(projection, read, {
             reuseEnvelope: true,
-            skipRosterFrame: echoOnly ? lacksInputEcho : undefined,
           }),
         }
       : {}),
@@ -441,11 +438,12 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
     if (leading) {
       await publishSessionChange(pending.context, leading);
     }
-    while (pending.due) {
-      const next = pending.trailing.shift();
-      if (!next) {
-        break;
-      }
+    if (!pending.due) {
+      return;
+    }
+    for (const [kind, next] of pending.trailing) {
+      pending.trailing.delete(kind);
+      next.echoOnly = kind === "send" && pending.trailing.has("row");
       await publishSessionChange(pending.context, next);
     }
   };
@@ -455,7 +453,7 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
     })
     .then(() => {
       pending.work = undefined;
-      if (pending.due && pending.trailing.length) {
+      if (pending.due && pending.trailing.size) {
         startPendingSessionChange(pending);
       } else if (!pending.timer) {
         releasePendingSessionChange(pending);
@@ -469,7 +467,7 @@ function finishPendingSessionChange(pending: PendingSessionChange): void {
     pending.timer = null;
   }
   pending.due = true;
-  if (pending.trailing.length) {
+  if (pending.trailing.size) {
     startPendingSessionChange(pending);
   } else if (!pending.work) {
     releasePendingSessionChange(pending);
@@ -570,18 +568,16 @@ export function emitSessionsChanged(
     if (pending.catalogChanged) {
       payload.catalogChanged = true;
     }
-    if (payload.reason === "agent.input.settled") {
-      const staged = pending.trailing.find((item) => item.payload.reason === "send");
-      if (staged) {
-        staged.echoOnly = true;
-      }
+    const kind = !inputs ? "row" : payload.reason === "send" ? "send" : "queued";
+    if (kind === "send") {
+      pending.trailing.delete("row");
     }
-    const index = pending.trailing.findIndex((item) =>
-      inputs ? item.payload.reason === payload.reason : !item.inputs,
-    );
-    const previous = index < 0 ? undefined : pending.trailing.splice(index, 1)[0];
-    const same = sameGeneration(previous?.incognito?.record, incognito?.record);
-    if (previous?.inputs && inputs && same) {
+    const previous = pending.trailing.get(kind);
+    if (
+      previous?.inputs &&
+      inputs &&
+      sameGeneration(previous.incognito?.record, incognito?.record)
+    ) {
       const sameSession =
         previous.scope &&
         previous.payload.sessionId === payload.sessionId &&
@@ -590,7 +586,8 @@ export function emitSessionsChanged(
         ? mergeSessionEventInputs(previous.inputs, inputs)
         : { inputIdsIncomplete: true };
     }
-    pending.trailing.push(change);
+    pending.trailing.delete(kind);
+    pending.trailing.set(kind, change);
     if (pending.due) {
       startPendingSessionChange(pending);
       return;
@@ -616,7 +613,7 @@ export function emitSessionsChanged(
     context,
     owner,
     key: publicationKey,
-    trailing: [],
+    trailing: new Map(),
     catalogChanged: payload.catalogChanged === true,
     due: false,
     timer: null,

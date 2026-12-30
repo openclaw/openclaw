@@ -642,6 +642,7 @@ export type GatewayBroadcastOpts = {
   excludeConnIds?: ReadonlySet<string>;
   sessionKeys?: readonly string[];
   sessionEventSubscriptionKeys?: readonly string[];
+  sessionInputEchoOnly?: boolean;
   prepareSessionProjection?: PrepareSessionEventProjection;
   sessionSubscriptionVerified?: boolean;
   questionRecipient?: (client: GatewayClient) => boolean;

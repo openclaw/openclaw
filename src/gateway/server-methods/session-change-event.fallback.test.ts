@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { DatabaseSync, StatementSync } from "node:sqlite";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createSessionCapabilityHarness,
@@ -27,6 +28,7 @@ import { SerializedGatewayFrame } from "../serialized-json.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { createBroadcastPeer } from "../server-broadcast.test-support.js";
 import { createGatewayConnectionState } from "../server-connection-state.js";
+import { MAX_BUFFERED_BYTES } from "../server-constants.js";
 import { createLifecycleEventBroadcastHandler } from "../server-session-lifecycle-events.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
@@ -436,6 +438,7 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
     ...bindSessionRowProjection({}, () => projection),
     getSessionEventSubscriberConnIds: () => connIds,
   };
+  const { lease, notices } = pluginNotices("input-notices");
   try {
     // 1. emitSessionsChanged (session-change-event.ts:239)
     const first = "00000000-0000-4000-8000-000000000001";
@@ -497,28 +500,39 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
     const patch = { sessionKey, reason: "patch" };
     const settled = { sessionKey, reason: "agent.input.settled" };
     const incomplete = { reason: "send", inputIdsIncomplete: true };
-    const burst = async (inputIds?: string[], ...later: (typeof patch)[]) => {
+    const staged = { sessionKey, agentId: "main", ...sent };
+    const burst = async (...changes: Parameters<typeof emitSessionsChanged>[1][]) => {
       deliveredA.length = 0;
       deliveredB.length = 0;
-      emitSessionsChanged(context, patch);
-      emitSessionsChanged(context, { sessionKey, agentId: "main", reason: "send", inputIds });
-      emitSessionsChanged(context, settled, { accessChanged: false, rowScope: "runtime" });
-      later.forEach((change) => emitSessionsChanged(context, change));
+      notices.mockClear();
+      for (const change of [patch, ...changes]) {
+        emitSessionsChanged(
+          context,
+          change,
+          change === settled ? { accessChanged: false, rowScope: "runtime" } : undefined,
+        );
+      }
       await flushPendingSessionsChangedEvents(context);
+      expect
+        .soft(notices.mock.calls)
+        .toMatchObject([[patch], [{ sessionKey, reason: changes.at(-1)?.reason }]]);
     };
-    for (const inputIds of [undefined, [first]]) {
+    for (const [earlier, latest, echoTail] of [
+      [{ ...staged, inputIds: undefined }, settled, [incomplete, settled]],
+      [staged, settled, [sent, settled]],
+      [settled, staged, [sent]],
+    ] as const) {
       const history = Promise.withResolvers<unknown>();
       const requestHandlers = { "chat.history": history.promise };
       const host = makeChatPageHost({ sessionKey, currentSessionId, requestHandlers });
-      await burst(inputIds);
+      await burst(earlier, latest);
       for (const frame of deliveredB) {
         handlePageGatewayEvent(host, decode(frame), () => false);
       }
       const load = getChatHistoryLoadState(host);
       history.resolve({ sessionId: currentSessionId, messages: [] });
-      expect.soft(payloadsOf(deliveredB)).toMatchObject([patch, settled]);
-      const staged = inputIds ? sent : incomplete;
-      expect.soft(payloadsOf(deliveredA)).toMatchObject([patch, staged, settled]);
+      expect.soft(payloadsOf(deliveredB)).toMatchObject([patch, latest]);
+      expect.soft(payloadsOf(deliveredA)).toMatchObject([patch, ...echoTail]);
       if (load.phase === "in-flight") {
         expect.soft(load.refresh).toBeUndefined();
         await (load.refresh?.promise ?? load.promise);
@@ -526,8 +540,16 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
       expect.soft(getChatHistoryLoadState(host).phase).toBe("committed");
       expect.soft(requestCalls(host.request, "chat.history")).toHaveLength(1);
     }
-    await burst([first], patch);
+    context.broadcastToConnIds = (...args) => {
+      const payload = args[1];
+      clientB.socket.bufferedAmount =
+        isRecord(payload) && payload.reason === "send" ? MAX_BUFFERED_BYTES + 1 : 0;
+      connection.broadcastToConnIds(...args);
+    };
+    await burst(staged, settled, patch);
     expect.soft(payloadsOf(deliveredB)).toMatchObject([patch, patch]);
+    const [leading, trailing] = deliveredB.map(decode);
+    expect.soft(trailing.seq).toBe(leading.seq + 1);
     expect.soft(payloadsOf(deliveredA)).toMatchObject([patch, sent, patch]);
     const update = { reason: "update", agentId: "main", ts: expect.any(Number) };
     const notice = { ...incomplete, sessionKey, agentId: "main", ts: expect.any(Number) };
@@ -537,12 +559,14 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
             .spyOn(projection, "withPreparedExactRows")
             .mockRejectedValue(new Error("Row unavailable"))
         : vi.spyOn(projection, "describe").mockReturnValue(undefined);
-      await burst([first]);
+      await burst(staged, settled);
+      expect.soft(clientB.socket.close).not.toHaveBeenCalled();
       expect.soft(payloadsOf(deliveredB)).toEqual(failed ? [update, update] : []);
       expect.soft(payloadsOf(deliveredA)).toEqual(failed ? [update, notice, update] : [notice]);
     }
     expect(denied.frames).toEqual([]);
   } finally {
+    lease.revoke();
     vi.unstubAllGlobals();
     clearRuntimeConfigSnapshot();
     await flushPendingSessionsChangedEvents(context);

@@ -4,6 +4,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { QuestionRecord } from "../../packages/gateway-protocol/src/schema/questions.js";
 import { USER_PROFILE_ID_MAX_LENGTH } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { CHAT_INPUT_ECHO } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { SystemPresence } from "../infra/system-presence.js";
 import { logRejectedLargePayload } from "../logging/diagnostic-payload.js";
@@ -242,7 +243,8 @@ export function createGatewayBroadcaster(params: {
       publication?: LiveTextPublication;
     },
   ) => {
-    if (!retained) {
+    const echoOnly = event === "sessions.changed" && opts?.sessionInputEchoOnly;
+    if (!retained && !echoOnly) {
       invalidateSharedReadResponses(broadcast, event);
       if (event === "sessions.changed") {
         queuePluginSessionsChanged(payload);
@@ -370,6 +372,7 @@ export function createGatewayBroadcaster(params: {
       if (
         !params.clients.has(c) ||
         opts?.excludeConnIds?.has(c.connId) ||
+        (echoOnly && !c.connect.caps?.includes(CHAT_INPUT_ECHO)) ||
         !isOpen(c) ||
         (event === "presence" && c.presenceDeferred) ||
         (modelWaitStatus &&
