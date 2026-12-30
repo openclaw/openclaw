@@ -12,11 +12,13 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as execution from "./agent-turn/agent-run-execution-phase.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import {
   createSubagentModelConfig,
   findSubagentSpawnReceipt,
   type SpawnReceipt,
 } from "./server.subagent-stop-settlement.product.test-support.js";
+import * as admission from "./session-sharing-authorization-async.js";
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "./session-transcript-readers.js";
 import {
   connectGatewayClient,
@@ -206,6 +208,22 @@ it.each(["resume", "takeover", "retry"] as const)(
         }),
       ).resolves.toMatchObject({ status: "inspect-only", actions: [] });
       if (action === "resume") {
+        const restore = vi
+          .spyOn(admission, "prepareSessionSystemTurnAuthority")
+          .mockRejectedValueOnce(new OperatorRefusalError("requester-access-ended"));
+        try {
+          await expect(
+            gateway.client.request("sessions.subagentRecovery", recovery),
+          ).resolves.toMatchObject({
+            status: "rejected",
+            actions: [],
+            reason: expect.stringMatching(/access.*Gateway admin/i),
+          });
+          expect(child).toBe(1);
+          expect(subagentRuns.get(runId)?.recovery).toBe("checkpoint");
+        } finally {
+          restore.mockRestore();
+        }
         const readOnly = await connectGatewayClient({
           url: "ws://127.0.0.1:" + gateway.port,
           token: "subagent-recovery-fixture",
@@ -239,8 +257,24 @@ it.each(["resume", "takeover", "retry"] as const)(
         gateway.client.request("sessions.subagentRecovery", recovery),
       ).resolves.toMatchObject({ status: "stale" });
       await expect(
-        gateway.client.request("sessions.subagentRecovery", { ...recovery, action: "inspect" }),
-      ).resolves.toMatchObject({ status: "accepted", target: recovery.target, actions: [] });
+        gateway.client.request("sessions.subagentRecovery", {
+          ...recovery,
+          action: "inspect",
+          operation: action,
+        }),
+      ).resolves.toMatchObject({
+        status: "accepted",
+        operation: action,
+        target: recovery.target,
+        actions: [],
+      });
+      await expect(
+        gateway.client.request("sessions.subagentRecovery", {
+          ...recovery,
+          action: "inspect",
+          operation: action === "takeover" ? "resume" : "takeover",
+        }),
+      ).resolves.toMatchObject({ status: "unconfirmed", actions: [] });
       if (action === "takeover") {
         expect(subagentRuns.get(runId)?.recovery).toBe("takeover");
         expect(subagentRuns.get(runId)?.completion?.resultText).toContain("Release plan reviewed.");

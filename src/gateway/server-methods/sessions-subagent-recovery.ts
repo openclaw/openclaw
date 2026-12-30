@@ -11,26 +11,35 @@ import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
+import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import {
+  confirmRecoveryAdmission,
   handBackSubagentCheckpoint,
   checkpointActions,
   currentRecoveryPause,
   isRecoverablePause,
   isUndispatchedFailure,
-  matchesRecoveryExecution,
+  reconcileRecovery,
   readRecoveryCheckpoint,
   recoveryTarget,
   transitionRecoveryAttempt,
 } from "../../agents/subagents/registry/subagent-run-recovery-control.js";
 import { buildSubagentStandingInstructions } from "../../agents/subagents/spawn/subagent-system-prompt.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
+import {
+  matchesRecoveryExecution,
+  selectBySessionId,
+} from "../../config/sessions/session-entry-view.js";
 import { readUnreadSubagentTask } from "../../config/sessions/session-pending-input-source.js";
+import { matchesSessionTranscriptRef } from "../../config/sessions/transcript-store-identity.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   hasSessionControllerQueuedWork,
   isCompetingSessionControllerWorkActive,
 } from "../../sessions/session-controller.context.js";
 import { bindInProcessSubagentResume } from "../in-process-subagent-resume.js";
+import { OperatorRefusalError, operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { runWithOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { dispatchGatewayMethodInProcess } from "../server-plugin-in-process-dispatch.js";
@@ -42,6 +51,7 @@ import { bindParentSubagentResume } from "../session-subagent-resume.js";
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "../session-transcript-readers.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import { resolveSessionWorkerPlacementContext } from "../session-worker-placement-context.js";
+import { matchesWorkerPlacementTarget } from "../worker-environments/placement-target.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
@@ -87,25 +97,21 @@ async function recover(
   ) {
     return refused;
   }
-  const prior = run.recoveryAttempt;
-  const checking = action === "inspect" && input.target;
-  const accepted =
-    checking &&
-    checking.taskRunId === run.taskRunId &&
-    ((prior?.successorRunId === run.runId &&
-      prior.runId === checking.runId &&
-      prior.generation === checking.generation &&
-      prior.createdAt === checking.createdAt) ||
-      (run.recovery === "takeover" && isDeepStrictEqual(checking, recoveryTarget(run))));
+  const checking =
+    action === "inspect" && input.operation && input.target
+      ? { operation: input.operation, target: input.target }
+      : undefined;
+  const undispatched = isUndispatchedFailure(run);
+  const target = recoveryTarget(run);
   if (
-    !accepted &&
-    ((input.lastRunId !== undefined && input.lastRunId !== run.runId) ||
-      !run.recovery ||
-      (!isRecoverablePause(run) && !isUndispatchedFailure(run)))
+    !target ||
+    (!checking &&
+      (!run.recovery ||
+        (!isRecoverablePause(run) && !undispatched) ||
+        (input.target && !isDeepStrictEqual(input.target, target))))
   ) {
     return refused;
   }
-  const undispatched = isUndispatchedFailure(run);
   const source = run.requesterOperatorSource;
   if (!source || (source.kind !== "gateway" && source.kind !== "local-owner")) {
     return refused;
@@ -122,10 +128,11 @@ async function recover(
   if (operator.authority.profileId !== source.snapshot.profileId) {
     return refused;
   }
-  const target = recoveryTarget(run);
-  if (!target || (!accepted && input.target && !isDeepStrictEqual(input.target, target))) {
-    return refused;
-  }
+  const requesterIdentity = {
+    sessionId: run.completionRequesterSessionId,
+    lifecycleRevision: run.completionRequesterLifecycleRevision,
+    exact: "transcript" as const,
+  };
   const projection = requireSessionRowProjection(context);
   const queries = [
     { key, agentId },
@@ -148,9 +155,8 @@ async function recover(
       parent.key !== parentKey ||
       parent.storeTarget.storePath !== run.requesterStorePath ||
       parent.storeTarget.storePath !== run.controllerStorePath ||
-      child.entry.sessionId !== sessionId ||
-      parent.entry.sessionId !== run.completionRequesterSessionId ||
-      parent.entry.lifecycleRevision !== run.completionRequesterLifecycleRevision ||
+      !selectBySessionId(child.entry, sessionId) ||
+      !matchesSessionGeneration(requesterIdentity, parent.entry) ||
       parent.entry.archivedAt !== undefined ||
       child.entry.archivedAt !== undefined ||
       child.entry.spawnedBy !== parentKey ||
@@ -158,7 +164,7 @@ async function recover(
     ) {
       return undefined;
     }
-    if (accepted) {
+    if (checking) {
       return { child, parent };
     }
     const identities = [key, sessionId];
@@ -170,7 +176,13 @@ async function recover(
             identities,
             agentId,
           ))) ||
-      !matchesRecoveryExecution(child.entry, run.runId, undispatched, dispatching) ||
+      !matchesRecoveryExecution(
+        child.entry,
+        run.runId,
+        undispatched,
+        dispatching,
+        input.lastRunId,
+      ) ||
       (previous &&
         !dispatching &&
         child.databaseFactsRevision !== previous.child.databaseFactsRevision) ||
@@ -203,8 +215,11 @@ async function recover(
   if (!rows) {
     return refused;
   }
-  if (accepted && checking) {
-    return { status: "accepted", actions: [], target: checking };
+  if (checking) {
+    const latest = getLatestLiveSubagentRunByChildSessionKey(key, undefined, agentId);
+    return latest === run
+      ? reconcileRecovery(run, checking.target, checking.operation)
+      : { status: "unconfirmed", actions: [] };
   }
   if (!run.recovery) {
     return refused;
@@ -227,12 +242,15 @@ async function recover(
     placement.move ||
     placement.pendingResult ||
     (owner &&
-      (owner.state !== "local" ||
-        owner.generation !== 0 ||
+      (!matchesWorkerPlacementTarget(owner, {
+        state: "local",
+        generation: 0,
+        environmentId: null,
+        activeOwnerEpoch: null,
+      }) ||
         owner.turnClaim ||
         owner.workspaceResultConflict ||
-        owner.sessionId !== sessionId ||
-        owner.sessionKey !== key ||
+        !matchesSessionTranscriptRef(owner, key, sessionId) ||
         owner.agentId !== agentId))
   ) {
     return refused;
@@ -334,15 +352,8 @@ async function recover(
       childSessionId: sessionId,
       childLifecycleRevision: child.entry.lifecycleRevision,
       undispatched,
+      expected: run,
     });
-    if (
-      resume.previousRunId !== target.runId ||
-      resume.generation !== target.generation ||
-      resume.taskRunId !== target.taskRunId ||
-      resume.createdAt !== target.createdAt
-    ) {
-      return refused;
-    }
     if (action === "inspect") {
       return { status: "available", actions, target };
     }
@@ -355,7 +366,7 @@ async function recover(
         checkpoint.acknowledgment,
         assertCurrent,
       );
-      return handedBack ? { status: "accepted", actions: [], target } : stale;
+      return handedBack ? { status: "accepted", actions: [], target, operation: action } : stale;
     }
     const state = action === "resume" ? "resuming" : "retrying";
     const runId = randomUUID();
@@ -369,14 +380,19 @@ async function recover(
     await transitionRecoveryAttempt(run, run.recovery, state, assertCurrent, attempt);
     const assertClaim = () => {
       assertCurrent();
-      if (currentRecoveryPause(run, state)?.recoveryAttempt?.successorRunId !== runId) {
+      if (!isDeepStrictEqual(currentRecoveryPause(run, state)?.recoveryAttempt, attempt)) {
         throw new Error("This recovery attempt no longer owns the paused task.");
       }
     };
     let exhausted = false;
+    let adopted: SubagentRunRecord | undefined;
     const { authority } = original;
     const recovery = {
       assertCurrent: assertClaim,
+      attempt,
+      onAdopted: (entry: SubagentRunRecord) => {
+        adopted = entry;
+      },
       failedInput: failedTask?.row,
       onPreparationExhausted: () => {
         exhausted = true;
@@ -430,13 +446,10 @@ async function recover(
             ),
           ),
       );
-      if (
-        receipt.status === "accepted" &&
-        receipt.taskRunId === target.taskRunId &&
-        receipt.runId === runId
-      ) {
-        return { status: "accepted", actions: [], target };
+      if (adopted && (await confirmRecoveryAdmission(adopted, attempt, receipt))) {
+        return { status: "accepted", actions: [], target, operation: action };
       }
+      return { status: "unconfirmed", actions: [], target, operation: action };
     } catch (error) {
       if (!exhausted) {
         throw error;
@@ -452,10 +465,9 @@ async function recover(
         status: "stale",
         actions: [],
         reason:
-          "The model runtime changed before the child started. Check the current recovery options.",
+          "The child could not start with the updated model runtime. Check the available recovery options.",
       };
     }
-    return stale;
   } finally {
     original?.release();
     requester.release();
@@ -475,7 +487,15 @@ export const subagentRecoveryHandlers: GatewayRequestHandlers = {
     try {
       const result = await recover(options, options.params);
       options.respond(true, result);
-    } catch {
+    } catch (error) {
+      if (error instanceof OperatorRefusalError) {
+        options.respond(true, {
+          status: "rejected",
+          actions: [],
+          reason: operatorRefusalText(error.refusal, "recover this subagent"),
+        });
+        return;
+      }
       respondError(
         options.respond,
         ErrorCodes.UNAVAILABLE,

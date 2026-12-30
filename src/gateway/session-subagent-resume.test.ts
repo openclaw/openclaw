@@ -17,6 +17,11 @@ import { loadSubagentRegistryFromSqlite } from "../agents/subagents/registry/sub
 import { registerSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentSessionEntry } from "../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
+import {
+  confirmRecoveryAdmission,
+  reconcileRecovery,
+  recoveryTarget,
+} from "../agents/subagents/registry/subagent-run-recovery-control.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.js";
@@ -482,6 +487,50 @@ it("retires queued resume execution when the successor is cancelled", async () =
     draft.killIntent = { requestedAt: Date.now(), reason: "killed" };
   });
   expect(assertCurrent).toThrow(/no longer owns/);
+});
+
+it("does not confirm a recovery that was adopted but rejected before admission", async () => {
+  const state = await arrangePausedChild(childKey, "original-incarnation");
+  const target = recoveryTarget(state.entry)!;
+  const attempt = {
+    runId: target.runId,
+    generation: target.generation,
+    createdAt: target.createdAt,
+    successorRunId: nextRunId,
+    action: "resume" as const,
+  };
+  await updateRun(previousRunId, (draft) => {
+    draft.recoveryAttempt = attempt;
+    draft.recovery = "resuming";
+  });
+  const adopt = await state.prepare({
+    resume: {
+      ...state.resume,
+      recovery: {
+        model: "example/model",
+        attempt,
+        assertCurrent: vi.fn(),
+        onAdopted: vi.fn(),
+        onPreparationExhausted: vi.fn(),
+      },
+    },
+  });
+  const adopted = await adopt();
+  expect(reconcileRecovery(adopted, target, "resume").status).toBe("unconfirmed");
+  await settleUnstartedGatewayParentResume(adopted);
+  const rejected = loadSubagentRegistryFromSqlite().get(nextRunId)!;
+  expect(reconcileRecovery(rejected, target, "resume").status).toBe("rejected");
+  expect(reconcileRecovery(rejected, target, "takeover").status).toBe("unconfirmed");
+  await expect(
+    confirmRecoveryAdmission(adopted, attempt, {
+      status: "accepted",
+      runId: nextRunId,
+      taskRunId: target.taskRunId,
+    }),
+  ).resolves.toBe(false);
+  expect(loadSubagentRegistryFromSqlite().get(nextRunId)?.recoveryAttempt?.admission).toBe(
+    "rejected",
+  );
 });
 
 it("settles only the unstarted adoption when another task is queued for the child", async () => {

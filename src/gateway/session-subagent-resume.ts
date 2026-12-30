@@ -9,6 +9,7 @@ import {
 } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
+import { isSameSubagentRunOwner } from "../agents/subagents/registry/subagent-run-generation.js";
 import { isUndispatchedFailure } from "../agents/subagents/registry/subagent-run-recovery-control.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -93,6 +94,7 @@ export function bindParentSubagentResume(params: {
   childSessionId: string;
   childLifecycleRevision?: string;
   undispatched?: boolean;
+  expected?: SubagentRunRecord;
 }): TrustedSubagentResume {
   if (!params.childSessionId) {
     throw new Error("Task resume requires an existing child session.");
@@ -104,6 +106,7 @@ export function bindParentSubagentResume(params: {
     params.undispatched,
   );
   if (
+    (params.expected && !isSameSubagentRunOwner(entry, params.expected)) ||
     resolveSubagentChildAuthority(entry, {
       sessionId: params.childSessionId,
       lifecycleRevision: params.childLifecycleRevision,
@@ -206,8 +209,10 @@ export async function prepareParentSubagentResume(params: {
       runId: params.runId,
       task: params.resume.recovery ? expected.task : params.task,
       expected,
+      recoveryAttempt: params.resume.recovery?.attempt,
       onPublished: (entry: SubagentRunRecord) => {
         published = entry;
+        params.resume.recovery?.onAdopted(entry);
         params.onAdopted?.(entry);
       },
       gatewayContextResolver: params.gatewayContextResolver,

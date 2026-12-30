@@ -334,23 +334,21 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
       return (
         <Show when={props.presented && (offer() || message() || data().recovery?.readError)}>
           <div
-            class="chat-subagents__recovery"
+            class="chat-subagents__recovery filters muted"
             aria-busy={data().recovery?.pending ? "true" : "false"}
           >
             <Show when={message()}>{(notice) => <span role="status">{notice()}</span>}</Show>
             <Show when={data().recovery?.readError}>
               {(error) => (
-                <>
-                  <span role="alert">{error()}</span>
-                  <button
-                    class="btn btn--sm"
-                    type="button"
-                    onClick={() => data().refreshRecovery()}
-                  >
-                    {t("chat.subagentsPanel.recovery.checkAgain")}
-                  </button>
-                </>
+                <span class="chat-subagents__error" role="alert">
+                  {error()}
+                </span>
               )}
+            </Show>
+            <Show when={data().recovery?.readError || data().recovery?.notice === "uncertain"}>
+              <button class="btn btn--sm" type="button" onClick={() => data().refreshRecovery()}>
+                {t("chat.subagentsPanel.recovery.checkAgain")}
+              </button>
             </Show>
             <Show when={offer()} keyed>
               {(inspected) => (

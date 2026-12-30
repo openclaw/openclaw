@@ -200,6 +200,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   }
 
   readonly adoptPausedSubagentRunForFollowUp = async (params: {
+    recoveryAttempt?: SubagentRunRecord["recoveryAttempt"];
     childSessionKey: string;
     startedByPluginId?: string;
     childAgentId?: string;
@@ -241,6 +242,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       onPublished: params.onPublished,
       previousRunId: paused.runId,
       nextRunId: runId,
+      recoveryAttempt: params.recoveryAttempt,
       startedByPluginId: params.startedByPluginId,
       expected: paused,
       sessionEntry: params.sessionEntry,
@@ -377,6 +379,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   };
 
   readonly replaceSubagentRunAfterSteer = async (replaceParams: {
+    recoveryAttempt?: SubagentRunRecord["recoveryAttempt"];
     startedByPluginId?: string;
     previousRunId: string;
     nextRunId: string;
@@ -590,10 +593,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             pauseReason: undefined,
             waitForMessage: undefined,
             recovery: undefined,
-            recoveryAttempt:
-              !preserveCompletedRun && source.recoveryAttempt?.successorRunId === nextRunId
-                ? source.recoveryAttempt
-                : undefined,
+            recoveryAttempt: preserveCompletedRun ? undefined : replaceParams.recoveryAttempt,
             endedHookEmittedAt: undefined,
             browserCleanupDispatchedAt: undefined,
             deleteCleanupDispatchedAt: undefined,

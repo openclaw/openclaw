@@ -73,6 +73,24 @@ export function selectBySessionId<T extends { sessionId?: string }>(
   return sessionId && candidate?.sessionId === sessionId ? candidate : undefined;
 }
 
+export function matchesRecoveryExecution(
+  session: Pick<InternalSessionEntry, "lifecycleRunId" | "lastRunId" | "activeWriterRunId">,
+  runId: string,
+  undispatched: boolean,
+  dispatching?: string,
+  displayedRunId?: string,
+) {
+  const matches = (id: string | undefined) =>
+    id === runId || (dispatching !== undefined && id === dispatching);
+  return (
+    (displayedRunId === undefined || displayedRunId === runId) &&
+    (matches(session.lifecycleRunId) || (undispatched && session.lifecycleRunId === undefined)) &&
+    (session.lastRunId === undefined || matches(session.lastRunId)) &&
+    (session.activeWriterRunId === undefined ||
+      (!undispatched && matches(session.activeWriterRunId)))
+  );
+}
+
 export function omitPendingSessionFailure(messages: unknown[], pending: { runId: string }) {
   return messages.filter((message) => readRunFailureNotice(message)?.runId !== pending.runId);
 }

@@ -21,13 +21,26 @@ const child = {
   lastRunId: Type.Optional(NonEmptyString),
 };
 export const SubagentRecoveryParamsSchema = Type.Union([
-  closedObject({ ...child, action: Type.Literal("inspect"), target: Type.Optional(target) }),
+  closedObject({
+    ...child,
+    action: Type.Literal("inspect"),
+    target: Type.Optional(target),
+    operation: Type.Optional(recoveryAction),
+  }),
   closedObject({ ...child, action: recoveryAction, target }),
 ]);
 export type SubagentRecoveryParams = Static<typeof SubagentRecoveryParamsSchema>;
 
 export const SubagentRecoveryResultSchema = closedObject({
-  status: stringLiteralUnion(["available", "inspect-only", "accepted", "stale"]),
+  status: stringLiteralUnion([
+    "available",
+    "inspect-only",
+    "accepted",
+    "stale",
+    "rejected",
+    "unconfirmed",
+  ]),
+  operation: Type.Optional(recoveryAction),
   actions: Type.Array(recoveryAction),
   target: Type.Optional(target),
   reason: Type.Optional(NonEmptyString),

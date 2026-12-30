@@ -1,9 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SubagentRecoveryAction,
   SubagentRecoveryResult,
 } from "../../../../packages/gateway-protocol/src/schema/subagent-recovery.js";
 import type { SessionTranscriptBoundedMessageTailPage } from "../../../config/sessions/session-accessor.sqlite-projection-read.js";
+import { selectBySessionId } from "../../../config/sessions/session-entry-view.js";
+import { matchTranscriptRun } from "../../../config/sessions/transcript-message-identity.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
@@ -13,10 +16,107 @@ import {
 } from "./subagent-registry-persistence.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "./subagent-registry-read.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { isSameSubagentRun, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { isSubagentResumeStopped } from "./subagent-stop-mark.js";
 
 type Target = NonNullable<SubagentRecoveryResult["target"]>;
+type Attempt = NonNullable<SubagentRunRecord["recoveryAttempt"]>;
+
+export function reconcileRecovery(
+  run: SubagentRunRecord,
+  target: Target,
+  operation: SubagentRecoveryAction,
+): SubagentRecoveryResult {
+  const attempt = run.recoveryAttempt;
+  const current = recoveryTarget(run);
+  const result = { actions: [], target, operation };
+  if (
+    operation === "takeover" &&
+    run.recovery === "takeover" &&
+    isDeepStrictEqual(current, target)
+  ) {
+    return { ...result, status: "accepted" };
+  }
+  if (
+    current &&
+    attempt &&
+    attempt.action === operation &&
+    isDeepStrictEqual(target, {
+      runId: attempt.runId,
+      generation: attempt.generation,
+      createdAt: attempt.createdAt,
+      taskRunId: current.taskRunId,
+    })
+  ) {
+    if (attempt.admission === "rejected") {
+      return {
+        ...result,
+        status: "rejected",
+        reason: "The recovery did not start. Check the latest task progress.",
+      };
+    }
+    if (
+      attempt.admission === "accepted" &&
+      isSameSubagentRunOwner(subagentRuns.get(attempt.successorRunId), run)
+    ) {
+      return { ...result, status: "accepted" };
+    }
+  }
+  return { ...result, status: "unconfirmed" };
+}
+
+export async function confirmRecoveryAdmission(
+  adopted: SubagentRunRecord,
+  attempt: Attempt,
+  receipt: { status: string; runId: string; taskRunId?: string },
+) {
+  const { status, runId, taskRunId } = receipt;
+  if (
+    !isDeepStrictEqual(
+      { status, runId, taskRunId },
+      {
+        status: "accepted",
+        runId: attempt.successorRunId,
+        taskRunId: adopted.taskRunId,
+      },
+    )
+  ) {
+    return false;
+  }
+  return mutateSubagentRuns(
+    [runId],
+    (rows) => {
+      const current = rows.get(runId);
+      if (
+        !current ||
+        !isSameSubagentRunOwner(current, adopted) ||
+        !isDeepStrictEqual(current.recoveryAttempt, attempt) ||
+        attempt.admission
+      ) {
+        return { value: false };
+      }
+      const next: SubagentRunRecord = {
+        ...current,
+        recoveryAttempt: { ...attempt, admission: "accepted" },
+      };
+      return { value: true, postimages: new Map([[runId, next]]) };
+    },
+    { runs: subagentRuns },
+  );
+}
+
+function isOriginalTask(run: SubagentRunRecord) {
+  const target = recoveryTarget(run);
+  return Boolean(
+    target &&
+    isSameSubagentRun(target, {
+      runId: run.runId,
+      taskRunId: run.runId,
+      generation: 1,
+      createdAt: run.createdAt,
+    }),
+  );
+}
 
 export async function recordUndispatchedChildFailure(input: {
   runId: string;
@@ -26,14 +126,16 @@ export async function recordUndispatchedChildFailure(input: {
   model: string;
   assertCurrent: () => void;
 }) {
-  const run = getLatestLiveSubagentRunByChildSessionKey(input.sessionKey, undefined, input.agentId);
+  const run = subagentRuns.get(input.runId);
   if (
     !run ||
-    run.runId !== input.runId ||
-    run.taskRunId !== input.runId ||
-    run.generation !== 1 ||
+    !isSameSubagentRunOwner(
+      run,
+      getLatestLiveSubagentRunByChildSessionKey(input.sessionKey, undefined, input.agentId),
+    ) ||
+    !isOriginalTask(run) ||
     run.model !== input.model ||
-    run.childSessionIdentity?.sessionId !== input.sessionId ||
+    !selectBySessionId(run.childSessionIdentity, input.sessionId) ||
     run.expectsCompletionMessage !== false ||
     run.cleanup !== "keep" ||
     run.collect ||
@@ -72,8 +174,7 @@ export function isUndispatchedFailure(run: SubagentRunRecord) {
     run.execution.status === "terminal" &&
     run.execution.outcome?.status === "error" &&
     run.endedReason === SUBAGENT_ENDED_REASON_ERROR &&
-    run.generation === 1 &&
-    run.taskRunId === run.runId &&
+    isOriginalTask(run) &&
     run.expectsCompletionMessage === false &&
     run.cleanup === "keep" &&
     run.delivery?.status === "not_required" &&
@@ -163,8 +264,8 @@ export function readRecoveryCheckpoint(
     !result ||
     assistant.role !== "assistant" ||
     !Array.isArray(assistant.content) ||
-    asOptionalRecord(assistant["__openclaw"])?.runId !== run.runId ||
-    asOptionalRecord(result["__openclaw"])?.runId !== run.runId ||
+    matchTranscriptRun(assistant, run.runId) !== "turn" ||
+    matchTranscriptRun(result, run.runId) !== "turn" ||
     typeof assistant.provider !== "string" ||
     typeof assistant.model !== "string" ||
     run.model !== [assistant.provider, assistant.model].join("/") ||
@@ -213,22 +314,6 @@ export function recoveryTarget(run: SubagentRunRecord): Target | undefined {
   return { runId, taskRunId, generation, createdAt };
 }
 
-export function matchesRecoveryExecution(
-  session: { lifecycleRunId?: string; lastRunId?: string; activeWriterRunId?: string },
-  runId: string,
-  undispatched: boolean,
-  dispatching?: string,
-) {
-  const matches = (id: string | undefined) =>
-    id === runId || (dispatching !== undefined && id === dispatching);
-  return (
-    (matches(session.lifecycleRunId) || (undispatched && session.lifecycleRunId === undefined)) &&
-    (session.lastRunId === undefined || matches(session.lastRunId)) &&
-    (session.activeWriterRunId === undefined ||
-      (!undispatched && matches(session.activeWriterRunId)))
-  );
-}
-
 export function isRecoverablePause(run: SubagentRunRecord) {
   const wake = run.requesterSettleWake;
   const delivery = run.delivery;
@@ -269,8 +354,7 @@ export function isRecoverablePause(run: SubagentRunRecord) {
       (wake.status === "pending" &&
         !wake.attemptCount &&
         !wake.privateInput &&
-        wake.batchRunIds?.length === 1 &&
-        wake.batchRunIds[0] === run.runId)),
+        isDeepStrictEqual(wake.batchRunIds, [run.runId]))),
   );
 }
 
@@ -339,11 +423,16 @@ export async function transitionRecoveryAttempt(
   from: NonNullable<SubagentRunRecord["recovery"]>,
   to: NonNullable<SubagentRunRecord["recovery"]>,
   assertCurrent: () => void,
-  attempt: NonNullable<SubagentRunRecord["recoveryAttempt"]>,
+  attempt: Attempt,
 ) {
   const guard = () => {
     assertCurrent();
-    if (!currentRecoveryPause(expected, from)) {
+    const active = currentRecoveryPause(expected, from);
+    if (
+      !active ||
+      ((from === "resuming" || from === "retrying") &&
+        !isDeepStrictEqual(active.recoveryAttempt, attempt))
+    ) {
       throw new SubagentRegistryMutationRejectedError("The paused task has changed.");
     }
   };
@@ -357,7 +446,19 @@ export async function transitionRecoveryAttempt(
       }
       return {
         value: undefined,
-        postimages: new Map([[run.runId, { ...run, recovery: to, recoveryAttempt: attempt }]]),
+        postimages: new Map([
+          [
+            run.runId,
+            {
+              ...run,
+              recovery: to,
+              recoveryAttempt:
+                to === "retryable" || to === "exhausted"
+                  ? { ...attempt, admission: "rejected" as const }
+                  : attempt,
+            },
+          ],
+        ]),
       };
     },
     { runs: subagentRuns, assertCurrent: guard },

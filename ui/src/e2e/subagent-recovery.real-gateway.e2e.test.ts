@@ -31,7 +31,7 @@ const label = "Release checklist";
 const stage = process.env.RECOVERY_PROOF_STAGE ?? "resume";
 const retry = stage === "retry";
 const registered = createDeferred();
-const dir = createControlUiE2eArtifactDir("recovery-" + stage, ".openclaw/tmp");
+const dir = createControlUiE2eArtifactDir("recovery-" + stage);
 const parent = createDeferred();
 const paused = createDeferred();
 let instance: Awaited<ReturnType<typeof createBackgroundWorkInstance>>;
@@ -319,10 +319,18 @@ suite.define(() => {
                 JSON.stringify(params),
               ]),
             );
-          expect(await recover({ ...request, action: "inspect" })).toMatchObject({
+          expect(await recover({ ...request, action: "inspect", operation: stage })).toMatchObject({
             status: "accepted",
+            operation: stage,
             actions: [],
           });
+          expect(
+            await recover({
+              ...request,
+              action: "inspect",
+              operation: stage === "takeover" ? "resume" : "takeover",
+            }),
+          ).toMatchObject({ status: "unconfirmed", actions: [] });
           expect(await recover(request)).toMatchObject({ status: "stale", actions: [] });
         }
         expect(childCalls).toBe(stage === "resume" ? 2 : 1);

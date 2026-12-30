@@ -12,6 +12,7 @@ import {
   parseSessionPendingInputMessage,
   readSessionPendingInputEndCause,
 } from "./session-pending-input-value.js";
+import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
@@ -177,6 +178,19 @@ function readQueuedRunInput(scope: PendingInputScope, runId: string) {
       ? pending
       : undefined,
   );
+}
+
+export function assertFailedSubagentInput(
+  row: SessionPendingInputRow,
+  sessionId: string,
+  message: string,
+) {
+  if (
+    row.session_id !== sessionId ||
+    parseSessionPendingInputMessage(row.message_json).content !== message
+  ) {
+    throw new Error("Retry requires the original unread task input in this conversation.");
+  }
 }
 
 export async function readUnreadSubagentTask(

@@ -1,3 +1,4 @@
+import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { TrustedAgentToolCaller } from "./server-methods/types.js";
@@ -14,6 +15,8 @@ export type TrustedSubagentResume = Readonly<{
   recovery?: {
     model: string;
     failedInput?: SessionPendingInputRow;
+    attempt: NonNullable<SubagentRunRecord["recoveryAttempt"]>;
+    onAdopted(entry: SubagentRunRecord): void;
     onPreparationExhausted(): void;
     assertCurrent(): void;
   };

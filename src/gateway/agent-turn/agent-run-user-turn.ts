@@ -21,6 +21,7 @@ import { isSubagentAnnounceCompletionHandoff } from "../../agents/subagents/anno
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { assertFailedSubagentInput } from "../../config/sessions/session-pending-input-source.js";
 import { restartResumeSkipReason } from "../../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deleteMediaBuffer } from "../../media/store.js";
@@ -244,10 +245,12 @@ export async function prepareAgentRunUserTurn(params: {
       failedInput &&
       (params.suppressVisibleSessionEffects ||
         params.requestedPromptPersistenceSuppression ||
-        failedInput.session_id !== params.admittedSessionId ||
         !params.resolvedSessionKey)
     ) {
       throw new Error("The original task input no longer belongs to this session.");
+    }
+    if (failedInput) {
+      assertFailedSubagentInput(failedInput, params.admittedSessionId, message);
     }
     if (
       settleWakeReplay &&
@@ -461,7 +464,7 @@ export async function prepareAgentRunUserTurn(params: {
         throw new Error("agent turn was not durably admitted");
       }
       if (failedInput && recorder.getPendingInputMessage?.()?.content !== message) {
-        throw new Error("The original task input changed before retry.");
+        throw new Error("Retry requires the original unread task input.");
       }
       if (settleWakeReplay || failedInput) {
         inputProvenance = normalizeInputProvenance(recorder.getPendingInputMessage?.()?.provenance);

@@ -166,6 +166,7 @@ export type SubagentRunRecord = Omit<
     generation: number;
     successorRunId: string;
     action: "resume" | "retry";
+    admission?: "accepted" | "rejected";
   };
   retireAfterSettle?: true;
   requesterOrigin?: DeliveryContext;

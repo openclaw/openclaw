@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { matchesRecoveryExecution } from "../../../config/sessions/session-entry-view.js";
 import { useTempSessionsFixture } from "../../../config/sessions/test-helpers.js";
 import { closeOpenClawStateDatabaseForTest } from "../../../state/openclaw-state-db.js";
 import {
@@ -8,7 +9,7 @@ import {
   saveSubagentRegistryToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { checkpointActions, matchesRecoveryExecution } from "./subagent-run-recovery-control.js";
+import { checkpointActions } from "./subagent-run-recovery-control.js";
 import { markSubagentsStopping } from "./subagent-stop-mark.js";
 
 const fixture = useTempSessionsFixture("recovery-receipts-");

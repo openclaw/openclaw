@@ -357,9 +357,59 @@ it("reconciles a disconnected recovery without submitting it on the new connecti
   await waitForSolid(() => expect(actions).toEqual(["inspect", "retry", "inspect"]));
   held.resolve({ status: "accepted", actions: [] });
   await waitForSolid(() => expect(f.panel.textContent).toContain("wasn’t repeated"));
-  expect(f.find(recoveryButtons)).toBeNull();
+  expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
   expect(actions).toEqual(["inspect", "retry", "inspect"]);
   expect(rechecked).toEqual(recoveryTarget);
+});
+
+it("keeps the original action and target through failed rechecks and conflicting receipts", async () => {
+  const selected = finishedChild("selected", "failed");
+  const requests: Record<string, unknown>[] = [];
+  const f = mountRows(() => [selected], false, {
+    recovery: (request) => {
+      requests.push(request);
+      switch (requests.length) {
+        case 1:
+          return { status: "available", actions: ["resume", "takeover"], target: recoveryTarget };
+        case 2:
+        case 3:
+          throw new Error("Connection lost");
+        case 4:
+          return { status: "accepted", operation: "takeover", target: recoveryTarget, actions: [] };
+        default:
+          return { status: "accepted", operation: "resume", target: recoveryTarget, actions: [] };
+      }
+    },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 2);
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.panel.textContent).toContain("Connection lost"));
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.panel.textContent).not.toContain("Connection lost"));
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
+  expect(f.panel.textContent).toContain("wasn’t repeated");
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+  const inspect = { ...requests[0], target: recoveryTarget, operation: "resume" };
+  expect(requests.slice(2)).toEqual([inspect, inspect, inspect]);
+});
+
+it("shows a definitive refusal without suggesting the request might have succeeded", async () => {
+  const f = mountRows(() => [finishedChild("selected")], false, {
+    recovery: ({ action }) =>
+      action === "inspect"
+        ? { status: "available", actions: ["resume"], target: recoveryTarget }
+        : { status: "rejected", actions: [], reason: "Ask a Gateway admin to restore access." },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 1);
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.panel.textContent).toContain("Ask a Gateway admin"));
+  expect(f.panel.textContent).not.toContain("wasn’t repeated");
+  expect(f.find(recoveryButtons)).toBeNull();
 });
 
 it.each([
