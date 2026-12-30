@@ -438,11 +438,18 @@ export function createSlackSetupWizardBase(handlers: {
         resolveAllowlist: handlers.resolveGroupAllowlist,
         fallbackResolved: (entries) => ({ entries, resolved: [] }),
         applyAllowlist: ({ cfg, accountId, resolved }) =>
-          setSlackChannelAllowlist(cfg, accountId, resolved.entries, resolved.resolved),
+          setSlackChannelAllowlist(
+            cfg,
+            accountId,
+            resolved.entries,
+            resolved.resolved,
+            resolved.installationKind,
+          ),
       }),
       setPolicy: ({ cfg, accountId, policy }) => {
         const next = patchSlackSetupAccount(cfg, accountId, { groupPolicy: policy });
-        return normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID
+        return normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
+          next.channels?.slack?.groupPolicy !== policy
           ? patchTopLevelChannelConfigSection({
               cfg: next,
               channel,

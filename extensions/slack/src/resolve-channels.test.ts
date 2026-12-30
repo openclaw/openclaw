@@ -1,10 +1,12 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, expect, it, vi } from "vitest";
+import { assertEnterpriseSlackPolicyConfig } from "./monitor/enterprise-install.js";
 import { resolveSlackChannelAllowlist } from "./resolve-channels.js";
 import { slackSetupWizard } from "./setup-surface.js";
 
-const { list, createClient } = vi.hoisted(() => ({
+const { list, authTest, createClient } = vi.hoisted(() => ({
   list: vi.fn(),
+  authTest: vi.fn(),
   createClient: vi.fn(),
 }));
 
@@ -25,7 +27,8 @@ function lookup(entries: string[], channels: ReturnType<typeof channel>[] = []) 
 
 beforeEach(() => {
   list.mockReset();
-  createClient.mockReset().mockReturnValue({ conversations: { list } });
+  authTest.mockReset().mockResolvedValue({ team_id: "T11111111" });
+  createClient.mockReset().mockReturnValue({ conversations: { list }, auth: { test: authTest } });
 });
 
 async function configureChannels(
@@ -84,6 +87,7 @@ it("keeps saved rules and explicit disables when channel names resolve", async (
   });
   createClient.mockImplementation((token: string) => ({
     conversations: { list: token === "xoxp-read" ? list : async () => ({ channels: [] }) },
+    auth: { test: authTest },
   }));
   const next = await configureChannels(cfg, ["C01234567", "CNEW00001", "*"], "work");
   expect(createClient).toHaveBeenCalledWith("xoxp-read");
@@ -139,6 +143,68 @@ it("refuses failed or ambiguous channel edits with a reason and unchanged config
     /Several saved rules.*Channel access changes were not saved/,
   );
   expect(cfg).toEqual(before);
+});
+
+it("refuses unsafe Grid edits before saving without rejecting workspace bare IDs", async () => {
+  const key = "team:T11111111:channel:C01234567";
+  const cfg: OpenClawConfig = {
+    channels: {
+      slack: {
+        accounts: {
+          default: {
+            botToken: "xoxb-grid",
+            userToken: "xoxp-workspace",
+            channels: { [key]: { users: ["UOWNER001"] } },
+          },
+        },
+      },
+    },
+  };
+  const before = structuredClone(cfg);
+  assertEnterpriseSlackPolicyConfig({
+    config: cfg.channels!.slack!.accounts!.default!,
+    accountId: "default",
+  });
+  createClient.mockImplementation((token: string) => ({
+    auth: { test: token === "xoxb-grid" ? authTest : async () => ({ team_id: "T11111111" }) },
+    conversations: { list },
+  }));
+  authTest.mockResolvedValue({ is_enterprise_install: true, enterprise_id: "E11111111" });
+  await expect(configureChannels(cfg, [key, "CNEW00001"], "default")).rejects.toThrow(
+    /workspace.*Channel access changes were not saved/,
+  );
+  expect(cfg).toEqual(before);
+
+  const qualified = await configureChannels(
+    cfg,
+    [key, "team:T22222222:channel:CNEW00001"],
+    "default",
+  );
+  expect(qualified.channels?.slack?.accounts?.default?.channels).toEqual({
+    [key]: { users: ["UOWNER001"] },
+    "team:T22222222:channel:CNEW00001": { enabled: true },
+  });
+  authTest.mockResolvedValue({ team_id: "T11111111" });
+  const workspace = await configureChannels(cfg, [key, "CNEW00001"], "default");
+  expect(workspace.channels?.slack?.accounts?.default?.channels?.CNEW00001).toEqual({
+    enabled: true,
+  });
+
+  authTest.mockRejectedValue(new Error("invalid_auth"));
+  await expect(configureChannels(cfg, [key, "CNEW00001"], "default")).rejects.toThrow(
+    /Channel access changes were not saved/,
+  );
+  const empty = structuredClone(cfg);
+  empty.channels!.slack!.accounts!.default!.channels = {};
+  const emptyBefore = structuredClone(empty);
+  await expect(configureChannels(empty, ["CNEW00001"], "default")).rejects.toThrow(
+    /Channel access changes were not saved/,
+  );
+  expect(empty).toEqual(emptyBefore);
+  expect(cfg).toEqual(before);
+  expect(
+    (await configureChannels(cfg, [key], "default")).channels?.slack?.accounts?.default?.channels,
+  ).toEqual(before.channels?.slack?.accounts?.default?.channels);
 });
 
 it("returns stable channel ids without listing a workspace", async () => {

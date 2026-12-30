@@ -15,6 +15,7 @@ import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { isSlackSetupAccountConfigured } from "./account-configured.js";
 import { mergeSlackAccountConfig, type ResolvedSlackAccount } from "./accounts.js";
 import { DEFAULT_SLACK_SUGGESTED_PROMPTS } from "./channel-meta.js";
+import { assertEnterpriseSlackPolicyConfig } from "./monitor/enterprise-install.js";
 import type { SlackChannelResolution } from "./resolve-channels.js";
 import { parseSlackTarget, type SlackTarget } from "./target-parsing.js";
 
@@ -23,6 +24,7 @@ export const SLACK_CHANNEL = "slack" as const;
 export type SlackSetupChannelAllowlist = {
   entries: string[];
   resolved: SlackChannelResolution[];
+  installationKind?: "workspace" | "enterprise";
 };
 
 export function buildSlackAllowFromPrompt() {
@@ -159,11 +161,10 @@ export function patchSlackSetupAccount(
   const accounts = cfg.channels?.slack?.accounts;
   const accountKey = resolveAccountKey(accounts, normalizedAccountId);
   const account = accountKey === undefined ? undefined : accounts?.[accountKey];
-  const writeRootChannels =
+  const writeRoot =
     normalizedAccountId === DEFAULT_ACCOUNT_ID &&
-    !Object.hasOwn(account ?? {}, "channels") &&
-    Object.hasOwn(patch, "channels");
-  if (accountKey !== undefined && account && !writeRootChannels) {
+    Object.keys(patch).every((field) => !Object.hasOwn(account ?? {}, field));
+  if (accountKey !== undefined && account && !writeRoot) {
     return patchTopLevelChannelConfigSection({
       cfg,
       channel: SLACK_CHANNEL,
@@ -189,8 +190,10 @@ export function setSlackChannelAllowlist(
   accountId: string,
   channelKeys: string[],
   resolved: SlackChannelResolution[],
+  installationKind?: SlackSetupChannelAllowlist["installationKind"],
 ): OpenClawConfig {
-  const previous = mergeSlackAccountConfig(cfg, normalizeAccountId(accountId)).channels ?? {};
+  const account = mergeSlackAccountConfig(cfg, normalizeAccountId(accountId));
+  const previous = account.channels ?? {};
   const previousEntries = Object.entries(previous);
   const previousKeys = previousEntries.map(([key]) => key);
   const additions = channelKeys.filter((key) => !Object.hasOwn(previous, key));
@@ -276,7 +279,27 @@ export function setSlackChannelAllowlist(
     }
     channels.set(targets.get(input)?.raw ?? input, overlapping[0]?.[1] ?? { enabled: true });
   }
-  return patchSlackSetupAccount(cfg, accountId, { channels: Object.fromEntries(channels) });
+  const next = Object.fromEntries(channels);
+  if (installationKind !== "workspace") {
+    try {
+      assertEnterpriseSlackPolicyConfig({
+        accountId,
+        config:
+          installationKind === "enterprise"
+            ? { ...account, channels: next }
+            : {
+                channels: Object.fromEntries(
+                  [...channels].filter(([key]) => !Object.hasOwn(previous, key)),
+                ),
+              },
+      });
+    } catch {
+      throw new Error(
+        `Could not verify these Slack channel rules for the workspace. Channel access changes were not saved. Enterprise Grid channels need workspace-qualified IDs (team:<team-id>:channel:<channel-id>); otherwise check Slack access and try again. ${formatDocsLink("/channels/slack/access-control", "Learn more")}`,
+      );
+    }
+  }
+  return patchSlackSetupAccount(cfg, accountId, { channels: next });
 }
 
 export function describeSlackSetupAccount(account: ResolvedSlackAccount) {

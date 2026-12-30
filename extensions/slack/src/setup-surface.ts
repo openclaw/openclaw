@@ -17,11 +17,18 @@ import {
   resolveSlackAccountAllowFrom,
   resolveSlackOperationToken,
 } from "./accounts.js";
+import { createSlackLookupClient } from "./client.js";
 import { formatSlackError, getSlackWebApiErrorData } from "./errors.js";
+import { resolveSlackInstallationIdentity } from "./monitor/enterprise-install.js";
 import { resolveSlackChannelAllowlist, type SlackChannelResolution } from "./resolve-channels.js";
 import { resolveSlackUserAllowlist } from "./resolve-users.js";
 import { createSlackSetupWizardBase } from "./setup-core.js";
-import { buildSlackAllowFromPrompt, SLACK_CHANNEL as channel } from "./setup-shared.js";
+import {
+  buildSlackAllowFromPrompt,
+  SLACK_CHANNEL as channel,
+  type SlackSetupChannelAllowlist,
+} from "./setup-shared.js";
+import { resolveWorkspaceQualifiedSlackTarget } from "./target-parsing.js";
 
 const t = createSetupTranslator();
 
@@ -148,7 +155,33 @@ async function resolveSlackGroupAllowlist(params: {
       }
     }
   }
-  return { entries: params.entries, resolved };
+  let installationKind: SlackSetupChannelAllowlist["installationKind"];
+  if (
+    params.entries.some(
+      (entry) =>
+        entry !== "*" &&
+        !previousKeys.includes(entry) &&
+        !resolveWorkspaceQualifiedSlackTarget(entry, "channel"),
+    )
+  ) {
+    const identityAuth = resolveSlackSetupAuth(accountWithTokens, params.credentialValues);
+    if (identityAuth) {
+      try {
+        const identity = resolveSlackInstallationIdentity({
+          auth: await createSlackLookupClient(identityAuth).auth.test(),
+        });
+        if (identity.kind !== "degraded") {
+          installationKind = identity.kind;
+        }
+      } catch (error) {
+        await params.prompter.note(
+          `Could not verify the Slack workspace: ${formatSlackError(error)}.`,
+          t("wizard.slack.channelsLabel"),
+        );
+      }
+    }
+  }
+  return { entries: params.entries, resolved, installationKind };
 }
 
 export const slackSetupWizard: ChannelSetupWizard = createSlackSetupWizardBase({

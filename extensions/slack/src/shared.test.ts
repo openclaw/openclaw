@@ -22,6 +22,7 @@ it("writes canonical enabled entries for setup-generated channel allowlists", ()
     "work",
     ["C123", "C456"],
     [],
+    "workspace",
   );
   expect(result.channels?.slack?.accounts?.work?.channels).toEqual({
     C123: { enabled: true },

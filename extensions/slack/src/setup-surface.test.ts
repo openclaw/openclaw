@@ -15,6 +15,14 @@ import { createSlackSetupWizardBase, slackSetupContract } from "./setup-core.js"
 import { buildSlackSetupLines } from "./setup-shared.js";
 import { slackSetupWizard as channelSetupWizard } from "./setup-surface.js";
 
+// mock-isolation: setup verifies the fixture workspace without contacting Slack.
+vi.mock("./client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./client.js")>()),
+  createSlackLookupClient: () => ({
+    auth: { test: async () => ({ team_id: "T11111111" }) },
+  }),
+}));
+
 function slackConfig(slack: NonNullable<OpenClawConfig["channels"]>["slack"]): OpenClawConfig {
   return { channels: { slack } };
 }
@@ -68,7 +76,7 @@ const baseCfg = slackConfig({
 it("updates inherited channel allowlists through the full setup wizard", async () => {
   const defaultCredentials = { botToken: "xoxb-default", appToken: "xapp-default" };
   const cfg = slackConfig({
-    defaultAccount: "default",
+    defaultAccount: "work",
     groupPolicy: "allowlist",
     channels: {
       CMAIN0001: {
@@ -81,15 +89,16 @@ it("updates inherited channel allowlists through the full setup wizard", async (
     },
     accounts: {
       default: { ...defaultCredentials },
+      work: { botToken: "xoxb-work", appToken: "xapp-work" },
       sibling: { botToken: "xoxb-sibling", appToken: "xapp-sibling" },
     },
   });
   const before = structuredClone(cfg);
-  const observeSibling = (current: OpenClawConfig) => {
+  const observe = (current: OpenClawConfig, accountId = "sibling") => {
     const context = createMonitorTestContext({
       cfg: current,
-      accountId: "sibling",
-      ...resolveSlackMonitorPolicy(current, "sibling"),
+      accountId,
+      ...resolveSlackMonitorPolicy(current, accountId),
     });
     return {
       policy: context.groupPolicy,
@@ -98,7 +107,7 @@ it("updates inherited channel allowlists through the full setup wizard", async (
       ),
     };
   };
-  expect(observeSibling(cfg)).toEqual({
+  expect(observe(cfg)).toEqual({
     policy: "allowlist",
     admitted: ["CMAIN0001", "CREMOVE01"],
   });
@@ -116,11 +125,11 @@ it("updates inherited channel allowlists through the full setup wizard", async (
     prompter: queued.prompter,
     options: { secretInputMode: "plaintext" as const },
   });
-  const after = observeSibling(result.cfg);
+  const after = observe(result.cfg);
   expect(after.policy).toBe("allowlist");
   expect(after.admitted).toEqual(["CMAIN0001", "CNEW00001"]);
   expect(result.cfg.channels?.slack?.groupPolicy).toBe("allowlist");
-  expect(result.cfg.channels?.slack?.defaultAccount).toBe("default");
+  expect(result.cfg.channels?.slack?.defaultAccount).toBe("work");
   expect(result.cfg.channels?.slack?.channels).toEqual({
     CMAIN0001: before.channels?.slack?.channels?.CMAIN0001,
     CNEW00001: { enabled: true },
@@ -131,6 +140,10 @@ it("updates inherited channel allowlists through the full setup wizard", async (
     before.channels?.slack?.accounts?.sibling,
   );
   expect(cfg).toEqual(before);
+  const disabled = structuredClone(result.cfg);
+  disabled.channels!.slack!.groupPolicy = "disabled";
+  expect(observe(disabled, "default").admitted).toEqual([]);
+  expect(observe(disabled).admitted).toEqual([]);
 });
 
 function requireFirstStringArg(mock: ReturnType<typeof vi.fn>, label: string): string {
