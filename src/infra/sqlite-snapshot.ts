@@ -64,6 +64,13 @@ export type { SqliteSnapshotValidator } from "./sqlite-snapshot.types.js";
 
 const SNAPSHOT_MMAP_BYTES = 256 * 1024 ** 2;
 
+function hasSnapshotCacheHeadroom(): boolean {
+  const { availableBytes, limitBytes } = readProcessMemory();
+  // Cgroup availability does not measure remaining heap under a tighter process
+  // limit. Only grow the pager for an unbounded report (Infinity or UINT64_MAX).
+  return limitBytes > Number.MAX_SAFE_INTEGER && (availableBytes ?? 0) >= 1024 ** 3;
+}
+
 export function configureSqliteSnapshotReadCache(
   database: DatabaseSync,
   publication?: { sourceBytes: number; sourceDiskReadBytes: number; publishedBytes: number },
@@ -75,7 +82,7 @@ export function configureSqliteSnapshotReadCache(
     publication.sourceBytes > SNAPSHOT_MMAP_BYTES &&
     publication.publishedBytes > SNAPSHOT_MMAP_BYTES &&
     publication.sourceDiskReadBytes >= 2 * publication.sourceBytes &&
-    (readProcessMemory().availableBytes ?? 0) >= 1024 ** 3;
+    hasSnapshotCacheHeadroom();
   const cacheKiB = repeatedReads ? 65536 : 16384;
   const mmapBytes = repeatedReads ? 192 * 1024 ** 2 : SNAPSHOT_MMAP_BYTES;
   database.exec(`PRAGMA cache_size = -${cacheKiB}; PRAGMA mmap_size = ${mmapBytes};`);

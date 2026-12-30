@@ -919,7 +919,7 @@ describe("createVerifiedSqliteSnapshot", () => {
     const mib = 1024 ** 2;
     const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
       availableBytes: 1024 * mib,
-      limitBytes: 4096 * mib,
+      limitBytes: Infinity,
     });
     const image = {
       sourceBytes: 512 * mib,
@@ -950,8 +950,16 @@ describe("createVerifiedSqliteSnapshot", () => {
       expect(cacheSize()).toBe(-16384);
     }
     expect(memory).toHaveBeenCalledTimes(1);
-    for (const availableBytes of [undefined, 512 * mib]) {
-      memory.mockReturnValue({ availableBytes, limitBytes: 1024 * mib });
+    memory.mockReturnValue({ availableBytes: 1024 * mib, limitBytes: 2 ** 64 });
+    configureSqliteSnapshotReadCache(reader, image);
+    expect(cacheSize()).toBe(-65536);
+    for (const sample of [
+      { availableBytes: undefined, limitBytes: Infinity },
+      { availableBytes: 512 * mib, limitBytes: Infinity },
+      { availableBytes: 4096 * mib, limitBytes: 512 * mib },
+      { availableBytes: 4096 * mib, limitBytes: 0 },
+    ]) {
+      memory.mockReturnValue(sample);
       configureSqliteSnapshotReadCache(reader, image);
       expect(cacheSize()).toBe(-16384);
     }
