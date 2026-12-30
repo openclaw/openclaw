@@ -35,6 +35,9 @@ import {
   enqueueSystemEventWithReceipt,
   peekSystemEventEntries,
 } from "../infra/system-events.js";
+import type { OpenClawPluginApi } from "../plugin-sdk/plugin-entry.js";
+import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { expectCollected } from "../test-utils/retention.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
@@ -489,55 +492,6 @@ const DEEP_RESEARCH_ACTION_SCHEMA = {
   type: "string",
   enum: ["start", "status", "result", "resume", "cancel", "capabilities"],
 };
-const DEEP_RESEARCH_JOB_ID_SCHEMA = { type: "string", minLength: 1, maxLength: 64 };
-
-function deepResearchParameters(): Record<string, unknown> {
-  return {
-    anyOf: [
-      {
-        type: "object",
-        additionalProperties: false,
-        required: ["action", "idempotencyKey", "request"],
-        properties: {
-          action: { type: "string", const: "start" },
-          idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
-          request: {
-            type: "object",
-            required: ["question"],
-            properties: {
-              question: { type: "string", minLength: 1, maxLength: 8000 },
-            },
-            additionalProperties: false,
-          },
-        },
-      },
-      {
-        type: "object",
-        additionalProperties: false,
-        required: ["action", "jobId"],
-        properties: {
-          action: {
-            anyOf: [
-              { type: "string", const: "status" },
-              { type: "string", const: "result" },
-              { type: "string", const: "resume" },
-              { type: "string", const: "cancel" },
-            ],
-          },
-          jobId: DEEP_RESEARCH_JOB_ID_SCHEMA,
-        },
-      },
-      {
-        type: "object",
-        additionalProperties: false,
-        required: ["action"],
-        properties: {
-          action: { type: "string", const: "capabilities" },
-        },
-      },
-    ],
-  };
-}
 
 describe("buildMcpToolSchema", () => {
   it("preserves own prototype-named union properties without requiring inherited names", () => {
@@ -657,62 +611,25 @@ describe("buildMcpToolSchema", () => {
     ]);
   });
 
-  it("pools compatible anyOf literal branches with deduplication, constraints, and annotations", () => {
-    const tool = makeMockTool({
-      name: "literal_anyof_pool",
-      parameters: {
-        anyOf: [
-          objectSchema({
-            mode: {
-              anyOf: [
-                { type: "string", const: "auto", minLength: 2 },
-                { type: "string", enum: ["manual", "auto"], minLength: 2 },
-              ],
-              description: "Execution mode",
-            },
-          }),
-          objectSchema({
-            mode: { type: "string", const: "hybrid", minLength: 2 },
-          }),
-        ],
-      },
-    });
-
-    expect(buildMockMcpToolSchema([tool])[0]?.inputSchema).toEqual({
-      type: "object",
-      properties: {
-        mode: {
-          type: "string",
-          enum: ["auto", "manual", "hybrid"],
-          minLength: 2,
-          description: "Execution mode",
-        },
-      },
-      required: [],
-    });
-    expect(logWarnMock).not.toHaveBeenCalled();
-  });
-
-  it("pools Deep Research action literals so every action and field survives", () => {
-    const tool = makeMockTool({
-      name: "deep_research",
-      parameters: deepResearchParameters(),
-    });
-    const inputSchema = buildMockMcpToolSchema([tool])[0]?.inputSchema;
-
-    expect(inputSchema).toMatchObject({
-      properties: {
-        action: DEEP_RESEARCH_ACTION_SCHEMA,
-        jobId: DEEP_RESEARCH_JOB_ID_SCHEMA,
-        idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
-        request: { type: "object", required: ["question"] },
-      },
-      required: ["action"],
-    });
-    expect(logWarnMock).not.toHaveBeenCalled();
-  });
-
   it.each([
+    {
+      label: "pools compatible anyOf branches with shared constraints and annotations",
+      toolName: "literal_anyof_pool",
+      existing: {
+        anyOf: [
+          { type: "string", const: "auto", minLength: 2 },
+          { type: "string", enum: ["manual", "auto"], minLength: 2 },
+        ],
+        description: "Execution mode",
+      },
+      incoming: { type: "string", const: "hybrid", minLength: 2 },
+      expectedAction: {
+        type: "string",
+        enum: ["auto", "manual", "hybrid"],
+        minLength: 2,
+        description: "Execution mode",
+      },
+    },
     {
       label: "branches with different constraints",
       toolName: "unsafe_anyof_branch_constraints",
@@ -807,60 +724,45 @@ describe("buildMcpToolSchema", () => {
       },
       incoming: { type: "string", const: "c" },
     },
-  ])("keeps $label unchanged instead of converting to enum", ({ toolName, existing, incoming }) => {
-    const existingSchema = structuredClone(existing);
+    {
+      label: "only the incoming union is collapsible",
+      toolName: "unsafe_anyof_first_input",
+      existing: {
+        anyOf: [
+          { type: "string", const: "a", pattern: "^a$" },
+          { type: "string", const: "b", pattern: "^b$" },
+        ],
+      },
+      incoming: {
+        anyOf: [
+          { type: "string", const: "c", pattern: "^[cd]$" },
+          { type: "string", const: "d", pattern: "^[cd]$" },
+        ],
+      },
+    },
+  ])("literal union safety table ($label)", ({ toolName, existing, incoming, expectedAction }) => {
     const tool = makeMockTool({
       name: toolName,
       parameters: {
         anyOf: [
           objectSchema({ action: structuredClone(existing) }),
-          objectSchema({ action: incoming }),
+          objectSchema({ action: structuredClone(incoming) }),
         ],
       },
     });
 
     expect(buildMockMcpToolSchema([tool])[0]?.inputSchema).toEqual({
       type: "object",
-      properties: { action: existingSchema },
+      properties: { action: expectedAction ?? existing },
       required: [],
     });
-    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
-      `mcp-loopback: conflicting schema definitions for "${toolName}.action", keeping the first variant`,
-    ]);
-  });
-
-  it("keeps an unsafe first anyOf input verbatim when only the incoming union is collapsible", () => {
-    const existing = {
-      anyOf: [
-        { type: "string", const: "a", pattern: "^a$" },
-        { type: "string", const: "b", pattern: "^b$" },
-      ],
-    };
-    const tool = makeMockTool({
-      name: "unsafe_anyof_first_input",
-      parameters: {
-        anyOf: [
-          objectSchema({ action: structuredClone(existing) }),
-          objectSchema({
-            action: {
-              anyOf: [
-                { type: "string", const: "c", pattern: "^c$" },
-                { type: "string", const: "d", pattern: "^d$" },
-              ],
-            },
-          }),
-        ],
-      },
-    });
-
-    expect(buildMockMcpToolSchema([tool])[0]?.inputSchema).toEqual({
-      type: "object",
-      properties: { action: existing },
-      required: [],
-    });
-    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
-      'mcp-loopback: conflicting schema definitions for "unsafe_anyof_first_input.action", keeping the first variant',
-    ]);
+    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual(
+      expectedAction
+        ? []
+        : [
+            `mcp-loopback: conflicting schema definitions for "${toolName}.action", keeping the first variant`,
+          ],
+    );
   });
 });
 
@@ -949,12 +851,30 @@ describe("mcp loopback server", () => {
     ]);
   });
 
-  it("exposes all six Deep Research actions over loopback tools/list without schema conflict warnings", async () => {
+  it("exposes all six Deep Research actions from the bundled contract over loopback tools/list", async () => {
+    const { default: deepResearchPlugin } = await loadBundledPluginFacade<{
+      default: { register: (api: OpenClawPluginApi) => void };
+    }>({ pluginId: "deep-research", artifactBasename: "index.js" });
+    const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
+    deepResearchPlugin.register(createTestPluginApi({ id: "deep-research", registerTool }));
+    const registration = registerTool.mock.calls[0]?.[0];
+    if (!registration || typeof registration !== "object" || !("create" in registration)) {
+      throw new Error("Expected bundled deep_research tool factory registration");
+    }
+    const bundledTool = registration.create({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "session-1",
+      assertInvocationCurrent: () => {},
+    });
+    if (!bundledTool || Array.isArray(bundledTool)) {
+      throw new Error("Expected a single bundled deep_research tool");
+    }
     mockScopedTools([
       makeMockTool({
-        name: "deep_research",
-        description: "Deep research",
-        parameters: deepResearchParameters(),
+        name: bundledTool.name,
+        description: bundledTool.description,
+        parameters: bundledTool.parameters,
       }),
     ]);
     const { runtime } = await startLoopbackServerForTest();
@@ -966,11 +886,16 @@ describe("mcp loopback server", () => {
     );
     const deepResearch = payload.result?.tools?.find((tool) => tool.name === "deep_research");
 
+    expect(deepResearch).toBeDefined();
     expect(deepResearch?.inputSchema).toMatchObject({
+      type: "object",
       properties: {
         action: DEEP_RESEARCH_ACTION_SCHEMA,
-        jobId: DEEP_RESEARCH_JOB_ID_SCHEMA,
+        jobId: { type: "string", minLength: 1, maxLength: 64 },
+        idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
+        request: { type: "object", required: ["question"], additionalProperties: false },
       },
+      required: ["action"],
     });
     expect(
       logWarnMock.mock.calls
