@@ -14,6 +14,7 @@ import {
   publicConfigIssueMessage,
 } from "../../logging/diagnostic-support-redaction.js";
 import { formatConcreteConfigPath } from "../../shared/dot-path.js";
+import { formatRecoveryCommand } from "../command-format.js";
 
 export function resolveUpdateOwnershipFailure(
   cause: unknown,
@@ -53,7 +54,9 @@ export function resolveUpdateOwnershipFailure(
 export function createUpdateConfigFailure(
   snapshot: ConfigFileSnapshot,
   cause?: unknown,
+  env: NodeJS.ProcessEnv = process.env,
 ): UpdatePreMutationError<"invalid-config" | "config-read-failed"> {
+  const recoveryCommand = (command: string) => formatRecoveryCommand(command, env);
   if (isConfigReadFailure(snapshot)) {
     const ownership = resolveUpdateOwnershipFailure(cause);
     if (ownership) {
@@ -62,7 +65,7 @@ export function createUpdateConfigFailure(
     const code = normalizeSupportDiagnosticErrorCode(snapshot.readError?.code ?? undefined);
     const nextAction = snapshot.readError
       ? "Check configuration file access before retrying."
-      : "Run `openclaw doctor --json` to inspect the configuration loading failure before retrying.";
+      : `Run \`${recoveryCommand("openclaw doctor --json")}\` to inspect the configuration loading failure before retrying.`;
     return new UpdatePreMutationError(
       "config-read-failed",
       `Update refused: configuration could not be read${code ? ` (${code})` : ""}. ${nextAction}`,
@@ -116,10 +119,10 @@ export function createUpdateConfigFailure(
     sourceNextAction ??
     retired?.nextAction ??
     (includeOwnedLegacyRoster
-      ? "Doctor cannot safely rewrite this include-owned legacy roster. Back up the root config, included files, and persisted state, then temporarily consolidate the original legacy config into one openclaw.json. Preserve roster order, legacy markers, environment and secret references, and configured path meanings. Run `openclaw doctor --fix` or retry the update; after repair and `openclaw config validate` succeed, split the repaired config back into includes and validate again. See https://docs.openclaw.ai/gateway/doctor/config-migrations#agent-roster-migration."
+      ? `Doctor cannot safely rewrite this include-owned legacy roster. Back up the root config, included files, and persisted state, then temporarily consolidate the original legacy config into one openclaw.json. Preserve roster order, legacy markers, environment and secret references, and configured path meanings. Run \`${recoveryCommand("openclaw doctor --fix")}\` or retry the update; after repair and \`${recoveryCommand("openclaw config validate")}\` succeed, split the repaired config back into includes and validate again. See https://docs.openclaw.ai/gateway/doctor/config-migrations#agent-roster-migration.`
       : includedLegacy
-        ? `The update migrates ${snapshot.legacyIssues.map((issue) => issue.path).join(", ")} automatically only in a single-file config, and this config uses includes. Keep these settings as they are; do not remove them, because the installed version can then change behavior (a removed disabled heartbeat falls back to the default heartbeat). Back up the root config and included files, temporarily consolidate the included files into one openclaw.json, correct any other errors listed above, and retry the update. After it succeeds and \`openclaw config validate\` passes, split the config back into includes.`
-        : "Run `openclaw doctor --fix` to repair retired or unrecognized configuration fields, then correct any remaining errors before retrying.");
+        ? `The update migrates ${snapshot.legacyIssues.map((issue) => issue.path).join(", ")} automatically only in a single-file config, and this config uses includes. Keep these settings as they are; do not remove them, because the installed version can then change behavior (a removed disabled heartbeat falls back to the default heartbeat). Back up the root config and included files, temporarily consolidate the included files into one openclaw.json, correct any other errors listed above, and retry the update. After it succeeds and \`${recoveryCommand("openclaw config validate")}\` passes, split the config back into includes.`
+        : `Run \`${recoveryCommand("openclaw doctor --fix")}\` to repair retired or unrecognized configuration fields, then correct any remaining errors before retrying.`);
   return new UpdatePreMutationError(
     "invalid-config",
     [

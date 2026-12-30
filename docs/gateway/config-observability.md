@@ -61,7 +61,7 @@ The old top-level `audit` block is rejected. Run [`openclaw doctor --fix`](/cli/
 | ---------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `level`          | `"info"`                                  | File log level.                                                                                   |
 | `file`           | `<stateDir>/logs/openclaw-YYYY-MM-DD.log` | Set it for a fixed path. See [log locations](/gateway/logging#where-logs-live).                   |
-| `maxFileBytes`   | `104857600` (100 MB)                      | Size at which the file rotates. Up to five older files are kept.                                  |
+| `maxFileBytes`   | `104857600` (100 MiB)                     | Size at which the file rotates. Up to five older files are kept.                                  |
 | `consoleLevel`   | `"info"`                                  | Console log level. `--verbose` sets it to `debug`.                                                |
 | `consoleStyle`   | `"pretty"`                                | `"pretty"` or `"json"`.                                                                           |
 | `redactPatterns` | built-in list                             | Patterns to mask in console output, log tails, and exports. Setting it replaces the default list. |

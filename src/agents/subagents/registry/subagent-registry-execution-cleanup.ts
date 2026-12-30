@@ -572,29 +572,69 @@ export function describeReadyEndedSubagentCommands(
 
 export function captureSubagentRetainedWork() {
   let hasCommand: ReturnType<typeof captureExecRequestPresence> | undefined;
-  const hasRetainedWork = (entry: SubagentRunRecord, visited = new Set<string>()): boolean => {
-    if (visited.has(entry.runId)) {
-      return false;
+  const hasDirectWork = (entry: SubagentRunRecord) =>
+    entry.execution.status !== "terminal" ||
+    !entry.execution.endedAt ||
+    isSubagentPausedByYield(entry) ||
+    Boolean(entry.requesterSettleWake) ||
+    pendingLateExecRunId(entry) !== undefined ||
+    captureSubagentEmbeddedExecution(entry) !== undefined ||
+    hasRetainedControllerExecution(entry) ||
+    (hasCommand ??= captureExecRequestPresence())({
+      runId: entry.runId,
+      sessionKey: entry.childSessionKey,
+      sessionId: entry.childSessionIdentity?.sessionId,
+      agentId: entry.childAgentId,
+    });
+  const descendantWork = new Map<string, boolean>();
+  const scanDescendants = (root: string) => {
+    const parents = new Map<string, string[]>([[root, []]]);
+    const live = new Set<string>();
+    // Reindexing can move a steered run to the end of its bucket. Preserve registration
+    // order so an earlier live run still short-circuits later, potentially large subtrees.
+    const open = (key: string) => ({
+      key,
+      rows: subagentRuns.readLookup.selectControllers(new Set([key])).values(),
+    });
+    const stack = [open(root)];
+    while (stack.length) {
+      const { key, rows } = stack.at(-1)!;
+      const row = rows.next();
+      if (row.done) {
+        stack.pop();
+        continue;
+      }
+      const child = subagentRuns.get(row.value);
+      if (!child) {
+        continue;
+      }
+      const next = child.childSessionKey;
+      if (hasDirectWork(child) || descendantWork.get(next)) {
+        live.add(key);
+        break;
+      }
+      if (descendantWork.has(next)) {
+        continue;
+      }
+      const incoming = parents.get(next);
+      if (incoming) {
+        incoming.push(key);
+      } else {
+        parents.set(next, [key]);
+        stack.push(open(next));
+      }
     }
-    visited.add(entry.runId);
-    return (
-      entry.execution.status !== "terminal" ||
-      !entry.execution.endedAt ||
-      isSubagentPausedByYield(entry) ||
-      Boolean(entry.requesterSettleWake) ||
-      pendingLateExecRunId(entry) !== undefined ||
-      captureSubagentEmbeddedExecution(entry) !== undefined ||
-      hasRetainedControllerExecution(entry) ||
-      (hasCommand ??= captureExecRequestPresence())({
-        runId: entry.runId,
-        sessionKey: entry.childSessionKey,
-        sessionId: entry.childSessionIdentity?.sessionId,
-        agentId: entry.childAgentId,
-      }) ||
-      subagentRuns.readLookup
-        .selectControllers(new Set([entry.childSessionKey]))
-        .some((id) => hasRetainedWork(subagentRuns.get(id)!, visited))
-    );
+    for (const key of live) {
+      for (const parent of parents.get(key)!) {
+        live.add(parent);
+      }
+    }
+    for (const key of parents.keys()) {
+      descendantWork.set(key, live.has(key));
+    }
+    return live.has(root);
   };
-  return (entry: SubagentRunRecord) => hasRetainedWork(entry);
+  return (entry: SubagentRunRecord) =>
+    hasDirectWork(entry) ||
+    (descendantWork.get(entry.childSessionKey) ?? scanDescendants(entry.childSessionKey));
 }

@@ -6,7 +6,7 @@ struct ChatAssistantRunGroup: Identifiable {
     enum ID: Hashable {
         case row(UUID)
         case tool(String)
-        case run(String, UUID, Int)
+        case run(String, UUID?, Int)
         case live
     }
 
@@ -39,12 +39,25 @@ struct ChatAssistantRunGroup: Identifiable {
             if case let .row(row) = self, row.startsTurn { return row.id }
             return nil
         }
+
+        fileprivate func startsRunGroup(hasInput: Bool) -> Bool {
+            switch self {
+            case .row(.delegatedActivity): false
+            case let .row(.message(message)): hasInput || !message.isNestedToolActivity
+            default: true
+            }
+        }
     }
 
     let id: ID
     let runID: String?
     var parts: [Part]
     var includesLive = false
+
+    func desktopActionGroup(for part: Part) -> Self? {
+        guard case .run(_, _?, _) = self.id, part.boundaryID == nil else { return nil }
+        return self
+    }
 
     var answerID: UUID? {
         for part in self.parts.reversed() {
@@ -97,8 +110,8 @@ struct ChatAssistantRunGroup: Identifiable {
             return ($0.startedAt ?? .infinity) < ($1.startedAt ?? .infinity)
         }) {
             if let runID = tool.runID, recordedCalls.contains("\(runID):\(tool.id)") { continue }
-            // Live yield context is never a tool row either (web chat-sessions-yield.ts:290-293).
-            if ChatToolActivityItem(live: tool).isYieldContext { continue }
+            // Live hidden calls are never a tool row either (web chat-sessions-yield.ts:290-293).
+            if ChatToolActivityItem(live: tool).isHiddenFromTranscript { continue }
             let index = tool.startedAt.flatMap { startedAt in
                 parts.firstIndex { ($0.timestamp.map { $0 > startedAt }) == true }
             } ?? parts.endIndex
@@ -119,22 +132,22 @@ struct ChatAssistantRunGroup: Identifiable {
         var boundaries: [String: UUID] = [:]
         var segments: [String: Int] = [:]
         for part in parts {
+            let runID = searchActive ? nil : part.runID
+            var joins = runID != nil && groups.last?.runID == runID
             // Overlapping runs retain their own input even after another turn
             // begins. Metadata-free inputs never establish guessed ownership.
             if case let .row(.message(message)) = part, part.boundaryID != nil,
-               let runID = message.workRunID
+               let owner = message.workRunID
             {
-                boundaries[runID] = message.id
+                joins = joins && boundaries[owner] == message.id
+                boundaries[owner] = message.id
             }
-            let runID = searchActive ? nil : part.runID
-            if let runID, let boundary = boundaries[runID] {
-                if groups.last?.runID == runID {
-                    groups[groups.count - 1].parts.append(part)
-                } else {
-                    let segment = segments[runID, default: 0]
-                    segments[runID] = segment + 1
-                    groups.append(Self(id: .run(runID, boundary, segment), runID: runID, parts: [part]))
-                }
+            if joins {
+                groups[groups.count - 1].parts.append(part)
+            } else if let runID, part.startsRunGroup(hasInput: boundaries[runID] != nil) {
+                let segment = segments[runID, default: 0]
+                segments[runID] = segment + 1
+                groups.append(Self(id: .run(runID, boundaries[runID], segment), runID: runID, parts: [part]))
             } else {
                 let id: ID = switch part {
                 case let .row(row): .row(row.id)
@@ -145,7 +158,10 @@ struct ChatAssistantRunGroup: Identifiable {
         }
         if hasLiveContent {
             // Unknown ownership must never make unrelated runs look like one reply.
-            if !searchActive, let liveRunID, let boundary = boundaries[liveRunID] {
+            if !searchActive, let liveRunID,
+               boundaries[liveRunID] != nil || groups.last?.runID == liveRunID
+            {
+                let boundary = boundaries[liveRunID]
                 // A waiting follow-up must not move the current stream into
                 // a new frame. Reuse its latest segment for the same input.
                 if let index = groups.lastIndex(where: { group in
@@ -188,9 +204,9 @@ extension ChatTranscriptRow {
     fileprivate var assistantRunID: String? {
         switch self {
         case let .message(message):
-            guard !self.startsTurn,
-                  message.isNestedToolActivity ||
-                  ["assistant", "tool", "toolresult", "tool_result"].contains(message.role.lowercased())
+            let role = message.role.lowercased()
+            guard !self.startsTurn || (role == "assistant" && !message.isForwardedTurnBoundary),
+                  message.isNestedToolActivity || ["assistant", "tool", "toolresult", "tool_result"].contains(role)
             else { return nil }
             return message.workRunID
         case let .completedWork(work):

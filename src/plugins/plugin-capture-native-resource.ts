@@ -18,6 +18,7 @@ import type {
 import { isPluginSourceAcquisitionError } from "./plugin-instance-error.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 import {
+  assertPluginCapturesRetiredInDirectory,
   createPluginNativeCaptureRoot,
   createPluginSourceCaptureRoot,
 } from "./plugin-source-capture-directory.js";
@@ -45,6 +46,10 @@ export function createNativeWorkerResource(
 ): NativeWorkerResourceOwner {
   // SAFETY: Only the paired capture owner constructs this private resource input.
   const config = input as PluginCaptureResourceInput;
+  if (config.role === "check-retirement") {
+    assertPluginCapturesRetiredInDirectory(config.directory);
+    return { close: async () => port.close() };
+  }
   let domain = domains.get(config.owner);
   if (config.role === "owner") {
     if (domain) {

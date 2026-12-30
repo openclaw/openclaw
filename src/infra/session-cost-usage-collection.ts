@@ -152,7 +152,9 @@ export function createUsageArchiveIndex(
 type UsageCostSqliteFile = UsageCostTranscriptFile & { kind: "sqlite" };
 type UsageCostTranscriptSource = UsageCostJsonlSource | UsageCostSqliteFile;
 
-function usageCostTranscriptSourceFile(source: UsageCostTranscriptSource): UsageCostTranscriptFile {
+export function usageCostTranscriptSourceFile(
+  source: UsageCostTranscriptSource,
+): UsageCostTranscriptFile {
   if (source.kind === "sqlite") {
     return source;
   }

@@ -21,7 +21,7 @@ import type {
   ContextNoticeProps,
   getContextNoticeViewModel,
 } from "./chat-composer-context-model.ts";
-import { ContextCompactButton } from "./chat-context-compact.tsx";
+import { ContextCompactButton, createContextCompactRequest } from "./chat-context-compact.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 const ChatContextBreakdown = lazy(() => import("./chat-context-breakdown.tsx"), {
@@ -108,6 +108,7 @@ export function ChatComposerContextPanel(
     open: boolean;
   },
 ) {
+  const compactRequest = createContextCompactRequest(() => props.onCompact);
   const showCosts = () => !props.currentGroup && !props.hasSubscription;
   const usageHref = () => `${normalizeBasePath(props.providerUsage?.basePath ?? "")}/usage`;
   const formatStat = (value: number | null) =>
@@ -271,7 +272,7 @@ export function ChatComposerContextPanel(
             </button>
           </Show>
           <ContextCompactButton
-            onCompact={props.onCompact}
+            request={compactRequest}
             compactionStatus={props.compactionStatus}
             runActive={props.runActive}
             connected={props.connected !== false}
@@ -284,7 +285,7 @@ export function ChatComposerContextPanel(
     </>
   );
   return (
-    <section class="context-usage__popover" aria-label={t("chat.composer.contextUsage.title")}>
+    <>
       <Show when={props.model}>
         {(context) => (
           <>
@@ -337,6 +338,6 @@ export function ChatComposerContextPanel(
           {t("chat.composer.contextUsage.quotaAccountUnknown")}
         </p>
       </Show>
-    </section>
+    </>
   );
 }

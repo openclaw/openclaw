@@ -59,12 +59,6 @@ function readSelectionRefusal(
   if (!admission.admitted) {
     return admission.reason;
   }
-  if (first.retirementRequested) {
-    return "retirement-requested";
-  }
-  if (first.phase !== "waiting") {
-    return `input-${first.phase}`;
-  }
   if (first.injection) {
     return "injection-pending";
   }
@@ -286,6 +280,7 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
     retireSessionControllerInput(first);
     return;
   }
+  mailbox.stalled = false;
   if (selection.prepareDelivery) {
     void prepareSessionControllerMailboxSelection(mailbox, selection);
   } else {
@@ -447,6 +442,9 @@ function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): voi
       ),
     );
     mailbox.timer.unref?.();
+    return;
+  }
+  if (mailbox.replyTakeovers?.size) {
     return;
   }
   if (mailbox.owner.mailbox === mailbox) {

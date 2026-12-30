@@ -27,7 +27,7 @@ scenario:
     config:
       conversationKind: direct
       conversationId: 15550000001@s.whatsapp.net
-      senderId: 15550000002@s.whatsapp.net
+      senderId: 15550000001@s.whatsapp.net
       mentionPrefix: ""
       expectReply: true
       markerPrefix: WHATSAPP_QA_DM_OPEN

@@ -289,9 +289,9 @@ internal class WearSendAttemptTracker(
   }
 }
 
-// Validation and a missing captured Gateway reject this invocation before admission. Neither disproves an earlier uncertain send.
+// Validation, a missing captured Gateway and an unreachable phone reject this invocation before admission. None disproves an earlier uncertain send.
 internal val WearProxyException.definitelyRejectedSend: Boolean
-  get() = code == "invalid_request" || code == "INVALID_REQUEST" || code == "gateway_changed"
+  get() = notSent || code == "invalid_request" || code == "INVALID_REQUEST" || code == "gateway_changed"
 
 internal val WearProxyException.cancelledInput: Boolean
   get() = code == "chat-input-cancelled"

@@ -72,6 +72,41 @@ describe("openclaw path CLI", () => {
     });
   });
 
+  it("refuses dotted JSONL insertions but edits quoted plus keys", async () => {
+    const { filePath } = fileFixture("events.jsonl");
+    const options = { file: filePath, json: true };
+    const before = '{"+status":"keep"}\n';
+    writeFileSync(filePath, before);
+    const denied = createTestRuntime();
+    await pathSetCommand("oc://events.jsonl/L1.+status", "changed", options, denied);
+    expect(JSON.parse(stdoutText(denied))).toMatchObject({ ok: false, reason: "not-writable" });
+    expect(readFileSync(filePath, "utf8")).toBe(before);
+
+    const literal = createTestRuntime();
+    await pathSetCommand('oc://events.jsonl/L1."+status"', "changed", options, literal);
+    expect(literal.exitCode).toBe(0);
+    expect(readFileSync(filePath, "utf8")).toBe('{"+status":"changed"}\n');
+  });
+
+  it("reads and edits fields dotted onto a JSONL line selector", async () => {
+    const { filePath } = fileFixture("events.jsonl");
+    const options = { file: filePath, json: true };
+    const before = '{"job":{"id":1}}\n{"job":{"id":2},"job.id":3}\n';
+    writeFileSync(filePath, before);
+    const address = "oc://events.jsonl/$last.job/id";
+    const read = createTestRuntime();
+    await pathResolveCommand(address, options, read);
+    expect(JSON.parse(stdoutText(read)).match).toMatchObject({ line: 2, valueText: "2" });
+
+    const write = createTestRuntime();
+    await pathSetCommand(address, "7", options, write);
+    expect(write.exitCode).toBe(0);
+    expect(readFileSync(filePath, "utf8")).toBe(before.replace('"id":2', '"id":7'));
+    const literal = createTestRuntime();
+    await pathResolveCommand('oc://events.jsonl/L2."job.id"', options, literal);
+    expect(JSON.parse(stdoutText(literal)).match).toMatchObject({ valueText: "3" });
+  });
+
   it.each(["jsonc", "jsonl", "yaml"])(
     "keeps quoted special and escaped keys literal in %s CLI reads, writes, and find",
     async (kind) => {
@@ -674,7 +709,9 @@ describe("openclaw path CLI", () => {
         ],
         ["title: # Keep this note\n  !!int 42", "title: # Keep this note\n  new"],
         ["title: # Keep this note\n- old", "title: # Keep this note\n  new"],
-      ])("keeps comments before a frontmatter value in %s", async (input, expected) => {
+        ["title: |  # Keep this note\n  old", "title: new  # Keep this note"],
+        ["title: >- # Keep\n  old\n  # part of the value", "title: new # Keep"],
+      ])("keeps comments on a frontmatter field in %s", async (input, expected) => {
         const { workspaceDir, filePath } = fileFixture("note.md");
         const document = (field: string) =>
           ["---", field, "keep: yes", "---", "Body"].join("\n").replaceAll("\n", ending);

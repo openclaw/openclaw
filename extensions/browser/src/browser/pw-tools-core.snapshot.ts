@@ -51,6 +51,7 @@ import {
 } from "./pw-tools-core.interactions.navigation.js";
 import { runPageEmulationTransition, setViewportSizeOnPage } from "./pw-tools-core.state.js";
 import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
+import type { AssignSnapshotRef } from "./snapshot-refs.js";
 export { snapshotRoleViaPlaywright } from "./pw-role-snapshot-capture.js";
 
 type StoredSnapshotRef = RoleRefs[string] & { backendDOMNodeId?: number };
@@ -169,6 +170,7 @@ export async function snapshotAriaViaPlaywright(opts: {
   timeoutMs?: number;
   signal?: AbortSignal;
   ssrfPolicy?: SsrFPolicy;
+  assignRef?: AssignSnapshotRef;
 }): Promise<{ nodes: AriaSnapshotNode[] }> {
   const limit = resolveIntegerOption(opts.limit, 500, { min: 1, max: 2000 });
   const page = await prepareSnapshotPageViaPlaywright({
@@ -196,7 +198,7 @@ export async function snapshotAriaViaPlaywright(opts: {
         },
       });
       assertCurrent();
-      const formatted = formatAriaSnapshot(nodes, limit);
+      const formatted = formatAriaSnapshot(nodes, limit, opts.assignRef);
       await storeSnapshotRefsViaPlaywright({
         cdpUrl: opts.cdpUrl,
         cdpPolicy: opts.cdpPolicy,

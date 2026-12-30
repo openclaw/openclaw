@@ -39,6 +39,7 @@ const emptyEvidence = {
   routeSentMediaUrls: [],
   useGlobalSentTextEvidenceFallback: false,
   useGlobalSentMediaUrlEvidenceFallback: false,
+  allMediaDelivered: true,
 };
 
 const bundled = vi.hoisted(() => ({ telegram: undefined as unknown }));
@@ -130,6 +131,15 @@ describe("filterMessagingToolReplyPayload completion", () => {
       delivered: true,
     },
     {
+      name: "a complete retry with a file after a partly failed send",
+      targets: [
+        { text: "Report", mediaUrls: [file], ...partial },
+        { text: "Report", mediaUrls: [file] },
+      ],
+      payload: { text: "Report", mediaUrls: [file] },
+      delivered: true,
+    },
+    {
       name: "an unrelated partly failed send",
       targets: [{ text: "Working", ...partial }, { text: "Done." }],
       payload: { text: "Done." },
@@ -189,6 +199,10 @@ describe("resolveMessagingToolPayloadDedupe route matching", () => {
     expect(matchesRoute({ provider })).toBe(true);
   });
 
+  it("does not match a partly delivered send", () => {
+    expect(matchesRoute({ partialDelivery: true })).toBe(false);
+  });
+
   it("does not match when route accounts differ", () => {
     expect(matchesRoute({ accountId: "personal" }, { accountId: "work" })).toBe(false);
   });
@@ -216,6 +230,7 @@ describe("resolveMessagingToolPayloadDedupe route matching", () => {
       matchingRoute: true,
       routeSentTexts: ["sent text"],
       routeSentMediaUrls: ["file:///tmp/sent.png"],
+      allMediaDelivered: false,
     });
   });
 

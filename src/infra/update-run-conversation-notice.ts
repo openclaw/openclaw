@@ -1,3 +1,4 @@
+import { LAUNCHER_NODE_RECOVERY, LAUNCHER_NODE_UNAVAILABLE } from "../shared/update-outcome.js";
 import { normalizeUpdateChannel } from "./update-channels.js";
 import {
   FAILED_PHASE_DESCRIPTIONS,
@@ -49,6 +50,8 @@ export function renderUpdateRequestRefusal(reason: string): string {
   switch (reason) {
     case "external-supervisor-update-required":
       return "The update didn’t start. Use the service that manages this Gateway to update OpenClaw and restart the Gateway.";
+    case LAUNCHER_NODE_UNAVAILABLE:
+      return LAUNCHER_NODE_RECOVERY;
     case "restart-unavailable":
       return "The Gateway can’t restart itself. Ask its operator to stop it, run `openclaw update` on the Gateway host, and start it again.";
     case "container-image-install":
@@ -138,7 +141,9 @@ export function renderUpdateRunConversationOutcome(
       ? repair
         ? `OpenClaw completed the repair${version ? ` for ${version}` : ""}.`
         : `OpenClaw updated${version ? ` to ${version}` : ""}.`
-      : (CONVERSATION_SKIPPED.get(run.reason ?? "") ?? CONVERSATION_NOT_UPDATED);
+      : run.reason === "downgrade-confirmation-required" && run.origin?.nextAction
+        ? `${CONVERSATION_NOT_UPDATED} ${run.origin.nextAction}`
+        : (CONVERSATION_SKIPPED.get(run.reason ?? "") ?? CONVERSATION_NOT_UPDATED);
   if (run.status === "skipped" && run.reason === "managed-service-handoff-unavailable") {
     // Render only the supported update command shape, never prose or arbitrary shell arguments.
     const command = /^openclaw update(?: --channel ([a-z-]+))?$/u.exec(manualCommand ?? "");
@@ -191,6 +196,7 @@ function isUpdateRunConversationOutcome(text: string): boolean {
     CONVERSATION_SUCCESS.test(outcome) ||
     [...CONVERSATION_SKIPPED.values()].includes(outcome) ||
     outcome === CONVERSATION_NOT_UPDATED ||
+    /^OpenClaw wasn’t updated\. [\w.+-]+ is older than /u.test(outcome) ||
     outcome === "A previous update still holds this installation." ||
     (!partial &&
       (outcome === CONVERSATION_ABANDONED ||

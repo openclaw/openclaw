@@ -160,3 +160,49 @@ it("does not share a declared plan between different runs", async () => {
   ).rejects.toThrow(/"action":"plan"/);
   expect(callGatewayMock).not.toHaveBeenCalled();
 });
+
+it("names the missing slotId for a planId without slotId and keeps the slot usable", async () => {
+  const tool = createTestCronTool({ requireCreationPlan: true });
+  const job = structuredClone(brief);
+  const plan = readAutomationCreationEvent(
+    (await tool.execute("plan", { action: "plan", names: [job.name] })).details,
+  );
+  if (!plan) {
+    throw new Error("missing plan");
+  }
+  await expect(
+    tool.execute("mixed", { action: "add", planId: plan.planId, position: 1, job }),
+  ).rejects.toThrow(/slotId is required with planId\. Retry with position alone, or with both/);
+  await expect(
+    tool.execute("slot-only", { action: "add", slotId: "1", position: 1, job }),
+  ).rejects.toThrow(/planId is required with slotId\. Retry with position alone, or with both/);
+  expect(callGatewayMock).not.toHaveBeenCalled();
+  callGatewayMock.mockResolvedValueOnce({ ...job, enabled: true, id: "saved" });
+  expect((await tool.execute("fixed", { action: "add", position: 1, job })).details).toMatchObject({
+    automationCreation: { slotId: "1", status: "created", jobId: "saved" },
+  });
+});
+
+it("asks for both IDs when a position alone would not bind a slot", async () => {
+  const tool = createTestCronTool();
+  const job = structuredClone(brief);
+  const plan = readAutomationCreationEvent(
+    (await tool.execute("plan", { action: "plan", names: ["First", job.name] })).details,
+  );
+  if (!plan) {
+    throw new Error("missing plan");
+  }
+  await expect(
+    tool.execute("plan-only", { action: "add", planId: plan.planId, position: 2, job }),
+  ).rejects.toThrow(/slotId is required with planId\. Retry with both planId and slotId\./);
+  await expect(
+    tool.execute("slot-only", { action: "add", slotId: "2", position: 2, job }),
+  ).rejects.toThrow(/planId is required with slotId\. Retry with both planId and slotId\./);
+  expect(callGatewayMock).not.toHaveBeenCalled();
+  callGatewayMock.mockResolvedValueOnce({ ...job, enabled: true, id: "saved" });
+  expect(
+    (await tool.execute("fixed", { action: "add", planId: plan.planId, slotId: "2", job })).details,
+  ).toMatchObject({
+    automationCreation: { slotId: "2", status: "created", jobId: "saved" },
+  });
+});

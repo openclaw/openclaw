@@ -106,10 +106,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   workspaceMemoryPath?: string;
   projectMemoryBudget?: ProjectMemoryBudget;
   hasBaselineTools: () => boolean;
-  applyPromptBuildToolsAllow: (
-    toolsAllow: string[] | undefined,
-    pruneForDecision?: boolean,
-  ) => string[];
+  applyPromptBuildToolsAllow: (toolsAllow: string[] | undefined) => string[];
   registerSystemPromptTransform?: (
     transform: (prompt: string) => string,
     options: { replacesBase: boolean },
@@ -195,16 +192,20 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     activeAbortSignal,
   );
   assertHostActive?.();
-  const hasAuthorizedHooks = input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx);
+  const hookRunner = input.hookRunner;
+  const toolAuthorityFingerprint =
+    !preserveExactPrompt && hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx)
+      ? attempt.toolAuthorityFingerprint?.trim()
+      : undefined;
   const hasPendingActionInstructions = Boolean(
-    input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx, "required-actions") ||
+    hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx, "required-actions") ||
     hookResult?.hasPendingNonPromptBuildContext ||
     input.orphanRepair?.messageEntry,
   );
 
   const effectiveToolsAllow = hookResult?.toolsAllow;
   const skipDecisionPrefilter =
-    preserveExactPrompt ||
+    !toolAuthorityFingerprint ||
     !assertHostActive ||
     !activeAbortSignal ||
     attempt.supportsTurnScopedToolRestrictions !== true ||
@@ -216,10 +217,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     effectiveToolsAllow !== undefined ||
     hasPendingActionInstructions ||
     !input.hasBaselineTools();
-  let decisionPrefilter: DecisionPrefilterResult = {
-    shouldPruneTools: false,
-    status: "skipped",
-  };
+  let decisionPrefilter: DecisionPrefilterResult = "skipped";
   if (!skipDecisionPrefilter && assertHostActive && activeAbortSignal) {
     decisionPrefilter = await evaluateAttemptDecisionToolPrefilter({
       config: readConfig(),
@@ -242,28 +240,19 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   }
   activeAbortSignal?.throwIfAborted();
   assertHostActive?.();
-  logDecisionToolPrefilter({ effect: decisionPrefilter.status });
-  const callableToolNames = input.applyPromptBuildToolsAllow(
-    effectiveToolsAllow,
-    decisionPrefilter.shouldPruneTools,
-  );
+  logDecisionToolPrefilter({ effect: decisionPrefilter });
+  const callableToolNames = input.applyPromptBuildToolsAllow(effectiveToolsAllow);
   if (input.prepareSystemPrompt) {
     const preparedSystemPrompt = await input.prepareSystemPrompt(systemPromptText);
     if (preparedSystemPrompt !== systemPromptText) {
       setSystemPrompt(preparedSystemPrompt);
     }
   }
-  const hookRunner = input.hookRunner;
-  if (
-    !preserveExactPrompt &&
-    hasAuthorizedHooks &&
-    attempt.toolAuthorityFingerprint &&
-    assertHostActive
-  ) {
+  if (toolAuthorityFingerprint && assertHostActive) {
     await beforePrompt?.();
   }
   const authorizedHookResult =
-    preserveExactPrompt || !hookRunner || !attempt.toolAuthorityFingerprint || !assertHostActive
+    !hookRunner || !toolAuthorityFingerprint || !assertHostActive
       ? undefined
       : await hookRunner.runAuthorizedPromptBuild(
           {
@@ -280,9 +269,10 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
               : input.workspaceMemoryPath,
           },
           {
-            toolAuthorityFingerprint: attempt.toolAuthorityFingerprint,
-            activeToolNames: callableToolNames,
-            pluginToolRoutes: hasAuthorizedHooks ? input.getPluginToolRoutes?.() : undefined,
+            toolAuthorityFingerprint,
+            activeToolNames: decisionPrefilter === "text-only" ? [] : callableToolNames,
+            pluginToolRoutes:
+              decisionPrefilter === "text-only" ? undefined : input.getPluginToolRoutes?.(),
             assertHostActive,
             projectMemoryBudget,
           },

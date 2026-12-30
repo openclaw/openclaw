@@ -46,7 +46,7 @@ import {
 import { markWhatsAppVisibleDeliveryError } from "../util.js";
 import { resolveWebMonitorConfigSnapshot } from "./config.js";
 import { formatGroupMembers } from "./group-members.js";
-import type { GroupHistoryEntry } from "./inbound-context.js";
+import { renderGroupHistoryBody, type GroupHistoryEntry } from "./inbound-context.js";
 import type {
   ChannelReplyOnModelSelected,
   WhatsAppDispatchPipeline,
@@ -69,6 +69,8 @@ import {
   type ReplyPayload,
   type resolveAgentRoute,
 } from "./runtime-api.js";
+
+const UNKNOWN_FORWARDER_LABEL = "unknown sender";
 
 type VisibleReplyTarget = Partial<WhatsAppReplyContext>;
 
@@ -205,7 +207,7 @@ export async function prepareWhatsAppInboundContext(params: {
       ? buildInboundHistoryFromEntries({
           entries: (params.groupHistory ?? []).map((entry) => ({
             sender: entry.sender,
-            body: entry.body,
+            body: renderGroupHistoryBody(entry),
             timestamp: entry.timestamp,
             messageId: entry.id,
             media: entry.media,
@@ -242,7 +244,6 @@ export async function prepareWhatsAppInboundContext(params: {
       ? { authorized: params.command.authorized }
       : undefined;
   const quotedContact = params.visibleReplyTo?.contact;
-  const currentContext = params.msg.payload.channelStructuredContext;
   const isSelf = params.msg.platform.fromMe === true;
   const senderName = normalizeOptionalString(params.sender.name);
   const conversationLabel =
@@ -256,20 +257,21 @@ export async function prepareWhatsAppInboundContext(params: {
             id: params.visibleReplyTo.id,
             body: params.visibleReplyTo.body,
             sender: params.visibleReplyTo.sender?.label ?? undefined,
+            structuredContext: quotedContact
+              ? [
+                  {
+                    label: "WhatsApp contact",
+                    source: "whatsapp",
+                    type: quotedContact.kind,
+                    payload: quotedContact,
+                  },
+                ]
+              : undefined,
           }
         : undefined,
+      forwarded: params.msg.forwarded ? { from: UNKNOWN_FORWARDER_LABEL } : undefined,
       groupSystemPrompt: params.groupSystemPrompt,
-      channelStructuredContext: quotedContact
-        ? [
-            ...(currentContext ?? []),
-            {
-              label: "Quoted WhatsApp contact",
-              source: "whatsapp",
-              type: quotedContact.kind,
-              payload: quotedContact,
-            },
-          ]
-        : currentContext,
+      channelStructuredContext: params.msg.payload.channelStructuredContext,
     },
     media,
     messageId: eventId,
@@ -313,6 +315,7 @@ export async function prepareWhatsAppInboundContext(params: {
     access: mentions || commands ? { mentions, commands } : undefined,
     command: params.command,
     extra: {
+      CommandInterpretationSuppressed: params.msg.forwarded,
       Transcript: params.transcript,
       GroupSubject: params.msg.group?.subject ?? undefined,
       GroupMembers: formatGroupMembers({

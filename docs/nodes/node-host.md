@@ -105,7 +105,7 @@ openclaw node restart
 
 `openclaw --profile <name> node install` runs a separate service: `ai.openclaw.node.<name>` on macOS, `openclaw-node-<name>.service` on Linux, or `OpenClaw Node (<name>)` on Windows. Use the same `--profile` for its other commands.
 
-`npx openclaw node install` and `npx openclaw connect <join-url> --service` install the release into `<state-dir>/npm`, so the service survives npm cache cleanup. To update or repair it, use the same profile and state directory (`OPENCLAW_STATE_DIR`):
+`npx openclaw node install` and `npx openclaw connect <join-url> --service` install the release into `<state-dir>/npm`, so the service survives npm cache cleanup. To update or repair it, use the same profile, `OPENCLAW_HOME`, and `OPENCLAW_STATE_DIR`:
 
 ```bash
 npx -y openclaw@latest node install --force

@@ -151,6 +151,7 @@ export type EmbeddedAgentRunMeta = {
   terminalReply?: AgentRunTerminalReplySnapshot;
   terminalReplyExpectation?: ReplyExpectation;
   suppressErrorNotice?: boolean;
+  workspaceConflictNotice?: string;
   yielded?: boolean;
   yieldAcknowledgment?: string;
   continuationPending?: true;
@@ -186,6 +187,8 @@ export type EmbeddedAgentRunMeta = {
     attempts?: TraceAttempt[];
     fallbackUsed?: boolean;
     runner?: "embedded" | "cli";
+    /** CLI backend that ran the turn; unlike the winner, it survives a failed terminal. */
+    cliBackendId?: string;
     providerPolicyRetry?: {
       category: "cyber";
       provider: string;

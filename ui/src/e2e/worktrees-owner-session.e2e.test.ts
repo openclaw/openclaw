@@ -46,7 +46,9 @@ suite.define(() => {
       const request = await gateway.waitForRequest("worktrees.sessionOwners");
       expect(request.params).toEqual({ keys: [ownerKey] });
       const facts = page.locator("#worktree-facts-worktree-release");
-      expect(await facts.locator(".session-row__fact").nth(1).textContent()).toBe("lobster");
+      expect(
+        await facts.locator('.session-row__fact[title="/synthetic/lobster"]').textContent(),
+      ).toBe("lobster");
       const existing = facts.getByRole("link", { name: "Session", exact: true });
       await existing.waitFor({ state: "visible" });
       expect(await existing.getAttribute("title")).toBeNull();

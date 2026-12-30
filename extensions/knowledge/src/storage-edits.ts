@@ -627,6 +627,11 @@ export class StorageEdits extends StoragePublication {
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
+    if ("set" in input && input.set.projects?.length && !input.set.triggers?.length) {
+      throw new Error(
+        "Project keys only limit trigger phrases. Add at least one trigger, or this summary is never recalled automatically.",
+      );
+    }
     const prepared = await this.real.run(access, async (vault) => {
       const snapshot = new PublicationFiles(this.config.root).snapshot(scope),
         data = await vault.scan();

@@ -786,6 +786,7 @@ export function prepareProjectedSessionList(params: {
   const personalPinRank = createPersonalSessionPinRank(personalPins, now);
   const entriesSorted =
     ignoreSharedPins || personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt";
+  const readRun = prepared.readPartitions ? presentation.activeCandidate : presentation.active;
   const filters: SessionListFilterParams = {
     ...prepared,
     deviceFilter: params.deviceFilter,
@@ -871,9 +872,7 @@ export function prepareProjectedSessionList(params: {
       const reply = facts ? facts.transcriptAssistantMessage : row?.lastAssistantMessage;
       return reply && reply !== "unknown" ? { key: target.key, ...reply } : undefined;
     },
-    projectActiveRun: projectRun
-      ? (key) => presentation.active(prepared.getTarget(key)!)!
-      : undefined,
+    projectActiveRun: projectRun ? (key) => readRun(prepared.getTarget(key)!)! : undefined,
     entryFilter:
       !disclose && opts.hasBoard === undefined && !opts.activeOnly
         ? undefined
@@ -938,7 +937,8 @@ export async function listProjectedSessions(params: {
     opts.searchTitlesOnly === true &&
     opts.hasBoard === undefined &&
     !opts.boardFace;
-  const metadataOnly = archiveTitles || (!search && opts.hasBoard === undefined);
+  const metadataOnly =
+    archiveTitles || ((!search || /^agent:/i.test(search)) && opts.hasBoard === undefined);
   const selectionPreparation = {
     metadataOnly,
     prepareArchivedFacts: archiveTitles,

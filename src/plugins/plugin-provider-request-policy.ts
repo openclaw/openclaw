@@ -19,6 +19,7 @@ export function normalizeManifestProviderRequestProvider(
     typeof supportsStreamingUsage === "boolean" ? { supportsStreamingUsage } : undefined;
   const providerRequest = {
     ...(family ? { family } : {}),
+    ...(value.appliesToUsage === true ? { appliesToUsage: true } : {}),
     ...(compatibilityFamily ? { compatibilityFamily } : {}),
     ...(isRecord(value.modelParamsSchema) ? { modelParamsSchema: value.modelParamsSchema } : {}),
     ...(openAICompletions ? { openAICompletions } : {}),

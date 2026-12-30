@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { advancePastPointerSendGuard } from "./chat-run-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI Stop response ownership" });
@@ -11,6 +12,9 @@ const scenarios = ["current", "replacement", "button", "command"] as const;
 async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[number]) {
   const saveWarning = scenario === "button" || scenario === "command";
   const sessionKey = "agent:main:main";
+  if (scenario !== "command") {
+    await page.clock.install();
+  }
   const gateway = await installMockGateway(page, { sessionKey });
   const emitReply = (runId: string, state: "delta" | "aborted", text: string) =>
     gateway.emitGatewayEvent("chat", {
@@ -41,6 +45,7 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
     await composer.fill("/stop");
     await composer.press("Enter");
   } else {
+    await advancePastPointerSendGuard(page);
     await stop.click();
   }
   const abort = await gateway.waitForRequest("sessions.abort");

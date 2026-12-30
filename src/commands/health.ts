@@ -413,7 +413,9 @@ export async function healthCommand(
     }
     const heartbeatParts = displayAgents.map((agent) => {
       const everyMs = agent.heartbeat?.everyMs;
-      const label = everyMs ? formatExactDuration(everyMs, "unknown", true) : "disabled";
+      const label = everyMs
+        ? formatExactDuration(everyMs, "unknown", true)
+        : agent.heartbeat?.every || "disabled";
       return `${label} (${agent.agentId})`;
     });
     if (heartbeatParts.length > 0) {

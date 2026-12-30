@@ -460,6 +460,7 @@ function* createOpenClawToolsSteps(
   const inventoryScan = options?.toolBindings?.knowledge_conversation_scan;
   const compactList = options?.toolBindings?.knowledge_conversation_compact;
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
+  const historySkipWindow = options?.toolBindings?.knowledge_conversation_skip_window;
   const recoveryExhausted = options?.toolBindings?.knowledge_conversation_exhausted;
   const recoverBoundary = options?.toolBindings?.knowledge_conversation_recover_boundary;
   const sessionLookupToolOptions = {
@@ -704,8 +705,25 @@ function* createOpenClawToolsSteps(
     }),
     createSessionsHistoryTool({
       ...sessionLookupToolOptions,
+      modelContextWindowTokens: options?.modelContextWindowTokens,
+      getToolResultMaxBytes: options?.getToolResultMaxBytes,
+      adaptiveRead: sessionReadAgentOnly && options?.toolBindings?.knowledge_adaptive_read === true,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
+            historySkipWindow:
+              typeof historySkipWindow === "function"
+                ? (key: string) => {
+                    const value = historySkipWindow(key);
+                    return value &&
+                      typeof value === "object" &&
+                      "after" in value &&
+                      "through" in value &&
+                      typeof value.after === "number" &&
+                      typeof value.through === "number"
+                      ? { after: value.after, through: value.through }
+                      : undefined;
+                  }
+                : undefined,
             recoveryExhausted:
               typeof recoveryExhausted === "function"
                 ? (key: string, offset: number) => recoveryExhausted(key, offset)

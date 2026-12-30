@@ -502,6 +502,7 @@ export function createSessionsSpawnTool(
                 delegatedToolDenyFloor: opts?.delegatedToolDenyFloor,
                 requesterToolDenylist: opts?.requesterToolDenylist,
                 readDelegationConfig: opts?.readDelegationConfig,
+                readInheritedToolPolicyScope: opts?.readInheritedToolPolicyScope,
               }
             : {}),
           inheritedToolPolicySource: opts?.inheritedToolPolicySource,

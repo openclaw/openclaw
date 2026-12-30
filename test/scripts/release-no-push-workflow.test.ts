@@ -467,6 +467,30 @@ describe("release validation no-push transport", () => {
     ).toBeUndefined();
   });
 
+  it("reuses repo E2E objects only for the same trusted repository and commit", () => {
+    const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml");
+    for (const name of ["build", "test"]) {
+      const build = job(repo, name);
+      const local = step(build, "Materialize trusted artifact harness");
+      const remote = step(build, "Checkout trusted artifact harness");
+      expect(local.env?.HARNESS_PATHS).toBe(remote.with?.["sparse-checkout"]);
+      for (const [repository, ref, reuse] of [
+        ["openclaw/openclaw", "abc", true],
+        ["openclaw/openclaw", "def", false],
+        ["other/openclaw", "abc", false],
+      ] as const) {
+        const context = {
+          eventName: "workflow_dispatch" as const,
+          repository,
+          runAttempt: 1,
+          inputs: { ref, workflow_sha: "abc", workflow_repository: "openclaw/openclaw" },
+        };
+        expect(evaluateWorkflowCondition(local.if ?? "true", context)).toBe(reuse);
+        expect(evaluateWorkflowCondition(remote.if ?? "true", context)).toBe(!reuse);
+      }
+    }
+  });
+
   it("uploads only public repo E2E timeout diagnostics after failure", () => {
     const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml");
     const test = job(repo, "test");
@@ -537,6 +561,7 @@ describe("release validation no-push transport", () => {
     [true, true],
     [true, false],
     [false, true],
+    [false, false],
   ])(
     "routes Gateway capacity without changing runtime routing (hosted=%s, gatewayHosted=%s)",
     (hosted, gatewayHosted) => {
@@ -550,17 +575,34 @@ describe("release validation no-push transport", () => {
         ["validate_repo_e2e_gateway", hosted && gatewayHosted],
         ["validate_repo_e2e_runtime", hosted],
       ] as const) {
-        const expression = String(job(live, pipeline).with?.use_github_hosted_runners);
+        const caller = job(live, pipeline).with;
+        const expression = String(caller?.use_github_hosted_runners);
         const resolved = runInNewContext(expression.slice(3, -2), { inputs });
         expect(resolved).toBe(expected);
         for (const phase of ["build", "test"]) {
           const runner = job(repo, phase)["runs-on"]!;
-          expect(
+          const select = (backend: string, runtime: string, group = "") =>
             runInNewContext(
               runner.slice(3, -2),
-              runnerSandbox({ inputs: { use_github_hosted_runners: resolved } }),
-            ),
-          ).toBe(expected ? "ubuntu-24.04" : "blacksmith-8vcpu-ubuntu-2404");
+              runnerSandbox({
+                inputs: {
+                  build_profile: caller?.build_profile,
+                  runner_group: group,
+                  test_runtime: runtime,
+                  use_github_hosted_runners: resolved,
+                },
+                vars: { OPENCLAW_CI_RUNNER_BACKEND: backend },
+              }),
+            );
+          expect(select("blacksmith", "node")).toBe(
+            expected ? "ubuntu-24.04" : "blacksmith-8vcpu-ubuntu-2404",
+          );
+          for (const runtime of ["node", "bun"]) {
+            const smaller = pipeline === "validate_repo_e2e_gateway" && runtime === "node";
+            const labels = expected ? "ubuntu-24.04" : smaller ? "boat-large" : "boat-xlarge";
+            expect(select("boat", runtime)).toBe(labels);
+            expect(select("boat", runtime, "release")).toEqual({ group: "release", labels });
+          }
         }
       }
     },
@@ -1678,10 +1720,32 @@ describe("release validation no-push transport", () => {
       EXPECTED_PACKAGE_VERSION:
         "${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_version || '' }}",
     });
-    const targetedRun = step(
-      job(workflow, "validate_docker_lanes"),
-      "Run targeted Docker E2E lanes",
-    );
+    const targeted = job(workflow, "validate_docker_lanes");
+    const checkout = step(targeted, "Checkout trusted release harness");
+    for (const [repository, sha, reuse] of [
+      ["openclaw/openclaw", "a", true],
+      ["openclaw/openclaw", "b", false],
+      ["other/openclaw", "a", false],
+    ] as const) {
+      const context = {
+        repository,
+        eventName: "workflow_dispatch" as const,
+        runAttempt: 1,
+        additionalNeeds: {
+          validate_selected_ref: {
+            outputs: {
+              workflow_repository: "openclaw/openclaw",
+              workflow_sha: "a",
+              selected_sha: sha,
+            },
+          },
+        },
+      };
+      expect(evaluateWorkflowCondition(checkout.if ?? "true", context)).toBe(!reuse);
+      const local = step(targeted, "Materialize trusted release harness");
+      expect(evaluateWorkflowCondition(local.if ?? "true", context)).toBe(reuse);
+    }
+    const targetedRun = step(targeted, "Run targeted Docker E2E lanes");
     expect(targetedRun.env).toMatchObject({
       ARTIFACT_SUFFIX: "${{ steps.plan.outputs.artifact_suffix }}",
       INCLUDE_RELEASE_PATH_SUITES: "${{ inputs.include_release_path_suites }}",
@@ -1831,6 +1895,11 @@ describe("release validation no-push transport", () => {
           consumer.steps?.indexOf(download) ?? -1,
         );
         const loadArtifact = step(consumer, `Verify and load ${label} image artifact`);
+        if (docker) {
+          for (const imageStep of [binding, download, loadArtifact]) {
+            expect(imageStep.if).toContain("steps.plan.outputs.needs_e2e_image == '1'");
+          }
+        }
         expect(loadArtifact.env).toMatchObject(
           outputRefs(owner, {
             ARCHIVE_SHA256: "image_archive_sha256",

@@ -162,7 +162,7 @@ export async function downloadModel(
 ): Promise<void> {
   if (model.source.kind !== "hub") {
     throw new Error(
-      `${model.id} requires a local export. Use the plugin's export-gliclass-instruct.py helper.`,
+      `${model.id} requires a local export. Run the plugin's export-gliclass-instruct.mjs helper with Node.js.`,
     );
   }
   const destination = path.join(root, model.id);

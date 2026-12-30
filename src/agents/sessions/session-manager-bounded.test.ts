@@ -1,9 +1,9 @@
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { keepSqliteWorkersWarm } from "../../../test/setup-removed-databases.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -12,6 +12,7 @@ import {
   readSessionTranscriptVisibleMessageDeltaCore,
   readSessionTranscriptWatermark,
   readTranscriptRawDelta,
+  rewindSessionToMessage,
   SessionTranscriptProjectionUnavailableError,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
@@ -26,6 +27,7 @@ import {
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
+import { useAgentDatabaseDirectories } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -35,11 +37,14 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { repairRejectedThinkingReplayInSessionManager } from "../embedded-agent-runner/thinking-replay-repair.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import * as reloads from "./session-manager-reload.js";
+import type { SessionEntry } from "./session-manager-types.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import {
   withSessionManagerWrite,
   withSessionManagerWriteAssertion,
@@ -48,6 +53,7 @@ import { SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
 
 const { uuidQueue } = vi.hoisted(() => ({ uuidQueue: [] as string[] }));
+keepSqliteWorkersWarm();
 
 vi.mock("node:crypto", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:crypto")>();
@@ -59,15 +65,7 @@ vi.mock("node:crypto", async (importOriginal) => {
   };
 });
 
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(async () => {
-    for (const dir of tempDirs.dirs) {
-      await closeOpenClawAgentDatabasesAsync(dir);
-      closeOpenClawAgentDatabasesForTest(dir);
-    }
-    cleanup();
-  }),
-);
+const tempDirs = useAgentDatabaseDirectories();
 
 async function createSessionScope(sessionId: string, filename = "sessions.json") {
   const dir = tempDirs.make("openclaw-session-manager-");
@@ -83,7 +81,12 @@ async function createSessionScope(sessionId: string, filename = "sessions.json")
         agentId: scope.agentId,
         path: resolveSessionTranscriptDatabasePath(scope),
       }),
-    appendText: (eventId: string, role: "user" | "assistant", content: string, parentId?: string) =>
+    appendText: (
+      eventId: string,
+      role: "user" | "assistant",
+      content: string,
+      parentId?: string | null,
+    ) =>
       appendTranscriptMessage(scope, {
         cwd: dir,
         eventId,
@@ -616,6 +619,218 @@ it("rejects bounded cleanup across opaque hydration-boundary rows", async () => 
   ).toThrow("Bounded transcript cleanup cannot cross the hydrated removal window");
 });
 
+it("trims a bounded reply when the row before the window is a pending result", async () => {
+  const { dir, scope, openWindow } = await createSessionScope("bounded-pending-result");
+  const seed = SessionManager.open(scope, dir);
+  const user = await seed.appendMessageAsync(makeUserMessage("Continue", 1));
+  const result = await seed.appendMessageAsync(
+    Object.assign(buildAssistantMessage("Finding"), {
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    }),
+  );
+  await seed.appendMessageAsync(buildAssistantMessage("remove"));
+  await reconcile(scope);
+
+  expect(
+    await openWindow(1).removeTrailingEntriesAsync(
+      (entry) => entry.type === "message" && entry.message.role === "assistant",
+      { [keepPendingResults]: true },
+    ),
+  ).toBe(1);
+  const reopened = SessionManager.open(scope, dir);
+  expect(reopened.getBranch().map((entry) => entry.id)).toEqual([user, result]);
+  expect(reopened.getLeafId()).toBe(result);
+});
+
+it.each(
+  (["behind", "between"] as const).flatMap((older) =>
+    (["sync", "async", "keep results"] as const).map((mode) => ({ older, mode })),
+  ),
+)(
+  "refuses a bounded trim with an unloaded matching reply $older the pending result ($mode)",
+  async ({ older, mode }) => {
+    const { dir, scope, openWindow } = await createSessionScope(`gap-${older}-${mode}`);
+    const seed = SessionManager.open(scope, dir);
+    const names = new Map<string, string>();
+    const add = async (name: string, message: Parameters<typeof seed.appendMessageAsync>[0]) =>
+      names.set((await seed.appendMessageAsync(message))!, name);
+    const pending = () =>
+      Object.assign(buildAssistantMessage("Finding"), {
+        provider: "openclaw",
+        model: "automation-result",
+        excludeFromContext: true as const,
+        openclawModelPlacement: "pending" as const,
+      });
+    await add("user", makeUserMessage("Continue", 1));
+    if (older === "behind") {
+      await add("older", buildAssistantMessage("remove first"));
+      await add("result", pending());
+    } else {
+      await add("result", pending());
+      await add("older", buildAssistantMessage("remove first"));
+    }
+    await add("newer", buildAssistantMessage("remove last"));
+    await reconcile(scope);
+    const manager = openWindow(1);
+    const loaded = manager.getBranch().map((entry) => names.get(entry.id) ?? entry.type);
+    const matches = (entry: SessionEntry) =>
+      entry.type === "message" && entry.message.role === "assistant";
+    const outcome = await (async () =>
+      mode === "sync"
+        ? manager.removeTrailingEntries(matches)
+        : await manager.removeTrailingEntriesAsync(
+            matches,
+            mode === "keep results" ? { [keepPendingResults]: true } : undefined,
+          ))().catch((error: unknown) => String(error));
+    const stored = SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => names.get(entry.id) ?? entry.type);
+    expect({ loaded, outcome, stored }).toEqual({
+      loaded: ["result", "newer"],
+      outcome: "RangeError: Bounded transcript cleanup cannot cross the hydrated removal window",
+      stored: [
+        "user",
+        ...(older === "behind" ? ["older", "result"] : ["result", "older"]),
+        "newer",
+      ],
+    });
+  },
+);
+
+it.each(["sync", "async", "keep results"] as const)(
+  "never drops a pending result before an unloaded question ($0)",
+  async (mode) => {
+    const { dir, scope, openWindow } = await createSessionScope(`question-gap-${mode}`);
+    const seed = SessionManager.open(scope, dir);
+    const ids = [
+      await seed.appendMessageAsync(makeUserMessage("First", 1)),
+      await seed.appendMessageAsync(buildAssistantMessage("Reply")),
+      await seed.appendMessageAsync(
+        Object.assign(buildAssistantMessage("Finding"), {
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true as const,
+          openclawModelPlacement: "pending" as const,
+        }),
+      ),
+      await seed.appendMessageAsync(makeUserMessage("Second", 2)),
+      await seed.appendMessageAsync(buildAssistantMessage("remove")),
+    ];
+    await reconcile(scope);
+    const manager = openWindow(1);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([ids[2], ids[4]]);
+    const matches = (entry: SessionEntry) =>
+      entry.type === "message" && entry.message.role === "assistant";
+    const outcome = await (async () =>
+      mode === "sync"
+        ? manager.removeTrailingEntries(matches)
+        : await manager.removeTrailingEntriesAsync(
+            matches,
+            mode === "keep results" ? { [keepPendingResults]: true } : undefined,
+          ))().catch((error: unknown) => String(error));
+    const stored = SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => entry.id);
+    expect({ outcome, stored }).toEqual(
+      mode === "keep results"
+        ? { outcome: 1, stored: ids.slice(0, 4) }
+        : {
+            outcome:
+              "RangeError: Bounded transcript cleanup cannot cross the hydrated removal window",
+            stored: ids,
+          },
+    );
+  },
+);
+
+it.each([
+  { gap: "reply", mode: "sync" },
+  { gap: "reply", mode: "async" },
+  { gap: "reply", mode: "keep results" },
+  { gap: "question", mode: "keep results" },
+] as const)(
+  "checks for an unloaded $gap after the pending result when a model setting is loaded ($mode)",
+  async ({ gap, mode }) => {
+    const { dir, scope, openWindow } = await createSessionScope(
+      `setting-${gap}-${mode.replace(" ", "-")}`,
+    );
+    const seed = SessionManager.open(scope, dir);
+    const ids = [
+      await seed.appendModelChange("openai", "gpt-test"),
+      await seed.appendMessageAsync(makeUserMessage("First", 1)),
+      await seed.appendMessageAsync(
+        Object.assign(buildAssistantMessage("Finding"), {
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true as const,
+          openclawModelPlacement: "pending" as const,
+        }),
+      ),
+      await seed.appendMessageAsync(
+        gap === "reply" ? buildAssistantMessage("older") : makeUserMessage("Second", 2),
+      ),
+      await seed.appendMessageAsync(buildAssistantMessage("newer")),
+    ];
+    await reconcile(scope);
+    const manager = openWindow(1);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([ids[0], ids[2], ids[4]]);
+    const matches = (entry: SessionEntry) =>
+      entry.type === "message" && entry.message.role === "assistant";
+    const outcome = await (async () =>
+      mode === "sync"
+        ? manager.removeTrailingEntries(matches)
+        : await manager.removeTrailingEntriesAsync(
+            matches,
+            mode === "keep results" ? { [keepPendingResults]: true } : undefined,
+          ))().catch((error: unknown) => String(error));
+    const stored = SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => entry.id);
+    expect({ outcome, stored }).toEqual(
+      gap === "question"
+        ? { outcome: 1, stored: ids.slice(0, 4) }
+        : {
+            outcome:
+              "RangeError: Bounded transcript cleanup cannot cross the hydrated removal window",
+            stored: ids,
+          },
+    );
+  },
+);
+
+it.each(
+  (["reply", "result"] as const).flatMap((matched) =>
+    (["sync", "async"] as const).map((mode) => ({ matched, mode })),
+  ),
+)("follows a plugin filter that matches only the $matched ($mode)", async ({ matched, mode }) => {
+  const { dir, scope } = await createSessionScope(`plugin-filter-${matched}-${mode}`);
+  const manager = SessionManager.open(scope, dir);
+  const user = await manager.appendMessageAsync(makeUserMessage("Continue", 1));
+  const reply = await manager.appendMessageAsync(buildAssistantMessage("Reply"));
+  const result = await manager.appendMessageAsync(
+    Object.assign(buildAssistantMessage("Finding"), {
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    }),
+  );
+  const matches = (entry: SessionEntry) => entry.id === (matched === "reply" ? reply : result);
+  const removed =
+    mode === "sync"
+      ? manager.removeTrailingEntries(matches)
+      : await manager.removeTrailingEntriesAsync(matches);
+  expect(removed).toBe(matched === "reply" ? 0 : 1);
+  expect(
+    SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => entry.id),
+  ).toEqual(matched === "reply" ? [user, reply, result] : [user, reply]);
+});
+
 it("ignores inactive matching rows before the bounded active cleanup window", async () => {
   const { dir, scope, openWindow, appendText } = await createSessionScope(
     "bounded-inactive-boundary",
@@ -792,6 +1007,76 @@ it.each([
   expect(manager.removeTrailingEntries((entry) => entry.id === removableId)).toBe(1);
   await reconcile(scope);
   expect(() => openWindow(4)).not.toThrow();
+});
+
+it.each(["a revised answer", "rejected thinking"])(
+  "keeps a large chat readable after %s",
+  async (cause) => {
+    const { dir, scope, openDatabase } = await createSessionScope("large-go-back");
+    const manager = await SessionManager.openAsync(scope, dir);
+    const question = await manager.appendMessageAsync(
+      makeUserMessage("x".repeat(SYNC_REBUILD_MAX_BYTES + 1), 1),
+    );
+    assert(question);
+    await manager.appendMessageAsync({
+      ...buildAssistantMessage("answer"),
+      content: [
+        { type: "thinking", thinking: "private", thinkingSignature: "sig_bad" },
+        { type: "text", text: "answer" },
+      ],
+    });
+    if (cause === "rejected thinking") {
+      expect(
+        await repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+      ).toEqual({ repaired: true });
+    } else {
+      await manager.appendLeafControlAsync({ targetId: question, appendParentId: question });
+    }
+
+    expect(
+      openDatabase()
+        .db.prepare(
+          "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+        )
+        .get(scope.sessionId),
+    ).toEqual({ needs_rebuild: 0, leaf_event_id: manager.getLeafId() });
+    const context = readSessionTranscriptBoundedActiveContextCore(scope, {
+      maxBytes: 2 * SYNC_REBUILD_MAX_BYTES,
+      maxEvents: 4,
+    });
+    expect(
+      context.events.flatMap((event) => {
+        const { message } = event as { message?: { role: string; content: unknown } };
+        return message?.role === "assistant" ? [message.content] : [];
+      }),
+    ).toEqual(cause === "rejected thinking" ? [[{ type: "text", text: "answer" }]] : []);
+    expect(context.activeLeafEntryId).toBe(manager.getLeafId());
+  },
+);
+
+it("rewinds a large chat that began with a captured reply without a rebuild", async () => {
+  const { scope, openDatabase, appendText } = await createSessionScope("captured-reply-first");
+  await appendTranscriptEvent(scope, {
+    type: "custom",
+    id: "captured",
+    appendMode: "side",
+    customType: "openclaw.conversation-turn-reply",
+  });
+  await appendText("question", "user", "x".repeat(SYNC_REBUILD_MAX_BYTES + 1));
+  await appendText("answer", "assistant", "kept answer");
+  await appendText("next", "user", "rewound question");
+  await reconcile(scope);
+
+  expect(await rewindSessionToMessage({ ...scope, entryId: "next" })).toMatchObject({
+    status: "created",
+  });
+  expect(
+    openDatabase()
+      .db.prepare(
+        "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+      )
+      .get(scope.sessionId),
+  ).toEqual({ needs_rebuild: 0, leaf_event_id: "answer" });
 });
 
 it("preserves inactive siblings when the bounded active branch fits its limits", async () => {

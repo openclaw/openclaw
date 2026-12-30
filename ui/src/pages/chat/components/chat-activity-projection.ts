@@ -51,6 +51,7 @@ import {
   resolveFileLinkOwnerOptions,
   type NativeMessageGroupOptions,
 } from "./chat-message-group-options.ts";
+import { createTranscriptMemo } from "./chat-transcript-memo.ts";
 
 function activityEntryGroupKey(
   group: MessageGroupData,
@@ -506,16 +507,19 @@ export function segmentActivityGroup<State extends ActivityStructure>(
   return result;
 }
 
-export function* activityDisclosureCalls(
-  items: readonly SystemEventRenderItem[],
+const disclosureCalls = createTranscriptMemo<readonly (readonly [string, readonly string[]])[]>();
+
+/** The calls each activity disclosure of one item can answer to, in display order. */
+export function activityDisclosureCalls(
+  item: SystemEventRenderItem,
   bubbleMode = false,
   inlineCommands = false,
-  previousCalls?: ReadonlySet<string>,
-): Iterable<readonly [string, string]> {
-  for (const item of items) {
+): readonly (readonly [string, readonly string[]])[] {
+  return disclosureCalls(item, [bubbleMode, inlineCommands], () => {
     if (item.kind === "agent-run-frame") {
-      yield* activityDisclosureCalls(item.parts, bubbleMode, inlineCommands, previousCalls);
-      continue;
+      return item.parts.flatMap((part) =>
+        activityDisclosureCalls(part, bubbleMode, inlineCommands),
+      );
     }
     const activityGroups =
       item.kind === "activity-run"
@@ -523,19 +527,18 @@ export function* activityDisclosureCalls(
         : (item.kind === "work-group" ? item.groups : item.kind === "group" ? [item] : [])
             .filter((group) => isActivityMessageGroup(group, bubbleMode))
             .map((group) => [group]);
-    for (const groups of activityGroups) {
+    return activityGroups.flatMap((groups) => {
       const options = { showReasoning: false, bubbleMode };
       const state = collectActivityGroup(groups, options);
       if (!state) {
-        continue;
+        return [];
       }
-      for (const segment of segmentActivityGroup(groups, options, state, inlineCommands)) {
+      return segmentActivityGroup(groups, options, state, inlineCommands).flatMap((segment) => {
         if (segment.standalone && !segment.lifecycle) {
-          continue;
+          return [];
         }
         const kind = segment.lifecycle ? "lifecycle" : "activity";
-        let selectedCall: string | undefined;
-        for (const entry of segment.entries) {
+        const calls = segment.entries.flatMap((entry) => {
           const operation = entry.operation?.group ?? entry.message?.operations[0];
           const card =
             segment.key === state.firstGroup.key
@@ -547,19 +550,10 @@ export function* activityDisclosureCalls(
             : prepared?.toolCallId
               ? state.activityKeys.get(prepared)
               : undefined;
-          if (identity) {
-            const call = `${kind}:${identity}`;
-            selectedCall ??= call;
-            if (!previousCalls?.size || previousCalls.has(call)) {
-              selectedCall = call;
-              break;
-            }
-          }
-        }
-        if (selectedCall) {
-          yield [`${kind}:${segment.key}`, selectedCall];
-        }
-      }
-    }
-  }
+          return identity ? [`${kind}:${identity}`] : [];
+        });
+        return calls.length ? [[`${kind}:${segment.key}`, calls] as const] : [];
+      });
+    });
+  });
 }

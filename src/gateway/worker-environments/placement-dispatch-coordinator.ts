@@ -15,11 +15,33 @@ import type {
 import { ensureWorkerSessionPlacement } from "./session-placement-lifecycle.js";
 
 function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
-  run: (report: (placement: WorkerDispatchPlacement) => void) => Promise<T>,
+  run: (
+    report: (placement: WorkerDispatchPlacement) => void,
+    setupSignal: AbortSignal,
+  ) => Promise<T>,
   onTransition?: (placement: WorkerDispatchPlacement) => void,
 ) {
   let current: WorkerPlacementReclaimSource | undefined;
   let completed: WorkerPlacementReclaimSource | undefined;
+  const setup = new AbortController();
+  const queuedRemovals: { environmentId: string; reason: Error; authorize?: () => void }[] = [];
+  const cancelQueuedSetup = () => {
+    if (current?.state !== "syncing") {
+      return;
+    }
+    for (const { environmentId, reason, authorize } of queuedRemovals) {
+      if (environmentId !== current.environmentId) {
+        continue;
+      }
+      try {
+        authorize?.();
+      } catch {
+        continue;
+      }
+      setup.abort(reason);
+      return;
+    }
+  };
   const record = (placement: WorkerDispatchPlacement) => {
     current = {
       state: placement.state,
@@ -32,10 +54,19 @@ function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
   return {
     currentPlacement: () => current,
     completedPlacement: () => completed,
+    cancelSetup: (environmentId: string, reason: Error, authorize?: () => void) => {
+      if (current?.state === "syncing") {
+        authorize?.();
+        setup.abort(reason);
+      } else {
+        queuedRemovals.push({ environmentId, reason, authorize });
+      }
+    },
     operation: run((placement) => {
       record(placement);
+      cancelQueuedSetup();
       onTransition?.({ ...placement });
-    }).then((placement) => {
+    }, setup.signal).then((placement) => {
       if (placement) {
         record(placement);
         completed = current;
@@ -66,6 +97,7 @@ export function coordinateWorkerPlacementDispatch(
     >,
   ): ReturnType<typeof ensureWorkerSessionPlacement>;
   isPlacementOperationInFlight(sessionId: string): boolean;
+  cancelEnvironmentSetup(environmentId: string, authorize?: () => void): void;
   getPendingDeviceDispatchCount(deviceId: string, excludeSessionId?: string): number;
   waitForInitialPlacement(
     this: void,
@@ -254,6 +286,19 @@ export function coordinateWorkerPlacementDispatch(
       });
     },
     isPlacementOperationInFlight: (sessionId) => operationsInFlight.has(sessionId),
+    cancelEnvironmentSetup(environmentId, authorize) {
+      for (const operations of operationsInFlight.values()) {
+        for (const operation of operations) {
+          if (operation.currentPlacement()?.environmentId === environmentId) {
+            operation.cancelSetup(
+              environmentId,
+              new Error("Worker setup ended because its environment was removed. Start it again."),
+              authorize,
+            );
+          }
+        }
+      }
+    },
     getPendingDeviceDispatchCount(deviceId, excludeSessionId) {
       let count = 0;
       for (const [sessionId, operations] of operationsInFlight) {
@@ -305,13 +350,13 @@ export function coordinateWorkerPlacementDispatch(
         );
       }
       const tracked = trackPlacementOperation(
-        (report) =>
+        (report, setupSignal) =>
           runAfterStops(
             request,
             (current, signal) =>
               service.dispatch(request, report, current, signal, awaitRequestedHandoff),
             authorize,
-            callerSignal,
+            callerSignal ? AbortSignal.any([callerSignal, setupSignal]) : setupSignal,
           ),
         onTransition,
       );
@@ -330,10 +375,20 @@ export function coordinateWorkerPlacementDispatch(
           sessionIds.add(sessionId);
         }
       }
+      const refused = createDeferredCore<never>();
+      void refused.promise.catch(() => undefined);
+      coordinator.cancelEnvironmentSetup(environmentId, () => {
+        try {
+          authorize?.();
+        } catch (error) {
+          refused.reject(error);
+          throw error;
+        }
+      });
       const admission = reserveSessions([...sessionIds]);
       return await admission.hold(
         (async () => {
-          await admission.ready;
+          await Promise.race([admission.ready, refused.promise]);
           return await service.forceDestroyEnvironment(environmentId, onCleanupError, authorize);
         })(),
       );
@@ -349,11 +404,12 @@ export function coordinateWorkerPlacementDispatch(
         return await joinOperation(inFlight.operation, authorize);
       }
       const tracked = trackPlacementOperation(
-        (report) =>
+        (report, setupSignal) =>
           runAfterStops(
             request,
             (current, signal) => service.move(request, report, current, signal),
             authorize,
+            setupSignal,
           ),
         onTransition,
       );

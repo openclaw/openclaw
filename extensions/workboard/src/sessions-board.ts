@@ -163,18 +163,34 @@ function createOwner(
   context: ParametersOfStart,
   isCurrent: () => boolean,
 ): Owner {
-  const readiness = params.store.repairSessionPlacements().then((repaired) => {
-    if (repaired.placements) {
-      context.logger.info(`Sessions board removed ${repaired.placements} non-operator placements.`);
+  let readiness: Promise<void> | undefined;
+  const ensureReady = () => {
+    if (readiness) {
+      return readiness;
     }
-    if (repaired.boards) {
-      context.logger.info(`Sessions board updated default rules on ${repaired.boards} boards.`);
-    }
-  });
-  void readiness.catch((error: unknown) => {
-    context.serviceHealth?.reportFailure(error);
-    context.logger.error(`Sessions board initialization failed: ${String(error)}`);
-  });
+    readiness = params.store.repairSessionPlacements().then((repaired) => {
+      if (repaired.placements) {
+        context.logger.info(
+          `Sessions board removed ${repaired.placements} non-operator placements.`,
+        );
+      }
+      if (repaired.boards) {
+        context.logger.info(`Sessions board updated default rules on ${repaired.boards} boards.`);
+      }
+      if (isCurrent()) {
+        context.serviceHealth?.clearFailure();
+      }
+    });
+    void readiness.catch((error: unknown) => {
+      readiness = undefined;
+      if (isCurrent()) {
+        context.serviceHealth?.reportFailure(error);
+        context.logger.error(`Sessions board initialization failed: ${String(error)}`);
+      }
+    });
+    return readiness;
+  };
+  void ensureReady();
   const lastKnown = new Map<string, CachedFacts>();
   const projections = new Map<string, PreparedProjection>();
   const boards = new Map<string, Promise<WorkboardSessionsBoard>>();
@@ -381,7 +397,7 @@ function createOwner(
     caller?: CallerAuthority,
   ): Promise<WorkboardSessionsBoardRead> => {
     const assertReadCurrent = interactiveAuthority(caller);
-    await readiness;
+    await ensureReady();
     assertReadCurrent();
     hasRead = true;
     if (revision !== params.store.sessionsRevision) {
@@ -531,11 +547,11 @@ function createOwner(
     cancel,
     async stop() {
       cancel();
-      await readiness.catch(() => {});
+      await readiness?.catch(() => {});
     },
     async update(id, patch, caller) {
       const assertWriteCurrent = interactiveAuthority(caller);
-      await readiness;
+      await ensureReady();
       assertWriteCurrent();
       let referenceEdits: SessionReferenceEdits | undefined;
       if (

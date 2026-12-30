@@ -49,7 +49,16 @@ async function openPicker(scopes: readonly string[] = ["operator.write", "operat
   const request = vi.fn(async () => ({}));
   const { params } = pickerParams(true);
   const context = {
-    gateway: { snapshot: { client: { request }, hello: { auth: { role: "operator", scopes } } } },
+    gateway: {
+      snapshot: {
+        phase: "connected",
+        client: { request },
+        hello: {
+          auth: { role: "operator", scopes },
+          features: { methods: ["sessions.create", "chat.send"] },
+        },
+      },
+    },
   } as unknown as NonNullable<typeof params.context>;
   mountSolid(() =>
     createComponent(WhereChip, {
@@ -139,6 +148,21 @@ it.each([
   expect([...card.querySelectorAll("code")].map((code) => code.textContent)).toEqual(
     canUpdate ? [] : ["openclaw node stop", "openclaw update", "openclaw node start"],
   );
+});
+
+it.each([
+  ["offers a chat about a failed update to an admin", ["operator.admin"], 1],
+  ["offers no chat to someone who cannot start one", ["operator.write", "operator.pairing"], 0],
+] as const)("%s", async (_, scopes, count) => {
+  const { card, report } = await openPicker(scopes);
+  const investigate = () =>
+    [...card.querySelectorAll("button")].filter(
+      (button) => button.textContent === "Investigate in a chat",
+    );
+  expect(investigate()).toHaveLength(0);
+  report("failed", {}, "npm error EACCES");
+  await expect.poll(() => card.textContent).toContain("npm error EACCES");
+  expect(investigate()).toHaveLength(count);
 });
 
 it("limits a long error to four lines and keeps its full text scrollable", async () => {

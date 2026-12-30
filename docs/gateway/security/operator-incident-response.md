@@ -22,6 +22,7 @@ sidebarTitle: "Incident response"
 2. Rotate remote client secrets (`gateway.remote.token` / `.password`) on any machine that can call the Gateway.
 3. Rotate provider/API credentials (WhatsApp, Slack, and Discord credentials, model API keys, and stored secrets).
 4. Once the Gateway is running with the new credential, review [`openclaw devices list`](/cli/devices) and [`openclaw nodes list`](/cli/nodes#status). Paired CLI and node tokens keep working after a rotation. Browser tokens created with the old secret are revoked. Remove unrecognized devices with [`openclaw devices remove <deviceId>`](/cli/devices). To revoke only a node role, use [`openclaw nodes remove --node <id>`](/cli/nodes#pairing). Use [`openclaw devices clear --yes`](/cli/devices) only to remove all pairings, including trusted ones.
+5. [Stop running work](/gateway/security/network-exposure#stop-running-work) you don't recognize. Changing the secret does not end it.
 
 ### Audit
 

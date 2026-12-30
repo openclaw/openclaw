@@ -424,8 +424,12 @@ function renderGeneratedHashedArgPatternSubject(argv: string[]): string {
 
 function normalizeGrantCwd(cwd: string, platform?: string | null): string {
   const effectivePlatform = normalizeLowercaseStringOrEmpty(platform ?? process.platform);
-  const pathApi = effectivePlatform.startsWith("win") ? path.win32 : path.posix;
-  return pathApi.normalize(cwd).replaceAll("\\", "/");
+  if (effectivePlatform.startsWith("win")) {
+    return path.win32.normalize(cwd).replaceAll("\\", "/");
+  }
+  // POSIX backslashes are literal. Older grants folded them to slashes, so the
+  // literal path may need reapproval and the slash spelling can still match.
+  return path.posix.normalize(cwd);
 }
 
 export function buildCwdBoundHashedArgPattern(

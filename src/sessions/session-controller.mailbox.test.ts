@@ -1,13 +1,19 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import {
   createQueueTestRun,
   rejectQueuePreparation,
 } from "../auto-reply/reply/queue.test-helpers.js";
 import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { reserveSteerCandidate, enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
-import { admitFollowupRunLifecycle } from "../auto-reply/reply/queue/lifecycle.js";
+import {
+  admitFollowupRunLifecycle,
+  completeFollowupRunLifecycle,
+} from "../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { FollowupRunDeferredError, type FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
@@ -26,6 +32,7 @@ import {
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
   reserveSessionControllerSource,
+  attachSessionControllerInputOperation,
   bindSessionControllerSource,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -39,6 +46,7 @@ import {
   beginSessionControllerSourceInjection,
   claimSessionControllerTask,
   tryClaimSessionControllerTask,
+  wakeSessionControllerMailboxes,
 } from "./session-controller.mailbox.js";
 import { createReplyOperation } from "./session-controller.operation.js";
 import {
@@ -367,6 +375,52 @@ describe("controller mailbox scheduling", () => {
       release();
       await person.done;
       expect(order).toEqual(["result", "person"]);
+    });
+
+    it("holds a queued message until the chat has its awaited result", async () => {
+      const active = activeOperation("running-turn");
+      let awaiting = true;
+      const ran: string[] = [];
+      const queued = source("queued message");
+      const settings = { mode: "followup" as const, debounceMs: 0 };
+      enqueueFollowupRun(key, queued, settings, "none", async (run) => {
+        ran.push(run.prompt);
+      });
+      const person = queued.controllerInput!;
+      person.fromPerson = true;
+      person.chatAwaitsResult = () => awaiting;
+      ownedInputs.push(person);
+      const result = queueTask(ran, "result");
+      active.complete();
+      await result.done;
+      person.mailbox.wake();
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(ran).toEqual(["result"]);
+      awaiting = false;
+      person.mailbox.wake();
+      await vi.waitFor(() => expect(ran).toEqual(["result", "queued message"]));
+    });
+
+    it("wakes every agent's chat that shares a name", () => {
+      const wakes = ["main", "work"].map((agentId) => {
+        const input = reserveSessionControllerSource("global", {
+          policy: { mode: "followup" },
+          target: captureSessionTarget({
+            storeScope: `store-${agentId}`,
+            sessionKey: "global",
+            incarnation: `session-${agentId}`,
+            agentId,
+          }),
+        });
+        ownedInputs.push(input);
+        return vi.spyOn(input.mailbox, "wake");
+      });
+      wakeSessionControllerMailboxes("global");
+      for (const wake of wakes) {
+        expect(wake).toHaveBeenCalled();
+      }
     });
 
     it("lets results behind a held one run while people keep writing", async () => {
@@ -1146,6 +1200,8 @@ describe("committed source withdrawal", () => {
     expect(input.withdrawalHolds).toBe(0);
     expect(hold.commit(reason)).toBe(false);
     expect(cancel).toHaveBeenCalledExactlyOnceWith(reason);
+    const bind = () => bindSessionControllerSource(input, source("late preparation"));
+    await expect(Promise.resolve().then(bind)).rejects.toBe(reason);
   });
 
   it("commits after revocation and retirement without touching a same-ID successor", async () => {
@@ -1244,6 +1300,61 @@ it("releases a settled mailbox claim and tool authority while the reply operatio
 });
 
 describe("exact source cancellation authority", () => {
+  it.for(["owner", "joining owner", "different reset", "failure", "cleanup", "stop"] as const)(
+    "only treats the adopting operation’s own reset as expected cleanup (%s)",
+    async (kind) => {
+      const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+      const run = source("waiting result");
+      const reason = createAgentRunDirectAbortError(kind === "stop" ? "user-stop" : "reset");
+      const expected = kind === "owner" || kind === "joining owner";
+      const separate =
+        kind === "stop"
+          ? reason
+          : kind === "different reset"
+            ? createAgentRunDirectAbortError("reset")
+            : new Error("independent failure");
+      const failure = expected || kind === "cleanup" ? reason : separate;
+      const claim = await claimSessionControllerTask(input, () => {});
+      const operation = activeOperation("reset-adoption", {
+        mailboxClaim: claim,
+        upstreamAbortSignal: claim.abortController.signal,
+      });
+      const settled = vi.fn(() => {
+        if (kind === "cleanup") {
+          throw separate;
+        }
+      });
+      run.turnAdoptionLifecycle = {
+        async onAdopted() {
+          operation.abort(reason);
+          if (kind !== "owner") {
+            completeFollowupRunLifecycle(run);
+          }
+          expect(settled).not.toHaveBeenCalled();
+          throw failure;
+        },
+        onSettled: settled,
+      };
+      bindSessionControllerSource(input, run);
+      attachSessionControllerInputOperation(run, operation);
+      try {
+        await expect(admitFollowupRunLifecycle(run)).rejects.toBe(failure);
+        expect(operation.abortSignal.reason).toBe(reason);
+      } finally {
+        operation.complete();
+        releaseSessionControllerClaim(claim);
+      }
+      const final = captureSessionControllerSourceSettlement(input);
+      if (expected) {
+        await expect(final).resolves.toBeUndefined();
+        await expect(claim.settlement.promise).resolves.toBeUndefined();
+      } else {
+        await expect(final).rejects.toBe(separate);
+        await expect(claim.settlement.promise).rejects.toMatchObject({ errors: [separate] });
+      }
+      expect(settled).toHaveBeenCalledOnce();
+    },
+  );
   it.each([
     ["restart", () => createAgentRunRestartAbortError()],
     ["timeout", () => new DOMException("execution deadline", "TimeoutError")],
