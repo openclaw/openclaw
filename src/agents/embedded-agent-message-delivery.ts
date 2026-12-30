@@ -26,6 +26,7 @@ import {
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
   NON_DELIVERY_IDS,
+  PLUGIN_SIGNALS,
   pluginEnvelopeHas,
   visitPluginEnvelope,
 } from "./embedded-agent-message-envelope.js";

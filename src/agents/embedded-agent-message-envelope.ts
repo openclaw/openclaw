@@ -54,7 +54,7 @@ export function visitPluginEnvelope(
   return PLUGIN_ENVELOPE_KEYS.some((key) => visitPluginEnvelope(value[key], predicate, depth + 1));
 }
 
-const PLUGIN_SIGNALS = {
+export const PLUGIN_SIGNALS = {
   dryRun: (record: Record<string, unknown>, status: string | undefined) =>
     record.dryRun === true ||
     status === "dry_run" ||
