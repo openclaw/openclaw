@@ -96,11 +96,13 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
       }
       for (const own of iterateDoctorChannelAccounts(channelConfig, params.prefix)) {
         const { account, prefix } = own;
-        const hasOwn =
-          hasAllowFromEntries(account.allowFrom) || namesGroupSender(account.allowFrom);
+        const sender = account.allowFrom;
+        const ownList =
+          namesGroupSender(sender) && String(sender).trim() !== "*" ? [sender] : sender;
+        const hasOwn = hasAllowFromEntries(ownList);
         const needsList = own.parent === params.account && !hasGroupList(account);
         if (needsList && (hasOwn || account.groupAllowFrom !== undefined)) {
-          account.groupAllowFrom = hasOwn ? structuredClone(account.allowFrom) : [];
+          account.groupAllowFrom = hasOwn ? structuredClone(ownList) : [];
           changes.push(
             `- ${prefix}.groupAllowFrom: ${hasOwn ? `set from its allowFrom to keep group access. To remove someone later, delete them from both lists, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account ${normalizeAccountId(own.accountId)} (needs commands.config: true and configWrites not turned off), or Doctor can add them again. If that empties this list, everyone in a group listed by ID can write to the bot, unless your group settings limit that. To prevent that, keep at least one ID in it.` : "replaced with [] because it was unusable and this account has no allowFrom of its own. Group access stays as it was."}`,
           );
