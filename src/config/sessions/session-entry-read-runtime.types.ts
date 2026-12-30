@@ -89,7 +89,9 @@ export type SessionEntryCohortReader = {
   readonly sessionKey: string;
   readonly logicalAgentId: string;
   readonly storePaths: readonly string[];
+  assertAdmitted(): void;
   assertCurrent(): void;
+  captureGenerationAssertion(): () => void;
   readEntry(
     assertCallerCurrent: () => void,
     projection?: SessionEntryReadScope["projection"],

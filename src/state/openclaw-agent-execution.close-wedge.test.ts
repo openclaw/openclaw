@@ -13,15 +13,30 @@ import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createModelOwnershipFixture } from "../agents/embedded-agent-runner/run/model-setup.ownership.test-support.js";
 import { assertAgentHarnessRunAdmission } from "../agents/embedded-agent-runner/run/session-bootstrap.js";
+import { resolveEmbeddedSandboxInfoExecPolicy } from "../agents/embedded-agent-runner/sandbox-info.js";
+import { withPreparedExecDefaults } from "../agents/exec-defaults.preparation.js";
 import * as harnessRuntime from "../agents/harness/runtime-plugin.js";
+import { withPreparedToolConstruction } from "../agents/tool-construction-preparation.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import { bindReplyAdmissionRelease } from "../auto-reply/reply/reply-turn-admission-lifecycle.js";
+import { ensureSkillSnapshot } from "../auto-reply/reply/session-updates.js";
+import { prepareForeignLiveSessionPendingInputEntries } from "../config/sessions/session-accessor.pending-inputs.js";
 import { loadReplySessionInitializationSnapshot } from "../config/sessions/session-accessor.reset.js";
 import { loadSessionEntryForAdmission } from "../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import { createSessionActorFactory } from "../config/sessions/session-actor-durable.js";
+import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
+import {
+  createSessionColdStorageFixture,
+  maintenanceConfig,
+} from "../config/sessions/session-cold-storage.test-support.js";
 import * as entryReadFacts from "../config/sessions/session-entry-read-facts.js";
+import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
+import * as historyReaders from "../config/sessions/session-transcript-worker-readers.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import * as backoff from "../infra/backoff.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
@@ -44,7 +59,9 @@ import {
   getReplyOperationSessionTarget,
 } from "../sessions/session-controller.session-reader.js";
 import { waitForReplyRunSuccessorAdmission } from "../sessions/session-controller.wait.js";
+import * as skillSnapshots from "../skills/runtime/session-snapshot.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -548,6 +565,13 @@ it("waits for a queued writer to replace an already lost worker", async ({ signa
   assert.isDefined(reply);
   const worker = fault.ownerByGeneration.get(claim.authority.native);
   assert.isDefined(worker);
+  vi.stubEnv("OPENCLAW_STATE_DIR", session.env.OPENCLAW_STATE_DIR);
+  cleanup.defer(() => {
+    vi.unstubAllEnvs();
+  });
+  const target = { agentId: session.agentId, sessionKey: session.sessionKey };
+  const policy = () => resolveEmbeddedSandboxInfoExecPolicy(target, { reader, env: session.env });
+  const expectedPolicy = await policy();
   await worker.terminate();
   const read = () =>
     reader.withRead(
@@ -579,13 +603,34 @@ it("waits for a queued writer to replace an already lost worker", async ({ signa
       timeoutMs: 30_000,
     });
     const initialization = loadReplySessionInitializationSnapshot(reply.sessionTarget, { reader });
+    const expectedSkills = { prompt: "prepared", skills: [] };
+    vi.spyOn(skillSnapshots, "resolveReusableWorkspaceSkillSnapshot").mockResolvedValueOnce({
+      snapshot: expectedSkills,
+      shouldRefresh: false,
+    });
+    const skills = ensureSkillSnapshot({
+      ...target,
+      reader,
+      cfg: {},
+      isFirstTurnInSession: false,
+      workspaceDir: session.env.OPENCLAW_STATE_DIR,
+    });
+    const execPolicy = policy();
+    const scope = { ...session, sessionId: "retained" };
+    const anchors = withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: scope,
+        sessionReader: reader,
+        withTranscriptWrite: async (write) => write(),
+      },
+      () => readSessionTranscriptAnchorsAsync(scope, { entryIds: [] }),
+    );
     release.resolve();
-    const [result, incarnation, admitted, snapshot] = await Promise.all([
-      writer,
-      waiting,
-      admission,
-      initialization,
-    ]);
+    const [result, incarnation, admitted, snapshot, prepared, recoveredPolicy, recoveredAnchors] =
+      await Promise.all([writer, waiting, admission, initialization, skills, execPolicy, anchors]);
+    expect(recoveredAnchors.anchors).toEqual([]);
+    expect(prepared.skillsSnapshot).toEqual(expectedSkills);
+    expect(recoveredPolicy).toEqual(expectedPolicy);
     const original = { sessionId: "retained", lifecycleRevision: "original" };
     expect(admitted?.entry).toMatchObject(original);
     expect(snapshot.currentEntry).toMatchObject(original);
@@ -610,6 +655,97 @@ it("waits for a queued writer to replace an already lost worker", async ({ signa
     release.resolve();
     await writer;
   }
+});
+
+it("discards prepared tools if the selected sandbox worker retires before publication", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, reader } = await retainSessionReader(cleanup);
+  const worker = fault.ownerByGeneration.get(claim.authority.native);
+  assert.isDefined(worker);
+  const prepare = (retire: boolean) =>
+    withPreparedToolConstruction(undefined, { reader, env: session.env }, async (shared) => {
+      const policy = await withPreparedExecDefaults(session, shared, async (defaults) => defaults);
+      if (retire) {
+        await worker.terminate();
+        await readEntries(execution, session.sessionKey);
+      }
+      return policy;
+    });
+  const original = await prepare(false);
+  await expect(prepare(true)).rejects.toMatchObject({ code: "unavailable" });
+  expect(execution.captureGenerationClaim().incarnation).not.toBe(claim.incarnation);
+  expect(await prepare(false)).toEqual(original);
+});
+
+it("rejects retired transcript metadata before restore and hydrates on a fresh read", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    await using cleanup = new AsyncDisposableStack();
+    const fixture = await createSessionColdStorageFixture(state.statePath("retained.sqlite"));
+    const { scope } = fixture;
+    await expect(
+      runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) }),
+    ).resolves.toMatchObject({ archivedTranscripts: 1 });
+    const archive = () => readSessionColdTranscript(fixture.database(), scope.sessionId);
+    const original = archive();
+    assert.isDefined(original);
+    const { databaseClaim } = await loadSessionEntryForAdmission(scope);
+    cleanup.use(releaseOnExit(databaseClaim));
+    const reader = "reader" in databaseClaim && databaseClaim.reader;
+    assert(reader);
+    const execution = captureOpenClawAgentDatabaseExecution(fixture.options);
+    cleanup.use(releaseOnExit(execution));
+    const claim = execution.captureGenerationClaim();
+    const worker = fault.ownerByGeneration.get(claim.authority.native);
+    assert.isDefined(worker);
+    const create = historyReaders.createSessionHistoryWorkerReaders;
+    vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementationOnce((run) => {
+      const owner = create(run);
+      const read = owner.readColdMetadata.bind(owner);
+      vi.spyOn(owner, "readColdMetadata").mockImplementationOnce(async (...args) => {
+        const metadata = await read(...args);
+        expect(metadata.archive).toBeDefined();
+        await worker.terminate();
+        await readEntries(execution, scope.sessionKey);
+        return metadata;
+      });
+      return owner;
+    });
+    await withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: scope,
+        sessionReader: reader,
+        withTranscriptWrite: async (write) => write(),
+      },
+      async () => {
+        const pendingInputs = await prepareForeignLiveSessionPendingInputEntries(scope);
+        const { readCohort } = prepareSessionTranscriptHydration(scope, {
+          maxBytes: 1024 * 1024,
+          maxEvents: 100,
+        });
+        assert.isDefined(readCohort);
+        const consume = vi.fn();
+        const hydrate = () =>
+          readCohort({ sessionKey: scope.sessionKey, entryIds: ["history-user"] }, consume);
+        await expect(hydrate()).rejects.toMatchObject({ code: "unavailable" });
+        expect(execution.captureGenerationClaim().incarnation).not.toBe(claim.incarnation);
+        expect(consume).not.toHaveBeenCalled();
+        expect(archive()).toEqual(original);
+        await expect(pendingInputs()).rejects.toMatchObject({ code: "unavailable" });
+        const freshInputs = await prepareForeignLiveSessionPendingInputEntries(scope);
+        expect(await freshInputs()).toEqual(new Map());
+        await hydrate();
+        expect(consume).toHaveBeenCalledWith(
+          expect.objectContaining({
+            kind: "bounded",
+            transcript: expect.objectContaining({
+              anchors: [expect.objectContaining({ entryId: "history-user" })],
+            }),
+          }),
+        );
+        expect(archive()).toBeUndefined();
+      },
+    );
+  });
 });
 
 it("rejects a native ownership lookup that outlives its worker and accepts a fresh read", async () => {

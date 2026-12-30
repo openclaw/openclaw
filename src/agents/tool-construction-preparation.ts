@@ -38,6 +38,7 @@ export type PreparedToolConstruction = Omit<
   "statePath" | "admitStateRead"
 > & {
   loadExecApprovals: () => Promise<ExecApprovalsFile>;
+  retainReaderGeneration?: (assertCurrent: () => void) => void;
   reader?: SessionEntryCohortReader;
 };
 
@@ -69,7 +70,7 @@ function captureToolConstructionScope(
   const assertCurrent = () => {
     options.signal?.throwIfAborted();
     options.assertCurrent?.();
-    options.reader?.assertCurrent();
+    options.reader?.assertAdmitted();
     assertStateCurrent?.();
   };
   assertCurrent();
@@ -107,11 +108,13 @@ export async function withPreparedToolConstruction<T>(
   const { config: capturedConfig, env, cwd, statePath, assertCurrent } = scope;
   const run = async () => {
     let active = true;
+    let assertGenerationCurrent: (() => void) | undefined;
     const assertPreparedCurrent = () => {
       if (!active) {
         throw new Error("Tool construction preparation has ended");
       }
       assertCurrent();
+      assertGenerationCurrent?.();
     };
     try {
       assertPreparedCurrent();
@@ -120,6 +123,10 @@ export async function withPreparedToolConstruction<T>(
         env,
         cwd,
         reader: options.reader,
+        retainReaderGeneration(check) {
+          assertPreparedCurrent();
+          assertGenerationCurrent ??= check;
+        },
         loadExecApprovals: async () => {
           assertPreparedCurrent();
           const approvals = await loadToolConstructionExecApprovals(scope);
@@ -129,6 +136,9 @@ export async function withPreparedToolConstruction<T>(
         assertCurrent: assertPreparedCurrent,
       });
       assertPreparedCurrent();
+      if (!assertGenerationCurrent) {
+        options.reader?.assertCurrent();
+      }
       return result;
     } finally {
       active = false;

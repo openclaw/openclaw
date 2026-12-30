@@ -187,7 +187,9 @@ it.each([true, false])(
       sessionKey: "agent:main:test",
       logicalAgentId: "main",
       storePaths: [agentDir],
+      assertAdmitted: () => {},
       assertCurrent: () => {},
+      captureGenerationAssertion: () => () => {},
       readEntry: unexpectedRead,
       withRead: unexpectedRead,
     };

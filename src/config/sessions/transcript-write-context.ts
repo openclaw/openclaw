@@ -3,8 +3,8 @@ import { runWithAsyncStore } from "../../shared/async-store.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { readSessionActorEntryFacts } from "./session-actor-replica.js";
 import {
-  assertSessionEntryCohortScope,
-  matchSessionEntryCohortScope,
+  assertOrderedSessionEntryTarget,
+  matchOrderedSessionEntryTarget,
 } from "./session-entry-cohort-scope.js";
 import {
   captureExternalSessionCommitGuard,
@@ -91,7 +91,10 @@ export function captureSessionTranscriptSourcePublication(
   return (source, entry) => publication.publish?.(source, entry);
 }
 
-export function getOwnedSessionTranscriptReader(scope: SessionTranscriptWriteTarget) {
+export function getOwnedSessionTranscriptReader(
+  scope: SessionTranscriptWriteTarget,
+  mode: "current" | "ordered" = "current",
+) {
   const context = ownedTranscriptWriteContext.getStore();
   const reader = context?.sessionReader;
   const original = context?.sessionTarget;
@@ -103,11 +106,16 @@ export function getOwnedSessionTranscriptReader(scope: SessionTranscriptWriteTar
   ) {
     return undefined;
   }
-  if (!matchSessionEntryCohortScope(reader, { sessionKey: scope.sessionKey })) {
+  if (mode === "ordered") {
+    reader.assertAdmitted();
+  } else {
+    reader.assertCurrent();
+  }
+  if (!matchOrderedSessionEntryTarget(reader, { sessionKey: scope.sessionKey })) {
     return undefined;
   }
-  assertSessionEntryCohortScope(reader, { ...original, sessionKey: original.sessionKey });
-  assertSessionEntryCohortScope(reader, {
+  assertOrderedSessionEntryTarget(reader, { ...original, sessionKey: original.sessionKey });
+  assertOrderedSessionEntryTarget(reader, {
     ...captureWriteTarget(scope),
     sessionKey: scope.sessionKey,
   });

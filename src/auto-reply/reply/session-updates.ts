@@ -96,9 +96,11 @@ export async function ensureSkillSnapshot(params: {
   } = params;
   const env = captureSessionTranscriptStorageEnvironment(process.env);
   const cwd = process.cwd();
+  let assertGenerationCurrent: (() => void) | undefined;
   const assertCurrent = () => {
     params.assertCurrent?.();
-    params.reader?.assertCurrent();
+    params.reader?.assertAdmitted();
+    assertGenerationCurrent?.();
   };
   assertCurrent();
 
@@ -113,8 +115,17 @@ export async function ensureSkillSnapshot(params: {
   const existingSnapshot = nextEntry?.skillsSnapshot;
   const snapshotState = await withSandboxRuntimeStatusInWorker(
     execParams,
-    { env, cwd, assertCurrent, reader: params.reader },
+    {
+      env,
+      cwd,
+      assertCurrent,
+      reader: params.reader,
+      retainReaderGeneration(check) {
+        assertGenerationCurrent = check;
+      },
+    },
     async (sandbox) => {
+      assertGenerationCurrent ??= params.reader?.captureGenerationAssertion();
       const execDefaults = await resolvePreparedExecDefaultsAsync(
         prepareExecDefaults(execParams, sandbox),
         () => loadExecApprovalsReadOnlyAsync({ env }),
@@ -140,6 +151,7 @@ export async function ensureSkillSnapshot(params: {
       return result;
     },
   );
+  assertCurrent();
   const skillsSnapshot = snapshotState.snapshot;
   if (
     (sessionEntryHandle || sessionStore) &&

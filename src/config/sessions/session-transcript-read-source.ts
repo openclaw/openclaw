@@ -114,15 +114,16 @@ export async function withSessionTranscriptReadSource<T>(
     );
   };
   if (selected) {
+    const assertGenerationCurrent = selected.captureGenerationAssertion();
     const assertSource = () => {
       signal?.throwIfAborted();
       context.maintenanceScope?.assertAdmission();
       context.admission.assertCurrent();
-      selected.assertCurrent();
+      assertGenerationCurrent();
     };
     assertSource();
     const identity = selected.identity;
-    return await readResolved(
+    const result = await readResolved(
       {
         agentId: selected.logicalAgentId,
         databaseAgentId: selected.database.agentId,
@@ -136,6 +137,8 @@ export async function withSessionTranscriptReadSource<T>(
       assertSource,
       selected.storePaths,
     );
+    assertSource();
+    return result;
   }
   const assertCaptured = () => {
     signal?.throwIfAborted();

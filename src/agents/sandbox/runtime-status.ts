@@ -189,6 +189,7 @@ export async function withSandboxRuntimeStatusInWorker<T>(
     readSource?: CapturedSessionEntryReadSource;
     assertEntryCurrent?: (entry: SessionEntry | undefined) => void;
     reader?: SessionEntryCohortReader;
+    retainReaderGeneration?: (assertCurrent: () => void) => void;
     prepareEntryConsumer?: (result: T) => ((entry: SessionEntry | undefined) => void) | undefined;
   },
   consume: (runtime: ReturnType<typeof resolveSandboxRuntimeStatus>) => Promise<T>,
@@ -303,6 +304,7 @@ export async function withSandboxRuntimeStatusInWorker<T>(
     }));
     assertCurrent();
     initial.assertGenerationCurrent();
+    source.retainReaderGeneration?.(initial.assertGenerationCurrent);
     const result = await consume(initial.sandbox);
     const consumeEntry = source.prepareEntryConsumer?.(result);
     return withClassification((current, entry) => {

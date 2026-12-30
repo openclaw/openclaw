@@ -167,7 +167,8 @@ export function createChatSendReplyDispatch(params: {
       const transcriptStart = assistantTranscriptRewriteState;
       const runId = agentRunId;
       const lifecycleRevision = transcriptStart?.lifecycleRevision;
-      const reader = admission && getOwnedSessionTranscriptReader(admission);
+      const assertReaderCurrent =
+        admission && getOwnedSessionTranscriptReader(admission)?.captureGenerationAssertion();
       const isRunCurrent = () => {
         const currentAdmission = userTurnRecorder.getAdmissionReceipt();
         return Boolean(
@@ -189,7 +190,7 @@ export function createChatSendReplyDispatch(params: {
         }
         assertRetainedSourceCurrent?.();
         retainedSource?.owner.assertCurrent();
-        reader?.assertCurrent();
+        assertReaderCurrent?.();
         return true;
       };
       const isCurrent = async () => {
@@ -208,13 +209,17 @@ export function createChatSendReplyDispatch(params: {
         !admission ||
         !transcriptStart ||
         transcriptStart.sessionId !== admission.sessionId ||
-        !(reader ? isInspectionCurrent() : await isCurrent())
+        !(assertReaderCurrent ? isInspectionCurrent() : await isCurrent())
       ) {
         return { source: "missing", terminal: "missing" };
       }
       const scope = admission;
       await waitForSessionTranscriptProjection(scope, params.abortSignal);
-      if (!(reader || assertRetainedSourceCurrent ? isInspectionCurrent() : await isCurrent())) {
+      if (
+        !(assertReaderCurrent || assertRetainedSourceCurrent
+          ? isInspectionCurrent()
+          : await isCurrent())
+      ) {
         return { source: "missing", terminal: "missing" };
       }
       const assertRoutingCurrent = captureSessionMutationRouting(getRuntimeConfig(), undefined, [

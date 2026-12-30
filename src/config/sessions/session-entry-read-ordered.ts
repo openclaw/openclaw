@@ -54,9 +54,10 @@ export async function readAdmittedSessionEntry(
 ) {
   assertCurrent();
   const key = assertSessionEntryCohortScope(reader, input);
+  const assertGenerationCurrent = reader.captureGenerationAssertion();
   const read = await reader.readEntry(assertCurrent, input.projection);
   assertCurrent();
-  reader.assertCurrent();
+  assertGenerationCurrent();
   onReadTarget?.({
     agentId: reader.logicalAgentId,
     env: reader.database.env,
@@ -103,8 +104,15 @@ export function createAdmittedSessionEntryCohortReader(params: {
     storePaths: Object.freeze([
       ...new Set([...params.storePaths, database.path].map((p) => path.resolve(p))),
     ]),
+    assertAdmitted() {
+      params.execution.assertCurrent();
+    },
     assertCurrent() {
       currentGeneration();
+    },
+    captureGenerationAssertion() {
+      const generation = currentGeneration();
+      return () => generation.assertCurrent();
     },
     async readEntry(assertCallerCurrent, projection) {
       const generation = currentGeneration();

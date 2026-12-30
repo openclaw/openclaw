@@ -26,6 +26,7 @@ export async function prepareForeignLiveSessionPendingInputEntries(
     authorize() {},
   });
   const reader = memory ? undefined : getOwnedSessionTranscriptReader(captured);
+  const assertGenerationCurrent = reader?.captureGenerationAssertion();
   const target =
     memory || reader
       ? undefined
@@ -37,7 +38,7 @@ export async function prepareForeignLiveSessionPendingInputEntries(
   signal?.throwIfAborted();
   const sessionKey = resolveSqliteSessionKey(captured.sessionKey, resolved.agentId);
   const physical = await target?.resolve({ ...resolved, sessionKey });
-  reader?.assertCurrent();
+  assertGenerationCurrent?.();
   if (physical?.identity.key.startsWith("file:")) {
     await physical.assertReadCurrentAsync();
   }
@@ -50,14 +51,14 @@ export async function prepareForeignLiveSessionPendingInputEntries(
   };
   return async () => {
     signal?.throwIfAborted();
-    if (reader) {
-      reader.assertCurrent();
+    if (assertGenerationCurrent) {
+      assertGenerationCurrent();
     } else if (physical?.identity.key.startsWith("file:")) {
       await physical.assertReadCurrentAsync();
     }
     signal?.throwIfAborted();
     const entries = await read(inputScope);
-    reader?.assertCurrent();
+    assertGenerationCurrent?.();
     signal?.throwIfAborted();
     return entries;
   };
