@@ -14,6 +14,7 @@ import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { appendUsageLine } from "../../auto-reply/reply/agent-runner-usage-line.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   appendTranscriptMessageSync,
@@ -789,6 +790,158 @@ it.each([false, true])(
       expect(display[1]?.url).not.toBe(display[3]?.url);
     }),
 );
+
+it.each([false, true])(
+  "preserves responseUsageLine and responsePrefix once on run-finalized media replies (hookEdit: %s)",
+  (hookEdit) =>
+    withImage(async (state, { imagePath }) => {
+      const authored = `Caption.\n\nMEDIA:${imagePath}`;
+      const usageLine = "Usage: 12 in / 3 out";
+      const hookSpy = hookEdit
+        ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+            createHookRunnerWithRegistry([
+              {
+                hookName: "before_message_write",
+                handler: (event: unknown) => {
+                  const message = asOptionalRecord(asOptionalRecord(event)?.message);
+                  if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+                    return undefined;
+                  }
+                  return {
+                    message: {
+                      ...message,
+                      content: message.content.map((block) => {
+                        const record = asOptionalRecord(block);
+                        return record?.type === "text" && typeof record.text === "string"
+                          ? Object.assign({}, record, { text: `${record.text}\n\nFOOTER LINE` })
+                          : block;
+                      }),
+                    },
+                  };
+                },
+              },
+            ]).runner,
+          )
+        : undefined;
+      try {
+        const [payloadWithUsage] = appendUsageLine(
+          [
+            setReplyPayloadMetadata(
+              {
+                text: "[Agent] Caption.",
+                mediaUrls: [imagePath],
+                attachments: [{ path: imagePath, mimeType: "image/png" }],
+              },
+              { responsePrefix: "[Agent]" },
+            ),
+          ],
+          usageLine,
+        );
+        assert(payloadWithUsage);
+        const turn = await runMediaTurn(state, assistantText(authored), {
+          payloads: [payloadWithUsage],
+        });
+        expectSuccess(turn);
+        const display = Array.isArray(turn.messageAtFinal?.openclawDisplayContent)
+          ? turn.messageAtFinal.openclawDisplayContent.map(asOptionalRecord)
+          : [];
+        if (hookEdit) {
+          expect(display).toEqual([
+            displayedText("[Agent] Caption.\n"),
+            managedImage(),
+            displayedText(`FOOTER LINE\n${usageLine}`),
+          ]);
+        } else {
+          expect(display).toEqual([
+            displayedText(`[Agent] Caption.\n${usageLine}`),
+            managedImage(),
+          ]);
+        }
+        const serialized = JSON.stringify(display);
+        expect(serialized.match(/Usage: 12 in \/ 3 out/g)).toHaveLength(1);
+        expect(serialized.match(/\[Agent\]/g)).toHaveLength(1);
+      } finally {
+        hookSpy?.mockRestore();
+      }
+    }),
+);
+
+it("preserves usage footer once when background session-event media runs through attachSessionEventReplyMedia", () =>
+  withImage(async (state, { imagePath }) => {
+    const { attachSessionEventReplyMedia } =
+      await import("../../auto-reply/reply/session-event-media.js");
+    const { runId, sessionKey, entry } = createTrackedDispatch();
+    const sessionId = getRpcSourceIdentity(entry).sessionId;
+    const authored = `Caption.\n\nMEDIA:${imagePath}`;
+    const usageLine = "Usage: 12 in / 3 out";
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: { workspace: state.workspaceDir } } },
+      plugins: { enabled: false },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const storePath = (await loadSessionEntryAsync(sessionKey, { agentId: "main" })).storePath;
+    const scope = { sessionKey, sessionId, storePath, agentId: "main" };
+    const sessionEntry = { sessionId, lifecycleRevision: "initial", updatedAt: 1 };
+    await replaceSessionEntry(scope, sessionEntry);
+    const lifecycle = createEmbeddedAttemptTranscriptLifecycle({ runId, sessionId });
+    await withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: scope,
+        assertCommitAllowed: () => {},
+        withTranscriptWrite: (operation) => lifecycle.withTranscriptWrite(operation),
+      },
+      async () => {
+        const message = attachSessionTranscriptRunId(assistantText(authored), runId);
+        expect(appendTranscriptMessageSync(scope, { eventId: "bg-msg", message })).toMatchObject({
+          ok: true,
+        });
+        await publishTranscriptUpdate(scope, { message, messageId: "bg-msg", runId });
+      },
+    );
+
+    const payloads = appendUsageLine(
+      [
+        {
+          text: "Caption.",
+          mediaUrls: [imagePath],
+          attachments: [{ path: imagePath, mimeType: "image/png" }],
+        },
+      ],
+      usageLine,
+    );
+    const warn = vi.fn();
+    await attachSessionEventReplyMedia({
+      cfg,
+      agentId: "main",
+      sessionKey,
+      storePath,
+      binding: { sessionId, lifecycleRevision: sessionEntry.lifecycleRevision },
+      runId,
+      payloads,
+      requester: {
+        Body: "background event",
+        From: "webchat:user",
+        To: "webchat:user",
+        SessionKey: sessionKey,
+      },
+      permissionMode: undefined,
+      warn,
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+    });
+
+    expect(warn).not.toHaveBeenCalled();
+    const assistants = loadTranscriptEventsSync(scope)
+      .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+      .filter((message) => message?.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    const display = Array.isArray(assistants[0]?.openclawDisplayContent)
+      ? assistants[0].openclawDisplayContent.map(asOptionalRecord)
+      : [];
+    expect(display).toEqual([displayedText(`Caption.\n${usageLine}`), managedImage()]);
+    expect(JSON.stringify(display).match(/Usage: 12 in \/ 3 out/g)).toHaveLength(1);
+  }));
 
 it.each<MediaFinal & { name: string; payload?: Partial<ReplyPayload> }>([
   { name: "sensitive media", payload: { sensitiveMedia: true } },

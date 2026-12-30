@@ -193,6 +193,22 @@ export async function finalizeAgentRunMedia(
       const targetAssistantMessageIndex = targetAssistantEntry
         ? getReplyPayloadMetadata(targetAssistantEntry.payload)?.assistantMessageIndex
         : undefined;
+      const targetOwnedEntries = uncommitted.filter((entry) => {
+        const meta = getReplyPayloadMetadata(entry.payload);
+        return (
+          !meta?.sourceReplyTranscriptMirror &&
+          meta?.precedingInputAnswer !== true &&
+          (targetAssistantMessageIndex === undefined ||
+            meta?.assistantMessageIndex === undefined ||
+            meta.assistantMessageIndex === targetAssistantMessageIndex)
+        );
+      });
+      const targetResponsePrefix = targetOwnedEntries
+        .map((entry) => getReplyPayloadMetadata(entry.payload)?.responsePrefix)
+        .find((prefix): prefix is string => Boolean(prefix));
+      const targetResponseUsageLine = targetOwnedEntries
+        .map((entry) => getReplyPayloadMetadata(entry.payload)?.responseUsageLine)
+        .findLast((usageLine): usageLine is string => Boolean(usageLine));
       const {
         persistedAssistantContent: content,
         mediaBySource,
@@ -227,6 +243,8 @@ export async function finalizeAgentRunMedia(
               mediaBySource,
               preservedDeliveryCaptions,
               deliveryCaptionEdited,
+              responsePrefix: targetResponsePrefix,
+              responseUsageLine: targetResponseUsageLine,
               mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
             }),
         );
