@@ -17,6 +17,7 @@ import {
   startTestGatewayServer,
   trackConnectChallengeNonce,
 } from "../src/gateway/test-helpers.js";
+import { hasModelCallOutputTimingInterest } from "../src/infra/diagnostic-event-listener-presence.js";
 import {
   createQueuedDiagnosticPhaseEmitter,
   emitWorkerRequestDiagnosticEvent,
@@ -192,7 +193,21 @@ async function assertGatewayExporters() {
       controlUiEnabled: false,
     });
     await prometheus.start(serviceContext);
+    expect.soft(hasModelCallOutputTimingInterest()).toBe(false);
+    emitTrustedDiagnosticEventWithPrivateData({
+      type: "model.call.completed",
+      callId: "metrics-only",
+      runId: "metrics-only",
+      model: "synthetic",
+      provider: "test",
+      durationMs: 250,
+    });
+    await waitForDiagnosticEventsDrained();
+    expect(await scrape()).toMatch(
+      /openclaw_model_call_duration_seconds_sum[{].*model="synthetic".*[}] 0[.]25/u,
+    );
     await otel.start(serviceContext);
+    expect(hasModelCallOutputTimingInterest()).toBe(true);
     ws = new WebSocket(`ws://127.0.0.1:${port}`);
     trackConnectChallengeNonce(ws);
     await once(ws, "open", { signal: AbortSignal.timeout(10_000) });

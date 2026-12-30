@@ -5089,9 +5089,7 @@ it.each(
     }
     queue.push(event.value);
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: (header === "none" ? "" : "header") + expected }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    finishTextAt100(queue, model, (header === "none" ? "" : "header") + expected);
     const received = [];
     for await (const chunk of downstream) {
       if (chunk.type === "text_delta") {
@@ -5111,6 +5109,26 @@ it.each(
     );
   },
 );
+
+function finishTextAt100(
+  stream: ReturnType<typeof createAssistantMessageEventStream>,
+  model: Parameters<typeof createAssistantOutput>[0],
+  text: string,
+) {
+  const output = createAssistantOutput(model);
+  output.content = [{ type: "text", text }];
+  finalizeTransportStream({ stream, output, terminalAt: start + 100 });
+}
+
+async function collectTextDelivery(stream: AsyncIterable<AssistantMessageEvent>) {
+  const delivered: [string, boolean][] = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      delivered.push([event.delta, Boolean(event.buffered)]);
+    }
+  }
+  return delivered;
+}
 
 it.each(
   [true, false].flatMap((buffered) =>
@@ -5147,15 +5165,8 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: "pre" + "answer".repeat(count) }];
-    finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-    const received = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        received.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    finishTextAt100(source, model, "pre" + "answer".repeat(count));
+    const received = await collectTextDelivery(stream);
     expect(received).toEqual([["answer".repeat(count), buffered]]);
     expect((await stream.result()).content).toMatchObject([
       { type: "text", text: "answer".repeat(count) },
@@ -5230,12 +5241,7 @@ it.each(
   message.content = [{ type: "text", text: chunks.join("") }];
   clock.mockReturnValue(start + 100);
   finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-  const delivered = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      delivered.push([event.delta, Boolean(event.buffered)]);
-    }
-  }
+  const delivered = await collectTextDelivery(stream);
   expect(delivered).toEqual([[expected, false]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   expect(await exportedTiming()).toEqual(
@@ -5244,6 +5250,68 @@ it.each(
       : { first: 40, bound: undefined, generation: 60 },
   );
 });
+
+it.each(
+  ["queued", "immediate", "rewritten", "snapshot"].flatMap((schedule) =>
+    [false, true].flatMap((prefix) =>
+      [false, true].map((answer) => ({ schedule, prefix, answer })),
+    ),
+  ),
+)(
+  "visible text after whitespace: $schedule / replay prefix=$prefix answer=$answer",
+  async ({ schedule, prefix, answer }) => {
+    const clock = producerClock();
+    const source = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const rewritten = schedule === "rewritten";
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      rewritten
+        ? wrapStreamFnTextTransforms({
+            streamFn: () => source,
+            output: [{ from: "header", to: "  " }],
+          })
+        : () => source,
+      callContext(model, "visible"),
+    );
+    const stream = await invoke(model, { messages: [] });
+    const iterator = stream[Symbol.asyncIterator]();
+    const immediate = schedule === "immediate";
+    const head = rewritten ? "header" : "  ";
+    for (const [ms, delta, held] of [
+      [20, head, prefix],
+      [60, "answer", answer],
+    ] as const) {
+      clock.mockReturnValue(start + ms);
+      source.push(
+        { type: "text_delta", contentIndex: 0, delta, ...(held ? { buffered: true } : {}) },
+        schedule === "snapshot" && ms === 20 ? { snapshotAt: start + 10 } : undefined,
+      );
+      if (schedule === "snapshot" && ms === 20) {
+        clock.mockReturnValue(start + 40);
+        source.push({ type: "text_delta", contentIndex: 0, delta: "\t" });
+      }
+      if (immediate && ms === 20) {
+        expect((await iterator.next()).value).toMatchObject({ delta: head });
+      }
+    }
+    const suffix = schedule === "snapshot" ? "\tanswer" : "answer";
+    clock.mockReturnValue(start + 100);
+    finishTextAt100(source, model, head + suffix);
+    const next = await iterator.next();
+    if (next.done || next.value.type !== "text_delta") {
+      throw new Error("missing answer");
+    }
+    expect(next.value.delta).toBe(immediate ? "answer" : "  " + suffix);
+    expect.soft(Boolean(next.value.buffered)).toBe(answer);
+    while (!(await iterator.next()).done) {}
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "  " + suffix }]);
+    expect(await exportedTiming()).toEqual(
+      answer
+        ? { first: undefined, bound: 60, generation: undefined }
+        : { first: 60, bound: undefined, generation: 40 },
+    );
+  },
+);
 
 it.each(
   ["live", "buffered", "live then buffered", "buffered then live", "one release"].flatMap(
@@ -5321,9 +5389,7 @@ it.each(
       expect((await iterator.next()).value).toMatchObject({ delta: "later" });
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: "headeranswer" + (later ? "later" : "") }];
-    finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+    finishTextAt100(source, model, "headeranswer" + (later ? "later" : ""));
     while (!(await iterator.next()).done) {}
     expect((await stream.result()).content).toMatchObject([
       { type: "text", text: expected + (later ? "later" : "") },
@@ -5463,12 +5529,7 @@ it.each([
       terminalAt: start + 100,
     });
   }
-  const delivered = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      delivered.push([event.delta, Boolean(event.buffered)]);
-    }
-  }
+  const delivered = await collectTextDelivery(stream);
   const expected = removed
     ? "answer"
     : capture || lookahead
@@ -5586,12 +5647,7 @@ it.each(
     } else {
       finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
     }
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, !pending]]);
     const result = await stream.result();
     expect(result.stopReason).toBe(pending ? "error" : "stop");
@@ -5873,12 +5929,7 @@ it.each(
     output.content = [{ type: "text", text: replay ? expected : "Hanswer!" }];
     clock.mockReturnValue(start + 100);
     finalizeTransportStream({ stream: replay ? queue : source, output, terminalAt: start + 100 });
-    const received = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        received.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    const received = await collectTextDelivery(stream);
     expect(received).toEqual([[expected, mode !== "pending" && !remove]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     const bound = remove || mode === "pending" ? undefined : replay ? 15 : 20;
@@ -6130,15 +6181,8 @@ it.each(
       );
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: chunks.join("") + tail }];
-    finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    finishTextAt100(source, model, chunks.join("") + tail);
+    const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual(
@@ -6193,15 +6237,8 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: "Hanswer" }];
-    finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    finishTextAt100(source, model, "Hanswer");
+    const seen = await collectTextDelivery(stream);
     const expected = strip ? (to === "$2$1$2" ? "Hanswer" : "H") : "answer!";
     expect(seen).toEqual([[expected, strip ? !held : held]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
@@ -6265,15 +6302,8 @@ it.each(
     clock.mockReturnValue(start + 100);
     const expected =
       rewrite === "absent" ? "headeranswer" : rewrite === "remove header" ? "answer" : "header";
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: expected }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    finishTextAt100(queue, model, expected);
+    const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, true]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual({
@@ -6430,9 +6460,7 @@ it.each(
         { trackTextAppends: true },
       );
       clock.mockReturnValue(start + 100);
-      const message = createAssistantOutput(model);
-      message.content = [{ type: "text", text: head + body + "!" }];
-      finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+      finishTextAt100(queue, model, head + body + "!");
       const seen = [];
       for await (const event of stream) {
         if (event.type === "text_delta") {
@@ -6538,12 +6566,7 @@ it.each(
       output: message,
       terminalAt: start + 100,
     });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    const seen = await collectTextDelivery(stream);
     const expected = replay ? ":!" : "H!";
     expect(seen).toEqual([[expected, replay]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
@@ -6616,15 +6639,8 @@ it.each(
   copyAssistantEventTimes(chunk.value, replay, true);
   queue.push(replay);
   clock.mockReturnValue(start + 100);
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text }];
-  finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push([event.delta, Boolean(event.buffered)]);
-    }
-  }
+  finishTextAt100(queue, model, text);
+  const seen = await collectTextDelivery(stream);
   const expected = keep === "none" ? text : keep === "first" ? "AA" : "A";
   expect(seen).toEqual([[expected, true]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
@@ -6697,12 +6713,7 @@ it.each(
       output: message,
       terminalAt: start + 100,
     });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual({ first: 40, bound: undefined, generation: 60 });
@@ -6823,12 +6834,7 @@ it.each(["late middle", "ordered", "replayed", "retained"])(
     const message = createAssistantOutput(model);
     message.content = [{ type: "text", text: replay ? "HA:" : "HAB:!" }];
     finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    const seen = await collectTextDelivery(stream);
     const expected = replay ? "HA" : "A!";
     expect(seen).toEqual([[expected, replay]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
@@ -6948,15 +6954,8 @@ it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
     copyAssistantEventTimes(chunk.value, copy, replay);
     queue.push(copy);
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    finishTextAt100(queue, model, text);
+    const seen = await collectTextDelivery(stream);
     const expected = replay ? "shownX!" : remove ? "answer" : text;
     expect(seen).toEqual([[expected, !remove]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
@@ -7027,12 +7026,7 @@ it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forwa
     const message = createAssistantOutput(model);
     message.content = [{ type: "text", text: expected }];
     finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, false]]);
     expect((await stream.result()).content).toMatchObject(message.content);
     if (forward) {
@@ -7114,12 +7108,7 @@ it.each(
   const message = createAssistantOutput(model);
   message.content = [{ type: "text", text: inherited ? "HAB!" : direct ? "HA!" : "HA:!" }];
   finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push([event.delta, Boolean(event.buffered)]);
-    }
-  }
+  const seen = await collectTextDelivery(stream);
   const expected = behind
     ? "AX!"
     : inherited
@@ -7166,12 +7155,7 @@ it.each([false, true])("shared sticky output rules: stacked=%s", async (stacked)
   const message = createAssistantOutput(model);
   message.content = [];
   finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push([event.delta, Boolean(event.buffered)]);
-    }
-  }
+  const seen = await collectTextDelivery(stream);
   expect(seen).toEqual([["XY", false]]);
   expect((await stream.result()).content).toEqual([]);
   expect(await exportedTiming()).toEqual({ first: 20, bound: undefined, generation: 80 });
@@ -7235,15 +7219,8 @@ it.each([
     source.push(event);
   }
   clock.mockReturnValue(start + 100);
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: pending ? body : head + body }];
-  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push([event.delta, Boolean(event.buffered)]);
-    }
-  }
+  finishTextAt100(source, model, pending ? body : head + body);
+  const seen = await collectTextDelivery(stream);
   expect(seen).toEqual([[pending || empty ? head + body : body, false]]);
   expect((await stream.result()).content).toMatchObject([
     { type: "text", text: empty ? head + body : body },
@@ -7361,12 +7338,7 @@ it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s",
   const message = createAssistantOutput(model);
   message.content = [{ type: "text", text: repeated ? "tagtag" : replay ? "headeranswer" : "HA!" }];
   finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push([event.delta, Boolean(event.buffered)]);
-    }
-  }
+  const seen = await collectTextDelivery(stream);
   const expected = repeated ? "tag" : replay ? "answer" : "A:!";
   expect(seen).toEqual([[expected, false]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
@@ -7411,15 +7383,8 @@ it.each([false, true])("complete replay of copied owner: needs fresh=%s", async 
   clock.mockReturnValue(start + 80);
   queue.push({ type: "text_delta", contentIndex: 0, delta: "B" });
   clock.mockReturnValue(start + 100);
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: "AAB" }];
-  finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push([event.delta, Boolean(event.buffered)]);
-    }
-  }
+  finishTextAt100(queue, model, "AAB");
+  const seen = await collectTextDelivery(stream);
   expect(seen).toEqual([["AB", true]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: "AB" }]);
   expect(await exportedTiming()).toEqual({
@@ -7583,15 +7548,8 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: head + body }];
-    finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    finishTextAt100(source, model, head + body);
+    const seen = await collectTextDelivery(stream);
     const buffered = tail ? held : !held;
     expect(seen).toEqual([[expected, buffered]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
@@ -7639,15 +7597,8 @@ it.each([false, true].flatMap((lookahead) => [false, true].map((fresh) => ({ loo
     clock.mockReturnValue(start + 80);
     queue.push({ type: "text_delta", contentIndex: 0, delta: "!" });
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: "Hanswer;!" }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    finishTextAt100(queue, model, "Hanswer;!");
+    const seen = await collectTextDelivery(stream);
     const expected = lookahead ? "answer;!" : "answer!";
     expect(seen).toEqual([[expected, true]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
@@ -7697,15 +7648,8 @@ it.each([false, true])(
     clock.mockReturnValue(start + 60);
     queue.push(delta(".ts"));
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: "dir/src/src.ts" }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    finishTextAt100(queue, model, "dir/src/src.ts");
+    const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([["src.ts", false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "src.ts" }]);
     expect(await exportedTiming()).toEqual({ first: 40, bound: undefined, generation: 60 });
@@ -7746,15 +7690,8 @@ it.each(["H", "a longer header"])(
       { trackTextAppends: true },
     );
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: replacement + "answer" }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    finishTextAt100(queue, model, replacement + "answer");
+    const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([["answer", false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "answer" }]);
     expect(await exportedTiming()).toEqual({ first: 80, bound: undefined, generation: 20 });
@@ -7832,9 +7769,7 @@ it.each(
     );
   }
   clock.mockReturnValue(start + 100);
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: header + body + "!" }];
-  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+  finishTextAt100(source, model, header + body + "!");
   const seen = [];
   for await (const event of stream) {
     if (event.type === "text_delta") {
@@ -7888,12 +7823,7 @@ it.each([false, true])(
     const message = createAssistantOutput(model);
     message.content = [{ type: "text", text: "answer" }];
     finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const delivered = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        delivered.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    const delivered = await collectTextDelivery(stream);
     expect(delivered).toEqual([["answer", false]]);
     expect((await stream.result()).content).toMatchObject(message.content);
     expect(await exportedTiming()).toEqual({ bound: undefined, first: 80, generation: 20 });
@@ -7947,12 +7877,7 @@ it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as con
       output: message,
       terminalAt: start + 100,
     });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, buffered]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual(
@@ -8006,12 +7931,7 @@ it.each(["direct", "endpoint", "traced"])(
             },
           });
     const stream = await invoke(model, { messages: [] });
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push([event.delta, Boolean(event.buffered)]);
-      }
-    }
+    const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([["s>answer", false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "s>answer" }]);
   },
@@ -8334,9 +8254,7 @@ it.each([
       queue.push(delta("!"), { trackTextAppends: true });
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: event.value.delta + (tail ? "!" : "") }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    finishTextAt100(queue, model, event.value.delta + (tail ? "!" : ""));
     const received = [];
     for await (const value of stream) {
       if (value.type === "text_delta") {

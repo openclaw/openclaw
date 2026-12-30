@@ -214,9 +214,16 @@ function combineTextTiming(
   prefixBuffered?: boolean,
   suffixBuffered?: boolean,
 ): AssistantEventTiming {
-  const tracking =
+  const trackTextAppends =
+    start.trackTextAppends === true ||
+    end.trackTextAppends === true ||
     start.trackTextAppends ||
     end.trackTextAppends ||
+    (start.firstTextLength === undefined && prefix.length && !/\S/u.test(prefix)
+      ? "deferred"
+      : undefined);
+  const tracking =
+    trackTextAppends ||
     start.textAppends ||
     end.textAppends ||
     start.pendingOutput ||
@@ -287,11 +294,7 @@ function combineTextTiming(
     ...textArrival(start, firstBuffered),
     lastOrder: latest.lastOrder ?? latest.order,
     last: latest.last,
-    trackTextAppends:
-      start.trackTextAppends === true ||
-      end.trackTextAppends === true ||
-      start.trackTextAppends ||
-      end.trackTextAppends,
+    trackTextAppends,
     tail: textAppends
       ? undefined
       : start.firstTextLength !== undefined || end.firstTextLength !== undefined
@@ -416,6 +419,29 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   };
 }
 
+function releaseStart(append: TextAppend) {
+  let part = append;
+  while (!part.replayGroup && !part.unverifiedText && part.previous?.order === part.order) {
+    part = part.previous;
+  }
+  return part;
+}
+
+function firstVisibleAppend(event: object, times: AssistantEventTiming | undefined) {
+  if (!times?.textAppends || !("delta" in event) || typeof event.delta !== "string") {
+    return undefined;
+  }
+  const offset = event.delta.search(/\S/u);
+  if (offset <= 0) {
+    return undefined;
+  }
+  let part = times.textAppends;
+  while (part.previous && part.previous.end > offset) {
+    part = part.previous;
+  }
+  return part.previous ? releaseStart(part) : undefined;
+}
+
 export function getAssistantEventTimes(
   event: object,
   observeTiming = true,
@@ -423,7 +449,9 @@ export function getAssistantEventTimes(
   if (!observeTiming) {
     return peekAssistantTiming(event);
   }
-  const times = resolveAssistantTiming(event);
+  const raw = resolveAssistantTiming(event);
+  const visible = firstVisibleAppend(event, raw);
+  const times = raw && visible ? { ...raw, ...textArrival(visible) } : raw;
   if (!times?.replayGroup || !times.textAppends) {
     if (times?.pendingOutput === "text" && times.snapshotAt !== undefined && !times.provisional) {
       return { ...times, pendingSnapshotAt: times.snapshotAt, snapshotAt: undefined };
@@ -433,6 +461,7 @@ export function getAssistantEventTimes(
   const candidates: TextAppend[] = [];
   for (let part: TextAppend | undefined = times.textAppends; part; part = part.previous) {
     if (
+      part.end > (visible?.previous?.end ?? 0) &&
       part.replayGroup === times.replayGroup &&
       part.snapshotAt !== undefined &&
       !part.unverifiedText
@@ -630,6 +659,7 @@ export function updateAssistantTextPrefix(
       originals.push(next);
     }
 
+    const visibleOffset = typeof event.delta === "string" ? event.delta.search(/\S/u) : 0;
     let live: TextAppend | undefined;
     let first: TextAppend | undefined;
     let foundLive = false;
@@ -730,14 +760,17 @@ export function updateAssistantTextPrefix(
             return complete(start, arrival) ?? { ...projected, end: 0 };
           }
         : undefined;
-      let proof = !first || (!foundLive && !part.pendingOutput) ? project?.() : undefined;
+      let proof =
+        end > visibleOffset && (!first || (!foundLive && !part.pendingOutput))
+          ? project?.()
+          : undefined;
       let arrival = proof?.arrival ?? textArrival(part);
       let offset = start;
       const retain = (limit: number, projection?: TextProjection) => {
         const suppliedByLive =
           includesLive && (arrival.unverifiedText || arrival.order !== part.order);
         const pendingOutput = suppliedByLive ? undefined : part.pendingOutput;
-        foundLive ||= !pendingOutput;
+        foundLive ||= limit > visibleOffset && !pendingOutput;
         live = {
           ...arrival,
           replayGroup: part.replayGroup,
@@ -747,7 +780,9 @@ export function updateAssistantTextPrefix(
           project: projection ? () => projection : project,
           previous: live,
         };
-        first ??= live;
+        if (limit > visibleOffset) {
+          first ??= releaseStart(live);
+        }
         offset = limit;
       };
       if (proof && proof.end > start && proof.end < end) {
@@ -1156,6 +1191,16 @@ export class AssistantMessageEventStream
     if (event === this.delivery?.event) {
       assistantEventTimes.set(event, this.delivery.times);
       this.delivery = undefined;
+    }
+    if (event.type === "text_delta") {
+      const visible = firstVisibleAppend(event, peekAssistantTiming(event));
+      if (visible && Boolean(visible.buffered) !== Boolean(event.buffered)) {
+        if (visible.buffered) {
+          markBuffered(event);
+        } else {
+          delete event.buffered;
+        }
+      }
     }
   }
 

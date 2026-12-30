@@ -670,7 +670,16 @@ export function createModelObserver(params: {
       output: boolean,
       observeTiming: boolean,
     ) {
-      const timing = isRecord(chunk) ? getAssistantEventTimes(chunk, observeTiming) : undefined;
+      const text =
+        observeTiming &&
+        isRecord(chunk) &&
+        chunk.type === "text_delta" &&
+        typeof chunk.delta === "string"
+          ? chunk.delta
+          : undefined;
+      const blank = text !== undefined && !/\S/u.test(text);
+      const timing =
+        !blank && isRecord(chunk) ? getAssistantEventTimes(chunk, observeTiming) : undefined;
       const elapsed = observeModelResponse(
         state,
         startedAt,
@@ -685,6 +694,7 @@ export function createModelObserver(params: {
       if (
         !observeTiming ||
         !output ||
+        blank ||
         (isRecord(chunk) && chunk.type === "toolcall_delta") ||
         (isRecord(chunk) &&
           chunk.type === "thinking_delta" &&
@@ -695,8 +705,15 @@ export function createModelObserver(params: {
         return;
       }
       let live: NonNullable<typeof timing>["textAppends"];
-      for (let part = timing?.textAppends; part; part = part.previous) {
-        if (!part.pendingOutput) {
+      for (
+        let part = timing?.pendingOutput ? timing.textAppends : undefined;
+        part;
+        part = part.previous
+      ) {
+        if (
+          !part.pendingOutput &&
+          (text === undefined || /\S/u.test(text.slice(part.previous?.end ?? 0, part.end)))
+        ) {
           live = part;
         }
       }
@@ -709,7 +726,8 @@ export function createModelObserver(params: {
         delivery: state.delivery,
         buffered: live
           ? live.unverifiedText === true || live.buffered === true
-          : timing?.unverifiedText === true || (isRecord(chunk) && chunk.buffered === true),
+          : timing?.unverifiedText === true ||
+            (timing?.buffered ?? (isRecord(chunk) && chunk.buffered === true)),
         snapshotsSeen: live?.snapshotsSeen ?? timing?.snapshotsSeen,
         pendingSnapshotAtMs:
           timing?.provisional &&

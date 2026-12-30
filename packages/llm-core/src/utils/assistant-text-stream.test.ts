@@ -39,6 +39,32 @@ describe("queued assistant text appends", () => {
     off.end(message);
     expect(duplicate.getAssistantEventTimes(copy)).toBeUndefined();
   });
+  it.each([true, false])(
+    "keeps mixed delivery after spaces without timing: buffered=%s",
+    async (buffered) => {
+      const { stream, message } = fixture();
+      setStreamTimingInterest(stream, false);
+      for (const [delta, held] of [
+        ["  ", !buffered],
+        ["\n", buffered],
+        ["Hello", buffered],
+        [" world", !buffered],
+      ] as const) {
+        stream.push({
+          type: "text_delta",
+          contentIndex: 0,
+          delta,
+          ...(held ? { buffered: true } : {}),
+        });
+      }
+      stream.end(message);
+      const events = await collect(stream);
+      expect(events).toEqual([{ type: "text_delta", contentIndex: 0, delta: "  \nHello world" }]);
+      const [queued] = events;
+      assert.isDefined(queued);
+      expect(Boolean(Object.getOwnPropertyDescriptor(queued, "buffered")?.value)).toBe(buffered);
+    },
+  );
   it.each(["live", "buffered", "empty last"])(
     "keeps the latest plugin payload and first private timing: %s",
     async (mode) => {
