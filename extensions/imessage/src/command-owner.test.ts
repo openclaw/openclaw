@@ -64,3 +64,31 @@ describe("iMessage command owners", () => {
     expect((await authorize("+15555550123", commands)).isAuthorizedSender).toBe(true);
   });
 });
+
+describe("iMessage allowlist edits", () => {
+  const { allowlist, config } = imessagePlugin;
+
+  it.each([
+    ["dm", "allowFrom", "Alice@iCloud.com"],
+    ["dm", "allowFrom", "imessage:+1 (555) 555-0123"],
+    ["group", "groupAllowFrom", "chat:123"],
+    ["dm", "allowFrom", "imessage:*"],
+  ] as const)("removes a listed %s entry (%s: %s)", async (scope, key, stored) => {
+    const parsedConfig = { channels: { imessage: { [key]: [stored, "+15555550199"] } } };
+    const [listed] = config.formatAllowFrom!({
+      cfg: {},
+      accountId: "default",
+      allowFrom: [stored],
+    });
+    const result = await allowlist?.applyConfigEdit?.({
+      cfg: {},
+      parsedConfig,
+      accountId: "default",
+      scope,
+      action: "remove",
+      entry: listed ?? "",
+    });
+    expect(result).toMatchObject({ kind: "ok", changed: true });
+    expect(parsedConfig.channels.imessage[key]).toEqual(["+15555550199"]);
+  });
+});

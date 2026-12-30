@@ -1,6 +1,5 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { buildDmGroupAccountAllowlistAdapter } from "openclaw/plugin-sdk/allowlist-config-edit";
-import { formatTrimmedAllowFromEntries } from "openclaw/plugin-sdk/channel-config-helpers";
 import { createChatChannelPlugin, type ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import {
   createMessageReceiptFromOutboundResults,
@@ -50,6 +49,7 @@ import { registerIMessageSendStatus } from "./send-status.js";
 import { imessageSetupContract } from "./setup-core.js";
 import {
   createIMessagePluginBase,
+  formatIMessageAllowFromEntries,
   imessageSecurityAdapter,
   imessageSetupWizard,
 } from "./shared.js";
@@ -272,7 +272,7 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
       allowlist: buildDmGroupAccountAllowlistAdapter({
         channelId: "imessage",
         resolveAccount: resolveIMessageAccount,
-        normalize: ({ values }) => formatTrimmedAllowFromEntries(values),
+        normalize: ({ values }) => formatIMessageAllowFromEntries(values),
         resolveDmAllowFrom: (account) => account.config.allowFrom,
         resolveGroupAllowFrom: (account) => account.config.groupAllowFrom,
         resolveDmPolicy: (account) => account.config.dmPolicy,

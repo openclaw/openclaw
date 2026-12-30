@@ -30,7 +30,7 @@ export const imessageSetupWizard = createIMessageSetupWizardProxy(
   async () => (await import("./setup-surface.js")).imessageSetupWizard,
 );
 
-function formatIMessageAllowFromEntries(allowFrom: Array<string | number>): string[] {
+export function formatIMessageAllowFromEntries(allowFrom: Array<string | number>): string[] {
   return normalizeStringifiedEntries(allowFrom).map((entry) => {
     const normalized = normalizeIMessageHandle(entry);
     return normalized && normalized !== "*" ? normalized : entry;
