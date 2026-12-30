@@ -376,9 +376,9 @@ export function createDiagnosticsTraceRuntime(
       const interrupted = aborted && reported === "skipped" && reason === "reply_operation_aborted";
       const outcome = failed && !interrupted ? "error" : (reported ?? "completed");
       attrs["openclaw.outcome"] = outcome;
-      if (note?.reason) {
-        attrs["openclaw.reason"] = normalizeDiagnosticValue(note.reason);
-      } else if (note) {
+      if (outcome === reported && typeof reason === "string" && reason) {
+        attrs["openclaw.reason"] = normalizeDiagnosticValue(reason);
+      } else {
         delete attrs["openclaw.reason"];
       }
       setSpanAttrs(span, attrs);

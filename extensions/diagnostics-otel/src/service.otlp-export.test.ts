@@ -864,7 +864,9 @@ test.each([
   await startOtelService({ traces: true });
   await expect(sendOtelChannelReply("telegram", phase)).rejects.toThrow(message);
   await waitForDiagnosticEventsDrained();
-  expect(sdk.exporter.getFinishedSpans()).toMatchObject([
+  const spans = sdk.exporter.getFinishedSpans();
+  expect(spans[0]?.attributes["openclaw.reason"]).toBeUndefined();
+  expect(spans).toMatchObject([
     {
       name: "openclaw.message.processed",
       status: {
