@@ -717,6 +717,22 @@ describe("processEvent (functional inbound calls)", () => {
     expect(hangupCalls).toHaveLength(1);
   });
 
+  it("persists a failed capacity retry before another delivery", async () => {
+    const hangup = vi.fn(async () => {
+      throw new Error("temporary");
+    });
+    const ctx = createContext({
+      provider: createProvider({ hangupCall: hangup }),
+      config: inboundConfig({ maxConcurrentInboundCalls: 1 }),
+    });
+    await processEvent(ctx, inboundEvent("first", "one"));
+    await processEvent(ctx, inboundEvent("second", "two"));
+    await processEvent(ctx, inboundEvent("third", "two"));
+    expect(hangup).toHaveBeenCalledTimes(2);
+    const stored = await callStore.findCallInStore(ctx.storePath, "two", ctx.stateRuntime);
+    expect(stored?.processedEventIds).toEqual(["second", "third"]);
+  });
+
   it("does not charge outbound calls against inbound capacity", async () => {
     const ctx = createContext({ config: inboundConfig({ maxConcurrentInboundCalls: 1 }) });
     registerCall(ctx, { callId: "outgoing", direction: "outbound" });

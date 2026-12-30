@@ -297,7 +297,10 @@ async function processEventInQueue(
       }
       const callId = event.callId ?? pid;
       const now = Date.now();
-      if (!refusedForCapacity) {
+      if (refusedForCapacity && retained) {
+        appendCallReplayKey(retained.processedEventIds, dedupeKey);
+        await persistCallRecord(ctx.storePath, retained, ctx.stateRuntime);
+      } else {
         await persistCallRecord(
           ctx.storePath,
           {
@@ -416,9 +419,21 @@ async function processEventInQueue(
     activeCall.direction === "inbound" &&
     ctx.config.maxConcurrentInboundCalls !== undefined &&
     !ctx.maxDurationTimers.has(activeCall.callId) &&
-    event.type === "call.initiated"
+    activeCall.answeredAt === undefined
   ) {
-    effects.push(startDurationTimer);
+    effects.push(() => {
+      if (activeCall.answeredAt === undefined) {
+        startMaxDurationTimer({
+          ctx,
+          callId: activeCall.callId,
+          timeoutMs: Math.max(
+            1,
+            activeCall.startedAt + ctx.config.maxDurationSeconds * 1000 - Date.now(),
+          ),
+          onTimeout: (callId) => endCall(ctx, callId, { reason: "timeout" }),
+        });
+      }
+    });
   }
   const publishProviderCallId = (terminal = false) => {
     if (!providerCallId || providerCallId === previousProviderCallId) {

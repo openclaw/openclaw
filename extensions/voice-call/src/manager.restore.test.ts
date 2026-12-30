@@ -182,6 +182,71 @@ it("prefers active provider state before persisted fallback", async () => {
   });
 });
 
+it("ignores a persisted retry after restart but retries a new capacity delivery", async () => {
+  const storePath = createTestStorePath();
+  const provider = new FakeProvider();
+  await writeCallsToStore(storePath, [
+    completedCall({
+      callId: "refused",
+      providerCallId: "refused",
+      direction: "inbound",
+      state: "hangup-bot",
+      endReason: "hangup-bot",
+      metadata: { rejectionReason: "inbound-capacity" },
+      processedEventIds: ["first", "retry"],
+    }),
+  ]);
+  const manager = await restoreManager(
+    storePath,
+    { inboundPolicy: "open", maxConcurrentInboundCalls: 1 },
+    provider,
+  );
+  const deliver = (id: string) =>
+    manager.processEvent({
+      type: "call.ringing",
+      direction: "inbound",
+      callId: "refused",
+      providerCallId: "refused",
+      id,
+      timestamp: Date.now(),
+    });
+  await deliver("retry");
+  expect(provider.hangupCalls).toHaveLength(0);
+  await deliver("fresh");
+  expect(provider.hangupCalls).toHaveLength(1);
+  expect(manager.getActiveCalls()).toHaveLength(0);
+  await manager.stop();
+});
+
+it("restores only the remaining inbound ringing budget without inventing an answer", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const storePath = createTestStorePath();
+  const provider = new FakeProvider();
+  await writeCallsToStore(storePath, [
+    makePersistedCall({
+      direction: "inbound",
+      state: "ringing",
+      answeredAt: undefined,
+      startedAt: Date.now() - 29000,
+    }),
+  ]);
+  const manager = await restoreManager(
+    storePath,
+    {
+      inboundPolicy: "open",
+      maxConcurrentInboundCalls: 1,
+      maxDurationSeconds: 30,
+      staleCallReaperSeconds: 0,
+    },
+    provider,
+  );
+  await vi.advanceTimersByTimeAsync(999);
+  expect(requireSingleActiveCall(manager).answeredAt).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+  await manager.stop();
+  await expectExpired(manager, provider, storePath);
+});
+
 it.each([
   ["expired brief", 20_000, 19_000, 10, 0, 0],
   ["brief excludes ringing", 35_000, 10_000, 30, 20_000, 0],

@@ -293,14 +293,16 @@ export class CallManager {
     }
     const timers: Array<{ callId: CallId; deadline: number }> = [];
     for (const [callId, call] of verified) {
+      const live = call.state === "speaking" || call.state === "listening";
+      const cappedInbound =
+        call.direction === "inbound" && this.config.maxConcurrentInboundCalls !== undefined;
       const maxDurationAnchor =
-        call.answeredAt ??
-        (call.state === "speaking" || call.state === "listening" ? call.startedAt : undefined);
+        call.answeredAt ?? (live || cappedInbound ? call.startedAt : undefined);
       if (maxDurationAnchor !== undefined && !TerminalStates.has(call.state)) {
         const maxDurationMs = resolveVoiceCallSecondsTimerDelayMs(
           resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
         );
-        if (call.answeredAt === undefined) {
+        if (live && call.answeredAt === undefined) {
           call.answeredAt = maxDurationAnchor;
           await persistCallRecord(this.storePath, call, this.stateRuntime);
         }

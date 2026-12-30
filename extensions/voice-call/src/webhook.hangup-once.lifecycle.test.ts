@@ -480,18 +480,28 @@ describe("Voice-call webhook lifecycle", () => {
     );
   });
 
-  it.each(["open", "allowlist"] as const)(
-    "limits %s inbound Twilio streams before issuing TwiML",
-    async (inboundPolicy) => {
+  it.each([
+    ["open", true],
+    ["allowlist", true],
+    ["open", false],
+  ] as const)(
+    "limits %s inbound Twilio streams before issuing TwiML (realtime=%s)",
+    async (inboundPolicy, realtime) => {
       const authToken = "local-fixture";
-      const provider = new TwilioProvider({ accountSid: "AC-fixture", authToken });
+      const provider = new TwilioProvider(
+        {
+          accountSid: "AC-fixture",
+          authToken,
+        },
+        { streamPath: "/voice/stream" },
+      );
       const config = createConfig({
         provider: "twilio",
         inboundPolicy,
         allowFrom: ["+15552222222"],
         maxConcurrentInboundCalls: 1,
       });
-      config.realtime.enabled = true;
+      config.realtime.enabled = realtime;
       const hangup = vi
         .spyOn(provider, "hangupCall")
         .mockRejectedValueOnce(new Error("temporary"))
@@ -499,17 +509,19 @@ describe("Voice-call webhook lifecycle", () => {
       await withWebhook(
         async ({ server, manager, url }) => {
           provider.setPublicUrl(url);
-          server.setRealtimeHandler(
-            new RealtimeCallHandler(
-              config.realtime,
-              manager,
-              () => {
-                throw new Error("No media expected");
-              },
-              config.serve.path,
-              server.getStreamDisconnectLifecycle(),
-            ),
-          );
+          if (realtime) {
+            server.setRealtimeHandler(
+              new RealtimeCallHandler(
+                config.realtime,
+                manager,
+                () => {
+                  throw new Error("No media expected");
+                },
+                config.serve.path,
+                server.getStreamDisconnectLifecycle(),
+              ),
+            );
+          }
           const send = async (sid: string, seq: string, status = "ringing") => {
             const form = new URLSearchParams({
               CallSid: sid,

@@ -707,6 +707,23 @@ export class VoiceCallWebhookServer {
           verification.releaseReplay?.();
         }
 
+        if (
+          this.provider.name === "twilio" &&
+          this.config.maxConcurrentInboundCalls !== undefined &&
+          ctx.query?.type !== "status" &&
+          ctx.query?.type !== "amd"
+        ) {
+          const inbound = parsed.events.find((event) => event.direction === "inbound");
+          if (
+            inbound?.providerCallId &&
+            !this.manager.getCallByProviderCallId(inbound.providerCallId)
+          ) {
+            const record = await this.manager.getCallFromMemoryOrStore(inbound.providerCallId);
+            if (record?.metadata?.rejectionReason === "inbound-capacity") {
+              return buildTwilioResponse('<Reject reason="busy" />');
+            }
+          }
+        }
         return {
           statusCode: parsed.statusCode ?? 200,
           headers: parsed.providerResponseHeaders,
