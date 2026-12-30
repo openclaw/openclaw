@@ -291,9 +291,9 @@ it.each([
   });
 });
 
-it.each(["present at admission", "added between checks"] as const)(
-  "rejects published child membership revocation (%s) without replacing either session",
-  async (membership) => {
+it.each(["removed", "reduced to read"] as const)(
+  "delivers an admitted child reply after its requester's membership is %s",
+  async (change) => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const cfg = {
         gateway: gatewayWithRole("view", {
@@ -324,7 +324,7 @@ it.each(["present at admission", "added between checks"] as const)(
         createdActor: other,
         spawnedBy: parentKey,
       });
-      if (membership === "present at admission") {
+      if (change === "removed") {
         await addSessionMember(childScope, { identityId: profileId, addedBy: "other" });
       }
       const context = createContext([], () => cfg);
@@ -390,15 +390,20 @@ it.each(["present at admission", "added between checks"] as const)(
         completion.markAccepted("membership-child-run");
         runs.clearAgentRunContext("membership-parent-run");
         expect(() => request!.custody.assertCurrent()).not.toThrow();
-        if (membership === "added between checks") {
-          await addSessionMember(childScope, { identityId: profileId, addedBy: "other" });
+        if (change === "removed") {
+          await removeSessionMember(childScope, profileId);
+        } else {
+          await addSessionMember(childScope, {
+            identityId: profileId,
+            addedBy: "other",
+            access: "read",
+          });
         }
-        await removeSessionMember(childScope, profileId);
         expect(loadSessionEntry(parentScope)?.sessionId).toBe("parent-instance");
         expect(loadSessionEntry(childScope)?.sessionId).toBe("child-instance");
-        await expect(completion.settle("membership-child-run", { status: "ok" })).rejects.toThrow(
-          "Followup session access was revoked",
-        );
+        await expect(
+          completion.settle("membership-child-run", { status: "ok" }),
+        ).resolves.toMatchObject({ kind: "terminal" });
       } finally {
         completion?.close();
         request?.custody.release();

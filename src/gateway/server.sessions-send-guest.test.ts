@@ -72,6 +72,7 @@ async function withFollowup(
     child: string;
     parent: string;
     foreign: string;
+    nativeChild: string;
     runId: string;
     readInput: (sessionKey?: string) => Promise<{ pending: unknown; transcript: unknown }>;
     waitForCompletion: (signal: AbortSignal) => Promise<void>;
@@ -89,13 +90,16 @@ async function withFollowup(
   const parent = `agent:main:dashboard:followup-parent-${runId}`;
   const child = `agent:main:dashboard:followup-child-${runId}`;
   const foreign = `agent:main:dashboard:followup-foreign-${runId}`;
+  const nativeChild = `agent:main:subagent:followup-native-${runId}`;
   const client = roleClient("view", `followup-owner-${runId}`);
   client.connect.scopes = [...role.scopes];
   const profileId = expectDefined(client.authenticatedUserProfile, "original person").profileId;
-  for (const [sessionKey, creatorId] of [
-    [parent, profileId],
-    [child, profileId],
-    [foreign, "another-person"],
+  const person = (id: string) => ({ type: "human", source: "profile", id }) as const;
+  for (const [sessionKey, createdActor] of [
+    [parent, person(profileId)],
+    [child, person(profileId)],
+    [foreign, person("another-person")],
+    [nativeChild, { type: "agent", id: "main" }],
   ] as const) {
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey },
@@ -106,9 +110,11 @@ async function withFollowup(
         visibility: "shared",
         status: "done",
         createdVia: "operator",
-        createdActor: { type: "human", source: "profile", id: creatorId },
+        createdActor,
         sandbox: "required",
-        ...(sessionKey === child ? { spawnedBy: parent, parentSessionId: parent } : {}),
+        ...(sessionKey === child || sessionKey === nativeChild
+          ? { spawnedBy: parent, parentSessionId: parent }
+          : {}),
       },
     );
   }
@@ -186,6 +192,7 @@ async function withFollowup(
               child,
               parent,
               foreign,
+              nativeChild,
               runId,
               readInput,
               waitForCompletion: (signal) => withinTest(completed.promise, signal),
@@ -245,6 +252,19 @@ it("persists narrow followups but denies raw agent calls", async ({ signal }) =>
     ).rejects.toThrow("missing scope: operator.write");
     expect(await readInput()).toEqual(accepted);
     expect(agentCommandMock).toHaveBeenCalledOnce();
+  });
+});
+
+it("continues a native child the agent created for a guest", async ({ signal }) => {
+  await withFollowup(async ({ send, nativeChild, profileId, readInput, waitForCompletion }) => {
+    agentCommandMock.mockImplementation(acceptGuestInput);
+    await expect(send(nativeChild)).resolves.toMatchObject({ details: { status: "accepted" } });
+    await waitForCompletion(signal);
+    const command = agentCommandMock.mock.calls[0]?.[0] as IngressCommand;
+    expect(command).toMatchObject({ sessionKey: nativeChild, sessionId: nativeChild });
+    expect(command.operatorAuthority?.profileId).toBe(profileId);
+    expect(command.operatorAuthority?.scopes).not.toContain("operator.write");
+    expect(JSON.stringify((await readInput(nativeChild)).transcript)).toContain(MESSAGE);
   });
 });
 

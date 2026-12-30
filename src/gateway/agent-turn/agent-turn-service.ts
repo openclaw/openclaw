@@ -151,6 +151,7 @@ export function createAgentTurnService(
         authorizeAgentTurnSession({
           cfg: loaded.cfg,
           principal,
+          agentRequest: request,
           sessionKey: loaded.canonicalKey,
           agentId: loaded.agentId,
           entry: loaded.entry,

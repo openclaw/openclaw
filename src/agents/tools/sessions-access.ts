@@ -352,7 +352,6 @@ async function resolveSessionAccess(
   const prepareLineage =
     params.readConfig &&
     params.action === "send" &&
-    params.requesterAgentId !== params.targetAgentId &&
     (isAcpSessionKey(authorizationTargetSessionKey) ||
       isSubagentSessionKey(authorizationTargetSessionKey));
   if (initial.allowed && !prepareLineage) {

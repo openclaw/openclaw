@@ -15,7 +15,6 @@ export type PreparedSessionRun = Readonly<{
   lifecycleRevision: string | null;
   runId: string;
   freshChild?: FreshChildSession;
-  /** The host owns either an exact child dispatch or delivery back to its retained requester. */
   continuation?: Readonly<{
     kind: "child" | "requester";
     sessionKey: string;
@@ -60,7 +59,6 @@ export function isInProcessSessionRun(method: string, params: unknown): boolean 
   return getInProcessSessionRun(method, params) !== undefined;
 }
 
-/** A host-owned continuation carries only the authenticated parent's exact run route. */
 export function isInProcessDelegatedSessionRun(
   method: string,
   params: unknown,

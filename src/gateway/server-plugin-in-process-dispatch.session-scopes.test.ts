@@ -43,11 +43,16 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { GATEWAY_CLIENT_MODES } from "../utils/message-channel.js";
+import { prepareAgentRequestPreflight } from "./agent-turn/agent-request-preflight.js";
+import { createAgentTurnService } from "./agent-turn/agent-turn-service.js";
+import { createAgentTurnIo } from "./agent-turn/io.js";
 import { bindInProcessSessionRun } from "./in-process-session-run.js";
 import {
   createCoreGatewayMethodDescriptors,
@@ -363,6 +368,79 @@ async function createHostedCreation(
       ) => withCaller(() => tool.execute(toolCallId, params, signal)),
     };
   };
+  type FollowupKind =
+    | "controlled"
+    | "peer"
+    | "private"
+    | "read-only"
+    | "unrelated"
+    | "participant-ceiling";
+  const prepareFollowup = async (kind: FollowupKind) => {
+    const original = expectDefined(caller.operatorAuthority, "original non-admin authority");
+    const authority =
+      kind === "participant-ceiling"
+        ? createAdmittedRunOperatorAuthority({
+            ...original,
+            participationCeiling: {
+              kind: "send",
+              profileId,
+              sessionKey: parentKey,
+              tools: ["*"],
+              permission: "workspace",
+              source: {
+                agentId: "main",
+                sessionId: "scope-parent-session",
+                lifecycleRevision: null,
+                creatorProfileId: "owner",
+                root: state.workspaceDir,
+              },
+            },
+          })
+        : original;
+    const isChild = kind !== "peer";
+    await upsertSessionEntryCore(childScope, {
+      sessionId: "scope-followup-target",
+      updatedAt: 1,
+      sandbox: "required",
+      visibility: "shared",
+      ...(isChild
+        ? {
+            createdActor: { type: "agent", id: "main" },
+            spawnedBy: kind === "unrelated" ? "agent:main:unrelated" : parentKey,
+          }
+        : { createdActor: person }),
+      ...(kind === "private" && { visibility: "draft" }),
+    });
+    if (kind === "read-only") {
+      await addSessionMember(childScope, {
+        identityId: profileId,
+        addedBy: "owner",
+        access: "read",
+      });
+    }
+    const target = expectDefined(loadSessionEntry(childScope), "stored followup target");
+    const runId = "scope-followup-" + kind;
+    const requestParams = bindInProcessSessionRun(
+      { sessionKey: childKey, agentId: "main", idempotencyKey: runId, message: "Follow up" },
+      {
+        sessionKey: childKey,
+        sessionId: target.sessionId,
+        lifecycleRevision: target.lifecycleRevision ?? null,
+        runId,
+        ...(isChild && { continuation: { kind: "child", sessionKey: parentKey, authority } }),
+      },
+    );
+    const principal = {
+      ...client,
+      internal: {
+        ...client.internal,
+        syntheticClient: true,
+        operatorRoleActor: { kind: "operator", profileId },
+        operatorRunAuthority: authority,
+      },
+    } as const;
+    return { requestParams, principal, target };
+  };
   return {
     ...(await bindTool()),
     bindTool,
@@ -411,59 +489,45 @@ async function createHostedCreation(
         }),
       ),
     beforeCreate,
-    followup: async (
-      kind: "controlled" | "peer" | "private" | "read-only" | "unrelated" | "participant-ceiling",
-    ) => {
-      const original = expectDefined(caller.operatorAuthority, "original non-admin authority");
-      const authority =
-        kind === "participant-ceiling"
-          ? createAdmittedRunOperatorAuthority({
-              ...original,
-              participationCeiling: { kind: "send", profileId, sessionKey: parentKey },
-            })
-          : original;
-      const isChild = kind !== "peer";
-      await upsertSessionEntryCore(childScope, {
-        sessionId: "scope-followup-target",
-        updatedAt: 1,
-        sandbox: "required",
-        visibility: "shared",
-        ...(isChild
-          ? {
-              createdActor: { type: "agent", id: "main" },
-              spawnedBy: kind === "unrelated" ? "agent:main:unrelated" : parentKey,
-            }
-          : { createdActor: person }),
-        ...(kind === "private" && { visibility: "draft" }),
-      });
-      if (kind === "read-only") {
-        await addSessionMember(childScope, {
-          identityId: profileId,
-          addedBy: "owner",
-          access: "read",
-        });
-      }
-      const target = expectDefined(loadSessionEntry(childScope), "stored followup target");
-      const runId = "scope-followup-" + kind;
-      const requestParams = bindInProcessSessionRun(
-        { sessionKey: childKey, agentId: "main", idempotencyKey: runId, message: "Follow up" },
-        {
-          sessionKey: childKey,
-          sessionId: target.sessionId,
-          lifecycleRevision: target.lifecycleRevision ?? null,
-          runId,
-          ...(isChild && { continuation: { kind: "child", sessionKey: parentKey, authority } }),
-        },
-      );
+    startDuringRecovery: async (bound: boolean) => {
+      const { requestParams, principal: guest } = await prepareFollowup("controlled");
       const principal = {
-        ...client,
-        internal: {
-          ...client.internal,
-          syntheticClient: true,
-          operatorRoleActor: { kind: "operator", profileId },
-          operatorRunAuthority: authority,
+        ...guest,
+        connect: {
+          ...guest.connect,
+          client: { ...guest.connect.client, mode: GATEWAY_CLIENT_MODES.BACKEND },
         },
-      } as const;
+      };
+      const recover = vi.fn().mockRejectedValue(new Error("followup reached recovery"));
+      const startup = createAgentDatabaseStartupObservation(new Map(), sourceController.signal);
+      startup.registerInputRecovery("main", {
+        sessions: new Map([[childKey, Promise.resolve()]]),
+        completion: new Promise(() => {}),
+        deferred: new Map([
+          [childKey, Object.assign(recover, { settled: new Promise<void>(() => {}) })],
+        ]),
+      });
+      context.agentDatabaseStartup = startup;
+      const respond = vi.fn();
+      const io = createAgentTurnIo(respond);
+      const preflight = expectDefined(
+        await prepareAgentRequestPreflight({
+          request: bound ? requestParams : { ...requestParams },
+          context,
+          client: principal,
+          io,
+        }),
+        "followup preflight",
+      );
+      const started = createAgentTurnService({ context, isWebchatConnect: () => false }).startTurn({
+        preflight,
+        principal,
+        io,
+      });
+      return { recover, respond, started };
+    },
+    followup: async (kind: FollowupKind) => {
+      const { requestParams, principal, target } = await prepareFollowup(kind);
       const admission = await authorizeGatewayRequestPreDispatch({
         method: "agent",
         requestParams,
@@ -544,6 +608,23 @@ describe("admitted followup routes", () => {
         });
       }),
   );
+});
+
+describe("followup admission during startup recovery", () => {
+  it("admits the bound child and refuses an unbound copy", () =>
+    withHostedCreation(async (fixture) => {
+      const copied = await fixture.startDuringRecovery(false);
+      await copied.started;
+      expect(copied.respond).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: expect.stringMatching(/^(FORBIDDEN|INVALID_REQUEST)$/u) }),
+      );
+      expect(copied.recover).not.toHaveBeenCalled();
+      const bound = await fixture.startDuringRecovery(true);
+      await expect(bound.started).rejects.toThrow("followup reached recovery");
+      expect(bound.recover).toHaveBeenCalledOnce();
+    }));
 });
 
 describe("hosted session tool narrow scope projection", () => {

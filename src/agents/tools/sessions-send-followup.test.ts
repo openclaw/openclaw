@@ -124,9 +124,7 @@ afterEach(() => {
   agentRuns.clearAgentRunContext("followup-parent");
   vi.clearAllMocks();
 });
-async function prepare(extra?: {
-  admittedChild: { sessionId: string; lifecycleRevision: string };
-}) {
+async function prepare(extra?: Partial<Parameters<typeof prepareSessionsSendFollowup>[0]>) {
   const request = await prepareSessionsSendFollowup({ ...input, ...extra });
   if (!request) {
     throw new Error("Expected admitted followup custody");
@@ -267,64 +265,62 @@ describe("followup retained session authorization", () => {
     }
   });
 
-  it("stops a retained completion when membership is removed", async () => {
-    const request = await prepare();
+  async function expectDelivered(request: FollowupRequest) {
     const completion = SessionFollowupCompletion.bind(request);
     request.completion = completion;
     completion.markAccepted(input.runId);
-    target().membership = new Set();
-    sessionChanges.emit({ sessionKey: input.targetSessionKey });
-    expect(request.custody.signal.aborted).toBe(false);
-    expect(() => request.custody.assertCurrent()).toThrow("Followup session access was revoked");
-    target().membership = new Set(["requester"]);
-    await expect(completion.settle(input.runId, { status: "ok" })).rejects.toThrow(
-      "Followup session access was revoked",
-    );
-  });
-
-  it("stops when the retained requester profile changes without reacquiring it", async () => {
-    let current = true;
-    mocks.profile.mockResolvedValue({
-      profileId: "requester",
-      aliases: ["requester"],
-      isCurrent: () => current,
+    await expect(completion.settle(input.runId, { status: "ok" })).resolves.toMatchObject({
+      kind: "terminal",
     });
-    const request = await prepare();
-    expect(() => request.custody.assertCurrent()).not.toThrow();
-    current = false;
-    expect(() => request.custody.assertCurrent()).toThrow("requester profile is unavailable");
-    expect(mocks.profile).toHaveBeenCalledOnce();
-    expect(mocks.prepare).toHaveBeenCalledTimes(2);
-  });
+    completion.finishExecution(input.runId);
+    await expect(completion.take()).resolves.toMatchObject({ status: "ok" });
+  }
 
   it.each([
-    "unchanged",
-    "child visibility",
-    "child membership",
-    "read-only invitation",
-    "transient membership",
-    "parent visibility",
-  ] as const)("handles a host-admitted child return after %s", async (change) => {
-    const initialMember = change === "child membership";
-    const role = {
+    ["membership removal", "session access was revoked"],
+    ["profile retirement", "requester profile is unavailable"],
+  ] as const)(
+    "delivers an admitted followup after %s and refuses the next one",
+    async (change, refusal) => {
+      let current = true;
+      mocks.profile.mockResolvedValue({
+        profileId: "requester",
+        aliases: ["requester"],
+        isCurrent: () => current,
+      });
+      const request = await prepare();
+      if (change === "membership removal") {
+        target().membership = new Set();
+        sessionChanges.emit({ sessionKey: input.targetSessionKey });
+      } else {
+        current = false;
+        mocks.profile.mockResolvedValue(undefined);
+      }
+      expect(request.custody.signal.aborted).toBe(false);
+      await expectDelivered(request);
+      await expect(prepare()).rejects.toThrow(refusal);
+    },
+  );
+
+  function admitChild(options: {
+    requesterSessionKey?: string;
+    source: Pick<
+      Parameters<typeof createTestOperatorAuthority>[0],
+      "invocation" | "channelRecoverySource"
+    >;
+    caller?: Record<string, unknown>;
+  }) {
+    const requesterSessionKey = options.requesterSessionKey ?? input.requesterSessionKey;
+    const role: GatewayOperatorRoleDefinition = {
       agents: "*",
       scopes: ["operator.sessions.write"],
-      sessions: {
-        others: "view",
-        ...(change === "read-only invitation" ? { maxInvitedAccess: "send" as const } : {}),
-      },
-    } satisfies GatewayOperatorRoleDefinition;
+      sessions: { others: "view", maxInvitedAccess: "send" },
+    };
     const authority = createTestOperatorAuthority({
       profileId: "requester",
       scopes: ["operator.sessions.write"],
       source: {},
-      invocation: {
-        [admittedSessionSend]: {
-          agentId: "main",
-          sessionKey: input.requesterSessionKey,
-          sessionId: input.requesterSessionKey + "-id",
-        },
-      },
+      ...options.source,
       readCurrentRoleFacts: () => ({ assignedRole: "view", policy: role }),
     });
     const client = sharingPolicyClient({ user: "requester", scopes: ["operator.sessions.write"] });
@@ -340,91 +336,111 @@ describe("followup retained session authorization", () => {
     const { operationalRunInstance } = createTestAdmittedRunContext("followup-parent");
     agentRuns.registerAgentRunContext("followup-parent", {
       agentId: "main",
-      sessionKey: input.requesterSessionKey,
+      sessionKey: requesterSessionKey,
       sessionId: input.requesterSessionKey + "-id",
     });
     mocks.caller.mockReturnValue({
       agentId: "main",
-      sessionKey: input.requesterSessionKey,
+      sessionKey: requesterSessionKey,
       operationalRunInstance,
       operatorAuthority: authority,
       receiptAuthority: () => {},
+      ...options.caller,
     });
     const parent = facts.get(input.requesterSessionKey)!;
     parent.membership = new Set();
+    Object.assign(parent.target!, { canonicalKey: requesterSessionKey });
     Object.assign(parent.target!.entry, {
       visibility: "shared",
       createdActor: { type: "human", source: "profile", id: "other" },
     });
-    target().membership = new Set(initialMember ? ["requester"] : []);
+    facts.set(requesterSessionKey, parent);
+    target().membership = new Set();
     Object.assign(target().target!.entry, {
       visibility: "shared",
-      spawnedBy: input.requesterSessionKey,
+      spawnedBy: requesterSessionKey,
     });
-    const request = await prepare({
-      admittedChild: { sessionId: input.targetSessionKey + "-id", lifecycleRevision: "one" },
-    });
-    agentRuns.clearAgentRunContext("followup-parent");
-    const completion = SessionFollowupCompletion.bind(request);
-    request.completion = completion;
-    completion.markAccepted(input.runId);
-    sessionChanges.emit({
-      sessionKey: input.targetSessionKey,
-      agentId: "main",
-      storePath: "/synthetic/another.sqlite",
-      facts: {
-        kind: "member",
-        sessionId: input.targetSessionKey + "-id",
-        identityId: "requester",
-        present: false,
+    const prepareChild = () =>
+      prepare({
+        requesterSessionKey,
+        admittedChild: { sessionId: input.targetSessionKey + "-id", lifecycleRevision: "one" },
+      });
+    return { parent, prepareChild, role };
+  }
+
+  it.each([
+    "nothing changes",
+    "a role reduction",
+    "a child visibility change",
+    "a read-only invitation",
+    "a parent visibility change",
+  ] as const)("returns the admitted child reply after %s", async (change) => {
+    const { parent, prepareChild, role } = admitChild({
+      source: {
+        invocation: {
+          [admittedSessionSend]: {
+            agentId: "main",
+            sessionKey: input.requesterSessionKey,
+            sessionId: input.requesterSessionKey + "-id",
+          },
+        },
       },
     });
-    expect(() => request.custody.assertCurrent()).not.toThrow();
-    if (change === "unchanged") {
-      await expect(completion.settle(input.runId, { status: "ok" })).resolves.toMatchObject({
-        kind: "terminal",
-      });
-      completion.finishExecution(input.runId);
-      await expect(completion.take()).resolves.toMatchObject({ status: "ok" });
-      expect(mocks.profile).toHaveBeenCalledOnce();
-      expect(mocks.prepare).toHaveBeenCalledTimes(2);
-      return;
-    }
-    if (change === "child membership") {
-      target().membership = new Set();
-    } else if (change === "child visibility") {
+    const request = await prepareChild();
+    if (change === "a role reduction") {
+      role.agents = [];
+    } else if (change === "a child visibility change") {
       target().target!.entry.visibility = "draft";
-    } else if (change === "read-only invitation") {
+    } else if (change === "a read-only invitation") {
       target().membership = new Set(["requester"]);
       target().memberAccess = { requester: "read" };
-    } else if (change === "transient membership") {
-      for (const present of [true, false]) {
-        sessionChanges.emit({
-          sessionKey: input.targetSessionKey,
-          agentId: "main",
-          storePath: storageOwner.storePath,
-          facts: {
-            kind: "member",
-            sessionId: input.targetSessionKey + "-id",
-            identityId: "requester",
-            present,
-          },
-        });
-      }
-    } else {
+    } else if (change === "a parent visibility change") {
       parent.target!.entry.visibility = "draft";
     }
-    expect(() => request.custody.assertCurrent()).toThrow("Followup session access was revoked");
-    if (change === "read-only invitation") {
-      target().membership = new Set();
-      target().memberAccess = {};
-      expect(() => request.custody.assertCurrent()).toThrow("Followup session access was revoked");
+    await expectDelivered(request);
+    if (change === "nothing changes") {
+      await expect(prepareChild()).resolves.toBeDefined();
+    } else {
+      await expect(prepareChild()).rejects.toThrow("Followup session access was revoked");
     }
-    await expect(completion.settle(input.runId, { status: "ok" })).rejects.toThrow(
-      "Followup session access was revoked",
-    );
-    expect(mocks.profile).toHaveBeenCalledOnce();
-    expect(mocks.prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["its own topic", 42, true],
+    ["another topic", 43, false],
+  ] as const)("admits a Telegram group turn only from %s", async (_name, threadId, admitted) => {
+    const group = "-1001234567890";
+    const to = `telegram:${group}:topic:42`;
+    const { parent, prepareChild } = admitChild({
+      requesterSessionKey: `agent:main:telegram:group:${group}:topic:42`,
+      source: { channelRecoverySource: { reference: { version: 1, id: "source" } } },
+      caller: {
+        turnSourceChannel: "telegram",
+        turnSourceAccountId: "test-bot",
+        turnSourceTo: `telegram:${group}`,
+        turnSourceThreadId: threadId,
+      },
+    });
+    Object.assign(parent.target!.entry, {
+      createdVia: "channel",
+      delivery: {
+        kind: "external",
+        route: { channel: "telegram", accountId: "test-bot", target: { to }, thread: { id: 42 } },
+        origin: {
+          provider: "telegram",
+          chatType: "group",
+          accountId: "test-bot",
+          from: `telegram:group:${group}:topic:42`,
+          to,
+          threadId: 42,
+        },
+      },
+    });
+    if (admitted) {
+      await expect(prepareChild()).resolves.toBeDefined();
+    } else {
+      await expect(prepareChild()).rejects.toThrow("Followup session access was revoked");
+    }
   });
 
   it("refuses delivery to an archived conversation", async () => {

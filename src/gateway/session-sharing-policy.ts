@@ -487,8 +487,6 @@ export async function authorizeResolvedSessionMutationAsync(params: {
       {
         policy: sharing.policy,
         aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
-        // Recheck the host binding against the canonical live row. A serialized request
-        // cannot carry the WeakMap identity of a delegated agent turn.
         delegatedRun:
           target !== null &&
           isInProcessDelegatedSessionRun(
@@ -509,8 +507,6 @@ export function authorizePreparedSessionMutation(
     policy: GatewayOperatorRoleDefinition | undefined;
     aliases: ReadonlySet<string>;
     authorizesAgentRun?: boolean;
-    /** Exact sealed route from an admitted turn, never a wire-supplied flag. */
-    retainedReply?: "admitted-source" | "owned-child";
     delegatedRun?: boolean;
   },
 ): ErrorShape | null {
@@ -557,7 +553,7 @@ export function authorizePreparedSessionMutation(
     (id) => facts.memberAccess?.[id],
   );
   if (
-    (prepared.retainedReply !== undefined || prepared.delegatedRun === true) &&
+    prepared.delegatedRun === true &&
     !member.present &&
     (!("access" in target.entry) || target.entry.access === undefined) &&
     resolveSessionVisibility(target.entry) === "shared"

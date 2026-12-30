@@ -2,51 +2,11 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 
-export type TelegramSessionGroupEntry = Partial<
-  Pick<
-    SessionEntry,
-    | "archivedAt"
-    | "sessionId"
-    | "lifecycleRevision"
-    | "createdVia"
-    | "visibility"
-    | "incognito"
-    | "delivery"
-  >
->;
-
-/** Select only an existing channel-created group whose key, origin and route agree. */
-export function resolveTelegramSessionGroup(
+export function resolveTelegramGroupRoute(
   sessionKey: string,
-  entry: TelegramSessionGroupEntry,
+  entry: Pick<SessionEntry, "createdVia" | "delivery">,
 ): { accountId: string; groupId: string; conversationId: string } | undefined {
-  return entry.lifecycleRevision?.trim() ? resolveTelegramGroupRoute(sessionKey, entry) : undefined;
-}
-
-// Channel ingress can reserve a session ID without a lifecycle revision.
-// Only the host that already admitted this exact physical parent may use this
-// route check. It does not authorize a member, a sibling or a session lookup.
-export function resolveAdmittedTelegramParentRoute(
-  sessionKey: string,
-  entry: TelegramSessionGroupEntry,
-  admittedSessionId: string,
-) {
-  if (!admittedSessionId.trim() || entry.sessionId !== admittedSessionId) {
-    return undefined;
-  }
-  return resolveTelegramGroupRoute(sessionKey, entry);
-}
-
-function resolveTelegramGroupRoute(sessionKey: string, entry: TelegramSessionGroupEntry) {
-  if (
-    !entry.sessionId?.trim() ||
-    entry.archivedAt !== undefined ||
-    entry.createdVia !== "channel" ||
-    ("access" in entry && entry.access !== undefined) ||
-    entry.visibility === "draft" ||
-    entry.incognito === true ||
-    entry.delivery?.kind !== "external"
-  ) {
+  if (entry.createdVia !== "channel" || entry.delivery?.kind !== "external") {
     return undefined;
   }
   const parsed = parseAgentSessionKey(sessionKey);
@@ -72,7 +32,6 @@ function resolveTelegramGroupRoute(sessionKey: string, entry: TelegramSessionGro
   const conversationId = topic ? `${groupId}:topic:${topic}` : groupId;
   const matchesDestination = (to: string | undefined) =>
     to === `telegram:${conversationId}` || (topic === "1" && to === `telegram:${groupId}`);
-  // Telegram ingress records the group and reply route without a native channel ID.
   const matchesOrigin =
     origin.nativeChannelId !== undefined
       ? origin.nativeChannelId === conversationId
