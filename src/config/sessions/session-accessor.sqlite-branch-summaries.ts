@@ -24,7 +24,7 @@ type BranchPathSummary = { messageCount: number; candidate: HeadlineCandidate | 
 type SessionBranchSummaries = {
   branches: SessionBranchSummary[];
   appendSafe: boolean;
-  progress?: { scan?: Uint8Array[]; maxSeq: number };
+  progress?: Pick<SessionBranchSummarySnapshot, "scan" | "headlineSearch"> & { maxSeq: number };
 };
 type NavigationRow = {
   entry: SessionBranchTranscriptEntry | undefined;
@@ -154,7 +154,9 @@ export function readSessionBranchSummaries(
   const active = previous?.branches.find((branch) => branch.active);
   if (previous?.appendSafe && previous.maxSeq !== null && active) {
     let tail = { ...active };
-    let candidate: HeadlineCandidate | undefined;
+    const { after, through = previous.maxSeq } = previous.headlineSearch ?? {
+      after: previous.maxSeq,
+    };
     let appendSafe = true;
     let maxSeq = previous.maxSeq;
     for (const row of iterateSqliteQuerySync(
@@ -185,9 +187,6 @@ export function readSessionBranchSummaries(
         break;
       }
       maxSeq = row.seq;
-      if (entry.headlineCandidate) {
-        candidate = { seq: row.seq, previous: candidate };
-      }
       tail = {
         leafEntryId: entry.id,
         headline: tail.headline,
@@ -197,11 +196,38 @@ export function readSessionBranchSummaries(
       };
     }
     if (appendSafe) {
-      tail.headline = resolveBranchHeadline(candidate, new Map(), readHeadline) || tail.headline;
+      let headlineSearch: SessionBranchSummarySnapshot["headlineSearch"] = { after };
+      if (maxSeq >= (lastSeq ?? -1)) {
+        const limit = typeof lastSeq === "number" ? MIN_BRANCH_SCAN_ROWS : Infinity;
+        headlineSearch = undefined;
+        let searched = 0;
+        // Newest first; an earlier part already found no headline in (through, previous.maxSeq].
+        for (const row of iterateSqliteQuerySync(
+          database.db,
+          navigationQuery
+            .clearOrderBy()
+            .orderBy("seq", "desc")
+            .where("seq", ">", after)
+            .where((eb) => eb.or([eb("seq", "<=", through), eb("seq", ">", previous.maxSeq)])),
+        )) {
+          if (searched++ === limit) {
+            headlineSearch = { after, through: Math.min(through, row.seq) };
+            break;
+          }
+          const headline = projectSessionBranchEntry(JSON.parse(row.event_json), row.seq)
+            ?.headlineCandidate
+            ? readHeadline(row.seq)
+            : undefined;
+          if (headline !== undefined) {
+            tail.headline = headline;
+            break;
+          }
+        }
+      }
       return {
         branches: [tail, ...previous.branches.filter((branch) => !branch.active)],
         appendSafe,
-        ...(maxSeq < (lastSeq ?? -1) ? { progress: { maxSeq } } : {}),
+        ...(headlineSearch ? { progress: { maxSeq, headlineSearch } } : {}),
       };
     }
   }

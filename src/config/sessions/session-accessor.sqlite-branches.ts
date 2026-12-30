@@ -228,6 +228,11 @@ function isSameTranscript(
   );
 }
 
+function headlineRowsLeft(snapshot: SessionBranchSummarySnapshot | undefined): number {
+  const search = snapshot?.headlineSearch;
+  return search ? (search.through ?? snapshot.maxSeq ?? 0) - search.after : 0;
+}
+
 export function advanceSessionBranchScan(
   databasePath: string,
   sessionKey: string,
@@ -237,7 +242,9 @@ export function advanceSessionBranchScan(
   const key = sessionBranchCacheKey(databasePath, sessionKey);
   const current = sessionBranchCache.peek(key)?.snapshot;
   const seq = current?.maxSeq ?? -1;
-  const reached = seq >= (progress.maxSeq ?? -1);
+  const reached =
+    seq > (progress.maxSeq ?? -1) ||
+    (seq === (progress.maxSeq ?? -1) && headlineRowsLeft(current) <= headlineRowsLeft(progress));
   const movedOn =
     current &&
     (isSameTranscript(current, progress)

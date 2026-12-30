@@ -32,6 +32,8 @@ export type SessionBranchSummarySnapshot = SessionTranscriptWatermark & {
   appendSafe?: boolean;
   source?: { sessionId: string; databaseIdentity: string };
   scan?: readonly Uint8Array[];
+  /** The active headline is known up to `after`; later rows up to `through` still need a search. */
+  headlineSearch?: { after: number; through?: number };
 };
 
 export type SessionBranchSummaryReadResult =

@@ -36,7 +36,7 @@ export function readSessionBranchSnapshot(
           ? previous
           : undefined;
       const summaries =
-        cached?.maxSeq === watermark.maxSeq && !cached.scan
+        cached?.maxSeq === watermark.maxSeq && !cached.scan && !cached.headlineSearch
           ? cached
           : readSessionBranchSummaries(
               database,
