@@ -44,6 +44,14 @@ it.each([
     false,
     "format",
   ],
+  [
+    "provider budget",
+    402,
+    "provider_budget_exhausted",
+    "provider anthropic monthly budget is exhausted",
+    false,
+    "route_unavailable",
+  ],
   ["router budget", 402, "budget_exhausted", "proxy key budget is exhausted", true, "billing"],
   ["router authentication", 401, "invalid_api_key", "Invalid API key", true, "auth"],
 ] as const)(
@@ -81,7 +89,11 @@ it.each([
               const primary = request.url?.endsWith("/messages");
               if (reject && (disabled || primary)) {
                 reply.writeHead(status, { "content-type": "application/json" });
-                reply.end(JSON.stringify({ type: "error", error: { type: code, code, message } }));
+                const body =
+                  status === 402
+                    ? { error: { code, message } }
+                    : { type: "error", error: { type: code, code, message } };
+                reply.end(JSON.stringify(body));
                 return;
               }
               const response = providerResponse({
