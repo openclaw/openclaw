@@ -854,15 +854,28 @@ test("keeps label attempts on the requesting turn even after it ends", async () 
   emit({ type: "message.processed", channel: "web", trace: processed, ...completed });
   await waitForDiagnosticEventsDrained();
   await label(processed);
+  const http = createDiagnosticTraceContext({ httpRequest: true });
+  const end = startDiagnosticGatewayHttpSpan(http, "POST", "https");
+  emit({ type: "message.processed", channel: "web", trace: http, ...completed });
+  await waitForDiagnosticEventsDrained();
+  await label(http);
+  end?.(200, false);
   await waitForDiagnosticEventsDrained();
   await service.stop?.(ctx);
   const spans = receiver.capturedSpans;
   const roots = spans.filter((span) => !span.parentSpanId);
   expect(roots.map((span) => span.name).toSorted()).toEqual([
+    "POST",
     "openclaw.message.processed",
     "openclaw.run",
   ]);
-  for (const root of roots) {
+  const request = roots.find((span) => span.name === "POST");
+  expect(
+    spans.filter((span) => span.parentSpanId === request?.spanId).map((span) => span.name),
+  ).toEqual(["openclaw.message.processed"]);
+  for (const root of spans.filter(
+    (span) => span.name === "openclaw.run" || span.name === "openclaw.message.processed",
+  )) {
     const calls = spans.filter((span) => span.parentSpanId === root.spanId);
     expect(calls).toHaveLength(root.name === "openclaw.run" ? 6 : 2);
     for (const call of calls) {

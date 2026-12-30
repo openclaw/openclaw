@@ -221,6 +221,22 @@ export function createDiagnosticsTraceRuntime(
     retainedTrustedSpanContexts.set(labelTurnKey(context.traceId, context.spanId), exported);
     pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
   };
+  const ownerFor = (traceContext: DiagnosticTraceContext, spanId: string | undefined) => {
+    if (!spanId) {
+      return undefined;
+    }
+    const span =
+      activeTrustedSpans.get(spanId) ??
+      retainedTrustedSpanContexts.get(
+        retainedTrustedSpanContextKey(traceContext.traceId, spanId),
+      ) ??
+      retainedTrustedSpanContexts.get(labelTurnKey(traceContext.traceId, spanId));
+    if (!span) {
+      return undefined;
+    }
+    const owner = owners.get(span);
+    return owner?.trace.traceId === traceContext.traceId ? { ...owner, span } : undefined;
+  };
   const activeTrustedParentContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -236,15 +252,21 @@ export function createDiagnosticsTraceRuntime(
         (evt.type === "tool.execution.started" || evt.type === "model.call.started");
       return traceContext && !preloadedStart ? ROOT_CONTEXT : undefined;
     }
-    const spanContext =
-      exportedSpanContextForDiagnosticTraceContext(
-        traceContext,
-        "parent",
-        trustedSpanAliasOwner(evt),
-      ) ??
-      (evt.type === "model.usage" && evt.purpose === "conversation-label"
-        ? retainedTrustedSpanContexts.get(labelTurnKey(traceContext.traceId, parentSpanId))
-        : undefined);
+    if (evt.type === "model.usage" && evt.purpose === "conversation-label") {
+      const owner = ownerFor(traceContext, parentSpanId);
+      if (owner?.kind === "turn") {
+        const { span } = owner;
+        return trace.setSpanContext(
+          otelContextApi.active(),
+          "spanContext" in span ? span.spanContext() : span,
+        );
+      }
+    }
+    const spanContext = exportedSpanContextForDiagnosticTraceContext(
+      traceContext,
+      "parent",
+      trustedSpanAliasOwner(evt),
+    );
     if (!spanContext) {
       return null;
     }
@@ -289,19 +311,6 @@ export function createDiagnosticsTraceRuntime(
       return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
     }
     return parent ?? internalOrTrustedParentContext(evt, metadata);
-  };
-  const ownerFor = (traceContext: DiagnosticTraceContext, spanId: string | undefined) => {
-    if (!spanId) {
-      return undefined;
-    }
-    const span =
-      activeTrustedSpans.get(spanId) ??
-      retainedTrustedSpanContexts.get(
-        retainedTrustedSpanContextKey(traceContext.traceId, spanId),
-      ) ??
-      retainedTrustedSpanContexts.get(labelTurnKey(traceContext.traceId, spanId));
-    const owner = span && owners.get(span);
-    return owner?.trace.traceId === traceContext.traceId ? owner : undefined;
   };
   const resolveTurnContext = (traceContext: DiagnosticTraceContext) => {
     const find = (spanId: string | undefined) => {
