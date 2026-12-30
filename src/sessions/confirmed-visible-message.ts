@@ -38,6 +38,7 @@ import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { deliveryContextKey, hasDeliveryTargetFields } from "../utils/delivery-context.shared.js";
 import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
 import type { BackgroundSessionResultProvenance } from "./background-session-result.js";
+import { recordOnceSessionExists } from "./history-awaiting-session.js";
 
 export type ConfirmedVisibleMessageParams = {
   config: OpenClawConfig;
@@ -151,9 +152,12 @@ export async function commitConfirmedVisibleMessage(
   if (!existing && !route) {
     return { ok: false, reason: "destination conversation is unavailable" };
   }
-  const roles = Object.values(params.config.gateway?.roles?.definitions ?? {});
-  if (history && !existing && roles.some((role) => role.sandbox === "required")) {
-    return skipped("Conversation context skipped: the conversation has no session yet.");
+  if (history && !existing) {
+    recordOnceSessionExists({
+      sessionKey: destinationKey,
+      record: () => commitConfirmedVisibleMessage({ ...params, producer: history }),
+    });
+    return { ok: true, skipped: true };
   }
   if (
     route &&

@@ -8,6 +8,7 @@ import {
   resolveConversationBindingSelection,
   withConversationBindingRouteFacts,
 } from "../channels/conversation-binding-route-facts.js";
+import { recordInboundSession } from "../channels/session.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -197,6 +198,28 @@ describe("Telegram transcript echo durable ownership", () => {
     return recorded;
   }
 
+  const creator = { type: "human", source: "channel", id: "123", label: "Member" } as const;
+
+  async function startTurn(cfg: OpenClawConfig, sessionKey: string) {
+    const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? "alpha";
+    const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
+    expect(listSessionEntriesCore({ agentId, storePath })).toEqual([]);
+    await recordInboundSession({
+      storePath,
+      sessionKey,
+      ctx: {
+        Provider: "telegram",
+        AccountId: "account-fixture",
+        SessionKey: sessionKey,
+        SessionCreation: { via: "channel", actor: creator, sandbox: "required" },
+      },
+      onRecordError: (error) => {
+        throw error;
+      },
+    });
+    return listSessionEntriesCore({ agentId, storePath })[0]?.entry;
+  }
+
   function multiAgentConfig(topicAgentId = "beta"): OpenClawConfig {
     const match = { channel: "telegram", accountId: "account-fixture" };
     return {
@@ -225,21 +248,28 @@ describe("Telegram transcript echo durable ownership", () => {
       ctx: { OriginatingTo: "telegram:-100123:topic:77", MessageThreadId: 77 },
       sessionKey: "agent:beta:telegram:group:-100123:topic:77",
     },
-  ])("records a first echo once in the session chosen for $name", async ({ ctx, sessionKey }) => {
-    const cfg = multiAgentConfig();
-    const actors = new Set<string>();
-    const unsubscribe = onTrustedMessageAuditEvent((event) => actors.add(event.actorId));
-    try {
-      await echo({ ...ctx, SessionKey: sessionKey }, cfg);
-      await echo({ ...ctx, SessionKey: sessionKey }, cfg);
-    } finally {
-      unsubscribe();
-    }
+  ])(
+    "records a first echo once in the session that the turn creates for $name",
+    async ({ ctx, sessionKey }) => {
+      const cfg = multiAgentConfig();
+      const actors = new Set<string>();
+      const unsubscribe = onTrustedMessageAuditEvent((event) => actors.add(event.actorId));
+      try {
+        await echo({ ...ctx, SessionKey: sessionKey }, cfg);
+        await echo({ ...ctx, SessionKey: sessionKey }, cfg);
+      } finally {
+        unsubscribe();
+      }
 
-    expect(sendText).toHaveBeenCalledOnce();
-    expect([...actors]).toEqual(["gateway"]);
-    expect(await recordedEchoes(cfg)).toEqual([sessionKey]);
-  });
+      expect(sendText).toHaveBeenCalledOnce();
+      expect([...actors]).toEqual(["gateway"]);
+      expect(await startTurn(cfg, sessionKey)).toMatchObject({
+        createdActor: creator,
+        sandbox: "required",
+      });
+      expect(await recordedEchoes(cfg)).toEqual([sessionKey]);
+    },
+  );
 
   it.each([
     { name: "keeps a binding", before: "bound", after: "bound", recorded: true },
@@ -292,6 +322,7 @@ describe("Telegram transcript echo durable ownership", () => {
       }
 
       expect(sendText).toHaveBeenCalledOnce();
+      await startTurn(cfg, sessionKey);
       expect(await recordedEchoes(cfg)).toEqual(recorded ? [sessionKey] : []);
     },
   );
@@ -310,9 +341,11 @@ describe("Telegram transcript echo durable ownership", () => {
       setRuntimeConfigSnapshot(multiAgentConfig("alpha"));
       return { channel: "telegram", messageId: "echo-fixture" };
     });
-    await echo({ ...ctx, SessionKey: "agent:beta:direct:123:thread:123:77" }, cfg);
+    const sessionKey = "agent:beta:direct:123:thread:123:77";
+    await echo({ ...ctx, SessionKey: sessionKey }, cfg);
 
     expect(sendText).toHaveBeenCalledOnce();
+    await startTurn(cfg, sessionKey);
     expect(await recordedEchoes(cfg)).toEqual([]);
   });
 
@@ -322,27 +355,5 @@ describe("Telegram transcript echo durable ownership", () => {
     await echo({ AccountId: "second-account" });
     await echo({ OriginatingTo: "telegram:-100456:topic:7" });
     expect(sendText).toHaveBeenCalledTimes(4);
-  });
-
-  it("leaves session creation to the turn when a role requires a sandbox", async () => {
-    const cfg: OpenClawConfig = {
-      ...multiAgentConfig(),
-      gateway: {
-        roles: {
-          definitions: {
-            member: { sandbox: "required", sessions: { others: "none" }, agents: "*", scopes: [] },
-          },
-        },
-      },
-    };
-    const sessionKey = "agent:alpha:direct:123";
-    await echo(
-      { OriginatingTo: "telegram:123", MessageThreadId: undefined, SessionKey: sessionKey },
-      cfg,
-    );
-
-    expect(sendText).toHaveBeenCalledOnce();
-    const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: "alpha" });
-    expect(listSessionEntriesCore({ agentId: "alpha", storePath })).toEqual([]);
   });
 });

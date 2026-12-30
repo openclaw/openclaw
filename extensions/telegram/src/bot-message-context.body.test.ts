@@ -605,6 +605,7 @@ it.each([
       });
       if (events.some((event) => JSON.stringify(event).includes('📝 \\"forked voice note'))) {
         recorded.push(sessionKey);
+        expect(entry.createdActor).toMatchObject({ type: "human", source: "channel" });
       }
     }
     expect(recorded).toEqual(history);
