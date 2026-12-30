@@ -1399,7 +1399,7 @@ export async function executeUsageCostWorker(
   await settleReadPacing();
   const missingTranscripts: string[] = [];
   const unreadableSelectors: string[] = [];
-  const lostArchives = new Map<string, string>();
+  const archiveSources = new Map<string, string>();
   const remainingFiles: UsageCostPendingFile[] = [];
   if (operation.sessionFiles) {
     const displaced = new Set<string>();
@@ -1417,7 +1417,7 @@ export async function executeUsageCostWorker(
       if (!file) {
         const previous = operation.deferredArchives?.get(sessionFile);
         if (previous) {
-          lostArchives.set(sessionFile, previous);
+          archiveSources.set(sessionFile, previous);
         }
         missingTranscripts.push(sessionFile);
         continue;
@@ -1427,23 +1427,19 @@ export async function executeUsageCostWorker(
         continue;
       }
       const winner = filesByPath.get(file.filePath)!;
+      if (winner.kind === "jsonl" && winner.sourcePath !== sessionFile) {
+        archiveSources.set(sessionFile, winner.sourcePath);
+      }
       if (unreadableRollups.has(file.filePath)) {
         unreadableSelectors.push(sessionFile);
-        if (winner.kind === "jsonl" && winner.sourcePath !== sessionFile) {
-          lostArchives.set(sessionFile, winner.sourcePath);
-        }
       } else if (
         winner.sourcePath !== sessionFile &&
         disappearedDuringScan.has(winner.sourcePath)
       ) {
-        // Aggregate readers need the failed source to follow a queued survivor.
-        lostArchives.set(sessionFile, winner.sourcePath);
         displaced.add(sessionFile);
       }
     }
     if (displaced.size) {
-      // Retention can remove the selected winner between discovery and open.
-      // Re-select the original paths together, without falling back to that winner.
       const selectors = [...displaced];
       const survivors = await resolveUsageCostTranscriptFiles(selectors, access);
       for (const [index, sessionFile] of selectors.entries()) {
@@ -1468,7 +1464,7 @@ export async function executeUsageCostWorker(
     changed,
     ...(disappearedDuringScan.size ? { disappearedDuringScan: [...disappearedDuringScan] } : {}),
     ...(missingTranscripts.length ? { missingTranscripts } : {}),
-    ...(lostArchives.size ? { lostArchives } : {}),
+    ...(archiveSources.size ? { archiveSources } : {}),
     ...(unreadableSelectors.length ? { unreadableSelectors } : {}),
     ...(unreadable.size
       ? {

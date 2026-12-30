@@ -110,6 +110,9 @@ class UsageCostPublication {
 
   resolve(published?: string): void {
     for (const reader of this.readers) {
+      if (published !== undefined && published !== this.file) {
+        reader.linkArchives([[this.file, published]]);
+      }
       reader.resolve(this.state, published);
     }
   }
@@ -124,7 +127,7 @@ class UsageCostPublication {
 type UsageCostRefreshWindow = { firstAt: number; lastAt: number };
 type UsageCostRefreshBatch = Map<string, UsageCostRefreshWindow | null | undefined>;
 
-type UsageCostPublicationLoss = {
+type UsageCostPublicationSources = {
   unreadable?: Set<string>;
   archives?: ReadonlyMap<string, string>;
 };
@@ -141,7 +144,7 @@ type UsageCostRefreshState = {
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
   lossReaders: Set<
-    (files: string[], source: UsageCostRefreshState, loss: UsageCostPublicationLoss) => void
+    (files: string[], source: UsageCostRefreshState, sources: UsageCostPublicationSources) => void
   >;
   pendingSessionFiles: Map<string, UsageCostRefreshWindow | null>;
   deferredArchives: Map<string, string>;
@@ -341,8 +344,6 @@ async function flushPendingUsageCostRefresh(
   const missingArchivePaths = new Set<string>();
   const clearLoss = (file: string, publication: "pending" | "published") => {
     for (const name of aliases(file)) {
-      // A surviving selector repairs its rollup, but a caller requesting the
-      // vanished archive itself still needs that exact path to be republished.
       if (name !== file && missingArchivePaths.has(name)) {
         continue;
       }
@@ -374,9 +375,9 @@ async function flushPendingUsageCostRefresh(
   function recordLoss(
     files: string[],
     source: UsageCostRefreshState,
-    { unreadable, archives: failed }: UsageCostPublicationLoss,
+    { unreadable, archives: selected }: UsageCostPublicationSources,
   ) {
-    linkArchives(failed);
+    linkArchives(selected);
     for (const file of files) {
       if (selectors?.has(file) && archives.has(file) && !unreadable?.has(file)) {
         missingArchivePaths.add(file);
@@ -1273,7 +1274,7 @@ async function runQueuedUsageCostRefresh(
           state.runningSessionFiles = fullRefreshRequested ? "all" : selected;
           const sessionFiles = [...selected.keys()];
           const missing: string[] = [];
-          const loss: UsageCostPublicationLoss = {};
+          const sources: UsageCostPublicationSources = {};
           const result = await refreshCostUsageCacheForAgent({
             config: state.config,
             agentId: state.agentId,
@@ -1287,15 +1288,15 @@ async function runQueuedUsageCostRefresh(
               missing.push(...files);
               state.fullRefreshRequested = true;
             },
-            onLostArchives: (archives) => {
-              loss.archives = archives;
+            onArchiveSources: (archives) => {
+              sources.archives = archives;
             },
             onUnreadableTranscripts: (files, selectors = files) => {
               if (files.length) {
                 rememberUnreadableUsageSources(state, files);
               }
-              loss.unreadable = new Set([...files, ...selectors]);
-              missing.push(...loss.unreadable);
+              sources.unreadable = new Set([...files, ...selectors]);
+              missing.push(...sources.unreadable);
             },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId, sourcePath } of files) {
@@ -1342,7 +1343,7 @@ async function runQueuedUsageCostRefresh(
           }
           if (missing.length > 0) {
             for (const record of state.lossReaders) {
-              record(missing, state, loss);
+              record(missing, state, sources);
             }
             for (const file of missing) {
               if (!state.pendingSessionFiles.has(file)) {
@@ -1388,7 +1389,7 @@ async function runQueuedUsageCostRefresh(
                 continue;
               }
               state.dirtySessionFiles.delete(file);
-              state.readingSessionFiles.get(file)?.resolve(file);
+              state.readingSessionFiles.get(file)?.resolve(sources.archives?.get(file) ?? file);
               state.readingSessionFiles.delete(file);
             }
           }

@@ -162,7 +162,7 @@ export type UsageCostWorkerResult =
       changed: boolean;
       remainingFiles?: UsageCostPendingFile[];
       missingTranscripts?: string[];
-      lostArchives?: Map<string, string>;
+      archiveSources?: Map<string, string>;
       disappearedDuringScan?: string[];
       forkRecount?: string[];
       unreadableSelectors?: string[];

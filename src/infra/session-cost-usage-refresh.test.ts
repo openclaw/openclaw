@@ -1599,7 +1599,7 @@ test.for(["published", "lost again", "unreadable"] as const)(
     refresh
       .mockImplementationOnce(async (batch) => {
         await first.promise;
-        batch.onLostArchives?.(new Map([[selected, physical]]));
+        batch.onArchiveSources?.(new Map([[selected, physical]]));
         if (unreadable) {
           batch.onUnreadableTranscripts?.([physical], [selected]);
           return "refreshed";

@@ -272,7 +272,7 @@ it.for(["full", "targeted"])("reports a transcript deleted after %s selection", 
         ? {
             missingTranscripts: [file + ".older"],
             unreadableSelectors: [alias, corrupt],
-            lostArchives: new Map([
+            archiveSources: new Map([
               [file + ".older", file],
               [alias, corrupt],
             ]),
@@ -376,6 +376,9 @@ it.for([
       expect(result).toEqual({
         kind: "refresh",
         changed: committed.length > 0,
+        ...(selected && !deferred
+          ? { archiveSources: new Map([[requested[1]!.sourcePath, files[1]!.sourcePath]]) }
+          : {}),
         ...(loss !== "none" ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
         ...(deferred
           ? {
