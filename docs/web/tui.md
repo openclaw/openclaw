@@ -199,7 +199,7 @@ Start a line with `!` to run a shell command on the computer that runs the TUI.
 - The TUI asks for permission once per session. If you decline, `!` stays off for the session.
 - Each command runs in a new shell in the TUI's working directory, so `cd` and variables do not carry over.
 - Commands get `OPENCLAW_SHELL=tui-local` in their environment.
-- A lone `!`, a line with leading spaces, punctuation such as `!?? Really?` or `!!!`, and Markdown images such as `![diagram](image.png)` are sent as a message. A line starting with `![ ` or `![[ ` is still a local `[` test. `!! <command>` still runs `! <command>` locally.
+- A lone `!`, a line with leading spaces, punctuation such as `!?? Really?` or `!!!`, and Markdown images such as `![diagram](image.png)` are sent as a message. A line starting with `![ ` or `![[ `, or with a quote, backslash or `$` right after the bracket, is still a local `[` test. `!! <command>` still runs `! <command>` locally.
 
 ## OpenClaw setup and repair helper
 

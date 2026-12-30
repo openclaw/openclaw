@@ -17,7 +17,9 @@ export function isLocalShellInput(text: string): boolean {
   return (
     text.startsWith("!") &&
     text.trimEnd() !== "!" &&
-    (isBangCommandInput(text) || /^!\[\[?(?=[ \t;&|<>()]|$)/.test(text) || /^!!\s+\S/.test(text))
+    (isBangCommandInput(text) ||
+      /^!\[\[?(?=[ \t;&|<>()'"\\`$]|$)/.test(text) ||
+      /^!!\s+\S/.test(text))
   );
 }
 

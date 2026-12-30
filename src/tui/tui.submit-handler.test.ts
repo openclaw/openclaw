@@ -219,6 +219,11 @@ describe("createEditorSubmitHandler", () => {
     ["![](image.png)", false],
     ["![ -n 'notes](draft).txt' \"${close:-]}\"", true],
     ['![ diagram][ref] costs "\\$5" ]', true],
+    ["!['' -f 'notes](draft).txt' ]", true],
+    ["![\"\"[ -f 'notes](draft).txt' ]]", true],
+    ["![\\ -f 'notes](draft).txt' ]", true],
+    ["![$empty -f 'notes](draft).txt' ]", true],
+    ["![`true` -f 'notes](draft).txt' ]", true],
     ["![", true],
     ["![[", true],
   ])("routes %j to the local shell: %s", (input, shell) => {
