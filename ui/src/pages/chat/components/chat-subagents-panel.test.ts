@@ -489,6 +489,87 @@ it.each(["roster", "hidden", "reopened", "reconnected"])(
   },
 );
 
+it("settles a matching receipt even when the user leaves before the check completes", async () => {
+  const reply = createDeferred<unknown>();
+  onTestFinished(() => reply.resolve({ status: "unconfirmed", actions: [] }));
+  const calls: Record<string, unknown>[] = [];
+  const f = mountRows(() => [finishedChild("selected")], false, {
+    recovery: (request) => {
+      calls.push(request);
+      if (request.action !== "inspect") {
+        return { status: "unconfirmed", actions: [] };
+      }
+      return request.target
+        ? reply.promise
+        : { status: "available", actions: ["resume"], target: recoveryTarget };
+    },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 1);
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(calls).toHaveLength(3));
+  f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
+  await f.waitForCount(recoveryButtons, 0);
+  reply.resolve({ status: "rejected", operation: "resume", target: recoveryTarget, actions: [] });
+  await nextFrame();
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 1);
+  expect(f.find(recoveryButtons)?.textContent).toBe("Resume");
+  expect(calls).toEqual([
+    calls[0],
+    { ...calls[0], action: "resume", target: recoveryTarget },
+    { ...calls[0], operation: "resume", target: recoveryTarget },
+    calls[0],
+  ]);
+});
+
+it.each(["resume", "retry"])(
+  "preserves the failure and current choices after exhausted %s",
+  async (action) => {
+    const reason = "The child could not start with the updated model runtime.";
+    const calls: Record<string, unknown>[] = [];
+    const f = mountRows(() => [finishedChild("selected", "failed")], false, {
+      recovery: (request) => {
+        calls.push(request);
+        if (calls.length === 1) {
+          return { status: "available", actions: [action], target: recoveryTarget };
+        }
+        if (request.action === "resume") {
+          throw new Error("Connection lost");
+        }
+        if (request.action === "retry") {
+          return { status: "stale", actions: [], reason };
+        }
+        if (request.target) {
+          return {
+            status: "rejected",
+            operation: action,
+            target: recoveryTarget,
+            actions: [],
+            reason,
+          };
+        }
+        return action === "resume"
+          ? { status: "available", actions: ["retry"], target: recoveryTarget }
+          : { status: "inspect-only", actions: [] };
+      },
+    });
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    await f.waitForCount(recoveryButtons, 1);
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(calls).toHaveLength(action === "resume" ? 4 : 3));
+    await nextFrame();
+    expect(f.panel.textContent).toContain(reason);
+    expect(f.find(recoveryButtons)?.textContent).toBe(action === "resume" ? "Retry" : undefined);
+    expect(calls.at(-1)).toEqual(calls[0]);
+    expect(calls.filter((call) => call.action !== "inspect")).toEqual([
+      { ...calls[0], action, target: recoveryTarget },
+    ]);
+  },
+);
+
 it("shows a definitive refusal without suggesting the request might have succeeded", async () => {
   const f = mountRows(() => [finishedChild("selected")], false, {
     recovery: ({ action }) =>
