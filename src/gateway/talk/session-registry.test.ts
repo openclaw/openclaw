@@ -184,6 +184,29 @@ it("passes the close phase to registered cleanup callbacks", () =>
     expect(phases).toEqual(["early", "final"]);
   }));
 
+it("cancels voice selection without reopening settlement during database close", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    database.openOpenClawStateDatabase();
+    const close = prepareClose([{ connId: "voice-final" }], log);
+    const provider = vi.fn(async () => {});
+    const cancel = vi.fn();
+    register("voice-final", "browser-control", provider);
+    register("voice-final", "voice-selection", cancel);
+    close.beginProviderClose();
+    await provider.mock.results[0]?.value;
+    expect(provider).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+    const closing = database.closeOpenClawStateDatabaseAsync();
+    try {
+      close.beginClose();
+      await expect(close.drain()).resolves.toBeUndefined();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(log.warn).not.toHaveBeenCalled();
+    } finally {
+      await closing;
+    }
+  }));
+
 it("does not enter voice-session settlement for an empty final scan", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const early = vi.fn(() => Promise.resolve());

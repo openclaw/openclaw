@@ -185,23 +185,21 @@ export function prepareTalkConnectionClose(
   ): Promise<void> => runSelectedTalkCleanups(selected, phase);
   const startProviderClose = (phase: TalkCleanupPhase) => {
     const connIds = Array.from(clients, (client) => client.connId);
-    // Select unstarted callbacks BEFORE entering voice-session settlement: an empty
-    // final scan must not enter (and fail on) the sealed state-read admission.
+    // Voice selection only cancels in-memory claims; it needs no new state read.
     const selected = selectUnstartedCleanups(connIds, phase);
     const cleanup = () => closeSelectedCleanups(selected, phase);
-    const pending =
-      selected.length === 0
-        ? Promise.resolve()
-        : withClientVoiceSessionSettlement(cleanup, async (error) => {
-            try {
-              await cleanup();
-            } catch (cleanupError) {
-              throw new AggregateError([error, cleanupError], "Talk cleanup failed", {
-                cause: cleanupError,
-              });
-            }
-            throw error;
-          });
+    const pending = selected.every(({ kind }) => kind === "voice-selection")
+      ? cleanup()
+      : withClientVoiceSessionSettlement(cleanup, async (error) => {
+          try {
+            await cleanup();
+          } catch (cleanupError) {
+            throw new AggregateError([error, cleanupError], "Talk cleanup failed", {
+              cause: cleanupError,
+            });
+          }
+          throw error;
+        });
     void pending.catch((error: unknown) => log.warn(`Talk cleanup failed: ${formatError(error)}`));
     return pending;
   };
