@@ -66,6 +66,7 @@ function registerClaudeSessionCatalog(api: OpenClawPluginApi): void {
     id: "claude",
     label: "Claude Code",
     supportsProcessHomeIsolation: true,
+    usesLoginShellPath: true,
     automaticExportHosts: () => [CLAUDE_LOCAL_SESSION_HOST_ID],
     resolveCreateSession: ({ agentId }) =>
       api.runtime.agent.resolveSessionCatalogCreateTarget({

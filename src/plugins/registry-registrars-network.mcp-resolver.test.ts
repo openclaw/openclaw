@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { resolveRequesterScopedMcpConnections } from "../agents/mcp-connection-resolver.js";
+import { catalogNeedsLoginShellPath } from "../infra/gateway-shell-path.js";
 import { expectDiagnostic } from "./registry-registration.test-support.js";
 import { createPluginRegistry } from "./registry.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
@@ -10,12 +11,15 @@ import { createPluginRecord } from "./status.test-fixtures.js";
 function fixture(allowProcessHomeSessionCatalogs = true) {
   const builder = createPluginRegistry({
     logger: { info() {}, warn() {}, error() {}, debug() {} },
-    runtime: {} as PluginRuntime,
+    runtime: { config: { current: () => ({}) } } as PluginRuntime,
     allowProcessHomeSessionCatalogs,
     activateGlobalSideEffects: false,
   });
-  const apiFor = (id: string) => {
+  const apiFor = (id: string, native = false) => {
     const record = createPluginRecord({ id, source: `/plugins/${id}/index.ts` });
+    if (native) {
+      record.nativeSessionCatalog = { label: id };
+    }
     builder.registry.plugins.push(record);
     return builder.createApi(record, { config: {} });
   };
@@ -77,6 +81,27 @@ describe("MCP resolver ownership", () => {
 });
 
 describe("session catalog isolation", () => {
+  it("counts only admitted local PATH consumers with enabled discovery", () => {
+    const { registry, apiFor } = fixture();
+    const remote = { ...createCatalog(), openTerminal: vi.fn() };
+    apiFor("remote").registerSessionCatalog(remote);
+    expect(catalogNeedsLoginShellPath({}, registry.sessionCatalogs)).toBe(false);
+    const local = { ...createCatalog(), id: "local", usesLoginShellPath: true as const };
+    apiFor("local", true).registerSessionCatalog(local);
+    expect(catalogNeedsLoginShellPath({}, registry.sessionCatalogs)).toBe(false);
+    const config = (enabled: boolean) => ({
+      plugins: { entries: { local: { config: { sessionCatalog: { enabled } } } } },
+    });
+    expect(catalogNeedsLoginShellPath(config(true), registry.sessionCatalogs)).toBe(true);
+    expect(catalogNeedsLoginShellPath(config(false), registry.sessionCatalogs)).toBe(false);
+    expect(remote.openTerminal).not.toHaveBeenCalled();
+    const isolated = fixture(false);
+    isolated.apiFor("local").registerSessionCatalog(local);
+    expect(catalogNeedsLoginShellPath({}, isolated.registry.sessionCatalogs)).toBe(false);
+    apiFor("cli").registerSessionCatalog({ ...local, id: "cli" });
+    expect(catalogNeedsLoginShellPath({}, registry.sessionCatalogs)).toBe(true);
+  });
+
   it("keeps isolation-aware providers when process-HOME catalogs are disabled", () => {
     const { registry, apiFor } = fixture(false);
     apiFor("catalog").registerSessionCatalog({

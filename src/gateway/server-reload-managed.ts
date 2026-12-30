@@ -3,6 +3,7 @@ import { clearRetiredMcpOAuth } from "../agents/mcp-config-mutation.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import { publishSystemEventStoreConfig } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { reloadGatewayShellPath } from "../infra/gateway-shell-path.js";
 import { applyLoggingConfig } from "../logging/logger.js";
 import {
   runOutsideGatewayRootWorkAdmission,
@@ -332,6 +333,11 @@ export function startManagedGatewayConfigReloader(
         committedRuntimeConfig.session?.store !== nextCommittedRuntimeConfig.session?.store ||
         plan.changedPaths.some((path) => path === "env" || path.startsWith("env."));
       committedRuntimeConfig = nextCommittedRuntimeConfig;
+      reloadGatewayShellPath(
+        nextCommittedRuntimeConfig,
+        params.getPluginRegistry().sessionCatalogs,
+        plan.changedPaths.some((path) => /^(tools|agents)(\.|$)/.test(path)),
+      );
       publishOperatorRoleConfigChange(params.resolveGatewayContext?.());
       if (sessionStoresChanged) {
         publishSystemEventStoreConfig(nextCommittedRuntimeConfig);

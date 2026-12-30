@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type ExecFileSyncOptionsWithBufferEncoding,
   execFileSync,
@@ -12,6 +13,7 @@ import {
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { killProcessTree } from "../process/kill-tree.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { isTruthyEnvValue } from "./env.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveExecutableFromPathEnv } from "./executable-path.js";
@@ -29,6 +31,14 @@ let cachedEtcShells: Set<string> | null | undefined;
 const LOGIN_SHELL_ENV_CACHE_LIMIT = 64;
 const loginShellEnvProbeCache = new LruCache<Array<[string, string]>>(LOGIN_SHELL_ENV_CACHE_LIMIT);
 const pendingShellPathProbes = new Map<string, Promise<string | null>>();
+const preparedPath = resolveGlobalSingleton(
+  Symbol.for("openclaw.preparedShellPath"),
+  () => new AsyncLocalStorage<() => string | null>(),
+);
+
+export function withPreparedShellPath<T>(read: () => string | null, operation: () => T) {
+  return preparedPath.run(read, operation);
+}
 type LoginShellEnvProbePurpose = "environment-import" | "path";
 
 function resolveShellExecEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -349,6 +359,10 @@ export function getShellPathFromLoginShell(opts: {
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
 }): string | null {
+  const read = preparedPath.getStore();
+  if (read) {
+    return read();
+  }
   if (cachedShellPath !== undefined) {
     return cachedShellPath;
   }
@@ -375,6 +389,10 @@ export function prepareShellPathFromLoginShell(
   opts: Parameters<typeof getShellPathFromLoginShell>[0],
   authorize?: (operation: LoginShellPathInvocation) => Promise<string>,
 ): Promise<string | null> {
+  const read = preparedPath.getStore();
+  if (read) {
+    return Promise.resolve(authorize ? null : read());
+  }
   if (process.platform === "win32") {
     return Promise.resolve(null);
   }

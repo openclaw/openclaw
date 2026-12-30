@@ -5,7 +5,8 @@ import {
   type SessionCatalog,
   validateSessionsCatalogListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareShellPathFromLoginShell } from "../../infra/shell-env.js";
+import { withGatewayCatalogPath } from "../../infra/gateway-shell-path.js";
+import { withPreparedShellPath } from "../../infra/shell-env.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { resolveSessionCatalogProfileRelation } from "../session-catalog-identity.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
@@ -90,10 +91,9 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       }
       respond(true, {
         catalogs: selected.map((provider) => {
-          const createTarget = resolveProviderCreateTarget(
-            provider,
-            metadataAgent.agentId,
-            metadataConfig,
+          const createTarget = withPreparedShellPath(
+            () => null,
+            () => resolveProviderCreateTarget(provider, metadataAgent.agentId, metadataConfig),
           );
           return catalogResult(
             provider,
@@ -312,11 +312,9 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
         : undefined;
       const listNodes = createSessionCatalogRequestNodeSnapshot();
       const finishProvider = diagnostics?.startWait("provider");
-      let catalogList: SessionCatalog[];
-      try {
-        await prepareShellPathFromLoginShell({ env: process.env });
+      const listProviders = () => {
         progress.assertCurrent();
-        catalogList = await Promise.all(
+        return Promise.all(
           selected.map(async (provider): Promise<SessionCatalog> => {
             const shareRoute = catalogRegistrations.shareRoutes.get(provider);
             const resolution = resolveProviderCreateTarget(provider, resolvedAgent.agentId, config);
@@ -400,10 +398,13 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
             return resolvePublishedSessionCatalogs(page)[0]!;
           }),
         );
+      };
+      try {
+        const catalogs = await withGatewayCatalogPath(resolvedAgent.agentId, listProviders);
+        return { catalogs, instancesByCatalog, publishedHosts };
       } finally {
         finishProvider?.();
       }
-      return { catalogs: catalogList, instancesByCatalog, publishedHosts };
     };
     const operation = pending?.result ?? enumerate();
     const entry = pending ?? { progress, result: operation };

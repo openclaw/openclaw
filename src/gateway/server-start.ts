@@ -61,7 +61,11 @@ async function startGatewayServerWithSdkHost(
   try {
     if (!opts.updateCanary) {
       if (!gatewayKernel.minimalTestGateway) {
-        startGatewayShellPath(gatewayKernel.cfgAtStart, gatewayKernel.connectionWork.signal);
+        startGatewayShellPath(
+          gatewayKernel.cfgAtStart,
+          gatewayKernel.connectionWork.signal,
+          gatewayKernel.pluginRuntime.registry.sessionCatalogs,
+        );
       }
       await captureGatewayInstallationTrial(
         gatewayKernel.createHttpTransportOptions().getReadiness,

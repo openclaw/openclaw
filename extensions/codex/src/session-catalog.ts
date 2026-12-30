@@ -330,6 +330,7 @@ export function registerCodexSessionCatalog(params: {
     id: "codex",
     label: "Codex",
     supportsProcessHomeIsolation: true,
+    usesLoginShellPath: true,
     automaticExportHosts: async ({ agentId, allowProcessHomeFallback }) =>
       (await catalogHomes(agentId, allowProcessHomeFallback))
         .filter(permitsLocalCatalogExport)

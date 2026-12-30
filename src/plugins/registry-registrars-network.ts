@@ -275,12 +275,17 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
       getPluginInstance(record)?.admitFactory(provider.continueSession, ["afterConversationBound"]);
     }
     const normalizedProvider = { ...provider, id, label };
-    const catalog =
-      state.getNativeCatalogGate(record)?.catalog(normalizedProvider) ?? normalizedProvider;
+    const gate = state.getNativeCatalogGate(record);
+    const catalog = gate?.catalog(normalizedProvider) ?? normalizedProvider;
     if (catalog.continueSession) {
       getPluginInstance(record)?.admitFactory(catalog.continueSession, ["afterConversationBound"]);
     }
-    registry.sessionCatalogs.push(createRegistration(record, { provider: catalog }));
+    registry.sessionCatalogs.push({
+      ...createRegistration(record, { provider: catalog }),
+      ...(normalizedProvider.usesLoginShellPath === true
+        ? { loginShellPath: { nativeDefault: gate?.legacyDefaultAllowed } }
+        : {}),
+    });
   };
 
   const describeHttpRouteOwner = (entry: PluginHttpRouteRegistration): string => {

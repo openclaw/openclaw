@@ -10,6 +10,7 @@ import { isNixMode } from "../config/paths.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
+import { reloadGatewayShellPath } from "../infra/gateway-shell-path.js";
 import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -362,6 +363,10 @@ export async function finishGatewayStartup(params: {
               prepared.publish();
               startupState.pendingReason = "startup-sidecars";
               prepared.afterCommit();
+              reloadGatewayShellPath(
+                gatewayRequestContext.getCommittedRuntimeConfig?.() ?? cfgAtStart,
+                pluginRuntime.registry.sessionCatalogs,
+              );
               const nodeCapabilitySurfaces = indexPluginNodeCapabilitySurfaces(
                 getPluginNodeCapabilities(),
               );

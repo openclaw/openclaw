@@ -1,6 +1,3 @@
-import childProcess from "node:child_process";
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createTestPluginApi,
@@ -13,10 +10,11 @@ import {
   GATEWAY_STARTUP_RETRY_AFTER_MS,
   gatewayStartupUnavailableDetails,
 } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { startGatewayShellPath } from "../../infra/gateway-shell-path.js";
+import * as shellEnv from "../../infra/shell-env.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
-import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "../methods/core-method-policy.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
@@ -80,71 +78,50 @@ function useCreationTarget(
 describe("session catalog Gateway methods", () => {
   beforeEach(resetSessionCatalogTestState);
 
-  it("prepares the login-shell PATH before synchronous catalog availability checks", () =>
-    withMockedPlatform("linux", async () => {
-      let finishProbe: (() => void) | undefined;
-      type ShellProcess = childProcess.ChildProcessByStdio<null, PassThrough, PassThrough>;
-      type ShellSpawnOptions = childProcess.SpawnOptionsWithStdioTuple<"ignore", "pipe", "pipe">;
-      const asyncExec = vi.fn<
-        (command: string, args: readonly string[], options: ShellSpawnOptions) => ShellProcess
-      >(() => {
-        const stdout = new PassThrough();
-        const stderr = new PassThrough();
-        const stdio: ShellProcess["stdio"] = [null, stdout, stderr, null, null];
-        const kill: ShellProcess["kill"] = vi.fn(() => true);
-        const child = Object.assign(new EventEmitter(), {
-          stdin: null,
-          stdout,
-          stderr,
-          stdio,
-          killed: false,
-          connected: false,
-          exitCode: null as ShellProcess["exitCode"],
-          signalCode: null as ShellProcess["signalCode"],
-          kill,
-        }) as ShellProcess;
-        finishProbe = () => {
-          child.stdout?.emit("data", Buffer.from("\0PATH=/catalog/bin\0"));
-          child.emit("close", 0, null);
-        };
-        return child;
-      });
-      const syncExec = vi.fn<typeof childProcess.execFileSync>(() => {
-        throw new Error("catalog request blocked on synchronous shell probe");
-      });
-      vi.doMock("node:child_process", () => ({
-        ...childProcess,
-        spawn: asyncExec,
-        execFileSync: syncExec,
-      }));
-      vi.resetModules();
-      const shell = await vi.importActual<typeof import("../../infra/shell-env.js")>(
-        "../../infra/shell-env.js",
+  it.skipIf(process.platform === "win32")(
+    "waits for the Gateway login PATH without starting another shell during catalog discovery",
+    async () => {
+      const owner = new AbortController();
+      const lookup = createDeferredCore<string>();
+      using prepare = vi
+        .spyOn(shellEnv, "prepareShellPathFromLoginShell")
+        .mockReturnValue(lookup.promise);
+      const paths: (string | null)[] = [];
+      const readPath = () => shellEnv.getShellPathFromLoginShell({ env: process.env });
+      const metadataPaths: (string | null)[] = [];
+      useCatalogs(
+        provider("local", {
+          resolveCreateSession: () => {
+            metadataPaths.push(readPath());
+            return createTarget;
+          },
+          list: async () => {
+            paths.push(readPath());
+            return [];
+          },
+        }),
       );
-      const options = { env: process.env };
-      hoisted.prepareShellPathFromLoginShell.mockImplementation(() =>
-        shell.prepareShellPathFromLoginShell(options),
-      );
-      const list = vi.fn(async () => {
-        expect(shell.getShellPathFromLoginShell(options)).toBe("/catalog/bin");
-        return [];
-      });
-      useCatalogs(provider("local", { list }));
-      const pending = listCatalogs();
       try {
-        expect(list).not.toHaveBeenCalled();
-        expect(asyncExec).toHaveBeenCalledOnce();
-        finishProbe?.();
-        const respond = await pending;
-        expectCatalog(respond, { id: "local", hosts: [] });
-        expect(list).toHaveBeenCalledOnce();
-        expect(syncExec).not.toHaveBeenCalled();
+        startGatewayShellPath({}, owner.signal);
+        const config = {};
+        await listCatalogs({ metadataOnly: true }, config);
+        expect(metadataPaths).toEqual([null]);
+        const pending = listCatalogs({}, config);
+        expect(paths).toEqual([]);
+        lookup.resolve("/catalog/bin");
+        expectCatalog(await pending, { id: "local", hosts: [] });
+        expect(paths).toEqual(["/catalog/bin"]);
+        expect(prepare).toHaveBeenCalledOnce();
+        owner.abort();
+        await listCatalogs({}, config);
+        expect(paths).toEqual(["/catalog/bin", null]);
+        expect(prepare).toHaveBeenCalledOnce();
       } finally {
-        finishProbe?.();
-        await pending;
-        vi.doUnmock("node:child_process");
+        lookup.resolve("/catalog/bin");
+        owner.abort();
       }
-    }));
+    },
+  );
 
   it.each(["history unavailable", undefined])(
     "isolates provider error %s and returns metadata without listing or projection",

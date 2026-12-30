@@ -271,7 +271,11 @@ export type PluginRegistry = {
   modelCatalogProviders: PluginOwnedProviderRegistration<
     import("./types.js").UnifiedModelCatalogProviderPlugin
   >[];
-  sessionCatalogs: PluginOwnedProviderRegistration<SessionCatalogProvider>[];
+  sessionCatalogs: Array<
+    PluginOwnedProviderRegistration<SessionCatalogProvider> & {
+      loginShellPath?: { nativeDefault?: boolean };
+    }
+  >;
   cliBackends: (PluginRegistrationOwner & {
     builtWithOpenClawVersion?: string;
     backend: import("./types.js").CliBackendPlugin;

@@ -7,9 +7,12 @@ import { saveExecApprovals } from "./exec-approvals-store.test-support.js";
 import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 import {
   readGatewayShellPath,
+  reloadGatewayShellPath,
   startGatewayShellPath,
   startLocalShellPath,
+  withGatewayCatalogPath,
 } from "./gateway-shell-path.js";
+import { getShellPathFromLoginShell } from "./shell-env.js";
 
 it.skipIf(process.platform === "win32")(
   "shares an approved login PATH and stops on failed initialization",
@@ -81,6 +84,34 @@ it.skipIf(process.platform === "win32")(
       await expect(readGatewayShellPath()).rejects.toThrow(/cannot ask.*\/bin\/sh/);
       expect(fs.readFileSync(marker, "utf8")).toBe("start\nstart\n");
       owners[3]?.abort();
+      const catalogs = [{ pluginId: "local", loginShellPath: {} }];
+      const cfg = { tools: { deny: ["exec"] }, agents: { entries: { main: {}, other: {} } } };
+      const discover = (agentId = "main") =>
+        withGatewayCatalogPath(agentId, async () =>
+          getShellPathFromLoginShell({ env: process.env }),
+        );
+      const catalogOwner = new AbortController();
+      owners.push(catalogOwner);
+      startGatewayShellPath(cfg, catalogOwner.signal, catalogs);
+      await expect(discover()).resolves.toBeNull();
+      saveExecApprovals({ version: 1, agents: { main: { allowlist: [{ pattern: shell }] } } });
+      reloadGatewayShellPath(cfg, catalogs, true);
+      await expect(discover()).resolves.toBeNull();
+      allow([shell, "-l", "-c", "printf '\\0'; env -0"]);
+      reloadGatewayShellPath(
+        { ...cfg, tools: { ...cfg.tools, exec: { ask: "always" } } },
+        catalogs,
+        true,
+      );
+      await expect(discover()).resolves.toBeNull();
+      reloadGatewayShellPath(cfg, catalogs, true);
+      await expect(discover()).resolves.toBe(login);
+      await expect(discover("other")).resolves.toBeNull();
+      await expect(readGatewayShellPath(undefined, "main")).rejects.toThrow("disabled");
+      reloadGatewayShellPath(cfg, []);
+      await expect(discover()).resolves.toBeNull();
+      expect(fs.readFileSync(marker, "utf8")).toBe("start\nstart\n");
+      catalogOwner.abort();
       vi.stubEnv("SHELL", "/bin/sh");
       owners.push(start());
       await expect(readGatewayShellPath()).resolves.toEqual(expect.any(String));
