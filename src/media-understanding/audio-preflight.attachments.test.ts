@@ -211,7 +211,7 @@ describe("audio preflight attachment handoff", () => {
                 isAudioConfigured:
                   configured === undefined
                     ? undefined
-                    : (request) => (configured === "pinned" ? !!request.profile : configured),
+                    : (request) => (configured === "pinned" ? !!request.profile : !!configured),
                 transcribeAudioWithContext: async (request) => {
                   loginDirs.push(request.agentDir);
                   return { ok: false, error: new Error("login rejected") };
