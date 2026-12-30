@@ -170,7 +170,7 @@ fn can_repair_target(
     // The same desktop ID is used by both distributions. A portable image
     // on an unmounted drive remains a separate installation from the DEB.
     let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
-    let competing_copy = |path: &Path| {
+    let competing_copy = |path: &Path, legacy_write: bool| {
         // A symlink can switch releases independently, even when it
         // currently points to this binary or its target is offline.
         if path
@@ -190,11 +190,14 @@ fn can_repair_target(
                 if !is_release_image(path) {
                     return None;
                 }
-                // GIO skips an image without execute permission. Only a
-                // versioned image can establish a move in that case.
+                // GIO skips a disabled image. Require a version for a move,
+                // or a verified legacy rewrite of a recorded launcher.
                 let live = glib::find_program_in_path(path).is_some();
-                (live || recorded.is_some() || release_filename(path, product).is_some())
-                    .then_some(live)
+                (live
+                    || recorded.is_some()
+                    || release_filename(path, product).is_some()
+                    || (legacy_write && product_image(path, product)))
+                .then_some(live)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
             Err(_) => None,
@@ -203,34 +206,35 @@ fn can_repair_target(
     let mut saved_path = None;
     // Only portable registrations store a version. Once we have a command
     // record, an offline native binary and a renamed image are distinct.
-    if let Ok(original) = entry.string("Desktop Entry", REGISTERED_EXEC) {
+    let original = entry.string("Desktop Entry", REGISTERED_EXEC).ok();
+    if let Some(original) = original.as_deref() {
         if recorded.is_some() != image_version.is_some() {
             return false;
         }
         let Ok(command) = entry.string("Desktop Entry", "Exec") else {
             return false;
         };
-        if !matches_record(&command, previous, &original) {
+        if !matches_record(&command, previous, original) {
             // Released Tauri appends Exec after our records. Check both
             // the command it wrote and the original installation.
             if command.as_str() != format!("\"{}\" %u", previous.display()) || !exec_is_last(entry)
             {
                 return false;
             }
-            let Some(live) = competing_copy(previous) else {
+            let Some(live) = competing_copy(previous, true) else {
                 return false;
             };
             if !can_restore_after_legacy_write(previous, product, image_version, live) {
                 return false;
             }
-            let Some(path) = desktop_path(&original) else {
+            let Some(path) = desktop_path(original) else {
                 return false;
             };
             saved_path = Some(path);
         }
     }
     let previous = saved_path.as_deref().unwrap_or(previous);
-    let Some(other_copy) = competing_copy(previous) else {
+    let Some(other_copy) = competing_copy(previous, false) else {
         return false;
     };
     let image = recorded.is_some() || previous.extension() == Some(OsStr::new("AppImage"));
@@ -249,10 +253,21 @@ fn can_repair_target(
     // same release, but switching between live copies requires an upgrade.
     let named = release_filename(previous, product);
     if recorded.is_some() || named.is_some() {
-        return named
-            .into_iter()
-            .chain(recorded.as_deref())
-            .all(|version| can_replace_version(version, running, other_copy));
+        // The updater can replace a local build in place without renaming
+        // it. Trust the running release at the recorded path. After a move
+        // only a saved calendar version can supersede that local filename.
+        let updated_local = original.is_some()
+            && recorded.is_some()
+            && crate::updater::calendar_release_key(running).is_some()
+            && (previous == target
+                || recorded
+                    .as_deref()
+                    .and_then(crate::updater::calendar_release_key)
+                    .is_some());
+        return named.into_iter().chain(recorded.as_deref()).all(|version| {
+            (updated_local && version == env!("CARGO_PKG_VERSION"))
+                || can_replace_version(version, running, other_copy)
+        });
     }
     if !other_copy {
         return true;
@@ -310,9 +325,9 @@ fn is_release_image(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn has_other_entry(dir: &Path, id: &str, candidate: &Path) -> std::io::Result<bool> {
+fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::Result<bool> {
     let file = dir.join(id);
-    if file != candidate && (file.is_symlink() || file.try_exists()?) {
+    if Some(file.as_path()) != candidate && (file.is_symlink() || file.try_exists()?) {
         return Ok(true);
     }
     // A hyphen in an XDG desktop ID can be a path separator. Check only
@@ -404,18 +419,26 @@ fn is_indexed(dir: &Path, mime: &str, handler: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+enum PackageLauncher {
+    DropsUrl,
+    ForwardsUrl,
+    Missing,
+    Other,
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
     package: &str,
-    has_bare_launcher: bool,
+    launcher: PackageLauncher,
     query: Result<&str, String>,
     gio: &str,
     installed: bool,
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     use gtk::gio::{prelude::AppInfoExt, AppInfo};
 
-    let bare = has_bare_launcher.then_some(package);
+    let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
     // Generic xdg-mime can return an offline ID straight from mimeinfo.cache.
     // Check that ID only when resolvers disagree. A working router need
     // not advertise the scheme, so a MIME-filtered lookup would miss it.
@@ -516,6 +539,7 @@ fn saved_registration(
                 if !offline_choice
                     && rest.is_empty()
                     && first.as_str() == package
+                    && !matches!(launcher, PackageLauncher::Other)
                     && others.iter().all(|id| *id == package)
                 {
                     assign = false;
@@ -596,37 +620,46 @@ pub(crate) fn register_linux(
     }
     // GIO skips entries with missing executables. A working launcher in a
     // later data directory can have the same ID as the stale file we read.
-    let owns_entry = |id: &str, path: &Path, command: Option<&OsStr>| -> std::io::Result<bool> {
-        if current_id.as_deref() == Some(id) {
-            let resolved = current.as_ref().and_then(|info| info.commandline());
-            return Ok(command.is_some() && resolved.as_deref().map(Path::as_os_str) == command);
-        }
-        // If both commands are offline, the saved ID alone cannot tell us
-        // which one should resume handling links when it returns.
-        for dir in application_directories() {
-            if has_other_entry(&dir, id, path)? {
-                return Ok(false);
+    let owns_entry =
+        |id: &str, path: Option<&Path>, command: Option<&OsStr>| -> std::io::Result<bool> {
+            if current_id.as_deref() == Some(id) {
+                let resolved = current.as_ref().and_then(|info| info.commandline());
+                return Ok(command.is_some() && resolved.as_deref().map(Path::as_os_str) == command);
             }
-        }
-        Ok(true)
-    };
+            // If both commands are offline, the saved ID alone cannot tell us
+            // which one should resume handling links when it returns.
+            for dir in application_directories() {
+                if has_other_entry(&dir, id, path)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
     // A remaining package entry can still win xdg-mime after the program
     // leaves PATH. Verify its command on disk, even when GIO skips it.
     let entry = KeyFile::new();
-    let has_bare_launcher = if let Ok(path) = entry.load_from_data_dirs(
+    let package = if let Ok(path) = entry.load_from_data_dirs(
         Path::new("applications").join(&launcher),
         KeyFileFlags::NONE,
     ) {
-        entry
-            .value("Desktop Entry", "Name")
-            .is_ok_and(|value| value.as_str() == product)
-            && entry
-                .value("Desktop Entry", "Exec")
-                .is_ok_and(|command| OsStr::new(command.as_str()) == name)
-            && !custom_launch(&entry)?
-            && owns_entry(&launcher, &path, Some(name))?
+        let command = entry.value("Desktop Entry", "Exec").ok();
+        let exec = command.as_deref().map(OsStr::new);
+        if entry.value("Desktop Entry", "Name").ok().as_deref() != Some(product.as_str())
+            || custom_launch(&entry)?
+            || !owns_entry(&launcher, Some(&path), exec)?
+        {
+            PackageLauncher::Other
+        } else if exec == Some(name) {
+            PackageLauncher::DropsUrl
+        } else if command.as_deref() == Some(&format!("{} %u", name.to_string_lossy())) {
+            PackageLauncher::ForwardsUrl
+        } else {
+            PackageLauncher::Other
+        }
+    } else if owns_entry(&launcher, None, None)? {
+        PackageLauncher::Missing
     } else {
-        false
+        PackageLauncher::Other
     };
     // Inspect the entry Tauri would rewrite even if GIO skipped it because
     // its executable is missing. A temporarily unavailable wrapper is still
@@ -641,7 +674,7 @@ pub(crate) fn register_linux(
         &mime,
         &generated,
         &launcher,
-        has_bare_launcher,
+        package,
         default,
         current_id.as_deref().unwrap_or_default(),
         installed,
@@ -677,7 +710,7 @@ pub(crate) fn register_linux(
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || !entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false)
             || custom_launch(&entry)?
-            || !owns_entry(&generated, &file, Some(OsStr::new(command.as_str())))?
+            || !owns_entry(&generated, Some(&file), Some(OsStr::new(command.as_str())))?
             || !can_repair_target(&entry, &previous, target, product, &mime, image_version)
         {
             return Ok(());
@@ -693,7 +726,7 @@ pub(crate) fn register_linux(
         }
         restore_order || command.as_str() != exec
     } else {
-        if !owns_entry(&generated, &file, None)? {
+        if !owns_entry(&generated, Some(&file), None)? {
             return Ok(());
         }
         std::fs::create_dir_all(&applications)?;
@@ -906,6 +939,16 @@ mod tests {
         let disabled_overwrite = recover();
         make_executable(&image);
         let live_overwrite = recover();
+        let product = dir.join("OpenClaw.AppImage");
+        std::fs::write(&product, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        let product_command = format!("\"{}\" %u", product.display());
+        rewritten.set_string("Desktop Entry", "Exec", &product_command);
+        let restore =
+            || can_repair_target(&rewritten, &product, &native_target, "OpenClaw", mime, None);
+        let disabled_product = restore();
+        make_executable(&product);
+        let live_product = restore();
+        std::fs::remove_file(&product).unwrap();
         let versions = ["2026.12.22", "2026.12.23", "2026.12.23-1", "2026.12.24"];
         let native = repair(&image, None);
         let named = versions.map(|v| upgrade(&image, v));
@@ -933,6 +976,7 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
         assert!(disabled && !downgrade);
         assert!(disabled_overwrite && !live_overwrite);
+        assert!(disabled_product && !live_product);
         assert!(!other_program && !unknown && !native && !native_offline);
         assert_eq!(detached, [false, false, true, true]);
         assert_eq!(missing, [false, true, true, true]);
@@ -1051,6 +1095,31 @@ mod tests {
                 &entry, &prior, &target, product, mime, version
             ));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_local_bundle_can_update_in_place_before_moving() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let entry = KeyFile::new();
+        let local = env!("CARGO_PKG_VERSION");
+        let bundle = dir.join(format!("OpenClaw_{local}_aarch64.AppImage"));
+        let moved = dir.join("Moved.AppImage");
+        let command = desktop_exec(&bundle).unwrap();
+        let mime = "x-scheme-handler/openclaw";
+        let repair = |path: &Path, version| {
+            can_repair_target(&entry, &bundle, path, "OpenClaw", mime, Some(version))
+        };
+        entry.set_string("Desktop Entry", "Exec", &command);
+        entry.set_string("Desktop Entry", IMAGE_VERSION, local);
+        assert!(!repair(&moved, "2026.12.23"));
+        entry.set_string("Desktop Entry", REGISTERED_EXEC, &command);
+        assert!(!repair(&moved, "2026.12.23"));
+        assert!(repair(&bundle, "2026.12.23"));
+        entry.set_string("Desktop Entry", IMAGE_VERSION, "2026.12.23");
+        assert!(repair(&moved, "2026.12.23"));
+        assert!(!repair(&moved, "2026.12.22"));
+        assert!(!repair(&moved, local));
     }
 
     #[cfg(target_os = "linux")]
