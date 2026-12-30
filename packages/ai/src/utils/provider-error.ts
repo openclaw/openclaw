@@ -12,6 +12,7 @@ import {
   apiErrorInfo,
   captureApiRejection,
   rejectionStatus,
+  recordProviderMessageVerdict,
   replayedProviderFailure,
   rememberProviderFailure,
 } from "./provider-failure.js";
@@ -42,6 +43,59 @@ export function configureProviderErrorRedactor(redactor: ProviderErrorRedactor |
   const previous = providerErrorRedactor;
   providerErrorRedactor = redactor;
   return previous;
+}
+
+export type ProviderMessageClassifier = (signal: {
+  message: string;
+  status?: number;
+  code?: string;
+  errorType?: string;
+}) => object | undefined;
+let providerMessageClassifier: ProviderMessageClassifier | undefined;
+export function configureProviderMessageClassifier(
+  classifier: ProviderMessageClassifier | undefined,
+) {
+  const previous = providerMessageClassifier;
+  providerMessageClassifier = classifier;
+  return previous;
+}
+
+// Redaction can remove the only words that name the cause, so the host reads
+// the original message here and keeps its verdict instead of the text.
+function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjection) {
+  if (!providerMessageClassifier || projection.stopReason !== "error") {
+    return undefined;
+  }
+  try {
+    const record = asOptionalRecord(error);
+    const response = asOptionalRecord(record?.response);
+    const nested =
+      asOptionalRecord(record?.error) ??
+      asOptionalRecord(response?.error) ??
+      asOptionalRecord(asOptionalRecord(record?.payload)?.error);
+    const message = (
+      (typeof error === "string" ? error : undefined) ??
+      readProviderErrorField(record, "message") ??
+      readProviderErrorField(nested, "message")
+    )?.trim();
+    if (!message || projection.errorMessage.includes(message)) {
+      return undefined;
+    }
+    const status = [
+      record?.status,
+      record?.statusCode,
+      response?.status,
+      response?.statusCode,
+    ].find((value): value is number => typeof value === "number" && Number.isFinite(value));
+    return providerMessageClassifier({
+      message: truncateUtf16Safe(message, 4096),
+      status,
+      code: projection.errorCode,
+      errorType: projection.errorType,
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 function readProviderErrorField(
@@ -252,7 +306,8 @@ export function projectProviderError(
       return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
     }
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
-    let localSnapshot = projectDiagnosticValue(error);
+    const projectedError = projectDiagnosticValue(error);
+    let localSnapshot = projectedError;
     const ownedErrorCodes = new Set([
       LOCAL_SERVICE_ERROR_CODE,
       "openclaw.provider_headers_timeout",
@@ -281,6 +336,8 @@ export function projectProviderError(
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
     } catch {}
     const { projection, failure } = buildProjection(snapshot, signal);
+    const verdict =
+      localSnapshot === projectedError ? classifyRedactedMessage(error, projection) : undefined;
     if (ownedErrorCode) {
       projection.errorCode = ownedErrorCode;
     } else if (ownedErrorCodes.has(projection.errorCode ?? "")) {
@@ -301,6 +358,7 @@ export function projectProviderError(
         ? retryAfterMsOverride
         : null;
     }
+    recordProviderMessageVerdict(projection, verdict);
     return rememberProviderFailure(projection, failure);
   } catch {
     return {

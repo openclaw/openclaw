@@ -10,6 +10,7 @@ import {
   isBillingErrorMessage,
   isRateLimitErrorMessage,
 } from "../failover/classify.js";
+import { readProviderMessageVerdict } from "../failover/provider-message-verdict.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
@@ -26,7 +27,9 @@ export function buildAssistantFailoverSignal(
       : msg.retryAfterMs === undefined
         ? textRetryAfterMs
         : Math.max(msg.retryAfterMs, textRetryAfterMs ?? 0);
+  const messageVerdict = readProviderMessageVerdict(msg);
   return {
+    ...(messageVerdict ? { messageVerdict } : {}),
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     code: msg.errorCode,

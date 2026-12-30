@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { FILE_TYPE_SNIFF_MAX_BYTES } from "@openclaw/media-core/mime";
 import { afterEach, expect, it, vi } from "vitest";
 import { getAiTransportHost } from "../../packages/ai/src/host.js";
@@ -6,6 +7,7 @@ import { streamSimpleAnthropic } from "../../packages/ai/src/providers/anthropic
 import { resolveOpenAICompletionsCompat } from "../../packages/ai/src/transports/openai-completions-compat.js";
 import type { Context, Model, ToolResultMessage } from "../../packages/ai/src/types.js";
 import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
+import { readProviderMessageVerdict } from "../agents/failover/provider-message-verdict.js";
 import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
@@ -190,6 +192,28 @@ it("redacts registered opaque secrets from ordinary provider error messages", ()
   const projected = projectProviderError({ message: `provider rejected ${secret}` });
   expect(projected.errorMessage).toContain("provider rejected");
   expect(projected.errorMessage).not.toContain(secret);
+});
+
+it("decides why a redacted provider message failed without keeping its text", () => {
+  const secret = "synthetic-credential-7f3a91";
+  const reset = `read tcp [2001:db8::10]:52044->[2001:db8::20]:443: read: connection reset by peer; authorization: Bearer ${secret}`;
+  const decide = (error: unknown, signal?: AbortSignal) => {
+    const projected = projectProviderError(error, signal);
+    expect(inspect(projected, { depth: null, showHidden: true })).not.toContain(secret);
+    return readProviderMessageVerdict(projected);
+  };
+  expect(decide(new Error(reset))).toEqual({
+    classification: { kind: "reason", reason: "timeout" },
+    transient: true,
+  });
+  expect(
+    decide({ status: 401, message: `Incorrect API key provided. api_key: ${secret}` }),
+  ).toEqual({ classification: { kind: "reason", reason: "auth" }, transient: false });
+  expect(decide(new Error('{"unexpected": [1, 2'))).toEqual({
+    classification: null,
+    transient: false,
+  });
+  expect(decide(new Error(reset), AbortSignal.abort())).toBeUndefined();
 });
 
 it("carries original tool results into Anthropic and OpenAI-compatible payloads", async () => {

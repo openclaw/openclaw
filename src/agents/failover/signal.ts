@@ -50,6 +50,11 @@ export type FailoverSignal = {
   message?: string;
   provider?: string;
   details?: readonly string[];
+  messageVerdict?: ProviderMessageVerdict;
+};
+export type ProviderMessageVerdict = {
+  classification: FailoverClassification | null;
+  transient: boolean;
 };
 export type FailoverClassification =
   | {

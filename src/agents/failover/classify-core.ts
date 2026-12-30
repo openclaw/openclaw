@@ -254,6 +254,19 @@ function hasIndependentTransientMessage(
   );
 }
 
+export function classifyProviderMessage(
+  signal: FailoverSignal & { message: string },
+): FailoverClassification | null {
+  const status = inferSignalStatus(signal);
+  return classifyFailoverClassificationFromMessage(
+    signal.message,
+    signal.provider,
+    signal.errorType,
+    status,
+    isRequestBodyTooLarge(signal.message, status),
+  );
+}
+
 export function classifyFailoverSignalCore(
   signal: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
@@ -271,15 +284,17 @@ export function classifyFailoverSignalCore(
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const requestBodyTooLarge =
     signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus);
-  const messageClassification = signal.message
-    ? classifyFailoverClassificationFromMessage(
-        signal.message,
-        signal.provider,
-        signal.errorType,
-        inferredStatus,
-        requestBodyTooLarge,
-      )
-    : null;
+  const messageClassification = signal.messageVerdict
+    ? signal.messageVerdict.classification
+    : signal.message
+      ? classifyFailoverClassificationFromMessage(
+          signal.message,
+          signal.provider,
+          signal.errorType,
+          inferredStatus,
+          requestBodyTooLarge,
+        )
+      : null;
   const detailClassification = classifyFailoverDetailCandidates(
     signal.details,
     signal.provider,
