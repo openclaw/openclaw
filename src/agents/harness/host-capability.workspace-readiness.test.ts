@@ -447,6 +447,29 @@ describe("agent harness workspace readiness and boundaries", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+  it.each([
+    [{ hostOwnedTools: ["exec"], retainNativeTools: true }, true],
+    [{ hostOwnedTools: ["exec"] }, false],
+  ])("passes native tool retention to the tool loopback (%j)", async (requested, retained) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-loopback-retain-"));
+    const { attempt } = await admittedAttempt("loopback-retain", { workspaceDir: root, cwd: root });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "acpx" });
+    try {
+      await host.capabilities.openToolLoopback?.(requested);
+      const [call] = openLoopback.mock.calls.at(-1) as unknown as [
+        { options: Record<string, unknown> },
+      ];
+      expect(call.options).toEqual({
+        hostOwnedTools: ["exec"],
+        excludedTools: undefined,
+        ...(retained ? { retainNativeTools: true } : {}),
+      });
+      expect("retainNativeTools" in call.options).toBe(retained);
+    } finally {
+      host.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
   it("retains callable prepared sandbox handles in a required-root surface", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-rooted-sandbox-"));
     const bridge = createHostSandboxFsBridge(root);
