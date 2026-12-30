@@ -396,17 +396,15 @@ function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFai
     let skip = 0;
     for (; skip < options.length; skip++) {
       const flag = options[skip] ?? "";
-      if (flag === "--unset" || /^-i*u$/u.test(flag)) {
+      const unset = /^(?:-i*u(.*)|--unset(?:=(.*))?)$/u.exec(flag);
+      if (unset) {
+        const key = unset[2] ?? (unset[1] || options[++skip]);
+        needsAbsolutePath ||= flag.startsWith("-i") || !key || /^PATH(?:EXT)?$/iu.test(key);
+      } else if (flag === "-" || flag === "--ignore-environment" || /^-i+$/u.test(flag)) {
         needsAbsolutePath = true;
+      } else if (flag === "--") {
         skip++;
-      } else if (
-        flag === "-" ||
-        flag === "--ignore-environment" ||
-        flag.startsWith("--unset=") ||
-        /^-i+$/u.test(flag) ||
-        /^-i*u.+/u.test(flag)
-      ) {
-        needsAbsolutePath = true;
+        break;
       } else if ((flag === "-C" || flag === "--chdir") && options[skip + 1] === ".") {
         skip++;
       } else if (flag !== "-C." && flag !== "--chdir=.") {
@@ -417,9 +415,6 @@ function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFai
       const chain = resolveExecWrapperTrustPlan(child).dispatchChain;
       if (!chain?.every(([file]) => path.isAbsolute(file ?? ""))) {
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
-      }
-      if (options[skip] === "--") {
-        skip++;
       }
     }
     assignments.push(...options.slice(skip), ...entries);
@@ -439,7 +434,7 @@ function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFai
     : child;
 }
 
-async function redirectExpansionEnds(source: string) {
+async function shellExpansionEnds(source: string) {
   const parse = await getBashParserForCommandExplanation();
   const tree = parse(source);
   try {
@@ -577,7 +572,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       const operand = redirects ? resolvePosixShellOperand(shell.argv, shell.executable) : null;
       const raw = operand?.inline ? shell.argv[operand.index] : undefined;
       let redirectedLogin = false;
-      let targetExpansion = false;
+      let needsExpansionSpans = false;
       const splitPayload = (source: string, expansionEnds?: ReadonlyMap<number, number>) =>
         splitShellArgs(source, {
           rejectShellSyntax: true,
@@ -585,9 +580,13 @@ async function prepareMutableFileBindingsForArgv(params: {
           fileRedirects: redirects
             ? {
                 zsh,
-                expansionEnd: (start) => {
-                  targetExpansion = true;
-                  return expansionEnds?.get(start);
+                expansionEnd: (start, index) => {
+                  needsExpansionSpans = true;
+                  const end = expansionEnds?.get(start);
+                  if (index !== undefined && end !== undefined) {
+                    expanded(index);
+                  }
+                  return end;
                 },
                 onRedirect: () => {
                   redirectedLogin = true;
@@ -608,8 +607,8 @@ async function prepareMutableFileBindingsForArgv(params: {
         });
       const source = raw?.trim() === text ? raw : text;
       let payloadArgv = splitPayload(source);
-      if (!payloadArgv && targetExpansion) {
-        const ends = await redirectExpansionEnds(source).catch(() => null);
+      if (!payloadArgv && needsExpansionSpans) {
+        const ends = await shellExpansionEnds(source).catch(() => null);
         if (!ends) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
         }
@@ -621,20 +620,41 @@ async function prepareMutableFileBindingsForArgv(params: {
         payloadArgv = splitPayload(text);
       }
       const sourceArgv = payloadArgv ?? undefined;
-      if (!payloadArgv || (redirectedLogin && expansions.size)) {
-        redirectedLogin = false;
-        payloadArgv = await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env);
-      } else if (redirectedLogin) {
+      if (redirectedLogin && payloadArgv) {
         const command = redirectedLoginCommand(payloadArgv);
         if (command && !Array.isArray(command)) {
           return command;
         }
-        payloadArgv = command;
+        if (!command) {
+          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+        }
+        if (expansions.size) {
+          const { policyArgv } = resolveExecWrapperTrustPlan(command);
+          const offset = payloadArgv.length - policyArgv.length;
+          const target = await resolveSystemRunMutableFileOperandTarget({
+            argv: policyArgv,
+            sourceArgv: payloadArgv,
+            literalPath: true,
+            cwd: params.cwd,
+            env: params.env,
+            shellCommand: null,
+            expansions: new Set(Array.from(expansions, (index) => index - offset)),
+          });
+          redirectedLogin =
+            target.ok &&
+            target.argvIndex !== null &&
+            (expansions.values().next().value ?? 0) > offset + target.argvIndex;
+        }
+        payloadArgv = redirectedLogin ? command : null;
+      }
+      if (!payloadArgv) {
+        redirectedLogin = false;
+        payloadArgv = await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env);
       }
       if (!payloadArgv) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-      if (payloadArgv.length && expansions.size) {
+      if (!redirectedLogin && payloadArgv.length && expansions.size) {
         const payloadExpansion = expansions.values().next().value ?? Infinity;
         const plan = resolveExecWrapperTrustPlan(payloadArgv);
         if (
@@ -658,6 +678,7 @@ async function prepareMutableFileBindingsForArgv(params: {
         }
         bindingArgv = plan.argv;
       }
+      const offset = redirectedLogin && sourceArgv ? sourceArgv.length - bindingArgv.length : 0;
       const payload = bindingArgv.length
         ? await resolveMutableFileOperandSnapshot({
             argv: bindingArgv,
@@ -666,7 +687,9 @@ async function prepareMutableFileBindingsForArgv(params: {
             env: params.env,
             cwd: params.cwd,
             shellCommand: null,
-            expansions,
+            expansions: offset
+              ? new Set(Array.from(expansions, (index) => index - offset))
+              : expansions,
           })
         : null;
       if (payload && !payload.ok && payload.reason !== "unsupported-command-shape") {
