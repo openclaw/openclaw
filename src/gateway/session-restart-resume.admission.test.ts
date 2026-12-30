@@ -399,6 +399,7 @@ it.each(["gateway", "channel-owner"] as const)(
         followupRun.controllerInput = rpc.entry!.input;
         followupRun.operatorAuthority = operatorAuthority;
         followupRun.originatingChannel = "webchat";
+        followupRun.toolsAllow = ["read"];
         await createReplyInputAdmission({
           ...target,
           followupRun,
@@ -410,7 +411,11 @@ it.each(["gateway", "channel-owner"] as const)(
         await recorder.persistApproved();
         expect(loadExactSessionEntry(target)?.entry).toMatchObject({
           lifecycleRunId: runId,
-          resumeAfterRestart: { sourceRunId: runId, admittedSource: { kind } },
+          resumeAfterRestart: {
+            sourceRunId: runId,
+            admittedSource: { kind },
+            sourcePolicy: { toolsAllow: ["read"] },
+          },
         });
       } finally {
         rpc.cleanup();
