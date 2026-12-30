@@ -11,7 +11,6 @@ import type { CommandPaletteTargetDetail } from "../components/command-palette-c
 import { activeElement } from "../components/focus-navigation.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
-import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { subscribeI18n } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -23,7 +22,6 @@ import {
   resolveUiConfiguredMainKey,
   resolveUiKnownSelectedGlobalAgentId,
 } from "../lib/sessions/session-key.ts";
-import { newSessionFocus } from "../pages/new-session/location.ts";
 import { pluginPageLabel } from "../pages/plugin/route.tsx";
 import { equalShellRouteState, selectShellRouteState } from "./app-host-route-state.ts";
 import { ShellChromeOwner, type ShellChromeHost } from "./app-shell-chrome.ts";
@@ -278,30 +276,26 @@ export class ShellOwner
         void this.shellGateway.reconcileServerUiPrefs(context.runtimeConfig);
       });
       const cancelDraftFocus = () => {
-        newSessionFocus.delete(context);
+        context.newSessionFocus = undefined;
       };
       const updateRoute = () => {
-        const next = selectShellRouteState(runtime.router.getState());
+        const state = runtime.router.getState();
+        const next = selectShellRouteState(state);
+        if (
+          (state.pendingMatches[0] ?? state.matches[0])?.routeId !== "new-session" ||
+          next.routeFailed
+        ) {
+          cancelDraftFocus();
+        }
         if (!equalShellRouteState(this.routeState, next)) {
-          if (next.routeId !== "new-session" || next.routeFailed) {
-            cancelDraftFocus();
-          } else if (
+          if (
+            next.routeId === "new-session" &&
             next.routeId !== this.routeState.routeId &&
             this.routeState.committedRouteId &&
-            !newSessionFocus.has(context) &&
             !this.navDrawerOpen &&
-            isMobileBrowserPlatform() &&
             activeElement(this.element) !== document.body
           ) {
-            newSessionFocus.set(context, () => {
-              if (
-                !this.navDrawerOpen &&
-                !document.openClawModalLayers?.size &&
-                activeElement(this.element) === document.body
-              ) {
-                this.shellChrome.restoreFocusTo(this.contentElement);
-              }
-            });
+            context.newSessionFocus ??= this.contentElement;
           }
           this.shellNavigation.updateRouteState(next);
         } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {

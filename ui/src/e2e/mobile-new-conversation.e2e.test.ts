@@ -147,38 +147,60 @@ suite.define(() => {
     );
   });
 
-  it("honors a later header activation while an iPad shortcut loads the same draft", async () => {
-    await suite.withPage(
-      { ...mobile, viewport: { width: 768, height: 1024 }, isMobile: true, userAgent: "iPad" },
-      async ({ page }) => {
-        await page.addInitScript(() => {
-          Object.defineProperty(navigator, "platform", { value: "MacIntel" });
-        });
-        await installScenario(page, undefined, true);
-        const entry = /\/new-session-page-entry[.-]/;
-        const release = Promise.withResolvers<void>();
-        await page.route(entry, async (route) => {
-          await release.promise;
-          await route.continue();
-        });
-        await page.goto(suite.server.baseUrl + "sessions");
-        await waitForControlUiGatewayReady(page);
-        const link = page.locator(".header-new-session");
-        await link.waitFor();
-        try {
-          await Promise.all([page.waitForRequest(entry), page.keyboard.press("Meta+Shift+o")]);
-          expect(await link.evaluate((element: HTMLAnchorElement) => element.href)).toBe(
-            page.url(),
-          );
-          await link.press("Enter");
-        } finally {
-          release.resolve();
-        }
-        await page.locator(".new-session-page__message").waitFor();
-        await page.locator("#control-ui-main:focus").waitFor();
-      },
-    );
-  });
+  it.each(["header", "history"] as const)(
+    "retires iPad shortcut focus on %s navigation during a cold draft load",
+    async (action) => {
+      await suite.withPage(
+        { ...mobile, viewport: { width: 768, height: 1024 }, isMobile: true, userAgent: "iPad" },
+        async ({ page }) => {
+          await page.addInitScript(() => {
+            Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+          });
+          await installScenario(page, undefined, true);
+          const entry = /\/new-session-page-entry[.-]/;
+          const release = Promise.withResolvers<void>();
+          await page.route(entry, async (route) => {
+            await release.promise;
+            await route.continue();
+          });
+          await page.goto(suite.server.baseUrl + "sessions");
+          await waitForControlUiGatewayReady(page);
+          const link = page.locator(".header-new-session");
+          await link.waitFor();
+          if (action === "header") {
+            await link.focus();
+          }
+          try {
+            await Promise.all([page.waitForRequest(entry), page.keyboard.press("Meta+Shift+o")]);
+            expect(await link.evaluate((element: HTMLAnchorElement) => element.href)).toBe(
+              page.url(),
+            );
+            if (action === "header") {
+              expect(await link.evaluate((element) => element === document.activeElement)).toBe(
+                true,
+              );
+              await page.keyboard.press("Enter");
+            } else {
+              const draft = page.url();
+              await page.goBack();
+              await page.waitForURL(suite.server.baseUrl + "sessions");
+              await page.goForward();
+              await page.waitForURL(draft);
+            }
+          } finally {
+            release.resolve();
+          }
+          await page.locator(".new-session-page__message").waitFor();
+          if (action === "header") {
+            await page.locator("#control-ui-main:focus").waitFor();
+          } else {
+            await waitForLayoutSettled(page, ".new-session-page__composer");
+            expect(await page.locator(".new-session-page__message:focus").count()).toBe(0);
+          }
+        },
+      );
+    },
+  );
 
   it("focuses a cold New Session opened by an iPad keyboard shortcut", async () => {
     await suite.withPage(

@@ -26,11 +26,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { settingsParentTarget } from "../lib/settings-navigation.ts";
 import { modelProvidersFirstRun } from "../pages/model-providers/route.ts";
-import {
-  newSessionFocus,
-  newSessionSearch,
-  type NewSessionTarget,
-} from "../pages/new-session/location.ts";
+import { newSessionSearch, type NewSessionTarget } from "../pages/new-session/location.ts";
 import { selectApplicationSession } from "./agent-selection.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import type { ShellOwnedElements } from "./app-shell-components.ts";
@@ -144,7 +140,7 @@ export class ShellNavigationOwner {
       this.host.closeNavDrawer({
         restoreFocus:
           routeId === "new-session" &&
-          (newSessionFocus.get(context) === "composer" || !isMobileBrowserPlatform())
+          (context.newSessionFocus === "composer" || !isMobileBrowserPlatform())
             ? false
             : "content",
         finishMotion: true,

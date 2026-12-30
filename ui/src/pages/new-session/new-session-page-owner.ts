@@ -39,7 +39,7 @@ import type { createNewSessionTitle } from "./draft-title.ts";
 import type { DraftWelcomeOptions } from "./draft-welcome.tsx";
 import { NewSessionDraft } from "./draft.ts";
 import { forgetInstantThreadPage } from "./instant-thread-restore.ts";
-import { newSessionFocus, type NewSessionRouteData } from "./location.ts";
+import type { NewSessionRouteData } from "./location.ts";
 import type { SubmissionPresentation } from "./submission-action.ts";
 
 export type NewSessionPageProps = {
@@ -383,14 +383,18 @@ export class NewSessionPageOwner {
         ownedMessage,
         ownedMentions,
       );
-      const focus = this.context && newSessionFocus.get(this.context);
+      const focus = this.context?.newSessionFocus;
       if (this.context) {
-        newSessionFocus.delete(this.context);
+        this.context.newSessionFocus = undefined;
       }
       if (focus === "composer" || !isMobileBrowserPlatform()) {
         this.focusComposer();
-      } else {
-        focus?.();
+      } else if (
+        !this.host.navDrawerOpen &&
+        !document.openClawModalLayers?.size &&
+        document.activeElement === document.body
+      ) {
+        focus?.focus({ preventScroll: true });
       }
       return;
     }
