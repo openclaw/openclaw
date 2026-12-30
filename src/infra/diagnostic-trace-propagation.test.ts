@@ -1,15 +1,44 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { runWithDiagnosticTraceContext } from "./diagnostic-trace-context.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
 import {
   captureMcpTrace,
   formatPropagatedDiagnosticTraceparent,
   hasDiagnosticTracePropagationConsumer,
   registerDiagnosticTracePropagationBridge,
   resetDiagnosticTracePropagationForTest,
+  runWithBackgroundCompletionTrace,
   runWithMcpSubscriptionTrace,
 } from "./diagnostic-trace-propagation.js";
 
 afterEach(resetDiagnosticTracePropagationForTest);
+
+it.each(["absent", "declined", "threw"] as const)(
+  "preserves request correlation when background export is %s",
+  async (availability) => {
+    if (availability !== "absent") {
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startBackgroundCompletion() {
+          if (availability === "threw") {
+            throw new Error("export unavailable");
+          }
+          return undefined;
+        },
+      });
+    }
+    const request = createDiagnosticTraceContext();
+    for (const purpose of ["conversation-label", "skill-diet", "skill-workshop-review"] as const) {
+      const observed = await runWithDiagnosticTraceContext(request, () =>
+        runWithBackgroundCompletionTrace(purpose, async () => getActiveDiagnosticTraceContext()),
+      );
+      expect.soft(observed).toEqual(request);
+    }
+  },
+);
 
 it.each(["acknowledged", "failed"])(
   "clears the subscription parent after setup is %s",

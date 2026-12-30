@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join as joinPath } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 import * as labelGenerator from "../auto-reply/reply/conversation-label-generator.js";
@@ -44,6 +44,7 @@ import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -1376,6 +1377,16 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     "retries with a full title attempt after a long turn (session-title: %s)",
     async (budget) => {
       vi.useFakeTimers();
+      const exported: (string | undefined)[] = [];
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          resolveTraceContext: () => undefined,
+          startBackgroundCompletion(trace) {
+            exported.push(trace.spanId);
+            return () => {};
+          },
+        }),
+      );
       const first = pendingLabel(true);
       const reply = createDeferredCore();
       let retryParent: string | undefined;
@@ -1404,6 +1415,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       expect(mocks.load().displayName).toBe("Release Planning");
       expect(retryParent).toBeDefined();
       expect(retryParent).toBe(first.parent);
+      expect(exported).toEqual([retryParent]);
       expect(
         mocks.generate.mock.calls.map(([request]) => [request.deadline, request.timeoutMs]),
       ).toEqual([

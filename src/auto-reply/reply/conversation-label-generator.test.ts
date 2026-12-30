@@ -8,6 +8,7 @@ import {
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -90,7 +91,17 @@ beforeEach(() => {
 });
 
 describe("generateConversationLabel", () => {
-  it("uses utility backups for implicit thread and topic labels", async () => {
+  it("uses utility backups for implicit thread and topic labels", async ({ onTestFinished }) => {
+    const exported: (string | undefined)[] = [];
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startBackgroundCompletion(trace) {
+          exported.push(trace.spanId);
+          return () => {};
+        },
+      }),
+    );
     const parents = new Set<string | undefined>();
     runIsolatedCompletion.mockImplementation(async ({ model }) => {
       parents.add(getActiveDiagnosticTraceContext()?.spanId);
@@ -107,6 +118,7 @@ describe("generateConversationLabel", () => {
       }),
     ).resolves.toBe("Garden planning");
     expect([...parents]).toEqual([expect.any(String)]);
+    expect(exported).toEqual([...parents]);
     expect(attemptedRoutes("model", "streamParamsMode")).toEqual([
       ["gpt-mini", undefined],
       ["utility-backup", undefined],
@@ -135,8 +147,11 @@ describe("generateConversationLabel", () => {
       prompt: "Generate a title",
       userMessage: "Private title source",
     };
+    const request = createDiagnosticTraceContext();
     const expectFailure = () =>
-      expect(generate(warningParams)).rejects.toThrow("conversation label generation failed");
+      expect(runWithDiagnosticTraceContext(request, () => generate(warningParams))).rejects.toThrow(
+        "conversation label generation failed",
+      );
     try {
       await expectFailure();
       now += 30_000;
@@ -149,6 +164,7 @@ describe("generateConversationLabel", () => {
       );
       expect(warnings).toHaveLength(2);
       for (const warning of warnings) {
+        expect(warning.trace).toEqual(request);
         expect(warning.message).toContain("warning-provider/always-thinking");
         expect(warning.message).toContain("utilityModel");
         expect(JSON.stringify(warning)).not.toMatch(

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDiagnosticTraceContextFromActiveScope } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { registerDiagnosticTracePropagationBridge } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { listWorkshopChanges } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -156,7 +157,19 @@ it("publishes a reviewed diet as one versioned change that restore fully undoes"
   expect((await live()).files).toEqual(["SKILL.md", "references/checks.md"]);
 });
 
-it("repairs once on reviewer findings and leaves the skill unchanged when they persist", async () => {
+it("repairs once on reviewer findings and leaves the skill unchanged when they persist", async ({
+  onTestFinished,
+}) => {
+  const exported: (string | undefined)[] = [];
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => undefined,
+      startBackgroundCompletion(trace) {
+        exported.push(trace.spanId);
+        return () => {};
+      },
+    }),
+  );
   await seed();
   const repaired = scripted({ audits: [finding, clean] });
   const parents = new Set<string | undefined>();
@@ -168,6 +181,7 @@ it("repairs once on reviewer findings and leaves the skill unchanged when they p
   ).toBeDefined();
   expect(repaired.calls).toEqual(["plan", "audit", "repair", "audit"]);
   expect([...parents]).toEqual([expect.any(String)]);
+  expect(exported).toEqual([...parents]);
 
   await fs.rm(skillPath("deploy"), { recursive: true });
   await seed();

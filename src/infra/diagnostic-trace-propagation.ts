@@ -120,10 +120,14 @@ export function runWithBackgroundCompletionTrace<T>(
   purpose: BackgroundOperation,
   run: () => Promise<T>,
 ): Promise<T> {
+  const bridge = tracePropagationState.activeBridge;
+  const observer = purpose === "session-observer" || purpose === "session-activity-summary";
+  if (!observer && !bridge?.startBackgroundCompletion) {
+    return run();
+  }
   if (purpose === "conversation-label") {
     const active = getActiveDiagnosticTraceContext();
     const harness = dashboardTurn.getStore()?.harness;
-    const bridge = tracePropagationState.activeBridge;
     let turn: DiagnosticTraceContext | undefined;
     try {
       turn =
@@ -135,15 +139,17 @@ export function runWithBackgroundCompletionTrace<T>(
     }
   }
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
+  let end: ((failed: boolean) => void) | undefined;
+  try {
+    const dispatch = purpose === "conversation-label" && dashboardTurn.getStore()?.dispatch;
+    end = dispatch
+      ? bridge?.startBackgroundCompletion?.(trace, purpose, dispatch)
+      : bridge?.startBackgroundCompletion?.(trace, purpose);
+  } catch {}
+  if (!observer && !end) {
+    return run();
+  }
   return runWithDiagnosticTraceContext(trace, async () => {
-    let end: ((failed: boolean) => void) | undefined;
-    try {
-      const bridge = tracePropagationState.activeBridge;
-      const dispatch = purpose === "conversation-label" && dashboardTurn.getStore()?.dispatch;
-      end = dispatch
-        ? bridge?.startBackgroundCompletion?.(trace, purpose, dispatch)
-        : bridge?.startBackgroundCompletion?.(trace, purpose);
-    } catch {}
     let failed = true;
     try {
       const result = await run();
