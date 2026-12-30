@@ -311,6 +311,7 @@ async function runCommandAttempts(
         operatorAuthority: params.opts.operatorAuthority,
       }),
       recoveryContextTokenBudget: recovery.contextTokenBudget,
+      preflightAdmission: recovery.preflightAdmission,
       defaultModel: recovery.model,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       sessionEntry: entry,

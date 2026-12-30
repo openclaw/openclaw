@@ -68,7 +68,10 @@ import {
   extractObservedOverflowTokenCount,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
-import { pluginEnvelopeHas } from "../../embedded-agent-message-envelope.js";
+import {
+  hasExplicitMessageRoute,
+  pluginEnvelopeHas,
+} from "../../embedded-agent-message-envelope.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
@@ -173,17 +176,22 @@ function readAssistantReply(
     if (block.type !== "toolCall" || block.name !== "message") {
       return [];
     }
-    const { action, target, message: text } = block.arguments;
+    const { action, message: text } = block.arguments;
     const result = results.get(block.id);
     const delivered =
       result !== undefined &&
       !result.isError &&
       !isSyntheticMissingToolResult(result) &&
       block.arguments.dryRun !== true &&
-      !(["dryRun", "nonDelivery", "failure"] as const).some((signal) =>
+      !(["dryRun", "nonDelivery", "failure", "noOp"] as const).some((signal) =>
         pluginEnvelopeHas(result, signal),
       );
-    return delivered && action === "send" && !target && typeof text === "string" ? [text] : [];
+    return delivered &&
+      action === "send" &&
+      !hasExplicitMessageRoute(block.arguments) &&
+      typeof text === "string"
+      ? [text]
+      : [];
   });
   const text = extractCompactionMessageText(
     sent.length > 0 ? { ...message, content: [{ type: "text", text: sent.join("\n") }] } : message,

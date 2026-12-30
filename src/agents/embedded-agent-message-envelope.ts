@@ -127,3 +127,12 @@ export const PLUGIN_SIGNALS = {
 export function pluginEnvelopeHas(value: unknown, signal: keyof typeof PLUGIN_SIGNALS): boolean {
   return visitPluginEnvelope(value, PLUGIN_SIGNALS[signal]);
 }
+
+const EXPLICIT_MESSAGE_ROUTE_KEYS = ["channel", "target", "to", "channelId", "provider"];
+
+export function hasExplicitMessageRoute(args: Record<string, unknown>): boolean {
+  return (
+    EXPLICIT_MESSAGE_ROUTE_KEYS.some((key) => hasNonEmptyString(args[key])) ||
+    (Array.isArray(args.targets) && args.targets.some((value) => hasNonEmptyString(value)))
+  );
+}

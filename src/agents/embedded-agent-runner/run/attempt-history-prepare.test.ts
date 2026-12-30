@@ -1485,6 +1485,7 @@ it.each([
   { chat: "on a plain key, with an account saved since", saved: true, expected: false },
   { chat: "on a saved account", saved: true, authProfileId: "anthropic:work", expected: true },
   { chat: "from a shortened view", view: true, expected: undefined },
+  { chat: "one reply into a shortened view", view: true, later: true, expected: undefined },
 ])("asks the previous model of a chat $chat: $expected", async (row) => {
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
@@ -1497,7 +1498,13 @@ it.each([
   const answer = createAssistantOutput(anthropicModel);
   answer.content = [{ type: "text", text: "Noted." }];
   fixture.messages.push(
-    row.view ? Object.assign(answer, { __openclaw: { contextHandoff: { omitted: 4 } } }) : answer,
+    row.view ? { ...answer, __openclaw: { contextHandoff: { omitted: 4 } } } : answer,
+    ...(row.later
+      ? [
+          { role: "user" as const, content: "And then?", timestamp: 18 },
+          { ...answer, timestamp: 19 },
+        ]
+      : []),
     { role: "user", content: "continue", timestamp: 20 },
   );
   Object.assign(fixture.input.attempt, {

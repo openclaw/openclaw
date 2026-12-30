@@ -93,7 +93,7 @@ export function createBackgroundCompactionHarness() {
   const requests: RequestKind[] = [];
   const answers: string[] = [];
   const summaryBodies: string[] = [];
-  const notesModels: string[] = [];
+  const notesBodies: string[] = [];
   const summaryKeys: unknown[] = [];
   const held: Array<() => void> = [];
   const helperReplies = new Map<number, () => void>();
@@ -315,7 +315,7 @@ export function createBackgroundCompactionHarness() {
       }
       if (body.includes(NOTES_REQUEST)) {
         requests.push("notes");
-        notesModels.push((JSON.parse(body) as { model: string }).model);
+        notesBodies.push(body);
         const finish = () => write(response, "NO_REPLY", 1_000);
         if (fx.notes === "fail") {
           response.writeHead(400, { "content-type": "application/json" });
@@ -482,7 +482,7 @@ export function createBackgroundCompactionHarness() {
     requests.length = 0;
     answers.length = 0;
     summaryBodies.length = 0;
-    notesModels.length = 0;
+    notesBodies.length = 0;
     summaryKeys.length = 0;
     compactionPhases.length = 0;
     held.length = 0;
@@ -849,7 +849,7 @@ export function createBackgroundCompactionHarness() {
     requests,
     answers,
     summaryBodies,
-    notesModels,
+    notesBodies,
     summaryKeys,
     held,
     helperReplies,

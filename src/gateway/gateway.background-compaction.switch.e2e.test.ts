@@ -17,7 +17,7 @@ const {
   requests,
   answers,
   summaryBodies,
-  notesModels,
+  notesBodies,
   summaryKeys,
   stored,
   compactions,
@@ -196,7 +196,9 @@ it("has the previous model save notes and summarize a chat the new one has no ro
 
   await send(key, "Asked on the new model", 20_000);
   expect(requests).toEqual(["summary", "notes", "answer"]);
-  expect(notesModels).toEqual([previous.model]);
+  expect(notesBodies).toHaveLength(1);
+  expect(JSON.parse(notesBodies[0]!)).toMatchObject({ model: previous.model });
+  expect(notesBodies[0]).not.toContain("Asked on the new model");
   expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);

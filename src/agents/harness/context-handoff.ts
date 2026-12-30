@@ -493,7 +493,8 @@ export type ModelSwitch = {
 
 /**
  * The switch that a request on `route` makes, unless a compaction already followed the last answer.
- * A model that last answered from a view is left out: its summary would miss what the view did.
+ * A model still reading a view is left out: its summary would miss what the view did. Only the
+ * first reply of a run records the view, so the whole run is checked.
  */
 export function readModelSwitch(
   recorded: readonly AgentMessage[],
@@ -503,8 +504,18 @@ export function readModelSwitch(
   const last = recorded.findLast(
     (message) => messageRoute(message) !== undefined && answers(message),
   );
-  if (last?.role !== "assistant" || messageRoute(last) === route || recordsContextHandoff(last)) {
+  if (last?.role !== "assistant" || messageRoute(last) === route) {
     return undefined;
+  }
+  const previousRoute = messageRoute(last);
+  for (const message of recorded.toReversed()) {
+    const answeredBy = answers(message) ? messageRoute(message) : undefined;
+    if (answeredBy !== undefined && answeredBy !== previousRoute) {
+      break;
+    }
+    if (answeredBy !== undefined && recordsContextHandoff(message)) {
+      return undefined;
+    }
   }
   const lead = recorded[0];
   if (lead?.role === "compactionSummary" && last.timestamp <= new Date(lead.timestamp).getTime()) {

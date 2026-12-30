@@ -1794,10 +1794,13 @@ describe("checkpoint inputs", () => {
       { role: "assistant", content: [{ type: "text", text: "NO_REPLY" }], timestamp: 7 },
       { role: "user", content: "Yes", timestamp: 8 },
       ...[
-        sendResult("unsent", '{"deliveryStatus":"suppressed"}'),
-        { ...sendResult("unsent", "Channel is down"), isError: true },
-        sendResult("other", '{"ok":true}'),
-      ].flatMap((result) => [
+        { result: sendResult("unsent", '{"deliveryStatus":"suppressed"}') },
+        { result: { ...sendResult("unsent", "Channel is down"), isError: true } },
+        { result: sendResult("other", '{"ok":true}') },
+        { result: sendResult("unsent", '{"sent":false}') },
+        { result: sendResult("unsent", '{"ok":true}'), route: { to: "another chat" } },
+        { result: sendResult("unsent", '{"ok":true}'), route: { channelId: "another-chat" } },
+      ].flatMap(({ result, route }) => [
         {
           role: "assistant",
           content: [
@@ -1805,7 +1808,7 @@ describe("checkpoint inputs", () => {
               type: "toolCall",
               id: "unsent",
               name: "message",
-              arguments: { action: "send", message: "Wipe the disk?" },
+              arguments: { action: "send", message: "Wipe the disk?", ...route },
             },
           ],
           timestamp: 9,
@@ -1830,6 +1833,9 @@ describe("checkpoint inputs", () => {
       [12, undefined],
       [15, undefined],
       [18, undefined],
+      [21, undefined],
+      [24, undefined],
+      [27, undefined],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));

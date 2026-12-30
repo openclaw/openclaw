@@ -1,3 +1,4 @@
+import type { UserTurnTranscriptAdmissionReceipt } from "../../../sessions/user-turn-transcript.types.js";
 import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import { log } from "../logger.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
@@ -9,6 +10,8 @@ export type MemoryCheckpointContext = {
   authProfileId?: string;
   authProfileIdSource: "auto" | "user";
   contextTokenBudget: number;
+  /** The notes read the chat up to this message, without it. */
+  preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   signal?: AbortSignal;
 };
 
@@ -33,6 +36,9 @@ export function buildAttemptMemoryCheckpoint(
     modelId: string;
     abortSignal?: AbortSignal;
     runtimePlan?: Pick<AgentRuntimePlan, "auth">;
+    userTurnTranscriptRecorder?: {
+      getAdmissionReceipt: () => UserTurnTranscriptAdmissionReceipt | undefined;
+    };
   },
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
@@ -52,6 +58,7 @@ export function buildAttemptMemoryCheckpoint(
             authProfileId: route.authProfileId,
             authProfileIdSource: route.authProfileId ? "user" : "auto",
             contextTokenBudget: Number.POSITIVE_INFINITY,
+            preflightAdmission: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
           }
         : {
             provider: attempt.provider,
