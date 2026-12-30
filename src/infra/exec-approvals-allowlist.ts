@@ -10,6 +10,7 @@ import {
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
+import { sha256Hex } from "./crypto-digest.js";
 import {
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
@@ -44,6 +45,7 @@ import {
   isShellApplet,
   isSystemLauncherTarget,
   isVerifiedShellApplet,
+  matchingAllowlistEntries,
   requiresExecApprovalRenewal,
   resolveExecutableRealPath,
   resolveExternalLaunchers,
@@ -153,6 +155,7 @@ export function execApprovalRenewalHint(
 
 export type ExecAllowlistEvaluation = {
   allowlistSatisfied: boolean;
+  windowsScriptBinding?: string;
   powerShellRenewal?: boolean;
   allowlistMatches: ExecAllowlistEntry[];
   segmentAllowlistEntries: Array<ExecAllowlistEntry | null>;
@@ -250,6 +253,7 @@ const MAX_SHELL_WRAPPER_INLINE_EVAL_DEPTH = 3;
 
 type SegmentMatchEvaluation = {
   powerShellRenewal?: boolean;
+  windowsScriptBinding?: string;
   effectiveArgv: string[];
   inlineCommand: string | null;
   match: ExecAllowlistEntry | null;
@@ -364,6 +368,7 @@ async function resolveSegmentAllowlistMatch(params: {
       : executableResolution;
   const powerShell = resolvePowerShellInvocation(effectiveArgv, params.context.platform);
   const powerShellFile = powerShell?.kind === "file" ? powerShell : undefined;
+  const windowsScript = powerShellFile !== undefined && process.platform === "win32";
   const inlineCommand =
     powerShell && powerShell.kind !== "inline"
       ? null
@@ -423,21 +428,33 @@ async function resolveSegmentAllowlistMatch(params: {
     allowlist: ExecAllowlistEntry[],
     candidate: string,
     argv: string[],
-    candidateTrustPath?: string,
-  ) =>
-    matchAllowlist(
+    candidateTrustPath: string,
+  ) => {
+    const entries = matchingAllowlistEntries(
       allowlist,
       {
         kind: "executable",
         rawExecutable: candidate,
         resolvedPath: candidate,
-        resolvedRealPath: candidateTrustPath ?? (await resolveExecutableRealPath(candidate)),
+        resolvedRealPath: candidateTrustPath,
         executableName: path.basename(candidate),
       },
       argv,
       params.context.platform,
       params.context.cwd,
     );
+    for (const entry of entries) {
+      if (
+        !windowsScript ||
+        entry.source !== "allow-always" ||
+        entry.pattern === candidateTrustPath ||
+        (await sameWindowsScript(entry.pattern, candidateTrustPath))
+      ) {
+        return entry;
+      }
+    }
+    return null;
+  };
   const shellPositionalArgvMatch = shellPositionalArgvCandidate
     ? await matchShellPath(
         shellPositionalArgvCandidate.durable
@@ -476,19 +493,9 @@ async function resolveSegmentAllowlistMatch(params: {
       scriptRules = invocationRules.filter((entry) => entry.source !== "allow-always");
     }
   }
-  let shellScriptMatch = script
+  const shellScriptMatch = script
     ? await matchShellPath(scriptRules, script.argv[0], script.argv, script.trustPath)
     : null;
-  if (
-    powerShellFile &&
-    process.platform === "win32" &&
-    script &&
-    shellScriptMatch?.source === "allow-always" &&
-    shellScriptMatch.pattern !== script.trustPath &&
-    !(await sameWindowsScript(shellScriptMatch.pattern, script.trustPath))
-  ) {
-    shellScriptMatch = null;
-  }
   const launchers =
     primary &&
     inlineCommand === null &&
@@ -498,10 +505,19 @@ async function resolveSegmentAllowlistMatch(params: {
   const match = primary ?? shellScriptMatch;
   const selected =
     shellScriptMatch && script ? { ...shellScriptMatch, resolvedPath: script.trustPath } : match;
+  const { transportArgv, cwd } = params.context;
   return {
     effectiveArgv,
     inlineCommand: opaquePosixShellWrapper ? null : inlineCommand,
     powerShellRenewal,
+    windowsScriptBinding:
+      windowsScript &&
+      launchers &&
+      transportArgv &&
+      cwd &&
+      shellScriptMatch?.source === "allow-always"
+        ? bindWindowsScript(transportArgv, cwd, shellScriptMatch)
+        : undefined,
     match: launchers ? match : null,
     matches: launchers && selected ? [...launchers, selected] : [],
   };
@@ -610,13 +626,13 @@ async function evaluateSegments(
       segmentSatisfiedBy.push(null);
       return result;
     }
-    const { effectiveArgv, inlineCommand, match, matches, powerShellRenewal } =
-      await resolveSegmentAllowlistMatch({
-        segment,
-        context: params,
-      });
-    if (powerShellRenewal && !match) {
+    const evaluation = await resolveSegmentAllowlistMatch({ segment, context: params });
+    const { effectiveArgv, inlineCommand, match, matches } = evaluation;
+    if (evaluation.powerShellRenewal && !match) {
       result.powerShellRenewal = true;
+    }
+    if (evaluation.windowsScriptBinding && segments.length === 1) {
+      result.windowsScriptBinding = evaluation.windowsScriptBinding;
     }
     allowlistMatches.push(...matches);
     segmentAllowlistEntries.push(match ?? null);
@@ -1083,10 +1099,16 @@ async function sameWindowsScript(saved: string, selected: string): Promise<boole
   }
 }
 
+function bindWindowsScript(transportArgv: string[], cwd: string, rule: AllowAlwaysPattern) {
+  return sha256Hex(JSON.stringify([transportArgv, cwd, rule.pattern, rule.argPattern]));
+}
+
 export function matchesWindowsPowerShellScriptRule(
   segments: readonly ExecCommandSegment[],
   cwd: string | undefined,
   rule: AllowAlwaysPattern,
+  transportArgv: string[],
+  binding?: string,
 ): boolean {
   const [segment] = segments;
   if (!cwd || segments.length !== 1 || !segment || segment.resolution?.policyBlocked) {
@@ -1099,7 +1121,9 @@ export function matchesWindowsPowerShellScriptRule(
     canUsePowerShellScriptRule(file, cwd) &&
     path.win32.isAbsolute(argv[0] ?? "") &&
     path.win32.isAbsolute(rule.pattern) &&
-    path.win32.relative(rule.pattern, path.win32.resolve(cwd, file.token)) === "" &&
+    (binding === undefined
+      ? path.win32.relative(rule.pattern, path.win32.resolve(cwd, file.token)) === ""
+      : binding === bindWindowsScript(transportArgv, cwd, rule)) &&
     buildCwdBoundHashedArgPattern(argv.slice(file.index), cwd, "win32") === rule.argPattern
   );
 }

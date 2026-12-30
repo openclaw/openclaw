@@ -448,6 +448,32 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it("selects each saved Windows PowerShell script by file identity in either rule order", async () => {
+  const f = fixture();
+  const installed = f.write("powershell.exe", "", true);
+  using receiver = vi.spyOn(windowsInstallRoots, "getWindowsPowerShellExePath");
+  receiver.mockReturnValue(installed);
+  const lower = f.write("report.ps1");
+  const sameFile = fs.existsSync(path.join(f.dir, "Report.ps1"));
+  const upper = f.write("Report.ps1");
+  await withMockedPlatform("win32", async () => {
+    const rules = [lower, upper].map((pattern) => ({
+      source: "allow-always" as const,
+      pattern,
+      argPattern: f.hash([pattern, "saved"]),
+    }));
+    for (const script of [lower, upper]) {
+      const analysis = await f.analyze([installed, "-NoProfile", "-File", script, "saved"]);
+      for (const rule of rules) {
+        expect(await f.allowed(analysis, [rule])).toBe(sameFile || rule.pattern === script);
+      }
+      expect(await f.allowed(analysis, [])).toBe(false);
+      expect(await f.allowed(analysis, rules)).toBe(true);
+      expect(await f.allowed(analysis, rules.toReversed())).toBe(true);
+    }
+  });
+});
+
 it("limits script grants to installed PowerShell without profile startup", async () => {
   const f = fixture();
   const dir = path.join(f.dir, "PowerShell", "7");

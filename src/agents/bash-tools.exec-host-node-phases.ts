@@ -35,7 +35,6 @@ import {
   resolveExecApprovalsFromFile,
   resolveAllowAlwaysPersistenceDecision,
   resolveAllowAlwaysPatternCoverage,
-  type AllowAlwaysPattern,
 } from "../infra/exec-approvals.js";
 import { isWindowsShellWrapperAllowlistBlocked } from "../infra/exec-policy.js";
 import {
@@ -47,6 +46,7 @@ import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shel
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
   parsePreparedSystemRunPayload,
+  type NodeAllowAlwaysCoverage,
   type PreparedRunExecPolicy,
 } from "../infra/system-run-approval-context.js";
 import {
@@ -115,11 +115,6 @@ type NodePolicyCommandEval = {
   command: string;
   cwd: string | undefined;
   allowlistEval: Awaited<ReturnType<typeof evaluateShellAllowlistWithAuthorization>>;
-};
-
-type NodeAllowAlwaysCoverage = {
-  complete: boolean;
-  patterns: AllowAlwaysPattern[];
 };
 
 function extractPreparedNodeShellPayload(argv: readonly string[]): string | null {
@@ -654,7 +649,13 @@ export async function analyzeNodeApprovalRequirement(params: {
               snapshotRules !== undefined &&
               preparedCoverage?.patterns.length === 1 &&
               preparedCoverage.patterns.every((rule) =>
-                matchesWindowsPowerShellScriptRule(allowlistEval.segments, entry.cwd, rule),
+                matchesWindowsPowerShellScriptRule(
+                  allowlistEval.segments,
+                  entry.cwd,
+                  rule,
+                  transport,
+                  preparedCoverage.windowsScriptBinding,
+                ),
               );
             if (
               !uncertainCwd &&

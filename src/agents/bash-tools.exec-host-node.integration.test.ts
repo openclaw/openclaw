@@ -20,6 +20,7 @@ import {
   releaseAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { sha256Hex } from "../infra/crypto-digest.js";
 import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
@@ -1650,6 +1651,7 @@ it("requires both node coverage and the saved Windows script rule for the prepar
   const policy = { security: "allowlist", ask: "off" } as const;
   let complete = true;
   let saved = true;
+  let windowsScriptBinding: unknown;
   const dispatched: string[][] = [];
   rpc.mockImplementation(async (method, _options, params) => {
     if (method === "node.list") {
@@ -1681,7 +1683,7 @@ it("requires both node coverage and the saved Windows script rule for the prepar
             },
           },
           execPolicy: policy,
-          allowAlwaysCoverage: { complete, patterns: [rule] },
+          allowAlwaysCoverage: { complete, patterns: [rule], windowsScriptBinding },
         },
       };
     }
@@ -1707,13 +1709,34 @@ it("requires both node coverage and the saved Windows script rule for the prepar
   await expect(run(command.replace("report.ps1", "other.ps1"))).rejects.toThrow("allowlist miss");
   await expect(run(command.replace("-NoProfile ", ""))).rejects.toThrow("allowlist miss");
   await expect(run("powershell.exe -Command " + command)).rejects.toThrow("allowlist miss");
+  const junction = command.replace("Reports", "ReportLink");
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  windowsScriptBinding = true;
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  windowsScriptBinding = sha256Hex(
+    JSON.stringify([buildNodeShellCommand(junction, "win32"), cwd, rule.pattern, rule.argPattern]),
+  );
+  expect((await run(junction)).details).toMatchObject({ status: "completed" });
+  await expect(run(junction.replace("report.ps1", "other.ps1"))).rejects.toThrow("allowlist miss");
+  await expect(run(junction.replace("two words", "different"))).rejects.toThrow("allowlist miss");
+  await expect(run(command)).rejects.toThrow("allowlist miss");
+  rule.pattern = script.replace("report.ps1", "other.ps1");
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  rule.pattern = script;
+  saved = false;
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  saved = true;
   complete = false;
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  windowsScriptBinding = undefined;
   await expect(run()).rejects.toThrow("allowlist miss");
   await expect(run(alias)).rejects.toThrow("allowlist miss");
   complete = true;
   saved = false;
   await expect(run()).rejects.toThrow("allowlist miss");
-  expect(dispatched).toEqual([command, alias].map((text) => buildNodeShellCommand(text, "win32")));
+  expect(dispatched).toEqual(
+    [command, alias, junction].map((text) => buildNodeShellCommand(text, "win32")),
+  );
 });
 
 it("does not let prepared allowlist facts survive policy revocation", async () => {

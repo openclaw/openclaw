@@ -363,7 +363,7 @@ Renew from the job definition, including no-argument jobs. Never test by droppin
 
 Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory changes
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
-Retry without `-ConfigurationFile` or `-SettingsFile`.
+Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
 Linux login shells can change directories, affecting relative launchers, `PATH`,
 scripts after `-` or `--` and `./-x`. Node `exec` sends shell text.

@@ -591,25 +591,32 @@ function prepareAllowlistEntry(entry: ExecAllowlistEntry, pattern: string) {
 }
 
 export function matchAllowlist(
+  ...args: Parameters<typeof matchingAllowlistEntries>
+): ExecAllowlistEntry | null {
+  return matchingAllowlistEntries(...args).next().value ?? null;
+}
+
+export function* matchingAllowlistEntries(
   entries: ExecAllowlistEntry[],
   resolution: ExecutableResolution | null,
   argv?: string[],
   platform?: string | null,
   cwd?: string,
-): ExecAllowlistEntry | null {
+): Generator<ExecAllowlistEntry, void> {
   if (!entries.length) {
-    return null;
+    return;
   }
   for (const entry of entries) {
     if (entry.pattern?.trim() === "*" && !entry.argPattern && entry.source !== "allow-always") {
       if (resolution) {
-        return entry;
+        yield entry;
+        return;
       }
       break;
     }
   }
   if (!resolution?.resolvedPath) {
-    return null;
+    return;
   }
   const trustPath = resolution.resolvedRealPath?.trim() || resolution.resolvedPath;
   const allowBasename = !hasPathSelector(resolution.rawExecutable);
@@ -651,16 +658,18 @@ export function matchAllowlist(
       }
       cwdBoundHash ??= buildCwdBoundHashedArgPattern(argv, cwd, platform);
       if (matchesCwdBoundArgPattern(entry, cwdBoundHash)) {
-        return entry;
+        yield entry;
       }
     } else if (
       entry.source !== "allow-always" &&
       matchArgPattern(entry.argPattern, argRegex, argv, platform)
     ) {
-      return entry;
+      yield entry;
     }
   }
-  return pathOnlyMatch;
+  if (pathOnlyMatch) {
+    yield pathOnlyMatch;
+  }
 }
 
 export function parseExecArgvToken(raw: string) {

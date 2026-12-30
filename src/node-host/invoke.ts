@@ -158,13 +158,22 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
         platform: process.platform,
       });
       const rule = evaluation.segmentAllowlistEntries[0];
+      const { windowsScriptBinding } = evaluation;
       if (
         evaluation.allowlistSatisfied &&
         rule?.source === "allow-always" &&
-        matchesWindowsPowerShellScriptRule(evaluation.segments, cwd, rule)
+        windowsScriptBinding &&
+        matchesWindowsPowerShellScriptRule(
+          evaluation.segments,
+          cwd,
+          rule,
+          transport,
+          windowsScriptBinding,
+        )
       ) {
         return {
           complete: true,
+          windowsScriptBinding,
           patterns: [{ pattern: rule.pattern, argPattern: rule.argPattern }],
         };
       }
