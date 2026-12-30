@@ -13,7 +13,7 @@ const row = {
   agentId: "main",
   label: "Research",
   sessionId: "research-session",
-  status: "queued",
+  status: "running",
   hasActiveRun: true,
   updatedAt: Date.now(),
 };
@@ -27,12 +27,11 @@ suite.define(() => {
       reason: "a writer without admin access",
       operatorScopes: ["operator.read", "operator.write"],
     },
-    { reason: "a Gateway without force-kill", methods: [...defaultControlUiFeatureMethods] },
     { reason: "an idle chat", session: { ...row, status: "done", hasActiveRun: false } },
-  ])("hides Stop all work for $reason", async ({ operatorScopes, methods, session }) => {
+  ])("hides Stop all work for $reason", async ({ operatorScopes, session }) => {
     await withSessionPage(suite, async (page) => {
       const gateway = await installSessionRows(page, [session ?? row], {
-        featureMethods: methods ?? featureMethods,
+        featureMethods,
         operatorScopes: operatorScopes ?? admin,
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, row.key));
@@ -43,10 +42,38 @@ suite.define(() => {
     });
   });
 
+  it("shows an admin request failure when force-kill is not advertised", async () => {
+    await withSessionPage(suite, async (page) => {
+      const gateway = await installSessionRows(page, [row], {
+        featureMethods: [...defaultControlUiFeatureMethods],
+        operatorScopes: admin,
+        methodResponses: {
+          [method]: {
+            __mockError: { code: "INVALID_REQUEST", message: "Unknown method: sessions.forceKill" },
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, row.key));
+      await page.locator(".chat-header-session-menu__trigger").click();
+      await page.getByRole("menuitem", { name: "Stop all work…", exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Stop all work" }).click();
+      await page.getByText("Unknown method: sessions.forceKill", { exact: false }).waitFor();
+      expect(await gateway.getRequests(method)).toHaveLength(1);
+    });
+  });
+
   it.each([
-    { label: "a queued chat", session: { ...row, hasActiveRun: false }, width: 1280 },
+    {
+      label: "a queued chat",
+      session: { ...row, status: "queued", hasActiveRun: false },
+      width: 1280,
+    },
     { label: "a mobile chat", session: row, width: 400 },
-    { label: "a queued mobile chat", session: { ...row, hasActiveRun: false }, width: 400 },
+    {
+      label: "a queued mobile chat",
+      session: { ...row, status: "queued", hasActiveRun: false },
+      width: 400,
+    },
   ])("warns if some work in $label could not be stopped", async ({ session, width }) => {
     await withSessionPage(
       suite,
@@ -103,6 +130,12 @@ suite.define(() => {
       await captureUiProof(suite, page, "session-actions.png");
       await stop.click({ timeout: 4000 });
       await dialog.waitFor();
+      await dialog
+        .getByText(
+          "Unsent browser messages, Talk requests not yet submitted and replies waiting for playback are unaffected.",
+          { exact: false },
+        )
+        .waitFor();
       await captureUiProof(suite, page, "confirm-stop.png");
       await dialog.getByRole("button", { name: "Cancel" }).click();
       await dialog.waitFor({ state: "hidden" });

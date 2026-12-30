@@ -28,7 +28,9 @@ export function canStopAllChatWork(
   return Boolean(
     row?.sessionId &&
     (row.hasActiveRun || row.status === "running" || row.status === "queued") &&
-    canCallGatewayMethod(context.gateway.snapshot, "sessions.forceKill", "operator.admin"),
+    canCallGatewayMethod(context.gateway.snapshot, "sessions.forceKill", "operator.admin", {
+      requireAdvertisement: false,
+    }),
   );
 }
 

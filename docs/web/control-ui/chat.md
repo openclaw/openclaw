@@ -532,11 +532,11 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ## Stop and abort
 
-- **Stop** and `/stop` end the current turn and its sub-agents. Your draft and queued messages are kept. Plain text `stop` is a normal message.
-- If Stop doesn't work, an administrator on a Gateway that supports force-kill can open the active chat's header menu and choose **Stop all work…**. Confirm to interrupt work in that chat, including voice requests, subagents and commands, and discard its queued messages. Commands can lose unsaved work. [Cleanup can take time](/cli/sessions#force-kill).
-- You can stop your own work from any browser or device. Owning or joining a conversation does not let you stop another person's work.
-- **Queue paused** covers this pane’s unsent queue (**Resume** or **Clear paused**). Messages the Gateway accepted can run next.
-- If Stop could not end every sub-agent, check `/subagents list`. See [Sub-agent stopping](/tools/subagents#stopping).
+- **Stop** and `/stop` end the turn and subagents, keeping drafts and queued messages. Plain `stop` is a message.
+- Administrators can choose **Stop all work…** from the busy chat’s header menu. It interrupts submitted work, including Talk agent requests, and discards Gateway-accepted messages—not the browser outbox, unsubmitted Talk requests or pending playback. [Commands may lose work; cleanup takes time](/cli/sessions#force-kill).
+- Stop your work from any device. Conversation ownership or membership does not let you stop others’ work.
+- **Queue paused** covers the browser outbox: **Resume** or **Clear paused**. Gateway-accepted messages can run next.
+- Check `/subagents list` for survivors; see [Sub-agent stopping](/tools/subagents#stopping).
 
 ### Follow-ups while the agent is working
 
