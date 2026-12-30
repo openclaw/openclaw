@@ -77,6 +77,7 @@ final class AuthenticatedControlUIDocumentState {
 
     private static let presentation = """
     (() => {
+      if (document.getElementById('openclaw-style-error')) return {presented: 1};
       const app = document.querySelector('openclaw-app');
       const recovery = document.querySelector('#openclaw-mount-fallback:not([hidden])');
       const waiting = () => ({

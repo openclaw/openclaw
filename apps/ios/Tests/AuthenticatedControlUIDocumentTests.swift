@@ -75,8 +75,14 @@ struct AuthenticatedControlUIDocumentTests {
         try await TestWait.state("legacy connection page opens") { state.phase == .ready }
         #expect(server.requests.filter { $0.target == "/focus/desktop" }.count == 2)
 
-        try await fixture.reload()
-        try await fixture.showLegacyRecovery()
-        try await TestWait.state("legacy retry is accessible") { state.phase == .ready }
+        for alert in [
+            #"<section id="openclaw-mount-fallback" role="alert"><button id="openclaw-mount-retry">Try again</button></section>"#,
+            #"<div id="openclaw-style-error" role="alert"><button>Reload</button></div>"#,
+        ] {
+            try await fixture.reload()
+            #expect(state.phase == .loading)
+            try await fixture.showDocumentRecovery(alert)
+            try await TestWait.state("document recovery is accessible") { state.phase == .ready }
+        }
     }
 }

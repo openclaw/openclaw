@@ -550,11 +550,10 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         _ = try await self.webView.evaluateJavaScript("document.querySelector('openclaw-app').textContent = 'Desktop'")
     }
 
-    func showLegacyRecovery() async throws {
-        _ = try await self.webView.evaluateJavaScript("""
-        document.body.insertAdjacentHTML('beforeend', `<section id="openclaw-mount-fallback" role="alert">
-          <button id="openclaw-mount-retry">Try again</button></section>`);
-        """)
+    func showDocumentRecovery(_ html: String) async throws {
+        _ = try await self.webView.callAsyncJavaScript(
+            "document.body.insertAdjacentHTML('beforeend', html)", arguments: ["html": html], in: nil,
+            contentWorld: .page)
     }
 
     func showLegacyConnectionPage() async throws {
