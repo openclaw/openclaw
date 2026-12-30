@@ -15,6 +15,7 @@ import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as gatewayCall from "../gateway/call.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import * as executables from "../infra/executable-path.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import type { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
@@ -1466,6 +1467,14 @@ it.each([
   { ...newerBunPackage, action: "restart", failedBuild: "different-build" },
   { ...newerBunPackage, action: undefined, failedBuild: "installed" },
   { manager: "bun", version: "2026.11.7", target: false, action: "restart", pending: false },
+  {
+    manager: "npm",
+    version: "2026.11.7",
+    target: false,
+    action: "start",
+    pending: false,
+    shell: false,
+  },
 ] as const)(
   "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
   async (scenario) => {
@@ -1548,6 +1557,10 @@ it.each([
     }
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
+      const shell = !("shell" in scenario);
+      vi.spyOn(executables, "resolveExecutablePath").mockReturnValue(
+        shell ? path.join(frontend, "openclaw.mjs") : undefined,
+      );
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
       expect(await tryAdoptInstalledPackageForGateway({ json: true, action })).toBe(
         pending ? "prepared-without-forwarding" : undefined,
@@ -1555,8 +1568,9 @@ it.each([
       expect(stdout).not.toHaveBeenCalled();
       if (!target && !pending) {
         await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
-        expect(await fs.readFile(path.join(frontend, ".openclaw-launcher"), "utf8")).toBe(
-          `${launcher}\n`,
+        const marker = path.join(frontend, ".openclaw-launcher");
+        expect(await fs.readFile(marker, "utf8").catch(() => null)).toBe(
+          shell ? `${launcher}\n` : null,
         );
         return;
       }

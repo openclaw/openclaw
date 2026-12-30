@@ -20,6 +20,26 @@ async function readBuildId(root: string) {
   return normalizeOptionalString(safeParseJsonRecord(info)?.buildId);
 }
 
+export function isShellPackage(root: string): boolean {
+  if (process.platform === "win32") {
+    return true;
+  }
+  const cli = resolveExecutablePath("openclaw");
+  return Boolean(cli) && normalizePathForComparison(cli!) === path.join(root, "openclaw.mjs");
+}
+
+async function isOlderPackage(root: string, slot: string) {
+  const [{ readPackageVersion }, { compareSemverStrings }] = await Promise.all([
+    import("../infra/package-json.js"),
+    import("../infra/npm-registry-spec.js"),
+  ]);
+  const [installed, selected] = await Promise.all([
+    readPackageVersion(root),
+    readPackageVersion(slot),
+  ]);
+  return compareSemverStrings(installed, selected) === -1;
+}
+
 export async function resolveProfileLauncher(root: string, marker: string | null) {
   const parsed = parseCliProfileArgs(process.argv);
   if (!parsed.ok) {
@@ -31,13 +51,10 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   }
   const argv = rewriteUpdateFlagArgv(parsed.argv);
   const [command, action] = resolveCliArgvInvocation(argv).commandPath;
-  if (
+  const usesInstalledPackage =
     command === "update" ||
     ((command === "gateway" || command === "daemon") &&
-      ["run", "status", "install", "start", "restart"].includes(action ?? "run"))
-  ) {
-    return null;
-  }
+      ["run", "status", "install", "start", "restart"].includes(action ?? "run"));
   const env = { ...process.env };
   applyCliProfileEnv({ env, profile });
   const prefix = resolveGitReleasePrefix(env);
@@ -47,8 +64,7 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   if (marker === launcher || !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
     return null;
   }
-  const cli = resolveExecutablePath("openclaw");
-  if (!cli || normalizePathForComparison(cli) !== path.join(root, "openclaw.mjs")) {
+  if ((usesInstalledPackage || !isShellPackage(root)) && !(await isOlderPackage(root, slot))) {
     return null;
   }
   if (!marker) {

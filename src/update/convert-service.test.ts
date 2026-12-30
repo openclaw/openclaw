@@ -157,7 +157,7 @@ it.each(["npm", "pnpm"] as const)(
     if (manager === "npm") {
       vi.stubEnv("OPENCLAW_HOME", home);
       const cli = path.join(root, "openclaw.mjs");
-      vi.spyOn(executables, "resolveExecutablePath").mockReturnValue(cli);
+      const shell = vi.spyOn(executables, "resolveExecutablePath").mockReturnValue(cli);
       const argv = vi.spyOn(process, "argv", "get");
       const select = (...args: string[]) => {
         argv.mockReturnValue(["node", "openclaw", "--profile", "x", ...args]);
@@ -171,6 +171,21 @@ it.each(["npm", "pnpm"] as const)(
       await fs.writeFile(selectedInfo, '{"buildId":"selected"}');
       await expect(select("--version")).resolves.toBe(launcher);
       await expect(select("gateway", "restart")).resolves.toBeNull();
+      shell.mockReturnValue(undefined);
+      await expect(select("--version")).resolves.toBeNull();
+      const selectedPackage = path.join(selected, "package.json");
+      const original = await fs.readFile(selectedPackage, "utf8");
+      await fs.writeFile(selectedPackage, original.replace(version, "2026.11.9"));
+      for (const args of [
+        ["--version"],
+        ["gateway", "restart"],
+        ["gateway", "start"],
+        ["update"],
+      ]) {
+        await expect(select(...args)).resolves.toBe(launcher);
+      }
+      await fs.writeFile(selectedPackage, original);
+      shell.mockReturnValue(cli);
       service.mockResolvedValueOnce(null);
       await expect(select("dashboard")).resolves.toBeNull();
       await fs.copyFile(selectedInfo, installedInfo);
