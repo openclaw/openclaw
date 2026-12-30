@@ -12,6 +12,12 @@ import { UnstagedWorkspacePathError } from "../gateway/worker-environments/local
 import { UnsafeWorkspaceManifestPathError } from "../gateway/worker-environments/workspace-manifest.js";
 import { WorkspaceStageCurrentPathError } from "../gateway/worker-environments/workspace-result-inventory.js";
 import { defaultRuntime } from "../runtime.js";
+import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 import { registerWorktreesCli } from "./worktrees-cli.js";
 
@@ -32,9 +38,9 @@ const owner = ManagedWorktreeService.prototype;
 const muteOutput = (json = true) =>
   vi.spyOn(defaultRuntime, json ? "writeJson" : "log").mockImplementation(() => undefined);
 
-describe("worktrees cli", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+describe("worktrees cli", () => {
   it.each(["list", "create"] as const)(
     "escapes %s output but preserves raw JSON",
     async (command) => {
@@ -293,6 +299,40 @@ describe("worktrees cli", () => {
     );
   });
 });
+
+it.each(["foreign", "unreadable"])(
+  "looks for %s agent databases before cleanup without a Gateway",
+  async (kind) => {
+    const stateDir = await fs.realpath(tempDirs.make("openclaw-worktree-gc-refused-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const database = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
+    openOpenClawAgentDatabase({ agentId: "writer", path: database });
+    openOpenClawAgentDatabase({ agentId: "main" });
+    await closeOpenClawAgentDatabasesAsync(stateDir);
+    if (kind === "unreadable") {
+      await fs.rm(path.dirname(database), { recursive: true });
+      await fs.symlink("agent", path.dirname(database));
+    }
+    const cfg = { agents: { entries: { main: {}, former: {} } } };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    let refused: ReturnType<typeof listAgentDatabaseAdmissionRefusals> = [];
+    vi.spyOn(owner, "gc").mockImplementation(async () => {
+      refused = listAgentDatabaseAdmissionRefusals();
+      throw new Error("stop after inspection");
+    });
+    await expect(run(["gc", "--json"])).rejects.toThrow("stop after inspection");
+    expect(refused).toMatchObject([
+      kind === "foreign"
+        ? { agentId: "former", code: "agent-database-ownership-mismatch" }
+        : {
+            agentId: "unknown",
+            code: "agent-database-inspection-failed",
+            reason: expect.stringContaining(database),
+          },
+    ]);
+    await closeOpenClawStateDatabaseAsync();
+  },
+);
 
 it("keeps an earlier failure reason out of ordinary lossless removal output", async () => {
   const record = makeWorktreeRecord("/repo", "worktree-id", {
