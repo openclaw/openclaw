@@ -50,7 +50,7 @@ export function isRefusedProviderRoute(
   );
 }
 
-function isExplicitNoBodyHttpMessage(raw: string | undefined, status: number): boolean {
+export function isExplicitNoBodyHttpMessage(raw: string | undefined, status: number): boolean {
   const trimmed = raw?.trim();
   if (!trimmed) {
     return false;

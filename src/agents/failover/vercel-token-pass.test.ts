@@ -33,7 +33,19 @@ describe("Vercel Token Pass failover", () => {
       errorType: "no_providers_available",
       errorBody: JSON.stringify({ error: { type: "no_providers_available", message } }),
     });
-    expect(classifyAssistantFailoverReason(assistant, { providerOwner: provider })).toBe(reason);
+    const diagnostics: string[] = [];
+    expect(
+      classifyAssistantFailoverReason(assistant, {
+        providerOwner: {
+          ...provider,
+          classifyFailoverReason(context) {
+            diagnostics.push(context.errorMessage);
+            return provider.classifyFailoverReason?.(context);
+          },
+        },
+      }),
+    ).toBe(reason);
+    expect(diagnostics).toEqual([assistant.errorBody]);
     expect(
       classifyFailoverSignal(
         { provider: provider.id, status: 403, message },

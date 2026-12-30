@@ -253,7 +253,8 @@ Hook contracts:
 - `resolveSyntheticAuth` must be synchronous and bounded. Put external login checks in `prepareSyntheticAuth`, which
   receives config, environment, and a cancellation signal. A cancelled preparation must reject, not report a missing login.
 - `classifyFailoverReason` returns a reason or `{ reason, retryDelaysMs?, retryScheduleSource? }`. OpenClaw calls it at most once per
-  classification with the redacted provider headline, or the first bounded diagnostic detail if there is no headline.
+  classification with the redacted provider headline. It uses the first bounded diagnostic detail if the headline is absent
+  or is a transport placeholder for a missing response body.
   Each schedule entry is the exact wait in milliseconds before the next same-model retry. The array length caps retries.
   Return `retryScheduleSource: "structured"` when a structured status, code, or type establishes both the waits and retry count
   independently of the diagnostic text. This lets OpenClaw retain the schedule when the diagnostic quotes rejected input.

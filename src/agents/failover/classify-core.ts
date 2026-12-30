@@ -41,6 +41,7 @@ import {
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
   inferSignalStatus,
+  isExplicitNoBodyHttpMessage,
   isRefusedProviderRoute,
   isClaudeCliAuthError,
   isExactUnknownNoDetailsError,
@@ -522,7 +523,12 @@ export function classifyFailoverSignalCore(
     (signal.provider && (inferredStatus === 401 || inferredStatus === 403 || inferredStatus === 429)
       ? inferredStatus
       : undefined);
-  const rawDiagnostic = input.message ?? input.details?.[0] ?? "";
+  const firstDetail = input.details?.[0];
+  const useDetail =
+    firstDetail !== undefined &&
+    (!input.message ||
+      (inferredStatus !== undefined && isExplicitNoBodyHttpMessage(input.message, inferredStatus)));
+  const rawDiagnostic = (useDetail ? firstDetail : input.message) ?? "";
   const hasProviderHookSignal = Boolean(
     rawDiagnostic || signal.code || signal.errorType || inferredStatus !== undefined,
   );
@@ -541,10 +547,9 @@ export function classifyFailoverSignalCore(
     code: signal.code,
     errorType: signal.errorType,
   };
-  const filteredDiagnostic =
-    input.message !== undefined
-      ? input.message !== signal.message
-      : Boolean(rawDiagnostic && !signal.details?.includes(rawDiagnostic));
+  const filteredDiagnostic = useDetail
+    ? !signal.details?.includes(rawDiagnostic)
+    : input.message !== signal.message;
   const primaryContextOverflow =
     responseErrorCode !== undefined &&
     classifyProviderError?.({ ...context, responseErrorCode }) === "context_overflow";
