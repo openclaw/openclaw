@@ -1,4 +1,4 @@
-import { isAscii, isUtf8 } from "node:buffer";
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -35,6 +35,7 @@ import {
 } from "../discovery/skill-command-provenance.js";
 import { normalizeSkillIndexName } from "../discovery/skill-index.js";
 import {
+  encodeSkillLibraryFile,
   prepareSkillBundle,
   readSkillBundleTree,
   readSkillLibraryManifestTree,
@@ -164,15 +165,10 @@ export async function readSkillResourceFiles(
         );
       }
       options.assertFileAccess?.(instructionPath, realPath);
-      const content = isAscii(buffer) ? buffer.toString("utf8") : undefined;
       return [
         {
           path: relativePath,
-          ...(content !== undefined &&
-          !content.includes("\0") &&
-          JSON.stringify(content).length - 2 <= Math.ceil(buffer.length / 3) * 4
-            ? { content, encoding: "utf8" as const }
-            : { content: buffer.toString("base64"), encoding: "base64" as const }),
+          ...encodeSkillLibraryFile(buffer),
           executable: (stat.mode & 0o111) !== 0,
         },
       ];

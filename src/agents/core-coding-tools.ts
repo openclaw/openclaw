@@ -225,7 +225,9 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       ? createSkillReadPathResolver(skillReadRoots, [options.codingRoot, options.containmentRoot])
       : () => undefined;
   const attachmentReadRoot = !sandboxRoot ? options.attachmentReadRoot : undefined;
-  const skillReadRootPaths = skillReadRoots?.map((root) => root.directoryPath);
+  const skillReadRootPaths = skillReadRoots
+    ?.filter((root) => root.fileName === undefined)
+    .map((root) => root.directoryPath);
   const hostReadRoots = attachmentReadRoot
     ? [...(skillReadRootPaths ?? []), attachmentReadRoot]
     : skillReadRootPaths;
@@ -364,15 +366,19 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 allowLinkedWorktrees: !options.strictWorkspaceRoot,
                 resolutionCwd: options.codingRoot,
                 normalizeGuardedPathParams: true,
-                ownFile: spillOwner
-                  ? async (filePath) => {
-                      const expired = await readOwnSpillExpiry(spillOwner, filePath);
-                      if (expired) {
-                        throw new Error(expired);
-                      }
-                      return resolveOwnSpillFile(spillOwner, filePath);
+                ownFile: async (filePath) => {
+                  if (resolveSelectedSkillRead(filePath)?.fileName !== undefined) {
+                    return filePath;
+                  }
+                  if (spillOwner) {
+                    const expired = await readOwnSpillExpiry(spillOwner, filePath);
+                    if (expired) {
+                      throw new Error(expired);
                     }
-                  : undefined,
+                    return resolveOwnSpillFile(spillOwner, filePath);
+                  }
+                  return undefined;
+                },
               },
         )
       : read;

@@ -225,6 +225,38 @@ it("allows workspaceOnly reads for resolved skill roots without allowing other f
   expect(await fs.readFile(skillFile, "utf8")).toContain("original skill");
 });
 
+it("reads selected flat instructions without admitting their shared siblings", async () => {
+  const baseDir = path.join(rootDir, "plugin", "agents");
+  const resolvedSkills = ["review", "plan"].map((name) =>
+    createCanonicalFixtureSkill({
+      name,
+      description: name,
+      filePath: path.join(baseDir, `${name}.md`),
+      baseDir,
+      source: "plugin",
+    }),
+  );
+  for (const skill of resolvedSkills) {
+    await putFile(skill.filePath, `Selected ${skill.name} instruction.\n`);
+  }
+  const sibling = path.join(baseDir, "notes.md");
+  await putFile(sibling, "Unselected sibling.\n");
+  const snapshot = { prompt: "", skills: [], resolvedSkills };
+  prepareSkillReadIndex(snapshot);
+  const { readTool, writeTool } = workspaceTools(workspaceDir, { skillsSnapshot: snapshot });
+  for (const skill of resolvedSkills) {
+    for (const file of [skill.filePath, pathToFileURL(skill.filePath).href]) {
+      expect(await readText(readTool, skill.name, file)).toContain(
+        `Selected ${skill.name} instruction.`,
+      );
+    }
+    await expect(write(writeTool, skill.filePath, "denied")).rejects.toThrow(
+      /Path escapes sandbox root|outside-workspace/i,
+    );
+  }
+  await rejectRead(readTool, sibling);
+});
+
 it("rejects symlink escapes inside resolved skill roots", async () => {
   if (process.platform === "win32") {
     return;

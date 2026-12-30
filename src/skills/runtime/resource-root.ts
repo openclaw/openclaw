@@ -12,6 +12,7 @@ import { SKILL_READ_CHANGED_MESSAGE, SKILL_READ_UNAVAILABLE_MESSAGE } from "../s
 
 export type SkillReadRoot = Readonly<{
   directoryPath: string;
+  fileName?: string;
   identity: Readonly<NonNullable<Skill["resourceRootIdentity"]>>;
 }>;
 export type SkillReadPath = SkillReadRoot & { readonly relativePath: string };
@@ -19,9 +20,11 @@ export type SkillReadPath = SkillReadRoot & { readonly relativePath: string };
 export function prepareSkillReadRoot(
   directoryPath: string,
   identity: NonNullable<Skill["resourceRootIdentity"]>,
+  fileName?: string,
 ): SkillReadRoot {
   return Object.freeze({
     directoryPath,
+    ...(fileName !== undefined ? { fileName } : {}),
     identity: Object.freeze(
       "error" in identity
         ? { error: identity.error }
@@ -79,7 +82,11 @@ export function createSkillReadPathResolver(
   return (filePath) => {
     for (const alias of aliases) {
       const relativePath = relativeSkillReadPath(alias.directoryPath, filePath);
-      if (relativePath !== undefined) {
+      if (
+        relativePath !== undefined &&
+        (alias.root.fileName === undefined ||
+          path.relative(alias.directoryPath, filePath) === alias.root.fileName)
+      ) {
         return { ...alias.root, relativePath };
       }
     }
@@ -87,21 +94,23 @@ export function createSkillReadPathResolver(
   };
 }
 
-export function captureSkillReadRoot(directoryPath: string): SkillReadRoot {
+export function captureSkillReadRoot(directoryPath: string, fileName?: string): SkillReadRoot {
   try {
     const directory = `${directoryPath}${path.sep}.`;
     const realPath = fs.realpathSync.native(directory);
     const stat = fs.statSync(realPath, { bigint: true });
     assertDirectoryIdentitySync(directory, { dev: stat.dev, ino: stat.ino, realPath });
-    return prepareSkillReadRoot(directoryPath, {
-      realPath,
-      dev: stat.dev.toString(),
-      ino: stat.ino.toString(),
-    });
+    return prepareSkillReadRoot(
+      directoryPath,
+      { realPath, dev: stat.dev.toString(), ino: stat.ino.toString() },
+      fileName,
+    );
   } catch (error) {
-    return prepareSkillReadRoot(directoryPath, {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    return prepareSkillReadRoot(
+      directoryPath,
+      { error: error instanceof Error ? error.message : String(error) },
+      fileName,
+    );
   }
 }
 
