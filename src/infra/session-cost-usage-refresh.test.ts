@@ -29,6 +29,7 @@ import {
   USAGE_COST_REFRESH_BATCH_SIZE,
 } from "./session-cost-usage-aggregation.js";
 import {
+  createUsageCostPublicationDeadline,
   loadUsageOverviewSqlFromCache,
   requestCostUsageCacheRefresh as requestRefresh,
 } from "./session-cost-usage-cache-runtime.js";
@@ -216,6 +217,69 @@ async function useRealRefresh() {
   vi.mocked(refreshAgent).mockImplementation(actual.refreshCostUsageCacheForAgent);
   return actual.refreshCostUsageCacheForAgent;
 }
+
+it.for(["restored", "unreadable"] as const)(
+  "repairs only a rediscovered aggregate transcript under the shared deadline (%s)",
+  async (change) => {
+    await withRefreshFixture(
+      async ({ agentId, files: [file], refresh, scope, event, dirty }) => {
+        const actual = await useRealRefresh();
+        await actual({ config, agentId, sessionFiles: [file] });
+        const initial = usageLine("first");
+        const later = usageLine("replacement");
+        const inventoried = event();
+        const worker = await import("./session-cost-usage-worker-runtime.js");
+        const run = worker.runUsageCostWorker;
+        using _ = vi.spyOn(worker, "runUsageCostWorker").mockImplementation(async (...args) => {
+          const result = await run(...args);
+          if (result.kind === "summary") {
+            inventoried.resolve();
+          }
+          return result;
+        });
+        refresh
+          .mockImplementation(async (batch) => {
+            if (!batch.sessionFiles) {
+              await inventoried.promise;
+            }
+            return actual(batch);
+          })
+          .mockImplementationOnce(async (batch) => {
+            if (change === "unreadable") {
+              await fs.appendFile(file, later);
+              batch.onUnreadableTranscripts?.([file]);
+              return "refreshed";
+            }
+            await fs.rm(file);
+            try {
+              return await actual(batch);
+            } finally {
+              await fs.writeFile(file, initial + later);
+            }
+          });
+        dirty(file);
+        const onInterim = vi.fn();
+        const report = await scope.track(() =>
+          loadSummary({
+            config,
+            agentId,
+            startMs: 0,
+            endMs: Date.now(),
+            onInterim,
+            publicationDeadline: createUsageCostPublicationDeadline(),
+          }),
+        );
+        expect(report.totals.totalTokens).toBe(change === "restored" ? 20 : 10);
+        expect(report.cacheStatus?.status === "partial").toBe(change === "unreadable");
+        expect(onInterim).toHaveBeenCalledTimes(change === "restored" ? 1 : 0);
+        expect(refresh.mock.calls.filter(([p]) => p.sessionFiles?.includes(file))).toHaveLength(
+          change === "restored" ? 2 : 1,
+        );
+      },
+      { fileCount: 1, fakeTimers: false, firstRecord: usageLine("first") },
+    );
+  },
+);
 
 it("does not republish a selected transcript that disappeared during refresh", async () => {
   await withRefreshFixture(
@@ -1454,6 +1518,63 @@ test("matches SQLite publication loss to the marker requested by the reader", as
   await tick(1, 2);
   expect(await reading).toMatchObject({ cacheStatus: { status: "partial" } });
   expect(refresh.mock.lastCall?.[0].sessionFiles).toBeUndefined();
+});
+
+test("waits for a later physical publication queued during successful archive replay", async ({
+  usage: {
+    agentId,
+    files: [selector, physical],
+    request,
+    refresh,
+    event,
+    read,
+  },
+}) => {
+  const warm = await useRealRefresh();
+  await fs.writeFile(physical, usageLine("before"));
+  await warm({ config, agentId, sessionFiles: [physical] });
+  const retry = event();
+  const publish = event();
+  refresh
+    .mockImplementationOnce(async (batch) => {
+      batch.deferredArchives?.set(selector, physical);
+      batch.onRemaining?.([{ sessionFile: selector, sourcePath: physical, rollupId: physical }]);
+      return "refreshed";
+    })
+    .mockImplementationOnce(async (batch) => {
+      await retry.promise;
+      batch.deferredArchives?.delete(selector);
+      return "refreshed";
+    })
+    .mockImplementationOnce(async (batch) => {
+      await publish.promise;
+      return warm(batch);
+    });
+  request({ sessionFiles: [selector] });
+  const early = read(selector);
+  const earlySettled = vi.fn();
+  void early.then(earlySettled, earlySettled);
+  await tick(1, 2);
+  const bounded = read(physical, { maxPublicationWaitMs: 100 });
+  const reading = read(physical);
+  const settled = vi.fn();
+  void reading.then(settled, settled);
+  await tick(1, 2);
+  expect(settled).not.toHaveBeenCalled();
+  await fs.appendFile(physical, usageLine("after"));
+  request({ sessionFiles: [physical] });
+  retry.resolve();
+  await tick(1, 3);
+  expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([physical]);
+  expect(settled).not.toHaveBeenCalled();
+  await tick(98, 3);
+  expect(await bounded).toMatchObject({ summaries: [{ totalTokens: 10 }] });
+  expect(settled).not.toHaveBeenCalled();
+  expect(earlySettled).not.toHaveBeenCalled();
+  publish.resolve();
+  await tick(1, 3);
+  await early;
+  expect(await reading).toMatchObject({ summaries: [{ totalTokens: 20 }] });
 });
 
 test("keeps a late physical reader attached to the deferred archive selector", async ({

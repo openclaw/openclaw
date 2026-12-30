@@ -64,7 +64,8 @@ const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
 type UsageCostPublicationReader = {
-  resolve: (published?: string) => void;
+  resolve: (source: UsageCostRefreshState, published?: string) => void;
+  linkArchives: (entries: Iterable<readonly [string, string]>) => void;
   reject: Deferred["reject"];
 };
 
@@ -109,7 +110,7 @@ class UsageCostPublication {
 
   resolve(published?: string): void {
     for (const reader of this.readers) {
-      reader.resolve(published);
+      reader.resolve(this.state, published);
     }
   }
 
@@ -250,10 +251,11 @@ function usageCostRefreshQueueSize(databasePath: string, files: Set<string>): nu
 }
 
 function collectMissingTranscripts() {
-  const missing = new Set<string>();
+  const missing = new Map<string, "missing" | "unreadable">();
+  const archives = new Map<string, string[]>();
   const record = (files: string[]) => {
     for (const file of files) {
-      missing.add(file);
+      missing.set(file, missing.get(file) ?? "missing");
     }
   };
   const handleMissing = (error: unknown) => {
@@ -262,10 +264,14 @@ function collectMissingTranscripts() {
     }
     record(error.sessionFiles);
   };
-  return { missing, handleMissing, record };
+  return { missing, archives, handleMissing, record };
 }
 
-function usagePublicationFiles(stores: PreparedUsageCostWorker["stores"], databasePath: string) {
+function usagePublicationFiles(
+  stores: PreparedUsageCostWorker["stores"],
+  databasePath: string,
+  archives = new Map<string, string[]>(),
+) {
   const groups = new Map<string, string[]>();
   for (const { agentId, storePath, database } of stores) {
     const key = JSON.stringify([agentId, database.path]);
@@ -286,9 +292,8 @@ function usagePublicationFiles(stores: PreparedUsageCostWorker["stores"], databa
         : formatSqliteSessionFileMarker({ ...marker, storePath }),
     );
   };
-  const archives = new Map<string, string[]>();
   const aliases = (file: string) => archives.get(file) ?? storeAliases(file);
-  function linkArchives(entries?: ReadonlyMap<string, string>) {
+  function linkArchives(entries?: Iterable<readonly [string, string]>) {
     for (const [selector, winner] of entries ?? []) {
       const group = [...new Set([...aliases(selector), ...aliases(winner)])];
       for (const file of group) {
@@ -313,7 +318,7 @@ function hasUsagePublication(state: UsageCostRefreshState, file: string) {
 
 async function flushPendingUsageCostRefresh(
   prepared: PreparedUsageCostWorker,
-  record: (files: string[]) => void,
+  losses: ReturnType<typeof collectMissingTranscripts>,
   sessionFiles?: string[],
   maxPublicationWaitMs = Infinity,
   coverage: "pending" | "include-full" = "include-full",
@@ -324,10 +329,14 @@ async function flushPendingUsageCostRefresh(
     return;
   }
   const key = prepared.location.databasePath;
-  const { aliases, archives, linkArchives } = usagePublicationFiles(prepared.stores, key);
+  const { aliases, archives, linkArchives } = usagePublicationFiles(
+    prepared.stores,
+    key,
+    losses.archives,
+  );
   const selectors = sessionFiles && new Set(sessionFiles);
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
-  const lost = new Map<string, "missing" | "unreadable">();
+  const lost = losses.missing;
   const clearLoss = (file: string, publication: "pending" | "published") => {
     for (const name of aliases(file)) {
       if (publication === "published" || lost.get(name) === "missing") {
@@ -338,9 +347,17 @@ async function flushPendingUsageCostRefresh(
   const published = createDeferredCore();
   let remaining = 0;
   const reader: UsageCostPublicationReader = {
-    resolve(file) {
-      if (file !== undefined && lost.size) {
-        clearLoss(file, "published");
+    linkArchives,
+    resolve(source, file) {
+      if (file !== undefined) {
+        if (lost.size) {
+          clearLoss(file, "published");
+        }
+        // A second write may target the replay winner while its selector is running.
+        // Wait for that publication without redirecting future writes to the selector.
+        if (archives.has(file)) {
+          join(new Set([file]), source);
+        }
       }
       if (--remaining === 0) {
         published.resolve();
@@ -429,7 +446,6 @@ async function flushPendingUsageCostRefresh(
         completion.detach(reader);
         state.lossReaders.delete(recordLoss);
       }
-      record([...lost.keys()]);
     }
   }
 }
@@ -523,7 +539,7 @@ async function loadAggregateCostUsageSummary(
   const losses = collectMissingTranscripts();
   let result: Awaited<ReturnType<typeof run>>;
   if (refreshFirst || params.requestRefresh === false) {
-    await flushPendingUsageCostRefresh(prepared, losses.record);
+    await flushPendingUsageCostRefresh(prepared, losses);
     if (refreshFirst) {
       const target = {
         config: params.config,
@@ -641,13 +657,14 @@ export async function runUsageReportAfterRefresh<
     sessionFiles?: string[];
   },
   run: () => Promise<T>,
-  { missing, record, handleMissing } = collectMissingTranscripts(),
+  losses = collectMissingTranscripts(),
   onInterim?: (result: T) => void,
 ): Promise<T> {
   const deadline = params.publicationDeadline ?? createUsageCostPublicationDeadline();
   const remaining = () => Math.max(0, deadline - monotonicNow());
   const request = (result: T) => {
     const wholeActor =
+      prepared.memory !== undefined &&
       result.kind === "summary" &&
       !result.staleSessionFiles.length &&
       (result.summary.cacheStatus?.staleFiles ?? 0) > 0;
@@ -667,37 +684,38 @@ export async function runUsageReportAfterRefresh<
     });
   };
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
-  const read = async () => {
+  const read = async (first: boolean) => {
     const result = await run();
     signal?.throwIfAborted();
+    const { missing } = losses;
     if (missing.size > 0) {
-      result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
+      // A fresh disk inventory can rediscover a file lost while waiting. Memory
+      // has no such observation, and unreadable files keep their retry backoff.
+      const discovered = first && result.kind === "summary" && !prepared.memory;
+      result.staleSessionFiles = result.staleSessionFiles.filter(
+        (file) => !missing.has(file) || (discovered && missing.get(file) === "missing"),
+      );
     }
     return result;
   };
-  await flushPendingUsageCostRefresh(prepared, record, params.sessionFiles, remaining(), "pending");
-  const first = await read();
+  await flushPendingUsageCostRefresh(prepared, losses, params.sessionFiles, remaining(), "pending");
+  const first = await read(true);
   const refresh = request(first);
   if (!refresh) {
     return first;
   }
   if (first.staleSessionFiles.length) {
     onInterim?.(first);
-    await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
-  } else if (params.publicationDeadline !== undefined && refresh.completion) {
-    refresh.lossReaders.add(record);
-    try {
-      const failure = await waitForUsageCostPublication(refresh.completion, remaining(), signal);
-      if (failure) {
-        handleMissing(failure.error);
-      }
-    } finally {
-      refresh.lossReaders.delete(record);
+    await flushPendingUsageCostRefresh(prepared, losses, first.staleSessionFiles, remaining());
+  } else if (prepared.memory && params.publicationDeadline !== undefined && refresh.completion) {
+    const failure = await waitForUsageCostPublication(refresh.completion, remaining(), signal);
+    if (failure) {
+      losses.handleMissing(failure.error);
     }
   } else {
     return first;
   }
-  const second = await read();
+  const second = await read(false);
   if (request(second) && second.staleSessionFiles.length > 0) {
     markUsageReportRefreshing(second);
   }
@@ -746,10 +764,11 @@ export async function loadCapturedSessionCostSummariesFromCache(
   prepared: PreparedUsageCostWorker,
 ): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
   const { databasePath, storePath } = prepared.location;
-  const { missing, record } = collectMissingTranscripts();
+  const losses = collectMissingTranscripts();
+  const { missing } = losses;
   await flushPendingUsageCostRefresh(
     prepared,
-    record,
+    losses,
     params.sessions.map((session) => session.sessionFile),
     params.maxPublicationWaitMs,
   );
@@ -1268,7 +1287,14 @@ async function runQueuedUsageCostRefresh(
               missing.push(...loss.unreadable);
             },
             onRemaining: (files) => {
-              for (const { sessionFile, rollupId } of files) {
+              for (const { sessionFile, rollupId, sourcePath } of files) {
+                // The retry removes its mapping before publishing. Readers that
+                // joined before the worker yielded must learn the winner now.
+                if (sourcePath) {
+                  for (const reader of state.readingSessionFiles.get(sessionFile)?.readers ?? []) {
+                    reader.linkArchives([[sessionFile, sourcePath]]);
+                  }
+                }
                 state.pendingSessionFiles.set(
                   sessionFile,
                   usageCostRetryWindow(state, sessionFile),
