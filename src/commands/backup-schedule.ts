@@ -8,6 +8,7 @@ import {
 } from "../cli/gateway-rpc.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   backupScheduleModeForDeclaration,
   buildBackupScheduleJob,
@@ -55,10 +56,11 @@ function resolveScheduledRedaction(options: BackupScheduleOptions): boolean {
   return options.includeSecrets !== true;
 }
 
-async function resolveScheduleSpec(
+function resolveScheduleSpec(
   options: BackupScheduleOptions,
   everyMs: number,
-): Promise<BackupScheduleSpec> {
+  config: OpenClawConfig,
+): BackupScheduleSpec {
   if (options.to !== undefined) {
     if (
       options.repository !== undefined ||
@@ -76,10 +78,7 @@ async function resolveScheduleSpec(
     if (!location) {
       throw new Error("--to must name a configured storage location.");
     }
-    if (
-      !(await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })()).storage
-        ?.locations?.[location]
-    ) {
+    if (!config.storage?.locations?.[location]) {
       throw new Error(
         `Storage location "${location}" is not configured. Run openclaw storage list.`,
       );
@@ -114,12 +113,7 @@ async function resolveScheduleSpec(
   if (options.globalOnly && agent) {
     throw new Error("Use either --global-only or --agent <id>, not both.");
   }
-  const agentId = agent
-    ? resolveConfiguredAgentId(
-        await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })(),
-        normalizeAgentId(agent),
-      )
-    : undefined;
+  const agentId = agent ? resolveConfiguredAgentId(config, normalizeAgentId(agent)) : undefined;
   return {
     mode: "git",
     everyMs,
@@ -150,7 +144,8 @@ export async function backupEnableCommand(
   if (!Number.isSafeInteger(everyMs) || everyMs <= 0) {
     throw new Error("--every must be a positive duration such as 6h or 24h.");
   }
-  const spec = await resolveScheduleSpec(options, everyMs);
+  const config = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
+  const spec = resolveScheduleSpec(options, everyMs, config);
   if (spec.mode === "git" && spec.push) {
     const origin = await executeGitCommand(spec.repository, ["remote", "get-url", "origin"]);
     if (origin.code !== 0) {
@@ -162,7 +157,11 @@ export async function backupEnableCommand(
       runtime.error(GIT_BACKUP_PUSH_CREDENTIAL_WARNING);
     }
   }
-  const result = (await callGatewayFromCli("cron.add", options, buildBackupScheduleJob(spec))) as {
+  const result = (await callGatewayFromCli(
+    "cron.add",
+    options,
+    buildBackupScheduleJob(spec, config),
+  )) as {
     created?: boolean;
     updated?: boolean;
     job?: { id?: string };

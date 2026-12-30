@@ -85,6 +85,7 @@ describe("scheduled backups", () => {
         payload: {
           kind: "command",
           argv: ["openclaw", "backup", "git", "create", "--repository", repository, "--all"],
+          timeoutSeconds: 86_400,
         },
       }),
     );
@@ -152,6 +153,7 @@ describe("scheduled backups", () => {
             "--push",
             "--exclude-secrets",
           ],
+          timeoutSeconds: 86_400,
         },
       }),
     );
@@ -226,6 +228,7 @@ describe("scheduled backups", () => {
           "--keep-monthly",
           "0",
         ],
+        timeoutSeconds: 86_400,
       });
       expect(
         summarizeBackupSchedules([
@@ -441,14 +444,15 @@ describe("scheduled backups", () => {
           ),
           "created managed backup",
         );
+        expect(managed.payload).toMatchObject({ timeoutSeconds: 86_400 });
+        configMocks.getRuntimeConfig.mockReturnValue({ timeouts: { "cron.backup": 1_200_001 } });
         await runCli([...enableArgs, "--every", "6h"]);
         const updated = expectDefined(await cron.readJob(managed.id), "updated managed backup");
         expect(updated).toMatchObject({
           schedule: { everyMs: 21_600_000 },
-          payload: { argv: expect.arrayContaining(["--global"]) },
+          payload: { argv: expect.arrayContaining(["--global"]), timeoutSeconds: 1_201 },
         });
-        expect(updated.payload).not.toHaveProperty("timeoutSeconds");
-        expect(resolveCronJobTimeoutMs(updated)).toBe(86_400_000);
+        expect(resolveCronJobTimeoutMs(updated)).toBe(1_201_000);
         if (renamed) {
           await runCli(["cron", "edit", managed.id, "--name", "Nightly operator backup"]);
         }

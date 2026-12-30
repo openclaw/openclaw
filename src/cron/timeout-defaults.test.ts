@@ -29,24 +29,26 @@ it("rounds live cron defaults to whole seconds without changing an explicit scri
     updatedAtMs: 1,
     state: {},
   };
-  expect(backup.payload).not.toHaveProperty("timeoutSeconds");
+  expect(backup.payload).toMatchObject({ timeoutSeconds: 86_400 });
   if (backup.payload.kind !== "command") {
     throw new Error("expected backup command");
   }
   const payload = backup.payload;
-  const saved = (timeoutSeconds: number) =>
+  const saved = (timeoutSeconds?: number) =>
     resolveCronJobTimeoutMs({ ...backup, payload: { ...payload, timeoutSeconds } });
   setRuntimeConfigSnapshot({ timeouts: { "cron.backup": 1_001, "cron.script": 2_001 } });
-  expect(resolveCronJobTimeoutMs(backup)).toBe(2_000);
+  expect(resolveCronJobTimeoutMs(backup)).toBe(86_400_000);
+  expect(saved()).toBe(2_000);
   expect(saved(45)).toBe(45_000);
   expect(saved(0)).toBeUndefined();
   expect(saved(86_400)).toBe(86_400_000);
   expect(resolveCronScriptTimeoutMs(undefined)).toBe(3_000);
   expect(resolveCronScriptTimeoutMs(45)).toBe(45_000);
   setRuntimeConfigSnapshot({ timeouts: { "cron.backup": 96_000_000, "cron.script": 600_000 } });
-  expect(resolveCronJobTimeoutMs(backup)).toBe(96_000_000);
+  expect(resolveCronJobTimeoutMs(backup)).toBe(86_400_000);
+  expect(saved()).toBe(96_000_000);
   expect(resolveCronScriptTimeoutMs(undefined)).toBe(600_000);
   clearRuntimeConfigSnapshot();
-  expect(resolveCronJobTimeoutMs(backup)).toBe(86_400_000);
+  expect(saved()).toBe(86_400_000);
   expect(resolveCronScriptTimeoutMs(undefined)).toBe(300_000);
 });

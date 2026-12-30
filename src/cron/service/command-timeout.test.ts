@@ -75,6 +75,9 @@ function commandFixture(
 }
 
 it.for([
+  [undefined, "declared", 86_400_000, 86_400_000],
+  [1_001, "declared", 2_000, 2_000],
+  [96_000_000, "declared", 96_000_000, 96_000_000],
   [undefined, undefined, 600_000, 86_400_000],
   [1_001, undefined, 600_000, 2_000],
   [96_000_000, undefined, 600_000, 96_000_000],
@@ -88,20 +91,23 @@ it.for([
       .spyOn(commandExec, "runCommandWithTimeout")
       .mockResolvedValue(createCommandResult());
     const { job, state } = commandFixture("backup-timeout");
-    const backup = buildBackupScheduleJob({
-      mode: "offsite",
-      everyMs: 60_000,
-      location: "archive",
-      namespace: "test",
-      includeWorkspace: false,
-    });
+    const backup = buildBackupScheduleJob(
+      {
+        mode: "offsite",
+        everyMs: 60_000,
+        location: "archive",
+        namespace: "test",
+        includeWorkspace: false,
+      },
+      configured === undefined ? {} : { timeouts: { "cron.backup": configured } },
+    );
     if (backup.payload.kind !== "command") {
       throw new Error("expected backup command");
     }
     job.declarationKey = backup.declarationKey;
     job.delivery = backup.delivery;
     job.payload =
-      savedSeconds === undefined
+      savedSeconds === "declared"
         ? backup.payload
         : { ...backup.payload, timeoutSeconds: savedSeconds };
     onTestFinished(() => {
@@ -110,7 +116,11 @@ it.for([
     });
     vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
     setRuntimeConfigSnapshot(
-      configured === undefined ? {} : { timeouts: { "cron.backup": configured } },
+      savedSeconds === "declared"
+        ? { timeouts: { "cron.backup": 33_000 } }
+        : configured === undefined
+          ? {}
+          : { timeouts: { "cron.backup": configured } },
     );
 
     await expect(runCronCommandJob({ job })).resolves.toMatchObject({ status: "ok" });
