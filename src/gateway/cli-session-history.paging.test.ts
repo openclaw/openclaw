@@ -15,6 +15,7 @@ import {
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import type { ChatHistoryPageParams } from "../config/sessions/session-history-types.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
+import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import { confirmPersistedSteerTargetRunId } from "../sessions/user-turn-transcript-updates.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../state/openclaw-agent-db-readonly-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -629,7 +630,7 @@ it("applies native history eligibility to actual empty, message, and marker-only
   });
 });
 
-it("observes newly available reset archives and refuses changed archive bodies under older identities", async () => {
+it.each(["released", "replaced"])("preserves archive cursor behavior: %s", async (scenario) => {
   await withPagingHistory("cli-archive", async (fixture) => {
     const { scope, entry, readers } = fixture;
     await fixture.setEvents([]);
@@ -659,6 +660,46 @@ it("observes newly available reset archives and refuses changed archive bodies u
       });
       const first = await readNativePage({ ...params, max: 2 }, readers);
       expect(first.messages.map(readChatHistoryMessageId)).toEqual(["retained", "native-only"]);
+      if (scenario === "released") {
+        const nativeSource = expectDefined(
+          await claudeSource.resolveClaudeCliHistorySource({
+            cliSessionId: fixture.nativeId,
+            projectsDir: params.cliHistoryProjectsDir,
+            localSessionId: scope.sessionId,
+          }),
+          "native history source",
+        );
+        const releasedSource = createTranscriptDisplaySource([
+          JSON.stringify([
+            JSON.stringify([
+              revision.generation,
+              revision.updatedAt,
+              revision.indexedSeq,
+              revision.leafEventId,
+            ]),
+            nativeSource[1],
+            params.entry?.sessionStartedAt,
+          ]),
+        ]);
+        const released = await readNativePage(
+          {
+            ...params,
+            messageId: "native-only",
+            pageCursor: {
+              sessionId: scope.sessionId,
+              messageId: "native-only",
+              direction: "older",
+              source: releasedSource,
+            },
+          },
+          readers,
+        );
+        expect(released.messages.map(readChatHistoryMessageId)).toEqual([
+          "retained-older",
+          "retained",
+        ]);
+        return;
+      }
 
       await withCliReader(params, readers, async (cli) => {
         const replacement = `${archived.archivedPath}.replacement`;

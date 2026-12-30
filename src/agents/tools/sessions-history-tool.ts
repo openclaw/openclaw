@@ -963,7 +963,7 @@ export function createSessionsHistoryTool(opts?: {
               response.hasMore &&
               response.nextOffset === response.messages.length &&
               response.messages.length <= readOffset &&
-              projectionMaxChars / 2 > history.replay.maxChars
+              projectionMaxChars / 2 >= history.replay.maxChars
             ) {
               projectionMaxChars /= 2;
               continue;

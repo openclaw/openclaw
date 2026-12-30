@@ -400,8 +400,16 @@ export async function prepareCliSessionHistoryReader(
     indexes.set(identity, cached);
   }
   const index = cached.index;
-  const { cursorKey } = cached;
-  const indexCursorSource = createTranscriptDisplaySource([cursorKey]);
+  let { cursorKey } = cached;
+  let indexCursorSource = createTranscriptDisplaySource([cursorKey]);
+  if (
+    params.pageCursor &&
+    params.pageCursor.source !== indexCursorSource &&
+    params.pageCursor.source === createTranscriptDisplaySource([key])
+  ) {
+    cursorKey = key;
+    indexCursorSource = params.pageCursor.source;
+  }
   let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {
     const id = readChatHistoryMessageId(message);

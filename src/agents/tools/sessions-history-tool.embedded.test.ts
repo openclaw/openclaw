@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
@@ -7,6 +9,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
+import { archiveSessionTranscriptPaths } from "../../gateway/session-transcript-files.fs.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
@@ -164,6 +167,62 @@ it("reads each stored turn once through appends, split answers and silent replie
     await append(8);
     expect(await read(4)).toMatchObject({ messages: [], hasMore: false });
     expect(work.publicationWindow(key, 5)).toBe(5);
+  });
+});
+
+it("recovers older messages from a cursor-free retained archive at the Gateway byte cap", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionId = "legacy-history-recovery";
+    const key = "agent:main:legacy-history-recovery";
+    await captureRuntimeConfigAsyncReader()();
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: key },
+      { sessionId, updatedAt: 3 },
+    );
+    const target = "x".repeat(6000);
+    const messages = [
+      { role: "user", timestamp: 1, content: target },
+      ...Array.from({ length: 40 }, (_, index) => ({
+        role: "assistant",
+        timestamp: 3,
+        content: [
+          { type: "thinking", thinking: "r".repeat(60_000) },
+          { type: "text", text: `answer ${index}` },
+        ],
+      })),
+    ];
+    const file = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(
+      file,
+      [
+        { type: "session", version: 1, id: sessionId },
+        ...messages.map((message) => ({ type: "message", message })),
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n") + "\n",
+    );
+    expect(archiveSessionTranscriptPaths({ paths: [file], reason: "reset" })).toHaveLength(1);
+    const { read, work } = scribeHistory(key, 3, createEmbeddedCallGateway());
+    let offset = 0;
+    while (offset < 40) {
+      const page = await read(offset, 40 - offset, 4000);
+      expect(page.contentTruncated).toBe(false);
+      expect(page.olderCursor).toBeUndefined();
+      expect(page.newerCursor).toBeUndefined();
+      assert(typeof page.nextOffset === "number");
+      expect(page.nextOffset).toBeGreaterThan(offset);
+      expect(page.nextOffset).toBeLessThanOrEqual(40);
+      offset = page.nextOffset;
+    }
+    expect(await read(40, 1, 4000)).toMatchObject({ contentTruncated: true });
+    expect(await read(40, 1, 64_000)).toMatchObject({
+      offset: 40,
+      messages: [{ content: target }],
+      contentTruncated: false,
+      hasMore: false,
+    });
+    expect(work.publicationWindow(key, 3)).toBe(3);
   });
 });
 
