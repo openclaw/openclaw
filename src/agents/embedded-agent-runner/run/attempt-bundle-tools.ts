@@ -54,14 +54,13 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PreparedToolBase = Awaited<ReturnType<typeof prepareEmbeddedAttemptToolBase>>;
 
-async function localCatalogRulesOutMobileUi() {
+async function readLocalOfferNodes() {
   const context = getGatewayToolCallerIdentity()?.gatewayContextResolver?.();
   if (!context || context.localEmbedded) {
-    return false;
+    return undefined;
   }
   const { readKnownNodeCatalog } = await import("../../../gateway/node-catalog-read.js");
-  const catalog = await readKnownNodeCatalog(context.nodeRegistry).catch(() => undefined);
-  return catalog !== undefined && !catalog.nodes.some(hasMobileUiNodeCapabilities);
+  return (await readKnownNodeCatalog(context.nodeRegistry).catch(() => undefined))?.nodes;
 }
 
 export async function prepareEmbeddedAttemptBundleTools(params: {
@@ -117,12 +116,16 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     params.attempt.memoryFlushPin ||
     params.attempt.sessionForkRequest?.pin ||
     params.attempt.sessionForkRequest?.preparedRequest;
-  const absentMobileUiRoute =
+  const offerNodes =
     !replaysToolListing &&
-    tools.some(isBuiltInMobileUiTool) &&
-    (await localCatalogRulesOutMobileUi())
+    tools.some((tool) => isBuiltInMobileUiTool(tool) || getPluginToolMeta(tool)?.nodeToolOffer)
+      ? await readLocalOfferNodes()
+      : undefined;
+  const absentMobileUiRoute =
+    offerNodes && tools.some(isBuiltInMobileUiTool) && !offerNodes.some(hasMobileUiNodeCapabilities)
       ? { otherwiseCallable: false }
       : undefined;
+  const absentPluginNodeOffers = new Map<string, boolean>();
   phases.mark("attempt.bundle-tools.mcp-config");
   const auxiliaryToolsEnabled =
     toolsEnabled &&
@@ -360,6 +363,25 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       if (absentMobileUiRoute) {
         absentMobileUiRoute.otherwiseCallable = executable.some(isBuiltInMobileUiTool);
       }
+      absentPluginNodeOffers.clear();
+      if (offerNodes) {
+        for (const tool of schemaProjection.tools) {
+          const requirement = getPluginToolMeta(tool)?.nodeToolOffer;
+          if (
+            requirement &&
+            !offerNodes.some((node) => {
+              const platform = node.platform?.toLowerCase().split(/\s/u, 1)[0];
+              return (
+                (!requirement.platform || !platform || platform === requirement.platform) &&
+                (!node.commands ||
+                  requirement.commands.every((command) => node.commands?.includes(command)))
+              );
+            })
+          ) {
+            absentPluginNodeOffers.set(tool.name, isAgentToolExecutionAvailable(tool));
+          }
+        }
+      }
       captureFinalEffectiveCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
@@ -396,12 +418,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         sessionKey: params.attempt.sessionKey,
         sessionId: params.attempt.sessionId,
       });
-      return params.preparedToolBase.messageToolAvailable && !absentMobileUiRoute
+      return params.preparedToolBase.messageToolAvailable &&
+        !absentMobileUiRoute &&
+        absentPluginNodeOffers.size === 0
         ? schemaProjection.tools
         : schemaProjection.tools.filter(
             (tool) =>
               (params.preparedToolBase.messageToolAvailable || tool.name !== "message") &&
-              (!absentMobileUiRoute || !isBuiltInMobileUiTool(tool)),
+              (!absentMobileUiRoute || !isBuiltInMobileUiTool(tool)) &&
+              !absentPluginNodeOffers.has(tool.name),
           );
     };
     phases.mark("attempt.bundle-tools.project");
@@ -412,6 +437,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       bundleLspRuntime,
       bundleMcpRuntime,
       ...(absentMobileUiRoute ? { absentMobileUiRoute } : {}),
+      ...(offerNodes ? { absentPluginNodeOffers } : {}),
       requesterMcpListingKey: bundleMcpAcquisition?.runtime.requesterConnect?.requesterListingKey,
       clientTools,
       tools,
