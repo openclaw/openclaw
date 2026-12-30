@@ -4,12 +4,20 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatTranscriptHistoryRefreshTest {
@@ -120,4 +128,38 @@ class ChatTranscriptHistoryRefreshTest {
       runCurrent()
       assertEquals(1, currentReads)
     }
+
+  @Test
+  fun anEventHoldingTheControllerLockCannotDeadlockWithARefusedRead() {
+    val scope = CoroutineScope(Dispatchers.Default)
+    val refresh = ChatTranscriptHistoryRefresh(scope, 750)
+    val owner = ChatTranscriptHistoryRefresh.Owner("main", 1, ChatCacheScope("gateway", 1), "main")
+    val controllerLock = Any()
+    val readStarted = CountDownLatch(1)
+    val eventHoldsLock = CountDownLatch(1)
+    val recoveryWantsLock = CountDownLatch(1)
+    var refused = false
+    val isCurrent = {
+      if (refused) recoveryWantsLock.countDown()
+      synchronized(controllerLock) { true }
+    }
+    refresh.request(owner, isCurrent, refresh = {
+      readStarted.countDown()
+      eventHoldsLock.await()
+      refused = true
+      throw refusal()
+    })
+    assertTrue(readStarted.await(5, TimeUnit.SECONDS))
+    val event =
+      thread(isDaemon = true) {
+        synchronized(controllerLock) {
+          eventHoldsLock.countDown()
+          recoveryWantsLock.await()
+          refresh.request(owner, isCurrent = { true }, refresh = {})
+        }
+      }
+    event.join(5_000)
+    assertFalse("the event is still waiting for the refused read", event.isAlive)
+    scope.cancel()
+  }
 }

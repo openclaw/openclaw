@@ -38,7 +38,7 @@ internal class HistoryOpenRetries {
   }
 }
 
-/** Runs one transcript read per owner; events during a read share one trailing read. */
+/** Merges events during a read into one trailing read and coalesces recovery after worker refusals. */
 internal class ChatTranscriptHistoryRefresh(
   private val scope: CoroutineScope,
   private val retryDelayMs: Long,
@@ -65,6 +65,8 @@ internal class ChatTranscriptHistoryRefresh(
   }
 
   private var pending: Pending? = null
+
+  private val readingLock = Any()
   private var reading: Reading? = null
 
   fun request(
@@ -74,9 +76,8 @@ internal class ChatTranscriptHistoryRefresh(
   ) {
     if (!isCurrent()) return
     val read =
-      synchronized(this) {
+      synchronized(readingLock) {
         reading?.takeIf { it.owner == owner }?.let {
-          // The active read may have started before this message was saved.
           it.readAgain = true
           return
         }
@@ -85,26 +86,18 @@ internal class ChatTranscriptHistoryRefresh(
     scope
       .launch {
         while (isCurrent()) {
+          synchronized(readingLock) { read.readAgain = false }
           var refused = false
-          runCatchingCancellable { refresh() }.onFailure { err ->
-            refused = isRetryableRefusal(err)
-          }
-          // Recovery reads later, so it also covers events that arrived during the refused read.
+          runCatchingCancellable { refresh() }.onFailure { err -> refused = isRetryableRefusal(err) }
           if (refused) queueRecovery(owner, isCurrent, refresh)
           val finished =
-            synchronized(this@ChatTranscriptHistoryRefresh) {
-              if (refused || !read.readAgain) {
-                if (reading === read) reading = null
-                true
-              } else {
-                read.readAgain = false
-                false
-              }
+            synchronized(readingLock) {
+              (refused || !read.readAgain).also { if (it && reading === read) reading = null }
             }
           if (finished) break
         }
       }.invokeOnCompletion {
-        synchronized(this) { if (reading === read) reading = null }
+        synchronized(readingLock) { if (reading === read) reading = null }
       }
   }
 

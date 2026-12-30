@@ -1077,7 +1077,6 @@ class ChatControllerBranchCoordinationTest {
     try {
       val older = requestHistory(chatTerminalPayload(key, "external-older", seq = 1))
       awaitBranchProgress { entered[1].isCompleted }
-      // Without a run ID, the event restores the session beside the active transcript read.
       val newer = requestHistory("""{"sessionKey":"$key","state":"final"}""")
       awaitBranchProgress { entered[2].isCompleted }
       assertEquals(initial, outbox.branchState("gateway-a", branchScope))
