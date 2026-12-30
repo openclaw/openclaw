@@ -276,22 +276,31 @@ export function enforceCrossContextPolicy(params: {
     confinement && !aliasTarget
       ? readNativeChatIds(params.channel, params.action, params.args)
       : [];
-  const deniedTarget = [target, aliasTarget, ...nativeTargets].find(
-    (candidate): candidate is string =>
-      candidate !== undefined &&
-      isCrossContextTarget({
-        channel: params.channel,
-        target: candidate,
-        toolContext: params.toolContext,
-      }) &&
-      !(confinement && sharesCurrentConversation(params.channel, candidate, params.toolContext)),
-  );
+  const switchDenies =
+    messageConfig?.crossContext?.allowWithinProvider === false && !confinesReaction;
+  const leavesConversation = (candidate: string) =>
+    confinement !== undefined &&
+    !sharesCurrentConversation(params.channel, candidate, params.toolContext);
+  const isCrossContext = (candidate: string) =>
+    isCrossContextTarget({
+      channel: params.channel,
+      target: candidate,
+      toolContext: params.toolContext,
+    });
+  const deniedTarget =
+    [target, aliasTarget].find(
+      (candidate): candidate is string =>
+        candidate !== undefined &&
+        isCrossContext(candidate) &&
+        (switchDenies || leavesConversation(candidate)),
+    ) ??
+    nativeTargets.find((candidate) => isCrossContext(candidate) && leavesConversation(candidate));
   if (!deniedTarget) {
     return;
   }
 
   throw new MessageActionDeniedError(
-    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${currentTarget}" (channel=${params.channel}).${confinement ?? ""}`,
+    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${currentTarget}" (channel=${params.channel}).${leavesConversation(deniedTarget) ? confinement : ""}`,
     "message_cross_context_denied",
     "message-cross-context:target",
   );

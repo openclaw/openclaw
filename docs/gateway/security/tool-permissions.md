@@ -72,7 +72,7 @@ For one agent, put the same `message` block under `agents.entries.<agentId>.tool
 
 ### Confine only some conversation types
 
-To keep group turns in their own conversation while DM turns can still post elsewhere, list the types to confine (`direct`, `group`, or `channel`) in `confineChatTypes`. It is empty by default, and leaving it empty changes nothing.
+To stop group turns from sending to other chats while DM turns still can, list the types to confine (`direct`, `group`, or `channel`) in `confineChatTypes`. It is empty by default, and leaving it empty changes nothing.
 
 ```json5
 {
@@ -86,12 +86,16 @@ To keep group turns in their own conversation while DM turns can still post else
 }
 ```
 
-A turn from a listed type can act only in the chat, group, or channel it came from, whatever the two `allow*` settings say. Turns from other types keep those settings. A global list applies to every agent: an agent's own list can add types but not remove them.
+This is a check on the destination, not a conversation boundary. A turn from a listed type may name only the chat, group, or channel it came from as the destination. The check adds to the two `allow*` settings and never loosens them. A global list applies to every agent: an agent's own list can add types but not remove them.
 
-- **Threads and topics:** the setting makes no promise about them. A group and its forum topics are one conversation, so a turn in one topic can post in another. A Discord thread is a channel of its own.
-- **Replies on Feishu:** a reply goes to the chat that holds the answered message. The setting checks the target, not the reply or thread id.
-- **`/tools/invoke`:** a call bound to a conversation by its headers is confined too. If the headers do not show whether that conversation is a DM, any listed type confines it. Mattermost reactions from these calls are not covered, because they name a post by id alone.
-- **Unknown source:** a turn with no conversation type or no current conversation, such as some automations, is not confined.
+- **Threads and topics:** the list alone does not restrict them. A group and its forum topics count as one destination. With `allowWithinProvider: false`, another topic stays refused as before. A Discord thread is a channel of its own.
+- **`/tools/invoke`:** a call bound to a conversation by its headers is checked too. If the headers do not show whether that conversation is a DM, any listed type applies to it.
+- **Unknown source:** a turn with no conversation type or no current conversation, such as some automations, is not checked.
+
+Outside this setting:
+
+- **Feishu replies:** a reply goes to the chat that holds the answered message, whatever destination the request names.
+- **Mattermost reactions from `/tools/invoke`:** they name a post by id alone, so the channel that holds it is not checked.
 
 These settings cover sends, replies, edits, deletes, and new threads. `confineChatTypes` also covers reactions and unsends. None of them cover reads, admin actions, CLI commands, shell access, or other tools that can post elsewhere, such as `sessions_send` and scheduled jobs. See [Tool policy](/gateway/config-tools/tool-policy).
 

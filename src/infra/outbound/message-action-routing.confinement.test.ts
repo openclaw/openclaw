@@ -271,4 +271,78 @@ describe("confineChatTypes", () => {
     expect(await plan([])).toBe("allowed");
     expect(await plan(["group"])).toBe(confined);
   });
+
+  it.each(
+    [undefined, false].flatMap((allowWithinProvider) =>
+      [undefined, false].map((allowAcrossProviders) => ({
+        allowWithinProvider,
+        allowAcrossProviders,
+      })),
+    ),
+  )("never permits more than %j does without it", async (switches) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    const testchat = createOutboundTestPlugin({
+      id: "testchat",
+      outbound: { deliveryMode: "direct", sendText: vi.fn() },
+    });
+    setActivePluginRegistry(
+      createTestRegistry(
+        [telegramPlugin, testchat].map((plugin) => ({
+          pluginId: plugin.id,
+          plugin,
+          source: "test",
+          origin: "bundled",
+        })),
+      ),
+    );
+    const within = switches.allowWithinProvider === false ? "denied" : "allowed";
+    const across = switches.allowAcrossProviders === false ? "denied" : "allowed";
+    const react = { action: "react" as const, messageId: 77, emoji: "eyes" };
+    for (const { action = "send" as const, without, confined, ...params } of [
+      { target: "-1001:topic:42", without: "allowed", confined: "allowed" },
+      { target: "-1001:topic:99", without: within, confined: within },
+      { target: "-1001", without: within, confined: within },
+      { target: "-1002", without: within, confined: "denied" },
+      {
+        action: "edit" as const,
+        messageId: 77,
+        target: "-1001",
+        chatId: "telegram:-1001",
+        without: within,
+        confined: within,
+      },
+      { ...react, target: "-1001:topic:99", without: "allowed", confined: "allowed" },
+      { ...react, target: "-1002", without: "allowed", confined: "denied" },
+      { channel: "testchat", target: "channel:C1", without: across, confined: "denied" },
+    ]) {
+      const plan = (confineChatTypes: "group"[]) =>
+        outcomeOf(
+          runMessageAction({
+            cfg: {
+              channels: { telegram: sources.telegram.config, testchat: { enabled: true } },
+              tools: { message: { crossContext: { ...switches, confineChatTypes } } },
+            } as OpenClawConfig,
+            action,
+            params: { channel: "telegram", message: "probe", ...params },
+            toolContext: {
+              currentChannelProvider: "telegram",
+              currentChatType: "group",
+              skipCrossContextDecoration: true,
+              ...sources.telegram.context,
+            },
+            requesterAccountId: "default",
+            dryRun: true,
+          }),
+        );
+      expect([params.target, action, await plan([]), await plan(["group"])]).toEqual([
+        params.target,
+        action,
+        without,
+        confined,
+      ]);
+    }
+  });
 });

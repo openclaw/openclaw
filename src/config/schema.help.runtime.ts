@@ -650,7 +650,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.message.crossContext.allowAcrossProviders":
     "Allow sends across different providers (default: true). Set false to block cross-provider messaging.",
   "tools.message.crossContext.confineChatTypes":
-    'Conversation types ("direct", "group", "channel") whose turns may only send to their own conversation, on the same provider or any other, regardless of allowWithinProvider and allowAcrossProviders. Use ["group", "channel"] to stop group turns from messaging DMs or other chats while DM turns keep cross-chat sends. Threads and forum topics are not separate conversations. Applies to every agent; a per-agent list can add kinds but not remove these. Default: none.',
+    'Conversation types ("direct", "group", "channel") whose turns may only name their own chat, group, or channel as a destination, on the same provider or any other. Adds to allowWithinProvider and allowAcrossProviders and never loosens them. This checks the destination a request names; it is not a conversation boundary. Use ["group", "channel"] to stop group turns from messaging DMs or other chats while DM turns keep cross-chat sends. Threads and forum topics are not checked. Applies to every agent; a per-agent list can add kinds but not remove these. Default: none.',
   "tools.message.crossContext.marker.enabled":
     "Add a visible origin marker when sending cross-context (default: true).",
   "tools.message.crossContext.marker.prefix":
