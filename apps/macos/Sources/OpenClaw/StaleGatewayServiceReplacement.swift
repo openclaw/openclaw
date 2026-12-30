@@ -180,7 +180,7 @@ struct StaleGatewayServiceReplacement {
                 return trial
             },
             // The CLI reloads the staged launchd definition; a bare kickstart reuses the loaded one.
-            restart: { await GatewayLaunchAgentManager.runDaemonCommand(["restart"], runtime: runtime) },
+            restart: { await GatewayLaunchAgentManager.runDaemonCommand(["restart"], runtime: runtime)?.message },
             settle: { try await Self.awaitTrial(releases: releases, restartError: $0) })
     }
 

@@ -292,7 +292,7 @@ struct ManagedNodeGatewayMigrationTests {
             }
             var operations = fixture.operations
             operations.install = { _, runtime in
-                let error = await GatewayLaunchAgentManager.runDaemonCommandFailure(
+                let error = await GatewayLaunchAgentManager.runDaemonCommand(
                     ["install", "--force", "--runtime", "bun", "--runtime-path", runtime.bun.path],
                     runtime: runtime, checkCurrent: {
                         #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().count == 1)
