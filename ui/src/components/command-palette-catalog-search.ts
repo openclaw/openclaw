@@ -20,6 +20,7 @@ import { registerAppsEnglish } from "../i18n/locales/en-apps.ts";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
+import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../pages/config/settings-targets.ts";
@@ -318,8 +319,13 @@ export function commandPaletteCatalogReads(params: {
         offset: 0,
         sortBy: "name",
         sortDir: "asc",
+      }).catch((error: unknown) => {
+        if (isGatewayAccessDeniedError(error)) {
+          return null;
+        }
+        throw error;
       });
-      return automations.jobs.map((job) => ({
+      return (automations?.jobs ?? []).map((job) => ({
         id: `automation-${job.id}`,
         label: job.displayName ?? job.name,
         icon: "automations" as const,

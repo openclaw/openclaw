@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -100,6 +101,29 @@ function agentContext(
 
 describe("CommandPalette search", () => {
   registerCommandPaletteTestHooks();
+
+  it.each([
+    { code: "FORBIDDEN", message: "Access denied" },
+    { code: "INVALID_REQUEST", message: "missing scope: operator.read" },
+  ])("keeps other searches quiet after a refused automation read ($code)", async (error) => {
+    const request = vi.fn(async (method: string) => {
+      if (method === "cron.list") {
+        throw new GatewayProtocolRequestError(error);
+      }
+      return { sessions: [], results: [], models: [] };
+    });
+    const { palette, query } = await mountSearch(
+      { methods: ["cron.list", "sessions.search"], request },
+      vi.fn(async () => ({ ...createSessionResult("agent:main:none", "None"), sessions: [] })),
+    );
+
+    await searchPalette(palette, "Travel plans");
+    expect(query(".cmd-palette__source-error")).toBeNull();
+    setInputValue(paletteInput(palette), "Summer travel");
+    await settlePalette(palette);
+    expect(query(".cmd-palette__source-error")).toBeNull();
+    expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(1);
+  });
 
   it("distinguishes a failed automation search from no matches and retries on edit", async () => {
     let reads = 0;
