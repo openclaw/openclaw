@@ -420,25 +420,20 @@ export function waitForExecYieldWake(
   const listenerSets: Set<(adopted: boolean) => void>[] = [];
   const wake = createDeferredCore<boolean>();
   const awaited = Array.from(sessions.keys());
-  const own = sourceReply
-    ? awaited.filter((session) =>
-        matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
-      )
-    : [];
-  const ownCommands = own.filter((session) => !session.independentService);
+  const commands = sourceReply ? awaited.filter((session) => !session.independentService) : [];
+  const own = commands.filter((session) =>
+    matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
+  );
   const waiting: ProcessSession[] = [];
   const owners: ExecRequestOwner[] = [];
   let pending = 0;
   const earlierCommands = () =>
-    sourceReply
-      ? awaited.filter(
-          (session) =>
-            session.yieldWaiterRunId &&
-            !session.independentService &&
-            !waiting.includes(session) &&
-            !session.yieldedSourceReplies?.size,
-        )
-      : [];
+    commands.filter(
+      (session) =>
+        session.yieldWaiterRunId &&
+        !waiting.includes(session) &&
+        !session.yieldedSourceReplies?.size,
+    );
   if (sourceReply) {
     sourceReply.awaitsOtherCommands = () =>
       earlierCommands().length > 0 ||
@@ -481,7 +476,7 @@ export function waitForExecYieldWake(
       }
     }
   };
-  awaitCommands([ownCommands, own, awaited].find((commands) => commands.length > 0) ?? []);
+  awaitCommands([own, commands].find((found) => found.length > 0) ?? awaited);
   return wake.promise;
 }
 

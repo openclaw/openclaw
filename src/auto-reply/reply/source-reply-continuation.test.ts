@@ -307,6 +307,16 @@ it("does not wait for a service that the same turn started", async () => {
   expect(source.mock.calls).toMatchObject([[{ completion: { kind: "failed" } }]]);
 });
 
+it("waits for an earlier command when its own turn started only a service", async () => {
+  const source = request();
+  const service = startCommand("only-service", "only-service-run");
+  service.independentService = true;
+  const earlier = startCommand("earlier-command", "closed-run");
+  await yieldFor("only-service-run", source, [service, earlier]);
+  await finish(earlier, { text: "answer" });
+  expect(source.mock.calls).toMatchObject([[{ payloads: [{ text: "answer" }] }]]);
+});
+
 it.each(["rejects it", "still waits"])(
   "leaves the record open when the request %s",
   async (reason) => {

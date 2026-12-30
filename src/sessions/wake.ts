@@ -97,7 +97,6 @@ type Waiting = Omit<OwedWake, "admit"> & {
    */
   standIn?: ExecRequestOwner;
   parts: Part[];
-  /** The reply reader of every folded part. */
   replyReaders: NonNullable<SessionEventOptions["readYieldedSourceReplies"]>[];
   releaseRequest: () => void;
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
