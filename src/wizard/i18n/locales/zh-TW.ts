@@ -220,6 +220,7 @@ export const zh_TW = {
       useLocalPluginPath: "使用本機插件路徑",
       useLocalPluginPathInstead: "改用本機插件路徑？（{path}）",
       useNpmPackageInstead: "改用 npm 套件？（{spec}）",
+      useDefault: "使用預設值",
     },
     model: {
       allProviders: "所有 provider",

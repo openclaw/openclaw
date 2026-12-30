@@ -219,6 +219,7 @@ export const zh_CN = {
       useLocalPluginPath: "使用本地插件路径",
       useLocalPluginPathInstead: "改用本地插件路径？（{path}）",
       useNpmPackageInstead: "改用 npm 包？（{spec}）",
+      useDefault: "使用默认值",
     },
     model: {
       allProviders: "所有 provider",

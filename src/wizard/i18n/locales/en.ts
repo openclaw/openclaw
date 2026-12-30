@@ -223,6 +223,7 @@ export const en = {
       useLocalPluginPath: "Use local plugin path",
       useLocalPluginPathInstead: "Use local plugin path instead? ({path})",
       useNpmPackageInstead: "Use npm package instead? ({spec})",
+      useDefault: "Use default",
     },
     model: {
       allProviders: "All providers",

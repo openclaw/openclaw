@@ -5,7 +5,7 @@ import type { PluginConfigUiHint } from "../plugins/types.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import type { WizardMultiSelectParams, WizardPrompter } from "./prompts.js";
 import { WizardSession } from "./session.js";
-import { setupPluginConfig } from "./setup.plugin-config.js";
+import { configurePluginConfig, setupPluginConfig } from "./setup.plugin-config.js";
 
 const loadPluginManifestRegistryCore = vi.fn();
 vi.mock("../plugins/plugin-metadata-snapshot.js", () => ({
@@ -131,12 +131,79 @@ describe("setupPluginConfig", () => {
       objectSchema({ webSearch: objectSchema({ mode: { enum: [1, "1", { mode: "second" }] } }) }),
     );
     const prompts = prompter();
-    vi.mocked(prompts.select).mockImplementation(async ({ options }) => options[2]!.value);
+    vi.mocked(prompts.select).mockImplementation(
+      async ({ options }) => options.find(({ label }) => label === '{"mode":"second"}')!.value,
+    );
     const result = await configure(pluginConfig(), prompts);
     expect(result.plugins?.entries?.fixture?.config).toEqual({
       webSearch: { mode: { mode: "second" } },
     });
     expect(result.plugins?.entries?.fixture?.config?.["webSearch.mode"]).toBeUndefined();
+  });
+
+  it("saves only answered questions when the rest are passed with Enter", async () => {
+    const mode = { enum: ["off", "auto"] };
+    const flag = { type: "boolean" };
+    manifest(
+      {
+        mode: {},
+        flag: {},
+        answered: {},
+        savedMode: {},
+        savedFlag: {},
+        requiredMode: {},
+        requiredFlag: {},
+        "nested.flag": {},
+        "linked.group.mode": {},
+        "partial.server.mode": {},
+        "unset.unmatched": {},
+      },
+      {
+        ...objectSchema({
+          mode,
+          flag,
+          answered: flag,
+          savedMode: mode,
+          savedFlag: flag,
+          requiredMode: mode,
+          requiredFlag: flag,
+          nested: objectSchema({ flag }),
+          unset: objectSchema({ unmatched: flag }),
+          partial: { ...objectSchema({ server: objectSchema({ mode }) }), required: ["server"] },
+          linked: {
+            ...objectSchema({ host: { type: "string" }, group: objectSchema({ mode }) }),
+            minProperties: 2,
+          },
+        }),
+        required: ["requiredMode", "requiredFlag", "nested"],
+      },
+    );
+    const prompts = prompter({
+      confirm: vi.fn(async ({ initialValue = true }) => initialValue),
+    });
+    vi.mocked(prompts.select).mockImplementation(async ({ message, options, initialValue }) => {
+      if (message === "unset.unmatched") {
+        return undefined;
+      }
+      const no = options.find(({ label }) => label === "No");
+      return message === "answered" && no ? no.value : (initialValue ?? options[0]!.value);
+    });
+    const saved = {
+      savedMode: "auto",
+      savedFlag: true,
+      nested: {},
+      partial: {},
+      linked: { host: "example" },
+    };
+    const result = await configurePluginConfig({ config: pluginConfig(saved), prompter: prompts });
+    expect(result.plugins?.entries?.fixture?.config).toStrictEqual({
+      ...saved,
+      answered: false,
+      requiredMode: "off",
+      requiredFlag: false,
+      partial: { server: { mode: "off" } },
+      linked: { host: "example", group: { mode: "off" } },
+    });
   });
 
   it.each([

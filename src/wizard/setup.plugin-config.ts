@@ -37,14 +37,33 @@ function getExistingPluginConfig(
   return (config.plugins?.entries?.[pluginId]?.config as Record<string, unknown>) ?? {};
 }
 
+const plainGroupKeywords = new Set([
+  "type",
+  "title",
+  "description",
+  "default",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "$schema",
+  "$defs",
+]);
+
 function resolvePluginField(
   fieldKey: string,
   existing: Record<string, unknown>,
   jsonSchema?: JsonSchemaObject,
-): { pathSegments: ConcreteConfigPathSegment[]; schemaProp?: JsonSchemaProperty } {
+): {
+  pathSegments: ConcreteConfigPathSegment[];
+  schemaProp?: JsonSchemaProperty;
+  required: boolean;
+} {
   const segments = parseConcreteConfigPathTokens(fieldKey);
   let value: unknown = existing;
   let cursor: unknown = jsonSchema;
+  let required = false;
+  let plain = true;
 
   const pathSegments = segments.map((segment) => {
     const schema =
@@ -60,6 +79,9 @@ function resolvePluginField(
         ? Reflect.get(value, String(resolved))
         : undefined;
     const properties = schema?.properties;
+    required ||=
+      Array.isArray(schema?.required) && schema.required.includes(segment) && (value ?? "") === "";
+    plain &&= Object.keys(schema ?? {}).every((keyword) => plainGroupKeywords.has(keyword));
     cursor =
       schema?.type === "array"
         ? schema.items
@@ -71,6 +93,7 @@ function resolvePluginField(
   return {
     pathSegments,
     schemaProp: cursor && typeof cursor === "object" ? (cursor as JsonSchemaProperty) : undefined,
+    required: required || !plain,
   };
 }
 
@@ -154,7 +177,11 @@ async function promptPluginFields(params: {
   let changed = false;
 
   for (const [key, hint] of Object.entries(plugin.uiHints)) {
-    const { pathSegments, schemaProp } = resolvePluginField(key, existing, plugin.jsonSchema);
+    const { pathSegments, schemaProp, required } = resolvePluginField(
+      key,
+      existing,
+      plugin.jsonSchema,
+    );
     const currentValue = getPath(existing, pathSegments.map(String));
     const hasValue = currentValue !== undefined && currentValue !== null && currentValue !== "";
 
@@ -178,28 +205,39 @@ async function promptPluginFields(params: {
     }
 
     let nextValue: unknown;
-    if (schemaProp?.enum && Array.isArray(schemaProp.enum)) {
-      const options = schemaProp.enum.map((configValue, index) => ({
+    const canLeaveUnset = !hasValue && !required;
+    const enumValues = Array.isArray(schemaProp?.enum) ? schemaProp.enum : undefined;
+    const choices =
+      enumValues ?? (canLeaveUnset && schemaProp?.type === "boolean" ? [true, false] : undefined);
+    if (choices) {
+      const options = choices.map((configValue, index) => ({
         value: String(index),
-        label: terminalText`${JSON.stringify(configValue) ?? String(configValue)}`,
+        label: enumValues
+          ? terminalText`${JSON.stringify(configValue) ?? String(configValue)}`
+          : configValue
+            ? "Yes"
+            : "No",
       }));
-      if (hasValue) {
+      if (hasValue || canLeaveUnset) {
         options.unshift({
           value: "__keep__",
-          label: t("wizard.plugins.currentValue", {
-            value: terminalText`${formatCurrentValue(currentValue)}`,
-          }),
+          label: hasValue
+            ? t("wizard.plugins.currentValue", {
+                value: terminalText`${formatCurrentValue(currentValue)}`,
+              })
+            : t("wizard.plugins.useDefault"),
         });
       }
       const selected = await prompter.select({
         message: `${label}${helpSuffix}`,
         options,
-        initialValue: hasValue ? "__keep__" : undefined,
+        initialValue: hasValue || canLeaveUnset ? "__keep__" : undefined,
+        searchable: !enumValues,
       });
-      if (selected === "__keep__") {
+      if (selected === "__keep__" || selected === undefined) {
         continue;
       }
-      nextValue = structuredClone(schemaProp.enum[Number(selected)]);
+      nextValue = structuredClone(choices[Number(selected)]);
     } else if (schemaProp?.type === "boolean") {
       nextValue = await prompter.confirm({
         message: `${label}${helpSuffix}`,
