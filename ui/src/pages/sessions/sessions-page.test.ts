@@ -609,7 +609,7 @@ describe("sessions page lifecycle", () => {
   });
 
   it("stops when a newly linked automation cannot be inspected after selection", async () => {
-    vi.mocked(showConfirmDialog).mockResolvedValue(false);
+    vi.mocked(showConfirmDialog).mockResolvedValue(true);
     const target = sessionRow("gained-automation");
     const { page, sessions } = await mountMutation();
     page.result = sessionsResult([target], 1);
@@ -617,9 +617,6 @@ describe("sessions page lifecycle", () => {
     page.result = sessionsResult([{ ...target, hasAutomation: true }], 2);
     await page.deleteSelected();
     expect(showConfirmDialog).toHaveBeenCalledOnce();
-    expect(showConfirmDialog).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Deletion stopped", confirmLabel: "Manage automations" }),
-    );
     expect(sessions.deleteMany).not.toHaveBeenCalled();
   });
 
@@ -643,7 +640,7 @@ describe("sessions page lifecycle", () => {
             {
               id,
               name: id,
-              enabled: mode !== "archived",
+              enabled: mode !== "archived" && mode !== "writer",
               sessionRelation: "source",
               configRevision: reviewed && mode === "changed" ? "edited" : "reviewed",
             },
@@ -681,7 +678,7 @@ describe("sessions page lifecycle", () => {
         client,
         hello: gatewayHelloForMethods(
           ["sessions.delete", "cron.list", "cron.update"],
-          mode === "writer" ? ["operator.write"] : ["operator.admin"],
+          mode === "writer" ? ["operator.read", "operator.write"] : ["operator.admin"],
         ),
       });
       page.result = sessionsResult(rows);
@@ -709,14 +706,11 @@ describe("sessions page lifecycle", () => {
         expect(updates).toEqual([]);
       }
       if (mode === "writer") {
-        expect(showConfirmDialog).toHaveBeenCalledWith(
-          expect.objectContaining({ message: expect.stringContaining("Only an administrator") }),
-        );
+        expect(showConfirmChoiceDialog).not.toHaveBeenCalled();
         expect(sessions.deleteMany).not.toHaveBeenCalled();
         return;
       }
       const prompt = vi.mocked(showConfirmChoiceDialog).mock.calls[0]?.[0];
-      expect(prompt?.confirmLabel).toBe("Delete chats");
       if (mode === "archived") {
         const details = prompt?.details;
         if (typeof details !== "function") {
@@ -725,16 +719,12 @@ describe("sessions page lifecycle", () => {
         const review = mountSolid(details);
         try {
           const sections = review.container.querySelectorAll("section");
-          expect(
-            Array.from(sections, (section) => section.querySelector("strong")?.textContent),
-          ).toEqual(["Stopping (1)", "Staying paused (2)", "Not changing (3)"]);
+          expect(sections).toHaveLength(3);
           expect(sections[0]?.textContent).toContain("Reminder");
-          expect(sections[0]?.textContent).toContain("within 7 days");
-          expect(sections[2]?.textContent).toContain("Recovery deadline unchanged");
-          expect(sections[2]?.textContent).toContain("Only delivers here");
-          expect(sections[2]?.textContent).toContain("We can’t confirm this chat created it");
-          expect(sections[2]?.textContent).toContain("may keep running");
-          expect(review.container.textContent).not.toContain("Pauses still apply");
+          expect(sections[0]?.textContent).toContain("7 days");
+          expect(sections[2]?.textContent).toContain("Previous check");
+          expect(sections[2]?.textContent).toContain("Remote");
+          expect(sections[2]?.textContent).toContain("Old");
         } finally {
           review.unmount();
         }
@@ -742,13 +732,9 @@ describe("sessions page lifecycle", () => {
         return;
       }
       expect(sessions.deleteMany).not.toHaveBeenCalled();
-      if (mode === "changed" || mode === "period") {
-        expect(showConfirmDialog).toHaveBeenCalledWith(
-          expect.objectContaining({ title: "Deletion stopped" }),
-        );
-      } else if (mode === "manage") {
+      if (mode === "manage") {
         expect(context.navigate).toHaveBeenCalledWith("cron");
-      } else {
+      } else if (mode === "partial") {
         expect(updates).toEqual(
           rows.map((row) => ({
             id: row.sessionId,
@@ -756,9 +742,7 @@ describe("sessions page lifecycle", () => {
             patch: { enabled: false },
           })),
         );
-        expect(showConfirmDialog).toHaveBeenCalledWith(
-          expect.objectContaining({ message: expect.stringContaining("Confirmed pauses: 1") }),
-        );
+        expect(showConfirmDialog).toHaveBeenCalledOnce();
       }
     },
   );

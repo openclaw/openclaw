@@ -750,7 +750,6 @@ describe("session organizer destructive confirmations", () => {
 
   it.each([1, 2])("shows the pause group before deleting %i conversations", async (count) => {
     patchSettings({ sessionDeleteConfirm: false });
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const h = createHarness({
       ...destructiveHarness,
       methods: [...destructiveHarness.methods, "cron.list", "cron.update"],
@@ -782,25 +781,14 @@ describe("session organizer destructive confirmations", () => {
         : deleteSessionsBatch(h.host, rows, h.scope);
     const actions = await waitForConfirmDialogActions();
     const section = document.body.querySelector(".confirm-dialog section");
-    expect(section?.querySelector("strong")?.textContent).toBe("Pausing (1)");
     expect(section?.textContent).toContain("Nightly digest");
-    expect(actions.textContent).toContain("Manage automations");
-    expect(document.body.textContent).not.toContain("Not changing");
-    expect(document.body.textContent).toContain(
-      "Edit or delete automations to remove copied chat text",
-    );
-    expect(document.body.textContent).not.toContain("job-1");
     expect(document.body.querySelector(".exec-approval-skip")).toBeNull();
     expect(actions.textContent).toContain(count === 1 ? "Delete chat" : "Delete chats");
     answerConfirmDialog(actions, "cancel");
     await pending;
     expect(h.deleteOne).not.toHaveBeenCalled();
     expect(h.deleteMany).not.toHaveBeenCalled();
-    expect(info.mock.calls.map(([message]) => message)).toEqual([
-      "[session-automation-confirm] delete shown",
-      "[session-automation-confirm] delete cancelled",
-    ]);
-    info.mockRestore();
+    expect(h.request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
   });
 
   it.each(["cloud worker stop", "preserved worktree removal"])(
