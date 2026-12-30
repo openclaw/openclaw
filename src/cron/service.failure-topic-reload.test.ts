@@ -421,6 +421,46 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
   }
 });
 
+it("keeps an inherited webhook URL when making the nested webhook mode explicit", async () => {
+  const { storePath } = await makeStorePath();
+  const url = "https://alerts.example.invalid/cron";
+  const cronConfig: CronConfig = {
+    failureAlert: { enabled: true, after: 1, mode: "webhook" },
+  };
+  const cron = new CronService(
+    cronTestDeps({
+      storePath,
+      cronConfig,
+      runIsolatedAgentJob: async () => ({ status: "error", error: "timeout" }),
+    }),
+  );
+  try {
+    await cron.start();
+    const job = await cron.add(
+      cronTestInput({
+        delivery: { mode: "webhook", to: url, failureDestination: { to: url } },
+      }),
+    );
+    const patch = { delivery: { failureDestination: { mode: "webhook" } } };
+    const preview = await assertValidCronUpdatePatch({
+      cfg: { cron: cronConfig },
+      defaultAgentId: cron.getDefaultAgentId(),
+      currentJob: job,
+      patch: structuredClone(patch),
+    });
+    expect(resolveCronOperatorExecutionRevision(preview)).toBeDefined();
+    const saved = await cron.update(job.id, structuredClone(patch));
+    expect(saved.delivery?.failureDestination?.to).toBe(url);
+    const stored = expectDefined(
+      (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      "persisted job",
+    );
+    expect(stored.delivery?.failureDestination?.to).toBe(url);
+  } finally {
+    cron.stop();
+  }
+});
+
 it("does not create report delivery when clearing an owned alert account", async () => {
   const { storePath } = await makeStorePath();
   const cronConfig = { failureAlert: { enabled: true, channel: "telegram" } };

@@ -523,8 +523,10 @@ export function retargetFailureDelivery(
     destination &&
     destination.to
   ) {
+    // Compare selected transports before duplicate-webhook suppression can hide an inherited webhook.
     const resolveMode = (job: CronStoredJob) =>
-      resolveFailureAlert(state, { ...asAnnouncement(job), failureAlert: {} })?.mode;
+      resolveFailureAlert(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
+        ?.mode;
     const before = previous.delivery.failureDestination.mode ?? resolveMode(previous);
     const after = destination.mode ?? resolveMode(next);
     if (before !== after) {
