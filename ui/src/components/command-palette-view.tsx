@@ -218,7 +218,7 @@ function PaletteSearch(props: {
       current().remoteSearchOffline ? t("palette.searchOffline") : null,
       skillSearchFailed() ? t("palette.skillSearchFailed") : null,
       pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
-      automationSearchFailed() && !current().sessionSearchFailed ? t("palette.searchFailed") : null,
+      automationSearchFailed() ? t("palette.automationSearchFailed") : null,
       current().sessionSearchFailed
         ? t("palette.searchFailed")
         : current().sessionSearchPartial

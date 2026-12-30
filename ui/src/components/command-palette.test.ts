@@ -148,7 +148,7 @@ describe("CommandPalette search", () => {
 
     await searchPalette(palette, "Nightly invoices");
     expect(query(".cmd-palette__source-error")?.textContent).toContain(
-      "Edit your search to try again.",
+      "Couldn’t search automations. Edit your search to try again.",
     );
     expect(palette.textContent).not.toContain("No results match your search.");
     setInputValue(paletteInput(palette), "Nightly invoice");
@@ -156,6 +156,18 @@ describe("CommandPalette search", () => {
     expect(findPaletteOption(palette, "Nightly invoices")).toBeDefined();
     expect(query(".cmd-palette__source-error")).toBeNull();
     expect(reads).toBe(2);
+  });
+
+  it("keeps the automation notice when sessions also fail", async () => {
+    const { palette } = await mountSearch({
+      methods: ["cron.list", "sessions.search"],
+      request: async () => {
+        throw new Error("unavailable");
+      },
+    });
+    await searchPalette(palette, "Nightly invoices");
+    expect(palette.textContent).toContain("Couldn’t search automations.");
+    expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
   });
 
   it("lazily searches compact automation names once per connection", async () => {
