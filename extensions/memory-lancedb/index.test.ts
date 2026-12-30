@@ -2159,7 +2159,7 @@ describe("memory plugin e2e", () => {
       ]);
     });
 
-    test("finds another copy of the text however far its vector is", async () => {
+    test("finds another copy of the text however far its vector is and ignores a row without text", async () => {
       const { replace, store } = setupRealStore();
       const { id } = (await store.execute("store", { text: "I drink tea" })).details;
       const db = new MemoryDB(getDbPath(), 3);
@@ -2169,8 +2169,14 @@ describe("memory plugin e2e", () => {
         await db.store("main", { ...memory, text: `Office ${index}`, vector: [1, 0, 0] });
       }
       const copy = await db.store("main", { ...memory, text: `${office}\r\n`, vector: [0, 0, 1] });
-      const farDuplicate = await replace.execute("far", { text: office, memoryId: id });
-      expect(farDuplicate.details).toMatchObject({ action: "conflict", existingId: copy.id, id });
+      await db.store("main", { ...memory, text: null as never, vector: [0, 1, 0] });
+      await expect(replace.execute("far", { text: office, memoryId: id })).resolves.toMatchObject({
+        details: { action: "conflict", existingId: copy.id, id },
+      });
+      await expect(
+        replace.execute("next to a row without text", { text: "I drink coffee", memoryId: id }),
+      ).resolves.toMatchObject({ details: { action: "replaced", id } });
+      expect(await db.list("main")).toHaveLength(9);
     });
   });
 

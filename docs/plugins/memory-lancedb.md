@@ -279,7 +279,8 @@ Agents get three tools from the active memory plugin:
 A fourth tool, `memory_replace`, is off by default. It corrects one memory by
 `memoryId` in a single write. If the new text can't be saved, the old memory
 stays. It keeps the ID and creation time, and any importance or category you
-leave out. The replaced text is not kept.
+leave out. Only the current row changes: older versions of the LanceDB table can
+still hold the old text, so do not use it to remove sensitive text.
 
 To turn it on:
 
@@ -299,6 +300,13 @@ The change applies without a restart, unless `gateway.reload.mode` is `"off"`. T
 tool then follows the normal [tool policy](/gateway/config-tools/tool-policy). An
 agent that is denied `memory_forget` can still overwrite memories with it, so
 deny `memory_replace` for that agent too.
+
+Remove the setting before you go back to a plugin version without it. Those
+versions reject the key, even when it is `false`:
+
+```bash
+openclaw config unset plugins.entries.memory-lancedb.config.allowReplace
+```
 
 ## Storage
 

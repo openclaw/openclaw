@@ -35,6 +35,7 @@ type MemoryListEntry = Omit<MemoryEntry, "vector">;
 
 type MemoryListOptions = {
   orderByCreatedAt?: boolean;
+  withText?: boolean;
 };
 
 export type MemorySearchResult = {
@@ -268,7 +269,8 @@ export class MemoryDB {
       columns: [...MEMORY_QUERY_COLUMNS],
       limit: options.orderByCreatedAt ? undefined : limit,
     });
-    const entries = rows.map((row) => ({
+    const listed = options.withText ? rows.filter((row) => typeof row.text === "string") : rows;
+    const entries = listed.map((row) => ({
       id: row.id as string,
       text: row.text as string,
       importance: row.importance as number,

@@ -484,7 +484,7 @@ export default definePluginEntry({
           if (!memoryId) {
             return missing();
           }
-          const memories = await db.list(agentId);
+          const memories = await db.list(agentId, undefined, { withText: true });
           const previous = memories.find(({ id }) => id === memoryId);
           if (!previous) {
             return missing();
