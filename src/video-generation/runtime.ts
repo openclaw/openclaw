@@ -413,7 +413,9 @@ async function runVideoGeneration(
         if (!Array.isArray(result.videos) || result.videos.length === 0) {
           throw new Error("Video generation provider returned no videos.");
         }
-        const videos = result.videos.map((video, index) => {
+        const videos = result.videos.map((asset, index) => {
+          const url = asset.url?.trim();
+          const video = url === asset.url ? asset : { ...asset, url };
           if (video.url && !isHostedVideoUrl(video.url)) {
             if (!video.buffer?.byteLength) {
               throw new Error(

@@ -236,6 +236,14 @@ it("falls back when a provider returns an unresolvable relative video reference"
   expectSkipped(result, "relative", /invalid hosted URL at index 0/);
 });
 
+it("normalizes surrounding whitespace without rewriting a signed hosted URL", async () => {
+  const url = "https://example.com/video.mp4?signature=a%2Bb&key=A%20B";
+  providers = [assetProvider("signed", [{ url: `  ${url}  `, mimeType: "video/mp4" }])];
+  const result = await runGenerateVideo();
+  expect(result.provider).toBe("signed");
+  expect(result.videos[0]?.url).toBe(url);
+});
+
 it("keeps usable video bytes without an invalid fallback URL", async () => {
   const video = { buffer: Buffer.from("mp4-bytes"), mimeType: "video/mp4" };
   providers = [assetProvider("bytes", [{ ...video, url: "unfinished.mp4" }])];
