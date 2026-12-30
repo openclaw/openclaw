@@ -121,6 +121,32 @@ describe("video generation invocation QA", () => {
     ]);
   });
 
+  it("saves only the fallback video when the primary returns an unfinished reference", async () => {
+    const root = tempDirs.make("openclaw-qa-video-fallback-");
+    const primary = provider("qa-primary", "primary-v1", {
+      generateVideo: async () => ({
+        videos: [video("unfinished.mp4", { url: "unfinished.mp4" })],
+      }),
+    });
+    const fallback = provider("qa-fallback", "fallback-v1", {
+      generateVideo: async () => ({ videos: [video("clip.mp4", { buffer: mp4 })] }),
+    });
+    const details = await generate(
+      root,
+      createConfig("qa-primary/primary-v1", ["qa-fallback/fallback-v1"]),
+      [primary, fallback],
+      { prompt: "Generate a short QA clip." },
+    );
+    expect(details).toMatchObject({
+      provider: "qa-fallback",
+      count: 1,
+      attempts: [{ provider: "qa-primary", error: expect.stringContaining("invalid hosted URL") }],
+    });
+    const saved = savedVideoPath(details, 0, 1);
+    expect(details.attachments).toEqual([expect.objectContaining({ type: "video", path: saved })]);
+    await expect(fs.readFile(saved)).resolves.toEqual(mp4);
+  });
+
   it("preserves provider order through managed storage and URL fallback", async () => {
     const root = tempDirs.make("openclaw-qa-video-output-order-");
     const oversizedVideo = Buffer.concat([mp4, Buffer.from([0x00])]);

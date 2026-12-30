@@ -1228,53 +1228,6 @@ describe("scheduleRestartSentinelWake", () => {
     expect(mocks.sendDurableMessageBatchCore).not.toHaveBeenCalled();
   });
 
-  function enqueueHostedVideo(url: string) {
-    return enqueueGeneratedMedia({
-      messageId: "video:hosted:agent-loop",
-      route: { channel: "webchat", to: "agent:main:main", chatType: "direct" },
-      expectedMediaUrls: [url],
-      expectedMediaAttachments: { [url]: { type: "video", url, mimeType: "video/mp4" } },
-    });
-  }
-
-  it("keeps hosted video URLs remote during transcript delivery", async () => {
-    const url = "https://example.com/video.mp4?signature=a%2Bb";
-    await deliverGeneratedMedia(await enqueueHostedVideo(url));
-    expect(mocks.createManagedOutgoingMediaBlocks).toHaveBeenCalledWith(
-      expect.objectContaining({ items: [{ url, mimeType: "video/mp4", trustedLocal: false }] }),
-    );
-  });
-
-  it("drains a queued inline video and reuses its prepared block on retry", async () => {
-    const url = "data:video/mp4;base64,AAAAFGZ0eXBpc29tAAAAAGlzb20=";
-    const entry = await enqueueHostedVideo(url);
-    mocks.attachManagedOutgoingMediaToMessage.mockRejectedValueOnce(new Error("retry append"));
-    await expect(deliverGeneratedMedia(entry)).rejects.toThrow("retry append");
-    await deliverGeneratedMedia(await mocks.loadPendingSessionDelivery(entry.id, queueContext));
-    expect(mocks.createManagedOutgoingMediaBlocks).toHaveBeenCalledTimes(1);
-    expect(mocks.createManagedOutgoingMediaBlocks).toHaveBeenCalledWith(
-      expect.objectContaining({ items: [{ url, mimeType: "video/mp4", trustedLocal: false }] }),
-    );
-    const appends = mocks.appendAssistantMessageToSessionTranscript.mock.calls.map(([params]) => [
-      params.idempotencyKey,
-      params.displayContent,
-    ]);
-    expect(appends).toHaveLength(2);
-    expect(appends[1]).toEqual(appends[0]);
-  });
-
-  it("settles invalid hosted video references before preparing media", async () => {
-    const entry = await enqueueHostedVideo("unfinished.mp4");
-    await expect(deliverGeneratedMedia(entry)).rejects.toThrow("expected a hosted URL");
-    expect(mocks.markSessionDeliverySettlement).toHaveBeenCalledWith(
-      expect.objectContaining({ id: entry.id }),
-      "moved-to-failed",
-      expectQueueContext(),
-    );
-    expect(mocks.createManagedOutgoingMediaBlocks).not.toHaveBeenCalled();
-    expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
-  });
-
   it("persists internal generated media in the owning transcript without another turn", async () => {
     const attachment = {
       type: "audio" as const,

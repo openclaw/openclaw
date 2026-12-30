@@ -33,7 +33,7 @@ import {
   type QueuedSessionDelivery,
 } from "../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { canShareVideoUrl, isHostedVideoUrl } from "../media-generation/video-url.js";
+import { canShareVideoUrl } from "../media-generation/video-url.js";
 import { getMediaDir } from "../media/store.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
@@ -119,19 +119,6 @@ async function persistQueuedGeneratedMedia(params: {
     let blocks = preparedMediaBlocks[mediaUrl];
     if (!blocks) {
       const attachment = entry.expectedMediaAttachments?.[mediaUrl];
-      const remoteVideo =
-        !entry.reviewedTaskId &&
-        attachment?.type === "video" &&
-        !attachment.path &&
-        Boolean(attachment.url);
-      const source = mediaUrl.trim();
-      if (remoteVideo && !source.startsWith("data:") && !isHostedVideoUrl(source)) {
-        return await deadLetterSessionDelivery(
-          entry,
-          "Generated media expected a hosted URL",
-          params.queueContext,
-        );
-      }
       blocks = await createManagedOutgoingMediaBlocks({
         sessionKey: params.canonicalKey,
         agentId: params.agentId,
@@ -140,7 +127,7 @@ async function persistQueuedGeneratedMedia(params: {
             url: mediaUrl,
             ...(attachment?.name ? { filename: attachment.name } : {}),
             ...(attachment?.mimeType ? { mimeType: attachment.mimeType } : {}),
-            trustedLocal: !remoteVideo,
+            trustedLocal: true,
             ...(attachment?.durationMs !== undefined ? { durationMs: attachment.durationMs } : {}),
             ...(attachment?.width !== undefined ? { width: attachment.width } : {}),
             ...(attachment?.height !== undefined ? { height: attachment.height } : {}),
