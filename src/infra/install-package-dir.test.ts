@@ -333,7 +333,7 @@ describe("installPackageDir", () => {
   it
     .skipIf(process.platform === "win32")
     .each(
-      ["packed-refs", "refs/heads/fixture"].flatMap((ref) =>
+      ["packed-refs", "refs/heads/fixture", "shallow"].flatMap((ref) =>
         ["target", "external", "unresolved", "common"].map((location) => ({ ref, location })),
       ),
     )("checks linked $ref without publishing ($location)", async ({ ref, location }) => {
@@ -374,6 +374,37 @@ describe("installPackageDir", () => {
     }
     await expectText(targetDir, "old");
   });
+
+  it.skipIf(process.platform === "win32").each(["external", "target", "nested"])(
+    "checks a linked refs directory without publishing (%s)",
+    async (location) => {
+      const { fixtureRoot, sourceDir, targetDir, installBaseDir } =
+        await createFixture("ref-directory");
+      const gitDir = path.join(sourceDir, ".git");
+      await fs.mkdir(path.join(gitDir, "refs"), { recursive: true });
+      await fs.mkdir(path.join(gitDir, "objects"));
+      const namespace = path.join(location === "target" ? targetDir : fixtureRoot, "heads");
+      await fs.mkdir(namespace);
+      await fs.symlink(namespace, path.join(gitDir, "refs", "heads"));
+      const file = path.join(namespace, "fixture");
+      if (location === "nested") {
+        await fs.symlink(path.join(targetDir, "marker.txt"), file);
+      } else {
+        await fs.writeFile(file, "old");
+      }
+      const overlap = describeInstallSourceOverlap({
+        sourceOrigins: [{ originPath: sourceDir, originGitDir: gitDir }],
+        targetDir,
+        stageParentDir: installBaseDir,
+      });
+      if (location === "external") {
+        expect(overlap).toBeUndefined();
+      } else {
+        expect(overlap).toContain("overlaps the install directory");
+      }
+      expect(await fs.readFile(file, "utf8")).toBe("old");
+    },
+  );
 
   it.each(["target", "nested"])("protects a Git origin at the %s directory", async (location) => {
     const { installBaseDir, sourceDir, targetDir } = await createFixture("case");

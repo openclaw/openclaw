@@ -131,43 +131,58 @@ function checkGitSourceOverlap(
   if (inside(source)) {
     return true;
   }
-  // Shared objects and both packed and loose refs may live outside the checkout.
-  // Preserve POSIX filename bytes. Never descend through a linked directory.
+  // Preserve POSIX bytes while checking ref storage. Match the strict directory
+  // walker's bounds; inspect a linked namespace only after checking its path.
   const usesTargetStorage = (dir: string): boolean | "unresolved-refs" => {
-    const checkLink = (entry: string): boolean | "unresolved-refs" => {
-      if (inside(entry)) {
-        return true;
-      }
-      return fsSync.statSync(native(entry)).isFile() ? false : "unresolved-refs";
-    };
     try {
-      const packed = path.join(dir, "packed-refs");
-      if (fsSync.lstatSync(native(packed), { throwIfNoEntry: false })?.isSymbolicLink()) {
-        const result = checkLink(packed);
-        if (result) {
-          return result;
+      for (const name of ["packed-refs", "shallow"]) {
+        const file = path.join(dir, name);
+        if (fsSync.lstatSync(native(file), { throwIfNoEntry: false })?.isSymbolicLink()) {
+          if (inside(file)) {
+            return true;
+          }
+          if (!fsSync.statSync(native(file)).isFile()) {
+            return "unresolved-refs";
+          }
         }
       }
       const refs = path.join(dir, "refs");
-      const rootStat = fsSync.lstatSync(native(refs), { throwIfNoEntry: false });
-      if (rootStat?.isSymbolicLink()) {
-        return inside(refs) ? true : "unresolved-refs";
-      }
-      const pending = rootStat?.isDirectory() ? [refs] : [];
-      for (let parent = pending.pop(); parent; parent = pending.pop()) {
-        const entries = fsSync.readdirSync(native(parent), {
-          withFileTypes: true,
-          encoding: "buffer",
-        });
-        for (const entry of entries) {
-          if (entry.isDirectory()) {
-            pending.push(path.join(parent, entry.name.toString(encoding)));
-          } else if (entry.isSymbolicLink()) {
-            const result = checkLink(path.join(parent, entry.name.toString(encoding)));
-            if (result) {
-              return result;
+      const pending = fsSync.lstatSync(native(refs), { throwIfNoEntry: false })
+        ? [{ entry: refs, depth: 0 }]
+        : [];
+      const visited = new Set<string>();
+      let remaining = 100_000;
+      for (let next = pending.pop(); next; next = pending.pop()) {
+        if (next.depth > 64) {
+          return "unresolved-refs";
+        }
+        if (inside(next.entry)) {
+          return true;
+        }
+        const resolved = real(next.entry);
+        if (visited.has(resolved)) {
+          continue;
+        }
+        visited.add(resolved);
+        const stat = fsSync.statSync(native(resolved));
+        if (stat.isFile()) {
+          continue;
+        }
+        if (!stat.isDirectory()) {
+          return "unresolved-refs";
+        }
+        const directory = fsSync.opendirSync(native(resolved), { encoding });
+        try {
+          for (let child = directory.readSync(); child; child = directory.readSync()) {
+            if (--remaining < 0) {
+              return "unresolved-refs";
+            }
+            if (child.isDirectory() || child.isSymbolicLink()) {
+              pending.push({ entry: path.join(resolved, child.name), depth: next.depth + 1 });
             }
           }
+        } finally {
+          directory.closeSync();
         }
       }
     } catch {
@@ -261,7 +276,7 @@ export function describeInstallSourceOverlap(params: {
   for (const { originPath, originGitDir } of params.sourceOrigins ?? []) {
     const overlap = checkGitSourceOverlap(originPath, targetDir, originGitDir);
     if (overlap === "unresolved-refs") {
-      return "Cannot verify Git ref storage. Check the checkout’s packed-refs and loose ref links before retrying.";
+      return "Cannot verify Git ref storage. Check the checkout’s packed-refs, loose refs and shallow file before retrying.";
     }
     if (overlap) {
       return `source ${originPath.toString()} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
