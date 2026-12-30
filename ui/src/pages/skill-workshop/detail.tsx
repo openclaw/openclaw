@@ -445,7 +445,7 @@ function FileContent(props: { reads: WorkshopReads }) {
                 <MarkdownHtml
                   class="sw-markdown chat-text"
                   markdown={viewer().result.content}
-                  options={{ mode: "document", diagramPanning: true }}
+                  options={{ mode: "document" }}
                 />
               ) : (
                 <pre class="sw-file">{viewer().result.content}</pre>

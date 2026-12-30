@@ -294,30 +294,42 @@ suite.define(() => {
     );
   });
 
-  it("keeps the group composer width as the first message arrives", async () => {
-    const widths: number[] = [];
-    for (const historyMessages of [[], history]) {
+  it.each([undefined, "120px"])(
+    "keeps the group composer width as history arrives with a saved width of %s",
+    async (saved) => {
       await suite.withPage(
         { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
         async ({ page }) => {
-          await installMockGateway(page, {
+          if (saved) {
+            await page.addInitScript(
+              ([key, width]) =>
+                localStorage.setItem(key!, JSON.stringify({ chatMessageMaxWidth: width })),
+              [controlUiBundledSettingsStorageKey(suite.server.baseUrl), saved],
+            );
+          }
+          const gateway = await installMockGateway(page, {
             sessionKey,
             sessions: [{ key: sessionKey, label: "Main", kind: "group", updatedAt: 1 }],
-            historyMessages,
+            historyMessages: history,
+            deferredMethods: ["chat.startup"],
           });
           await page.goto(`${suite.server.baseUrl}chat`);
-          if (historyMessages.length) {
-            await page.locator(".chat-group.assistant .chat-text").first().waitFor();
-            await waitForChatScrollIdle(page);
-          }
-          await page.locator(".agent-chat__input").waitFor();
-          await waitForLayoutSettled(page, ".agent-chat__input");
-          widths.push((await page.locator(".agent-chat__input").boundingBox())!.width);
+          const composer = async () => {
+            await waitForLayoutSettled(page, ".agent-chat__composer-shell");
+            return (await page.locator(".agent-chat__composer-shell").boundingBox())!.width;
+          };
+          await page.locator(".chat-footer[data-avatar-gutter] .agent-chat__input").waitFor();
+          const before = await composer();
+          expect(await page.locator(".chat-thread .chat-text").count()).toBe(0);
+          await gateway.resolveDeferred("chat.startup");
+          await page.locator(".chat-group.assistant .chat-text").first().waitFor({
+            state: "attached",
+          });
+          expect(Math.abs((await composer()) - before)).toBeLessThanOrEqual(2);
         },
       );
-    }
-    expect(Math.abs(widths[0]! - widths[1]!)).toBeLessThanOrEqual(2);
-  });
+    },
+  );
 
   it("gives a linked diagram a scroll stop only while it overflows", async () => {
     await suite.withPage(

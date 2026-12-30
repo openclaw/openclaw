@@ -35,7 +35,7 @@ export function VersionContent(props: { content: string; current: string | undef
           <MarkdownHtml
             class="sw-markdown chat-text"
             markdown={splitFrontmatter(props.content).body}
-            options={{ mode: "document", diagramPanning: true }}
+            options={{ mode: "document" }}
           />
         </div>
       )}
@@ -67,7 +67,7 @@ export function Diff(props: {
             markdown={
               splitFrontmatter(props.fallbackSide === "after" ? props.after : props.before).body
             }
-            options={{ mode: "document", diagramPanning: true }}
+            options={{ mode: "document" }}
           />
         </div>
       }

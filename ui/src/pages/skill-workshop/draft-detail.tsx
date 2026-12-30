@@ -195,7 +195,7 @@ export function DraftContent(props: { reads: WorkshopReads }) {
                         ? splitFrontmatter(viewer().result.content).body
                         : viewer().result.content
                     }
-                    options={{ mode: "document", diagramPanning: true }}
+                    options={{ mode: "document" }}
                   />
                 </div>
               ) : (
