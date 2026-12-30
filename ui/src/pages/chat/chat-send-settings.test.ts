@@ -22,6 +22,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import "./chat-outbox-readiness.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -175,7 +176,7 @@ it("sends without waiting for the background roster", async () => {
     expect(getPendingChatPickerPatch(host, host.sessionKey)).toBeUndefined();
     await handleSendChat(host);
     expect(host.request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
-    expectRpc(host.request, "chat.send", expect.objectContaining({ message }));
+    expectRpc(host.request, "chat.send", expect.objectContaining({ message }), false);
   } finally {
     roster.resolve(createSessionsListResult());
     await refresh;
@@ -215,6 +216,7 @@ it.each(["success", "failure"] as const)(
           host.request,
           "chat.send",
           expect.objectContaining({ message: "use my confirmed model" }),
+          false,
         ),
       );
       expect(getPendingChatPickerPatch(host, host.sessionKey)).toBeUndefined();

@@ -361,20 +361,20 @@ export function resolveSqliteTargetFromSessionStorePath(
   return resolveCustomStoreSqlitePath({ unsuffixedPath: unsuffixedTarget.path, options });
 }
 
+export function listOwnedSqliteTargets(candidates: readonly string[]) {
+  return candidates.flatMap((candidate) => {
+    const agentId = resolveDatabaseOwner(candidate);
+    return agentId ? [{ path: candidate, agentId }] : [];
+  });
+}
+
 export function listDurableSqliteTargetOwnersForSessionStorePath(storePath: string): string[] {
-  const owners = new Set<string>();
-  for (const candidatePath of listSqliteTargetCandidatePathsForSessionStorePath(storePath)) {
-    const owner = resolveDatabaseOwner(candidatePath);
-    if (owner) {
-      owners.add(owner);
-    }
-  }
-  return [...owners];
+  const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
+  const targets = listOwnedSqliteTargets(candidates);
+  return [...new Set(targets.map((target) => target.agentId))];
 }
 
 export function listDurableSqliteTargetPathsForSessionStorePath(storePath: string): string[] {
-  const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
-  return candidates.filter(
-    (candidatePath, index) => index === 0 || resolveDatabaseOwner(candidatePath) !== undefined,
-  );
+  const [primary, ...siblings] = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
+  return [primary!, ...listOwnedSqliteTargets(siblings).map((target) => target.path)];
 }

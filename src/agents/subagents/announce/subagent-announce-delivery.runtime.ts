@@ -26,6 +26,7 @@ import type { SessionControllerInput } from "../../../sessions/session-controlle
 import { resolveActiveSessionRunId } from "../../../sessions/session-controller.queries.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
+import type { PreparedAnnounceRequester } from "./subagent-announce-dispatch.js";
 import { resolveRequesterStoreKey } from "./subagent-requester-store-key.js";
 
 type RequesterSessionEntryResult = {
@@ -98,6 +99,7 @@ function resolveRequesterSessionEntryScope(
 export async function loadRequesterSessionEntry(
   requesterSessionKey: string,
   explicitAgentId?: string,
+  prepared?: PreparedAnnounceRequester,
 ): Promise<RequesterSessionEntryResult> {
   const { storageKey, ...resolved } = resolveRequesterSessionEntryScope(
     requesterSessionKey,
@@ -105,6 +107,9 @@ export async function loadRequesterSessionEntry(
   );
   if (!resolved.agentId) {
     return { ...resolved, entry: undefined };
+  }
+  if (prepared) {
+    return { ...resolved, storePath: prepared.binding.storePath, entry: prepared.entry };
   }
   const scope = {
     storePath: resolved.storePath,

@@ -304,6 +304,63 @@ describe("channelsHandlers channels.logout", () => {
     },
   );
 
+  it("lets an account refused at logout start once it is configured", async () => {
+    let accountIds = ["default-account"];
+    const startAccount = vi.fn(
+      async ({ abortSignal }: { accountId: string; abortSignal: AbortSignal }) =>
+        waitForAbortSignal(abortSignal),
+    );
+    const plugin = {
+      ...createChannelTestPluginBase({
+        id: "whatsapp",
+        config: {
+          listAccountIds: () => accountIds,
+          resolveAccount: (_cfg, accountId) => ({ accountId, enabled: true, configured: true }),
+          isConfigured: () => true,
+        },
+      }),
+      gateway: {
+        startAccount,
+        logoutAccount: vi.fn(async () => ({ cleared: false })),
+      },
+    };
+    const registry = createTestRegistry([{ pluginId: "whatsapp", plugin, source: "test" }]);
+    setActivePluginRegistry(registry);
+    mocks.getChannelPlugin.mockImplementation(getRegisteredChannelPlugin);
+    mocks.getRuntimeConfig.mockReturnValue({ channels: { whatsapp: {} } });
+    const manager = createManager(() => registry);
+    const reload = () =>
+      manager.startChannel("whatsapp", undefined, {
+        reason: "config-reload",
+        preserveManualStop: true,
+      });
+    const options = createOptions(
+      { channel: "whatsapp", accountId: "unlisted" },
+      {
+        isConfigReloadSettled: () => true,
+        stopChannel: manager.stopChannel,
+        markChannelLoggedOut: manager.markChannelLoggedOut,
+      },
+    );
+    try {
+      await reload();
+      await invoke("logout", options);
+      expectReply(options.respond, { channel: "whatsapp", accountId: "unlisted", cleared: false });
+
+      await reload();
+      accountIds = ["default-account", "unlisted"];
+      await reload();
+      expect(startAccount.mock.calls.map(([ctx]) => ctx.accountId)).toEqual([
+        "default-account",
+        "unlisted",
+      ]);
+    } finally {
+      await manager.stopChannel("whatsapp");
+      resetPluginRuntimeStateForTest();
+      resetGatewayWorkAdmission();
+    }
+  });
+
   it("passes the active runtime config to channel plugins", async () => {
     const runtimeConfig = { channels: { whatsapp: { token: "runtime-token" } } };
     const logoutAccount = vi.fn(async ({ cfg }: { cfg: typeof runtimeConfig }) => {

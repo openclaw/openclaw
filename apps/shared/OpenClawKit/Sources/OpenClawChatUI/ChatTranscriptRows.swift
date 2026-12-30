@@ -193,6 +193,10 @@ enum ChatTranscriptRow: Hashable, Identifiable {
             return
         }
 
+        #if os(iOS)
+        if ChatTaskNotice.waiting(in: message) == false, message.subagentCompletions == nil { return nil }
+        #endif
+
         if role == "user", message.provenance?.kind == "internal_system" {
             let kind: SystemNoticeKind
             let body: String

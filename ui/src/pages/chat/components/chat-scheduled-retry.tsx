@@ -55,9 +55,9 @@ export function createChatPaneRetryTimer(
       props.selectedSession?.modelProvider,
       props.selectedSession?.model,
       props.selectedSession?.agentRuntime?.id,
-      props.selectedSession?.status,
       props.selectedSession?.abortedLastRun === true,
       props.runError?.kind,
+      // Terminal row publication can follow the error; runActive tracks new work.
       props.runActive,
       props.sending,
       chatFailureRunId(props.runError, props.selectedSession),
@@ -67,17 +67,46 @@ export function createChatPaneRetryTimer(
     previous.length === next.length &&
     previous.every((value, index) => Object.is(value, next[index]));
   const lifetime = createMemo(readLifetime, { equals: sameLifetime });
+  const isExpectedResult = (
+    scheduled: {
+      runId: string;
+      lastRunId: string | undefined;
+      lastStatus: NonNullable<ReturnType<typeof selectedChatSessionRow>>["status"];
+    },
+    result: ReturnType<typeof selectedChatSessionRow>,
+  ) =>
+    (result?.status !== "done" ||
+      (Boolean(result.lastRunId) &&
+        result.lastRunId !== scheduled.runId &&
+        result.lastRunId === scheduled.lastRunId &&
+        scheduled.lastStatus === "done")) &&
+    (!result?.lastRunId ||
+      result.lastRunId === scheduled.runId ||
+      result.lastRunId === scheduled.lastRunId);
   const [armed, setArmed] = createSignal<
     | {
         runId: string;
         resetAt: number;
         lifetime: readonly unknown[];
+        lastRunId: string | undefined;
+        lastStatus: NonNullable<ReturnType<typeof selectedChatSessionRow>>["status"];
         retry: () => void;
       }
     | undefined
-  >(() => {
-    lifetime();
-    return undefined;
+  >((previous) => {
+    const currentLifetime = lifetime();
+    const result = read()?.selectedSession;
+    if (
+      !previous ||
+      !sameLifetime(previous.lifetime, currentLifetime) ||
+      !isExpectedResult(previous, result)
+    ) {
+      return undefined;
+    }
+    // Accept this failure's late row without forgetting which result was observed.
+    return previous.lastRunId === result?.lastRunId && previous.lastStatus === result?.status
+      ? previous
+      : { ...previous, lastRunId: result?.lastRunId, lastStatus: result?.status };
   });
   const cancel = () => {
     if (state) {
@@ -92,7 +121,10 @@ export function createChatPaneRetryTimer(
       if (!scheduled) {
         return;
       }
-      if (!sameLifetime(scheduled.lifetime, readLifetime())) {
+      if (
+        !sameLifetime(scheduled.lifetime, readLifetime()) ||
+        !isExpectedResult(scheduled, read()?.selectedSession)
+      ) {
         cancel();
         return;
       }
@@ -124,6 +156,14 @@ export function createChatPaneRetryTimer(
       !props.sending &&
       !props.modelSwitching &&
       chatFailureRunId(props.runError, props.selectedSession) === runId &&
+      isExpectedResult(
+        {
+          runId,
+          lastRunId: props.selectedSession?.lastRunId,
+          lastStatus: props.selectedSession?.status,
+        },
+        props.selectedSession,
+      ) &&
       resetAt > Date.now()
     ) {
       const snapshot = readLifetime();
@@ -136,7 +176,14 @@ export function createChatPaneRetryTimer(
           state.autoRetryRunId = undefined;
         }
         if (!skip) {
-          setArmed({ runId, resetAt, lifetime: snapshot, retry });
+          setArmed({
+            runId,
+            resetAt,
+            lifetime: snapshot,
+            lastRunId: props.selectedSession?.lastRunId,
+            lastStatus: props.selectedSession?.status,
+            retry,
+          });
         }
       };
     }

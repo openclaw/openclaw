@@ -157,11 +157,10 @@ function createResponsesTransportExecutor(config: {
           model,
           persistent ? "sse" : responsesOptions?.transport,
         );
-        const encodeBody = prepareModelRequestBody(
-          websocketMode ? undefined : options,
-          undefined,
-          "service_tier",
-        );
+        // Preparing an encoder defers final policy to HTTP. A socket needs it
+        // at payload time, so only bind its HTTP encoder if recovery uses it.
+        const prepareHttpBody = () => prepareModelRequestBody(options, undefined, "service_tier");
+        const encodeBody = websocketMode ? undefined : prepareHttpBody();
         const turnState = resolveProviderTransportTurnState(model, {
           sessionId: options?.sessionId,
           turnId: randomUUID(),
@@ -341,6 +340,7 @@ function createResponsesTransportExecutor(config: {
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
           missingDeadline: responsesOptions?.missingCompactedDeadline,
+          cachePrewarm: responsesOptions?.cachePrewarm,
           messages: context.messages,
         });
         if (
@@ -436,7 +436,7 @@ function createResponsesTransportExecutor(config: {
             model,
             encodeBody: encodeCompactedBody
               ? (payload) => encodeCompactedBody(projectJsonValue(payload, "", new Map()))
-              : encodeBody,
+              : (encodeBody ?? prepareHttpBody()),
             observePrompt,
             initialAttemptKind,
             initialTierCeiling,

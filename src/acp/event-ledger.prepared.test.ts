@@ -62,19 +62,12 @@ function workerFixture(options: { path: string }) {
   };
   return { db: requireNativeSqliteDatabase(database.db), context };
 }
-async function fixture(
-  dir: string,
-  { warm = 0 }: { warm?: number } = {},
-  session = defaultSession,
-) {
+async function fixture(dir: string, session = defaultSession) {
   const options = { path: path.join(dir, "state.sqlite") };
   const ledger = createSqliteAcpEventLedger(options);
   const record = (text: string, runId?: string) =>
     ledger.recordUpdate({ ...session, runId, update: update(text) });
   await ledger.startSession(session);
-  for (let index = 0; index < warm; index++) {
-    await record(`warm-${index}`);
-  }
   return { options, ledger, session, record, db: () => nativeDatabase(options) };
 }
 
@@ -106,7 +99,9 @@ describe("ACP replay worker", () => {
   it("rolls back failed appends and preserves sequence, timestamps and bytes across reopen", async ({
     dir,
   }) => {
-    const f = await fixture(dir, { warm: 3 });
+    const f = await fixture(dir);
+    await f.record("prime-0");
+    await f.record("prime-1");
     const large = "漢".repeat(32 * 1024);
     await f.record(large);
     await f.record("small after large", "run-漢😀");
@@ -126,10 +121,12 @@ describe("ACP replay worker", () => {
     await f.record("accepted");
     const after = Date.now();
     const replay = await f.ledger.readReplayBySessionId(f.session);
-    expect(replay.events.slice(3).map((event) => [event.seq, event.runId, event.update])).toEqual([
-      [4, undefined, update(large)],
-      [5, "run-漢😀", update("small after large")],
-      [6, undefined, update("accepted")],
+    expect(replay.events.map((event) => [event.seq, event.runId, event.update])).toEqual([
+      [1, undefined, update("prime-0")],
+      [2, undefined, update("prime-1")],
+      [3, undefined, update(large)],
+      [4, "run-漢😀", update("small after large")],
+      [5, undefined, update("accepted")],
     ]);
     const last = replay.events.at(-1);
     expect(before).toBeGreaterThan(Number(initial?.updated_at));
@@ -138,19 +135,19 @@ describe("ACP replay worker", () => {
     expectValues(db, "created_at, updated_at, next_seq FROM acp_replay_sessions").toEqual([
       initial?.created_at,
       last?.at,
-      7,
+      6,
     ]);
     expectAcpReplayUtf8Accounting(db);
     await closeOpenClawStateDatabaseAsync();
     await f.record("after reopen");
     const reopened = await f.ledger.readReplayBySessionId(f.session);
-    expect(reopened.events.at(-1)).toMatchObject({ seq: 7, update: update("after reopen") });
+    expect(reopened.events.at(-1)).toMatchObject({ seq: 6, update: update("after reopen") });
     expectAcpReplayUtf8Accounting(f.db());
   });
 
   it("retains a later prompt block after byte-budget exhaustion", async ({ dir }) => {
     const session = { sessionId: "s", sessionKey: "k", cwd: "", complete: true };
-    const { ledger, db: getDb } = await fixture(dir, {}, session);
+    const { ledger, db: getDb } = await fixture(dir, session);
     await ledger.recordUserPrompt({
       ...session,
       runId: "run",

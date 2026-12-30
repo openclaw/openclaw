@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import * as contextReader from "../config/sessions/session-transcript-read-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { recordSessionParticipantBestEffort } from "../sessions/session-participant-recording.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
@@ -17,6 +19,7 @@ import { readRunExecutionGrant } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
+import { buildSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
@@ -382,6 +385,20 @@ it("keeps compacted context and the tool refusal note in the fork run", async ()
       { role: "user", content: "Discarded conversation" },
       { role: "user", content: "Kept question" },
     ]);
+    const turnLookups = () => contextReads.mock.calls.filter((call) => call[6] === "turn").length;
+    const before = turnLookups();
+    // A side question names its own model and asker, so it doesn't look for the chat's turn.
+    const requester = { senderId: "asker", senderIsOwner: false };
+    await forkSessionLatestTurn({ ...input, requester, runId: "own-asker-fork-run" });
+    expect(turnLookups()).toBe(before);
+    await forkSessionLatestTurn({ ...input, runId: "turn-asker-fork-run" });
+    expect(turnLookups()).toBe(before + 1);
+    const sent = (index: number) => {
+      const run = spy.mock.calls.at(index)![0];
+      const { provider, model: sentModel, prompt } = run;
+      return [provider, sentModel, prompt, run.sessionManager?.buildSessionContext().messages];
+    };
+    expect(sent(-2)).toEqual(sent(-1));
     expect((await SessionManager.openAsync(scope)).getEntries()).toEqual(parent);
   });
 });
@@ -466,6 +483,58 @@ describe("settled fork cache identity and fastMode propagation", () => {
     });
   });
 
+  it.each(["the chat changes", "the provider refuses"])(
+    "counts a fork as cancelled only when %s",
+    async (cause) => {
+      await withSessionState("fork-stopped", async ({ scope, state: fixture }) => {
+        const manager = SessionManager.open(scope);
+        const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+          role: "user",
+          content: "Can you review this?",
+          timestamp: 1,
+        });
+        vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (run) => {
+          const source: SessionSourceAssertion = run.preparedRunAdmission!.assertSourceCurrent;
+          const prepared = await source.prepareSessionSourceScope!();
+          let message = "429 rate limited";
+          if (cause === "the chat changes") {
+            await upsertSessionEntryCore(scope, { lastActivityAt: 2 });
+            try {
+              prepared!.assertCurrent();
+            } catch (error) {
+              message = String(error);
+            }
+          }
+          return {
+            payloads: [{ text: message, isError: true }],
+            meta: { durationMs: 1 },
+          };
+        });
+        const outcome = await runSessionFork(
+          {
+            config: {},
+            source: anchor!,
+            prompt: "Summarize",
+            tools: [],
+            runId: "fork-stopped",
+            owner: "core:prompt-cache-keep-warm",
+            model,
+            workspaceDir: fixture.workspaceDir,
+            timeoutMs: 30_000,
+          },
+          async (result) => result,
+        );
+        expect(outcome).toMatchObject({
+          ok: false,
+          error: {
+            message: expect.stringMatching(cause === "the chat changes" ? /chang/u : /429/u),
+          },
+          cancelled: cause === "the chat changes",
+        });
+      });
+    },
+  );
+
   async function runSettledPrewarmFixture(params: {
     label: string;
     fastMode?: boolean;
@@ -473,9 +542,11 @@ describe("settled fork cache identity and fastMode propagation", () => {
     permissionMode?: "full" | "read-only";
     boundaryCount: number;
     routePeerId?: string;
+    surface?: string;
+    participantId?: string;
     turnInput?: Pick<
       Parameters<typeof runSessionFork>[0],
-      "images" | "onBlockReply" | "blockReplyChunking" | "blockReplyBreak"
+      "images" | "onBlockReply" | "blockReplyChunking" | "blockReplyBreak" | "operatorAuthority"
     >;
     execution?: { tools: string[]; unresolvedToolNames: string[] };
   }) {
@@ -492,9 +563,19 @@ describe("settled fork cache identity and fastMode propagation", () => {
           permissionMode: params.permissionMode,
         });
       }
+      if (params.participantId) {
+        recordSessionParticipantBestEffort({
+          ...scope,
+          identity: { type: "profile", id: params.participantId },
+        });
+      }
       const manager = SessionManager.open(scope);
       await manager.appendCustomEntryAsync("openclaw.system-prompt", {
-        routeKey: JSON.stringify(["openai", "gpt-5.6"]),
+        routeKey: buildSystemPromptRouteKey({
+          provider: "openai",
+          model: "gpt-5.6",
+          surface: params.surface,
+        }),
         historyId: null,
         boundaryCount: params.boundaryCount,
         prefix: "Pinned system prompt",
@@ -608,6 +689,25 @@ describe("settled fork cache identity and fastMode propagation", () => {
     expect(listed[1]?.execute).toBe(ordinary.execute);
     expect(pin.tools).toContainEqual(expect.objectContaining({ name: "history_tool" }));
     expect(capturedCall?.toolExecutionAllow).toEqual(["read"]);
+  });
+
+  it.each([
+    { asker: "ana", surface: "direct", reused: true },
+    { asker: "ben", surface: "direct", reused: false },
+    { asker: "ben", surface: "direct:shared", reused: true },
+  ])("reuses the $surface prompt of ana's chat for $asker: $reused", async (test) => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: `side-question-${test.asker}`,
+      boundaryCount: 0,
+      surface: test.surface,
+      participantId: "ana",
+      execution: { tools: [], unresolvedToolNames: [] },
+      turnInput: {
+        operatorAuthority: createTestOperatorAuthority({ profileId: test.asker, scopes: [] }),
+      },
+    });
+    expect(capturedCall?.sessionForkRequest?.pin !== undefined).toBe(test.reused);
+    expect(capturedCall?.sessionForkRequest?.sharedAudience).toBe(test.reused ? undefined : true);
   });
 
   it("forwards fastModeDefault and the pinned prompt on settled prewarms", async () => {

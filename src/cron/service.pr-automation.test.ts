@@ -17,7 +17,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { runEmbeddedAgentMock } from "./isolated-agent/run.test-harness.js";
 const patchSession = expectDefined(sessionMutationHandlers["sessions.patch"], "sessions.patch");
 
-it("native read-only edit retains the linked-account refusal for a source-less scheduled bound PR", async () => {
+it("native read-only edit retains the linked-account refusal for an ownerless scheduled bound PR", async () => {
   await using fixture = await createFixture("autoFix", false);
   fixture.creator.context.githubPublicationService = createGitHubPublicationCoordinator({
     placements: createWorkerSessionPlacementStore(),
@@ -42,24 +42,21 @@ it("native read-only edit retains the linked-account refusal for a source-less s
 });
 
 it.each([false, true])(
-  "direct UI enable retains authority after reload (source-less legacy=%s)",
+  "direct UI enable keeps running as its owner (without a trigger=%s)",
   async (legacy) => {
     await using fixture = await createFixture("autoFix", true, legacy, true);
     const original = fixture.selected;
     if (legacy) {
-      expect(fixture.execution.getJob(original.id)?.operatorSource).toBeUndefined();
       await fixture.updateFromUi(false);
-      expect(
-        (await fixture.creator.read()).find((job) => job.id === original.id)?.operatorSource,
-      ).toBeUndefined();
     }
     await fixture.updateFromUi(true);
     const persisted = (await fixture.creator.read()).find((job) => job.id === original.id);
     expect(persisted).toMatchObject({ id: original.id, payload: original.payload });
-    expect(persisted?.operatorSource?.source).toMatchObject({
-      kind: "gateway",
-      snapshot: { sourceIngress: "control-ui" },
-    });
+    expect(persisted).toMatchObject({ ownerProfileId: fixture.profile?.id });
+    expect(persisted).not.toHaveProperty("scopeLimit");
+    if (!legacy) {
+      await fixture.reload();
+    }
     runEmbeddedAgentMock.mockImplementation((params) =>
       fixture.modelTools(params, async () => agentResult()),
     );
@@ -72,9 +69,9 @@ it.each([false, true])(
     );
     fixture.finding.updatedAt = "2026-11-10T14:00:00Z";
     fixture.revokeDevice();
-    expect(await fixture.tick()).toMatchObject({ status: "error" });
-    expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
-    expect(fixture.execution.getJob(fixture.selected.id)?.enabled).toBe(false);
+    expect(await fixture.tick()).toMatchObject({ status: "ok" });
+    expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(2);
+    expect(fixture.execution.getJob(fixture.selected.id)?.enabled).toBe(true);
   },
 );
 

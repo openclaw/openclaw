@@ -69,7 +69,7 @@ Expand **More settings** for these rows:
 
 ### First-run Models
 
-Without a model, the Control UI opens `/settings/model-providers?firstRun=1`. Models found on the Gateway computer appear above **Connect a provider**. Nothing runs until you choose one. **Find local models** checks Ollama, LM Studio, and llama.cpp servers.
+Without a model, the Control UI opens `/settings/model-providers?firstRun=1`. If the Gateway computer has no AI access yet, the page first asks whether you already pay for an AI subscription. You can use your subscription, [start free with OpenRouter](/providers/openrouter#start-free), enter an API key, or run a local model. Models found on the Gateway computer appear above **Connect a provider**. Nothing runs until you choose one. **Find local models** checks Ollama, LM Studio, and llama.cpp servers.
 
 Reloading the browser resumes an unfinished setup. If the Gateway restarted, choose **Check again**.
 
@@ -230,7 +230,7 @@ In **Appearance → Chat**, **Open links outside OpenClaw** bypasses built-in re
 
 ## Session sources
 
-**Settings → Appearance → Session sources**, or **Filter & sort → Session sources…** in the sidebar, controls discovery of external coding sessions on the Gateway and eligible paired computers. Settings apply to everyone on the Gateway, save automatically, and need a Gateway restart.
+**Settings → Appearance → Session sources**, or **Filter & sort → Session sources…** in the sidebar, controls discovery of external coding sessions on the Gateway and eligible paired computers. Settings apply to everyone on the Gateway, save automatically, and take effect without a Gateway restart in the default hybrid reload mode.
 
 | Source      | Plugin    | Preference                 | Fresh-install default |
 | ----------- | --------- | -------------------------- | --------------------- |
@@ -238,6 +238,8 @@ In **Appearance → Chat**, **Open links outside OpenClaw** bypasses built-in re
 | Codex       | Codex     | `sessionCatalog.enabled`   | Off                   |
 | OpenCode    | OpenCode  | `sessionCatalog.enabled`   | On                    |
 | Pi          | ACPX      | `piSessionCatalog.enabled` | On                    |
+
+For Claude Code and Codex, a new install saves `enabled: false`. An older config that leaves the setting out keeps discovery on.
 
 Only sources with an installed plugin appear; the plugin must be enabled for discovery to run. **Manage plugins** opens installation controls. **Hide from sidebar** in a catalog menu is a separate browser-only choice.
 
@@ -302,7 +304,7 @@ In **Ask OpenClaw**, send `explain error:` followed by the error text to get an 
 
 You can change a person's role only here, or with **Make permanent…** in a session's People section. **Make permanent…** moves the tools you allowed for that session into the person's role, or a copy of it.
 
-Pending approvals add to the **Notifications** badge. Command approvals show **Runs on** with **This computer** or the paired device name. **Approval requested by session** names the requesting session.
+New approvals add to the **Notifications** badge until you open **Notifications**. Command approvals show **Runs on** with **This computer** or the paired device name. **Approval requested by session** names the requesting session.
 
 ### Native embed mode
 

@@ -7,6 +7,7 @@ import {
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { registerListener } from "../../../src/shared/listeners.js";
+import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
 import type { EventLogEntry } from "../api/event-log.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import {
@@ -19,11 +20,12 @@ import {
 import { CONTROL_UI_BUILD_INFO, controlUiBuildDiffersFrom } from "../build-info.ts";
 import { configuredUiDevGateway, isConfiguredUiDevGateway } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
-import { readConnectionAuthReason } from "../lib/connection-hints.ts";
+import { readConnectionAuthReason } from "../lib/connection-error.ts";
 import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
 import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
+import { forgetSessionPlacementRecoveries } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import {
   pendingReconnectReply,
@@ -114,7 +116,7 @@ export function createApplicationGateway(
   const selfProfile = createGatewaySelfProfile({
     getSnapshot: () => snapshot,
     getConnection: () => connection,
-    publish: (selfUser) => setSnapshot({ selfUser }),
+    publish: (selfUser) => setSnapshot({ selfUser, selfProfileFailed: false }),
     resourceBasePath: options.resourceBasePath,
   });
   const canvasSurface = createGatewayCanvasSurfaceLease(
@@ -122,6 +124,7 @@ export function createApplicationGateway(
     (canvasPluginSurfaceUrl) => setSnapshot({ canvasPluginSurfaceUrl }),
   );
   let everConnected = false;
+  let replacingSocket = false;
   let stopped = true;
   const isCurrentClient = (expected: GatewayBrowserClient | null) =>
     !stopped && client === expected;
@@ -201,6 +204,8 @@ export function createApplicationGateway(
       pluginCapabilities: null,
       canvasPluginSurfaceUrl: null,
       selfUser: undefined,
+      selfProfileFailed: false,
+      accessLost: false,
       ...CLEARED_CONNECT_FAILURE,
       ...patch,
     });
@@ -235,7 +240,7 @@ export function createApplicationGateway(
             }
           }, error.retryAfterMs);
         } else {
-          setSnapshot({ lastError: formatUiError(error) });
+          setSnapshot({ lastError: formatUiError(error), selfProfileFailed: true });
         }
       },
     );
@@ -319,7 +324,20 @@ export function createApplicationGateway(
     notifyGatewayObservers(eventLogListeners, entries, "event", ownsEventLog);
   };
 
-  const connect = (overrides: ApplicationGatewayConnectOptions = {}) => {
+  const accessWithdrawn = (previous: GatewayHelloOk["auth"], next: GatewayHelloOk["auth"]) =>
+    previous.recoveryScope !== next.recoveryScope ||
+    previous.role !== next.role ||
+    previous.sessionCap !== next.sessionCap ||
+    !roleScopesAllow({
+      role: previous.role,
+      requestedScopes: previous.scopes ?? [],
+      allowedScopes: next.scopes ?? [],
+    });
+
+  const connect = (
+    overrides: ApplicationGatewayConnectOptions = {},
+    accessWithdrawnClient = false,
+  ) => {
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
     if (configuredUiDevGateway() && !isConfiguredUiDevGateway(nextGatewayUrl)) {
       gateway.stop();
@@ -369,6 +387,19 @@ export function createApplicationGateway(
         return;
       }
     }
+    if (
+      client &&
+      everConnected &&
+      !accessWithdrawnClient &&
+      !credentialsChanged &&
+      requestedSessionKey === undefined &&
+      (snapshot.phase === "connected" || snapshot.phase === "reconnecting")
+    ) {
+      replacingSocket = true;
+      client.reconnectNow("connection replaced");
+      replacingSocket = false;
+      return;
+    }
     const gatewayUrlChanged =
       connectionOverrides.gatewayUrl !== undefined &&
       connectionOverrides.gatewayUrl !== connection.gatewayUrl;
@@ -410,6 +441,7 @@ export function createApplicationGateway(
       });
     };
     let presenceRequested = false;
+    let acceptedAuth: GatewayHelloOk["auth"] | undefined;
     const waitingForReply = (): boolean =>
       client === nextClient &&
       snapshot.phase === "reconnecting" &&
@@ -451,6 +483,18 @@ export function createApplicationGateway(
         if (client !== nextClient) {
           return;
         }
+        const retiredAuthLog = eventLog.bindRecoveryScope(hello.auth?.recoveryScope);
+        if (retiredAuthLog) {
+          publishEventLogRetirement(retiredAuthLog);
+          if (!isCurrentClient(nextClient)) {
+            return;
+          }
+        }
+        if (acceptedAuth && accessWithdrawn(acceptedAuth, hello.auth)) {
+          connect({}, true);
+          return;
+        }
+        acceptedAuth = hello.auth;
         if (earlyCatalog) {
           metadataObserver.captureTarget(earlyCatalog);
         }
@@ -467,13 +511,6 @@ export function createApplicationGateway(
           controlUiBuildDiffersFrom(hello.server ?? {})
         );
         connection = credentials.connectionAfterHello(connection, controlUiBuildFresh);
-        const retiredAuthLog = eventLog.bindRecoveryScope(hello.auth?.recoveryScope);
-        if (retiredAuthLog) {
-          publishEventLogRetirement(retiredAuthLog);
-          if (!isCurrentClient(nextClient)) {
-            return;
-          }
-        }
         if (!controlUiBuildFresh) {
           setConnectionSnapshot({
             client: nextClient,
@@ -587,7 +624,12 @@ export function createApplicationGateway(
         const closeReason = formatUiExternalText(reason);
         setConnectionSnapshot({
           client: nextClient,
-          offlineStable: true,
+          offlineStable: snapshot.offlineStable || !replacingSocket,
+          accessLost:
+            !retainPresentation ||
+            code === 4001 ||
+            reason === "event sequence gap" ||
+            (code === 1008 && snapshot.phase === "connected" && reason !== "slow consumer"),
           hello: retainPresentation ? snapshot.hello : null,
           pluginCapabilities: retainPresentation ? snapshot.pluginCapabilities : null,
           phase: buildMismatch
@@ -645,13 +687,14 @@ export function createApplicationGateway(
       client?.gatewayUrl === clientOptions.url &&
       client.offlineRecoveryScope === clientOptions.offlineRecoveryScope
     ) {
-      nextClient.inheritFeatureCatalog(client);
+      nextClient.inheritReconnectState(client);
     }
     client?.stop();
     client = nextClient;
     updateAvatarContext();
     setConnectionSnapshot({
       client: nextClient,
+      accessLost: accessWithdrawnClient,
       phase: everConnected ? "reconnecting" : "connecting",
       reconnectAt: undefined,
       selfUser:
@@ -690,7 +733,7 @@ export function createApplicationGateway(
     get eventLogRevision() {
       return eventLog.revision;
     },
-    connect,
+    connect: (overrides) => connect(overrides),
     defer: deferredIntents.defer,
     setSessionKey: (sessionKey) => {
       const nextSessionKey = sessionKey.trim();
@@ -758,6 +801,9 @@ export function createApplicationGateway(
       connect,
       isStopped: () => stopped,
       retireOfflineAccess: () => {
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.recoveryScope);
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.offlineRecoveryScope);
+        credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();
         deferredIntents.discard();
         everConnected = false;

@@ -643,6 +643,28 @@ it("preserves an interrupted one-shot retry while startup admission waits", () =
   expect(scheduler.job("interrupted-retry").enabled).toBe(false);
 });
 
+it("skips only offline recurring slots when a job comes due during startup", async () => {
+  const scheduler = storedScheduler("live-startup", [
+    job("offline", now - minute, {
+      schedule: { kind: "every", everyMs: 60 * minute, anchorMs: now - minute },
+    }),
+    job("live", now, {
+      schedule: { ...cronSchedule, expr: "0 12 * * *" },
+      payload: { kind: "agentTurn", message: "Daily report" },
+    }),
+  ]);
+  const options = {
+    deferAgentWork: true,
+    snapshot: { config: { ...snapshot.config, cronConfig: { skipMissedJobs: true } } },
+  };
+  const started = scheduler.start(now + 1_000, { ...options, liveSinceMs: now - 1_000 });
+  expect(jobIds(started.launches)).toEqual(["live"]);
+  expect(scheduler.job("offline").state.nextRunAtMs).toBe(now + 59 * minute);
+  finishRun(scheduler.storeKey, started.launches[0]!, now + 1_200);
+  expect((await scheduler.restart(now + 2_000, options)).launches).toEqual([]);
+  expect(scheduler.job("live").state.nextRunAtMs).toBe(now + 24 * 60 * minute);
+});
+
 it("defers missed isolated and main-session work for two minutes without blocking command work", () => {
   const scheduler = storedScheduler("agent-startup", [
     job("agent", now - 3 * minute, {
@@ -668,6 +690,19 @@ it("defers missed isolated and main-session work for two minutes without blockin
   expect(scheduler.tick(now + 119_999, 119_999).accepted).toEqual([]);
   expect(jobIds(scheduler.tick(now + 120_000, 120_000).accepted)).toEqual(["agent"]);
   expect(jobIds(scheduler.tick(now + 125_000, 125_000).accepted)).toEqual(["main-session"]);
+});
+
+it("runs late-wake overflow after its stagger while an immediate agent turn is still running", () => {
+  const scheduler = storedScheduler("late-wake-agent-overflow", [
+    job("agent", now - 2 * minute, {
+      payload: { kind: "agentTurn", message: "synthetic long wake" },
+    }),
+    job("watch", now - minute),
+  ]);
+  expect(scheduler.start(now - 3 * minute, immediate(1)).accepted).toEqual([]);
+  expect(jobIds(scheduler.tick(now, 3 * minute).accepted)).toEqual(["agent"]);
+  expect(scheduler.job("watch").state.nextRunAtMs).toBe(now + 5_000);
+  expect(jobIds(scheduler.tick(now + 5_000, 3 * minute + 5_000).accepted)).toEqual(["watch"]);
 });
 
 it("retains a persisted paced occurrence across actor and database restart", async () => {

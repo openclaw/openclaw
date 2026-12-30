@@ -5,6 +5,7 @@ import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/comput
 import {
   applySessionForkRequest,
   listSessionForkTools,
+  readAttemptAccount,
   selectCompatibleSessionFork,
   type SessionForkPin,
 } from "./session-fork-request.js";
@@ -14,6 +15,20 @@ const responses = { api: "openai-responses" as const, allowedTools: [] };
 const user = (text: string) => ({ role: "user", content: [{ type: "input_text", text }] });
 const call = (id: string) => ({ type: "function_call", call_id: id, name: "lookup" });
 const output = (id: string) => ({ type: "function_call_output", call_id: id, output: "1" });
+
+it("notices a replaced saved key but not a renamed one", () => {
+  const keyHash = (fields: { key: string; displayName?: string; email?: string }) =>
+    readAttemptAccount({
+      runtimePlan: { auth: { forwardedAuthProfileId: "openai:work" } },
+      authProfileStore: {
+        profiles: { "openai:work": { type: "api_key", provider: "openai", ...fields } },
+      },
+    }).keyHash;
+  const served = keyHash({ key: "first" });
+  expect(served).toBeDefined();
+  expect(keyHash({ key: "first", displayName: "Work", email: "work@example.com" })).toBe(served);
+  expect(keyHash({ key: "second" })).not.toBe(served);
+});
 
 it("sends the parent's request, then only the fork's own items, in the parent's ID spelling", () => {
   const parent = {
@@ -258,7 +273,7 @@ it("retains pinned schema bytes when an equivalent rebuilt tool orders its field
   expect(listed!.execute).toBe(tool.execute);
 });
 
-it("replays only the source tool definitions when discovery changes before a cache prewarm", () => {
+it("replays only the source tool definitions when discovery changes before a cache read", () => {
   const computer = {
     ...createStubTool("computer"),
     parameters: createComputerToolSchema(COMPUTER_TOOL_ACTIONS),
@@ -272,9 +287,11 @@ it("replays only the source tool definitions when discovery changes before a cac
   const pin = { prefix: "System", tools: [missing, computer].map(describeSessionToolDefinition) };
   const rebuilt = [extra, updated];
 
-  const prewarm = listSessionForkTools(pin, rebuilt, { cachePrewarm: true });
-  expect(prewarm.map(describeSessionToolDefinition)).toEqual(pin.tools);
-  expect(prewarm.some(isAgentToolExecutionAvailable)).toBe(false);
+  for (const cacheRead of [{ cachePrewarm: true }, { cachedReply: true }] as const) {
+    const listed = listSessionForkTools(pin, rebuilt, cacheRead);
+    expect(listed.map(describeSessionToolDefinition)).toEqual(pin.tools);
+    expect(listed.some(isAgentToolExecutionAvailable)).toBe(false);
+  }
 
   const ordinary = listSessionForkTools(pin, rebuilt);
   expect(ordinary.map(describeSessionToolDefinition)).toEqual(

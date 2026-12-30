@@ -59,7 +59,7 @@ export function rememberRequest(
 }
 
 export function toolRequestId(
-  operation: "remember" | "create-claim",
+  operation: "remember" | "create-claim" | "correct",
   tool: OpenClawPluginToolContext,
   toolCallId: string,
 ): string {

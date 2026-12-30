@@ -403,6 +403,13 @@
 .agent-chat__capability-menu-panel .agent-chat__capability-menu-library-add[data-selected="true"] {
   opacity: 1;
 }
+.agent-chat__capability-menu-panel .agent-chat__capability-menu-item--learned {
+  opacity: 1;
+
+  .agent-chat__capability-menu-switch {
+    opacity: 0.5;
+  }
+}
 .agent-chat__capability-menu-library-add .agent-chat__capability-menu-note {
   display: -webkit-box;
   overflow: hidden;
@@ -723,9 +730,6 @@
   padding: 0;
   border: 0;
   background: transparent;
-  width: 28px;
-  height: 28px;
-  border-radius: 10px;
 }
 
 .chat-talk-input-picker__trigger {
@@ -2096,7 +2100,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   display: flex;
   flex-direction: column;
   gap: 0;
-  padding: 0;
   overflow: hidden;
 }
 
@@ -3310,7 +3313,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   --oc-overlay-max-height: 480px;
   border-radius: var(--chat-composer-radius, 25px);
   background: var(--card);
-  box-shadow: var(--menu-shadow);
   overflow: hidden;
 }
 

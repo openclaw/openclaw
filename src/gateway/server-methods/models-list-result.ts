@@ -61,6 +61,7 @@ import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
+import { resolveModelProviderCapabilities } from "../../plugins/provider-login-options.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withCurrentReadAuthority } from "../../shared/current-read-authority.js";
@@ -75,12 +76,12 @@ import {
   previewSessionCatalogEntry,
   resolveSessionCatalogProfiles,
 } from "./chat-metadata-session-projection.js";
-import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { createModelsListProviderFilter, listDecisionModels } from "./models-list-capabilities.js";
 import { readModelsListCatalog } from "./models-list-catalog.js";
 import {
   preparedRecordingCatalog,
   type BuildModelsListResultParams,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 import {
   buildPublicModelProjection,
@@ -133,7 +134,6 @@ export async function prepareModelsListResult({
           },
         }
       : publicationScope);
-  const useRequesterDefaults = !scope?.sessionKey && !scope?.sessionEntry;
   draft?.assertCurrent();
   const publishedOwner = source.kind === "published" ? source.owner : undefined;
   const initialConfig =
@@ -273,10 +273,9 @@ export async function prepareModelsListResult({
       preparedSyntheticAuthComplete: publishedOwner
         ? isPreparedModelCatalogFull(publishedOwner.modelCatalog)
         : ownerSnapshot?.catalogComplete === true,
-      requesterProfileId:
-        view === "provider-config" || !useRequesterDefaults
-          ? undefined
-          : (draft?.owner ?? params.requesterProfileId),
+      requesterProfileId: usesRequesterModelDefaults(params)
+        ? (draft?.owner ?? params.requesterProfileId)
+        : undefined,
       ...(view === "provider-config" ? {} : profiles),
       routeResolverFactory: params.routeResolverFactory,
     };
@@ -284,7 +283,7 @@ export async function prepareModelsListResult({
     const preloadedProjector = usedPreloadedCatalog ? params.catalogProjector : undefined;
     const projector = preloadedProjector
       ? await withCurrentReadAuthority(authority, () => preloadedProjector)
-      : await prepareModelCatalogDecisions(projectorParams, authority);
+      : await prepareModelCatalogDecisions(projectorParams, authority, params.bindAccountLinks);
     if (view !== "provider-config") {
       await projector.prepareSelectedAccountCatalog(
         () => {
@@ -352,6 +351,7 @@ export async function prepareModelsListResult({
         ? undefined
         : await withCurrentReadAuthority(authority, () =>
             prepareChatAccountSelection({
+              cfg,
               authStore: projector.authStore,
               sessionEntry: draft ? sessionEntry : scope?.sessionEntry,
               requesterProfileId:

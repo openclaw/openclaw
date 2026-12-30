@@ -232,6 +232,12 @@ Compare structural counts and post-GC heap growth separately from the constant
 candidate-versus-base heap difference. This is finite selection-lifecycle proof,
 not roster-refresh, whole-page disposal, or arbitrary-duration leak proof.
 
+Read the saved three-bundle run with
+`node scripts/check-agent-selection-retention.mjs <run-directory>`.
+It prints the structural and heap comparisons. Exit 0 means the checks passed,
+1 means a structural count grew or the input is invalid, and 2 means positive
+heap growth still needs attribution. The checker reads the original artifacts in place.
+
 The workload does not invent sort controls on pages without them. Plugin-provided
 views and heavy iframe documents belong to their separate lane. Mobile coverage
 is available through `--viewport mobile` but is not implied by desktop results.

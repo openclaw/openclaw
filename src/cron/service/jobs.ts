@@ -67,6 +67,12 @@ function resetJobFailureState(job: CronStoredJob): void {
   }
 }
 
+function enablingResetsFailureState(job: CronStoredJob, wasEnabled = job.enabled): boolean {
+  return (
+    !wasEnabled || Boolean(job.state.autoDisabled) || job.state.streamRestartExhausted === true
+  );
+}
+
 type ScheduleNormalizationContext =
   | { kind: "create"; nowMs: number }
   | { kind: "patch"; previous: CronSchedule }
@@ -250,7 +256,6 @@ export function createJob(
   assertCronJobStateTimestamps(initialState);
   const job: CronStoredJob = {
     id,
-    ...(input.activationPending ? { requiresOperatorSource: true } : {}),
     ...(declarationKey ? { declarationKey } : {}),
     ...(displayName ? { displayName } : {}),
     ...(ownerAgentId || ownerSessionKey || ownerAccountId
@@ -298,9 +303,7 @@ export function createJob(
           : {}),
     },
   };
-  if (!job.requiresOperatorSource) {
-    applyDefaultCronToolsAllow(job);
-  }
+  applyDefaultCronToolsAllow(job);
   reconcileToolsAllowAuthority({
     job,
     previouslyUsedToolRuntime: false,
@@ -341,6 +344,7 @@ export function applyJobPatch(
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
   } & DeliveryValidationOptions,
 ) {
+  const wasEnabled = job.enabled;
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
@@ -435,11 +439,6 @@ export function applyJobPatch(
   }
   if (patch.payload) {
     job.payload = mergeCronPayload(job.payload, patch.payload);
-    if (job.requiresOperatorSource && job.payload.kind !== "script") {
-      throw new TypeError(
-        "Create a new automation to change a script copy to another payload kind.",
-      );
-    }
     if (job.payload.kind === "script") {
       job.payload = normalizeCronScriptPayload(job.payload);
     }
@@ -494,11 +493,6 @@ export function applyJobPatch(
     }
   }
   if (patch.state) {
-    if (job.requiresOperatorSource && Object.hasOwn(patch.state, "triggerState")) {
-      throw new TypeError(
-        "This script manages its own state; an automation update cannot replace it.",
-      );
-    }
     const statePatch = { ...patch.state } as Partial<CronJobState>;
     delete statePatch.scheduleActivatedAtMs;
     delete statePatch.oneShotEnded;
@@ -518,7 +512,7 @@ export function applyJobPatch(
     }
     job.state = { ...job.state, ...statePatch };
   }
-  if (patch.enabled === true) {
+  if (patch.enabled === true && enablingResetsFailureState(job, wasEnabled)) {
     resetJobFailureState(job);
   }
   if ("agentId" in patch) {
@@ -664,10 +658,7 @@ export function applyDeclarativeJobSpec(
     delete job.delivery;
   }
   if (opts.enabledExplicit) {
-    if (
-      input.enabled &&
-      (!job.enabled || job.state.autoDisabled || job.state.streamRestartExhausted)
-    ) {
+    if (input.enabled && enablingResetsFailureState(job)) {
       resetJobFailureState(job);
     }
     job.enabled = input.enabled;
