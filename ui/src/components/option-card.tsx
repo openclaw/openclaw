@@ -3,7 +3,7 @@ import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../lib/reactive/pending-focus.ts";
 import "../styles/option-card.css";
-import { nextRadio } from "./solid/radio.tsx";
+import { nextRadio } from "./solid/radio-navigation.ts";
 
 type OptionCardOption = {
   value: string;
@@ -40,9 +40,7 @@ export function OptionCard(input: { props: OptionCardProps }) {
     }),
     { equals: (previous, next) => previous.key === next.key },
   );
-  // A new request resets the local selection; display-only option refreshes preserve it.
   const [selected, setSelected] = createSignal(() => request().recommended);
-  // Roving tabindex: the checked choice, else the first, is the group's only Tab stop.
   const tabbableIndex = createMemo(() =>
     Math.max(
       0,
@@ -76,7 +74,6 @@ export function OptionCard(input: { props: OptionCardProps }) {
     setSelected(value);
     input.props.onSelect?.(value);
   };
-  // Arrow keys move the checked choice without answering; Space and Enter still answer.
   const onChoicesKeyDown = (event: KeyboardEvent) => {
     const ordered = options().flatMap(
       (option) => [...choices].find((button) => button.dataset.optionValue === option.value) ?? [],

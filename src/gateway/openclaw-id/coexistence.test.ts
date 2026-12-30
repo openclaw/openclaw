@@ -1,5 +1,3 @@
-// The canonical ingress classifier feeds the same locality facts as the WS handshake.
-// Exercise the actual ID handlers/authority for each existing remote-access door.
 import type { IncomingMessage } from "node:http";
 import { describe, expect, it } from "vitest";
 import { authorizeWsControlUiGatewayConnect } from "../auth.js";
@@ -13,7 +11,6 @@ import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
 const proxy = { userHeader: "custom-user", requiredHeaders: ["custom-proof"], allowLoopback: true };
 
-// Carries only listener-classified facts, as connect-session does after authentication.
 function classify(kind: "direct" | "access" | "serve" | "tailnet") {
   const req = {
     socket: { remoteAddress: kind === "tailnet" ? "100.64.0.9" : "127.0.0.1" },
@@ -89,6 +86,7 @@ describe("OpenClaw ID coexistence", () => {
           context: {
             openclawIdService: service,
             getRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
+            logGateway: { info: () => {}, warn: () => {} },
           },
         } as unknown as GatewayRequestHandlerOptions);
         expect(accepted, `${kind}: ${method} ${JSON.stringify(params.action)}`).toBe(false);

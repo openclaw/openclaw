@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { deserialize, serialize } from "node:v8";
 import type * as Owner from "../../src/config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -27,12 +27,6 @@ const bytes = serialize({
   lifecycleRevision: "unchanged",
   skillsSnapshot: { prompt: "synthetic ".repeat(4096), skills: [] },
 });
-async function collect() {
-  for (let i = 0; i < 3; i++) {
-    await setImmediate();
-    global.gc!();
-  }
-}
 function retain(kind: "sharing" | "predicate" | "generation") {
   const entry = deserialize(bytes) as SessionEntry;
   const params = {
@@ -53,7 +47,7 @@ function retain(kind: "sharing" | "predicate" | "generation") {
 }
 for (const kind of ["sharing", "predicate", "generation"] as const) {
   const active = retain(kind);
-  await collect();
+  await collectGarbage(3);
   const before = process.memoryUsage().heapUsed;
   const handles: Array<{ release(): void }> = [];
   const refs: WeakRef<object>[] = [];
@@ -63,7 +57,7 @@ for (const kind of ["sharing", "predicate", "generation"] as const) {
     handle.release();
     handles.push(handle);
   }
-  await collect();
+  await collectGarbage(3);
   const after = process.memoryUsage().heapUsed;
   const survivors = refs.filter((ref) => ref.deref() !== undefined).length;
   console.log(

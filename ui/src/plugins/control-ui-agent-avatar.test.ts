@@ -191,7 +191,6 @@ it("shares SDK avatar source observation across factories without crossing appli
     for (let index = 0; index < mounted.length; index += 1) {
       expect(image(index)).toBe((index < 6 ? first : second).avatar("writer"));
     }
-    // One shared native subscription serves hydration and presentation.
     expect(first.agentLeases()).toBe(1);
     expect(first.identityLeases()).toBe(1);
     expect(second.agentLeases()).toBe(1);
@@ -200,7 +199,6 @@ it("shares SDK avatar source observation across factories without crossing appli
 
   first.ensureIdentity.mockClear();
   first.refreshIdentities();
-  // Hydration remains synchronous and per mounted avatar; the owner deduplicates RPCs.
   expect(first.ensureIdentity).toHaveBeenCalledTimes(6);
   await waitForSolid(() => {
     expect(image(1)).toBe(first.avatar("writer"));

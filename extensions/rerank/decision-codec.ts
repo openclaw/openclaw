@@ -1,47 +1,22 @@
-import type {
-  DecisionAnswerV2,
-  DecisionBatchV2,
-  DecisionProviderContextV2,
-} from "openclaw/plugin-sdk/decisions";
+import type { DecisionAnswerV2, DecisionBatchV2 } from "openclaw/plugin-sdk/decisions";
 
-type DecisionCapabilities = NonNullable<
-  NonNullable<DecisionProviderContextV2["model"]["inference"]>["decision"]
->;
+type RerankRequest = { readonly query: string; readonly documents: readonly string[] };
 
-/** Declared for configured rerank rows that do not author their own Decision facts. */
-export const RERANK_DECISION_CAPABILITIES = {
-  protocol: "rerank",
-  input: ["text"],
-  questions: {
-    boolean: { probabilities: "boolean", abstention: false },
-    choice: { probabilities: "independent", abstention: false, minOptions: 2 },
-    sort: { probabilities: "none", abstention: false, minOptions: 1 },
-  },
-  confidence: "none",
-} satisfies DecisionCapabilities;
-
-/** One `/rerank` call: a query scored against documents. */
-export type RerankRequest = { readonly query: string; readonly documents: readonly string[] };
-
-/** Where each scored document lands in the Decision answers. */
 type Slot =
-  | { readonly kind: "boolean"; readonly question: string; readonly request: number }
+  | { readonly kind: "boolean"; readonly question: string }
   | {
       readonly kind: "choice";
       readonly question: string;
       readonly label: string;
-      readonly request: number;
     }
   | {
       readonly kind: "sort";
       readonly question: string;
       readonly id: string;
-      readonly request: number;
     };
 
 export type RerankPlan = {
   readonly requests: readonly RerankRequest[];
-  /** Slots per request, index-aligned with that request's documents. */
   readonly slots: readonly (readonly Slot[])[];
 };
 
@@ -60,17 +35,6 @@ function stateQuery(batch: DecisionBatchV2): string | undefined {
   return undefined;
 }
 
-/**
- * Map Decision questions onto rerank calls. A reranker answers "how relevant is
- * this document to this query", so:
- * - boolean: query = state, document = instructions (or the `true` criterion);
- *   P(true) is the relevance score.
- * - choice: query = state, one document per option (its description, or the
- *   label); the highest-scoring option wins, scores are independent.
- * - sort: query = instructions, documents = the list items, ordered by score.
- * Score, tags, box, and image state are unsupported. Returns undefined when
- * any question cannot be answered.
- */
 export function planRerankDecision(batch: DecisionBatchV2): RerankPlan | undefined {
   const requests: { query: string; documents: string[] }[] = [];
   const slots: Slot[][] = [];
@@ -94,7 +58,7 @@ export function planRerankDecision(batch: DecisionBatchV2): RerankPlan | undefin
         return undefined;
       }
       const request = requestFor(query);
-      add(request, render(document), { kind: "boolean", question, request });
+      add(request, render(document), { kind: "boolean", question });
       continue;
     }
     if (spec.type === "choice") {
@@ -109,7 +73,6 @@ export function planRerankDecision(batch: DecisionBatchV2): RerankPlan | undefin
           kind: "choice",
           question,
           label,
-          request,
         });
       }
       continue;
@@ -124,7 +87,7 @@ export function planRerankDecision(batch: DecisionBatchV2): RerankPlan | undefin
       }
       const request = requestFor(sortQuery);
       for (const item of batch.state.items) {
-        add(request, render(item.content), { kind: "sort", question, id: item.id, request });
+        add(request, render(item.content), { kind: "sort", question, id: item.id });
       }
       continue;
     }
@@ -144,12 +107,6 @@ function field(value: unknown, key: string): unknown {
   return value !== null && typeof value === "object" ? Reflect.get(value, key) : undefined;
 }
 
-/**
- * Read one `/rerank` response into scores aligned with the request's documents.
- * Accepts the Cohere-style `{ results: [{ index, relevance_score }] }` used by
- * Cohere, Jina, vLLM and Infinity, Voyage's `{ data: [...] }`, and
- * TEI's bare `[{ index, score }]` array. Every document must be scored once.
- */
 export function readRerankScores(payload: unknown, count: number): number[] | undefined {
   const results = field(payload, "results");
   const data = field(payload, "data");
@@ -179,20 +136,14 @@ export function readRerankScores(payload: unknown, count: number): number[] | un
     }
     scores[index] = score;
   }
-  // count unique in-range indices over count rows fill every slot.
   const complete = scores.filter((score): score is number => score !== undefined);
-  // One fixed convention: relevance probabilities in [0, 1]. Inferring a logit
-  // scale from the batch would move one page's score with its neighbours.
   return complete.every((score) => score >= 0 && score <= 1) ? complete : undefined;
 }
 
-/** Assemble Decision answers from per-request scores. */
 export function decodeRerankDecision(
   plan: RerankPlan,
   scores: readonly (readonly number[])[],
 ): Record<string, DecisionAnswerV2> {
-  // Maps until the end: question IDs and choice labels are caller data (even
-  // `__proto__`), and Object.fromEntries defines own properties for every key.
   const answers = new Map<string, DecisionAnswerV2>();
   const choices = new Map<string, Map<string, number>>();
   const sorts = new Map<string, { id: string; score: number; position: number }[]>();

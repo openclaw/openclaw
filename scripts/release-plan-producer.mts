@@ -46,6 +46,8 @@ const TOOLING_MODULE_PATHS = [
   "scripts/lib/record-shared.mjs",
   "scripts/lib/release-plan-source.mts",
   "scripts/lib/release-upgrade-baseline.mjs",
+  "scripts/lib/release-validation-waivers.mjs",
+  "scripts/lib/release-validation-waivers.json",
   "scripts/lib/release-version.mjs",
   "scripts/release-plan-contract.mjs",
   "scripts/release-plan-producer-core.mts",
@@ -60,8 +62,6 @@ const MAX_TOOLING_FILE_BYTES = 512 * 1024,
 const YAML_PACKAGE_MAX_FILES = 512;
 const YAML_PACKAGE_MAX_ENTRIES = 1024;
 const YAML_PACKAGE_MAX_BYTES = 4 * 1024 * 1024;
-// Keep both comparators local: this one precedes tooling verification, and CHILD_RUNNER's precedes
-// loader-hook registration. Importing either would execute code before its integrity boundary.
 const compareAscii = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 
 function resolveReleasePlanNodeExecutable(): string | undefined {
@@ -112,9 +112,7 @@ function resolveReleasePlanNodeExecutable(): string | undefined {
       if (nodePath) {
         return nodePath;
       }
-    } catch {
-      // Missing, non-executable, incompatible, and Bun shim candidates are skipped.
-    }
+    } catch {}
   }
   return undefined;
 }
@@ -128,7 +126,10 @@ type SerializableSource = Omit<ReleasePlanSourceBase, "runGh" | "downloadArchive
 type ProducerRequest =
   | { operation: "produce" | "produce-lock"; params: SerializableSource }
   | {
-      operation: "produce-inventory" | "verify-inventory-identity";
+      operation:
+        | "produce-inventory"
+        | "verify-inventory-identity"
+        | "inventory-supporting-evidence";
       params: Omit<ReleaseInventorySource, "runGh" | "downloadArchive">;
     }
   | { operation: "verify-lock"; lockJson: string; params: SerializableSource };
@@ -192,8 +193,6 @@ function verifyRemoteTooling(
   const sha = requireSha(params.toolingSha, "tooling SHA");
   const tagRef = params.toolingFullRef.replace(/^refs\/tags\//u, "");
   const protectedMatch = PROTECTED_TAG_PATTERN.exec(tagRef);
-  // Acquisition is not admission: the verified child owns canonical branch policy.
-  // Preserve its literal GET argv while rejecting reserved and traversal operands.
   const inventoryBranch =
     inventoryOnly &&
     params.toolingFullRef !== "refs/heads/main" &&
@@ -209,7 +208,6 @@ function verifyRemoteTooling(
     args = ["api", `repos/${REPOSITORY}/git/ref/tags/${tagRef}`, "--method", "GET"];
     failure = "protected release tooling tag is missing or unreadable";
   } else if (params.toolingFullRef === "refs/heads/main") {
-    // Keep this bounded query identical to the verified child's cached identity request.
     args = [
       "api",
       `repos/${REPOSITORY}/compare/${sha}...main`,
@@ -262,7 +260,6 @@ function verifyRemoteTooling(
   if (
     !inventoryOnly &&
     "intent" in params &&
-    params.intent !== "diagnostic" &&
     params.intent !== "main-qualification" &&
     !protectedMatch
   ) {
@@ -271,18 +268,13 @@ function verifyRemoteTooling(
   return [[JSON.stringify(args), raw]] as Array<[string, string]>;
 }
 
-function captureQualificationIdentity(
-  params: ReleaseInventorySource,
-  runGh: RunGh,
-): Array<[string, string | Uint8Array]> {
+function captureQualificationIdentity(params: ReleaseInventorySource, runGh: RunGh) {
   const descriptor = params.qualificationAdmission;
   if (descriptor === null || typeof descriptor !== "object" || Array.isArray(descriptor)) {
     throw new Error("Invalid inventory admission descriptor");
   }
   const positiveId = (value: unknown): value is number =>
     typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-  // This capture precedes executable tooling admission. Snapshot JSON fields with
-  // built-ins; the verified child still owns full descriptor and authority validation.
   const fields = new Map<string, unknown>(Object.entries(descriptor));
   const workflowSha = fields.get("workflowSha"),
     workflowFullRef = fields.get("workflowFullRef"),
@@ -290,7 +282,6 @@ function captureQualificationIdentity(
     runAttempt = fields.get("runAttempt"),
     artifactId = fields.get("artifactId");
   if (
-    params.candidateSha !== params.toolingSha ||
     params.qualificationInputs === undefined ||
     fields.get("repository") !== REPOSITORY ||
     typeof workflowSha !== "string" ||
@@ -355,15 +346,28 @@ function captureQualificationIdentity(
       throw new Error("Invalid admission run");
     }
     const runFields = new Map<string, unknown>(Object.entries(run));
+    const capturedOperators = new Set<string>();
     for (const actor of [runFields.get("actor"), runFields.get("triggering_actor")]) {
       if (actor === null || typeof actor !== "object" || Array.isArray(actor)) {
         throw new Error("Invalid admission actor");
       }
-      const login = new Map<string, unknown>(Object.entries(actor)).get("login");
-      if (typeof login !== "string" || !/^[A-Za-z0-9-]{1,39}$/u.test(login)) {
+      const operatorFields = new Map<string, unknown>(Object.entries(actor));
+      const login = operatorFields.get("login");
+      const id = operatorFields.get("id");
+      if (
+        typeof login !== "string" ||
+        !/^[A-Za-z0-9-]{1,39}$/u.test(login) ||
+        typeof id !== "number" ||
+        !Number.isSafeInteger(id) ||
+        id <= 0
+      ) {
         throw new Error("Invalid admission actor");
       }
-      api("collaborators/" + login + "/permission");
+      const identity = `${id}:${login}`;
+      if (!capturedOperators.has(identity)) {
+        api("collaborators/" + login + "/permission");
+        capturedOperators.add(identity);
+      }
     }
   };
   api("contents/.github/workflows/openclaw-release-prepare.yml?ref=" + workflowSha);
@@ -371,9 +375,54 @@ function captureQualificationIdentity(
   api("actions/artifacts/" + artifactId);
   api("actions/runs/" + runId + "/attempts/" + runAttempt + "/jobs?per_page=100");
   api("actions/artifacts/" + artifactId + "/zip", true);
+  api("contents/scripts/lib/release-validation-waivers.json?ref=" + params.toolingSha);
+  const finalAuthorityStart = responses.length;
   api("actions/artifacts/" + artifactId);
   producer();
-  return responses;
+  return {
+    responses,
+    captureSupportingEvidence(evidence: unknown) {
+      if (!Array.isArray(evidence) || evidence.length > 32) {
+        throw new Error("Invalid inventory supporting evidence locators");
+      }
+      if (evidence.length) {
+        responses.splice(finalAuthorityStart);
+      }
+      const locators: unknown[] = evidence;
+      for (const locator of locators) {
+        if (locator === null || typeof locator !== "object" || Array.isArray(locator)) {
+          throw new Error("Invalid inventory supporting evidence locator");
+        }
+        const evidenceFields = new Map<string, unknown>(Object.entries(locator));
+        const historicalRunId = evidenceFields.get("runId"),
+          historicalRunAttempt = evidenceFields.get("runAttempt"),
+          historicalArtifactId = evidenceFields.get("artifactId"),
+          parentId = evidenceFields.get("sourceParentRunId"),
+          parentAttempt = evidenceFields.get("sourceParentAttempt");
+        if (
+          !positiveId(historicalRunId) ||
+          !positiveId(historicalRunAttempt) ||
+          !positiveId(historicalArtifactId) ||
+          !positiveId(parentAttempt) ||
+          typeof parentId !== "string" ||
+          !/^[1-9][0-9]{0,19}$/u.test(parentId)
+        ) {
+          throw new Error("Invalid inventory supporting evidence locator");
+        }
+        const runPath = "actions/runs/" + historicalRunId;
+        api(runPath);
+        api("actions/artifacts/" + historicalArtifactId);
+        api("actions/artifacts/" + historicalArtifactId + "/zip", true);
+        api(runPath + "/attempts/" + historicalRunAttempt + "/jobs?per_page=100");
+        api("actions/runs/" + parentId + "/attempts/" + parentAttempt);
+        api(runPath);
+      }
+      if (evidence.length) {
+        api("actions/artifacts/" + artifactId);
+        producer();
+      }
+    },
+  };
 }
 
 function readGitFile(repoRoot: string, sha: string, path: string) {
@@ -500,7 +549,6 @@ function retainYamlPackage() {
   let totalBytes = 0;
   const walk = (directory: string, relativeDirectory = "") => {
     for (const name of fs.readdirSync(directory).toSorted(compareAscii)) {
-      // Installer-created dependencies and bin shims are not package bytes or retained modules.
       if (!relativeDirectory && name === "node_modules") {
         continue;
       }
@@ -563,10 +611,13 @@ function runOperation(
 ) {
   const repoRoot = resolve(params.repoRoot ?? ".");
   const runGh = params.runGh ?? defaultRunGh;
-  const identityResponses =
+  const qualificationCapture =
     params.qualificationAdmission === undefined
-      ? verifyRemoteTooling(params, runGh, request.operation === "produce-inventory")
+      ? undefined
       : captureQualificationIdentity(params, runGh);
+  const identityResponses =
+    qualificationCapture?.responses ??
+    verifyRemoteTooling(params, runGh, request.operation === "produce-inventory");
   const toolingSha = requireSha(params.toolingSha, "tooling SHA");
   const executionHead = gitBytes(EXECUTION_ROOT, ["rev-parse", "HEAD"]).toString("utf8").trim();
   if (executionHead !== toolingSha) {
@@ -582,8 +633,6 @@ function runOperation(
     if (!nodeExecPath) {
       throw new Error("verified release plan child requires a Node executable");
     }
-    // The verified child always runs on Node, while its parent may run on Bun.
-    // JSON plus canonical base64 keeps this integrity boundary runtime-neutral.
     const toolingModules = retainToolingClosure(repoRoot, toolingSha).map(({ bytes, ...record }) =>
       Object.assign(record, { bytesBase64: bytes.toString("base64") }),
     );
@@ -617,8 +666,17 @@ function runOperation(
         maxBuffer: 16 * 1024 * 1024,
         stdio: ["pipe", "pipe", "pipe"],
       });
-    // Verify the complete captured P proof before inventory production, then have
-    // its secretless producer independently replay those same bounded observations.
+    if (qualificationCapture && request.operation === "produce-inventory") {
+      const discovery: { ok?: unknown; value?: unknown; message?: unknown } = JSON.parse(
+        execute({ operation: "inventory-supporting-evidence", params: request.params }),
+      );
+      if (discovery.ok !== true) {
+        throw new Error(
+          typeof discovery.message === "string" ? discovery.message : "verified child failed",
+        );
+      }
+      qualificationCapture.captureSupportingEvidence(discovery.value);
+    }
     const verification =
       request.operation === "produce-inventory" && params.qualificationAdmission !== undefined
         ? execute({ operation: "verify-inventory-identity", params: request.params })
@@ -675,10 +733,8 @@ function requiredOption(args: string[], name: string) {
 function main() {
   const args = process.argv.slice(2);
   const intent = requiredOption(args, "--intent") as ReleasePlanIntent;
-  if (!["publish", "diagnostic", "postpublish-confidence", "main-qualification"].includes(intent)) {
-    throw new Error(
-      "--intent must be publish, diagnostic, postpublish-confidence, or main-qualification",
-    );
+  if (!["publish", "postpublish-confidence", "main-qualification"].includes(intent)) {
+    throw new Error("--intent must be publish, postpublish-confidence, or main-qualification");
   }
   const source = {
     candidateSha: requiredOption(args, "--candidate-sha"),
@@ -711,6 +767,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     main();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
+    if (error instanceof Error && error.cause instanceof Error) {
+      console.error(`Caused by: ${error.cause.message}`);
+    }
     console.error("[release-plan-producer] FAILED (exit 1)");
     process.exitCode = 1;
   }

@@ -1,4 +1,3 @@
-// Compare full-tree materialization; shared local objects deliberately exclude network transfer.
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -74,8 +73,6 @@ for (let sample = rows.length / 2; sample < samples; sample++) {
         source,
         directory,
       );
-      // Match a freshly initialized Actions checkout: configuring sparse patterns
-      // must not materialize the clone's default HEAD before measurement starts.
       git(directory, "symbolic-ref", "HEAD", "refs/heads/materialization-fixture-unborn");
       const load = loadavg();
       traceFile = path.join(directory, "checkout-trace.jsonl");

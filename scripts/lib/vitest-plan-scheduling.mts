@@ -4,7 +4,11 @@ export const MAX_CI_VITEST_PLAN_CONCURRENCY = 2;
 
 export function resolveCiVitestPlanConcurrency(
   count: number,
-  resources: { logicalCpuCount: number; totalMemoryBytes: number },
+  resources: {
+    logicalCpuCount: number;
+    totalMemoryBytes: number;
+    memoryCapacityBytes?: number | null;
+  },
   requested = MAX_CI_VITEST_PLAN_CONCURRENCY,
 ) {
   return Math.min(
@@ -14,7 +18,6 @@ export function resolveCiVitestPlanConcurrency(
   );
 }
 
-/** Callers return only after their child and cache lease have settled. */
 export async function runVitestPlans<T>(
   plans: readonly T[],
   options: {
@@ -41,8 +44,6 @@ export async function runVitestPlans<T>(
         end += 1;
       }
     }
-    // Drain the entire ordinary span before an exclusive plan, and that plan
-    // before admitting the next span. Lane identity stays stable across both.
     await Promise.all(
       Array.from(
         { length: Math.min(exclusive ? 1 : options.concurrency, end - first) },
@@ -62,4 +63,18 @@ export async function runVitestPlans<T>(
       throw new AggregateError(errors, String(errors[0]));
     }
   }
+}
+
+export function resolveCiNodeTestResources(
+  resources: { logicalCpuCount: number; totalMemoryBytes: number },
+  cpuBudget: string | undefined,
+) {
+  if (!cpuBudget) {
+    return resources;
+  }
+  const budget = Number(cpuBudget);
+  if (!Number.isSafeInteger(budget) || budget < 1) {
+    throw new Error("Node test CPU budget must be a positive integer");
+  }
+  return { ...resources, logicalCpuCount: Math.min(resources.logicalCpuCount, budget) };
 }

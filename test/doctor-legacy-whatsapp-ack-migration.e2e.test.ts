@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
-import { expect, it } from "vitest";
+import { stripVTControlCharacters } from "node:util";
+import { assert, expect, it } from "vitest";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 
 it(
@@ -21,13 +22,22 @@ it(
         "utf8",
       );
 
+      const original = await fs.readFile(instance.configPath);
       const doctor = await instance.cli(
         ["doctor", "--fix", "--non-interactive", "--yes", "--no-workspace-suggestions"],
         { timeoutMs: 120_000 },
       );
 
       expect(doctor.code, `${doctor.stdout}\n${doctor.stderr}`).toBe(0);
-      const output = `${doctor.stdout}\n${doctor.stderr}`.replaceAll("│", "").replace(/\s+/gu, " ");
+      const text = stripVTControlCharacters(`${doctor.stdout}\n${doctor.stderr}`);
+      const backups = [...text.matchAll(/^\s*Backup: (.+)$/gmu)];
+      expect(backups.length).toBeGreaterThan(0);
+      for (const [, backup] of backups) {
+        assert(backup, "Doctor printed a backup line without a path");
+        const path = backup.replace(/^(?:\$OPENCLAW_HOME|~)(?=[/\\])/u, () => instance.homeDir);
+        expect(await fs.readFile(path)).toEqual(original);
+      }
+      const output = text.replaceAll("│", "").replace(/\s+/gu, " ");
       expect(output).toContain(
         'channels.whatsapp.ackReaction requested acknowledgement emoji "✅", but the final messages.ackReaction is "🔥". Review messages.ackReaction.',
       );

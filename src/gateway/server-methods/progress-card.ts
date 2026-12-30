@@ -16,7 +16,7 @@ import { SessionMutationAuthorizationChangedError } from "../session-mutation-au
 import { sessionObserverScopeKey } from "../session-observer-model.js";
 import { resolveRequestedSessionStoreTarget } from "../session-store-key.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandlers, SessionMutationAuthorization } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 function resolveProgressCardSession(
@@ -39,7 +39,6 @@ function resolveProgressCardSession(
 }
 
 function projectProgressCard(card: ProgressCard | null, scopeKey: string): ProgressCard | null {
-  // Wire identities distinguish owners; SQLite cards reference the canonical session row.
   return card ? { ...card, sessionKey: scopeKey } : null;
 }
 
@@ -55,13 +54,13 @@ export const progressCardHandlers: GatewayRequestHandlers = {
     if (!session) {
       return;
     }
-    const readCard = async () => {
-      sessionMutationAuthorization?.assertCurrent();
+    const readCard = async (requestAuthority?: SessionMutationAuthorization) => {
+      requestAuthority?.assertCurrent();
       const card = await progressCardStore.get(session.sessionKey, session.agentId);
-      sessionMutationAuthorization?.assertCurrent();
+      requestAuthority?.assertCurrent();
       return card;
     };
-    const card = await readCard();
+    const card = await readCard(sessionMutationAuthorization);
     if (!card) {
       respond(
         false,
@@ -84,9 +83,10 @@ export const progressCardHandlers: GatewayRequestHandlers = {
     if (!session) {
       return;
     }
-    // Lazy handler preparation can outlive the session authorized by the router.
     sessionMutationAuthorization?.assertCurrent();
-    const read = await retainSessionScopedRead(options, session.sessionKey, session.agentId);
+    const read = await retainSessionScopedRead(options, session.sessionKey, session.agentId, {
+      allowMetadataChanges: true,
+    });
     try {
       const card = await progressCardStore.get(session.sessionKey, session.agentId);
       sessionMutationAuthorization?.assertCurrent();

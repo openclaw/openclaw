@@ -20,7 +20,6 @@ it.each([false, true])("handles a missing parent (command=%s)", async (command) 
     const storePath = fixture.statePath("cron", "jobs.json");
     const job: CronStoredJob = {
       ...createDueIsolatedJob({ id: "parent-paused", nowMs: now - 2000, nextRunAtMs: now - 1000 }),
-      // Recurring, so only the pause can disable it.
       schedule: { kind: "every" as const, everyMs: 60_000 },
       sessionKey: command ? undefined : PARENT_KEY,
       sourceConversation: { sessionKey: PARENT_KEY, sessionId: "parent-session" },
@@ -58,14 +57,12 @@ it.each([false, true])("handles a missing parent (command=%s)", async (command) 
       expect(runner).not.toHaveBeenCalled();
       expect(persisted?.enabled).toBe(false);
       expect(persisted?.state.lastError).toContain(`\`${PARENT_KEY}\``);
-      // The archived conversation cannot accept the notice; the owning agent gets it.
       await vi.waitFor(() => expect(enqueueSessionEvent).toHaveBeenCalledOnce());
       expect(enqueueSessionEvent).toHaveBeenCalledWith(
         expect.stringContaining(PARENT_KEY),
         expect.objectContaining({ agentId: "main", sessionKey: undefined, createIfMissing: true }),
       );
 
-      // Re-enabling does not detach the job; the next occurrence checks the parent again.
       await update(state, job.id, { enabled: true });
       await run(state, job.id, "force");
       persisted = (await loadCronStore(storePath)).jobs[0];

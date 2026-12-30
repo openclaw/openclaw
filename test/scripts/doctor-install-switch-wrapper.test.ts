@@ -61,6 +61,11 @@ it("resolves a quoted entrypoint after inserted Node heap flags", () => {
   const exists = runExecStartAssertion(["entrypoint-exists", unitPath]);
   expect(exists.status, exists.stderr).toBe(0);
   expect(exists.stdout.trim()).toBe(entrypoint);
+
+  const mismatch = runExecStartAssertion(["entrypoint", unitPath, "/app/dist/other-index.js"]);
+  expect(mismatch.status).toBe(1);
+  expect(mismatch.stderr).toContain("Expected entrypoint /app/dist/other-index.js");
+  expect(mismatch.stderr).toContain(entrypoint);
 });
 
 it.each(["missing", "directory"])("rejects a %s service entrypoint", (kind) => {
@@ -74,20 +79,4 @@ it.each(["missing", "directory"])("rejects a %s service entrypoint", (kind) => {
   const result = runExecStartAssertion(["entrypoint-exists", unitPath]);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(`Entrypoint in service unit does not exist: ${entrypoint}`);
-});
-
-it("reports the parsed argv when entrypoint detection fails", () => {
-  const { unitPath } = makeUnit(
-    "/usr/bin/node --max-old-space-size=4096 /app/dist/index.js gateway",
-  );
-
-  const result = runExecStartAssertion(["entrypoint", unitPath, "/app/dist/other-index.js"]);
-
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain(
-    "Expected entrypoint /app/dist/other-index.js, got /app/dist/index.js.",
-  );
-  expect(result.stderr).toContain(
-    'ExecStart argv: ["/usr/bin/node","--max-old-space-size=4096","/app/dist/index.js","gateway"]',
-  );
 });

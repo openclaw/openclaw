@@ -2,10 +2,10 @@ import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-u
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/channel-core";
 
 const observedGroupHistoryHint = {
-  help: "Automatic observed-message context uses a default of 50 and a maximum of 200 messages; 0 disables automatic injection. The JSON integer maximum selects the 50-message default. Session transcript trimming separately counts user turns, where 0 means no trimming. The observed-message cap does not rewrite saved values.",
+  help: "Automatic observed-message context uses a default of 50 and a maximum of 200 messages; 0 disables automatic injection. The JSON integer maximum selects the 50-message default. Chat history trimming separately counts user turns, where 0 means no trimming. The observed-message cap does not rewrite saved values.",
 };
 const observedDmHistoryHint = {
-  help: "Automatic observed-DM context uses a default of 10 and a maximum of 200 messages; 0 disables that extra context. The JSON integer maximum selects the 10-message default. Session transcript trimming separately counts user turns, where 0 means no trimming. The observed-message cap does not rewrite saved values.",
+  help: "Automatic observed-DM context uses a default of 10 and a maximum of 200 messages; 0 disables that extra context. The JSON integer maximum selects the 10-message default. Chat history trimming separately counts user turns, where 0 means no trimming. The observed-message cap does not rewrite saved values.",
 };
 const botThreadMentionHint = {
   label: "Telegram Bot Topic Mention Requirement",
@@ -58,11 +58,11 @@ export const telegramChannelConfigUiHints = {
         "Enable normal Telegram block replies. This takes precedence over editable preview delivery.",
       "block.coalesce": "Merge streamed Telegram block replies before sending final delivery.",
       "preview.chunk.minChars":
-        'Minimum chars before emitting a Telegram block preview chunk when channels.telegram.streaming.mode="block".',
+        "Does not affect Telegram previews. Use streaming.preview.chunk.maxChars for block preview size.",
       "preview.chunk.maxChars":
         'Target max size for a Telegram block preview chunk when channels.telegram.streaming.mode="block".',
       "preview.chunk.breakPreference":
-        "Preferred breakpoints for Telegram draft chunks (paragraph | newline | sentence).",
+        "Does not affect Telegram previews. Use streaming.preview.chunk.maxChars for block preview size.",
       "preview.toolProgress":
         "Show tool/progress activity in the live draft preview message (default: true when preview streaming is active). Set false to keep tool updates out of the edited Telegram preview.",
       "preview.commandText":
@@ -73,6 +73,10 @@ export const telegramChannelConfigUiHints = {
   richMessages: {
     label: "Telegram Rich Messages",
     help: "Opt into Bot API 10.3 rich text sends and edits, including native tables and rich media. Default: false because some current Telegram clients render these messages as unsupported.",
+  },
+  widgets: {
+    label: "Telegram Message Widgets",
+    help: "Opt into Bot API 10.4 message widgets: show_widget sends interactive widgets in private chats, and taps update them in place. Default: false because older Telegram clients cannot render widgets.",
   },
   "network.autoSelectFamily": {
     label: "Telegram autoSelectFamily",
@@ -152,6 +156,6 @@ export const telegramChannelConfigUiHints = {
   },
   "threadBindings.defaultSpawnContext": {
     label: "Telegram Thread Spawn Context",
-    help: 'Default native subagent context for thread-bound spawns. "fork" starts from the requester transcript; "isolated" starts clean. Default: "fork". Telegram cannot host agent-spawned thread sessions, so this has no effect for Telegram requests.',
+    help: 'Default native subagent context for thread-bound spawns. "fork" starts from the requester chat history; "isolated" starts clean. Default: "fork". Telegram cannot host agent-spawned thread sessions, so this has no effect for Telegram requests.',
   },
 } satisfies Record<string, ChannelConfigUiHint>;

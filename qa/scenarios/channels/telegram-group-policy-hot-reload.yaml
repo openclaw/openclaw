@@ -67,7 +67,7 @@ flow:
                   const system = await env.gateway.call('system.info', {});
                   const status = await env.gateway.call('channels.status', { probe: false });
                   const account = status.channelAccounts.telegram.find(row => row.accountId === accountId);
-                  if (!account?.running || !account.lastStartAt) throw new Error('Telegram monitor is not running');
+                  if (!account?.running || !account.lastStartAt || account.connected !== true || account.restartPending === true) throw new Error('Telegram monitor is not ready');
                   return { pid: system.pid, lastStartAt: account.lastStartAt };
                 };
                 const original = await identity();
@@ -78,26 +78,49 @@ flow:
                   ] });
                   if (JSON.stringify(await identity()) !== JSON.stringify(original)) throw new Error('Group policy edit replaced the monitor');
                 };
-                const command = async (expected) => {
+                const readWrites = typeof readTelegramBotApiMessageWrites === 'function' ? readTelegramBotApiMessageWrites : () => undefined;
+                const command = async (scope, phase, expected) => {
+                  const label = `${scope} ${phase}`;
+                  const before = readWrites()?.length;
                   const start = state.getSnapshot().messages.filter(row => row.direction === 'outbound').length;
-                  await transport.sendInbound({ conversation: { id: 'telegram-policy-group', kind: 'group' }, senderId: 'qa-operator', senderName: 'QA Operator', text: '/whoami', nativeCommand: { name: 'whoami' } });
-                  if (expected) {
-                    await transport.waitForOutbound({ conversation: { id: 'telegram-policy-group', kind: 'group' }, sinceIndex: start, textIncludes: expected, timeoutMs: 60000 });
-                  } else {
-                    await transport.waitForNoOutbound({ quietMs: 3000, sinceIndex: start });
+                  const checkMonitor = async () => {
+                    if (JSON.stringify(await identity()) !== JSON.stringify(original)) throw new Error('Group command replaced the monitor');
+                  };
+                  try {
+                    await transport.sendInbound({ conversation: { id: 'telegram-policy-group', kind: 'group' }, senderId: 'qa-operator', senderName: 'QA Operator', text: '/whoami', nativeCommand: { name: 'whoami' } });
+                    if (expected) {
+                      await transport.waitForOutbound({ conversation: { id: 'telegram-policy-group', kind: 'group' }, sinceIndex: start, textIncludes: expected, timeoutMs: 60000 });
+                    } else {
+                      await transport.waitForNoOutbound({ quietMs: 3000, sinceIndex: start });
+                    }
+                  } catch (error) {
+                    let monitor = 'retained';
+                    try {
+                      await checkMonitor();
+                    } catch (monitorError) {
+                      monitor = formatErrorMessage(monitorError);
+                    }
+                    const after = readWrites();
+                    const writes = before === undefined || after === undefined ? 'unavailable' : after.slice(before).slice(-4).join(', ') || 'none';
+                    throw new Error(`${label}; monitor: ${monitor}; Bot API writes: ${writes}; ${formatErrorMessage(error)}`);
+                  }
+                  // A later policy patch can restore readiness and hide a disconnected silent command.
+                  try {
+                    await checkMonitor();
+                  } catch (error) {
+                    throw new Error(`${label}; ${formatErrorMessage(error)}`);
                   }
                 };
                 const rows = [];
                 for (const scope of ['root', 'account']) {
                   await mutate(scope, { groupPolicy: 'allowlist', groupAllowFrom: allowed });
-                  await command('Identity');
+                  await command(scope, 'allowed', 'Identity');
                   await mutate(scope, { groupAllowFrom: denied });
-                  await command(null);
+                  await command(scope, 'denied', null);
                   await mutate(scope, { groupPolicy: 'disabled' });
-                  await command(null);
+                  await command(scope, 'disabled', null);
                   await mutate(scope, { groupPolicy: 'allowlist', groupAllowFrom: allowed });
-                  await command('Identity');
-                  if (JSON.stringify(await identity()) !== JSON.stringify(original)) throw new Error('Group command replaced the monitor');
+                  await command(scope, 'restored', 'Identity');
                   rows.push({ scope, admissionChecks: 4, monitorRetained: true });
                 }
                 return rows;

@@ -138,9 +138,6 @@ function sha256(b) {
 
 module.exports = {
   ALPN,
-  CHUNK,
-  PAYLOAD,
-  serveStream,
   serveEndpoint,
   download,
   upload,

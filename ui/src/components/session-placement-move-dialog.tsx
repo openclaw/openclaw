@@ -21,7 +21,8 @@ import { observeScrollState } from "./scroll-state-observer.ts";
 import { CloudProfileIcon } from "./solid/cloud-profile-icon.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Menu } from "./solid/menu.tsx";
-import { nextRadio, RadioMark } from "./solid/radio.tsx";
+import { nextRadio } from "./solid/radio-navigation.ts";
+import { RadioMark } from "./solid/radio.tsx";
 
 registerSessionOrganizationEnglish();
 
@@ -39,14 +40,13 @@ export type SessionPlacementSource = {
   providerId?: string;
 };
 
-/** The parent owns navigation and mounts render once; release removes that mount. */
 export type SessionPlacementPresentation = (request: {
   title: string;
   render: () => JSX.Element;
   cancel: () => void;
 }) => () => void;
 
-export type SessionPlacementTargetOptions = {
+type SessionPlacementTargetOptions = {
   mode: "dispatch" | "move" | "restart";
   sessionLabel: string;
   activeRun: boolean;
@@ -149,8 +149,6 @@ function renderSessionPlacementPicker(
     if (!profile) {
       return machines;
     }
-    // Running machines can outlive catalog choices. Seed only supported values;
-    // the native state owner supplies defaults for a removed class or OS.
     const operatingSystems = profile.operatingSystems?.filter((os) => !os.disabledReason);
     const os =
       operatingSystems?.find((entry) => entry.id === sourceTarget.os) ??
@@ -558,7 +556,6 @@ function DestinationGroup(props: {
             aria-expanded={expanded() ? "true" : "false"}
             onClick={(event: MouseEvent) => {
               prepare(event.detail === 0);
-              // A keyboard-selected deep destination remains visible when explicitly collapsed.
               if (expanded() && props.rows.some((row) => row.key === props.selectedKey)) {
                 retain(props.selectedKey);
               }

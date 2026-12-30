@@ -1,13 +1,13 @@
 import { createErrorBoundary } from "@solidjs/signals";
 import { action, createMemo, createOptimistic, createSignal, refresh } from "solid-js";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
-import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
+import { registerChatToolWidgetsEnglish } from "../../../i18n/locales/en-chat-tool-widgets.ts";
 import type { BoardProvider } from "../../../lib/board/provider.ts";
 import { projectBoardWidgetNames } from "../../../lib/reactive/board-pins.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { showToast } from "../../../lib/toast.ts";
 
-registerEnglishCatalog(registerChatToolLabelsEnglish);
+registerEnglishCatalog(registerChatToolWidgetsEnglish);
 
 export type WidgetPinTarget = {
   board: BoardProvider;
@@ -23,7 +23,6 @@ export function WidgetPinButton(props: { target: WidgetPinTarget; title?: string
   const [pinned, setPinned] = createOptimistic(ownerPinned);
   const [saving, setSaving] = createOptimistic(false);
   const [attempt, setAttempt] = createSignal<Promise<void> | undefined>(() => {
-    // Authoritative pin changes retire feedback from an earlier attempt.
     ownerPinned();
     return undefined;
   });
@@ -53,7 +52,6 @@ export function WidgetPinButton(props: { target: WidgetPinTarget; title?: string
   const failed = createMemo(() => {
     const completion = attempt();
     const outcome = createMemo(() => completion, { loadingValue: undefined });
-    // Only the tooltip's failure fact belongs to this boundary, not its optimistic label.
     return createErrorBoundary(
       () => {
         outcome();
@@ -75,7 +73,6 @@ export function WidgetPinButton(props: { target: WidgetPinTarget; title?: string
       disabled={saving() || pinned()}
       data-pinned={!saving() && pinned() ? "" : undefined}
       onClick={() => {
-        // Solid writes flush later; admission still prevents two same-task clicks.
         const target = props.target;
         if (admitted || projectBoardWidgetNames(target.board.snapshot$).read().has(target.name)) {
           return;

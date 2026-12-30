@@ -53,9 +53,9 @@ function withCardHooks(
       await options.beforeCardWrite?.(key, value);
       return cards.registerIfUpdatedAt(key, value, expectedUpdatedAt);
     },
-    async claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerId, now) {
+    async claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerSlot) {
       await options.beforeCardWrite?.(key, value);
-      return cards.claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerId, now);
+      return cards.claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerSlot);
     },
     async lookup(key) {
       await options.beforeCardLookup?.(key);
@@ -64,6 +64,11 @@ function withCardHooks(
     delete: (key) => cards.delete(key),
     deleteIfUpdatedAt: (key, expectedUpdatedAt) => cards.deleteIfUpdatedAt(key, expectedUpdatedAt),
     entries: (scope) => cards.entries(scope),
+    maxPosition: (boardId, status) => cards.maxPosition(boardId, status),
+    dependsOn: (cardId, targetParentId) => cards.dependsOn(cardId, targetParentId),
+    countActiveByOwner: (now) => cards.countActiveByOwner(now),
+    listReferencingCardIds: (id) => cards.listReferencingCardIds(id),
+    findCardIdsByPrefix: (prefix) => cards.findCardIdsByPrefix(prefix),
     listCardStatuses: (ids) => cards.listCardStatuses(ids),
     listBoardAggregates: () => cards.listBoardAggregates(),
     listStatsAggregates: (boardId) => cards.listStatsAggregates(boardId),

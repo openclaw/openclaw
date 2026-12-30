@@ -26,6 +26,11 @@ it("imports the actual marker SDK and reads canonical host policy without its co
       manifest: { id: "bundled", nonSecretAuthMarkers: [" fixture-local "] },
     },
     {
+      pluginDir: "/fixture/source",
+      origin: "source",
+      manifest: { id: "source", nonSecretAuthMarkers: ["source-local"] },
+    },
+    {
       pluginDir: "/fixture/global",
       origin: "global",
       manifest: { id: "global", nonSecretAuthMarkers: ["global-local"] },
@@ -42,6 +47,7 @@ it("imports the actual marker SDK and reads canonical host policy without its co
   expect(listManifests).not.toHaveBeenCalled();
   expect(listEnvNames).not.toHaveBeenCalled();
   expect(isNonSecretApiKeyMarker("fixture-local")).toBe(true);
+  expect(isNonSecretApiKeyMarker("source-local", { includeEnvVarName: false })).toBe(true);
   expect(isNonSecretApiKeyMarker("global-local", { includeEnvVarName: false })).toBe(false);
   expect(listEnvNames).not.toHaveBeenCalled();
   expect(isNonSecretApiKeyMarker("FIXTURE_API_KEY")).toBe(true);

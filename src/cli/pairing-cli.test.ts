@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
+import type { OpenClawConfig } from "../config/types.js";
 import { formatCliFailureLines } from "./failure-output.js";
 import type { runWithLocalStateOwner } from "./local-state-owner.js";
 import { registerPairingCli } from "./pairing-cli.js";
@@ -12,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   listChannelPairingRequests: vi.fn(),
   approveChannelPairingCode: vi.fn(),
   notifyPairingApproved: vi.fn(),
+  resolveCommandConfigWithSecrets: vi.fn(),
+  readRuntimeConfig: vi.fn<() => Promise<OpenClawConfig>>(),
   readConfigFileSnapshotForWrite: vi.fn(),
   replaceConfigFile: vi.fn(),
   normalizeChannelId: vi.fn((raw: string) =>
@@ -73,6 +76,11 @@ vi.mock("../channels/plugins/pairing.js", () => ({
   getPairingAdapter: mocks.getPairingAdapter,
 }));
 
+vi.mock("./command-config-resolution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./command-config-resolution.js")>()),
+  resolveCommandConfigWithSecrets: mocks.resolveCommandConfigWithSecrets,
+}));
+
 vi.mock("../channels/plugins/index.js", () => ({
   normalizeChannelId: mocks.normalizeChannelId,
 }));
@@ -81,7 +89,7 @@ vi.mock("../channels/plugins/index.js", () => ({
 vi.mock("../config/config.js", () => ({
   getRuntimeConfig: vi.fn().mockReturnValue({}),
   loadConfig: vi.fn().mockReturnValue({}),
-  captureRuntimeConfigAsyncReader: () => async () => ({}),
+  captureRuntimeConfigAsyncReader: () => mocks.readRuntimeConfig,
   readConfigFileSnapshotForWrite: mocks.readConfigFileSnapshotForWrite,
   replaceConfigFile: mocks.replaceConfigFile,
 }));
@@ -99,14 +107,18 @@ beforeEach(() => {
   );
   listChannelPairingRequests.mockResolvedValue([]);
   approveChannelPairingCode.mockResolvedValue({ id: "123", entry: pairingRequest });
+  mocks.readRuntimeConfig.mockResolvedValue({});
   readConfigFileSnapshotForWrite.mockResolvedValue(configSnapshot());
   replaceConfigFile.mockResolvedValue(undefined);
   notifyPairingApproved.mockResolvedValue(undefined);
+  mocks.resolveCommandConfigWithSecrets.mockImplementation(async ({ config }) => ({
+    effectiveConfig: config,
+  }));
 });
 
 async function runPairing(command: "list" | "approve", ...args: string[]) {
   const program = new Command();
-  program.name("test");
+  program.name("test").exitOverride();
   registerPairingCli(program);
   await program.parseAsync(["pairing", command, ...args], { from: "user" });
 }
@@ -165,29 +177,92 @@ it("lists supported channels when one is required but omitted", async () => {
   await expect(runPairing("list")).rejects.toThrow("expected one of: telegram, discord, imessage");
 });
 
-it("accepts channel as positional for approve (npm-run compatible)", async () => {
+it("approves DM access without configuring an owner and prints the opt-in hint", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   await runPairing("approve", "telegram", "ABCDEFGH");
 
   expectApproval();
-  expect(replaceConfigFile.mock.calls[0]?.[0]).toMatchObject({
-    sourceConfig: { commands: { ownerAllowFrom: ["telegram:123"] } },
-  });
+  expect(replaceConfigFile).not.toHaveBeenCalled();
   expect(log.mock.calls).toEqual([
     [`${theme.success("Approved")} ${theme.muted("telegram")} sender ${theme.command("123")}.`],
     [
-      `${theme.success("Command owner configured")} ${theme.command("telegram:123")} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+      "Sender is not a command owner. Use --owner when approving to also set the first command owner.",
     ],
   ]);
 });
 
-it("does not overwrite an existing command owner when approving pairing", async () => {
-  readConfigFileSnapshotForWrite.mockResolvedValueOnce(configSnapshot(["discord:999"]));
+it.each([
+  { name: "unscoped sender", args: [], meta: undefined, ownerEntry: "telegram:123" },
+  {
+    name: "explicit account",
+    args: ["--account", "work"],
+    meta: undefined,
+    ownerEntry: "account:telegram:work:123",
+  },
+  {
+    name: "approved request's account",
+    args: [],
+    meta: { accountId: "work" },
+    ownerEntry: "account:telegram:work:123",
+  },
+])("bootstraps the first owner with --owner using $name", async ({ args, meta, ownerEntry }) => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  approveChannelPairingCode.mockResolvedValueOnce({
+    id: "123",
+    entry: { ...pairingRequest, meta },
+  });
 
-  await runPairing("approve", "telegram", "ABCDEFGH");
+  await runPairing("approve", "telegram", "ABCDEFGH", "--owner", ...args);
 
-  expect(replaceConfigFile).not.toHaveBeenCalled();
+  expect(replaceConfigFile.mock.calls[0]?.[0]).toMatchObject({
+    sourceConfig: { commands: { ownerAllowFrom: [ownerEntry] } },
+  });
+  expect(log.mock.calls).toEqual([
+    [`${theme.success("Approved")} ${theme.muted("telegram")} sender ${theme.command("123")}.`],
+    [
+      `${theme.success("Command owner configured")} ${theme.command(ownerEntry)} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+    ],
+  ]);
 });
+
+it.each([
+  { name: "without --owner", args: [], existingOwner: "discord:999", suggestedOwners: null },
+  {
+    name: "with an owner on another channel",
+    args: ["--owner"],
+    existingOwner: "discord:999",
+    suggestedOwners: '["discord:999","telegram:123"]',
+  },
+  {
+    name: "with an owner on another account",
+    args: ["--owner", "--account", "personal"],
+    existingOwner: "account:telegram:work:111",
+    suggestedOwners: '["account:telegram:work:111","account:telegram:personal:123"]',
+  },
+])(
+  "preserves the configured owners and reports the approval $name",
+  async ({ args, existingOwner, suggestedOwners }) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const snapshot = configSnapshot([existingOwner]);
+    readConfigFileSnapshotForWrite.mockResolvedValue(snapshot);
+    mocks.readRuntimeConfig.mockResolvedValue(snapshot.snapshot.sourceConfig);
+
+    await runPairing("approve", "telegram", "ABCDEFGH", ...args);
+
+    expect(replaceConfigFile).not.toHaveBeenCalled();
+    const lines = [
+      `${theme.success("Approved")} ${theme.muted("telegram")} sender ${theme.command("123")}.`,
+    ];
+    if (suggestedOwners) {
+      lines.push(
+        "No command owner added because one is already configured. Ask the operator to run `openclaw config set commands.ownerAllowFrom '" +
+          suggestedOwners +
+          "'` in a terminal to make this sender a command owner.",
+      );
+    }
+    expect(log.mock.calls).toEqual(lines.map((line) => [line]));
+  },
+);
 
 it.each([
   {
@@ -221,7 +296,28 @@ it("does not bootstrap, notify, or approve locally after OUTCOME_UNKNOWN", async
   const reason = "OUTCOME_UNKNOWN";
   mocks.runWithLocalStateOwner.mockRejectedValueOnce(new Error(reason));
 
-  await expect(runPairing("approve", "telegram", "ABCDEFGH", "--notify")).rejects.toThrow(reason);
+  await expect(
+    runPairing("approve", "telegram", "ABCDEFGH", "--owner", "--notify"),
+  ).rejects.toThrow(reason);
 
   expectNoCalls(approveChannelPairingCode, replaceConfigFile, notifyPairingApproved);
+});
+
+it("notifies the requester with the channel's resolved secrets", async () => {
+  const resolvedConfig = { channels: { telegram: { botToken: "resolved-token" } } };
+  mocks.resolveCommandConfigWithSecrets.mockResolvedValueOnce({ effectiveConfig: resolvedConfig });
+
+  await runPairing("approve", "telegram", "ABCDEFGH", "--notify");
+
+  expect(mocks.resolveCommandConfigWithSecrets).toHaveBeenCalledWith(
+    expect.objectContaining({ commandName: "pairing approve" }),
+  );
+  expect(
+    mocks.resolveCommandConfigWithSecrets.mock.calls[0]?.[0].targetIds.has(
+      "channels.telegram.botToken",
+    ),
+  ).toBe(true);
+  expect(notifyPairingApproved).toHaveBeenCalledWith(
+    expect.objectContaining({ channelId: "telegram", id: "123", cfg: resolvedConfig }),
+  );
 });

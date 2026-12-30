@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Exercise the registered Docker caller with real processes, without installing OpenClaw.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -101,7 +100,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       fs.mkdirSync(directory, { mode: 0o777 });
       fs.chmodSync(directory, 0o777);
       fs.writeFileSync(path.join(directory, "control.json"), JSON.stringify({ mode }));
-      // A tiny inherited deadline exercises the same absolute-budget path without a sleep.
       const seconds = mode === "timeout" ? 64 : 525;
       const started = Date.now();
       const code = await run(
@@ -195,7 +193,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
   if (!failures.some(hasUnjoinedWork)) {
     try {
       const images = process.env.OPENCLAW_DOCKER_E2E_IMAGE ? [image] : [image, base];
-      // These UUID tags belong exclusively to this invocation; preserve supplied base images.
       assert.equal(
         await run("remove-images", "docker", ["image", "rm", ...images]),
         0,

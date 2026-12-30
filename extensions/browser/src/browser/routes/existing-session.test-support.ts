@@ -27,6 +27,7 @@ export const existingSessionRouteState = {
 
 export function createExistingSessionAgentSharedModule() {
   return {
+    assertRouteCurrentDocumentAllowed: vi.fn(async () => {}),
     browserNavigationPolicyForProfile: vi.fn((ctx: BrowserRouteContext) =>
       withBrowserNavigationPolicy(ctx.state().resolved.ssrfPolicy),
     ),
@@ -52,17 +53,17 @@ export function createExistingSessionAgentSharedModule() {
       }) => {
         const { ctx, enforceCurrentUrlAllowed, req, run } = options;
         const policy = enforceCurrentUrlAllowed ? ctx.state().resolved.ssrfPolicy : undefined;
-        if (policy) {
-          await assertBrowserNavigationResultAllowed({
-            url: existingSessionRouteState.tab.url,
-            ...withBrowserNavigationPolicy(policy),
-          });
-        }
+        const assertCurrentUrlAllowed = policy
+          ? (url: string) =>
+              assertBrowserNavigationResultAllowed({ url, ...withBrowserNavigationPolicy(policy) })
+          : undefined;
+        await assertCurrentUrlAllowed?.(existingSessionRouteState.tab.url);
         await run({
           profileCtx: existingSessionRouteState.profileCtx,
           cdpUrl: "http://127.0.0.1:18800",
           tab: existingSessionRouteState.tab,
           signal: req.signal ?? new AbortController().signal,
+          ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}),
           resolveTabUrl: vi.fn(
             async (fallbackUrl?: string) => fallbackUrl ?? existingSessionRouteState.tab.url,
           ),

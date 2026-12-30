@@ -26,7 +26,6 @@ function listEnabledMSTeamsWebhookPaths(cfg: OpenClawConfig) {
   });
 }
 
-/** Enabled account whose configured webhook path is /api/messages, if any. */
 export function resolveMSTeamsLegacyMessagesOwner(cfg: OpenClawConfig): string | undefined {
   const legacy = resolvePluginRoutePathContext(LEGACY_MESSAGES_PATH).canonicalPath;
   return listEnabledMSTeamsWebhookPaths(cfg).find(({ canonical }) => canonical === legacy)
@@ -35,7 +34,6 @@ export function resolveMSTeamsLegacyMessagesOwner(cfg: OpenClawConfig): string |
 
 export function resolveMSTeamsWebhookCollisionIssue(cfg: OpenClawConfig): string | undefined {
   const owners = new Map<string, string>();
-  // The default account's legacy /api/messages alias yields to an account configured on it.
   for (const { accountId, path, canonical } of listEnabledMSTeamsWebhookPaths(cfg)) {
     const owner = owners.get(canonical);
     if (owner && owner !== accountId) {

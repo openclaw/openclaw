@@ -4,7 +4,7 @@ import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 
 export function holdFirstCompactRead(
   command = "subagents.sessionList",
-  scopeKind?: "session",
+  scopeKind?: "ids" | "session",
   failure?: Error,
 ) {
   const entered = createDeferredCore();

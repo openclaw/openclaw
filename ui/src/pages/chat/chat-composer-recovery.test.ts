@@ -167,7 +167,7 @@ it.each([
       payloadUrl,
     );
   });
-  await retryQueuedChatMessage(recovered.state, pending.id);
+  await retryQueuedChatMessage(recovered.state, pending.id, { source: "user" });
   const requests = transport.request.mock.calls.filter(([method]) => method === "chat.send");
   expect(requests).toHaveLength(2);
   expect(requests[1]![1]).toEqual({ ...original, idempotencyKey: expect.any(String) });

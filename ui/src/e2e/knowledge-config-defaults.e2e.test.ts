@@ -13,7 +13,6 @@ const suite = createControlUiE2eSuite({ name: "Knowledge first-install settings"
 
 suite.define(() => {
   it("shows omitted read/write gates as enabled and retains explicit opt-outs after saving and reloading", async () => {
-    // Use the authored manifest consumed by config.schema, not a fixture with invented defaults.
     const manifest = JSON.parse(
       await readFile(
         new URL("../../../extensions/knowledge/openclaw.plugin.json", import.meta.url),
@@ -76,12 +75,14 @@ suite.define(() => {
         [writes, { operatorRead: false, writesEnabled: false }],
       ] as const) {
         const before = (await gateway.getRequests("config.set")).length;
-        await control.click();
-        const request = await gateway.waitForRequest("config.set", { after: before });
+        const [request] = await Promise.all([
+          gateway.waitForRequest("config.set", { after: before }),
+          page.locator(".settings-save-indicator--saved").waitFor(),
+          control.click(),
+        ]);
         expect(JSON.parse(String(asRecord(request.params).raw))).toEqual({
           plugins: { entries: { knowledge: { enabled: true, config: expected } } },
         });
-        await page.locator(".settings-save-indicator--saved").waitFor();
         await page.reload();
         await read.waitFor();
         expect(await read.isChecked()).toBe(false);

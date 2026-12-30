@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { normalizeAgentModelRefForConfig } from "../../../src/config/model-input.js";
-import { createPrimaryModelExclusion } from "../lib/agents/display.ts";
+import { createPrimaryModelExclusion } from "../lib/agents/model-options.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { MultiSelect } from "./multi-select.tsx";
@@ -90,7 +90,7 @@ it("does not commit a disabled choice but keeps available choices usable", async
   await pressKey(element, "Enter");
   await waitForSolid(() => expect(props.onChange).toHaveBeenCalledWith(["fixture/ready"]));
 });
-it.each(["content", "trigger"])(
+it.each(["content", "trigger", "list"])(
   "keeps the highlighted %s value distinct from listbox structure",
   async (value) => {
     const { element, props } = await createMultiSelect({
@@ -202,7 +202,9 @@ it("preserves explicitly confirmed alias bindings on Enter", async () => {
   });
   await typeText(element, `backup, ${target}`);
   await pressKey(element, "Enter");
-  expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["backup", target]);
+  await waitForSolid(() =>
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["backup", target]),
+  );
 });
 it("keeps a bare fallback separate from a real alternate model", async () => {
   const existing = "gpt-5.4-mini";
@@ -224,6 +226,22 @@ it("keeps a bare fallback separate from a real alternate model", async () => {
     expect(props.onChange).toHaveBeenCalledExactlyOnceWith([existing, alternate]),
   );
 });
+it("keeps the open option through a refresh but honors its new disabled state", async () => {
+  const { element, props, update } = await createFixture([["one", "One"]]);
+  await userEvent.click(input(element));
+  const option = element.querySelector<HTMLElement>(".multi-select__option")!;
+  update({ options: fixtureOptions(["one", "Renamed", true]) });
+  flush();
+  expect(option.isConnected).toBe(true);
+  expect(option.textContent).toContain("Renamed");
+  expect(document.activeElement).toBe(input(element));
+  option.click();
+  expect(props.onChange).not.toHaveBeenCalled();
+  update({ options: fixtureOptions(["two", "Two"]) });
+  flush();
+  expect(option.isConnected).toBe(false);
+});
+
 it("selects the visible highlight when a catalog refresh shortens the open list", async () => {
   const { element, props, update } = await createMultiSelect();
   await pressKey(element, "ArrowDown");
@@ -246,7 +264,9 @@ it("finds and selects a model by its displayed description", async () => {
     "Cafe\u0301 endpoint",
   );
   await pressKey(element, "Enter");
-  expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["fixture/backup"]);
+  await waitForSolid(() =>
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["fixture/backup"]),
+  );
 });
 it("leaves composing input untouched until the operator confirms the completed value", async () => {
   const { element, props } = await createMultiSelect();
@@ -263,7 +283,9 @@ it("leaves composing input untouched until the operator confirms the completed v
   expect(props.onChange).not.toHaveBeenCalled();
   expect(input(element).value).toBe("local/模型");
   await pressKey(element, "Enter");
-  expect(props.onChange).toHaveBeenCalledExactlyOnceWith([sonnet, "local/模型"]);
+  await waitForSolid(() =>
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith([sonnet, "local/模型"]),
+  );
 });
 it("stays inert while disabled", async () => {
   const { element, props } = await createMultiSelect({ disabled: true });
@@ -274,7 +296,6 @@ it("stays inert while disabled", async () => {
   expect(props.onOpen).not.toHaveBeenCalled();
 });
 
-// Geometry assertions measure the settled list, not the Select entry scale.
 document.documentElement.style.setProperty("--select-enter-duration", "0s");
 
 it("keeps the scroll position when the pointer highlights a clipped edge row", async () => {
@@ -293,11 +314,9 @@ it("keeps the scroll position when the pointer highlights a clipped edge row", a
   const list = element.querySelector<HTMLElement>(".multi-select__menu")!;
   await waitForSolid(() => expect(list.scrollHeight).toBeGreaterThan(list.clientHeight));
   const rows = [...element.querySelectorAll<HTMLElement>(".multi-select__option")];
-  // Opening reveals the initial highlight; finish that scroll before simulating a wheel scroll.
   await waitForSolid(() => expect(rows[0]!.getAttribute("aria-selected")).toBe("true"));
   const bounds = list.getBoundingClientRect();
   const rowHeight = rows[1]!.offsetTop - rows[0]!.offsetTop;
-  // Leave half a row clipped at the bottom edge, as a wheel or trackpad scroll does.
   const edgeRow = rows.find((row) => row.offsetTop + rowHeight > list.clientHeight * 3)!;
   list.scrollTop = edgeRow.offsetTop + rowHeight / 2 - list.clientHeight;
   await settle();
@@ -305,15 +324,15 @@ it("keeps the scroll position when the pointer highlights a clipped edge row", a
   const rect = edgeRow.getBoundingClientRect();
   expect(rect.top).toBeLessThan(bounds.bottom);
   expect(rect.bottom).toBeGreaterThan(bounds.bottom);
-  // Hover the menu at the clipped row's visible sliver; hovering the row
-  // itself would let Playwright scroll it into view before moving.
+  using contains = vi.spyOn(list, "contains");
   await userEvent.hover(list, {
     position: { x: 24, y: Math.round((rect.top + bounds.bottom) / 2 - bounds.top) },
   });
   await waitForSolid(() => expect(edgeRow.hasAttribute("data-highlighted")).toBe(true));
   await settle();
   expect(list.scrollTop).toBe(top);
-  // Keyboard navigation after a pointer highlight still reveals the next row.
+  expect(document.activeElement).toBe(input(element));
+  expect(contains).not.toHaveBeenCalledWith(rows[0]);
   await pressKey(element, "ArrowDown");
   await waitForSolid(() => expect(list.scrollTop).toBeGreaterThan(top));
 });

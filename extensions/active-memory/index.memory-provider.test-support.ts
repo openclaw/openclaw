@@ -10,7 +10,6 @@ type MemoryProviderTestParams = {
   };
   getActiveMemoryProvider: Mock;
   getActiveMemorySearchManager: Mock;
-  /** Selects a slot owner that registers the provider-neutral runtime. */
   useNativeProvider: () => void;
   runEmbeddedAgent: Mock;
   registerPluginConfig: (overrides: Record<string, unknown>) => void;
@@ -35,7 +34,6 @@ function triggerProvider(hits: MemorySearchHit[] = []) {
   };
 }
 
-/** Registers legacy and provider-neutral Active Memory recall, cache, authority, and tool-selection coverage. */
 export function registerActiveMemoryProviderTests(params: MemoryProviderTestParams): void {
   const ownerAudience = { kind: "owner-private", agentId: "main" } as const;
   const ownerContext = {
@@ -241,5 +239,19 @@ export function registerActiveMemoryProviderTests(params: MemoryProviderTestPara
     const line = `active-memory: lane-1 skipped reason=${reason}`;
     expect(params.logger.debug).toHaveBeenCalledWith(line);
     expect(params.logger.info).toHaveBeenCalledWith(line);
+  });
+
+  it("escalates the German verb-first recall question through the default prompt hook", async () => {
+    params.registerPluginConfig({ mode: undefined });
+    const result = await params.runPromptBuild(
+      { prompt: "Hatten wir nicht schon mal entschieden, das Plugin zu sperren?" },
+      {
+        sessionKey: "agent:main:telegram:direct:owner",
+        messageProvider: "telegram",
+        channelId: "owner",
+      },
+    );
+    expect(params.runEmbeddedAgent).toHaveBeenCalledOnce();
+    params.expectPrependContextContains(result, "lemon pepper wings");
   });
 }

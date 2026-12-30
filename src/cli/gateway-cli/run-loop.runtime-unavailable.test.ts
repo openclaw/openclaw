@@ -25,7 +25,6 @@ afterEach(() => {
 });
 
 function diagnose() {
-  // Each loop owns a distinct retained executable; its replacement remains a real Node.
   process.execPath = `/fixture/unavailable-${randomUUID()}/node`;
   classifyChildRuntimeFailure({ stderr: "dyld[123]: Library not loaded: /fixture/libnode.dylib" });
 }
@@ -51,11 +50,10 @@ it("closes admission before handing runtime recovery to the supervisor", async (
     });
     try {
       diagnose();
-      await vi.dynamicImportSettled();
+      await expect(exited).resolves.toBe(0);
       expect(f.requestGatewayRestartWithSignalAdmission).toHaveBeenCalledExactlyOnceWith(
         "gateway.runtime-unavailable",
       );
-      await expect(exited).resolves.toBe(0);
       expect(close).toHaveBeenCalledOnce();
       expect(f.restartGatewayProcessWithFreshPid).toHaveBeenCalledOnce();
       expect(close.mock.invocationCallOrder[0]).toBeLessThan(
@@ -127,7 +125,6 @@ it("keeps the process hard-exit watchdog armed while native-worker close is unse
   });
   f.restartGatewayProcessWithFreshPid.mockReturnValue({ mode: "supervised" });
   const closing = createLifecycleGate();
-  // A pending operator intent cannot downgrade the process owner's recovery requirement.
   f.consumeGatewayRestartIntentPayload.mockResolvedValueOnce({ waitMs: 60_000 });
   await f.withRunningGateway(async ({ captureSignal, close, start, exited, loopPromise }) => {
     close.mockImplementationOnce(() => closing.wait());
@@ -138,8 +135,6 @@ it("keeps the process hard-exit watchdog armed while native-worker close is unse
       return { status: "emitted" };
     });
     try {
-      // Let the shared lifecycle fixture install its partial restart mocks before
-      // loading this owner, whose imports also reach the restart module.
       const { requestGatewayNativeWorkerRecovery } =
         await import("../../infra/gateway-native-worker-recovery.js");
       const recovery = await requestGatewayNativeWorkerRecovery({ isCurrent: () => true });
@@ -151,7 +146,6 @@ it("keeps the process hard-exit watchdog armed while native-worker close is unse
       const watchdog = f.armShutdownHardExitWatchdog.mock.calls.at(-1)?.[0];
       expect(watchdog?.delayMs).toBeLessThanOrEqual(12_000);
       expect(watchdog?.delayMs).toBeGreaterThan(2_000);
-      // The startup-budget watchdog is replaced by the forced-restart budget.
       expect(f.cancelShutdownHardExitWatchdog).toHaveBeenCalledTimes(
         f.armShutdownHardExitWatchdog.mock.calls.length - 1,
       );
@@ -185,8 +179,6 @@ it("records accepted native recovery before arming a forced-exit watchdog", asyn
       const watchdogsBefore = f.armShutdownHardExitWatchdog.mock.calls.length;
       try {
         captureSignal("SIGUSR2")();
-        // The native close may never settle. Boot history must finish before either
-        // watchdog can kill this process without running later completion callbacks.
         const first = await Promise.race([
           recording.entered.then(() => "recording"),
           closing.entered.then(() => "closing"),

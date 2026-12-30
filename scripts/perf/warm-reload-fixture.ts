@@ -1,4 +1,3 @@
-// Offline synthetic state; the caller owns the new directory and Gateway lifecycle.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -24,7 +23,7 @@ export type WarmReloadFixtureOptions = {
   dashboardPaneChrome?: boolean;
   pluginActivation?: boolean;
   detailsSessionFacts?: boolean;
-  detailsSubagentActivity?: boolean;
+  detailsSubagentActivity?: number;
   activeTargets?: boolean;
   composerControls?: boolean;
   admission?: Pick<
@@ -237,7 +236,6 @@ function transcript(
   return events;
 }
 
-/** Refuses existing state and seeds through the existing offline benchmark/storage owners. */
 export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
   if (!Number.isInteger(options.port) || options.port < 19600 || options.port > 19699) {
     throw new Error("Warm-reload Gateway port must be between 19600 and 19699");
@@ -368,7 +366,6 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
     if (options.composerControls) {
       config.plugins.allow!.push("anthropic");
       config.plugins.entries!.anthropic = { enabled: true };
-      // A mock endpoint would withdraw the catalog's window and thinking facts.
       config.models.providers!.anthropic = {
         baseUrl: "https://api.anthropic.com",
         apiKey: "synthetic-loopback-provider-key",
@@ -417,7 +414,7 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
       label: index === 0 ? "Warm reload verification" : "Reload proof dashboard",
     }));
     const ordinaryChildren = options.detailsSubagentActivity
-      ? Array.from({ length: 2 }, (_, index) => ({
+      ? Array.from({ length: options.detailsSubagentActivity - 1 }, (_, index) => ({
           key: `agent:${agentId}:chat:cd000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
           id: `warm-proof-child-${index}`,
           label: `Synthetic child review ${index + 1}`,
@@ -586,29 +583,30 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
           });
         }, database);
       }
-      agentDb.runOpenClawAgentWriteTransaction((owner) => {
-        for (const [index, child] of ordinaryChildren.entries()) {
-          entries.writeSessionEntry(owner, child.key, {
-            sessionId: child.id,
-            label: child.label,
-            displayName: child.label,
-            parentSessionKey: targets[0]!.key,
-            parentSessionId: targets[0]!.id,
-            spawnedBy: targets[0]!.key,
-            createdAt: now - 60_000 + index,
-            startedAt: now - 60_000 + index,
-            endedAt: now - 30_000 + index,
-            updatedAt: now - 30_000 + index,
-            status: "done",
-          });
-        }
-      }, database);
+      if (ordinaryChildren.length) {
+        agentDb.runOpenClawAgentWriteTransaction((owner) => {
+          for (const [index, child] of ordinaryChildren.entries()) {
+            entries.writeSessionEntry(owner, child.key, {
+              sessionId: child.id,
+              label: child.label,
+              displayName: child.label,
+              parentSessionKey: targets[0]!.key,
+              parentSessionId: targets[0]!.id,
+              spawnedBy: targets[0]!.key,
+              createdAt: now - 60_000 + index,
+              startedAt: now - 60_000 + index,
+              endedAt: now - 30_000 + index,
+              updatedAt: now - 30_000 + index,
+              status: "done",
+            });
+          }
+        }, database);
+      }
       const targetKeys = new Set(targets.map((target) => target.key));
       const inventory = Object.entries(
         entries.readSessionEntryStore(agentDb.openOpenClawAgentDatabase(database)),
       );
       if (options.detailsSubagentActivity) {
-        // The base fixture already retains its first ordinary child under this target.
         const key = `agent:${agentId}:team-shape-session-${teamShapeRootSessionCount(sessions)}`;
         const child = inventory.find(([sessionKey]) => sessionKey === key)?.[1];
         if (!child?.label || child.parentSessionKey !== targets[0]!.key) {
@@ -647,7 +645,6 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
               key,
               {
                 ...old.entry,
-                // The first expanded category contains the real retained-run parent cohort.
                 category: child
                   ? undefined
                   : sidebarGroups[parent ? 5 : category === 5 ? 6 : category],

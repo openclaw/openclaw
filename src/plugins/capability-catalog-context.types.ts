@@ -1,6 +1,5 @@
 import type { PluginCapabilityCatalog } from "./capability-catalog.types.js";
 
-/** Host operations stay native; catalog construction must not start sessions or read stores. */
 export type PluginCapabilityCatalogContext = {
   /** @deprecated Use isProviderApiKeyConfiguredAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
   isProviderApiKeyConfigured: typeof import("./provider-auth-availability.js").isProviderApiKeyConfigured;
@@ -30,7 +29,6 @@ export type PluginCapabilityCatalogEntry =
   | PluginCapabilityCatalog
   | ((context: PluginCapabilityCatalogContext) => PluginCapabilityCatalog);
 
-/** Native hosts supply asynchronous capture while preserving the legacy plugin context. */
 export type PluginCapabilityCatalogHostContext = PluginCapabilityCatalogContext & {
   isProviderApiKeyConfiguredAsync: typeof import("./provider-auth-availability.js").isProviderApiKeyConfiguredAsync;
   isProviderAuthProfileConfiguredAsync: typeof import("./provider-auth-availability.js").isProviderAuthProfileConfiguredAsync;

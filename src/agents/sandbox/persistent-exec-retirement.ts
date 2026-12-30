@@ -13,7 +13,6 @@ function expected(record: SandboxPersistentExecRecord) {
   };
 }
 
-/** Retirement owns the whole runtime, but must settle its workspace before releasing durable custody. */
 export async function prepareSandboxPersistentExecRetirement(params: {
   containerName: string;
   assertCurrent: () => void;
@@ -54,8 +53,6 @@ export async function prepareSandboxPersistentExecRetirement(params: {
     );
     proofs.set(record.ownerKey, stopped.extinction);
   }
-  // Exact child removal fences late START even from another controller. Join
-  // local output consumers and checkpoints before transferring cleanup ownership.
   if (pending.unresolved.length) {
     pending = await settleSandboxPersistentExecsForRetirement(params);
   }

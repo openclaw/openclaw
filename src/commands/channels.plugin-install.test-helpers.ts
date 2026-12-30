@@ -1,4 +1,3 @@
-// Channels plugin-install test helpers build catalog, plugin, and config fixtures for add/remove suites.
 import { vi } from "vitest";
 import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
@@ -26,28 +25,6 @@ export function createExternalChatCatalogEntry(): ChannelPluginCatalogEntry {
       npmSpec: "@vendor/external-chat",
     },
   });
-}
-
-export function createExternalChatSetupPlugin(): ChannelPlugin {
-  return {
-    ...createChannelTestPluginBase({
-      id: "external-chat",
-      label: "External Chat",
-      docsPath: "/channels/external-chat",
-    }),
-    setup: {
-      applyAccountConfig: vi.fn(({ cfg, input }) => ({
-        ...cfg,
-        channels: {
-          ...cfg.channels,
-          "external-chat": {
-            enabled: true,
-            token: input.token,
-          },
-        },
-      })),
-    },
-  } as ChannelPlugin;
 }
 
 export function createExternalChatDeletePlugin(): ChannelPlugin {

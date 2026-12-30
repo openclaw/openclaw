@@ -88,7 +88,6 @@ export function createTranscriptionSocketHarness(
       return socket;
     },
     close() {
-      // Close session ownership before its fake peers so cleanup cannot start a reconnect.
       sessions.forEach((session) => session.close());
       FakeWebSocket.instances.forEach((socket) => socket.close());
       sessions.clear();

@@ -1,21 +1,22 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import type { CommandPaletteMode } from "../../components/command-palette-contract.ts";
 import { closeMenusWithin } from "../../components/solid/menu.tsx";
 import { t } from "../../i18n/index.ts";
 import { registerCommandPaletteEnglish } from "../../i18n/locales/en-command-palette.ts";
-import type { HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
-import { showToast } from "../../lib/toast.ts";
 import { resolveChatAttachmentLimits } from "../chat/components/chat-attachment-admission.ts";
 import type { ChatAttachmentControlsProps } from "../chat/components/chat-attachment-controls.types.ts";
-import "../../styles/new-session.css";
-import "../../styles/chat/composer.css";
 import {
   appendChatAttachmentFiles,
   createChatAttachmentDropHandlers,
   handleChatAttachmentPaste,
 } from "../chat/components/chat-attachments.ts";
+import "../../styles/new-session.css";
+import "../../styles/chat/composer.css";
+import type { ChatCommentAction } from "../chat/components/chat-comment-action.ts";
+import { showBackgroundSessionCreated } from "./background-session-notice.ts";
 import { ConnectMachineSetupState } from "./connect-machine-dialog.ts";
 import { NewSessionDraft } from "./draft.ts";
 import type { NewSessionRouteData } from "./location.ts";
@@ -23,12 +24,10 @@ import { resolveNewSessionMentionDirectory } from "./mention-directory.ts";
 import { PaletteSessionPreferences } from "./palette-session-preferences.ts";
 import { PaletteDraftSlot, PaletteReleasedStarts } from "./palette-session-starts.ts";
 import type { PaletteSessionPreference } from "./preferences.ts";
-import { captureSessionNoticeOwner, openSessionNoticeTarget } from "./session-notice-owner.ts";
 import type { SubmissionPresentation } from "./submission-action.ts";
 
 registerCommandPaletteEnglish();
 
-/** Launcher-local prompt and selections; never binds the full page's durable draft or handoff. */
 export class PaletteSessionDraft {
   private submissionLifetimeValue = Promise.withResolvers<void>();
   presentSubmit: SubmissionPresentation["presentSubmit"];
@@ -52,15 +51,15 @@ export class PaletteSessionDraft {
     return gateway ? gatewayPresentationScope(gateway) : undefined;
   });
   private attachmentIntent = false;
+  private attachmentCount = 0;
   private readonly changed = () => {
     const draft = this.draft?.submission.attachmentDraft;
     const previous = this.attachmentIntent;
-    // Pending reads establish intent before they have a ready payload.
-    this.attachmentIntent = Boolean(
-      draft?.reads.project(draft.attachments).length ||
-      (this.attachmentIntent && this.message.trim()),
-    );
-    if (previous !== this.attachmentIntent) {
+    const count = draft?.reads.project(draft.attachments).length ?? 0;
+    const admitted = count > this.attachmentCount;
+    this.attachmentCount = count;
+    this.attachmentIntent = Boolean(count || (this.attachmentIntent && this.message.trim()));
+    if (admitted || previous !== this.attachmentIntent) {
       this.callbacks.onAttachmentModeChange?.();
     }
     this.callbacks.changed();
@@ -152,6 +151,9 @@ export class PaletteSessionDraft {
       (this.preferences.failed ? t("commandPalette.settingsSaveFailed") : null)
     );
   }
+  get blockedSubmitNotice(): string | undefined {
+    return this.draft?.submission.blockedSubmitNotice({ includePageRendered: true });
+  }
   get disabledReason(): string | undefined {
     return this.draft?.submission.submitDisabledReason();
   }
@@ -180,6 +182,7 @@ export class PaletteSessionDraft {
         this.read().context?.gateway.snapshot.hello?.policy,
       ),
       disabled: this.messageLocked,
+      commentsEditable: false,
       getAttachments: () => attachmentDraft.attachments,
       readSignal,
       onPendingReadsChange: (delta) => attachmentDraft.reads.updatePending(readSignal, delta),
@@ -202,7 +205,7 @@ export class PaletteSessionDraft {
     this.synchronizePresentationScope();
     const props = this.attachmentProps();
     if (this.read().open && !this.messageLocked && props) {
-      handleChatAttachmentPaste(event, props);
+      handleChatAttachmentPaste(event, props, { imagesOnly: true });
     }
   };
 
@@ -235,6 +238,26 @@ export class PaletteSessionDraft {
     });
   }
 
+  removeComment({ id, action }: ChatCommentAction) {
+    const props = this.attachmentProps();
+    if (action === "edit" || !props) {
+      return;
+    }
+    props.onAttachmentsChange?.(
+      (props.getAttachments?.() ?? []).filter((item) =>
+        action === "delete-all" ? !item.selectionAnnotation : item.id !== id,
+      ),
+    );
+  }
+
+  adoptAttachments(attachments: readonly ChatAttachment[]) {
+    const props = this.attachmentProps();
+    if (!this.read().open || this.messageLocked || !props) {
+      return;
+    }
+    props.onAttachmentsChange?.([...(props.getAttachments?.() ?? []), ...attachments]);
+  }
+
   adoptAttachmentFiles(files: readonly File[], submitRequested = false) {
     const props = this.attachmentProps();
     if (!this.read().open || this.messageLocked || !props) {
@@ -243,18 +266,16 @@ export class PaletteSessionDraft {
     const failureCount = props.attachmentReads?.failureCount ?? 0;
     const admitted = appendChatAttachmentFiles(files, props);
     if (submitRequested && admitted === files.length) {
-      // The loader accepted Send before the readers existed. Carry that one
-      // intent across preparation, but never across dismissal or invalidation.
       this.submitCold(props.readSignal, failureCount);
     }
   }
 
-  open() {
+  open(previousMode: CommandPaletteMode = "search") {
     this.synchronizePresentationScope();
-    // Reopening cannot abandon a request or turn an uncertain create into a second one.
     if (
       this.draft &&
-      (this.attachmentMode ||
+      ((previousMode === "compose" && this.message.length > 0) ||
+        this.attachmentMode ||
         this.submitting ||
         this.draft.submission.pendingPlacement.sessionKey ||
         this.draft.submission.submissionOutcomeUnknown ||
@@ -287,7 +308,6 @@ export class PaletteSessionDraft {
     this.callbacks.changed();
   }
 
-  /** Launcher callbacks act only while this slot is the visible draft; released starts keep their own. */
   private createSlot(data: NewSessionRouteData): PaletteDraftSlot {
     return new PaletteDraftSlot(data, (slot) => this.createDraft(slot));
   }
@@ -298,7 +318,6 @@ export class PaletteSessionDraft {
       () => ({
         context: this.read().context,
         data: slot.data,
-        // A closed launcher still owns its submitted transaction until acceptance or failure.
         isConnected: this.element.isConnected,
       }),
       {
@@ -336,7 +355,15 @@ export class PaletteSessionDraft {
         },
         onAccepted: (result) => {
           slot.accepted = true;
-          this.accepted(result);
+          showBackgroundSessionCreated(
+            () => this.read().context,
+            result,
+            () => {
+              if (this.read().open) {
+                this.callbacks.onClose();
+              }
+            },
+          );
         },
       },
     );
@@ -346,8 +373,6 @@ export class PaletteSessionDraft {
     this.retireSubmissionPresentation();
     this.preferences.retirePresentation();
     this.coldSubmit = undefined;
-    // Dismissal hides the launcher, not its new-session draft. Reads retain their
-    // original custody until completion, owner replacement, or disconnect.
     this.closeSettings?.();
     this.draft?.browser.close();
     this.connectMachine.close();
@@ -366,8 +391,6 @@ export class PaletteSessionDraft {
       return;
     }
     const submission = slot.draft.submission.submit(undefined, true);
-    // Local admission is synchronous. Once past it, the start owns its draft and the
-    // launcher is free for the next prompt; acceptance or failure arrives as a notice.
     if (slot.draft.submission.submitting) {
       this.release(slot);
     }
@@ -410,8 +433,6 @@ export class PaletteSessionDraft {
     if (!replaced) {
       return;
     }
-    // Retire the submission through its existing owner before replacing text.
-    // A pending prompt must not reappear when a different connection opens Cmd+K.
     this.close();
     this.starts.discard();
     this.owner = undefined;
@@ -532,38 +553,5 @@ export class PaletteSessionDraft {
       this.draft?.submission.restoreMessage("");
     }
     this.owner = { gateway, url, scope };
-  }
-
-  private accepted(result: SessionCreateOutcome & { agentId: string }) {
-    const context = this.read().context;
-    if (!context) {
-      return;
-    }
-    const isCurrentOwner = captureSessionNoticeOwner(context);
-    const message =
-      result.initialRun.status === "rejected"
-        ? t("palette.sessionCreatedWithError", { error: formatUiError(result.initialRun.error) })
-        : t(
-            result.initialRun.status === "started"
-              ? "palette.sessionStarted"
-              : "palette.sessionCreated",
-          );
-    const openSession = () => {
-      if (this.read().context !== context || !isCurrentOwner()) {
-        return;
-      }
-      openSessionNoticeTarget(context, result.key, result.agentId);
-      // The destination owns a rejected first turn and its retry; dismiss the launcher over it.
-      if (this.read().open) {
-        this.callbacks.onClose();
-      }
-    };
-    showToast({
-      message,
-      dedupeKey: `session-create:${result.agentId}:${result.key}`,
-      severity: result.initialRun.status === "rejected" ? "error" : "success",
-      actionLabel: t("sessionsView.openSession"),
-      onAction: openSession,
-    });
   }
 }

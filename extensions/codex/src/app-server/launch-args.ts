@@ -1,8 +1,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-// Single-value root/app-server options from the pinned Codex CLI, shared_options,
-// tui/cli, transport/auth, and code_mode_host. Values are never subcommands.
 const CODEX_VALUE_OPTIONS = new Set([
   "-m",
   "--model",
@@ -36,7 +35,6 @@ const CODEX_VALUE_OPTIONS = new Set([
 
 type CodexArg = { index: number; end: number; name: string; value?: string };
 
-/** One tokenization owner for launch, turn policy, reviewer trust, and private turns. */
 function readCodexArgs(args: readonly string[]): CodexArg[] {
   const tokens: CodexArg[] = [];
   let nativeSubcommand = false;
@@ -50,7 +48,6 @@ function readCodexArgs(args: readonly string[]): CodexArg[] {
     const name = attached?.[1] ?? arg;
     let value = attached?.[2];
     if (name === "-i" || name === "--image") {
-      // Native image arguments consume multiple paths, even one named app-server.
       while (args[end]?.startsWith("-") === false) {
         end += 1;
       }
@@ -64,7 +61,6 @@ function readCodexArgs(args: readonly string[]): CodexArg[] {
     if (name === "app-server") {
       nativeSubcommand = true;
     }
-    // A prefix -- may belong to a shell wrapper. After app-server it is native.
     if (name === "--" && nativeSubcommand) {
       break;
     }
@@ -72,7 +68,6 @@ function readCodexArgs(args: readonly string[]): CodexArg[] {
   return tokens;
 }
 
-/** Uses the native CLI configuration for status without starting its transport. */
 export function buildCodexLoginStatusArgs(args: readonly string[]): string[] {
   const options = new Set(["-c", "--config", "-p", "--profile", "--enable", "--disable"]);
   const tokens = readCodexArgs(args);
@@ -122,8 +117,6 @@ function resolveNodeLauncherModule(value: string, option: string, cwd: string): 
     return path.resolve(cwd, value);
   }
   if (option === "-r" || option === "--require") {
-    // CommonJS package preloads resolve from the original launcher cwd, not
-    // the private workspace. Resolution reads metadata without loading code.
     return createRequire(path.join(cwd, "openclaw-codex-launcher.cjs")).resolve(value);
   }
   if (/^(?:file|data|node):/u.test(value)) {
@@ -132,13 +125,13 @@ function resolveNodeLauncherModule(value: string, option: string, cwd: string): 
   throw new Error("Private Codex turns require an absolute or relative file path for ESM preloads");
 }
 
-/** Separates a supported launcher from native flags before a private turn sanitizes them. */
 export function resolveCodexPrivateLauncher(params: {
   command: string;
   args: readonly string[];
   cwd: string;
-}): { launcherArgs: string[]; nativeArgs: string[] } {
+}): { launcherArgs: string[]; launcherFiles: string[]; nativeArgs: string[] } {
   const launcherArgs: string[] = [];
+  const launcherFiles: string[] = [];
   let nativeArgs = [...params.args];
   const executable = params.command.split(/[\\/]/u).at(-1)?.toLowerCase();
   if (executable && ["node", "node.exe", "nodejs", "nodejs.exe"].includes(executable)) {
@@ -166,15 +159,17 @@ export function resolveCodexPrivateLauncher(params: {
           "--experimental-loader",
         ].includes(normalizedName);
         if (attached && !moduleOption) {
-          // V8 options such as --max-old-space-size require their attached value.
           launcherArgs.push(raw);
         } else {
-          launcherArgs.push(
-            name,
-            moduleOption
-              ? resolveNodeLauncherModule(value, normalizedName, path.resolve(params.cwd))
-              : value,
-          );
+          const argument = moduleOption
+            ? resolveNodeLauncherModule(value, normalizedName, path.resolve(params.cwd))
+            : value;
+          launcherArgs.push(name, argument);
+          if (moduleOption && path.isAbsolute(argument)) {
+            launcherFiles.push(argument);
+          } else if (moduleOption && argument.startsWith("file:")) {
+            launcherFiles.push(fileURLToPath(argument));
+          }
         }
       } else if (!attached && NODE_LAUNCH_FLAGS.has(name)) {
         launcherArgs.push(raw);
@@ -188,7 +183,9 @@ export function resolveCodexPrivateLauncher(params: {
     if (!script) {
       throw new Error("Private Codex turns require a Node wrapper script");
     }
-    launcherArgs.push(path.resolve(params.cwd, script));
+    const scriptPath = path.resolve(params.cwd, script);
+    launcherArgs.push(scriptPath);
+    launcherFiles.push(scriptPath);
     nativeArgs = params.args.slice(index + 1);
     if (!readCodexArgs(nativeArgs).some(({ name }) => name === "app-server")) {
       throw new Error(
@@ -218,10 +215,16 @@ export function resolveCodexPrivateLauncher(params: {
       "Private Codex turns cannot isolate this launcher prefix; use a Node script or a directly executable wrapper",
     );
   }
-  return { launcherArgs, nativeArgs };
+  return { launcherArgs, launcherFiles, nativeArgs };
 }
 
-/** The stdio proxy forwards to an external server; it does not own that runtime. */
+export function ownsCodexAppServerProcess(start: {
+  transport: string;
+  args: readonly string[];
+}): boolean {
+  return start.transport === "stdio" && !isCodexAppServerProxyLaunch(start.args);
+}
+
 export function isCodexAppServerProxyLaunch(args: readonly string[]): boolean {
   const tokens = readCodexArgs(args);
   const server = tokens.findLastIndex(({ name }) => name === "app-server");
@@ -231,7 +234,6 @@ export function isCodexAppServerProxyLaunch(args: readonly string[]): boolean {
   );
 }
 
-/** Keeps Codex overrides in one CLI scope without rewriting raw TOML or wrapper prefixes. */
 export function normalizeCodexAppServerArgs(
   rawArgs: string[],
   enforcedOverride?: string,
@@ -241,8 +243,6 @@ export function normalizeCodexAppServerArgs(
   const prefix = subcommandIndex < 0 ? [...rawArgs] : rawArgs.slice(0, subcommandIndex);
   const suffix: string[] = [];
   if (subcommandIndex >= 0) {
-    // clap replaces root global Append values when a suffix config flag exists.
-    // Move only native suffix overrides, retaining their original order and bytes.
     for (const token of tokens) {
       if (token.index <= subcommandIndex) {
         continue;

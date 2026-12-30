@@ -68,7 +68,6 @@ it("retains thread membership across renders and stream deltas while reading fre
   ]);
   expect(firstMessage).toEqual(streamMessage("First clip"));
 
-  // A full build can preserve its array; its generation still owns invalidation.
   const rebuilt = buildCachedChatItems({ ...input, stream: "Second clip", queue: [] });
   expect(rebuilt).toBe(items);
   expect(projectThreadMediaMessages(rebuilt)).not.toBe(byMessage);

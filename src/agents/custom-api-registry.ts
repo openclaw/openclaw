@@ -1,6 +1,3 @@
-/**
- * Registers caller-supplied custom API stream functions with the LLM registry.
- */
 import type { ApiRegistry } from "@openclaw/ai";
 import type { StreamFn, StreamFunction } from "@openclaw/llm-core";
 import type { Api, AssistantMessageEventStreamContract, Model } from "../llm/types.js";
@@ -31,8 +28,6 @@ function adaptCustomStream(
   const adapted = createAssistantMessageEventStream();
   const result = (async () => {
     try {
-      // Read-only streams need a producer bridge. Retain the original stream
-      // or promise owner while consuming it across a plugin reload.
       return await runPluginStreamConsumer(stream, async () => {
         const resolved = await stream;
         for await (const event of resolved) {
@@ -49,13 +44,10 @@ function adaptCustomStream(
       return message;
     }
   })();
-  // A terminal event settles producer completion, not the source's independently
-  // repaired result. Keep those two promises distinct, as native streams do.
   adapted.result = () => result;
   return adapted;
 }
 
-/** Registers a custom API stream function when no provider already owns it. */
 export function ensureCustomApiRegistered(
   registry: ApiRegistry,
   api: Api,

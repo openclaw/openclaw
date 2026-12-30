@@ -82,6 +82,7 @@ function followupRequest(): FollowupRequest {
       assertCurrent: () => {},
       release: vi.fn(),
       run: (work) => work(),
+      runWithRequester: (work) => work(),
     },
   };
 }
@@ -125,7 +126,7 @@ it.each([true, false])(
           childSessionKey,
           sessionEntry,
           task: "Continue the child",
-          requesterSessionKey: "agent:main:main",
+          requesterSessionKey: childSessionKey,
         }),
         { assertCurrent },
       );

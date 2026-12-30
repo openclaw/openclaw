@@ -1,14 +1,15 @@
+import type { LegacyOpenClawIdMemberRoleImport } from "../../gateway/openclaw-id/member-source-role-import.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import type { ResolvedSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import type {
   SessionEntryMaintenanceInput,
   SessionEntryMaintenancePlan,
+  SessionLifecycleCreation,
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import type {
   SessionEntryCommitContext,
   SessionEntryReplacement,
-  TranscriptEvent,
 } from "./session-accessor.types.js";
 import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
@@ -19,9 +20,11 @@ import type { SessionEntry } from "./types.js";
 
 export type SqliteSessionEntryReplacement = SessionEntryReplacement & {
   previousSessionKeys?: readonly string[];
+  archiveUndo?: import("./session-archive-undo.js").SessionArchiveUndoIntent;
 };
 
 export type SessionEntryReplacementCommit = {
+  memberSourceRoleImport?: LegacyOpenClawIdMemberRoleImport;
   creationOperation?: SessionCreationOperation;
   fieldPatch?: {
     fields: readonly (keyof SessionEntry)[];
@@ -34,12 +37,12 @@ export type SessionEntryReplacementCommit = {
   labelOwnerKeys: string[];
   includeLabelOwners?: string;
   labelClaim?: { sessionKey: string; label: string };
-  preparedTranscript?: {
-    sessionKey: string;
-    sessionId: string;
-    events: readonly TranscriptEvent[];
-  };
+  preparedTranscript?: Omit<
+    NonNullable<SessionLifecycleCreation["preparedTranscript"]>,
+    "events"
+  > & { encodedBlocks: readonly Uint8Array[] };
   validationKeys: string[];
+  skipChangedExactRows?: true;
   replacements: SqliteSessionEntryReplacement[];
   checkPendingArchiveRecovery?: boolean;
   consumePendingReset?: boolean;

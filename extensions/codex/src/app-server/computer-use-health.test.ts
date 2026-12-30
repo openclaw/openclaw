@@ -139,7 +139,6 @@ function startMonitor(
   });
 }
 
-// The strict request fixture already checks thread, server, tool, and arguments.
 function expectProbe(client: ReturnType<typeof createClient>, timeoutMs: number) {
   expect(client.request).toHaveBeenCalledWith("mcpServer/tool/call", expect.anything(), {
     timeoutMs,

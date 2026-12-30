@@ -39,11 +39,29 @@ describe("cron target and payload guidance", () => {
       assertSupportedJobSpec({ sessionTarget: "main", payload: { kind: "agentTurn" } }),
     ).not.toThrow();
   });
+
+  it.each(["main", "current", "session:agent:main:dashboard:continuation"] as const)(
+    "rejects a token budget the %s route would never enforce",
+    (sessionTarget) => {
+      expect(() =>
+        assertSupportedJobSpec({
+          sessionTarget,
+          payload: { kind: "agentTurn", tokenBudget: 5_000 },
+        }),
+      ).toThrow(`cron sessionTarget "${sessionTarget}" cannot use tokenBudget`);
+      expect(() =>
+        assertSupportedJobSpec({
+          sessionTarget: "isolated",
+          payload: { kind: "agentTurn", tokenBudget: 5_000 },
+        }),
+      ).not.toThrow();
+    },
+  );
 });
 
 describe("event source schedule validation", () => {
-  it("validates source definitions and agent-turn payloads without widening target validation", () => {
-    const schedule = { kind: "event" as const, source: "mcp-events", options: {} };
+  it("checks the stored event shape even when the source plugin is unavailable", () => {
+    const schedule = { kind: "event" as const, source: "retired-source", options: {} };
     expect(() =>
       assertExternalSourceScheduleSupport({
         schedule,
@@ -68,6 +86,7 @@ describe("event source schedule validation", () => {
 const triggerJob = {
   schedule: { kind: "every" as const, everyMs: 30_000 },
   trigger: { script: "json({ fire: true })" },
+  payload: { kind: "agentTurn" as const, message: "check" },
 };
 
 describe("cron trigger enablement", () => {

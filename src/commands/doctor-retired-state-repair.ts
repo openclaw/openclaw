@@ -1,5 +1,3 @@
-// Temporary #174343 upgrade dead-end repair; remove after 2026-11-29 with
-// Doctor compat record doctor-pre-july-retired-state.
 import { resolveStateDir } from "../config/paths.js";
 import { withLegacyMigrationStateLock } from "../infra/state-migrations.lock.js";
 import { archiveRetiredStateFiles } from "../infra/state-migrations.retired-archive.js";
@@ -11,20 +9,27 @@ import type { MigrationMessages } from "../infra/state-migrations.types.js";
 import { resolveLegacyInstalledPluginIndexStorePath } from "../plugins/installed-plugin-index-store-path.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 
-/** Run before plugin discovery and config recovery can hide the original locators. */
-export async function repairRetiredDoctorState(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<MigrationMessages> {
+function listRetiredDoctorStateFiles(env: NodeJS.ProcessEnv) {
   const stateDir = resolveStateDir(env);
   const queueFiles = listRetiredDeliveryQueueFiles(stateDir);
   const indexPath = resolveLegacyInstalledPluginIndexStorePath({ stateDir });
-  if (
-    listExistingRetiredStateFiles([
-      ...listRetiredRuntimeStateFiles(stateDir, env),
-      ...queueFiles,
-      indexPath,
-    ]).length === 0
-  ) {
+  const existing = listExistingRetiredStateFiles([
+    ...listRetiredRuntimeStateFiles(stateDir, env),
+    ...queueFiles,
+    indexPath,
+  ]);
+  return { stateDir, queueFiles, indexPath, existing };
+}
+
+export function hasRetiredDoctorStateWork(env: NodeJS.ProcessEnv = process.env): boolean {
+  return listRetiredDoctorStateFiles(env).existing.length > 0;
+}
+
+export async function repairRetiredDoctorState(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<MigrationMessages> {
+  const { stateDir, queueFiles, indexPath, existing } = listRetiredDoctorStateFiles(env);
+  if (existing.length === 0) {
     return { changes: [], warnings: [] };
   }
   return withLegacyMigrationStateLock({

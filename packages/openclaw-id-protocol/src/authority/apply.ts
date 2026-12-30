@@ -1,20 +1,18 @@
-// Write rules of the reference membership authority: who may change what, over which channel.
 import { hexToBytes } from "../bytes.js";
+import { inviteSecretHash, verifyInviteRedemption, type AssertedIdentity } from "../invites.js";
 import {
-  inviteSecretHash,
-  MAX_INVITE_LIFETIME_SECONDS,
-  verifyInviteRedemption,
-  type AssertedIdentity,
-} from "../invites.js";
-import { fingerprint, type IrohEndpointKey, type KeyFingerprint } from "../keys.js";
+  fingerprint,
+  formatIrohEndpointKey,
+  rawPublicKey,
+  type IrohEndpointKey,
+  type KeyFingerprint,
+} from "../keys.js";
 import {
   MAX_INVITES,
   MAX_MEMBER_PEER_KEYS,
   MAX_MEMBERS,
   MAX_OWNER_DEVICE_PEER_KEYS,
   MAX_OWNER_DEVICES,
-  MEMBER_ROLES,
-  type MemberRole,
   type SignedStatement,
   type UnixSeconds,
 } from "../statements/types.js";
@@ -22,17 +20,22 @@ import { parseStatement } from "../statements/validate.js";
 import { verifyOwnerStatement, type Authority, type VerifyOptions } from "../statements/verify.js";
 import {
   approvalDescendants,
+  memberDeviceDescendants,
   ownerDeviceListedSeq,
   peerKeyListedSeq,
   withoutMemberPeerKeys,
 } from "./allowlist.js";
-import { withoutSpentInvites } from "./invite-retention.js";
+import { inviteLifetimeError, withoutSpentInvites } from "./invite-retention.js";
+import { addMemberDevice, deviceSigningKeyListed, setMemberRecoveryKit } from "./member-devices.js";
+import { addNode, bindOwnerDeviceNode, nodeRemovalEvents, withoutNodes } from "./nodes.js";
 import { applyRevocation } from "./revocation.js";
 import {
   applied,
-  CERT_CLOCK_SKEW_SECONDS,
   certificateWindowError,
   ownerLookup,
+  memberLookup,
+  ownMember,
+  isMemberRecoveryKey,
   proofKeyHex,
   refuse,
   type AuthorityEvent,
@@ -44,27 +47,23 @@ import {
   type OwnerDeviceRecord,
 } from "./state.js";
 
-/** Context of one write. */
 export type WriteContext = { channel: Channel; now: UnixSeconds };
 
 function verifyOptions(state: AuthorityState, now: UnixSeconds): VerifyOptions {
-  return { now, owners: ownerLookup(state, now) };
+  return { now, owners: ownerLookup(state, now), members: memberLookup(state) };
 }
 
-function roleRank(role: MemberRole): number {
-  return MEMBER_ROLES.indexOf(role);
-}
-
-// Mailbox policy (spec sections 6 and 7): through Discovery, only root-signed statements,
-// revocations and redemption requests. Device-signed approvals must arrive directly.
 function mailboxAllows(statement: SignedStatement, authority: Authority): boolean {
-  return statement.type === "Revocation" || authority.kind === "root";
+  return (
+    statement.type === "Revocation" ||
+    authority.kind === "root" ||
+    (authority.kind === "member_recovery_kit" &&
+      statement.type === "MembershipChange" &&
+      // SAFETY: parseStatement validated the body for the checked MembershipChange type.
+      (statement as SignedStatement<"MembershipChange">).body.target.op === "add_member_device")
+  );
 }
 
-/**
- * Applies a signed statement (MembershipChange or Revocation). InviteCaps use
- * `registerInvite` and redemptions use `submitRedemption`.
- */
 export async function submitStatement(
   state: AuthorityState,
   input: unknown,
@@ -93,7 +92,6 @@ export async function submitStatement(
   }
 }
 
-// Shared gate for owner-signed writes: verify, then channel rules, then dispatch.
 async function applyOwnerStatement(
   state: AuthorityState,
   statement: SignedStatement<"MembershipChange" | "Revocation">,
@@ -107,7 +105,14 @@ async function applyOwnerStatement(
   if (!verified.ok) {
     return refuse(state, verified.code, verified.detail);
   }
-  if (context.channel === "mailbox" && !mailboxAllows(statement, verified.authority)) {
+  if (
+    context.channel === "mailbox" &&
+    (!mailboxAllows(statement, verified.authority) ||
+      (statement.type === "MembershipChange" &&
+        // SAFETY: parseStatement validated the body for the checked MembershipChange type.
+        (statement as SignedStatement<"MembershipChange">).body.target.op ===
+          "set_member_recovery_kit"))
+  ) {
     return refuse(
       state,
       "not_direct",
@@ -140,22 +145,36 @@ async function applyMembershipChange(
   if (body.seq !== state.seq + 1) {
     return refuse(state, "seq_conflict", `expected seq ${state.seq + 1}`);
   }
-  const result = await applyTarget({ ...state, seq: body.seq }, body.target, authority, context);
+  const result = await applyTarget({ ...state, seq: body.seq }, body, authority, context);
   return result.ok ? result : { ...result, state };
 }
 
-// Dispatches a MembershipChange target. `state` already carries the new seq.
 async function applyTarget(
   state: AuthorityState,
-  target: SignedStatement<"MembershipChange">["body"]["target"],
+  body: SignedStatement<"MembershipChange">["body"],
   authority: Authority,
   context: WriteContext,
 ): Promise<AuthorityResult> {
+  const target = body.target;
   switch (target.op) {
+    case "set_member_recovery_kit":
+      return setMemberRecoveryKit(state, target, authority, body.issued_at);
+    case "add_member_device":
+      return addMemberDevice(state, target, authority, context.now);
+    case "add_node":
+      if (authority.kind !== "root" && authority.kind !== "owner_device") {
+        return refuse(state, "not_an_owner", "only an owner can add a node");
+      }
+      return addNode(state, target, authority, context.now);
+    case "remove_node":
+      if (!state.nodes[target.peer_key]) {
+        return refuse(state, "target_mismatch", "unknown node");
+      }
+      return applied(withoutNodes(state, [target.peer_key]), nodeRemovalEvents([target.peer_key]));
     case "add":
       return addMember(state, target, context.now);
     case "remove": {
-      const member = state.members[target.account_id];
+      const member = ownMember(state.members, target.account_id);
       if (!member) {
         return refuse(state, "target_mismatch", "unknown member");
       }
@@ -170,7 +189,7 @@ async function applyTarget(
       ]);
     }
     case "set_role": {
-      const member = state.members[target.account_id];
+      const member = ownMember(state.members, target.account_id);
       if (!member) {
         return refuse(state, "target_mismatch", "unknown member");
       }
@@ -183,10 +202,41 @@ async function applyTarget(
       );
     }
     case "revoke_device":
-      return applyRemovalOfPeer(state, target.peer_key);
+      if (
+        authority.kind === "member_device" &&
+        (target.peer_key === authority.peer_key ||
+          !ownMember(state.members, authority.account_id)?.peer_keys.includes(target.peer_key))
+      ) {
+        return refuse(
+          state,
+          "target_mismatch",
+          "a member may revoke only another device of their own account",
+        );
+      }
+      return applyRemovalOfPeer(state, target.peer_key, authority);
     case "add_owner_device":
-      return addOwnerDevice(state, target.cert, authority, context);
+      return addOwnerDevice(state, target, authority, context);
     case "deny_invite": {
+      const nodeInvite = state.node_invites[target.invite_id];
+      if (nodeInvite?.status === "pending") {
+        return applied(
+          {
+            ...state,
+            node_invites: {
+              ...state.node_invites,
+              [target.invite_id]: {
+                ...nodeInvite,
+                status: "consumed",
+                pending: null,
+              },
+            },
+          },
+          [
+            { type: "notify_owners", event: "redemption_resolved", ref: target.invite_id },
+            { type: "publish_snapshot" },
+          ],
+        );
+      }
       const invite = state.invites[target.invite_id];
       if (!invite || invite.status !== "pending") {
         return refuse(state, "invite_not_pending", "no pending redemption for this invite");
@@ -199,7 +249,6 @@ async function applyTarget(
             [target.invite_id]: { ...invite, status: "consumed", pending: null },
           },
         },
-        // The seq moved: republish so clients that sign at the snapshot's seq + 1 stay current.
         [
           { type: "notify_owners", event: "redemption_resolved", ref: target.invite_id },
           { type: "publish_snapshot" },
@@ -211,23 +260,60 @@ async function applyTarget(
   }
 }
 
-// Removes one member browser (peer key); the member stays listed.
-function applyRemovalOfPeer(state: AuthorityState, peer: IrohEndpointKey): AuthorityResult {
-  return applied(withoutMemberPeerKeys(state, [peer]), [
-    { type: "disconnect", peer_keys: [peer] },
-    { type: "invalidate_tokens", peer_keys: [peer] },
+async function applyRemovalOfPeer(
+  state: AuthorityState,
+  peer: IrohEndpointKey,
+  authority: Authority,
+): Promise<AuthorityResult> {
+  const peers = [
+    ...new Set(
+      (
+        await Promise.all(
+          Object.values(state.members).map((member) => memberDeviceDescendants(member, peer)),
+        )
+      ).flat(),
+    ),
+  ];
+  if (authority.kind === "member_device") {
+    if (peers.includes(authority.peer_key)) {
+      return refuse(
+        state,
+        "target_mismatch",
+        "a member cannot revoke the signing device through its approver",
+      );
+    }
+    if (
+      Object.entries(state.members).some(
+        ([account, member]) =>
+          account !== authority.account_id && member.peer_keys.some((key) => peers.includes(key)),
+      ) ||
+      Object.values(state.owner_devices).some((owner) =>
+        owner.cert.body.peer_keys.some((key) => peers.includes(key)),
+      )
+    ) {
+      return refuse(
+        state,
+        "target_mismatch",
+        "a member cannot revoke keys shared with another account or owner",
+      );
+    }
+  }
+  return applied(withoutMemberPeerKeys(state, peers), [
+    { type: "disconnect", peer_keys: peers },
+    { type: "invalidate_tokens", peer_keys: peers },
     { type: "publish_snapshot" },
   ]);
 }
 
-// Adds a member directly, or approves a pending redemption when `invite_id` is set.
-// The caps hold: at most MAX_MEMBERS members and MAX_MEMBER_PEER_KEYS browsers each.
 function addMember(
   state: AuthorityState,
   target: Extract<SignedStatement<"MembershipChange">["body"]["target"], { op: "add" }>,
   now: UnixSeconds,
 ): AuthorityResult {
-  const existing = state.members[target.account_id];
+  if (target.peer_keys.some((key) => state.nodes[key] || isMemberRecoveryKey(state, key))) {
+    return refuse(state, "target_mismatch", "a node key cannot be a member key");
+  }
+  const existing = ownMember(state.members, target.account_id);
   if (!existing && Object.keys(state.members).length >= MAX_MEMBERS) {
     return refuse(state, "limit_reached", `a claw has at most ${MAX_MEMBERS} members`);
   }
@@ -243,10 +329,9 @@ function addMember(
   for (const key of target.peer_keys) {
     lastSeen[key] ??= now;
   }
-  // A browser already listed anywhere keeps its earliest listing seq; a new one is listed at
-  // this change's seq.
   const listedSeq = peerKeys.map((key) => peerKeyListedSeq(state, key) ?? state.seq);
   const member: MemberRecord = {
+    ...existing,
     role: target.role,
     peer_keys: peerKeys,
     last_seen: lastSeen,
@@ -265,16 +350,42 @@ function addMember(
   if (pending.account_id !== target.account_id || !target.peer_keys.includes(pending.peer_key)) {
     return refuse(state, "target_mismatch", "approval does not match the pending redemption");
   }
-  if (roleRank(target.role) < roleRank(invite.cap.role)) {
-    return refuse(state, "target_mismatch", "approval grants more than the invite");
+  if (target.role !== invite.cap.role) {
+    return refuse(state, "target_mismatch", "approval's role differs from the invite's");
   }
+  if (peerKeyListedSeq(state, pending.peer_key) !== undefined) {
+    return refuse(state, "target_mismatch", "redemption peer key is already listed");
+  }
+  if (
+    deviceSigningKeyListed(state, pending.device_pub) ||
+    isMemberRecoveryKey(state, pending.device_pub)
+  ) {
+    return refuse(state, "target_mismatch", "device signing key is already listed");
+  }
+  member.devices = {
+    ...member.devices,
+    [pending.peer_key]: {
+      device_pub: pending.device_pub,
+      label: pending.label,
+      approved_by: { kind: "invite", invite_id: target.invite_id },
+    },
+  };
   return applied(
     {
       ...state,
       members: { ...state.members, [target.account_id]: member },
       invites: {
         ...state.invites,
-        [target.invite_id]: { ...invite, status: "consumed", pending: null },
+        [target.invite_id]: {
+          ...invite,
+          status: "consumed",
+          pending: null,
+          approved: {
+            account_id: pending.account_id,
+            device_pub: pending.device_pub,
+            peer_key: pending.peer_key,
+          },
+        },
       },
     },
     [
@@ -284,8 +395,6 @@ function addMember(
   );
 }
 
-// Whether the certificate was signed by the same key as the change that carries it, so the
-// change's current authority is the authority of the grant.
 function signedByChangeSigner(
   state: AuthorityState,
   cert: SignedStatement<"OwnerDeviceCert">,
@@ -297,9 +406,6 @@ function signedByChangeSigner(
   return authority.kind === "owner_device" && cert.signer === authority.device_pub;
 }
 
-// Who a device listed by this change counts as approved by. A new device is approved by the
-// change's signer. A listed device keeps its approver unless R re-anchors it, so a re-add by an
-// owner device can never move a device out from under the device that approved it.
 async function approverFor(
   existing: OwnerDeviceRecord | undefined,
   authority: Authority,
@@ -311,9 +417,6 @@ async function approverFor(
   return existing ? existing.approved_by : await fingerprint(cert.signer);
 }
 
-// Whether an owner device may re-add the listed device `fp`: only itself or a device it approved,
-// directly or through devices it approved, so whatever it changes (peer keys included) stays
-// inside its own removal cascade.
 async function mayReAdd(
   state: AuthorityState,
   authority: Authority,
@@ -328,16 +431,16 @@ async function mayReAdd(
   return approvalDescendants(state, await fingerprint(authority.device_pub)).includes(fp);
 }
 
-// The certificate must be signed by the change's signer: R or a current owner device with
-// approve_device. An owner device may grant only caps it holds (R may grant any), may re-add only
-// devices in its own approval subtree, and only R may raise a listed device's caps. The Gateway records the granted caps and the approver. At most
-// MAX_OWNER_DEVICES devices are listed.
 async function addOwnerDevice(
   state: AuthorityState,
-  cert: SignedStatement<"OwnerDeviceCert">,
+  target: Extract<
+    SignedStatement<"MembershipChange">["body"]["target"],
+    { op: "add_owner_device" }
+  >,
   authority: Authority,
   context: WriteContext,
 ): Promise<AuthorityResult> {
+  const cert = target.cert;
   const verified = await verifyOwnerStatement(
     cert,
     state.anchor,
@@ -346,8 +449,6 @@ async function addOwnerDevice(
   if (!verified.ok) {
     return refuse(state, verified.code, `certificate: ${verified.detail}`);
   }
-  // A certificate signed by anyone else (for example, an old R-signed certificate carried by an
-  // owner device's change) would grant with authority the change's signer does not hold now.
   if (!signedByChangeSigner(state, cert, authority)) {
     return refuse(state, "wrong_signer", "certificate must be signed by the change's signer");
   }
@@ -362,6 +463,13 @@ async function addOwnerDevice(
       `an owner device has at most ${MAX_OWNER_DEVICE_PEER_KEYS} peer keys`,
     );
   }
+  if (
+    [formatIrohEndpointKey(rawPublicKey(cert.body.device_pub)), ...cert.body.peer_keys].some(
+      (key) => state.nodes[key] || isMemberRecoveryKey(state, key),
+    )
+  ) {
+    return refuse(state, "target_mismatch", "a node key cannot be an owner device key");
+  }
   const fp = await fingerprint(cert.body.device_pub);
   const existing = state.owner_devices[fp];
   if (existing && !(await mayReAdd(state, authority, fp))) {
@@ -371,8 +479,6 @@ async function addOwnerDevice(
       "an owner device may re-add only itself or a device it approved",
     );
   }
-  // verifyOwnerStatement already held the grant within the signing device's recorded caps.
-  // Re-adding a listed device through an owner device never raises what it already holds.
   if (
     existing &&
     authority.kind !== "root" &&
@@ -391,9 +497,6 @@ async function addOwnerDevice(
       `a claw has at most ${MAX_OWNER_DEVICES} owner devices; remove one to add another`,
     );
   }
-  // A device already listed keeps its listing seq, and each peer key already listed anywhere
-  // keeps its earliest one, so re-adding a device never moves it out of reach of a revocation
-  // already signed.
   const record: OwnerDeviceRecord = {
     cert,
     caps: [...cert.body.caps],
@@ -402,7 +505,6 @@ async function addOwnerDevice(
     listed_seq: existing ? ownerDeviceListedSeq(existing) : state.seq,
     peer_listed_seq: cert.body.peer_keys.map((key) => peerKeyListedSeq(state, key) ?? state.seq),
   };
-  // A re-add replaces the device's peer keys: tear down every old key the new cert drops.
   const dropped = (existing?.cert.body.peer_keys ?? []).filter(
     (key) => !cert.body.peer_keys.includes(key),
   );
@@ -418,10 +520,16 @@ async function addOwnerDevice(
   if (authority.kind === "root" && context.channel === "mailbox") {
     events.push({ type: "notify_owners", event: "kit_used", ref: fp });
   }
-  return applied({ ...state, owner_devices: { ...state.owner_devices, [fp]: record } }, events);
+  const listed = { ...state, owner_devices: { ...state.owner_devices, [fp]: record } };
+  if (!target.node) {
+    return applied(listed, events);
+  }
+  const approver: OwnerApprover =
+    authority.kind === "root" ? "root" : await fingerprint(cert.signer);
+  const bound = bindOwnerDeviceNode(listed, fp, target.node, approver, context.now);
+  return bound.ok ? applied(bound.state, [...bound.events, ...events]) : { ...bound, state };
 }
 
-/** Registers an InviteCap with its proof key. Owner devices do this directly at the Gateway. */
 export async function registerInvite(
   state: AuthorityState,
   input: unknown,
@@ -454,12 +562,11 @@ export async function registerInvite(
   if (lifetime) {
     return refuse(state, lifetime.code, lifetime.detail);
   }
-  // Spent records go first, so the cap counts only invites that can still matter.
   const kept = withoutSpentInvites(state, context.now).state;
-  if (kept.invites[cap.invite_id]) {
+  if (kept.invites[cap.invite_id] || kept.node_invites[cap.invite_id]) {
     return refuse(state, "invite_used", "invite id already registered");
   }
-  if (Object.keys(kept.invites).length >= MAX_INVITES) {
+  if (Object.keys(kept.invites).length + Object.keys(kept.node_invites).length >= MAX_INVITES) {
     return refuse(
       state,
       "limit_reached",
@@ -483,26 +590,6 @@ export async function registerInvite(
   });
 }
 
-// Why an invite expiring at `expiresAt` cannot be registered at `now`, or null: it has already
-// expired, or it lasts longer than MAX_INVITE_LIFETIME_SECONDS (beyond the clock skew).
-function inviteLifetimeError(
-  expiresAt: UnixSeconds,
-  now: UnixSeconds,
-): { code: "expired" | "limit_reached"; detail: string } | null {
-  if (expiresAt <= now) {
-    return { code: "expired", detail: "invite expired" };
-  }
-  if (expiresAt > now + MAX_INVITE_LIFETIME_SECONDS + CERT_CLOCK_SKEW_SECONDS) {
-    const days = MAX_INVITE_LIFETIME_SECONDS / 86400;
-    return { code: "limit_reached", detail: `an invite lasts at most ${days} days` };
-  }
-  return null;
-}
-
-/**
- * Records a redemption request (usually from the mailbox) as **pending**. It reserves
- * the invite so it cannot be redeemed twice, admits nothing, and prompts the owners.
- */
 export async function submitRedemption(
   state: AuthorityState,
   input: unknown,
@@ -517,8 +604,24 @@ export async function submitRedemption(
   if (!invite) {
     return refuse(state, "invite_unknown", "no such invite");
   }
+  const body = parsed.statement.body;
   if (invite.status !== "open") {
-    return refuse(state, "invite_used", "invite already redeemed");
+    const member = ownMember(state.members, identity.account_id);
+    const keysMatch =
+      invite.approved?.device_pub === body.device_pub && invite.approved.peer_key === body.peer_key;
+    if (
+      invite.status !== "consumed" ||
+      invite.approved?.account_id !== body.account_id ||
+      identity.account_id !== body.account_id ||
+      !keysMatch ||
+      !member?.peer_keys.includes(body.peer_key)
+    ) {
+      return refuse(
+        state,
+        "invite_used",
+        `invite already redeemed: invite_id=${body.invite_id} already_member=${Boolean(member)} keys_match=${keysMatch}`,
+      );
+    }
   }
   const verified = await verifyInviteRedemption(
     parsed.statement,
@@ -530,13 +633,16 @@ export async function submitRedemption(
   if (!verified.ok) {
     return refuse(state, verified.code, verified.detail);
   }
-  const body = parsed.statement.body;
+  if (invite.status === "consumed") {
+    return applied(state, []);
+  }
   const record = {
     ...invite,
     status: "pending" as const,
     pending: {
       account_id: body.account_id,
       device_pub: body.device_pub,
+      label: body.label,
       peer_key: body.peer_key,
       requested_at: now,
     },

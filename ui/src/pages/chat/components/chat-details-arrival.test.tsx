@@ -1,8 +1,11 @@
 /* @vitest-environment jsdom */
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Loading, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { CronCompactJob, CronJobsListResult } from "../../../api/types.ts";
+import { t } from "../../../i18n/index.ts";
 import { createApplicationGateway } from "../../../test-helpers/application-context-fixtures.ts";
 import {
   compactCronJobFixture,
@@ -17,12 +20,12 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { restorePropertyDescriptor } from "../../../test-helpers/property-descriptor.ts";
 import { createActiveSessionPlacement } from "../../../test-helpers/session-placement.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { MAX_CACHED_CHAT_SESSIONS } from "../session-cache.ts";
 import { ChatDetailsDesktopComposition } from "./chat-details-session.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 
 function mountDetails(overrides: Partial<ChatDetailsProps> = {}) {
   vi.useFakeTimers();
-  // jsdom has no Web Animations API; real geometry and motion are covered in browser proof.
   const animate = Object.getOwnPropertyDescriptor(Element.prototype, "animate");
   Object.defineProperty(Element.prototype, "animate", {
     configurable: true,
@@ -73,6 +76,18 @@ function mountDetails(overrides: Partial<ChatDetailsProps> = {}) {
     group: (name: string) => view.container.querySelector(`[data-details-group="${name}"]`),
   };
 }
+
+it("keeps a compact loading row only until the first session facts settle", () => {
+  const view = mountDetails({ sessionFactsReady: false });
+  expect(view.container.querySelector(".chat-details-desktop-loading")).not.toBeNull();
+  view.update({ sessionFactsReady: true });
+  expect(view.container.querySelector(".chat-details-desktop-loading")).toBeNull();
+  view.update({
+    sessionFactsReady: false,
+    cachedDetails: { locale: "en", environment: { worktree: false } },
+  });
+  expect(view.container.querySelector(".chat-details-desktop-loading")).toBeNull();
+});
 
 it("keeps unknown and empty desktop Outputs and Progress quiet during slow reads", async () => {
   const view = mountDetails();
@@ -142,7 +157,9 @@ it("replaces cached progress after a failed child read settles", async () => {
     expect(view.container.textContent).toContain("Waiting for delegated work"),
   );
   view.update({ subagentSessionsUnavailable: true });
-  await waitForSolid(() => expect(view.container.textContent).toContain("No active work"));
+  await waitForSolid(() =>
+    expect(view.container.textContent).toContain(t("sessionProgressCard.runtime.idle")),
+  );
 });
 
 it("admits each real Environment content source without an empty section", async () => {
@@ -203,20 +220,23 @@ function automationPage(name: string, count = 1): CronJobsListResult<CronCompact
   return { ...page, snapshotRevision: name, jobs: page.jobs.map(compactCronJobFixture) };
 }
 
-function automationGateway(request: ReturnType<typeof createGatewayRequestMock>) {
-  const { gateway, publish } = createApplicationGateway();
+function automationGateway(
+  request: ReturnType<typeof createGatewayRequestMock>,
+  scopes = ["operator.read"],
+) {
+  const { gateway, publish, publishEvent } = createApplicationGateway();
   publish({
     ...gateway.snapshot,
     client: createTestGatewayClient(request),
     phase: "connected",
-    hello: { type: "hello-ok", protocol: 4, auth: { role: "operator", scopes: ["operator.read"] } },
+    hello: { type: "hello-ok", protocol: 4, auth: { role: "operator", scopes } },
     assistantAgentId: "main",
     sessionKey: "agent:main:arrival",
   });
-  return { gateway, publish };
+  return { gateway, publish, publishEvent };
 }
 
-it("retains cached Subagents until the roster observes its parent, then adopts no children", async () => {
+it("retains cached and known native Subagents through hydration and failed refreshes", async () => {
   const remember = vi.fn<NonNullable<ChatDetailsProps["onDetailsSnapshot"]>>();
   const open = vi.fn();
   const view = mountDetails({
@@ -248,6 +268,18 @@ it("retains cached Subagents until the roster observes its parent, then adopts n
         },
       ],
     },
+    {
+      subagentSessionsPending: true,
+      subagentSessions: [
+        { key: view.initial.sessionKey, kind: "direct" },
+        {
+          key: "agent:main:subagent:partial",
+          kind: "direct",
+          derivedTitle: "Partial child",
+          parentSessionKey: view.initial.sessionKey,
+        },
+      ],
+    },
   ];
   for (const facts of pending) {
     view.update(facts);
@@ -260,7 +292,26 @@ it("retains cached Subagents until the roster observes its parent, then adopts n
     expect(open).not.toHaveBeenCalled();
     expect(remember).not.toHaveBeenCalled();
   }
-  view.update({ subagentSessions: [{ key: view.initial.sessionKey, kind: "direct" }] });
+  view.update({
+    subagentSessionsPending: false,
+    subagentSessionsUnavailable: true,
+    subagentSessions: [
+      { key: view.initial.sessionKey, kind: "direct" },
+      {
+        key: "agent:main:subagent:review",
+        kind: "direct",
+        label: "Known native review",
+        parentSessionKey: view.initial.sessionKey,
+      },
+    ],
+  });
+  await advance();
+  expect(view.group("subagents")?.textContent).toContain("Known native review");
+  view.update({
+    subagentSessionsPending: false,
+    subagentSessionsUnavailable: false,
+    subagentSessions: [{ key: view.initial.sessionKey, kind: "direct" }],
+  });
   await advance();
   expect(view.group("subagents")).toBeNull();
   expect(remember).toHaveBeenCalledWith(
@@ -269,7 +320,7 @@ it("retains cached Subagents until the roster observes its parent, then adopts n
 });
 
 it.each(["empty", "unavailable", "unavailable-with-parent-facts"] as const)(
-  "retains ordinary child display until its live roster is %s, without cached navigation",
+  "omits cached ordinary children while its live roster becomes %s",
   async (outcome) => {
     const remember = vi.fn<NonNullable<ChatDetailsProps["onDetailsSnapshot"]>>();
     const open = vi.fn();
@@ -294,10 +345,7 @@ it.each(["empty", "unavailable", "unavailable-with-parent-facts"] as const)(
       },
     });
     await advance();
-    await waitForSolid(() =>
-      expect(view.group("subagents")?.textContent).toContain("Cached review"),
-    );
-    expect(view.group("subagents")!.querySelector("button.chat-subagent-activity__row")).toBeNull();
+    expect(view.group("subagents")).toBeNull();
     expect(remember).not.toHaveBeenCalled();
     view.update({
       selectedSession: { key: view.initial.sessionKey, kind: "direct" },
@@ -305,7 +353,7 @@ it.each(["empty", "unavailable", "unavailable-with-parent-facts"] as const)(
       subagentSessions: [],
     });
     await advance();
-    expect(view.group("subagents")?.textContent).toContain("Cached review");
+    expect(view.group("subagents")).toBeNull();
     expect(remember).not.toHaveBeenCalled();
     const parent = { key: view.initial.sessionKey, kind: "direct" as const };
     view.update(
@@ -330,12 +378,7 @@ it.each(["empty", "unavailable", "unavailable-with-parent-facts"] as const)(
           },
     );
     await advance();
-    if (outcome === "unavailable-with-parent-facts") {
-      expect(view.group("subagents")?.textContent).toContain("Known live review");
-      expect(view.group("subagents")?.textContent).not.toContain("Cached review");
-    } else {
-      expect(view.group("subagents")).toBeNull();
-    }
+    expect(view.group("subagents")).toBeNull();
     expect(remember).toHaveBeenCalledWith(
       expect.objectContaining({
         subagents: {
@@ -390,7 +433,6 @@ it("accepts one replacement-client page while its physical session row is restor
   const hello = source.gateway.snapshot.hello;
   const client = createTestGatewayClient(newRequest);
   source.publish({ ...source.gateway.snapshot, client, phase: "connecting", hello: null });
-  // The Gateway fixture publishes connection facts, not the session owner's Details props.
   view.update({ selectedSession: undefined });
   expect(newRequest).not.toHaveBeenCalled();
   source.publish({ ...source.gateway.snapshot, client, phase: "connected", hello });
@@ -414,15 +456,370 @@ it("accepts one replacement-client page while its physical session row is restor
   expect(newRequest).toHaveBeenCalledOnce();
 });
 
+it("pauses enabled session automations beyond the preview without opening them or sending chat", async () => {
+  const jobs = Array.from({ length: 52 }, (_, index) =>
+    createCronJob(`job-${index}`, `Watch ${String(index).padStart(2, "0")}`, {
+      enabled: index === 50 || index === 51,
+      schedule: { kind: "every", everyMs: 600_000 },
+      configRevision: `revision-${index}`,
+    }),
+  );
+  const pending = createDeferred();
+  const request = createGatewayRequestMock(async (method, params) => {
+    if (!isRecord(params)) {
+      throw new Error("Missing automation parameters");
+    }
+    if (method === "cron.list") {
+      const offset = params.offset === 50 ? 50 : 0;
+      const page = cronJobsListResponse(jobs.slice(offset, offset + 50), {
+        total: jobs.length,
+        offset,
+        hasMore: offset === 0,
+        nextOffset: offset === 0 ? 50 : null,
+      });
+      return params.compact ? { ...page, jobs: page.jobs.map(compactCronJobFixture) } : page;
+    }
+    await pending.promise;
+    const job = jobs.find((item) => item.id === params.id)!;
+    job.enabled = isRecord(params.patch) && params.patch.enabled === true;
+    job.configRevision = job.enabled ? "resumed" : "paused";
+    job.updatedAtMs += 1;
+    return job;
+  });
+  const { gateway, publishEvent } = automationGateway(request, ["operator.admin"]);
+  const view = mountDetails({ pullRequestsGateway: gateway });
+  await advance();
+  const group = view.group("automations")!;
+  const pause = view.getByRole("button", { name: /Pause all/ });
+  expect(group.textContent).not.toContain("Watch 50");
+  pause.click();
+  pause.click();
+  await advance();
+  expect(pause).toHaveProperty("disabled", true);
+  expect(group.querySelector("summary")?.getAttribute("aria-expanded")).toBe("true");
+  publishEvent({
+    type: "event",
+    event: "sessions.changed",
+    payload: { reason: "archive", sessionKey: "agent:main:elsewhere" },
+  });
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  onTestFinished(() => visibility.mockRestore());
+  pending.resolve();
+  await advance();
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await advance();
+  const pages = (compact: boolean) =>
+    [0, 50].map((offset) => [
+      "cron.list",
+      expect.objectContaining({
+        sessionKey: "agent:main:arrival",
+        sessionAgentId: "main",
+        compact,
+        offset,
+      }),
+    ]);
+  expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ...pages(true),
+    ...pages(false),
+    [
+      "cron.update",
+      { id: "job-50", expectedConfigRevision: "revision-50", patch: { enabled: false } },
+    ],
+    [
+      "cron.update",
+      { id: "job-51", expectedConfigRevision: "revision-51", patch: { enabled: false } },
+    ],
+    ...pages(true),
+  ]);
+  expect(view.queryByRole("button", { name: /Pause all/ })).toBeNull();
+  expect(group.textContent).toContain("Paused");
+  const resume = view.getByRole("button", { name: /Resume/ });
+  request.mockClear();
+  resume.click();
+  resume.click();
+  await advance();
+  expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ...pages(false),
+    ["cron.update", { id: "job-50", expectedConfigRevision: "paused", patch: { enabled: true } }],
+    ["cron.update", { id: "job-51", expectedConfigRevision: "paused", patch: { enabled: true } }],
+    ...pages(true),
+  ]);
+  expect(jobs.filter((job) => job.enabled).map((job) => job.id)).toEqual(["job-50", "job-51"]);
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
+  expect(view.getByRole("button", { name: /Pause all/ })).toBeDefined();
+});
+
+it("keeps undo scoped across sessions and retries only outstanding changes in both directions", async () => {
+  const schedule = { kind: "every", everyMs: 600_000 } as const;
+  const jobs = [
+    createCronJob("one", "First", { schedule }),
+    createCronJob("two", "Second", { schedule }),
+    createCronJob("off", "Already paused", { schedule, enabled: false }),
+  ];
+  const writes: string[] = [];
+  const request = createGatewayRequestMock(async (method, params) => {
+    if (!isRecord(params)) {
+      throw new Error("Missing parameters");
+    }
+    if (method === "cron.list") {
+      const page = cronJobsListResponse(jobs);
+      return params.compact ? { ...page, jobs: jobs.map(compactCronJobFixture) } : page;
+    }
+    const job = jobs.find((item) => item.id === params.id)!;
+    const enabled = isRecord(params.patch) && params.patch.enabled === true;
+    writes.push(job.id + (enabled ? ":on" : ":off"));
+    if (writes.length === 2 || writes.length === 5) {
+      throw new Error("Try again");
+    }
+    job.enabled = enabled;
+    job.updatedAtMs += 1;
+    job.configRevision = String(job.updatedAtMs);
+    return job;
+  });
+  const { gateway, publish, publishEvent } = automationGateway(request, ["operator.admin"]);
+  publish({ ...gateway.snapshot, selfUser: { id: "operator-one", name: "Operator" } });
+  const view = mountDetails({ pullRequestsGateway: gateway });
+  await advance();
+  const click = async (name: RegExp) => {
+    view.getByRole("button", { name }).click();
+    await advance();
+  };
+  await click(/Pause all/);
+  expect(view.getByRole("alert").textContent).toMatch(/pause/);
+  expect(view.getByRole("button", { name: /Resume/ })).toBeDefined();
+  await click(/Pause all/);
+  expect(view.queryByRole("alert")).toBeNull();
+  for (let index = 0; index <= MAX_CACHED_CHAT_SESSIONS; index++) {
+    view.update({ sessionKey: `agent:main:other-${index}` });
+    await advance();
+  }
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
+  view.update({ sessionKey: view.initial.sessionKey });
+  await advance();
+  await click(/Resume/);
+  expect(view.getByRole("alert").textContent).toMatch(/resume/);
+  await click(/Resume/);
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(writes).toEqual(["one:off", "two:off", "two:off", "one:on", "two:on", "two:on"]);
+  await click(/Pause all/);
+  await click(/Resume/);
+  expect(writes.slice(6)).toEqual(["one:off", "two:off", "one:on", "two:on"]);
+  await click(/Pause all/);
+  view.update({ pullRequestsGateway: undefined });
+  await advance();
+  const connected = gateway.snapshot;
+  publish({ ...connected, phase: "reconnecting", selfUser: null });
+  publishEvent({
+    type: "event",
+    event: "sessions.changed",
+    payload: { reason: "reset", sessionKey: view.initial.sessionKey },
+  });
+  publish(connected);
+  view.update({ pullRequestsGateway: gateway });
+  await advance();
+  expect(view.getByRole("link", { name: /First/ })).toBeDefined();
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
+});
+
+it("does not resume edited, independently re-paused, or newly restricted jobs", async () => {
+  let denyOnce = true;
+  const jobs = ["changed", "paused", "restricted", "denied", "same"].map((id) =>
+    createCronJob(id, id, { schedule: { kind: "every", everyMs: 600_000 }, canManage: true }),
+  );
+  const request = createGatewayRequestMock(async (method, params) => {
+    if (!isRecord(params)) {
+      throw new Error("Missing parameters");
+    }
+    if (method === "cron.list") {
+      const page = cronJobsListResponse(jobs);
+      return params.compact ? { ...page, jobs: jobs.map(compactCronJobFixture) } : page;
+    }
+    const job = jobs.find((item) => item.id === params.id)!;
+    if (job.id === "denied" && !job.enabled && denyOnce) {
+      denyOnce = false;
+      throw new GatewayProtocolRequestError({
+        code: "FORBIDDEN",
+        details: { code: "CRON_STREAM_APPROVAL_ENDED" },
+      });
+    }
+    job.enabled = isRecord(params.patch) && params.patch.enabled === true;
+    job.updatedAtMs += 1;
+    job.configRevision = "after-pause";
+    return job;
+  });
+  const { gateway, publish } = automationGateway(request, ["operator.write"]);
+  const view = mountDetails({ pullRequestsGateway: gateway });
+  await advance();
+  view.getByRole("button", { name: /Pause all/ }).click();
+  await advance();
+  request.mockClear();
+  for (const job of jobs) {
+    if (job.id === "changed") {
+      job.configRevision = "different";
+    }
+    if (job.id === "paused") {
+      job.updatedAtMs += 2;
+    }
+    if (job.id === "restricted") {
+      job.canManage = false;
+    }
+  }
+  view.getByRole("button", { name: /Resume/ }).click();
+  await advance();
+  expect(
+    request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
+  ).toEqual([
+    { id: "denied", expectedConfigRevision: "after-pause", patch: { enabled: true } },
+    { id: "same", expectedConfigRevision: "after-pause", patch: { enabled: true } },
+  ]);
+  expect(view.getByRole("alert").textContent).toMatch(/resume/);
+  const restricted = jobs.find((job) => job.id === "restricted")!;
+  jobs.splice(jobs.indexOf(restricted), 1);
+  publish({ ...gateway.snapshot, client: createTestGatewayClient(request) });
+  await advance();
+  request.mockClear();
+  view.getByRole("button", { name: /Resume/ }).click();
+  await advance();
+  expect(
+    request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
+  ).toEqual([{ id: "denied", expectedConfigRevision: "after-pause", patch: { enabled: true } }]);
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
+  restricted.canManage = true;
+  jobs.push(restricted);
+  publish({ ...gateway.snapshot, client: createTestGatewayClient(request) });
+  await advance();
+  request.mockClear();
+  view.getByRole("button", { name: /Resume/ }).click();
+  await advance();
+  expect(
+    request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
+  ).toEqual([
+    { id: "restricted", expectedConfigRevision: "after-pause", patch: { enabled: true } },
+  ]);
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
+  expect(view.queryByRole("alert")).toBeNull();
+});
+
+it.each(["inventory refresh", "access loss", "reconnect", "sharing", "denial"])(
+  "pauses only manageable jobs and reports interrupted writes on %s",
+  async (change) => {
+    const schedule = { kind: "every", everyMs: 600_000 } as const;
+    const mine = createCronJob("mine", "My watch", { schedule, canManage: true });
+    const jobs = [
+      mine,
+      createCronJob("other", "Other watch", {
+        schedule,
+        canManage: change !== "inventory refresh",
+      }),
+    ];
+    const pending = createDeferred();
+    const request = createGatewayRequestMock(async (method, params) => {
+      if (method === "cron.list") {
+        const page = cronJobsListResponse(jobs);
+        return isRecord(params) && params.compact
+          ? { ...page, jobs: jobs.map(compactCronJobFixture) }
+          : page;
+      }
+      await pending.promise;
+      if (change === "denial") {
+        throw new GatewayProtocolRequestError({ code: "FORBIDDEN" });
+      }
+      mine.enabled = isRecord(params) && isRecord(params.patch) && params.patch.enabled === true;
+      mine.configRevision = mine.enabled ? "resumed" : "paused";
+      return mine;
+    });
+    const { gateway, publish, publishEvent } = automationGateway(request, [
+      "operator.read",
+      "operator.write",
+    ]);
+    const view = mountDetails({ pullRequestsGateway: gateway });
+    await advance();
+    view.getByRole("button", { name: /Pause all/ }).click();
+    await advance();
+    const connected = gateway.snapshot;
+    if (change === "reconnect") {
+      publish({ ...connected, phase: "reconnecting", hello: null });
+    } else if (change === "sharing") {
+      publishEvent({ type: "event", event: "sessions.changed", payload: { reason: "sharing" } });
+    } else if (change === "access loss") {
+      publish({
+        ...gateway.snapshot,
+        hello: {
+          type: "hello-ok",
+          protocol: 4,
+          auth: { role: "operator", scopes: ["operator.read"] },
+        },
+      });
+    }
+    pending.resolve();
+    await advance();
+    if (change === "reconnect") {
+      publish(connected);
+    } else if (change === "inventory refresh") {
+      publishEvent({ type: "event", event: "cron.inventory.changed" });
+    }
+    await advance();
+    expect(
+      request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
+    ).toEqual([expect.objectContaining({ id: "mine", patch: { enabled: false } })]);
+    expect(view.getByRole("link", { name: /Other watch/ })).toBeDefined();
+    expect(view.queryByRole("alert") !== null).toBe(change !== "inventory refresh");
+    expect(view.queryByRole("button", { name: /Pause all/ }) !== null).toBe(
+      change !== "access loss" && change !== "inventory refresh",
+    );
+    if (change === "sharing") {
+      view.getByRole("button", { name: /Resume/ }).click();
+      await advance();
+      expect(mine.enabled).toBe(true);
+      expect(view.queryByRole("alert")).toBeNull();
+    }
+  },
+);
+
+it("keeps read-only automations visible and retires a pending pause on session change", async () => {
+  const inventory = createDeferred<ReturnType<typeof cronJobsListResponse>>();
+  const request = createGatewayRequestMock(async (_method, params) =>
+    isRecord(params) && params.compact ? automationPage("Release watch") : inventory.promise,
+  );
+  const { gateway, publish } = automationGateway(request);
+  const view = mountDetails({ pullRequestsGateway: gateway });
+  await advance();
+  expect(view.getByRole("link", { name: /Release watch/ })).toBeDefined();
+  expect(view.queryByRole("button", { name: /Pause all/ })).toBeNull();
+  publish({
+    ...gateway.snapshot,
+    hello: {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: ["operator.admin"] },
+    },
+  });
+  await advance();
+  view.getByRole("button", { name: /Pause all/ }).click();
+  await advance();
+  expect(request).toHaveBeenCalledWith(
+    "cron.list",
+    expect.objectContaining({ compact: false }),
+    expect.anything(),
+  );
+  view.update({
+    sessionKey: "agent:main:other",
+    selectedSession: { key: "agent:main:other", kind: "direct", sessionId: "other" },
+  });
+  await advance();
+  inventory.resolve(cronJobsListResponse([createCronJob("scheduled-0", "Release watch")]));
+  await advance();
+  expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+  expect(view.getByRole("button", { name: /Pause all/ })).toHaveProperty("disabled", false);
+  expect(view.queryByRole("alert")).toBeNull();
+});
+
 it("resets reveals on physical identity changes without reapplying a pending reveal", async () => {
-  const first = automationPage("Scheduled check", 50);
-  first.total = 51;
-  first.hasMore = true;
-  first.nextOffset = 50;
-  const appended = createDeferred<CronJobsListResult<CronCompactJob>>();
-  const request = createGatewayRequestMock()
-    .mockResolvedValueOnce(first)
-    .mockReturnValueOnce(appended.promise);
+  const first = automationPage("Scheduled check", 51);
+  first.limit = 200;
+  first.jobs[50]!.name = "ZZZ Appended automation";
+  const request = createGatewayRequestMock().mockResolvedValue(first);
   const view = mountDetails({ pullRequestsGateway: automationGateway(request).gateway });
   await advance();
   const group = () => view.group("automations")!;
@@ -450,34 +847,26 @@ it("resets reveals on physical identity changes without reapplying a pending rev
   button.focus();
   button.click();
   flush();
-  expect(request).toHaveBeenCalledTimes(2);
-  expect(request.mock.calls[1]?.[1]).toMatchObject({ limit: 50, offset: 50 });
+  expect(request).toHaveBeenCalledOnce();
   view.update({ selectedSession: undefined });
   view.update({ selectedSession: view.initial.selectedSession });
-  expect(request).toHaveBeenCalledTimes(2);
-  // The pending read retains its current frame; the reset lands with that read.
+  expect(request).toHaveBeenCalledOnce();
   expect(count()).toBe(50);
 
-  appended.resolve({
-    ...automationPage("Appended automation"),
-    snapshotRevision: first.snapshotRevision,
-    offset: 50,
-    total: 51,
-  });
   await advance();
   expect(count()).toBe(10);
   expect(group().textContent).not.toContain("Appended automation");
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledOnce();
 
   for (const expected of [20, 30, 40, 50, 51]) {
     more().click();
     flush();
     expect(count()).toBe(expected);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledOnce();
   }
   expect(group().textContent).toContain("Appended automation");
   view.update({ selectedSession: { ...view.initial.selectedSession!, sessionId: "arrival-2" } });
   await advance();
   expect(count()).toBe(10);
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledOnce();
 });

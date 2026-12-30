@@ -91,7 +91,9 @@ export async function runActiveSessionRevealScenario(page: Page, baseUrl: string
   const documentation = sectionToggle("category:Documentation");
   const website = sectionToggle("category:Website");
   await page.goto(controlUiSessionUrl(baseUrl, parent.key));
-  await page.locator(".chat-subagent-wait a").getByText(leaf.label!, { exact: true }).waitFor();
+  await page
+    .getByText("The examples are ready for the final release verification.", { exact: true })
+    .waitFor();
   for (const key of [unrelated.key, parent.key, middle.key, root.key]) {
     if ((await toggle(key).getAttribute("aria-expanded")) !== "true") {
       await toggle(key).focus();
@@ -124,7 +126,7 @@ export async function runActiveSessionRevealScenario(page: Page, baseUrl: string
     sessionInfo: leaf,
     inFlightRun: { runId: "verification-run", startedAt: leaf.startedAt },
   });
-  await page.locator(".chat-subagent-wait a").getByText(leaf.label!, { exact: true }).click();
+  await page.goto(controlUiSessionUrl(baseUrl, leaf.key));
   await expect.poll(() => page.url()).toContain("dashboard/verification");
   await page
     .getByText("Verifying the release candidate against the reviewed integration examples.", {
@@ -163,7 +165,6 @@ export async function runActiveSessionRevealScenario(page: Page, baseUrl: string
   await page.keyboard.press("Enter");
   await expectAttribute(documentation, "aria-expanded", "true");
   await expectAttribute(website, "aria-expanded", "false");
-  // A refresh must not reopen an intentional collapse on the same route.
   await toggle(root.key).focus();
   await page.keyboard.press("Enter");
   await expectAttribute(toggle(root.key), "aria-expanded", "false");
@@ -210,7 +211,6 @@ export async function runActiveSessionRevealScenario(page: Page, baseUrl: string
   }
   await expectAttribute(documentation, "aria-expanded", "true");
   await expectAttribute(website, "aria-expanded", "false");
-  // A cold direct URL starts with only lineage, before the child lists settle.
   await documentation.focus();
   await page.keyboard.press("Enter");
   await expectAttribute(documentation, "aria-expanded", "false");

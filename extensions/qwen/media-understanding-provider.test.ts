@@ -20,7 +20,6 @@ const videoRequest = {
   timeoutMs: 1500,
   baseUrl: "https://example.com/v1",
 };
-// Initialize the host metadata readers through plugin registration before timed requests.
 const { mediaUnderstandingProviders } = capturePluginRegistration(qwenPlugin);
 const qwenProvider = requireRegisteredProvider(mediaUnderstandingProviders, "qwen");
 const describeQwenVideo = qwenProvider.describeVideo;

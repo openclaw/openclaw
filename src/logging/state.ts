@@ -1,7 +1,17 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { AsyncContext } from "../shared/async-context.js";
 
 const LOGGING_STATE_KEY = Symbol.for("openclaw.loggingState");
 export const APPLIED_LOGGING_CONFIG_UNOWNED = "unowned" as const;
+const fileLoggingSuppressed = new AsyncContext<true>(Symbol.for("openclaw.fileLoggingSuppressed"));
+
+export function withoutFileLogging<T>(operation: () => T): T {
+  return fileLoggingSuppressed.run(true, operation);
+}
+
+export function isFileLoggingSuppressed(): boolean {
+  return fileLoggingSuppressed.getStore() === true;
+}
 
 function createUnownedAppliedLoggingConfig():
   | OpenClawConfig["logging"]
@@ -35,8 +45,10 @@ function createLoggingState() {
 type LoggingState = ReturnType<typeof createLoggingState>;
 const globalStore = globalThis as Record<PropertyKey, unknown>;
 
-// Test runners can reload modules without creating a new process. Keep one
-// state object so overrides and caches remain coherent across those copies.
 export const loggingState =
   (globalStore[LOGGING_STATE_KEY] as LoggingState | undefined) ?? createLoggingState();
 globalStore[LOGGING_STATE_KEY] = loggingState;
+
+export function routeLogsToStderr(): void {
+  loggingState.forceConsoleToStderr = true;
+}

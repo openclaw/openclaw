@@ -1,4 +1,3 @@
-// Skill refresh state tests cover snapshot version invalidation contracts.
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   bumpSkillsSnapshotVersion,

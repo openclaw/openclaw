@@ -1,6 +1,3 @@
-// Cold direct-route inventory, independent coverage passes, and interleaved A/A/B timings.
-// node --import ./scripts/tsx.mjs scripts/bench-control-ui-route-leaks.ts \
-//   --bundle-dir BASE --compare-bundle-dir HEAD --mode all --pairs 10 --profiles local,remote
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
@@ -59,6 +56,7 @@ import {
   type DockAssetRequest,
   type DockScenarioId,
 } from "./lib/control-ui-route-dock-scenarios.ts";
+import { createMemoryImportPlan } from "./lib/control-ui-route-memory-import.ts";
 import { qualifyRouteNetworkClock, routeNetworkPhase } from "./lib/control-ui-route-network.ts";
 import {
   type ActivityMediaMode,
@@ -114,7 +112,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "--bundle-dir BASE [--compare-bundle-dir HEAD] --routes sessions,cron,usage --mode coverage|timing|all --pairs 10 --profiles local,remote [--screenshots] [--output DIR]. Default routes include every Settings section, Sessions, Cron, Agents, Usage, Plugins, Workboard and sharing. Select --routes systems,portals,desktop-document for the optional Desktop probes; they use a scripted RFB endpoint and loaded synthetic portal. portal-embedded navigates Chat and opens its Portal panel through native controls, including iframe readiness and the rail CSS cascade. Optional --interactions agents-files,cron-history,cron-transcript,worktree-create,templates-search,roster-create-template,model-search-and-compose probes follow cold readiness; new-session-typing-immediate types before artifact work with no hover or think time; preload-idle observes native New Session/roster prefetch without prior intent; --routes roster exercises the persisted sidebar roster on New Session. Security uses --routes advanced with one settings-security-immediate or settings-security-idle interaction. Coverage and timing run in separate fresh contexts; comparison timings include a base/base control. Apps packet aliases: apps-catalog,apps-open-immediate,apps-open-idle. First App opens use real catalog navigation, actual launch/view receipts and the native sandbox; no prior Chat visit or manual preload.",
+    "--bundle-dir BASE [--compare-bundle-dir HEAD] --routes sessions,cron,usage --mode coverage|timing|all --pairs 10 --profiles local,remote [--screenshots] [--output DIR]. Default routes include every Settings section, Sessions, Cron, Agents, Usage, Plugins, Workboard and sharing. Select --routes systems,portals,desktop-document for the optional Desktop probes; they use a scripted RFB endpoint and loaded synthetic portal. portal-embedded navigates Chat and opens its Portal panel through native controls, including iframe readiness and the rail CSS cascade. Optional --interactions agents-files,cron-history,worktree-create,templates-search,roster-create-template,model-search-and-compose probes follow cold readiness; new-session-typing-immediate types before artifact work with no hover or think time; preload-idle observes native New Session/roster prefetch without prior intent; --routes roster exercises the persisted sidebar roster on New Session. Security uses --routes advanced with one settings-security-immediate or settings-security-idle interaction. Coverage and timing run in separate fresh contexts; comparison timings include a base/base control. Apps packet aliases: apps-catalog,apps-open-immediate,apps-open-idle. First App opens use real catalog navigation, actual launch/view receipts and the native sandbox; no prior Chat visit or manual preload.",
     "Native Settings root: --routes settings-native-root uses the iOS phone embed at 390x844; do not combine with --interactions.",
     `Browser/Reader cells: ${DOCK_SCENARIO_IDS.join(",")}. Each owns its cold/native first-open phases; do not combine with --interactions.`,
     "Activity media: --routes activity --activity-media empty|gallery; --interactions activity-lightbox opens the viewer after the fixed warmup, activity-lightbox-immediate opens it before artifact analysis, and activity-idle records the warmup without a click.",
@@ -206,7 +204,6 @@ const creationInteractions: Record<string, ProbeRoute[]> = {
 const knownInteractions = [
   "agents-files",
   "cron-history",
-  "cron-transcript",
   "new-session-typing-immediate",
   "preload-idle",
   "activity-lightbox",
@@ -464,43 +461,7 @@ function censusFixture(
     });
   }
   if (id === "memory-import") {
-    add("migrations.memory.plan", {
-      agentId: "main",
-      workspace: "/synthetic/workspace",
-      providers: [
-        {
-          providerId: "codex",
-          label: "Codex",
-          description: "Synthetic memory import.",
-          planFingerprint: "a".repeat(64),
-          found: true,
-          source: "/synthetic/codex",
-          target: "/synthetic/workspace",
-          summary: {
-            total: 1,
-            planned: 1,
-            migrated: 0,
-            skipped: 0,
-            conflicts: 0,
-            errors: 0,
-            sensitive: 0,
-          },
-          items: [
-            {
-              id: "memory:codex:MEMORY.md",
-              status: "planned",
-              source: "/synthetic/codex/MEMORY.md",
-              target: "/synthetic/workspace/memory/imports/codex/MEMORY.md",
-              details: {
-                collectionId: "codex",
-                collectionLabel: "Codex",
-                relativePath: "MEMORY.md",
-              },
-            },
-          ],
-        },
-      ],
-    });
+    add("migrations.memory.plan", createMemoryImportPlan("Synthetic memory import."));
   }
   if (id === "debug") {
     add("status", {
@@ -607,8 +568,6 @@ function censusFixture(
   return { ...base, ...changes, featureMethods: [...methods], methodResponses };
 }
 
-// These populated states match the original route census; an empty route shell
-// is not readiness for a terminal, document, board, or retained plugin view.
 function censusReady({ id, sessionKey }: { id: CensusRoute; sessionKey: string }) {
   const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway;
   const present = (selector: string) =>
@@ -756,7 +715,6 @@ function routeTarget(id: ProbeRoute, sessionKey: string): RouteTarget {
     profile:
       "openclaw-profile-page .settings-workspace__body input.settings-toggle__input:not(:disabled), openclaw-profile-page #settings-profile-identity input:not([type=file]):not(:disabled)",
     lobsterdex: "openclaw-lobsterdex-page .lobsterdex-page__card",
-    // The browser deliberately renders the native-only explanation on these routes.
     device: "openclaw-device-page .settings-workspace__body .settings-empty",
     "device-permissions":
       "openclaw-device-permissions-page .settings-workspace__body .settings-empty",
@@ -777,8 +735,6 @@ function routeTarget(id: ProbeRoute, sessionKey: string): RouteTarget {
     sessions: "openclaw-sessions-page .data-table tbody tr:not(.session-skeleton-row) a",
     talk: 'openclaw-config-page textarea[aria-label="Trigger words"]:not(:disabled)',
     cron: "openclaw-cron-page .cron-table__row .cron-table__name, openclaw-cron-page .cron-empty-state:not([data-test-id])",
-    // This control stays disabled until the agents roster read settles. Identity writes
-    // can remain disabled in an otherwise usable read-only fixture.
     agents: "openclaw-agents-page .agents-refresh-btn:not(:disabled)",
     usage: "openclaw-usage-page .usage-date-input",
     activity: activityMedia === "gallery" ? activityMediaTrigger : ".activity-feed__session",
@@ -818,13 +774,7 @@ function routeTarget(id: ProbeRoute, sessionKey: string): RouteTarget {
       ? { requiredMethods: ["sessions.describe", "environments.status", "desktop.observe"] }
       : id === "systems"
         ? {
-            requiredMethods: [
-              "environments.list",
-              "node.list",
-              "system.info",
-              "backup.status",
-              "desktop.observe",
-            ],
+            requiredMethods: ["environments.list", "node.list", "system.info", "desktop.observe"],
           }
         : id === "portals" || id === "portal-embedded"
           ? { requiredMethods: ["portal.list"] }
@@ -933,12 +883,10 @@ function fixtureFor(
               "environments.status",
               "node.list",
               "system.info",
-              "backup.status",
             ]
           : []),
         ...(id === "search" ? ["webSearch.status"] : []),
         ...(id === "model-setup" ? ["openclaw.setup.detect"] : []),
-        ...(id === "cron" && interactionIds.length ? ["cron.history"] : []),
         ...(creationFixture
           ? ["templates.catalog.search", "templates.drafts.create", "chat.send"]
           : []),
@@ -1021,7 +969,6 @@ function fixtureFor(
               desktop: true,
             },
             "node.list": { nodes: [] },
-            "backup.status": { targets: [], schedules: [], locations: [] },
           }
         : {}),
       ...(id === "desktop-document"
@@ -1154,20 +1101,6 @@ function fixtureFor(
               hasMore: false,
               nextOffset: null,
             },
-            "cron.history": {
-              messages: [
-                {
-                  role: "user",
-                  content: "Inspect this synthetic automation.",
-                  timestamp: 1_800_000_000_000,
-                },
-                {
-                  role: "assistant",
-                  content: "Synthetic route transcript ready.",
-                  timestamp: 1_800_000_000_120,
-                },
-              ],
-            },
           }
         : {}),
       ...workboard.methodResponses,
@@ -1217,6 +1150,23 @@ const variants = [
     : []),
 ];
 type AssetRequest = DockAssetRequest;
+
+function actionRequestDelta(
+  prior: ReadonlyMap<string, AssetRequest>,
+  atEnd: readonly AssetRequest[],
+) {
+  return {
+    newJsRequests: atEnd.filter(
+      (request) => !prior.has(request.requestId) && /\.m?js$/u.test(new URL(request.url).pathname),
+    ),
+    previousPendingCompleted: atEnd.filter(
+      (request) =>
+        prior.has(request.requestId) &&
+        prior.get(request.requestId)!.wireBytes === undefined &&
+        request.wireBytes !== undefined,
+    ),
+  };
+}
 type CoverageEntry = Awaited<ReturnType<Page["coverage"]["stopJSCoverage"]>>[number];
 const evaluatedUrls = (entries: CoverageEntry[]) =>
   entries
@@ -1530,7 +1480,6 @@ async function runSecurityNavigation(
     idleCoverage = mode === "coverage" ? await page.coverage.stopJSCoverage() : undefined;
     idleCpu = cpuDelta(beforeIdle, await metrics(cdp));
   }
-  // Observe without focusing, hovering, importing, or warming the destination.
   const beforeAction = await observe();
   const prior = new Map(Array.from(requests, ([key, request]) => [key, { ...request }]));
   if (mode === "coverage") {
@@ -1623,15 +1572,7 @@ async function runSecurityNavigation(
     jsRequestsBeforeAction: [...prior.values()].filter((request) =>
       /\.m?js$/u.test(new URL(request.url).pathname),
     ),
-    newJsRequests: atEnd.filter(
-      (request) => !prior.has(request.requestId) && /\.m?js$/u.test(new URL(request.url).pathname),
-    ),
-    previousPendingCompleted: atEnd.filter(
-      (request) =>
-        prior.has(request.requestId) &&
-        prior.get(request.requestId)!.wireBytes === undefined &&
-        request.wireBytes !== undefined,
-    ),
+    ...actionRequestDelta(prior, atEnd),
     evaluatedScriptUrls: coverage ? evaluatedUrls(coverage) : undefined,
   };
 }
@@ -2085,7 +2026,6 @@ try {
                     requestAnimationFrame(() => resolve(performance.now()));
                   }),
               );
-              // Freeze observed transfer state before stopping coverage or reading artifacts.
               const observedRequestsAtReady = Array.from(requests.values(), (request) =>
                 Object.assign({}, request),
               );
@@ -2158,16 +2098,7 @@ try {
                 cell.coldToActionGapMs = started - readyMs;
                 cell.intentionalThinkTimeMs = 0;
                 const atEnd = Array.from(requests.values(), (request) => ({ ...request }));
-                cell.newJsRequests = atEnd.filter(
-                  (request) =>
-                    !prior.has(request.requestId) && /\.m?js$/u.test(new URL(request.url).pathname),
-                );
-                cell.previousPendingCompleted = atEnd.filter(
-                  (request) =>
-                    prior.has(request.requestId) &&
-                    prior.get(request.requestId)!.wireBytes === undefined &&
-                    request.wireBytes !== undefined,
-                );
+                Object.assign(cell, actionRequestDelta(prior, atEnd));
                 const typingCoverage =
                   mode === "coverage" ? await page.coverage.stopJSCoverage() : undefined;
                 if (typingCoverage) {
@@ -2188,8 +2119,6 @@ try {
                 cell.draftRetained = true;
                 cell.noWrites = true;
               }
-              // First App opens happen before cold summaries, screenshots, or file writes.
-              // Each route/variant already owns a fresh browser context: never visit Chat first.
               let appsFirstAction: InteractionResult | undefined;
               if (isAppsOpenId(route)) {
                 const navigationStart = after.NavigationStart!;
@@ -2286,7 +2215,6 @@ try {
                     JSON.stringify(warmCoverage),
                   );
                 }
-                // Timestamped method observations are read after CPU cutoff, then cutoff-filtered.
                 result.appsColdProbe = await appsProbeSnapshot(page, readyMs);
                 appsFirstAction.preClickProbe = await appsProbeSnapshot(page, started);
                 const readyProbe = await appsProbeSnapshot(page, ended);
@@ -2401,7 +2329,6 @@ try {
                 });
               }
               if (creationWarmup && warmKey === "model-picker") {
-                // Native hover listeners precede the descriptor fetch; include this wait in warmup.
                 await page.waitForFunction((baseUrl) => {
                   const descriptor = document
                     .getElementById("openclaw-navigation-preloads")
@@ -2480,7 +2407,6 @@ try {
                 0,
                 readyMs,
               );
-              // Keep the first open ahead of artifact analysis and screenshots.
               let activityImmediateCell: InteractionResult | undefined;
               if (activityImmediate) {
                 const cell: InteractionResult = { id: "activity-lightbox-immediate" };
@@ -2517,17 +2443,7 @@ try {
                   cell.readinessToActionMs = started - readyMs;
                   cell.wallMs = ended - started;
                   cell.cpu = cpuDelta(cpuBefore, cpuAfter);
-                  cell.newJsRequests = atEnd.filter(
-                    (request) =>
-                      !prior.has(request.requestId) &&
-                      /\.m?js$/u.test(new URL(request.url).pathname),
-                  );
-                  cell.previousPendingCompleted = atEnd.filter(
-                    (request) =>
-                      prior.has(request.requestId) &&
-                      prior.get(request.requestId)!.wireBytes === undefined &&
-                      request.wireBytes !== undefined,
-                  );
+                  Object.assign(cell, actionRequestDelta(prior, atEnd));
                   if (mode === "coverage") {
                     stepCoverage = await page.coverage.stopJSCoverage();
                   }
@@ -2560,7 +2476,6 @@ try {
                   throw failure.error;
                 }
               }
-              // Keep immediate navigation ahead of artifact analysis and screenshots.
               const securityCell = securityInteraction
                 ? await runSecurityNavigation(
                     page,
@@ -2635,7 +2550,6 @@ try {
                   ),
                 });
               }
-              // Keep coverage and screenshots even when the visible page is not usable.
               if (unexpectedAlerts.length) {
                 throw new Error(`Unexpected visible alerts: ${unexpectedAlerts.join("; ")}`);
               }
@@ -2653,7 +2567,6 @@ try {
                 const idleRequests = Array.from(requests.values(), (request) =>
                   Object.assign({}, request),
                 );
-                // Keep descriptor-specific readiness polling outside the idle CPU sample.
                 const urls = warmFiles.map((file) => new URL(file, server.baseUrl).href);
                 preloadExpectation = { key: warmKey ?? "no-intent", urls };
                 if (urls.length) {
@@ -2818,32 +2731,18 @@ try {
                 }
                 const cell: InteractionResult = { id };
                 try {
-                  // Transcript probing starts with the Activity list already available.
-                  if (
-                    id === "cron-transcript" &&
-                    !(await page.locator(".cron-activity .cron-run-entry").isVisible())
-                  ) {
-                    await page.locator('[data-test-id="cron-list-tab-activity"]').click();
-                    await page
-                      .locator('.cron-activity .cron-runs[aria-busy="false"] .cron-run-entry')
-                      .waitFor();
-                  }
                   const trigger =
                     id === "agents-files"
                       ? "#agents-tab-files"
                       : id === "cron-history"
                         ? '[data-test-id="cron-list-tab-activity"]'
-                        : id === "activity-lightbox"
-                          ? activityMediaTrigger
-                          : ".cron-activity .cron-run-entry button";
+                        : activityMediaTrigger;
                   const ready =
                     id === "agents-files"
                       ? "#agent-panel .agent-file-tabs [role=tab]"
                       : id === "cron-history"
                         ? '.cron-activity .cron-runs[aria-busy="false"] .cron-run-entry'
-                        : id === "activity-lightbox"
-                          ? activityLightboxImage
-                          : "[data-cron-run-transcript] .chat-text";
+                        : activityLightboxImage;
                   const creationBefore =
                     id in creationInteractions
                       ? await page.evaluate(
@@ -2936,12 +2835,6 @@ try {
                     await page.locator(trigger).first().click();
                     await page.locator(ready).first().waitFor({ state: "visible" });
                   }
-                  if (id === "cron-transcript") {
-                    await page
-                      .locator(ready)
-                      .filter({ hasText: "Synthetic route transcript ready." })
-                      .waitFor();
-                  }
                   if (id === "activity-lightbox") {
                     await waitForActivityLightbox(page);
                   }
@@ -2965,17 +2858,7 @@ try {
                     cell.activationToReadyMs = ended - activated;
                     await activation.dispose();
                   }
-                  cell.newJsRequests = atEnd.filter(
-                    (request) =>
-                      !prior.has(request.requestId) &&
-                      /\.m?js$/u.test(new URL(request.url).pathname),
-                  );
-                  cell.previousPendingCompleted = atEnd.filter(
-                    (request) =>
-                      prior.has(request.requestId) &&
-                      prior.get(request.requestId)!.wireBytes === undefined &&
-                      request.wireBytes !== undefined,
-                  );
+                  Object.assign(cell, actionRequestDelta(prior, atEnd));
                   if (stepCoverage) {
                     const actionEvaluated = evaluatedUrls(stepCoverage);
                     cell.evaluatedScriptUrls = actionEvaluated;
@@ -2992,7 +2875,6 @@ try {
                       JSON.stringify(stepCoverage),
                     );
                   }
-                  // Inspect payloads and retained state after the action's CPU/wall cutoff.
                   if (id === "worktree-create") {
                     assert(creationOutcome?.request);
                     assert.deepEqual(creationOutcome.request.params, {

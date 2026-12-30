@@ -47,6 +47,7 @@ describe("iOS release shell wrapper arguments", () => {
     ]) {
       expect(script).toContain(marker);
     }
+    expect(script).toContain('bash "${RELEASE_SOURCE_HELPER}"');
     expect(script.indexOf('bash "${RELEASE_SOURCE_HELPER}"')).toBeLessThan(
       script.lastIndexOf("prepare_build_dir"),
     );

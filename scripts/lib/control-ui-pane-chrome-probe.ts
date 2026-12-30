@@ -1,4 +1,3 @@
-/** Opt-in browser diagnostics, sampled by the existing warm-reload frame loop. */
 export function installPaneChromeProbe() {
   const selectors = {
     headerTrailing: ".chat-pane__header-trailing",
@@ -79,6 +78,10 @@ export function installPaneChromeProbe() {
             ),
             visible: box.height > 0 && box.top < panelBox.bottom && box.bottom > panelBox.top,
             nodes: section.querySelectorAll("*").length,
+            activityRows:
+              section.getAttribute("data-details-group") === "subagents"
+                ? section.querySelectorAll(".chat-subagent-activity__row").length
+                : undefined,
             images: Array.from(section.querySelectorAll("img")).map((image) => ({
               loaded: image.complete && image.naturalWidth > 0,
               src: image.getAttribute("src"),
@@ -139,7 +142,6 @@ export function installPaneChromeProbe() {
       if (element instanceof HTMLImageElement) {
         add(element.getAttribute("src") ?? "");
       }
-      // SVG path count is implementation detail; the visible glyph is one node.
       if (element.localName === "svg") {
         add(element.innerHTML);
         return;

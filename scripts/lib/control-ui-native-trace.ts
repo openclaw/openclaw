@@ -90,7 +90,6 @@ function nativeIntervals(events: readonly ColdLoadTraceEvent[], pid: number): Na
           : undefined,
     });
   };
-  // B/E events nest across all names, including names outside our category list.
   for (const event of events.filter((entry) => entry.pid === pid).toSorted((a, b) => a.ts - b.ts)) {
     if (event.ph === "X" && event.dur !== undefined) {
       add(
@@ -112,7 +111,6 @@ function nativeIntervals(events: readonly ColdLoadTraceEvent[], pid: number): Na
   return result;
 }
 
-/** Attribute overlapping native spans to the innermost classified event. */
 function exclusiveSlices(intervals: readonly NativeInterval[], clock: "wall" | "cpu") {
   const points = intervals.flatMap((interval) => {
     const span = clock === "wall" ? interval : interval.cpu;
@@ -145,8 +143,6 @@ function exclusiveSlices(intervals: readonly NativeInterval[], clock: "wall" | "
       }
       slices.push({ start: previous, end: at, category: owner!.category });
       if (clock === "wall" && missingClock) {
-        // Without a nested event's clock its CPU cannot be subtracted from an
-        // overlapping category. Keep those totals unknown, not wall-scaled.
         for (const interval of active) {
           incomplete.add(interval.category);
         }
@@ -259,8 +255,6 @@ function correlateProgram(profileValue: unknown, slices: readonly Slice[]) {
       if (timestamp < startTime || timestamp > endTime) {
         throw new Error("Native trace correlation sample is outside the profile interval");
       }
-      // Match createControlUiCpuCensus: Profiler.start's leading (program)
-      // interval is initialization, not work performed by the measured action.
       if (index === 0 && frames.get(id) === "(program)") {
         leadInEnd = timestamp;
       }
@@ -325,7 +319,6 @@ function correlateProgram(profileValue: unknown, slices: readonly Slice[]) {
   };
 }
 
-/** Native categories cover recognized spans, not all renderer or browser work. */
 export function summarizeControlUiNativeTrace(rawEvents: readonly unknown[], profile: unknown) {
   const events = rawEvents.map(prepareColdLoadTraceEvent);
   const navigation = events.find(

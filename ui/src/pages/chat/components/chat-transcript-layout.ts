@@ -10,9 +10,8 @@ import type { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 export type TranscriptContent = GuardedTranscriptItem | JSX.Element;
 
 export type TranscriptRow<T = unknown> = {
+  compactActivity?: true;
   estimatedSize?: number;
-  retainDom?: boolean;
-  /** Prepare Markdown data while idle; visited DOM can still be retained. */
   prewarm?: boolean;
   streaming?: boolean;
 } & (
@@ -25,15 +24,11 @@ export type TranscriptLayoutProps = {
   messageElements: TranscriptMessageElements;
   rows: readonly TranscriptRow[];
   getContent: (index: number) => TranscriptContent;
-  activeRowKeys: ReadonlySet<string>;
-  preparingRowKey?: string;
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>;
-  overlay: JSX.Element;
   header: JSX.Element;
   scrollElementRef: (element?: Element) => void;
   captureInteractionResize: (event: Event) => void;
   measureRowRefFor: (key: string) => (element?: Element) => void;
-  measureRows: boolean;
   initialPositionPending: () => boolean;
   layout: TranscriptLayoutOwner;
   headerHeight: number;

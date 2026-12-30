@@ -9,7 +9,6 @@ import {
   normalizeAgentId,
   resolveUiSessionRowAgentId,
 } from "../../../lib/sessions/session-key.ts";
-import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import type { ChatSubagentActivity as ChatSubagentActivityRow } from "../chat-subagent-wait.ts";
 import { SubagentActivity, type SubagentActivityProps } from "./chat-subagent-activity.tsx";
 
@@ -37,13 +36,8 @@ function matchesRun(
   );
 }
 
-/** Details consumes current observer digests without reading child history. */
-function SubagentActivityLive(
-  props: SubagentActivityProps,
-  host: SolidBridgeElement<SubagentActivityProps>,
-) {
+export function ChatSubagentActivity(props: SubagentActivityProps) {
   const context = useOptionalApplication();
-  // The cache retains only digests belonging to the currently displayed runs.
   const [digests, setDigests] = createStore<Record<string, SessionObserverDigest>>(
     (draft: Record<string, SessionObserverDigest>) => {
       const rows = props.rows;
@@ -54,7 +48,6 @@ function SubagentActivityLive(
       }
     },
     Object.create(null),
-    // Digests arrive as complete immutable records; retain their raw identity.
     { shallow: true },
   );
   onSettled(() => {
@@ -63,7 +56,6 @@ function SubagentActivityLive(
     }
     const gateway = context.gateway;
     let connection = gateway.snapshot.hello;
-    // Clear prior-connection digests before the next observer frame can be accepted.
     const unsubscribe = gateway.subscribe(() => {
       if (connection !== gateway.snapshot.hello) {
         connection = gateway.snapshot.hello;
@@ -86,7 +78,7 @@ function SubagentActivityLive(
         return;
       }
       const digest = event.payload;
-      const row = host.rows.find((candidate) => matchesRun(candidate, digest));
+      const row = props.rows.find((candidate) => matchesRun(candidate, digest));
       if (!row) {
         return;
       }
@@ -113,50 +105,11 @@ function SubagentActivityLive(
       return {
         ...row,
         activity: digest?.headline.trim() || row.activity,
-        // Session rows omit plan steps, so only a winning live digest carries them.
         progress:
           live && digest === live && live.planProgress?.total ? live.planProgress : undefined,
       };
     });
-    onSettled(() => {
-      if (!props.presentation) {
-        props.onPresentation?.(value);
-      }
-    });
     return value;
   });
   return <SubagentActivity {...props} rows={rows()} />;
-}
-
-export const ChatSubagentActivity = defineSolidBridge<SubagentActivityProps>(
-  "openclaw-chat-subagent-activity",
-  SubagentActivityLive,
-  {
-    properties: {
-      rows: { default: [], attribute: false },
-      presentation: { default: undefined, attribute: false },
-      onPresentation: { default: undefined, attribute: false },
-      limit: { default: undefined, attribute: false },
-      onOpenSubagent: { default: undefined, attribute: false },
-      onOpenSession: { default: undefined, attribute: false },
-    },
-    connected: (host) => {
-      host.style.display = "contents";
-    },
-  },
-);
-type ChatSubagentActivityElement = SolidBridgeElement<SubagentActivityProps>;
-
-declare module "@solidjs/web" {
-  namespace JSX {
-    interface IntrinsicElements {
-      "openclaw-chat-subagent-activity": HTMLAttributes<ChatSubagentActivityElement> &
-        Properties<ChatSubagentActivityElement> & {
-          "prop:rows"?: SubagentActivityProps["rows"];
-          "prop:limit"?: SubagentActivityProps["limit"];
-          "prop:onOpenSubagent"?: SubagentActivityProps["onOpenSubagent"];
-          "prop:onOpenSession"?: SubagentActivityProps["onOpenSession"];
-        };
-    }
-  }
 }

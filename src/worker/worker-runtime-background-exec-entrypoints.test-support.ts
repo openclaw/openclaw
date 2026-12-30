@@ -1,4 +1,3 @@
-// Separate crash-test processes share one invocation's compiled runtime graph.
 const currentModuleUrl = import.meta.url;
 
 export const workerBackgroundExecEntrypoints = {
@@ -36,6 +35,11 @@ export const workerBackgroundExecEntrypoints = {
     currentModuleUrl,
     sourceWorkerName: "../plugin-sdk/provider-model-metadata",
     distWorkerPath: "plugin-sdk/provider-model-metadata.js",
+  },
+  providerThinkingRuntime: {
+    currentModuleUrl,
+    sourceWorkerName: "../plugin-sdk/provider-thinking-runtime",
+    distWorkerPath: "plugin-sdk/provider-thinking-runtime.js",
   },
   stringCoerceRuntime: {
     currentModuleUrl,
