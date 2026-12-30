@@ -408,6 +408,34 @@ class GatewaySwitchFixture(GatewayFixture):
             f"Terminal=false\nMimeType={mime}\nNoDisplay=true\n"
         )
 
+        # xdg-utils exits 3 on LXQt without qtxdg-mat. It cannot confirm
+        # an unassigned scheme, but a saved choice can identify a move.
+        unavailable = installed / "xdg-mime"
+        attempted = installed / "default-write"
+        unavailable.write_text(
+            '#!/bin/sh\nif [ "$1" = query ]; then echo "missing backend" >&2; exit 3; fi\n'
+            'touch "$HOME/installed/default-write"\nexit 1\n'
+        )
+        unavailable.chmod(0o700)
+        generated.unlink()
+        cache.unlink(missing_ok=True)
+        preferences.unlink(missing_ok=True)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        if generated.exists() or preferences.exists() or attempted.exists():
+            raise RuntimeError("A failed query was treated as an unassigned scheme")
+        generated.write_text(old_entry)
+        preferences.write_bytes(single_default)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.read_bytes() != single_default or attempted.exists():
+            raise RuntimeError("Repair attempted a default write without a working query")
+        unavailable.unlink()
+        record("restart repairs only the selected launcher when the desktop query fails")
+
         # GIO can skip a stale Exec and use a working launcher with the same
         # desktop ID. Check actual delivery since the ID can stay unchanged.
         (installed / binary.name).unlink()

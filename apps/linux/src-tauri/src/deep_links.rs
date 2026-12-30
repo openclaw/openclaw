@@ -66,11 +66,17 @@ fn generated_target(
     }
     let name = path.file_name()?;
     (name == binary
-        || name == product
+        || product_image(&path, product)
         || Some(name) == target.file_name()
-        || name.to_str()?.strip_suffix(".AppImage") == Some(product)
         || release_filename(&path, product).is_some())
     .then_some(path)
+}
+
+#[cfg(target_os = "linux")]
+fn product_image(path: &Path, product: &str) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.strip_suffix(".AppImage").unwrap_or(name) == product)
 }
 
 #[cfg(target_os = "linux")]
@@ -147,9 +153,9 @@ fn can_repair_target(
             return false;
         };
         if command != original {
-            // Released Tauri appends Exec after our records. Verify the
-            // older writer, then apply the normal move and upgrade checks
-            // to the saved image, which may itself have moved.
+            // Released Tauri appends Exec after our records. A product-only
+            // name carries no date. In both cases apply the normal move and
+            // upgrade checks to the original recorded installation below.
             let Some(current) = image_version.and_then(calendar_release_key) else {
                 return false;
             };
@@ -157,9 +163,10 @@ fn can_repair_target(
                 || !entry
                     .keys("Desktop Entry")
                     .is_ok_and(|keys| keys.last().is_some_and(|k| k.as_str() == "Exec"))
-                || release_filename(previous, product)
-                    .and_then(calendar_release_key)
-                    .is_none_or(|old| old >= current)
+                || (!product_image(previous, product)
+                    && release_filename(previous, product)
+                        .and_then(calendar_release_key)
+                        .is_none_or(|old| old >= current))
                 || competing_copy(previous).is_none_or(|live| live && !is_release_image(previous))
             {
                 return false;
@@ -208,7 +215,7 @@ fn can_repair_target(
     }
     // Two active images can have the same user-chosen filename. Only
     // migrate a live unversioned Tauri launcher under the product name.
-    if previous.file_stem() != Some(OsStr::new(product)) {
+    if !product_image(previous, product) {
         return false;
     }
     entry
@@ -357,7 +364,7 @@ fn saved_registration(
     mime: &str,
     generated: &str,
     bare: Option<&str>,
-    xdg: &str,
+    query: Result<&str, String>,
     gio: &str,
     installed: bool,
 ) -> Result<Registration, Box<dyn std::error::Error>> {
@@ -366,6 +373,7 @@ fn saved_registration(
     // Generic xdg-mime can return an offline ID straight from mimeinfo.cache.
     // Check that ID only when resolvers disagree. A working router need
     // not advertise the scheme, so a MIME-filtered lookup would miss it.
+    let xdg = query.as_ref().copied().unwrap_or_default();
     let installed_xdg = std::cell::LazyCell::new(|| {
         AppInfo::all()
             .iter()
@@ -388,7 +396,7 @@ fn saved_registration(
     }
     let mut selected = false;
     let mut offline_choice = false;
-    let mut assign = others.is_empty();
+    let mut assign = query.is_ok() && others.is_empty();
     let mut replace_bare = false;
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
@@ -466,6 +474,11 @@ fn saved_registration(
             }
         }
     }
+    // A failed query cannot authorize a default. GIO or a saved selection
+    // can still identify our launcher when a desktop helper is unavailable.
+    if !selected && gio != generated {
+        query?;
+    }
     Ok(if !selected && (offline_choice || !others.is_empty()) {
         Registration::Keep
     } else if !assign || (gio == generated && !replace_bare) {
@@ -498,14 +511,15 @@ pub(crate) fn register_linux(
             let unassigned =
                 output.status.code() == Some(4) && id.is_empty() && output.stderr.is_empty();
             if !output.status.success() && !unassigned {
-                return Err(format!("xdg-mime query failed: {}", output.status).into());
+                Err(format!("xdg-mime query failed: {}", output.status))
+            } else {
+                Ok(id)
             }
-            id
         }
         // GIO can still use the indexed launcher. Keep the missing utility
         // error for the default write, which requires a successful query.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => "",
-        Err(err) => return Err(format!("xdg-mime query failed: {err}").into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(""),
+        Err(err) => Err(format!("xdg-mime query failed: {err}")),
     };
     // Older xdg-utils can miss a valid quoted Exec. GIO can skip a missing
     // AppImage that is still in the xdg-mime cache. Respect both lookups.
@@ -867,6 +881,12 @@ mod tests {
         entry.remove_key("Desktop Entry", "Exec").unwrap();
         entry.set_string("Desktop Entry", "Exec", &quoted(&wrapper));
         assert!(!repair(&wrapper, current));
+        for name in ["OpenClaw.AppImage", "OpenClaw", "MyOpenClaw.AppImage"] {
+            let renamed = dir.join(name);
+            entry.set_string("Desktop Entry", "Exec", &quoted(&renamed));
+            assert_eq!(repair(&renamed, current), name != "MyOpenClaw.AppImage");
+            assert!(!repair(&renamed, "2026.12.22"));
+        }
         entry.set_string("Desktop Entry", "Exec", &quoted(&prior));
         assert!(repair(&prior, current));
         assert!(!repair(&prior, "2026.12.22"));
