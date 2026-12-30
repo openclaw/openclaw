@@ -13,6 +13,7 @@ import { createAssistantOutput } from "../../../../packages/ai/src/transports/as
 import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { buildCreatedSessionGoal } from "../../../config/sessions/goals-transitions.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { boundContextEngineAssembly } from "../../../context-engine/bounded-context.js";
@@ -1434,7 +1435,11 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
   mocks.realReplay.on = true;
   const runCase = async (contextHandoff?: { maxBytes?: string | number; windowShare?: number }) => {
     const fixture = createFixture();
-    mocks.readEntry.mockResolvedValue(undefined);
+    const entry = { sessionId: "parent-session", updatedAt: 1 };
+    mocks.readEntry.mockResolvedValue({
+      ...entry,
+      goal: buildCreatedSessionGoal(entry, { objective: "Check the revised plan" }, 1),
+    });
     const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
     fixture.messages.splice(0);
     for (let index = 0; index < 4; index++) {
@@ -1469,6 +1474,7 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
   };
 
   const limitedRun = await runCase({ maxBytes: "48kb" });
+  expect(JSON.stringify(limitedRun.sent[0])).toContain("Check the revised plan");
   expect(limitedRun.handoffRecord?.omitted).toBeGreaterThan(0);
   expect(JSON.stringify(limitedRun.sent[0])).toContain("[OpenClaw context handoff]");
 
