@@ -494,10 +494,7 @@ extension OpenClawChatViewModel {
             existing: existing,
             snapshot: snapshot,
             phase: phase,
-            activeRunIDs: change.activeRunIds,
-            activeRunIDsPresent: change.activeRunIdsPresent,
-            color: change.color,
-            colorPresent: change.colorPresent)
+            change: change)
         guard let index else {
             self.retainedActiveSession = merged
             return false
@@ -577,14 +574,14 @@ extension OpenClawChatViewModel {
         existing: OpenClawChatSessionEntry,
         snapshot: OpenClawChatSessionEntry,
         phase: String,
-        activeRunIDs: [String]?,
-        activeRunIDsPresent: Bool,
-        color: String?,
-        colorPresent: Bool) -> OpenClawChatSessionEntry
+        change: OpenClawChatSessionsChangedEvent) -> OpenClawChatSessionEntry
     {
         var merged = existing
-        if colorPresent {
-            merged.color = color
+        if change.sessionFields?.contains("yieldWaitReasons") == true {
+            merged.yieldWaitReasons = snapshot.yieldWaitReasons
+        }
+        if change.colorPresent {
+            merged.color = change.color
         }
         merged.updatedAt = snapshot.updatedAt ?? existing.updatedAt
         merged.status = snapshot.status ?? existing.status
@@ -598,8 +595,8 @@ extension OpenClawChatViewModel {
             merged.lastRunError = snapshot.lastRunError ?? existing.lastRunError
         }
 
-        if activeRunIDsPresent {
-            merged.activeRunIds = activeRunIDs
+        if change.activeRunIdsPresent {
+            merged.activeRunIds = change.activeRunIds
         }
 
         merged.startedAt = snapshot.startedAt ?? existing.startedAt
@@ -867,8 +864,7 @@ extension OpenClawChatViewModel {
     /// Advertised run IDs also list queued inputs, so only the run's own events or output count.
     func runStarted(_ run: String) -> Bool {
         // Retiring a run records a terminal entry with no sequence or output; that is not a start.
-        let state = self.liveRunStateStorage[run]
-        return state.map { $0.sequence > 0 || $0.outputTokens != nil || $0.hasAgentAssistantText } == true ||
+        self.startedRunIDs.contains(run) ||
             self.streamingAssistantRunID == run ||
             self.turnToolCallsById.values.contains { $0.runID == run } ||
             self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
