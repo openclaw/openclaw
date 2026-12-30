@@ -213,7 +213,7 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "sende
         await openHarnessToolLoopback({
           attempt: {
             ...attempt,
-            ...(nativeHarness === "sender" && { senderId: "limited" }),
+            ...(nativeHarness === "sender" && { senderId: "limited", senderIsOwner: false }),
             ...(nativeHarness === "exact" &&
               toolsAllow &&
               projectToolGrant(exactToolGrant([...toolsAllow]))),

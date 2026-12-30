@@ -114,7 +114,11 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
     state.grantContext = options.context;
     return {
       mcpGrant: {
-        context: { sessionKey: "agent:main:main", senderIsOwner: true },
+        context: {
+          sessionKey: "agent:main:main",
+          senderIsOwner: true,
+          toolsAllow: state.grantToolsAllow,
+        },
         toolPolicyConfig: {},
       },
     };
