@@ -220,7 +220,7 @@ suite.define(() => {
       const web = sessionRow("agent:main:dashboard:desk", "Planning desk", now, {
         createdVia: "operator",
       });
-      const unknown = sessionRow("agent:main:dashboard:unknown", "Older session", now - 2);
+      const unknown = sessionRow("agent:main:dashboard:unknown", "Planning desk", now - 2);
       const linked = sessionRow(
         "agent:main:telegram:direct:123",
         "Workshop plans and conference schedule for next week",
@@ -277,9 +277,14 @@ suite.define(() => {
           const icon = webRow.locator(".session-source-icon");
           await icon.waitFor({ state: "visible" });
           expect(await icon.getAttribute("title")).toBe("OpenClaw");
-          expect(await icon.getAttribute("aria-hidden")).toBe("true");
+          expect(await webRow.getByRole("img", { name: "OpenClaw", exact: true }).count()).toBe(1);
           expect(
-            await webRow.getByRole("link", { name: "Planning desk", exact: true }).count(),
+            await webRow.getByRole("link", { name: "OpenClaw Planning desk", exact: true }).count(),
+          ).toBe(1);
+          expect(
+            await rowFor(page, unknown.key)
+              .getByRole("link", { name: "Planning desk", exact: true })
+              .count(),
           ).toBe(1);
           expect(await rowFor(page, unknown.key).locator(".session-source-icon").count()).toBe(0);
           expect(await webRow.locator(name).evaluate((el) => el.getBoundingClientRect().left)).toBe(
@@ -291,6 +296,9 @@ suite.define(() => {
           await menu.getByRole("button", { name: "Reset", exact: true }).click();
           await expect.poll(() => row.locator(".session-source-icon").count()).toBe(0);
           expect(await webRow.locator(".session-source-icon").count()).toBe(0);
+          expect(
+            await webRow.getByRole("link", { name: "Planning desk", exact: true }).count(),
+          ).toBe(1);
           expect(await linkedName.count()).toBe(1);
           expect(await row.locator(name).evaluate((el) => el.getBoundingClientRect().left)).toBe(
             webTitle,
@@ -301,41 +309,73 @@ suite.define(() => {
     },
   );
 
-  it("keeps linked sessions usable when source artwork fails to load", async () => {
-    const chat = sessionRow("agent:main:telegram:direct:123", "Workshop", now, {
-      channel: "telegram",
-    });
-    await withSessions(
-      [chat, selected],
-      async ({ page }) => {
-        const row = rowFor(page, chat.key);
-        const link = row.getByRole("link", { name: /Linked to Telegram/ });
-        await link.waitFor();
-        const href = await link.getAttribute("href");
-        const failed = page.waitForEvent("requestfailed", (request) =>
-          request.url().includes("session-source-icon-"),
-        );
-        await page.route("**/session-source-icon-*.js", (route) => route.abort());
-        const menu = await openSidebarMenu(page);
-        await menu.getByRole("switch", { name: "Show source icons" }).click();
-        await page.keyboard.press("Escape");
-        await failed;
-        await expect
-          .poll(() =>
-            row.getByRole("img", { name: "Linked to Telegram" }).textContent({ timeout: 1000 }),
-          )
-          .toBe("T");
-        expect(await link.getAttribute("href")).toBe(href);
-        expect(await link.textContent()).toContain("Workshop");
-        await row.hover();
-        const pin = row.locator("[data-sidebar-session-pin]");
-        await pin.focus();
-        expect(await pin.evaluate((el) => document.activeElement === el)).toBe(true);
-        expect(await row.locator("[data-sidebar-session-archive]").isVisible()).toBe(true);
-      },
-      false,
-    );
-  });
+  it.each([false, true])(
+    "keeps linked sessions usable when source artwork fails to load (updated build: %s)",
+    async (updated) => {
+      const chat = sessionRow("agent:main:telegram:direct:123", "Workshop", now, {
+        channel: "telegram",
+      });
+      const desk = sessionRow("agent:main:dashboard:desk", "Planning desk", now - 1, {
+        createdVia: "operator",
+      });
+      await withSessions(
+        [chat, desk],
+        async ({ page }) => {
+          const row = rowFor(page, chat.key);
+          const link = row.getByRole("link", { name: /Linked to Telegram/ });
+          await link.waitFor();
+          const href = await link.getAttribute("href");
+          const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+          if (updated) {
+            await page.route("**/index.html", (route) =>
+              route.request().headers()["x-openclaw-reachability-probe"] === "1"
+                ? route.fulfill({
+                    contentType: "text/html",
+                    body: '<script>globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO={"buildId":"replacement-test-build"};</script>',
+                  })
+                : route.fallback(),
+            );
+          }
+          const probe = page.waitForResponse(
+            (response) => response.request().headers()["x-openclaw-reachability-probe"] === "1",
+          );
+          const failed = page.waitForEvent("requestfailed", (request) =>
+            request.url().includes("session-source-icon-"),
+          );
+          await page.route("**/session-source-icon-*.js", (route) => route.abort());
+          const menu = await openSidebarMenu(page);
+          await menu.getByRole("switch", { name: "Show source icons" }).click();
+          await page.keyboard.press("Escape");
+          await failed;
+          expect(await (await probe).finished()).toBeNull();
+          await expect
+            .poll(() =>
+              row.getByRole("img", { name: "Linked to Telegram" }).textContent({ timeout: 1000 }),
+            )
+            .toBe("T");
+          expect(await link.getAttribute("href")).toBe(href);
+          expect(await link.textContent()).toContain("Workshop");
+          await row.hover();
+          const pin = row.locator("[data-sidebar-session-pin]");
+          await pin.focus();
+          expect(await pin.evaluate((el) => document.activeElement === el)).toBe(true);
+          expect(await row.locator("[data-sidebar-session-archive]").isVisible()).toBe(true);
+          expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+          const other = rowFor(page, desk.key).getByRole("link", {
+            name: "OpenClaw Planning desk",
+            exact: true,
+          });
+          expect(await other.count()).toBe(1);
+          await other.click();
+          await expect
+            .poll(() => page.url())
+            .toBe(controlUiSessionUrl(suite.server.baseUrl, desk.key));
+          expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+        },
+        false,
+      );
+    },
+  );
 
   it("keeps source positions through delayed artwork and a cached reload", async () => {
     const chat = sessionRow("agent:main:telegram:direct:123", "Workshop", now, {

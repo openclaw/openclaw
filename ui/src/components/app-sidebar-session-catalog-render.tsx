@@ -38,9 +38,9 @@ import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
 import {
+  renderSessionSourceIcon,
   SessionGlyph,
   SessionRowBadges,
-  SessionSourceIcon,
 } from "./solid/session-presentation.tsx";
 import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
 export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
@@ -242,10 +242,7 @@ function renderCatalogHostGroup(
             </span>
             <span class="sidebar-recent-session__text">
               <span class="sidebar-recent-session__title-row">
-                <SessionSourceIcon
-                  enabled={params.host.sessionsShowSourceIcons}
-                  catalog={source()}
-                />
+                {renderSessionSourceIcon(params.host.sessionsShowSourceIcons, source())}
                 {marqueeLabel}
               </span>
               <span class="sidebar-recent-session__details">

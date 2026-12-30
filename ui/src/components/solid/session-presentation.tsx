@@ -8,6 +8,7 @@ import {
   SESSION_ICON_GLYPH_IDS,
   SESSION_ICON_SVG_DATA_URL_PREFIX,
 } from "../../../../packages/gateway-protocol/src/session-agent-status.js";
+import { ignoreOptionalImportFailure } from "../../app/stale-chunk-reload.ts";
 import { resolveToolDisplayIcon } from "../../lib/chat/tool-display-icon.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../../lib/session-owner.ts";
@@ -91,67 +92,58 @@ const channelArtwork = import.meta.glob<string>(
 
 const PAIR_TRACE_PATH = "M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z";
 const SessionSourceArtwork = lazy(() =>
-  import("./session-source-icon.tsx").catch(() => ({
-    default: (props: { artwork?: string; channelMark?: string; fallback: string }) => (
-      <span>{props.fallback}</span>
-    ),
-  })),
+  import("./session-source-icon.tsx").catch((error: unknown) => {
+    ignoreOptionalImportFailure(error);
+    return {
+      default: (props: { artwork?: string; channelMark?: string; fallback: string }) => (
+        <span>{props.fallback}</span>
+      ),
+    };
+  }),
 );
 
-export function hasSessionSourceIcon(
+export function sessionSourceLabel(
   catalog: CatalogBackingSessionDisplay["catalog"] | undefined,
   channel: SidebarRecentSession["channelPresentation"],
   openClaw: boolean | undefined,
 ) {
-  return Boolean(catalog?.artwork ? catalog.label : channel || (openClaw && !catalog));
+  if (catalog?.artwork) {
+    return catalog.label;
+  }
+  return (
+    channel?.channelLabel ?? (openClaw && !catalog ? t("connection.workspace.header") : undefined)
+  );
 }
 
-export function SessionSourceIcon(props: {
-  enabled: boolean;
-  catalog?: CatalogBackingSessionDisplay["catalog"];
-  channel?: SidebarRecentSession["channelPresentation"];
-  openClaw?: boolean;
-}) {
-  const content = () => {
-    const { channel, catalog } = props;
-    const linked =
-      channel && t("sessionHovercard.linkedChannel", { channel: channel.channelLabel });
-    if (!props.enabled) {
-      return linked && <span class="sr-only">{linked}</span>;
-    }
-    if (!hasSessionSourceIcon(catalog, channel, props.openClaw)) {
-      return null;
-    }
-    const label = catalog?.artwork
-      ? linked
-        ? `${catalog.label} · ${linked}`
-        : catalog.label
-      : linked;
-    const id = channel?.channel;
-    const mark = id === "telegram" ? id : channelArtwork[`./${id}/assets/activity.svg`];
-    return (
-      <span
-        class="session-source-icon"
-        title={label ?? t("connection.workspace.header")}
-        role={label ? "img" : undefined}
-        aria-label={label}
-        aria-hidden={label ? undefined : "true"}
-      >
-        {channel && !catalog?.artwork && !mark ? (
-          channel.channelLabel
-        ) : (
-          <Loading fallback={<span />}>
-            <SessionSourceArtwork
-              artwork={catalog?.artwork}
-              channelMark={mark}
-              fallback={(catalog?.artwork ? catalog.label : channel?.channelLabel)?.[0] ?? "·"}
-            />
-          </Loading>
-        )}
-      </span>
-    );
-  };
-  return <>{content()}</>;
+export function renderSessionSourceIcon(
+  enabled: boolean,
+  catalog?: CatalogBackingSessionDisplay["catalog"],
+  channel?: SidebarRecentSession["channelPresentation"],
+  openClaw?: boolean,
+) {
+  const linked = channel && t("sessionHovercard.linkedChannel", { channel: channel.channelLabel });
+  const source = enabled && sessionSourceLabel(catalog, channel, openClaw);
+  if (!source) {
+    return linked && <span class="sr-only">{linked}</span>;
+  }
+  const label = linked && catalog?.artwork ? `${source} · ${linked}` : (linked ?? source);
+  const id = catalog?.artwork ? undefined : channel?.channel;
+  const mark = id && (id === "telegram" ? id : channelArtwork[`./${id}/assets/activity.svg`]);
+  return (
+    <span class="session-source-icon" title={label} role="img" aria-label={label}>
+      {id && !mark ? (
+        source
+      ) : (
+        <Loading fallback={<span />}>
+          <SessionSourceArtwork
+            artwork={catalog?.artwork}
+            channelMark={mark}
+            fallback={catalog || channel ? source.charAt(0) : "·"}
+          />
+        </Loading>
+      )}
+    </span>
+  );
 }
 
 export function SessionGlyph(props: {

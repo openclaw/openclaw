@@ -39,8 +39,8 @@ import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import "./tooltip.ts";
 import {
-  hasSessionSourceIcon,
-  SessionSourceIcon,
+  renderSessionSourceIcon,
+  sessionSourceLabel,
   SidebarSessionSubtitle,
 } from "./solid/session-presentation.tsx";
 import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
@@ -308,7 +308,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
                 style={{
                   "inset-inline-start":
                     host().sessionsShowSourceIcons &&
-                    hasSessionSourceIcon(
+                    sessionSourceLabel(
                       display()?.catalog,
                       session().channelPresentation,
                       session().openClawSession,
@@ -318,12 +318,12 @@ function renderRecentSessionRow(params: RecentSessionParams) {
                 }}
               />
             </Show>
-            <SessionSourceIcon
-              channel={session().channelPresentation}
-              catalog={display()?.catalog}
-              enabled={host().sessionsShowSourceIcons && !session().titlePending}
-              openClaw={session().openClawSession}
-            />
+            {renderSessionSourceIcon(
+              host().sessionsShowSourceIcons && !session().titlePending,
+              display()?.catalog,
+              session().channelPresentation,
+              session().openClawSession,
+            )}
             <Show when={rename()} fallback={marqueeLabel()}>
               {(target) => (
                 <Loading>
