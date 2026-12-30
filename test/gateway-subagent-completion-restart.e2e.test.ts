@@ -639,7 +639,8 @@ it
         assert(childRunId);
         assert(capturedRunId);
         assert(finishCaptured);
-        expect(readRun(childRunId)).toMatchObject({
+        const requestedChild = readRun(childRunId);
+        expect(requestedChild).toMatchObject({
           spawnMode: "session",
           completionTarget: "parent",
           completion: { required: true },
@@ -966,10 +967,11 @@ it
               phase = "requester and both child deliveries settle before shutdown";
               expect(history.sessionInfo.hasActiveRun).toBe(false);
               expect(rootEntry).toMatchObject({ status: "done", lastRunId: expect.any(String) });
-              for (const id of [childRunId!, capturedRunId!]) {
-                const child = readRun(id);
-                expect(child.delivery).toMatchObject({ status: "delivered" });
-                expect(child.requesterSettleWake).toBeUndefined();
+              const child = readChildRun();
+              expect(child.taskRunId ?? child.runId).toBe(requestedChild.taskRunId ?? childRunId);
+              for (const run of [child, readRun(capturedRunId!)]) {
+                expect(run.delivery).toMatchObject({ status: "delivered" });
+                expect(run.requesterSettleWake).toBeUndefined();
               }
             }
           },
