@@ -790,7 +790,6 @@ export const streamGoogleInteractions: StreamFunction<
             typeof usage.total_input_tokens === "number" &&
             typeof usage.total_output_tokens === "number";
           const contextPromptTokens = promptTokens + toolUseTokens;
-          // Thinking stays in output for billing and is reported as reasoning, like Responses.
           const interactionUsageOutput: Usage & { reasoningTokens?: number } = {
             ...(typeof usage.total_thought_tokens === "number"
               ? { reasoningTokens: thoughtTokens }

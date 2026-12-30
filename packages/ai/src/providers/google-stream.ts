@@ -196,7 +196,6 @@ export async function consumeGoogleGenerateContentStream(params: {
       if (typeof chunk.usageMetadata.thoughtsTokenCount === "number") {
         reportedThoughts = true;
       }
-      // Managed runs expose reasoning telemetry like Chat Completions; the shipped SDK shape does not.
       const usage: Usage & { reasoningTokens?: number } = {
         ...createEmptyTransportUsage(),
         usageReport: { state: usageReported ? "available" : "unavailable" },
