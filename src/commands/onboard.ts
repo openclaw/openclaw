@@ -166,11 +166,9 @@ async function validateResetAuthChoice(params: {
   resetScope: ResetScope;
 }): Promise<boolean> {
   const reject = (message: string) => rejectOption(params.opts, params.runtime, message);
-  if (params.opts.mode === "remote") {
-    return true;
-  }
   const inferredAuthChoice =
     params.opts.authChoice !== undefined ||
+    params.opts.mode === "remote" ||
     (!params.opts.nonInteractive && !wantsClassicInteractiveSetup(params.opts))
       ? undefined
       : inferAuthChoiceFromFlags(params.opts, {
@@ -259,7 +257,7 @@ async function validateResetAuthChoice(params: {
       `Auth choice "${authChoice}" was not matched to provider "${params.opts.tokenProvider?.trim()}".`,
     );
   }
-  if (!params.opts.nonInteractive || authChoice === "skip") {
+  if (!params.opts.nonInteractive || authChoice === "skip" || params.opts.mode === "remote") {
     return true;
   }
   const { resolveNonInteractiveApiKey: resolveNonInteractiveCredential } =

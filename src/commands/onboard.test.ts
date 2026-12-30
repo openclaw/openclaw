@@ -584,6 +584,12 @@ describe("setupWizardCommand", () => {
 
   it.each([
     { authChoice: "", nonInteractive: true },
+    {
+      authChoice: "",
+      nonInteractive: true,
+      mode: "remote" as const,
+      remoteUrl: "wss://gateway.example.invalid",
+    },
     { authChoice: "   ", nonInteractive: true },
     { authChoice: "", nonInteractive: true, openaiApiKey: "o" },
     { authChoice: "", nonInteractive: false },
