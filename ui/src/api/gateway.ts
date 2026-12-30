@@ -1085,7 +1085,9 @@ export class GatewayBrowserClient {
         }
         if (
           !options?.background &&
-          ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
+          ((!longOperation && !options?.detachedCommand) ||
+            this.#supportsReceipts ||
+            method === "tts.speak")
         ) {
           this.#awaitingReply.set(requestId, now);
           if (this.#awaitingReply.size === 1) {

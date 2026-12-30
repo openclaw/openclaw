@@ -601,11 +601,11 @@ describe("authenticated WebSocket request trace dispatch", () => {
   });
 
   it("sends a tts.speak receipt only to clients that opt in to speech receipts", async () => {
-    for (const caps of [
-      ["long-operation-receipts-v1"],
-      ["long-operation-receipts-v1", "tts-speak-receipts-v1"],
-    ] as const) {
-      const speechOptIn = caps.includes("tts-speak-receipts-v1");
+    const receiptCases: Array<{ caps: string[]; speechOptIn: boolean }> = [
+      { caps: ["long-operation-receipts-v1"], speechOptIn: false },
+      { caps: ["long-operation-receipts-v1", "tts-speak-receipts-v1"], speechOptIn: true },
+    ];
+    for (const { caps, speechOptIn } of receiptCases) {
       const client = createOperatorWsClient({
         socket: new EventEmitter(),
         clientInfo: CLIENTS.ui,

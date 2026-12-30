@@ -642,9 +642,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 onHandlerStart: () => {
                   handlerStarted = true;
                   const caps = client.connect.caps;
-                  // `long-operation-receipts-v1` predates `tts.speak` receipts: v1 clients
-                  // settle the first response for that method and drop the later audio.
-                  // Speech receipts therefore need their own opt-in on top of the v1 cap.
                   const acceptsReceipt =
                     caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS) === true &&
                     (req.method !== "tts.speak" ||

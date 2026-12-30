@@ -118,10 +118,9 @@ not mean the operation finished or was approved; wait for the final response.
 
 `tts.speak` receipts need a separate opt-in on top of `long-operation-receipts-v1`.
 Offer both capabilities to get the early `{status: "accepted"}` for speech synthesis.
-`long-operation-receipts-v1` predates speech receipts: a Control UI that offers only v1
-(including the released v2026.12.22 build) settles `tts.speak` on its first successful
-response and would drop the later audio if it received a receipt. Those clients keep the
-single final audio response.
+A client that offers only `long-operation-receipts-v1` settles `tts.speak` on its first
+successful response and would drop the later audio if it received a receipt, so the
+Gateway sends it only the final audio response.
 
 ### Profile binding
 
