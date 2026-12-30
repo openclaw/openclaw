@@ -1169,6 +1169,7 @@ pub(crate) fn register_linux(
         }
     ) && default.is_ok();
     let mut defer = desktop_only && !installed;
+    let mut record_only = false;
     let (exec, write_launcher) = if installed {
         // D-Bus activation can omit Exec. A removal still names the
         // desktop ID and must take effect in both discovery paths.
@@ -1257,7 +1258,6 @@ pub(crate) fn register_linux(
         }
         // Neither resolver has to select a backup during its upgrade.
         // Record a verified in-place launch without rewriting its Exec.
-        let mut record_only = false;
         let repair = stock
             && (!preserve_discovery || appimage.is_some())
             && !custom_launch(&entry)?
