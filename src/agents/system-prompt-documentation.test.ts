@@ -17,7 +17,7 @@ describe("buildDocumentationSection", () => {
     [
       "with installed docs",
       { docsPath: "/opt/openclaw/docs", sourcePath: "  " },
-      "Docs: /opt/openclaw/docs; Source/docs/ or https://docs.openclaw.ai",
+      "Docs: /opt/openclaw/docs; Source/docs/, else https://docs.openclaw.ai (main)",
     ],
     ["without installed docs", {}, `Docs: ${RELEASE_DOCS} (`],
   ])("points a release build at its own docs %s", (_name, paths, docsLine) => {

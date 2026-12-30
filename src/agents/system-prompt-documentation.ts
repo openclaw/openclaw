@@ -55,7 +55,7 @@ export function buildDocumentationSection(params: {
   return [
     "## Documentation",
     docsPath && buildDocsUrl
-      ? `Docs: ${docsPath}; ${sourcePath ? buildDocsUrl : "Source/docs/"} or ${DEVELOPMENT_DOCS_URL}`
+      ? `Docs: ${docsPath}; ${sourcePath ? buildDocsUrl : "Source/docs/"}, else ${DEVELOPMENT_DOCS_URL} (main)`
       : docsPath
         ? `Docs: ${docsPath} (mirror: ${onlineDocs})`
         : `Docs: ${onlineDocs}`,
