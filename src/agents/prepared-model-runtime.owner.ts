@@ -407,6 +407,23 @@ export function hasSameLifecycleInput(
   );
 }
 
+export function recordPreparedModelRuntimeFailure(
+  owner: PreparedModelRuntimeOwner,
+  error: unknown,
+  recover = true,
+): void {
+  owner.needsRefresh = true;
+  owner.refreshError = capturePreparedModelRuntimeRefreshError(error);
+  if (recover && owner.provenance === "configured") {
+    // Recovery requires the current error identity. Keep any existing retry window.
+    owner.catalogRecovery ??= {
+      error: owner.refreshError,
+      scheduledAttempted: false,
+      retryAfter: 0,
+    };
+    owner.catalogRecovery.error = owner.refreshError;
+  }
+}
 function createPreparedModelRuntimeGenerationGuard(
   owner: PreparedModelRuntimeOwner,
   generation: number,
@@ -665,19 +682,11 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       ) {
         continue;
       }
-      candidate.owner.needsRefresh = true;
-      candidate.owner.refreshError = capturePreparedModelRuntimeRefreshError(refreshError);
-      if (
-        candidate.owner.provenance === "configured" &&
-        !(refreshError instanceof PreparedModelRuntimePublicationSupersededError)
-      ) {
-        candidate.owner.catalogRecovery ??= {
-          error: candidate.owner.refreshError,
-          scheduledAttempted: false,
-          retryAfter: 0,
-        };
-        candidate.owner.catalogRecovery.error = candidate.owner.refreshError;
-      }
+      recordPreparedModelRuntimeFailure(
+        candidate.owner,
+        refreshError,
+        !(refreshError instanceof PreparedModelRuntimePublicationSupersededError),
+      );
     }
     settleSingleOwner?.failed(refreshError, candidates[0]!.isCurrent);
     throw refreshError;

@@ -38,6 +38,7 @@ import {
   ownerKey,
   publishPreparedModelRuntimeOwnerBatch,
   publishModelRuntimeSnapshot,
+  recordPreparedModelRuntimeFailure,
   resolveConfiguredOwner,
   resolvePublishedOwner,
   isPreparedModelRuntimeGatewayLifecycleActive,
@@ -66,6 +67,7 @@ import {
 import {
   refreshCommittedProviderCatalogs,
   createPreparedModelRuntimeRecovery,
+  isPreparedModelRuntimeOwnerInRefreshScope,
   resolveSafeRefreshAgentIds,
   updateOwnersForScopedRefresh,
 } from "./prepared-model-runtime.refresh-scope.js";
@@ -554,15 +556,24 @@ export function refreshPreparedModelRuntimeSnapshots(
       if (replacement) {
         if (deferredAgentIds?.size) {
           for (const [key, owner] of owners) {
-            if (
-              owner.provenance === "configured" &&
-              owner.input.agentId &&
-              deferredAgentIds.has(owner.input.agentId)
-            ) {
+            if (owner.provenance !== "configured") {
+              continue;
+            }
+            if (owner.input.agentId && deferredAgentIds.has(owner.input.agentId)) {
               owners.delete(key);
               owner.generation += 1;
               retirePreparedModelRuntimeGeneration(owner);
               releasePreparedPluginPublication(owner);
+            } else if (
+              replacement.degraded &&
+              isPreparedModelRuntimeOwnerInRefreshScope(owner, publicationAgentIds) &&
+              owner.needsRefresh &&
+              !owner.pending &&
+              !owner.refreshError
+            ) {
+              // A config-only reload can prevent both publication and error recording.
+              // Give unfinished siblings a fresh demand path without publishing the abandoned build.
+              recordPreparedModelRuntimeFailure(owner, error);
             }
           }
           replyDispatchPublication.remove(deferredAgentIds);

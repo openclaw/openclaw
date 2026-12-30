@@ -891,6 +891,11 @@ it.for(["first", "second"] as const)(
             degraded: true,
             pendingAgents: ["second"],
           });
+          expect(snapshot("second")).toBeUndefined();
+          expect(await expectDispatch(signal, "second")).toBe("debug");
+          expect(snapshot("second")?.config.logging?.level).toBe("debug");
+          expect(admission()?.code).toBe("agent-database-inspection-failed");
+          expect(snapshot(deferred)).toBeUndefined();
         } else {
           expect(getPreparedModelRuntimeStartupStatus()).toEqual({
             degraded: false,

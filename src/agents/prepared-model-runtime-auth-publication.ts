@@ -14,6 +14,7 @@ import {
   normalizeOptionalDir,
   normalizePreparedModelRuntimeInput,
   ownerKey,
+  recordPreparedModelRuntimeFailure,
   prepareModelRuntimeOwner,
   resolveConfiguredOwner,
 } from "./prepared-model-runtime.owner.js";
@@ -494,16 +495,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       ) {
         owner.pending = undefined;
         if (canRecover?.(owner)) {
-          owner.refreshError = capturePreparedModelRuntimeRefreshError(error);
-          owner.needsRefresh = true;
-          if (owner.provenance === "configured") {
-            owner.catalogRecovery ??= {
-              error: owner.refreshError,
-              scheduledAttempted: false,
-              retryAfter: 0,
-            };
-            owner.catalogRecovery.error = owner.refreshError;
-          }
+          recordPreparedModelRuntimeFailure(owner, error);
         }
       }
       transaction.ownerGates.delete(owner);
