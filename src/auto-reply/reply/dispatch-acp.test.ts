@@ -876,8 +876,9 @@ describe("tryDispatchAcpReplyCore", () => {
     }
   });
 
-  it.each(["recorded", "tiny", "reply"])("saves ACP media (%s)", async (kind) => {
+  it.each(["recorded", "tiny", "forwarded", "reply"])("saves ACP media (%s)", async (kind) => {
     const record = kind === "recorded";
+    const forwarded = kind === "forwarded";
     const reply = kind === "reply";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const target = {
@@ -909,12 +910,15 @@ describe("tryDispatchAcpReplyCore", () => {
         : [
             {
               path: "/tmp/voice.ogg",
+              ...(forwarded ? { contentType: "audio/ogg", source: "quote" as const } : {}),
               ...(record ? { contentType: "audio/ogg", transcribed: true } : {}),
             },
           ];
       const inbound = reply
         ? [...media, { path: "/tmp/voice.ogg", contentType: "audio/ogg", source: "quote" }]
-        : media;
+        : forwarded
+          ? [{ ...media[0], forwardedAudio: true as const }]
+          : media;
       if (reply) {
         acpAttachmentBuffers.set("/tmp/photo.png", ACP_PNG_IMAGE_BYTES);
       }
