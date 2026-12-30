@@ -102,7 +102,7 @@ function shareProgressDraft(
 
 export async function attachWaitingStatusProgressContinuation(params: {
   payload?: ReplyPayload;
-  adoptSilentProgressDraft?: InternalGetReplyOptions["adoptSilentProgressDraft"];
+  adoptContinuationProgressDraft?: InternalGetReplyOptions["adoptContinuationProgressDraft"];
   runId: string;
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
   mediaRequester?: { sessionKey: string; agentId?: string };
@@ -144,7 +144,7 @@ export async function attachWaitingStatusProgressContinuation(params: {
     setReplyPayloadMetadata(params.payload, { progressContinuation });
   } else {
     try {
-      await params.adoptSilentProgressDraft?.(progressContinuation.adopt);
+      await params.adoptContinuationProgressDraft?.(progressContinuation.adopt);
     } catch {
       logVerbose("channel silent progress handoff failed; continuing reply settlement");
     } finally {
@@ -165,13 +165,14 @@ export async function prepareWaitingStatusContinuation(params: {
     | "sessionKey"
   >;
   payload?: ReplyPayload;
+  adoptContinuationProgressDraft?: InternalGetReplyOptions["adoptContinuationProgressDraft"];
   owner?: {
     stateContext: OpenClawStateWorkerContext;
     operationKey: string;
     operationSessionId: string;
   };
 }): Promise<void> {
-  const { context, payload, owner } = params;
+  const { context, payload, owner, adoptContinuationProgressDraft } = params;
   const {
     execution,
     followupRun,
@@ -186,10 +187,10 @@ export async function prepareWaitingStatusContinuation(params: {
     execution.result.meta?.continuationPending === true && !owner
       ? (runtimePolicySessionKey ?? sessionKey ?? followupRun.run.sessionKey)
       : undefined;
-  if (payload || (!owner && opts?.adoptSilentProgressDraft)) {
+  if (payload || (!owner && adoptContinuationProgressDraft)) {
     await attachWaitingStatusProgressContinuation({
       payload,
-      adoptSilentProgressDraft: opts?.adoptSilentProgressDraft,
+      adoptContinuationProgressDraft,
       runId,
       acceptedSessionSpawns,
       mediaRequester: mediaSessionKey
@@ -242,9 +243,9 @@ export async function prepareWaitingStatusContinuation(params: {
           }
           try {
             assertRequesterCurrent();
-            if (!payload && requesterYielded && opts?.adoptSilentProgressDraft) {
+            if (!payload && requesterYielded && adoptContinuationProgressDraft) {
               await attachWaitingStatusProgressContinuation({
-                adoptSilentProgressDraft: opts.adoptSilentProgressDraft,
+                adoptContinuationProgressDraft,
                 runId,
                 acceptedSessionSpawns,
                 operation: replyOperation,

@@ -3,7 +3,6 @@ import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { InternalGetReplyOptions } from "./reply/get-reply.types.js";
 import type { ReplyDispatchReceipt, ReplyDispatcher } from "./reply/reply-dispatcher.types.js";
 
 type ReplyDispatcherSettledTask = () => Promise<void> | void;
@@ -13,28 +12,6 @@ const settledTasksByDispatcher = resolveGlobalSingleton(
   Symbol.for("openclaw.replyDispatcherSettledTasks"),
   () => new WeakMap<ReplyDispatcher, Set<PendingSettledTask>>(),
 );
-const progressAdoptersByDispatcher = resolveGlobalSingleton(
-  Symbol.for("openclaw.replyDispatcherProgressAdopters"),
-  () =>
-    new WeakMap<
-      ReplyDispatcher,
-      NonNullable<InternalGetReplyOptions["adoptSilentProgressDraft"]>
-    >(),
-);
-
-export function bindReplyDispatcherSilentProgress(
-  dispatcher: ReplyDispatcher,
-  adopt: NonNullable<InternalGetReplyOptions["adoptSilentProgressDraft"]>,
-): () => void {
-  progressAdoptersByDispatcher.set(dispatcher, adopt);
-  return () => {
-    progressAdoptersByDispatcher.delete(dispatcher);
-  };
-}
-
-export function readReplyDispatcherSilentProgress(dispatcher: ReplyDispatcher) {
-  return progressAdoptersByDispatcher.get(dispatcher);
-}
 
 export function registerReplyDispatcherSettledTask(
   dispatcher: ReplyDispatcher,

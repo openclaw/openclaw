@@ -395,7 +395,6 @@ async function dispatchChannelTurnWithDeliveryOwner(
       agentRun = [start.runId, start.executionIdentityToken];
     }),
   };
-  const adoptSilentProgressDraft = delivery.adoptSilentProgressDraft?.bind(delivery);
   const hookCtx = delivery.observeMessageSent
     ? deriveInboundMessageHookContext(params.ctxPayload)
     : undefined;
@@ -635,7 +634,6 @@ async function dispatchChannelTurnWithDeliveryOwner(
                 cfg: params.cfg,
                 ...(ownership === "routed-delivery"
                   ? {
-                      adoptSilentProgressDraft,
                       ...(params.admission?.kind === "observeOnly"
                         ? { suppressOutboundHooks: true as const }
                         : {}),

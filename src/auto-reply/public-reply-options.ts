@@ -9,7 +9,6 @@ type PublicReplyOptions<T> = T extends undefined
       | "onReplyOperationAdmitted"
       | "onReplyOperationOwned"
       | "assertChannelAuthority"
-      | "adoptSilentProgressDraft"
     >;
 
 type PublicReplyFunction<T> = T extends (params: infer P) => infer R
@@ -41,7 +40,6 @@ export function publicReplyOptions(
     return undefined;
   }
   const publicOptions = { ...options };
-  Reflect.deleteProperty(publicOptions, "adoptSilentProgressDraft");
   Reflect.deleteProperty(publicOptions, "replyExpectation");
   Reflect.deleteProperty(publicOptions, "internalEventExecution");
   Reflect.deleteProperty(publicOptions, "onReplyOperationAdmitted");

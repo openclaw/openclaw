@@ -1,10 +1,6 @@
 import type { PluginHookReplyDispatchEvent } from "openclaw/plugin-sdk/core";
 import { expect, expectTypeOf, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import {
-  bindReplyDispatcherSilentProgress,
-  readReplyDispatcherSilentProgress,
-} from "../auto-reply/dispatch-dispatcher.js";
 import { PLUGIN_COMMAND_DISPATCH } from "../plugins/plugin-command-dispatch-contract.js";
 import type { PluginRuntimeChannel } from "../plugins/runtime/types-channel.js";
 import {
@@ -19,7 +15,6 @@ import {
 
 type AsyncVisibility = (() => Promise<boolean>) | undefined;
 type PublicReplyKey =
-  | "adoptSilentProgressDraft"
   | "replyExpectation"
   | "assertChannelAuthority"
   | "internalEventExecution"
@@ -119,7 +114,6 @@ it("keeps internal event authority out of the public reply option types", () => 
   >;
   type Resolver = NonNullable<Parameters<typeof dispatchInboundMessage>[0]["replyResolver"]>;
   type ResolverOptions = NonNullable<Parameters<Resolver>[1]>;
-  expectTypeOf<Extract<keyof Options, PublicReplyKey>>().toEqualTypeOf<never>();
   expectTypeOf<Extract<keyof DispatchOptions, PublicReplyKey>>().toEqualTypeOf<never>();
   expectTypeOf<Extract<keyof RuntimeOptions, PublicReplyKey>>().toEqualTypeOf<never>();
   expectTypeOf<Extract<keyof ResolverOptions, PublicReplyKey>>().toEqualTypeOf<never>();
@@ -127,13 +121,11 @@ it("keeps internal event authority out of the public reply option types", () => 
   expectTypeOf<"onSessionPrepared">().toExtend<keyof ResolverOptions>();
 });
 
-it("rejects plugin-supplied event custody while retaining public reply options", async ({
-  onTestFinished,
-}) => {
+it("rejects plugin-supplied event custody while retaining public reply options", async () => {
   const callback = vi.fn();
-  const forbidden = vi.fn();
+  const adoptContinuationProgressDraft = vi.fn(() => false);
   const options = {
-    adoptSilentProgressDraft: forbidden,
+    adoptContinuationProgressDraft,
     disableTools: true,
     replyExpectation: "optional" as const,
     onReplyStart: callback,
@@ -148,16 +140,13 @@ it("rejects plugin-supplied event custody while retaining public reply options",
       delivered.push(payload.text ?? "");
     },
   });
-  const hostAdopter = vi.fn(async () => false);
-  onTestFinished(bindReplyDispatcherSilentProgress(dispatcher, hostAdopter));
   await dispatchInboundMessage({
     ctx: { Body: "hello", SessionKey: "agent:main:sdk-reply", CommandAuthorized: false },
     cfg: {},
     dispatcher,
     replyOptions: options,
-    dispatchReplyFromConfig: async ({ replyOptions, dispatcher: received }) => {
-      expect(replyOptions).not.toHaveProperty("adoptSilentProgressDraft");
-      expect(await readReplyDispatcherSilentProgress(received)?.(() => false)).toBe(false);
+    dispatchReplyFromConfig: async ({ replyOptions }) => {
+      expect(replyOptions?.adoptContinuationProgressDraft).toBe(adoptContinuationProgressDraft);
       expect(replyOptions).not.toHaveProperty("replyExpectation");
       expect(replyOptions).not.toHaveProperty("internalEventExecution");
       expect(replyOptions).not.toHaveProperty("onReplyOperationAdmitted");
@@ -172,9 +161,6 @@ it("rejects plugin-supplied event custody while retaining public reply options",
     },
   });
   expect(delivered).toEqual(["public reply"]);
-  expect(hostAdopter).toHaveBeenCalledOnce();
-  expect(forbidden).not.toHaveBeenCalled();
-  expect(options.adoptSilentProgressDraft).toBe(forbidden);
   expect(options.internalEventExecution.onStarted).toBe(callback);
   expect(options.onReplyOperationAdmitted).toBe(callback);
   expect(options.onReplyOperationOwned).toBe(callback);

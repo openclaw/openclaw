@@ -18,7 +18,7 @@ import { observeAgentRunStart } from "./agent-run-start.js";
 import { resolveCommandTurnContext } from "./command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "./command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "./commands-registry.js";
-import { bindReplyDispatcherSilentProgress, withReplyDispatcher } from "./dispatch-dispatcher.js";
+import { withReplyDispatcher } from "./dispatch-dispatcher.js";
 import { dispatchGroupThread } from "./group-thread-dispatch.js";
 import { getReplyPayloadMetadata } from "./reply-payload.js";
 import type { CommandSessionMetadataChange } from "./reply/command-session-metadata.js";
@@ -61,7 +61,6 @@ type ReplyPayloadRunState = {
 };
 
 type InboundHookOwnership = {
-  adoptSilentProgressDraft?: InternalGetReplyOptions["adoptSilentProgressDraft"];
   messageSending: "legacy" | "projected" | "channel-delivery";
   outboundHooks?: "enabled" | "disabled";
   onReplyPayloadSuppressed?: ReplyPayloadSuppressedObserver;
@@ -326,9 +325,6 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
       }
     : replyOptions.onTypingController;
   markReplyPayloadSendingBeforeDeliverInstalled(dispatcher, replyPayloadBeforeDeliver);
-  const releaseProgress = ownership.adoptSilentProgressDraft
-    ? bindReplyDispatcherSilentProgress(dispatcher, ownership.adoptSilentProgressDraft)
-    : undefined;
   try {
     return await dispatchInboundMessage({
       ctx: finalized,
@@ -351,7 +347,6 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
     try {
       await settledDeliveries;
     } finally {
-      releaseProgress?.();
       foregroundReplyLease?.release();
       markRunComplete();
       markDispatchIdle();
@@ -369,19 +364,12 @@ export async function dispatchInboundMessageWithBufferedDispatcher(
 
 export async function dispatchInboundMessageWithRoutedChannelDispatcher(
   params: BufferedInboundDispatcherParams & {
-    adoptSilentProgressDraft?: InternalGetReplyOptions["adoptSilentProgressDraft"];
     onReplyPayloadSuppressed?: ReplyPayloadSuppressedObserver;
     suppressOutboundHooks?: true;
   },
 ): Promise<DispatchInboundResult> {
-  const {
-    adoptSilentProgressDraft,
-    onReplyPayloadSuppressed,
-    suppressOutboundHooks,
-    ...dispatcherParams
-  } = params;
+  const { onReplyPayloadSuppressed, suppressOutboundHooks, ...dispatcherParams } = params;
   return await dispatchInboundMessageWithBufferedDispatcherCore(dispatcherParams, {
-    adoptSilentProgressDraft,
     messageSending: "channel-delivery",
     ...(suppressOutboundHooks
       ? { outboundHooks: "disabled" as const }

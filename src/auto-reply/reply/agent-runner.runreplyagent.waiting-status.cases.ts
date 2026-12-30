@@ -151,17 +151,19 @@ export function registerWaitingStatusCases({
     });
     const onPendingContinuation = vi.fn();
     const draft = { push: vi.fn(), retire: vi.fn() };
-    const adoptSilentProgressDraft = vi.fn<
-      NonNullable<InternalGetReplyOptions["adoptSilentProgressDraft"]>
+    const adoptContinuationProgressDraft = vi.fn<
+      NonNullable<InternalGetReplyOptions["adoptContinuationProgressDraft"]>
     >((adopt) => adopt(draft));
-    const { run } = createMinimalRun({ opts: { onPendingContinuation, adoptSilentProgressDraft } });
+    const { run } = createMinimalRun({
+      opts: { onPendingContinuation, adoptContinuationProgressDraft },
+    });
 
     const result = await run();
     expect(onPendingContinuation).toHaveBeenCalledOnce();
     if ("terminalReply" in meta || !("yieldAcknowledgment" in meta)) {
       expect(result).toBeUndefined();
       if (!("continuationPending" in meta)) {
-        expect(adoptSilentProgressDraft).toHaveReturnedWith(true);
+        expect(adoptContinuationProgressDraft).toHaveReturnedWith(true);
       }
     } else {
       expect(result).toMatchObject({

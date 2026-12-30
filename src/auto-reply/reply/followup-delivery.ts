@@ -246,13 +246,20 @@ export async function resolveFollowupDeliveryDecision(params: {
   const waitingStatusPayload = terminalRunFailed
     ? undefined
     : buildWaitingStatusPayload(waitingStatusParams);
-  if (
-    waitingStatusPayload ||
-    (!terminalRunFailed && pendingContinuation && opts?.adoptSilentProgressDraft)
-  ) {
+  const suppress = async (reason: "silent" | "message-tool-only") => {
+    if (!terminalRunFailed && pendingContinuation && opts?.adoptContinuationProgressDraft) {
+      await attachWaitingStatusProgressContinuation({
+        adoptContinuationProgressDraft: opts.adoptContinuationProgressDraft,
+        runId: execution.runId,
+        acceptedSessionSpawns: result.acceptedSessionSpawns,
+        operation: turn.operation,
+      });
+    }
+    return { kind: "suppress" as const, reason };
+  };
+  if (waitingStatusPayload) {
     await attachWaitingStatusProgressContinuation({
       payload: waitingStatusPayload,
-      adoptSilentProgressDraft: opts?.adoptSilentProgressDraft,
       runId: execution.runId,
       acceptedSessionSpawns: result.acceptedSessionSpawns,
       operation: turn.operation,
@@ -266,7 +273,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     authoredSilence,
   );
   if (quietFinal && sourcePayloads.length === 0) {
-    return { kind: "suppress" as const, reason: "silent" as const };
+    return suppress("silent");
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
@@ -403,7 +410,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       (payload) => getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true,
     );
     if (payloads.length === 0) {
-      return { kind: "suppress" as const, reason: "message-tool-only" as const };
+      return suppress("message-tool-only");
     }
   }
   if (execution.outcome.automation) {
@@ -411,7 +418,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   }
   return payloads.length > 0
     ? { kind: "deliver" as const, payloads, resolved: runtimeResolved }
-    : { kind: "suppress" as const, reason: "silent" as const };
+    : suppress("silent");
 }
 
 export async function deliverFollowupDecision(params: {

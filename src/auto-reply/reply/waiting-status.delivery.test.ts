@@ -173,17 +173,17 @@ it.each([
 describe.each(["ordinary", "queued"] as const)("%s waiting status delivery", (lane) => {
   it("keeps pending work when the silent progress callback rejects", async () => {
     result.meta = { durationMs: 0, continuationPending: true };
-    const adoptSilentProgressDraft = vi.fn(async () => {
+    const adoptContinuationProgressDraft = vi.fn(async () => {
       throw new Error("preview unavailable");
     });
-    context.opts = { onPendingContinuation: pending, adoptSilentProgressDraft };
+    context.opts = { onPendingContinuation: pending, adoptContinuationProgressDraft };
     expect(await prepare(lane)).toEqual([]);
     if (lane === "ordinary") {
       const settlement = expectDefined(pending.mock.calls[0]?.[0], "continuation settlement");
       await settlement.settle(true);
       expectYielded(true);
     }
-    expect(adoptSilentProgressDraft).toHaveBeenCalledOnce();
+    expect(adoptContinuationProgressDraft).toHaveBeenCalledOnce();
     expect(context.replyOperation.result?.kind).not.toBe("failed");
   });
 
@@ -204,46 +204,55 @@ describe.each(["ordinary", "queued"] as const)("%s waiting status delivery", (la
     },
   );
 
-  it.each(["explicit acknowledgment", "visible final", "optional turn", "delivered message"])(
-    "selects waiting status for %s",
-    async (selection) => {
-      if (selection === "explicit acknowledgment" || selection === "visible final") {
-        captureContinuation();
+  it.each([
+    "explicit acknowledgment",
+    "visible final",
+    "visible final without acknowledgment",
+    "optional turn",
+    "delivered message",
+  ])("selects waiting status for %s", async (selection) => {
+    if (selection === "explicit acknowledgment" || selection.startsWith("visible final")) {
+      captureContinuation();
+    }
+    const selected = { text: `${selection} selected` };
+    const adoptContinuationProgressDraft = vi.fn(() => false);
+    if (selection === "optional turn") {
+      context.followupRun.run.terminalReplyExpectation = "optional";
+    } else if (selection === "delivered message") {
+      result.didDeliverSourceReplyViaMessageTool = true;
+    } else if (selection === "explicit acknowledgment") {
+      result.meta.yieldAcknowledgment = ` ${selected.text} `;
+      result.payloads = [{ text: "Private plan", isReasoning: true }];
+      if (lane === "queued") {
+        context.followupRun.originatingChatType = "group";
+        context.followupRun.run.sourceReplyDeliveryMode = "message_tool_only";
+        result.payloads.push({ text: "Private partial output" });
       }
-      const selected = { text: `${selection} selected` };
-      if (selection === "optional turn") {
-        context.followupRun.run.terminalReplyExpectation = "optional";
-      } else if (selection === "delivered message") {
-        result.didDeliverSourceReplyViaMessageTool = true;
-      } else if (selection === "explicit acknowledgment") {
-        result.meta.yieldAcknowledgment = ` ${selected.text} `;
-        result.payloads = [{ text: "Private plan", isReasoning: true }];
-        if (lane === "queued") {
-          context.followupRun.originatingChatType = "group";
-          context.followupRun.run.sourceReplyDeliveryMode = "message_tool_only";
-          result.payloads.push({ text: "Private partial output" });
-        }
-      } else {
-        result.meta.yieldAcknowledgment = "Still waiting.";
-        result.payloads = [selected];
+    } else {
+      result.meta.yieldAcknowledgment =
+        selection === "visible final" ? "Still waiting." : undefined;
+      result.payloads = [selected];
+      context.opts = { ...context.opts, adoptContinuationProgressDraft };
+    }
+    const payloads = await prepare(lane);
+    if (selection === "optional turn" || selection === "delivered message") {
+      expect(payloads).toEqual([]);
+      return;
+    }
+    expect(payloads.map((payload) => payload.text)).toEqual([selected.text]);
+    if (selection.startsWith("visible final")) {
+      expect(adoptContinuationProgressDraft).not.toHaveBeenCalled();
+    }
+    if (selection === "explicit acknowledgment") {
+      expect(getReplyPayloadMetadata(payloads[0] ?? {})).toMatchObject({
+        continuationStatus: true,
+        deliverDespiteSourceReplySuppression: true,
+      });
+      if (lane === "ordinary") {
+        expect(pending.mock.calls).toEqual([[]]);
       }
-      const payloads = await prepare(lane);
-      if (selection === "optional turn" || selection === "delivered message") {
-        expect(payloads).toEqual([]);
-        return;
-      }
-      expect(payloads.map((payload) => payload.text)).toEqual([selected.text]);
-      if (selection === "explicit acknowledgment") {
-        expect(getReplyPayloadMetadata(payloads[0] ?? {})).toMatchObject({
-          continuationStatus: true,
-          deliverDespiteSourceReplySuppression: true,
-        });
-        if (lane === "ordinary") {
-          expect(pending.mock.calls).toEqual([[]]);
-        }
-      }
-    },
-  );
+    }
+  });
 });
 
 it.each([true, false])("settles once after delivery=%s", async (delivered) => {
@@ -257,17 +266,17 @@ it.each([true, false])("settles once after delivery=%s", async (delivered) => {
     return true;
   });
   const draft = { push: () => {}, retire: () => {} };
-  const adoptSilentProgressDraft = vi.fn((adopt: ProgressContinuationCapability["adopt"]) =>
+  const adoptContinuationProgressDraft = vi.fn((adopt: ProgressContinuationCapability["adopt"]) =>
     adopt(draft),
   );
   result.meta = { durationMs: 0, continuationPending: true, yieldAcknowledgment: " " };
-  context.opts = { onPendingContinuation: pending, adoptSilentProgressDraft };
+  context.opts = { onPendingContinuation: pending, adoptContinuationProgressDraft };
   context.execution.directBlockDeliveries = [
     { payload: { text: "Unpublished draft" }, outcome: "delivered-not-visible", pending: true },
   ];
 
   expect(await prepare()).toEqual([]);
-  expect(adoptSilentProgressDraft).not.toHaveBeenCalled();
+  expect(adoptContinuationProgressDraft).not.toHaveBeenCalled();
   expectYielded();
   expect(pending).toHaveBeenCalledOnce();
   const settlement = expectDefined(pending.mock.calls[0]?.[0], "continuation settlement");
@@ -275,9 +284,9 @@ it.each([true, false])("settles once after delivery=%s", async (delivered) => {
   expectYielded(delivered);
   await settlement.settle(!delivered);
   expectYielded(delivered);
-  expect(adoptSilentProgressDraft).toHaveBeenCalledTimes(delivered ? 1 : 0);
+  expect(adoptContinuationProgressDraft).toHaveBeenCalledTimes(delivered ? 1 : 0);
   if (delivered) {
-    expect(adoptSilentProgressDraft).toHaveReturnedWith(true);
+    expect(adoptContinuationProgressDraft).toHaveReturnedWith(true);
   }
 });
 

@@ -115,9 +115,7 @@ function messageSending(handler: HookRunner["runMessageSending"] = async () => u
 function runRouted(
   delivery: ChannelTurnDeliveryAdapter,
   ctx: Parameters<typeof createCtx>[0] = {},
-  overrides: Partial<
-    Pick<ChannelTurnPlan, "channel" | "accountId" | "route" | "replyOptions">
-  > = {},
+  overrides: Partial<Pick<ChannelTurnPlan, "channel" | "accountId" | "route">> = {},
 ) {
   const channel = overrides.channel ?? "telegram";
   return dispatchRoutedChannelTurn({
@@ -633,37 +631,6 @@ describe("channel turn delivery", () => {
         expect(result.dispatchResult.settledReceipt?.hasPendingDelivery).toBe(true);
         expect(hasVisibleChannelTurnDispatch(result.dispatchResult)).toBe(false);
       }
-    },
-  );
-
-  it.each([false, true])(
-    "keeps silent handoff separate from reply preparation (opt-in=%s)",
-    async (optIn) => {
-      const preparePayload = vi.fn<NonNullable<ChannelTurnDeliveryAdapter["preparePayload"]>>(
-        (payload) => payload,
-      );
-      const queued = vi.fn(() => false);
-      const deliver = vi.fn();
-      const adopt = vi.fn(() => true);
-      const draft = { push: () => {}, retire: () => {} };
-      const silent = vi.fn<NonNullable<ChannelTurnDeliveryAdapter["adoptSilentProgressDraft"]>>(
-        (offer) => offer(draft),
-      );
-      dispatchReplyWithRoutedChannelDispatcherCore.mockImplementationOnce(
-        async ({
-          adoptSilentProgressDraft,
-        }: Pick<ChannelTurnDeliveryAdapter, "adoptSilentProgressDraft">) => {
-          await adoptSilentProgressDraft?.(adopt);
-          return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-        },
-      );
-      await runRouted(
-        { deliver, preparePayload, ...(optIn ? { adoptSilentProgressDraft: silent } : {}) },
-        {},
-        { replyOptions: { adoptQueuedFollowupProgressDraft: queued } },
-      );
-      expectNoCalls(preparePayload, queued, deliver);
-      expect(adopt.mock.calls).toEqual(optIn ? [[draft]] : []);
     },
   );
 
