@@ -339,24 +339,27 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       2,
       24 * 60 + 1,
     ],
-  ] as const)("preserves the provider deadline across a manual %j", async (result, errors, next) => {
-    const deadline = FIRST_RUN_AT + 5 * MINUTE;
-    const run = vi
-      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-      .mockResolvedValueOnce({ ...throttle(), rateLimitResetAt: deadline })
-      .mockResolvedValueOnce(result === "throttle" ? throttle() : result);
-    const { cron, id } = await runLearning(run);
-    await cron.update(id, {
-      schedule: { kind: "cron", expr: "1 12 * * *", tz: "UTC", staggerMs: 0 },
-    });
-    await cron.run(id, "force");
-    expect(run).toHaveBeenCalledTimes(2);
-    expect((await cron.readJob(id))?.enabled).toBe(true);
-    expect((await cron.readJob(id))?.state).toMatchObject({
-      nextRunAtMs: FIRST_RUN_AT + next * MINUTE,
-      consecutiveErrors: errors,
-    });
-  });
+  ] as const)(
+    "preserves the provider deadline across a manual %j",
+    async (result, errors, next) => {
+      const deadline = FIRST_RUN_AT + 5 * MINUTE;
+      const run = vi
+        .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+        .mockResolvedValueOnce({ ...throttle(), rateLimitResetAt: deadline })
+        .mockResolvedValueOnce(result === "throttle" ? throttle() : result);
+      const { cron, id } = await runLearning(run);
+      await cron.update(id, {
+        schedule: { kind: "cron", expr: "1 12 * * *", tz: "UTC", staggerMs: 0 },
+      });
+      await cron.run(id, "force");
+      expect(run).toHaveBeenCalledTimes(2);
+      expect((await cron.readJob(id))?.enabled).toBe(true);
+      expect((await cron.readJob(id))?.state).toMatchObject({
+        nextRunAtMs: FIRST_RUN_AT + next * MINUTE,
+        consecutiveErrors: errors,
+      });
+    },
+  );
 
   it.each([{ model: "other/replacement" }, { fallbacks: ["other/replacement"] }])(
     "retires the learning failure streak with the old route %j",

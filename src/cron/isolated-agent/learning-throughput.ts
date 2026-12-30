@@ -23,7 +23,8 @@ function throughputDeadline(refusal: Refusal, now: number) {
     reason !== "rate_limit" ||
     !rawError ||
     isBillingErrorMessage(rawError) ||
-    classifyRateLimitWindow({ message: rawError, errorType: errorType ?? code }, now).kind !== "short"
+    classifyRateLimitWindow({ message: rawError, errorType: errorType ?? code }, now).kind !==
+      "short"
   ) {
     return undefined;
   }
