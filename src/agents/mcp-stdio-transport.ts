@@ -149,7 +149,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
           ...(this.docker
             ? { assertCurrent: this.docker.assertCurrent }
             : { abortSignal: this.startupAbort.signal }),
-          ...(this.docker ? {} : { terminateOnHostLoss: true as const }),
           stderrDestination: this.stderrStream,
         }),
       );
