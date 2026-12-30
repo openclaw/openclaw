@@ -43,7 +43,7 @@ enum ChatPeerAuthorship {
                 continue
             }
             let sender = message.chatSender
-            guard let sender, let viewerKey else {
+            guard let sender, viewerKey != nil || sender.channel != nil else {
                 if !isLocalSend(message.id) {
                     let author = sender.map(ChatPeerAuthor.awaitingViewer) ?? .unattributed
                     placements[message.presentationID] = ChatPeerPlacement(author: author, showsAuthor: false)
@@ -168,6 +168,12 @@ struct ChatPeerRow: ViewModifier {
                                 scheme: self.colorScheme))
                             .lineLimit(1)
                             .accessibilityIdentifier("chat-peer-name")
+                        if let channel = sender.channel {
+                            Text(verbatim: ChatSessionSidebarModel.sidebarChannelName(channel))
+                                .font(OpenClawChatTypography.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     .accessibilityIdentifier("chat-peer-author")
                 }

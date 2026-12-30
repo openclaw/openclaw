@@ -17,6 +17,14 @@ struct ChatPeerAuthorsTests {
     }
 
     @Test func `transcript distinguishes own peer and unattributed messages`() throws {
+        func channel(_ id: String, name: String, owner: Bool) throws -> OpenClawChatMessage {
+            let json = #"""
+            {"role":"user","content":"Hi","__openclaw":{"senderName":"\#(name)","senderIsOwner":\#(owner),
+            "senderId":"\#(id)","senderIdentity":{"type":"observation","id":"\#(id)","pluginId":"whatsapp",
+            "accountId":"default","senderKind":"unknown"}}}
+            """#
+            return try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+        }
         let rows = try [
             Self.message("a", sender: ("obviyus", "obviyus")),
             Self.message("b", sender: ("obviyus", "obviyus")),
@@ -25,6 +33,8 @@ struct ChatPeerAuthorsTests {
             Self.message("e", sender: ("josh", "josh")),
             Self.message("f"),
             Self.message("g"),
+            channel("you", name: "Alex", owner: true),
+            channel("peer", name: "Blair", owner: false),
         ].map(ChatTranscriptRow.message)
         let placements = ChatPeerAuthorship.placements(in: rows, viewerProfileID: "you")
         func placement(_ index: Int) -> ChatPeerPlacement? {
@@ -39,6 +49,10 @@ struct ChatPeerAuthorsTests {
         #expect(placement(5)?.author.name == "Message")
         #expect(placement(5)?.showsAuthor == false)
         #expect(placement(4)?.author.name == "josh")
+        #expect(placement(7)?.author.name == "Alex")
+        #expect(placement(7)?.author.sender?.channel == "whatsapp")
+        #expect(placement(8)?.author.name == "Blair")
+        #expect(placement(8)?.showsAuthor == true)
 
         let groups = ChatAssistantRunGroup.build(rows, liveRunID: nil, hasLiveContent: false, searchActive: false)
         let cells = ChatAssistantListCell.cells(groups[...])
