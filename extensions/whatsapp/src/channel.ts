@@ -1,4 +1,5 @@
-import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
+import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
+import { resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import { buildDmGroupAccountAllowlistAdapter } from "openclaw/plugin-sdk/allowlist-config-edit";
 import { createActionGate, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type {
@@ -10,6 +11,7 @@ import {
   createChatChannelPlugin,
   type ChannelPlugin,
 } from "openclaw/plugin-sdk/channel-core";
+import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
@@ -430,7 +432,16 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           await (
             await loadWhatsAppChannelRuntime()
           ).waitForWebLogin({ accountId, timeoutMs, currentQrDataUrl }),
-        logoutAccount: async ({ account, runtime }) => {
+        logoutAccount: async ({ cfg, accountId, account, runtime }) => {
+          if (
+            !resolveAccountKey(cfg.channels?.whatsapp?.accounts, accountId) &&
+            !normalizeOptionalAccountId(accountId)
+          ) {
+            runtime.error(
+              `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Run \`${formatCliCommand("openclaw channels list")}\` to see configured account IDs.`,
+            );
+            return { cleared: false };
+          }
           const cleared = await (
             await loadWhatsAppChannelRuntime()
           ).logoutWeb({

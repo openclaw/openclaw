@@ -24,6 +24,8 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import { loadCronJobsStoreWithConfigJobs } from "../cron/store.js";
+import { hashSavedLoginJob } from "../cron/store/row-codec.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
@@ -58,7 +60,7 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
-/** Tells the agent that sent a queued `sessions_send` message that it was dropped. */
+/** Tells the agent that sent a queued `sessions_send` message about a dropped or unconfirmed send. */
 export async function noticeUndeliveredSend(
   context: GatewayRequestContext,
   target: Pick<Target, "sessionKey" | "agentId">,
@@ -69,6 +71,7 @@ export async function noticeUndeliveredSend(
     runId: string;
     acceptedAt: number;
     turnStopped?: boolean;
+    unconfirmed?: boolean;
   },
   assertCurrent?: () => void,
 ) {
@@ -101,7 +104,9 @@ export async function noticeUndeliveredSend(
     (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
   ) {
     context.logGateway.warn(
-      `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
+      send.unconfirmed
+        ? `Message ${send.runId} from ${sourceSessionKey} may not have been delivered, and its sending chat no longer exists or was reset.`
+        : `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
     );
     return;
   }
@@ -122,7 +127,9 @@ export async function noticeUndeliveredSend(
             ? undefined
             : {
                 customType: "openclaw.system-note",
-                content: `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
+                content: send.unconfirmed
+                  ? `A message from this chat (runId ${send.runId}) may not have been delivered because the Gateway restarted. Check with the recipient before sending it again.`
+                  : `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
                 display: false,
                 details: {
                   source: UNDELIVERED_SEND_NOTICE_SOURCE,
@@ -200,12 +207,24 @@ type DeferredQueuedInputReplay = QueuedInputReplayFailure & {
 
 async function readScriptWakeJob(
   context: GatewayRequestContext,
-  jobId: string,
+  origin: ScriptWakeOrigin,
 ): Promise<
-  { job: Awaited<ReturnType<GatewayRequestContext["cron"]["readJob"]>> } | QueuedInputReplayFailure
+  | {
+      job: Awaited<ReturnType<GatewayRequestContext["cron"]["readJob"]>>;
+      current: boolean;
+      converted: boolean;
+    }
+  | QueuedInputReplayFailure
 > {
   try {
-    return { job: await context.cron.readJob(jobId) };
+    const job = await context.cron.readJob(origin.jobId);
+    if (!job || resolveCronJobConfigRevision(job) === origin.jobRevision) {
+      return { job, current: job !== undefined, converted: false };
+    }
+    const loaded = await loadCronJobsStoreWithConfigJobs(context.cronStorePath);
+    const stored = loaded.configJobs[loaded.store.jobs.findIndex(({ id }) => id === job.id)];
+    const converted = hashSavedLoginJob(job.id, stored) === origin.jobRevision;
+    return { job, current: converted, converted };
   } catch (error) {
     return scriptWakeReadFailure(context, error);
   }
@@ -275,12 +294,12 @@ async function recoverScriptWake(
   signal: AbortSignal,
   assertCurrent: () => void,
 ): Promise<QueuedInputReplayFailure | undefined> {
-  const lookup = await readScriptWakeJob(context, origin.jobId);
+  const lookup = await readScriptWakeJob(context, origin);
   assertCurrent();
   if ("error" in lookup) {
     return lookup;
   }
-  const { job } = lookup;
+  const { job, current, converted } = lookup;
   if (!job || job.payload.kind !== "script") {
     throw new Error("The automation for this follow-up changed or no longer exists.");
   }
@@ -304,7 +323,8 @@ async function recoverScriptWake(
   }
   assertCurrent();
   if (
-    expectedTarget.retainedScriptWake?.jobRevision !== origin.jobRevision ||
+    !current ||
+    !expectedTarget.retainedScriptWake ||
     !matchesSessionTranscriptRef(expectedTarget, target.sessionKey, target.sessionId)
   ) {
     throw new Error("The automation or its original conversation changed.");
@@ -342,7 +362,7 @@ async function recoverScriptWake(
     source: "cron",
     expectedTarget,
     deliveryContext,
-    recoverScriptWake: { row, origin },
+    recoverScriptWake: { row, origin, converted },
     assertCurrent,
     abortSignal: signal,
   });
@@ -628,13 +648,12 @@ export async function continueSessionQueuedInputs(
           continue;
         }
         if (scriptWake) {
-          const lookup = await readScriptWakeJob(context, scriptWake.jobId);
+          const lookup = await readScriptWakeJob(context, scriptWake);
           assertCurrent();
           if (
             "error" in lookup
               ? lookup.retryScriptWake
-              : lookup.job?.payload.kind === "script" &&
-                resolveCronJobConfigRevision(lookup.job) === scriptWake.jobRevision
+              : lookup.job?.payload.kind === "script" && lookup.current
           ) {
             return { ...failure, retryScriptWake: true };
           }

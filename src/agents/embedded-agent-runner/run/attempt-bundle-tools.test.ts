@@ -3,6 +3,9 @@ import {
   createPluginMetadataSnapshot,
   makeRegistry,
 } from "../../../config/plugin-auto-enable.test-helpers.js";
+import * as nodeCatalog from "../../../gateway/node-catalog-read.js";
+import { NodeRegistry } from "../../../gateway/node-registry.js";
+import { createSessionMutationTestContext } from "../../../gateway/server-methods/sessions-mutations.owner.test-support.js";
 import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
@@ -26,6 +29,7 @@ import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
 import { listPersistedRuntimeToolSchemaQuarantines } from "../../tool-schema-quarantine-health.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
+import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 
 const mocks = vi.hoisted(() => ({
   createBundleLspToolRuntime: vi.fn(),
@@ -118,6 +122,142 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
   }
 
   const toolNames = (tools: Array<{ name: string }>) => tools.map((tool) => tool.name);
+
+  it("projects plugin node offers from known routes without narrowing inherited tools", async () => {
+    const transfer = createStubTool("fixture_transfer");
+    setPluginToolMeta(transfer, {
+      pluginId: "fixture",
+      optional: false,
+      nodeToolOffer: { commands: ["fixture.fetch"], platform: "macos" },
+    });
+    const inherited = ["nodes", transfer.name];
+    const input = createInput(inherited, [createStubTool("nodes"), transfer]);
+    const context = createSessionMutationTestContext(input.attempt.config ?? {});
+    context.nodeRegistry = new NodeRegistry();
+    using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog");
+    const render = (bound = true) =>
+      withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:plugin-node-offers",
+          ...(bound ? { gatewayContextResolver: () => context } : {}),
+        },
+        () => prepare(input),
+      );
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    const absent = await render();
+    expect(toolNames(absent.uncompactedEffectiveTools)).toEqual(["nodes"]);
+    expect(absent.absentPluginNodeOffers?.get(transfer.name)).toBe(true);
+    expect(inherited).toContain(transfer.name);
+    expect(input.preparedToolBase.cronCreatorToolAllowlist).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: transfer.name })]),
+    );
+
+    const node = { nodeId: "fixture-node", commands: ["fixture.fetch"], connected: false };
+    for (const [candidate, offered] of [
+      [{ ...node, platform: "linux" }, false],
+      [{ ...node, platform: "macOS 15" }, true],
+      [node, true],
+    ] as const) {
+      catalog.mockResolvedValue({ nodes: [candidate], connectedNodes: [] });
+      expect(toolNames((await render()).uncompactedEffectiveTools).includes(transfer.name)).toBe(
+        offered,
+      );
+    }
+    catalog.mockRejectedValue(new Error("inventory unavailable"));
+    expect(toolNames((await render()).uncompactedEffectiveTools)).toContain(transfer.name);
+    catalog.mockClear();
+    expect(toolNames((await render(false)).uncompactedEffectiveTools)).toContain(transfer.name);
+    input.attempt.sessionForkRequest = {
+      ownOutputLimit: false,
+      cachedReply: true,
+      pin: { prefix: "Pinned", tools: [transfer] },
+    };
+    expect(toolNames((await render()).uncompactedEffectiveTools)).toContain(transfer.name);
+    expect(catalog).not.toHaveBeenCalled();
+  });
+
+  it("omits an absent local mobile UI route without narrowing inherited tools", async () => {
+    const inherited = ["mobile_ui", "nodes"];
+    const input = createInput(inherited, ["nodes", "mobile_ui"].map(createStubTool));
+    const context = createSessionMutationTestContext(input.attempt.config ?? {});
+    context.nodeRegistry = new NodeRegistry();
+    using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog");
+    const render = (bound = true) =>
+      withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:mobile-catalog",
+          ...(bound ? { gatewayContextResolver: () => context } : {}),
+        },
+        () => prepare(input),
+      );
+    const list = async (bound = true) => toolNames((await render(bound)).uncompactedEffectiveTools);
+    const android = {
+      nodeId: "synthetic-android",
+      platform: "android",
+      caps: ["mobileUI"],
+      commands: ["mobile.ui.observe", "mobile.ui.act"],
+      connected: false,
+    };
+    input.attempt.config = {
+      gateway: { mode: "local", remote: { url: "wss://remote.example.test" } },
+    };
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes"]);
+    expect(inherited).toEqual(expect.arrayContaining(["mobile_ui", "nodes"]));
+    expect(input.preparedToolBase.cronCreatorToolAllowlist).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "mobile_ui" })]),
+    );
+
+    const mobileUi = createStubTool("mobile_ui");
+    input.preparedToolBase.toolsRaw.splice(1, 1, gateAgentToolExecution(mobileUi, "Not allowed"));
+    const held = await render();
+    expect(toolNames(held.uncompactedEffectiveTools)).toEqual(["nodes"]);
+    expect(held.absentMobileUiRoute?.otherwiseCallable).toBe(false);
+    input.preparedToolBase.toolsRaw.splice(1, 1, mobileUi);
+
+    catalog.mockClear();
+    input.attempt.sessionForkRequest = {
+      ownOutputLimit: false,
+      cachedReply: true,
+      pin: { prefix: "Pinned", tools: [mobileUi] },
+    };
+    const replay = await render();
+    expect(toolNames(replay.uncompactedEffectiveTools)).toEqual(["nodes", "mobile_ui"]);
+    expect(replay.absentMobileUiRoute).toBeUndefined();
+    expect(catalog).not.toHaveBeenCalled();
+    input.attempt.sessionForkRequest = undefined;
+
+    catalog.mockResolvedValue({
+      nodes: [{ ...android, commands: ["mobile.ui.observe"], connected: true }],
+      connectedNodes: [],
+    });
+    expect(await list()).toEqual(["nodes"]);
+
+    catalog.mockResolvedValue({ nodes: [android], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+
+    catalog.mockRejectedValue(new Error("catalog unavailable"));
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+
+    catalog.mockClear();
+    input.attempt.config = {
+      gateway: { mode: "remote", remote: { url: "wss://remote.example.test" } },
+    };
+    expect(await list(false)).toEqual(["nodes", "mobile_ui"]);
+    expect(catalog).not.toHaveBeenCalled();
+
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes"]);
+
+    catalog.mockClear();
+    input.attempt.config = {};
+    input.preparedToolBase.toolsRaw.splice(1, 1, pluginTool("mobile_ui", "fixture"));
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+    expect(catalog).not.toHaveBeenCalled();
+  });
 
   function pluginTool(name: string, pluginId: string) {
     const tool = createStubTool(name);
@@ -431,17 +571,18 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
   ] as const)("routes MCP questions of a %s run to its chat: %s", async (channel, delivered) => {
     const input = createInput();
     input.attempt.messageChannel = channel;
-    input.attempt.onBlockReply = vi.fn();
-    input.attempt.onPartialReply = vi.fn();
+    const { onBlockReply, onPartialReply, onToolResult } = Object.assign(input.attempt, {
+      onBlockReply: vi.fn(),
+      onPartialReply: vi.fn(),
+      onToolResult: vi.fn(),
+    });
     mockMcp();
 
     await prepare(input);
 
     const [materialized] = mocks.materializeBundleMcpToolsForRun.mock.calls[0] ?? [];
     expect(materialized?.questionDelivery).toEqual(
-      delivered
-        ? { onBlockReply: input.attempt.onBlockReply, onPartialReply: input.attempt.onPartialReply }
-        : undefined,
+      delivered ? { onBlockReply, onPartialReply, onToolResult } : undefined,
     );
   });
 

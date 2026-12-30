@@ -630,7 +630,7 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
         <Show when={labelsTooMany()}>
           <p role="alert">{t("workboard.bulkLabelLimit")}</p>
         </Show>
-        <openclaw-modal-actions class="workboard-modal__actions">
+        <openclaw-modal-actions class="modal-actions--wide workboard-modal__actions">
           <button class="btn" type="button" autofocus disabled={state().bulkSaving} onClick={close}>
             {t("common.cancel")}
           </button>

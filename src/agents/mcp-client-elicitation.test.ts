@@ -96,13 +96,19 @@ it.each([
   }
 });
 
-it("shows the question in the chat that started the run", async () => {
+it.each([
+  ["an ordinary turn", "onBlockReply"],
+  ["a queued turn", "onToolResult"],
+] as const)("shows the question in the chat that started %s", async (_turn, route) => {
   const delivered = createDeferred();
   let requestId: string | undefined;
   let questionId: string | undefined;
-  const onBlockReply = vi.fn<
-    NonNullable<RunAgentHarnessGatewayQuestionParams["delivery"]["onBlockReply"]>
-  >(async () => {
+  const show = vi.fn<NonNullable<RunAgentHarnessGatewayQuestionParams["delivery"]["onToolResult"]>>(
+    async () => {
+      delivered.resolve();
+    },
+  );
+  const otherRoute = vi.fn(async () => {
     delivered.resolve();
   });
   const gatewayCall: AgentHarnessQuestionGatewayCall = async (method, _options, raw) => {
@@ -130,15 +136,16 @@ it("shows the question in the chat that started the run", async () => {
     sessionKey: "agent:main:telegram:direct:test",
     assertCurrent() {},
     gatewayCall,
-    delivery: { onBlockReply },
+    delivery: { onPartialReply: otherRoute, onToolResult: otherRoute, [route]: show },
   })({
     method: "elicitation/create",
     params: { message: "Keep this setting?", requestedSchema: { type: "object", properties: {} } },
     signal: new AbortController().signal,
   });
   expect(result).toEqual({ action: "accept", content: {} });
-  expect(onBlockReply).toHaveBeenCalledTimes(1);
-  expect(onBlockReply.mock.calls[0]?.[0]).toMatchObject({
+  expect(otherRoute).not.toHaveBeenCalled();
+  expect(show).toHaveBeenCalledTimes(1);
+  expect(show.mock.calls[0]?.[0]).toMatchObject({
     text: expect.stringContaining("Keep this setting?"),
     channelData: { askUser: { questionId: requestId } },
   });

@@ -325,7 +325,10 @@ export async function runMemoryFlushIfNeeded(
           trigger: "memory",
         }),
       },
-      selection: buildRunEntrySelection(selection, params.followupRun.run),
+      selection: {
+        ...buildRunEntrySelection(selection, params.followupRun.run),
+        ...(params.onlyAccount ? { fallbacksOverride: [] } : {}),
+      },
       identity: {
         runId: flushRunId,
         agentId: params.followupRun.run.agentId,
@@ -378,6 +381,7 @@ export async function runMemoryFlushIfNeeded(
           requestedThinkLevel: runOptions.plan.requestedThinkLevel,
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
+          ...(params.onlyAccount ? { allowAuthProfileFallback: false } : {}),
           ...stallGuard?.runObservers(deferredLifecycle.signal),
           agentHarnessId: keepPin
             ? resolveCompatibleAgentRuntimeForProvider({

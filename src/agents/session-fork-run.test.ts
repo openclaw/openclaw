@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import * as contextReader from "../config/sessions/session-transcript-read-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -481,6 +482,58 @@ describe("settled fork cache identity and fastMode propagation", () => {
       expect(release).toHaveBeenCalledOnce();
     });
   });
+
+  it.each(["the chat changes", "the provider refuses"])(
+    "counts a fork as cancelled only when %s",
+    async (cause) => {
+      await withSessionState("fork-stopped", async ({ scope, state: fixture }) => {
+        const manager = SessionManager.open(scope);
+        const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+          role: "user",
+          content: "Can you review this?",
+          timestamp: 1,
+        });
+        vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (run) => {
+          const source: SessionSourceAssertion = run.preparedRunAdmission!.assertSourceCurrent;
+          const prepared = await source.prepareSessionSourceScope!();
+          let message = "429 rate limited";
+          if (cause === "the chat changes") {
+            await upsertSessionEntryCore(scope, { lastActivityAt: 2 });
+            try {
+              prepared!.assertCurrent();
+            } catch (error) {
+              message = String(error);
+            }
+          }
+          return {
+            payloads: [{ text: message, isError: true }],
+            meta: { durationMs: 1 },
+          };
+        });
+        const outcome = await runSessionFork(
+          {
+            config: {},
+            source: anchor!,
+            prompt: "Summarize",
+            tools: [],
+            runId: "fork-stopped",
+            owner: "core:prompt-cache-keep-warm",
+            model,
+            workspaceDir: fixture.workspaceDir,
+            timeoutMs: 30_000,
+          },
+          async (result) => result,
+        );
+        expect(outcome).toMatchObject({
+          ok: false,
+          error: {
+            message: expect.stringMatching(cause === "the chat changes" ? /chang/u : /429/u),
+          },
+          cancelled: cause === "the chat changes",
+        });
+      });
+    },
+  );
 
   async function runSettledPrewarmFixture(params: {
     label: string;

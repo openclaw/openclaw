@@ -67,7 +67,7 @@ To add providers and restrict models, see [Custom providers](/gateway/config-too
 | `catalogRefresh.enabled`   | `true`                                               | Download new model metadata and prices. `false` stops all catalog requests and uses the values shipped with your release. |
 | `catalogRefresh.url`       | `https://catalog.openclaw.ai/models/v3/catalog.json` | HTTPS mirror. Plain HTTP works only for localhost.                                                                        |
 
-The Gateway checks at startup and every six hours, and applies updates without a restart. If a download fails, it keeps the previous catalog. To check now, run `openclaw models refresh`.
+The Gateway checks at startup and every six hours, and applies updates without a restart. If a download fails, it keeps the previous catalog. To check now, stop the Gateway, run `openclaw models refresh`, then start it again.
 
 Costs you set yourself win over catalog prices. A model with an unknown price is not necessarily free.
 

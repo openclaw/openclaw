@@ -392,7 +392,7 @@ export function formatToolArgumentErrors(
   );
 }
 
-function introducesNullValue(previous: unknown, converted: unknown): boolean {
+function changesArgumentMeaning(previous: unknown, converted: unknown): boolean {
   if (converted === null) {
     return previous !== null;
   }
@@ -400,14 +400,17 @@ function introducesNullValue(previous: unknown, converted: unknown): boolean {
     return false;
   }
   if (!Array.isArray(previous) && Array.isArray(converted) && converted.length === 1) {
-    return introducesNullValue(previous, converted[0]);
+    return (
+      (previous !== undefined && Array.isArray(converted[0])) ||
+      changesArgumentMeaning(previous, converted[0])
+    );
   }
   const prev =
     isObjectBackedRecord(previous) && Array.isArray(previous) === Array.isArray(converted)
       ? previous
       : undefined;
   return Object.entries(converted).some(([key, value]) =>
-    introducesNullValue(prev && Object.hasOwn(prev, key) ? prev[key] : undefined, value),
+    changesArgumentMeaning(prev && Object.hasOwn(prev, key) ? prev[key] : undefined, value),
   );
 }
 
@@ -434,7 +437,7 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): unknown {
   }
 
   const converted = validator.Convert(structuredClone(args));
-  if (!introducesNullValue(args, converted) && validator.Check(converted)) {
+  if (!changesArgumentMeaning(args, converted) && validator.Check(converted)) {
     return converted;
   }
 

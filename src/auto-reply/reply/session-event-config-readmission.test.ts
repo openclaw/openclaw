@@ -601,7 +601,7 @@ it.for([
                 model: params.model,
               });
             } else {
-              await attemptRealWrite(params, filePath, operatorAuthority);
+              await attemptRealWrite(params, filePath, scheduled ? undefined : operatorAuthority);
             }
             return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
           });
@@ -664,7 +664,6 @@ it.for([
                       payload,
                     }),
                   },
-                  operatorAuthority,
                   assertCurrent: () => {
                     if (revoked) {
                       throw new Error("Scheduled source retired");

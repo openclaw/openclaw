@@ -108,8 +108,8 @@ export async function logoutChannelAccount(
   }
   const cleared = result.cleared;
   const loggedOut = typeof result.loggedOut === "boolean" ? result.loggedOut : cleared;
-  if (loggedOut && isRuntimeCurrent()) {
-    params.context.markChannelLoggedOut(params.channelId, true, resolvedAccountId);
+  if (isRuntimeCurrent()) {
+    params.context.markChannelLoggedOut(params.channelId, loggedOut, resolvedAccountId);
   }
   return {
     channel: params.channelId,
