@@ -14,7 +14,6 @@ export function mapOpenAIStopReason(
     case "stop":
     case "STOP":
     case "end":
-    // Together documents `eos` (end of sequence) as a normal Chat Completions finish.
     case "eos":
       return { stopReason: "stop" };
     case "length":
