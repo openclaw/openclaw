@@ -617,6 +617,15 @@ fn saved_registration(
     } else {
         Registration::Repair
     };
+    // A candidate can mask a saved backup in a lower file. Keep
+    // checking preferences until the offer is safe across an outage.
+    let settled = |choice: &Option<Registration>| {
+        matches!(
+            choice,
+            Some(Registration::Keep | Registration::Selected { .. })
+        )
+    };
+    let backup = |id: &str| !id.is_empty() && id != gio && id != generated;
     let mut selected = None;
     let mut higher_default = false;
     let mut check_association = true;
@@ -656,7 +665,7 @@ fn saved_registration(
                 }
                 check_association = !lists("Added Associations");
             }
-            if selected.is_some() && others.is_empty() {
+            if settled(&selected) && others.is_empty() {
                 continue;
             }
             // GLib can load the key file but reject an escape in this
@@ -671,9 +680,11 @@ fn saved_registration(
                 // One resolver can honor a different, lower-priority file.
                 // Protect that explicit choice, unlike an implicit fallback
                 // found just by scanning installed desktop entries.
-                if ids
-                    .iter()
-                    .any(|id| others.contains(&id.as_str()) && active(id))
+                if (matches!(selected, Some(Registration::Offer { .. }))
+                    && ids.iter().any(|id| backup(id.as_str())))
+                    || ids
+                        .iter()
+                        .any(|id| others.contains(&id.as_str()) && active(id))
                 {
                     selected = Some(Registration::Keep);
                     others.clear();
@@ -696,7 +707,7 @@ fn saved_registration(
                         && gio == xdg
                         // Older xdg-utils try only the first saved ID.
                         // A new user entry can hide a system backup.
-                        && rest.iter().all(|id| id.as_str() == generated)
+                        && !rest.iter().any(|id| backup(id.as_str()))
                         && (name == "mimeapps.list" || user_defaults)
                         && literal_default(&file, mime, gio);
                     selected = Some(if offer {
@@ -750,7 +761,7 @@ fn saved_registration(
         if legacy.is_some() {
             check_association = false;
         }
-        if selected.is_some() && others.is_empty() && !check_association {
+        if settled(&selected) && others.is_empty() && !check_association {
             break;
         }
     }
@@ -918,7 +929,7 @@ pub(crate) fn register_linux(
         installed,
         &prior_order,
     )?;
-    let cached = prior_order.contains(&generated);
+    let mut cached = prior_order.contains(&generated);
     let set_position = |position| {
         update_cached_handler(
             &applications.join("mimeinfo.cache"),
@@ -1058,6 +1069,7 @@ pub(crate) fn register_linux(
                 // A full rebuild can reorder unrelated routers. Remove
                 // only our stale association, even with an indexer present.
                 set_position(None)?;
+                cached = false;
             }
             if !defer {
                 return Ok(());
