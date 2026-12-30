@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "openclaw/plugin-sdk/qa-runtime";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { countImageInputs } from "../shared/image-inputs.js";
 import { isInternalRuntimeContextCarrierText } from "../shared/runtime-context.js";
 import { normalizeAnthropicMessagesRequest } from "./mock-anthropic-messages.js";
@@ -105,6 +105,7 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
       yield {
         role: "toolResult",
         text: extractAllToolOutputText([item]),
+        rawOutput: item.output,
         direct: true,
         callId: readToolOutputCallId(item),
       };
@@ -1037,6 +1038,42 @@ export function parseToolOutputJson(toolOutput: string): Record<string, unknown>
   } catch {
     return null;
   }
+}
+
+export function parseNativeCodeModeOutput(
+  output: unknown,
+): { status: "waiting"; cellId: string } | { status: "completed"; value: unknown } | null {
+  const items = typeof output === "string" ? [output] : output;
+  if (!Array.isArray(items)) {
+    return null;
+  }
+  const readText = (item: unknown) =>
+    typeof item === "string"
+      ? item
+      : isRecord(item) && typeof item.text === "string"
+        ? item.text
+        : null;
+  const statusText = readText(items[0]);
+  if (!statusText) {
+    return null;
+  }
+  const cellId = /^Script running with cell ID (\S+)\r?\n/u.exec(statusText)?.[1];
+  if (cellId) {
+    return { status: "waiting", cellId };
+  }
+  if (!statusText.startsWith("Script completed\n")) {
+    return null;
+  }
+  for (const item of items.slice(1).toReversed()) {
+    const text = readText(item);
+    if (!text) {
+      continue;
+    }
+    try {
+      return { status: "completed", value: JSON.parse(text) as unknown };
+    } catch {}
+  }
+  return null;
 }
 
 const CODE_MODE_FAILURE =

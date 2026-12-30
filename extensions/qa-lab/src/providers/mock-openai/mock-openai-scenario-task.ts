@@ -16,7 +16,9 @@ import {
 import {
   type ScenarioTaskBoundary,
   classifyScenarioContinuation,
+  hasReceiptError,
   parseCodeModeOutput,
+  parseNativeCodeModeOutput,
   parseToolOutputJson,
   scenarioHistory,
   stringifyFunctionCallOutput,
@@ -162,7 +164,50 @@ export function buildModelSwitchAnswer(
   return `${prefix}${QA_MODEL_SWITCH_MISSION} ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
 }
 
-type ModelSwitchReceipt = { code?: string; task?: MockToolPlan["readReply"] };
+export function modelSwitchReadCode(text: string, plan?: MockToolPlan, raw?: unknown) {
+  if (!text || (Array.isArray(raw) && raw.some(hasReceiptError))) {
+    return undefined;
+  }
+  const native =
+    plan?.plannedWireToolName === "exec"
+      ? plan.codeModeExecSurface === "native"
+      : !plan && text.startsWith("Script completed\n");
+  const result = native
+    ? parseNativeCodeModeOutput(
+        Array.isArray(raw)
+          ? raw
+          : /^(Script completed\n(?:Wall time[^\n]*\n)?Output:\n)\s*([\s\S]+)$/u
+              .exec(text)
+              ?.slice(1),
+      )
+    : parseCodeModeOutput(text);
+  if (result?.status !== "completed" || hasReceiptError(result) || hasReceiptError(result.value)) {
+    return undefined;
+  }
+  const value = result.value;
+  const detail = asOptionalRecord(value);
+  const content = detail?.kind === "text" ? detail.content : value;
+  return typeof content === "string" ? /^Read code: ([a-f0-9-]+)\b/u.exec(content)?.[1] : undefined;
+}
+
+function isModelSwitchRead(
+  plan: NonNullable<ReturnType<FindMockToolPlan>>,
+  name: string | undefined,
+) {
+  const wire = plan.matchedWait ? "wait" : (plan.plannedWireToolName ?? "read");
+  return (
+    plan.plannedToolName === "read" &&
+    plan.plannedToolArgs?.path === "QA_MODEL_SWITCH.md" &&
+    (!name || name === wire)
+  );
+}
+
+type ModelSwitchReceipt = {
+  code?: string;
+  task?: MockToolPlan["readReply"];
+  cursor: number;
+  step: number;
+};
 
 function completedModelSwitchRead(
   answer: string,
@@ -244,18 +289,19 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>, findPlan?: 
         owned.length = 0;
       }
     } else if (turn.role === "toolResult") {
-      const callId = "callId" in turn ? turn.callId : projectedToolResult(turn.text)?.[1];
+      const direct = "direct" in turn;
+      const [, callId, name, output] = direct
+        ? [undefined, turn.callId, undefined, turn.text]
+        : (projectedToolResult(turn.text) ?? []);
       const plan = callId ? findPlan?.(callId) : undefined;
       if (
-        plan &&
-        (plan.plannedToolName !== "read" || plan.plannedToolArgs?.path !== "QA_MODEL_SWITCH.md")
+        plan ? !isModelSwitchRead(plan, name) : name && !["read", "exec", "wait"].includes(name)
       ) {
         continue;
       }
-      for (const match of [...turn.text.matchAll(/Read code: ([a-f0-9-]+)/gu)].toReversed()) {
-        if (match[1]) {
-          (plan ? owned : receipts).push(match[1]);
-        }
+      const code = modelSwitchReadCode(output ?? "", plan, direct ? turn.rawOutput : undefined);
+      if (code) {
+        (plan ? owned : receipts).push(code);
       }
     }
   }
@@ -308,22 +354,23 @@ export function resolveActiveScenarioTask(
       const [, callId, name, output] = direct
         ? [undefined, turn.callId, undefined, text]
         : (projectedToolResult(text) ?? []);
-      if (answer !== undefined && readReceipt === undefined && callId) {
+      if (answer !== undefined && callId) {
         const plan = findPlan?.(callId);
-        if (
-          plan?.plannedToolName === "read" &&
-          !plan.retired &&
-          plan.plannedToolArgs?.path === "QA_MODEL_SWITCH.md" &&
-          (direct || name === (plan.matchedWait ? "wait" : (plan.plannedWireToolName ?? "read")))
-        ) {
-          const result = parseCodeModeOutput(output ?? "");
-          readReceipt = {
-            task: plan.readReply,
-            code:
-              result.status === "completed" && typeof result.value === "string"
-                ? /^Read code: ([a-f0-9-]+)\b/u.exec(result.value)?.[1]
-                : undefined,
-          };
+        if (plan && !plan.retired && isModelSwitchRead(plan, name)) {
+          const cursor = plan.cursor ?? -1;
+          const step = plan.matchedWait?.cursor ?? (plan.matchedWait ? 0 : -1);
+          if (
+            !readReceipt ||
+            cursor > readReceipt.cursor ||
+            (cursor === readReceipt.cursor && step > readReceipt.step)
+          ) {
+            readReceipt = {
+              cursor,
+              step,
+              task: plan.readReply,
+              code: modelSwitchReadCode(output ?? "", plan, direct ? turn.rawOutput : undefined),
+            };
+          }
         }
       }
       if (direct) {

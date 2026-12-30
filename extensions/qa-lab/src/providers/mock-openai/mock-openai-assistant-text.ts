@@ -38,6 +38,7 @@ import {
 } from "./mock-openai-input.js";
 import {
   buildModelSwitchAnswer,
+  modelSwitchReadCode,
   QA_READ_EVIDENCE_PREFIX,
   QA_SEEDED_READ_REPORT,
   QA_SOURCE_READ_REPORT,
@@ -289,7 +290,7 @@ export function buildAssistantText(
       : buildStrandedFinalRecoveryText();
   }
   if (toolOutput && activeTask.priorReadCodes) {
-    const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
+    const code = modelSwitchReadCode(toolOutput);
     const previousCode = activeTask.priorReadCodes.find((previous) => previous !== code);
     return buildModelSwitchAnswer(activeTask.handoff, previousCode, code);
   }

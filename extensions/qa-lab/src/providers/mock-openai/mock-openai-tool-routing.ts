@@ -43,6 +43,7 @@ import {
   isCallInCurrentToolTurn,
   isResponsesToolCallOutput,
   parseCodeModeOutput,
+  parseNativeCodeModeOutput,
   parseToolOutputJson,
   readToolOutputCallId,
 } from "./mock-openai-input.js";
@@ -161,42 +162,6 @@ function execSourceDigest(source: string, native: boolean) {
 function isGeneratedCodeModeExecCall(toolCall: ResponsesInputItem | undefined) {
   const source = toolCall?.name === "exec" ? readGeneratedCodeModeExecSource(toolCall) : undefined;
   return typeof source === "string" && decodeCodeModeTarget(source) !== null;
-}
-
-function parseNativeCodeModeOutput(
-  output: unknown,
-): { status: "waiting"; cellId: string } | { status: "completed"; value: unknown } | null {
-  const items = typeof output === "string" ? [output] : output;
-  if (!Array.isArray(items)) {
-    return null;
-  }
-  const readText = (item: unknown) =>
-    typeof item === "string"
-      ? item
-      : isRecord(item) && typeof item.text === "string"
-        ? item.text
-        : null;
-  const statusText = readText(items[0]);
-  if (!statusText) {
-    return null;
-  }
-  const cellId = /^Script running with cell ID (\S+)\r?\n/u.exec(statusText)?.[1];
-  if (cellId) {
-    return { status: "waiting", cellId };
-  }
-  if (!statusText.startsWith("Script completed\n")) {
-    return null;
-  }
-  for (const item of items.slice(1).toReversed()) {
-    const text = readText(item);
-    if (!text) {
-      continue;
-    }
-    try {
-      return { status: "completed", value: JSON.parse(text) as unknown };
-    } catch {}
-  }
-  return null;
 }
 
 function asWaitArguments(cellId: unknown, runId: unknown) {

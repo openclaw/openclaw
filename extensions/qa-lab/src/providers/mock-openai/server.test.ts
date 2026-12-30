@@ -4386,6 +4386,107 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it.each([
+    ["guest", "exec"],
+    ["guest", "wait"],
+    ["native", "exec"],
+    ["native", "wait"],
+  ])("recalls a completed %s model-switch %s after compaction", async (surface, wire) => {
+    const server = await startMockServer();
+    const native = surface === "native";
+    const session = { client_metadata: { session_id: "switch-compact" } };
+    const initial = { ...session, tools: [READ_TOOL] };
+    const first = "Read QA_MODEL_SWITCH.md first.";
+    const original = findToolCall(await respondOpenAi(server, first, initial), "read");
+    const prior = toolResult(callIdOf(original, "read"), "Read code: aaaaaaaa-1111");
+    const primary = await openAiReply(server, userInputs(first, prior), initial);
+    const alt = "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.";
+    const options = {
+      ...session,
+      tools: native ? NATIVE_CODE_MODE_TOOLS : CODE_MODE_TOOLS,
+      model: "gpt-5.6-luna-alt",
+    };
+    const final = (text: string) => ({
+      role: "assistant",
+      phase: "final_answer",
+      content: [{ type: "output_text", text }],
+    });
+    const history = userInputs(first, prior, final(primary), alt);
+    const issued = outputItem(await respondOpenAi(server, history, options));
+    const execId = callIdOf(issued, "exec");
+    const pending = native
+      ? {
+          type: "custom_tool_call_output",
+          call_id: execId,
+          output: "Script running with cell ID read-1\nOutput:\n",
+        }
+      : toolResult(execId, JSON.stringify({ status: "waiting", runId: "read-1" }));
+    const id =
+      wire === "wait"
+        ? callIdOf(
+            findToolCall(
+              await respondOpenAi(server, [...history, issued, pending], options),
+              "wait",
+            ),
+            "wait",
+          )
+        : execId;
+    const fresh = "Read code: bbbbbbbb-2222\nQA mission: read source and docs.";
+    const header = "Script completed\nWall time 4.1 seconds\nOutput:\n";
+    const value = native
+      ? JSON.stringify(fresh)
+      : completedResult({ kind: "text", content: fresh });
+    const receipt = toolResult(id, native ? [textBlock(header), textBlock(value)] : value);
+    const completed =
+      native && wire === "exec" ? { ...receipt, type: "custom_tool_call_output" } : receipt;
+    const answer = await openAiReply(server, [completed], options);
+    expectIncludes(answer, "aaaaaaaa-1111", "bbbbbbbb-2222");
+    const resume = "Continue after compaction.";
+    const projectWith = (output: string) =>
+      userInputs(
+        project(
+          "[user]\n" +
+            first +
+            "\n\n[assistant]\n" +
+            primary +
+            "\n\n[user]\n" +
+            alt +
+            "\n\n[toolResult]\ntool result: " +
+            id +
+            " (" +
+            wire +
+            ")\n" +
+            output +
+            "\n\n[assistant]\n" +
+            answer,
+          resume,
+        ),
+      );
+    expectNoTool(
+      await respondOpenAi(
+        server,
+        projectWith(native ? header.trimEnd() + "\n" + value : value),
+        options,
+      ),
+    );
+    for (const results of [
+      [prior, completed],
+      [completed, prior],
+    ]) {
+      expectNoTool(
+        await respondOpenAi(
+          server,
+          [...history, ...results, final(answer), ...userInputs(resume)],
+          options,
+        ),
+      );
+    }
+    const rejected = native
+      ? "Script failed\nOutput:\n" + value
+      : completedResult({ kind: "text", content: fresh, isError: true });
+    findToolCall(await respondOpenAi(server, projectWith(rejected), options), "exec");
+  });
+
   it.each(["wire", "projection"])(
     "requires a new code to finish the alternate model read on %s",
     async (mode) => {
