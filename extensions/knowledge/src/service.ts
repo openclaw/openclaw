@@ -510,10 +510,16 @@ export function createKnowledgeService(
           typeof observedObject.coveredFrom === "number"
             ? observedObject.coveredFrom
             : undefined;
+        const through =
+          observedObject &&
+          "through" in observedObject &&
+          typeof observedObject.through === "number"
+            ? observedObject.through
+            : input.through;
         return {
           ...(await agentChange("finishConversation")(
             {
-              input,
+              input: { ...input, through },
               ...(listedAt !== undefined ? { listedAt } : {}),
               ...(truncatedCount !== undefined ? { truncatedCount } : {}),
               ...(partialBefore !== undefined ? { partialBefore } : {}),
@@ -523,7 +529,7 @@ export function createKnowledgeService(
             context,
           )),
           sessionKey: input.sessionKey,
-          through: input.through,
+          through,
           ...(partialBefore !== undefined ? { partialBefore } : {}),
         };
       },

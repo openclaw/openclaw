@@ -1075,6 +1075,10 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     listedAt: now,
     coveredFrom: thirtyDaysAgo - 1,
   });
+  expect(scopedRun.publicationWindow(key, now - 100)).toMatchObject({
+    through: now - 1_000,
+    coveredFrom: thirtyDaysAgo - 1,
+  });
 
   const widenedRun = ConversationScribeWork.fromPrompt("agent:main:scribe", prompt, "UTC", now)!;
   widenedRun.observe(

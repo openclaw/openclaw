@@ -31,6 +31,7 @@ type ConversationWindow = {
 };
 
 type PublicationMetadata = {
+  through?: number;
   listedAt?: number;
   truncatedCount?: number;
   partialBefore?: number;
@@ -768,7 +769,9 @@ export class ConversationScribeWork {
       window?.released ||
       window?.state !== "pending" ||
       !window.complete ||
-      window.through !== through
+      window.through === undefined ||
+      (window.through !== through &&
+        (!this.trackingBatch || window.oldestThrough === undefined || window.truncatedCount))
     ) {
       throw new Error(
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
@@ -777,8 +780,9 @@ export class ConversationScribeWork {
     const effectiveCoveredFrom =
       window.coveredFrom ??
       (!this.needsWiderCoverage(window.cursor) ? window.cursor?.coveredFrom : undefined);
-    if (window.truncatedCount || effectiveCoveredFrom !== undefined) {
+    if (window.through !== through || window.truncatedCount || effectiveCoveredFrom !== undefined) {
       return {
+        ...(window.through !== through ? { through: window.through } : {}),
         ...(window.updatedAt !== undefined ? { listedAt: window.updatedAt } : {}),
         ...(window.truncatedCount ? { truncatedCount: window.truncatedCount } : {}),
         ...(effectiveCoveredFrom !== undefined ? { coveredFrom: effectiveCoveredFrom } : {}),
