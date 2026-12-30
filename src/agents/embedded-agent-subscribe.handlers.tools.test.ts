@@ -752,6 +752,7 @@ describe("handleToolExecutionEnd cron mutation tracking", () => {
         isError,
       });
     await learningProgress.run({}, async () => {
+      await complete("progress_card", { revision: 1, steps: null });
       await complete("knowledge_status", { scope: "private", writesEnabled: true });
       await complete("knowledge_finish_conversation", {
         sessionKey,

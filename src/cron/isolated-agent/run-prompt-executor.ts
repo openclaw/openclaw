@@ -52,6 +52,7 @@ import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import { pickLastCronTextErrorPayload } from "./helpers.js";
+import { learningStepRetryLimit } from "./learning-throughput.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -622,7 +623,9 @@ export function createCronPromptExecutor(
         const { runCronEmbeddedAgent } = await cronEmbeddedRuntimeLoader.load();
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
-          ...(keepsLearning(job) ? { retryTransientErrors: false } : {}),
+          ...(keepsLearning(job)
+            ? { retryTransientErrors: false, rejectedStepRetryLimit: learningStepRetryLimit }
+            : {}),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,
           messageTo: params.resolvedDelivery.to,

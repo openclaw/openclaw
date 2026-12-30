@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mergeAcceptedSessionSpawnsForRun } from "../../agents/accepted-session-spawn.js";
 import { classifyEmbeddedRunnerResultForModelFallback } from "../../agents/embedded-agent-runner/result-fallback-classifier.js";
 import { captureAgentTerminalSnapshot } from "../../agents/embedded-agent-runner/run/attempt-terminal-snapshot.js";
+import { createRetryController } from "../../agents/embedded-agent-runner/run/failover-retry-controller.test-support.js";
 import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
 import {
   makeTerminalInput,
@@ -20,6 +21,7 @@ import { collectorRun } from "../../agents/tools/agents-wait-tool.test-support.j
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
+import * as backoff from "../../infra/backoff.js";
 import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -461,6 +463,34 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   };
   const tpmMessage =
     "Rate limit reached for synthetic in organization synthetic on tokens per min (TPM): Limit 40000000, Used 40000000, Requested 36153. Please try again in 118ms.";
+
+  it("retries a refused learning step twice, never across an uncertain write", async () => {
+    harness.mockRunCronFallbackPassthrough();
+    const progress = { unverifiedEffect: false };
+    await learningProgress.run(progress, async () => {
+      await runTurn({ job: learningJob });
+      using sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue(undefined);
+      const controller = createRetryController({
+        runParams: harness.runEmbeddedAgentMock.mock.lastCall?.[0],
+      });
+      const refusal = {
+        reason: "rate_limit",
+        message: tpmMessage,
+        rejectedWithoutOutput: true,
+      } as const;
+      const retry = controller.maybeRetryTransient;
+      expect(await retry({ ...refusal, retryAfterMs: 60_000 })).toBe(false);
+      expect(await retry({ ...refusal, rejectedWithoutOutput: false })).toBe(false);
+      expect(sleep).not.toHaveBeenCalled();
+      expect(await retry(refusal)).toBe(true);
+      expect(await retry(refusal)).toBe(true);
+      expect(await retry(refusal)).toBe(false);
+      controller.observeAttempt({ hasSuccessfulModelResponse: true });
+      expect(await retry(refusal)).toBe(true);
+      progress.unverifiedEffect = true;
+      expect(await retry(refusal)).toBe(false);
+    });
+  });
 
   const failAfterStart =
     (error: FailoverError) => async (params: { onExecutionStarted: () => Promise<void> }) => {

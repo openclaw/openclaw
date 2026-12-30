@@ -234,7 +234,8 @@ export class ConversationScribeWork {
     }
     if (
       !error &&
-      ((name === "knowledge_status" && typeof data.writesEnabled === "boolean") ||
+      ((name === "progress_card" && typeof data.revision === "number" && data.revision > 0) ||
+        (name === "knowledge_status" && typeof data.writesEnabled === "boolean") ||
         (name === "knowledge_verify" &&
           typeof data.checked === "number" &&
           data.checked > 0 &&

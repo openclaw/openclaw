@@ -1,7 +1,7 @@
 import { RETRY_AFTER_TEXT_RE } from "@openclaw/ai/internal/retry-after";
 import type { FailoverError } from "../../agents/failover/error.js";
 import { resolveRetryAfterMs } from "../../agents/failover/retry-evidence.js";
-import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
+import { keepsLearning, learningProgress } from "../../agents/knowledge-scribe-scope.js";
 import {
   type FallbackAttempt,
   MODEL_FALLBACK_SKIPPED_CODE,
@@ -54,6 +54,24 @@ function throughputDeadline(refusal: Refusal, now: number, fromFallback: boolean
   const headerDelay = header ? Math.ceil(Number(header[1]) * 1000) : 0;
   const deadline = Math.max(now + Math.max(delay ?? 0, headerDelay), rateLimitResetAt ?? 0);
   return Number.isSafeInteger(deadline) && deadline >= now ? deadline : undefined;
+}
+
+export function learningStepRetryLimit({
+  message: rawError,
+  code,
+  retryAfterMs = 0,
+}: {
+  message?: string;
+  code?: string;
+  retryAfterMs?: number;
+}) {
+  const progress = learningProgress.getStore();
+  if (!progress || progress.unverifiedEffect) {
+    return 0;
+  }
+  const now = Date.now();
+  const deadline = throughputDeadline({ reason: "rate_limit", rawError, code }, now, false);
+  return deadline !== undefined && Math.max(deadline - now, retryAfterMs) <= 2_000 ? 2 : 0;
 }
 
 export function classifyLearningThroughput(
