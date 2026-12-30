@@ -12,7 +12,7 @@ index b6336e1eb18d5b229187ef0e58e7b6c84043841a..0d04106dde0f0613ba6757b375a0a689
              case 'tag': {
                  if (tag)
 diff --git a/browser/dist/parse/lexer.js b/browser/dist/parse/lexer.js
-index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..065235f806e7389a59b2a14dfaf9012f4110c6d4 100644
+index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..4b4cf566fd47cabbb96eeea88b1c81f770a7f490 100644
 --- a/browser/dist/parse/lexer.js
 +++ b/browser/dist/parse/lexer.js
 @@ -101,6 +101,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -105,7 +105,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..065235f806e7389a59b2a14dfaf9012f
                  let next = this.buffer[i + 1];
                  if (ch === '\r') {
                      if (next === '\n') {
-@@ -593,7 +600,7 @@ class Lexer {
+@@ -593,14 +600,14 @@ class Lexer {
                  if (next === '#' || (inFlow && flowIndicatorChars.has(next)))
                      break;
                  if (ch === '\n') {
@@ -114,6 +114,14 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..065235f806e7389a59b2a14dfaf9012f
                      if (cs === -1)
                          break;
                      i = Math.max(i, cs - 2); // to advance, but still account for ' #'
+                 }
+             }
+             else {
+-                if (inFlow && flowIndicatorChars.has(ch))
++                if (inFlow && (flowIndicatorChars.has(ch) || (this.pyYaml && ch === '?')))
+                     break;
+                 end = i;
+             }
 @@ -639,7 +646,7 @@ class Lexer {
                      n += yield* this.pushSpaces(true);
                      continue loop;
@@ -123,6 +131,15 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..065235f806e7389a59b2a14dfaf9012f
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '-': // this is an error
+@@ -647,7 +654,7 @@ class Lexer {
+                 case ':': {
+                     const inFlow = this.flowLevel > 0;
+                     const ch1 = this.charAt(1);
+-                    if (isEmpty(ch1) || (inFlow && flowIndicatorChars.has(ch1))) {
++                    if (isEmpty(ch1) || (inFlow && (flowIndicatorChars.has(ch1) || (this.pyYaml && this.charAt(0) === '?')))) {
+                         if (!inFlow)
+                             this.indentNext = this.indentValue + 1;
+                         else if (this.flowKey)
 @@ -703,12 +710,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));
@@ -219,7 +236,7 @@ index 4c01430d7adbe2149483984d13261ead72cf56a4..42b7b2cb1ea507abacd8d5f3d27d4f78
      private pushUntil;
  }
 diff --git a/dist/parse/lexer.js b/dist/parse/lexer.js
-index 01d8643bfb9056375737344e6095bc789fe0cd4b..e9361d4a60de90cef694adb253bb7c286c88dd60 100644
+index 01d8643bfb9056375737344e6095bc789fe0cd4b..c5da42fa2518c6998f094fa7cf277f99ccc65dfd 100644
 --- a/dist/parse/lexer.js
 +++ b/dist/parse/lexer.js
 @@ -103,6 +103,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -312,7 +329,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..e9361d4a60de90cef694adb253bb7c28
                  let next = this.buffer[i + 1];
                  if (ch === '\r') {
                      if (next === '\n') {
-@@ -595,7 +602,7 @@ class Lexer {
+@@ -595,14 +602,14 @@ class Lexer {
                  if (next === '#' || (inFlow && flowIndicatorChars.has(next)))
                      break;
                  if (ch === '\n') {
@@ -321,6 +338,14 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..e9361d4a60de90cef694adb253bb7c28
                      if (cs === -1)
                          break;
                      i = Math.max(i, cs - 2); // to advance, but still account for ' #'
+                 }
+             }
+             else {
+-                if (inFlow && flowIndicatorChars.has(ch))
++                if (inFlow && (flowIndicatorChars.has(ch) || (this.pyYaml && ch === '?')))
+                     break;
+                 end = i;
+             }
 @@ -641,7 +648,7 @@ class Lexer {
                      n += yield* this.pushSpaces(true);
                      continue loop;
@@ -330,6 +355,15 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..e9361d4a60de90cef694adb253bb7c28
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '-': // this is an error
+@@ -649,7 +656,7 @@ class Lexer {
+                 case ':': {
+                     const inFlow = this.flowLevel > 0;
+                     const ch1 = this.charAt(1);
+-                    if (isEmpty(ch1) || (inFlow && flowIndicatorChars.has(ch1))) {
++                    if (isEmpty(ch1) || (inFlow && (flowIndicatorChars.has(ch1) || (this.pyYaml && this.charAt(0) === '?')))) {
+                         if (!inFlow)
+                             this.indentNext = this.indentValue + 1;
+                         else if (this.flowKey)
 @@ -705,12 +712,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));

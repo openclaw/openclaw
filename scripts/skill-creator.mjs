@@ -216,30 +216,69 @@ function valueKey(node) {
   return node?.tag === valueTag || (!node?.tag && node?.type === "PLAIN" && node.source === "=");
 }
 
-function projectionText(map, targets) {
+function projectionText(map, targets, strings) {
   const seen = new Set();
   let node = map;
   while (isMap(node) && !seen.has(node)) {
     seen.add(node);
-    const field = node.items.find(({ key }) => valueKey(targets.get(key) ?? key));
+    const field = node.items.find(({ key }) => {
+      const target = targets.get(key) ?? key;
+      return valueKey(target) && !strings.has(target);
+    });
     node = targets.get(field?.value) ?? field?.value;
   }
   if (!isScalar(node)) throw new Error("Expected a scalar value in tagged mapping");
   return node.source;
 }
 
-function constructedNodes(root, targets, projected) {
+function constructedNodes(doc, targets, projected) {
   const live = new Set();
-  const pending = [root];
-  while (pending.length) {
-    const node = pending.pop();
-    if (!node || live.has(node)) continue;
+  const strings = new Set();
+  const pending = [];
+  const flattened = new Set();
+  function flattenKeys(map) {
+    const sources = [map];
+    for (const source of sources) {
+      if (!isMap(source) || flattened.has(source)) continue;
+      flattened.add(source);
+      for (const { key, value } of source.items) {
+        const target = targets.get(key) ?? key;
+        if (valueKey(target)) strings.add(target);
+        if (target?.addToJSMap && typeof target.value === "symbol") {
+          const merge = targets.get(value) ?? value;
+          if (isMap(merge)) sources.push(merge);
+          else if (isCollection(merge)) {
+            for (const item of merge.items) sources.push(targets.get(item) ?? item);
+          }
+        }
+      }
+    }
+  }
+  function construct(node) {
+    if (!node || live.has(node)) return;
     live.add(node);
-    if (projected.has(node)) continue;
-    if (isAlias(node)) pending.push(targets.get(node));
-    else if (isPair(node)) pending.push(node.key, node.value);
-    else if (isCollection(node)) {
-      for (const item of node.items) pending.push(item);
+    if (isAlias(node)) return construct(targets.get(node));
+    if (projected.has(node)) {
+      const text = projectionText(node, targets, strings);
+      const constructor = doc.schema.tags.find(
+        (tag) => tag.tag === node.tag && !tag.collection && (!tag.default || !tag.test),
+      );
+      const value = constructor.resolve(text);
+      node.toJSON = () => (isScalar(value) ? value.value : value);
+    } else if (isCollection(node)) pending.push(node);
+    else if (valueKey(node) && !strings.has(node))
+      throw new Error("Value tag requires a mapping key");
+  }
+  construct(doc.contents);
+  // SafeLoader creates containers first, then populates them in order. Each
+  // mapping turns its value-tagged keys into strings before constructing values.
+  for (const coll of pending) {
+    if (isMap(coll)) flattenKeys(coll);
+    for (const child of coll.items) {
+      if (isPair(child)) {
+        construct(child.key);
+        construct(child.value);
+      } else construct(child);
     }
   }
   return live;
@@ -282,7 +321,8 @@ function constructFields(doc, source) {
       }
     },
   });
-  const live = projected.size ? constructedNodes(doc.contents, targets, projected) : null;
+  const live =
+    projected.size || nodes.some(valueKey) ? constructedNodes(doc, targets, projected) : null;
   // Composition validates syntax throughout the document. SafeLoader constructs
   // only the selected value of a scalar-tagged map, even if other values have tags.
   for (const problem of [...doc.errors, ...doc.warnings]) {
@@ -311,21 +351,10 @@ function constructFields(doc, source) {
       );
     }
   }
-  for (const node of projected) {
-    if (!live.has(node)) continue;
-    const text = projectionText(node, targets);
-    const constructor = doc.schema.tags.find(
-      (tag) => tag.tag === node.tag && !tag.collection && (!tag.default || !tag.test),
-    );
-    const value = constructor.resolve(text);
-    node.toJSON = () => (isScalar(value) ? value.value : value);
-  }
   visit(doc, {
     Node(position, node, parents) {
       if (live && !live.has(node)) return;
       const target = targets.get(node) ?? node;
-      if (valueKey(target) && position !== "key")
-        throw new Error("Value tag requires a mapping key");
       if (
         position === "key" &&
         isMap(parents.at(-2)) &&
@@ -393,7 +422,8 @@ async function validate(directory) {
   try {
     const doc = documents.next().value;
     if (!documents.next().done) throw new Error("Multiple documents");
-    fields = constructFields(doc, source);
+    const constructed = constructFields(doc, source);
+    fields = isMap(doc.contents) ? constructed : null;
   } catch (error) {
     throw new Error("Invalid YAML in frontmatter: " + error.message, { cause: error });
   }

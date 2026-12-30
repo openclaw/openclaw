@@ -87,6 +87,12 @@ describe("detached skill-creator CLI", () => {
   });
 
   const cases: [string, boolean, string][] = [
+    ["!!omap [{name: sample}, {description: Useful skill.}]", false, "YAML dictionary"],
+    ["name: valid\ndescription: useful\nmetadata: [\nwhat?why\n]", false, "Invalid YAML"],
+    ["name: valid\ndescription: useful\nmetadata: [?why, 'what?why']", true, "valid"],
+    ["name: valid\ndescription: useful\nmetadata: {&eq =: text, copy: *eq}", true, "valid"],
+    ["name: valid\ndescription: useful\nmetadata: {<<: {&eq =: text}, copy: *eq}", true, "valid"],
+    ["name: valid\ndescription: useful\nmetadata: [{&eq =: text}, *eq]", false, "Invalid YAML"],
     ["name: valid\nmetadata: &key description\n*key: Useful", true, "valid"],
     ['name: valid\ndescription: useful\nmetadata: [\n"one\ncontinued"]', true, "valid"],
     ["name: valid\ndescription: useful\nmetadata: [\none\n]", true, "valid"],
