@@ -663,9 +663,16 @@ fn saved_registration(
         )
     };
     let indexed = user_cache.iter().any(|id| id == generated);
-    // XDG still tries a missing launcher's slot. A surviving file without
-    // the declaration instead records a withdrawal, even before reindexing.
-    let existing_slot = indexed && (!installed || advertises);
+    // A missing launcher can reclaim its slot unless a rebuild might
+    // sort it ahead of an earlier backup. A surviving file without the
+    // declaration records a withdrawal, even before reindexing.
+    let existing_slot = indexed
+        && (advertises
+            || (!installed
+                && user_cache
+                    .iter()
+                    .take_while(|id| id.as_str() != generated)
+                    .all(|id| id == gio)));
     let backup = |id: &str| !id.is_empty() && id != gio && id != generated;
     // A new user entry precedes system backups. Without an index,
     // generic xdg-mime also scans the applications' own declarations.
@@ -1004,7 +1011,8 @@ pub(crate) fn register_linux(
         return Ok(());
     };
     let product = &app.package_info().name;
-    let generated = handler_id(name, crate::test_profile::profile());
+    let profile = crate::test_profile::profile();
+    let generated = handler_id(name, profile);
     let launcher = format!("{product}.desktop");
     let current_id = current.as_ref().and_then(|info| info.id());
     if current.is_some() && current_id.is_none() {
@@ -1150,7 +1158,10 @@ pub(crate) fn register_linux(
     if !installed && (preserve_discovery || (removed && !desktop_only)) {
         // An orphan in the user index still blocks the next router. A
         // nested or system launcher can legitimately share this ID.
-        if removed && cached && owns_entry(&generated, None, None)? {
+        let orphan = current.is_some()
+            && prior_order.first() == Some(&generated)
+            && default.as_deref().is_ok_and(|id| id == generated);
+        if (removed || orphan) && cached && owns_entry(&generated, None, None)? {
             set_position(None)?;
         }
         return Ok(());
@@ -1159,12 +1170,11 @@ pub(crate) fn register_linux(
     let image_version = appimage.as_ref().map(|_| version.as_str());
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
     let exec = desktop_exec(target);
-    // A quoted choice can work only in GIO. When generic XDG already
-    // reaches a system fallback, keep both routes instead of hiding that
-    // fallback behind a new user slot or a cacheless declaration.
+    // A quoted choice can work only in GIO. Keep a working XDG fallback
+    // reachable through the index and the cacheless desktop-file scan.
     let selection_only = desktop_only
-        || (matches!(action, Registration::Selected { .. })
-            && prior_order.is_empty()
+        || (matches!(action, Registration::Selected { promote_quoted, .. }
+                if !promote_quoted || prior_order.is_empty())
             && exec.as_deref().is_some_and(|line| line.starts_with('"'))
             && default.as_deref().is_ok_and(|id| {
                 !id.is_empty()
@@ -1181,7 +1191,13 @@ pub(crate) fn register_linux(
             ..
         }
     ) && default.is_ok();
-    let mut defer = selection_only && !installed;
+    // A desktop-specific repair must not erase the only shared route or
+    // promote it over another desktop's working handler.
+    let shared = !removed
+        && current.is_none()
+        && prior_order.first() == Some(&generated)
+        && (!installed || advertises);
+    let mut defer = selection_only && !installed && !shared;
     let mut record_only = false;
     let (exec, write_launcher) = if installed {
         // D-Bus activation can omit Exec. A removal still names the
@@ -1302,11 +1318,8 @@ pub(crate) fn register_linux(
                         return false;
                     }
                 }
-                // A move makes the old command disappear. Keep an existing
-                // leading slot without promoting a desktop-only backup.
-                defer |= selection_only
-                    && !(advertises && prior_order.first() == Some(&generated))
-                    && glib::find_program_in_path(&previous).is_none();
+                defer |=
+                    selection_only && !shared && glib::find_program_in_path(&previous).is_none();
                 can_repair_target(&entry, &previous, target, product, &mime, image_version)
             });
         let exec = exec.filter(|_| repair);
@@ -1397,7 +1410,13 @@ pub(crate) fn register_linux(
     }
     let refresh = !cached || recover_xdg;
     if refresh {
-        refresh_association(&applications, &mime, &generated)?;
+        // A test-profile launch must not rebuild and reorder production
+        // associations. Update only the test scheme in the shared index.
+        if profile.is_some() {
+            set_position(Some(0))?;
+        } else {
+            refresh_association(&applications, &mime, &generated)?;
+        }
     }
     let old_package_wins = drops_url && current_id.as_deref() == Some(launcher.as_str());
     let promote_to = match action {

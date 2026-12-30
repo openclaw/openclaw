@@ -1210,6 +1210,13 @@ class GatewaySwitchFixture(GatewayFixture):
             if cache.read_bytes() != listed or self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
                 raise RuntimeError("Moving the XFCE selection removed the existing shared route")
             expect_handler(generated.name)
+            generated.unlink()
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration(inner)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            expect_current_handler(outer)
+            if cache.read_bytes() != listed or desktop.read_bytes() != single_default:
+                raise RuntimeError("Recreating the only shared launcher changed its existing route")
             desktop.unlink()
             # Generic xdg-utils skip Tauri's quoted command and use the
             # lower saved router. GIO still honors the user's first choice.
