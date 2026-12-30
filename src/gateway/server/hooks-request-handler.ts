@@ -41,6 +41,7 @@ import { sendJson } from "../http-common.js";
 import { readPreparedGatewayIngressAttribution } from "../ingress-attribution.js";
 import { resolveRequestClientIpFromHeaders } from "../net.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../server-constants.js";
+import { setGatewayHttpRoute } from "../server-http-trace.js";
 import {
   HookWakeUnavailableError,
   sendAgentResult,
@@ -210,6 +211,11 @@ export function createHooksRequestHandler(
       return false;
     }
 
+    const subPath = url.pathname.slice(basePath.length).replace(/^\/+/, "");
+    const hookBase = basePath === "/hooks" ? "hooks" : "{hookBase}";
+    if (subPath === "wake" || subPath === "agent") {
+      setGatewayHttpRoute(res, `/${hookBase}/${subPath}`);
+    }
     if (url.searchParams.has("token")) {
       res.statusCode = 400;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -262,7 +268,6 @@ export function createHooksRequestHandler(
       error: HOOK_CONFIG_CHANGED_ERROR,
     });
 
-    const subPath = url.pathname.slice(basePath.length).replace(/^\/+/, "");
     if (!subPath) {
       res.statusCode = 404;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -510,6 +515,7 @@ export function createHooksRequestHandler(
           return true;
         }
         if (mapped) {
+          setGatewayHttpRoute(res, `/${hookBase}/{name}`);
           if (!mapped.ok) {
             sendJson(res, 400, { ok: false, error: mapped.error });
             return true;

@@ -15,6 +15,30 @@ import { observeWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
 import { readGatewayIngressTransport } from "./ingress-attribution.js";
 import { isTrustedProxyAddress } from "./net.js";
 
+export type GatewayHttpRoute =
+  | `/${"hooks" | "{hookBase}"}/${"wake" | "agent" | "{name}"}`
+  | "/{pluginRoute}"
+  | "/{pluginRoute}/{path}"
+  | "/v1/chat/completions"
+  | "/v1/responses"
+  | "/v1/embeddings"
+  | "/v1/models"
+  | "/v1/models/{id}"
+  | "/tools/invoke"
+  | "/sessions/{key}/history"
+  | "/sessions/{key}/kill"
+  | "/sessions/{key}/force-kill";
+
+const matchedRoutes = new WeakMap<ServerResponse, GatewayHttpRoute>();
+
+export function setGatewayHttpRoute(res: ServerResponse, route: GatewayHttpRoute | undefined) {
+  if (route) {
+    matchedRoutes.set(res, route);
+  } else {
+    matchedRoutes.delete(res);
+  }
+}
+
 function readProxyTraceparent(req: IncomingMessage) {
   const header = req.headers.traceparent;
   if (
@@ -52,7 +76,14 @@ export async function runWithGatewayHttpTrace(
   const complete =
     res === "upgrade"
       ? observeWebSocketUpgrade(req.socket, finish)
-      : observeHttpResponseCompletion(res, finish);
+      : observeHttpResponseCompletion(res, (statusCode, failed) => {
+          const route = matchedRoutes.get(res);
+          if (route) {
+            finish(statusCode, failed, route);
+          } else {
+            finish(statusCode, failed);
+          }
+        });
   try {
     await runWithDiagnosticTraceContext(trace, run);
   } finally {

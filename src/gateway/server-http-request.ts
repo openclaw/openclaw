@@ -98,7 +98,11 @@ import {
   shouldEnforceDefaultPluginGatewayAuth,
 } from "./server-http-plugin-auth.js";
 import { handleGatewayProbeRequest } from "./server-http-probes.js";
-import { runWithGatewayHttpTrace } from "./server-http-trace.js";
+import {
+  type GatewayHttpRoute,
+  runWithGatewayHttpTrace,
+  setGatewayHttpRoute,
+} from "./server-http-trace.js";
 import type { GatewayHttpRequestHandler, GatewayHttpServerOptions } from "./server-http.types.js";
 import { runWithGatewayHttpWorkAdmission } from "./server/http-work-admission.js";
 import { resolvePluginRoutePathContext } from "./server/plugins-http/path-context.js";
@@ -482,36 +486,61 @@ export function createGatewayHttpRequestHandler(
         Boolean(opts.handleWatchNodeRequest) && scopedRequestPath.startsWith("/api/nodes/watch/"),
         () => opts.handleWatchNodeRequest?.(req, res) ?? false,
       );
-      addAdmittedStage(
-        openAiCompatEnabled &&
-          (scopedRequestPath === "/v1/models" || scopedRequestPath.startsWith("/v1/models/")),
-        async () =>
-          (await getModelsHttpModule()).handleOpenAiModelsHttpRequest(req, res, routeAuth),
-      );
-      addAdmittedStage(openAiCompatEnabled && scopedRequestPath === "/v1/embeddings", async () =>
-        (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
-      );
-      addAdmittedStage(scopedRequestPath === "/tools/invoke", async () =>
+      const addApiRoute = (
+        route: GatewayHttpRoute,
+        stage: GatewayHttpRequestStage,
+        matches = scopedRequestPath === route,
+      ) => {
+        if (matches) {
+          addAdmittedStage(true, () => {
+            setGatewayHttpRoute(res, route);
+            return stage();
+          });
+        }
+      };
+      if (openAiCompatEnabled) {
+        const modelById = scopedRequestPath.startsWith("/v1/models/");
+        addApiRoute(
+          modelById ? "/v1/models/{id}" : "/v1/models",
+          async () =>
+            (await getModelsHttpModule()).handleOpenAiModelsHttpRequest(req, res, routeAuth),
+          modelById || scopedRequestPath === "/v1/models",
+        );
+        addApiRoute("/v1/embeddings", async () =>
+          (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
+        );
+      }
+      addApiRoute("/tools/invoke", async () =>
         (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, {
           ...operatorAuth(),
           isStartupPluginRuntimeReady: opts.isStartupPluginRuntimeReady,
         }),
       );
-      addAdmittedStage(/^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath), async () =>
-        (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
+      addApiRoute(
+        "/sessions/{key}/kill",
+        async () =>
+          (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
+        /^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath),
       );
-      addAdmittedStage(/^\/sessions\/[^/]+\/force-kill$/.test(scopedRequestPath), async () =>
-        (await getSessionForceKillHttpModule()).handleSessionForceKillHttpRequest(req, res, {
-          ...routeAuth,
-          getGatewayRequestContext: opts.getGatewayRequestContext,
-        }),
+      addApiRoute(
+        "/sessions/{key}/force-kill",
+        async () =>
+          (await getSessionForceKillHttpModule()).handleSessionForceKillHttpRequest(req, res, {
+            ...routeAuth,
+            getGatewayRequestContext: opts.getGatewayRequestContext,
+          }),
+        /^\/sessions\/[^/]+\/force-kill$/.test(scopedRequestPath),
       );
-      addAdmittedStage(/^\/sessions\/[^/]+\/history$/.test(scopedRequestPath), async () =>
-        (await getSessionHistoryHttpModule()).handleSessionHistoryHttpRequest(req, res, {
-          ...routeAuth,
-          getCommittedRuntimeConfig: () =>
-            opts.getGatewayRequestContext?.()?.getCommittedRuntimeConfig?.() ?? loadGatewayConfig(),
-        }),
+      addApiRoute(
+        "/sessions/{key}/history",
+        async () =>
+          (await getSessionHistoryHttpModule()).handleSessionHistoryHttpRequest(req, res, {
+            ...routeAuth,
+            getCommittedRuntimeConfig: () =>
+              opts.getGatewayRequestContext?.()?.getCommittedRuntimeConfig?.() ??
+              loadGatewayConfig(),
+          }),
+        /^\/sessions\/[^/]+\/history$/.test(scopedRequestPath),
       );
       addAdmittedStage(
         scopedRequestPath.startsWith("/__openclaw__/board/"),
@@ -546,20 +575,22 @@ export function createGatewayHttpRequestHandler(
           "resource",
         );
       }
-      addAdmittedStage(openResponsesEnabled && scopedRequestPath === "/v1/responses", async () =>
-        (await getOpenResponsesHttpModule()).handleOpenResponsesHttpRequest(req, res, {
-          ...operatorAuth(),
-          config: openResponsesConfig,
-        }),
-      );
-      addAdmittedStage(
-        openAiChatCompletionsEnabled && scopedRequestPath === "/v1/chat/completions",
-        async () =>
+      if (openResponsesEnabled) {
+        addApiRoute("/v1/responses", async () =>
+          (await getOpenResponsesHttpModule()).handleOpenResponsesHttpRequest(req, res, {
+            ...operatorAuth(),
+            config: openResponsesConfig,
+          }),
+        );
+      }
+      if (openAiChatCompletionsEnabled) {
+        addApiRoute("/v1/chat/completions", async () =>
           (await getOpenAiHttpModule()).handleOpenAiHttpRequest(req, res, {
             ...operatorAuth(),
             config: openAiChatCompletionsConfig,
           }),
-      );
+        );
+      }
       const approvalDocument = isControlUiApprovalDocumentPath({
         basePath: controlUiBasePath,
         pathname: scopedRequestPath,

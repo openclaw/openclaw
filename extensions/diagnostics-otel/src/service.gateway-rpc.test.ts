@@ -137,7 +137,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
         trace: DiagnosticTraceContext,
         method: string,
         scheme: "http" | "https",
-      ) => (statusCode?: number) => void)
+      ) => (statusCode?: number, failed?: boolean, route?: string) => void)
     | undefined;
   let resolve:
     | ((trace: DiagnosticTraceContext, purpose?: "postgres") => DiagnosticTraceContext | undefined)
@@ -172,21 +172,23 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   emit({ type: "message.processed", ...message, ...completed });
   await waitForDiagnosticEventsDrained();
   expect(resolve?.(request)?.spanId).toBe(live?.spanId);
-  expect(spanNamed(finishedSpans(), "POST")).toBeUndefined();
-  end?.(503);
+  expect(finishedSpans().some((span) => span.kind === SpanKind.SERVER)).toBe(false);
+  end?.(503, false, "/hooks/{name}");
   expect(resolve?.(request)?.spanId).toBe(live?.spanId);
   start?.(createDiagnosticTraceContext(), "CUSTOM", "http")(404);
+  start?.(createDiagnosticTraceContext(), "CUSTOM", "http")(405, false, "/v1/responses");
   const run = { runId: "late", trace: createChildDiagnosticTraceContext(request) };
   emit({ type: "run.started", ...run });
   emit({ type: "run.completed", ...run, ...completed });
   await waitForDiagnosticEventsDrained();
   const spans = finishedSpans();
-  const server = spanNamed(spans, "POST");
+  const server = spanNamed(spans, "POST /hooks/{name}");
   expect(server).toMatchObject({
     kind: SpanKind.SERVER,
     parentSpanContext: { traceId: parent.traceId, spanId: parent.spanId, isRemote: true },
     attributes: {
       "http.request.method": "POST",
+      "http.route": "/hooks/{name}",
       "http.response.status_code": 503,
       "url.scheme": "https",
       "error.type": "503",
@@ -197,6 +199,13 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   expect(spanNamed(spans, "openclaw.message.processed")?.parentSpanContext?.spanId).toBe(
     live?.spanId,
   );
+  expect(spanNamed(spans, "HTTP")?.attributes).not.toHaveProperty("http.route");
+  expect(spanNamed(spans, "HTTP /v1/responses")?.attributes).toEqual({
+    "http.request.method": "_OTHER",
+    "http.route": "/v1/responses",
+    "http.response.status_code": 405,
+    "url.scheme": "http",
+  });
   expect(spanNamed(spans, "HTTP")).toMatchObject({
     attributes: { "http.request.method": "_OTHER", "http.response.status_code": 404 },
     status: { code: SpanStatusCode.UNSET },

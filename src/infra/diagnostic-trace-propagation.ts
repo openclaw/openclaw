@@ -44,7 +44,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     trace: DiagnosticTraceContext,
     method: string,
     scheme: "http" | "https",
-  ) => (statusCode?: number, failed?: boolean) => void;
+  ) => (statusCode?: number, failed?: boolean, route?: string) => void;
   postgresTraceComment?: boolean;
   shouldPrepareEvent?: (event: TEvent) => boolean;
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
@@ -113,9 +113,9 @@ export function startDiagnosticGatewayHttpSpan(
   try {
     const end = tracePropagationState.activeBridge?.startGatewayHttpSpan?.(trace, method, scheme);
     if (end) {
-      return (statusCode: number | undefined, failed: boolean) => {
+      return (...args: Parameters<typeof end>) => {
         try {
-          end(statusCode, failed);
+          end(...args);
         } catch {
           console.error("[diagnostic-trace-propagation] failed to finish HTTP span");
         }

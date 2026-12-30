@@ -4,19 +4,28 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   AgentDatabaseAdmissionError,
   createAgentDatabaseInspectionRefusal,
   preparePendingAgentDatabase,
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildControlUiSessionEntryUrl } from "./control-ui-session-entry-path.js";
+import { createHooksConfig } from "./hooks-test-helpers.js";
 import { createGatewayHttpServer } from "./server-http.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
 import { createGatewayTestRegistry } from "./server/__tests__/test-utils.js";
+import { createHooksRequestHandler } from "./server/hooks-request-handler.js";
 import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
@@ -45,6 +54,114 @@ async function listen(options: Parameters<typeof createServer>[0]): Promise<stri
   onTestFinished(() => closeHttpServer(server));
   return await listenLoopback(server);
 }
+
+it("reports only the matched HTTP route template at response finish", async () => {
+  const previous = getRuntimeConfigSnapshot();
+  onTestFinished(() =>
+    previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
+  );
+  setRuntimeConfigSnapshot({});
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => undefined,
+      startGatewayHttpSpan: () => end,
+    }),
+  );
+  const log = createSubsystemLogger("test/http-route");
+  const hooks = createHooksConfig();
+  hooks.mappings.push({
+    id: "example",
+    matchPath: "private-trigger",
+    action: "wake",
+    wakeMode: "now",
+    textTemplate: "wake",
+  });
+  const origin = await listen({
+    openAiChatCompletionsEnabled: true,
+    openResponsesEnabled: true,
+    handleHooksRequest: createHooksRequestHandler({
+      scheduler: createTestGatewayScheduler("fake-timers"),
+      getHooksConfig: () => hooks,
+      bindHost: "127.0.0.1",
+      port: 18789,
+      logHooks: log,
+      dispatchWakeHook: () => ({ eventOutcome: "queued" }),
+      dispatchAgentHook: () => {
+        throw new Error("unexpected agent dispatch");
+      },
+    }),
+    shouldEnforcePluginGatewayAuth: () => false,
+    handlePluginRequest: createGatewayPluginRequestHandler({
+      log,
+      registry: createGatewayTestRegistry({
+        httpRoutes: [
+          {
+            pluginId: "private-plugin",
+            source: "fixture",
+            path: "/private-prefix",
+            match: "prefix",
+            auth: "plugin",
+            handler: (req, res) => {
+              if (req.url?.includes("decline")) {
+                return false;
+              }
+              res.writeHead(202).end();
+              return true;
+            },
+          },
+          {
+            pluginId: "private-plugin",
+            source: "fixture",
+            path: "/private-registration",
+            match: "exact",
+            auth: "plugin",
+            handler: (_req, res) => {
+              res.writeHead(204).end();
+            },
+          },
+        ],
+      }),
+    }),
+  });
+  for (const [path, status, route] of [
+    ["/hooks/wake", 200, "/hooks/wake"],
+    ["/hooks/agent?token=private-token", 400, "/hooks/agent"],
+    ["/hooks/private-trigger", 200, "/hooks/{name}"],
+    ["/hooks/no-match", 404, undefined],
+    ["/v1/chat/completions", 405, "/v1/chat/completions"],
+    ["/v1/responses", 405, "/v1/responses"],
+    ["/v1/embeddings", 405, "/v1/embeddings"],
+    ["/v1/models", 200, "/v1/models"],
+    ["/v1/models/openclaw%2Fprivate-id", 404, "/v1/models/{id}"],
+    ["/tools/invoke", 405, "/tools/invoke"],
+    ["/sessions/private-id/history", 405, "/sessions/{key}/history"],
+    ["/sessions/private-id/kill", 405, "/sessions/{key}/kill"],
+    ["/sessions/private-id/force-kill", 405, "/sessions/{key}/force-kill"],
+    ["/private-registration", 204, "/{pluginRoute}"],
+    ["/private-prefix/private-id", 202, "/{pluginRoute}/{path}"],
+    ["/private-prefix/decline", 404, undefined],
+    ["/unknown/private-id", 404, undefined],
+  ] as const) {
+    const response = await fetch(
+      origin + path + (path.includes("?") ? "" : "?secret=private-query"),
+      path.startsWith("/hooks/")
+        ? {
+            method: "POST",
+            headers: { "x-openclaw-token": hooks.token },
+            body: JSON.stringify({ text: "private-content" }),
+          }
+        : path.startsWith("/v1/models")
+          ? { headers: { "x-openclaw-scopes": "operator.read" } }
+          : { method: "PUT" },
+    );
+    await response.text();
+    expect.soft(response.status, path).toBe(status);
+    expect.soft(end.mock.lastCall?.[2], path).toBe(route);
+    expect.soft(end, path).toHaveBeenCalledOnce();
+    end.mockClear();
+  }
+});
 
 it("retries a protected session-entry probe after background agent preparation", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

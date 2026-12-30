@@ -41,6 +41,7 @@ import {
   hasCurrentRemoteControlUiIngress,
 } from "../ingress-attribution.js";
 import { hasCurrentGatewayOperatorAccess } from "../operator-access-policy.js";
+import { setGatewayHttpRoute } from "../server-http-trace.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "../server-methods/types.js";
 import type { RemoteControlUiIngressContext } from "./client-identity-types.js";
 import {
@@ -404,12 +405,17 @@ export function createGatewayPluginRequestHandler(params: {
             )) !== false
           );
         };
+        setGatewayHttpRoute(
+          res,
+          route.match === "prefix" ? "/{pluginRoute}/{path}" : "/{pluginRoute}",
+        );
         const handled = canRunPluginHttpRouteWithoutAdmission(route)
           ? await runRoute()
           : await runWithGatewayHttpWorkAdmission(res, runRoute);
         if (handled) {
           return true;
         }
+        setGatewayHttpRoute(res, undefined);
       } catch (err) {
         if (
           finishGatewayHttpAuthorityError(res, err) ||
