@@ -31,6 +31,7 @@ import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { observeMediaGenerationSettlement } from "../media-generation-activity.observer.test-support.js";
 import {
   admitMediaHandle,
@@ -212,11 +213,12 @@ module.exports = {
     resumeLookup,
     withEnvironment(run: () => Promise<void>) {
       useNoBundledPlugins();
-      return withEnvAsync(nativeFixtureEnv(dir), run).finally(() => {
+      return withEnvAsync(nativeFixtureEnv(dir), run).finally(async () => {
         resumeLookup.resolve();
         resumeProvider.resolve();
         resumeGeneration.resolve();
         cleanupNativeFixture(key, connections);
+        await cleanupSessionStateForTest({ stateDir: dir });
       });
     },
   };

@@ -50,6 +50,7 @@ it("disables and removes only the installed legacy profile unit", async () => {
     expect.arrayContaining(["LoadUnit", name]),
     ["--user", "disable", "--now", name],
     ["--user", "daemon-reload"],
+    ["--user", "reset-failed", name],
   ]);
   await expectFiles({ [installed]: null, [unrelated]: content });
 });

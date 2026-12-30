@@ -22,6 +22,7 @@ import {
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "./agent-runtime-approval-authority.js";
 import { McpLoopbackToolCache } from "./mcp-http.runtime.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
@@ -48,7 +49,8 @@ const emptyResult = async () => ({ content: [], details: {} });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-afterEach(() => {
+afterEach(async () => {
+  await cleanupSessionStateForTest({ stateDir: process.env.OPENCLAW_STATE_DIR });
   closeOpenClawStateDatabaseForTest();
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();

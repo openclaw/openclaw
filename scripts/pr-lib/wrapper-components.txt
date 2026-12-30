@@ -735,6 +735,7 @@ src/config/model-policy-ref.ts
 src/config/model-provider-config.ts
 src/config/model-provider-overlay-ids.ts
 src/config/model-provider-rows.ts
+src/config/model-thinking-profile-fields.ts
 src/config/mutate.include-io.ts
 src/config/mutate.snapshot.ts
 src/config/mutate.ts
@@ -1578,6 +1579,7 @@ src/logging/diagnostic-profile.ts
 src/logging/diagnostic-support-key-check.ts
 src/logging/diagnostic-support-causes.ts
 src/logging/diagnostic-support-redaction.ts
+src/logging/diagnostic-support-text-redaction.ts
 src/logging/diagnostic-worker-gc-profile.ts
 src/logging/env-log-level.ts
 src/logging/json-console-line.ts
@@ -1823,6 +1825,7 @@ src/plugins/plugin-instance-module-resolver.ts
 src/plugins/plugin-state-operation-module-loader.ts
 src/plugins/plugin-state-operation-source.ts
 src/plugins/plugin-instance-owned-values.ts
+src/plugins/plugin-instance-registry.ts
 src/plugins/plugin-instance-scope.ts
 src/plugins/plugin-instance-settlement.ts
 src/plugins/plugin-instance-bindings.ts
@@ -1866,6 +1869,7 @@ src/plugins/plugin-registry.ts
 src/plugins/plugin-retention-diagnostics.ts
 src/plugins/plugin-return-value.ts
 src/plugins/plugin-tool-execution.ts
+src/plugins/plugin-turn-handover-eligibility.ts
 src/plugins/plugin-runtime-artifact-identity.ts
 src/plugins/plugin-runtime-artifact-resolution.ts
 src/plugins/plugin-runtime-artifact-binding.ts

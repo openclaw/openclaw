@@ -14,6 +14,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, vi } from "vitest";
 import { registerBrowserPlugin } from "../../plugin-registration.js";
@@ -23,7 +24,12 @@ import type { closeTrackedCdpTarget } from "./cdp.helpers.js";
 import type { RegistryModule } from "./session-tab-registry.sqlite.test-helpers.js";
 import { ensureBrowserSessionTabStoreReady } from "./session-tab-store.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 
 const cdpMocks = vi.hoisted(() => ({
   closeTrackedCdpTarget: vi.fn<typeof closeTrackedCdpTarget>(),

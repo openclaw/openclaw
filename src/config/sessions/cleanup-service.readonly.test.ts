@@ -6,7 +6,6 @@ import {
   emptySqliteCounts,
   observeParentSqlite,
 } from "../../../test/helpers/sqlite-parent-observer.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
@@ -14,6 +13,7 @@ import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-d
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { runSessionsCleanup } from "./cleanup-service.js";
 import { afterCleanupRead } from "./cleanup-service.test-support.js";
 import { replaceSessionEntrySync } from "./session-accessor.entry.js";
@@ -37,13 +37,13 @@ vi.mock("./store-maintenance-runtime.js", () => ({
   resolveMaintenanceConfig: () => maintenance,
 }));
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-cleanup-readonly-");
 const authority = { assertCurrent() {}, authorize() {} };
 const lifetime = { assertCurrent() {}, assertReadable() {} };
 let stateDir: string;
 let storePath: string;
 beforeEach(() => {
-  stateDir = tempDirs.make("openclaw-cleanup-readonly-");
+  stateDir = tempDirs.make();
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
   maintenance.maxDiskBytes = maintenance.highWaterBytes = null;

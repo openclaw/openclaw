@@ -5,9 +5,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { requestCostUsageCacheRefresh } from "./session-cost-usage-cache-runtime.js";
 import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
 import {
@@ -17,10 +17,10 @@ import {
 } from "./session-cost-usage.js";
 import { sqliteWorkerPreloadEnv } from "./sqlite-worker-preload.test-support.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-session-cost-stream-");
 const sessionHeader = JSON.stringify({ type: "session", version: 1, id: "sess-stream-error" });
 async function createSession(id: string, contents: string) {
-  const tempDir = tempDirs.make("openclaw-session-cost-stream-");
+  const tempDir = tempDirs.make();
   const sessionsDir = path.join(tempDir, "agents", "main", "sessions");
   await fs.mkdir(sessionsDir, { recursive: true });
   const sessionFile = path.join(sessionsDir, `${id}.jsonl`);

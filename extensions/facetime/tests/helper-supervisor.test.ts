@@ -3,7 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commandResult } from "../../test-support/command-result.test-support.js";
 import { FaceTimeHelperSupervisor } from "../src/helper-supervisor.js";
 
-vi.mock("node:fs", () => ({ existsSync: vi.fn() }));
+vi.mock(import("node:fs"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  existsSync: vi.fn(),
+}));
 
 type SupervisorParams = ConstructorParameters<typeof FaceTimeHelperSupervisor>[0];
 const completed = commandResult();

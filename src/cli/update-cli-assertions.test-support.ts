@@ -140,6 +140,7 @@ export const expectPackageInstallSpec = (spec: string, staged = true) => {
       spec,
       "--pack-destination",
       expect.any(String),
+      "--no-dry-run",
       "--json",
       "--loglevel=error",
     ]);
@@ -165,6 +166,8 @@ export const expectPackageInstallSpec = (spec: string, staged = true) => {
     "--no-audit",
     "--loglevel=error",
     "--min-release-age=0",
+    "--no-dry-run",
+    "--no-package-lock-only",
   ]);
   requireValue(call?.[1], "package install command options");
 };
