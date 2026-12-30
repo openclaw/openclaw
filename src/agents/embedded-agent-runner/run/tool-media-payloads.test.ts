@@ -1259,7 +1259,12 @@ it.each(["current", "carried"] as const)(
     };
     const narrated = setReplyPayloadMetadata(
       { text: "Keep this narration.", mediaUrl: url },
-      { toolCreatedMediaUrls: [url], toolVoiceMediaUrls: [url], carriedMediaSends: [receipt] },
+      {
+        toolCreatedMediaUrls: [url],
+        toolVoiceMediaUrls: [url],
+        carriedMediaSends: [receipt],
+        replyMediaSourceUrls: new Map([["/tmp/unrelated.png", ["./unrelated.png"]]]),
+      },
     );
     const batch = { toolMediaUrls: [url], hostOwnedToolMediaUrls: [url] };
     const params = {
@@ -1276,6 +1281,10 @@ it.each(["current", "carried"] as const)(
     expect(getReplyPayloadMetadata(narration)?.toolCreatedMediaUrls).toBeUndefined();
     expect(getReplyPayloadMetadata(narration)?.toolVoiceMediaUrls).toBeUndefined();
     expect(getReplyPayloadMetadata(narration)?.carriedMediaSends).toBeUndefined();
+    expect(getReplyPayloadMetadata(narration)).not.toHaveProperty("replyMediaSourceUrls");
+    expect(getReplyPayloadMetadata(narrated)?.replyMediaSourceUrls).toEqual(
+      new Map([["/tmp/unrelated.png", ["./unrelated.png"]]]),
+    );
     expect(getReplyPayloadMetadata(narrated)?.toolCreatedMediaUrls).toEqual([url]);
   },
 );
@@ -1419,3 +1428,90 @@ it.each(["current", "carried"] as const)(
     }
   },
 );
+
+for (const source of ["current", "carried"] as const) {
+  it.each(["absent", "unrelated", "relevant"] as const)(
+    `preserves normalization aliases for already-sent media (${source}, %s)`,
+    async (aliases) => {
+      const { buildReplyPayloads } =
+        await import("../../../auto-reply/reply/agent-runner-payloads.js");
+      const { applyPreparedReplyMedia } =
+        await import("../../../auto-reply/reply/reply-media-paths.js");
+      const raw = "./already-sent.txt";
+      const original = "/workspace/already-sent.txt";
+      const managed = "/managed/already-sent.txt";
+      const metadata = {
+        assistantMessageIndex: 1,
+        ...(aliases === "absent"
+          ? {}
+          : {
+              replyMediaSourceUrls: new Map<string, readonly string[]>([
+                aliases === "relevant"
+                  ? [raw, [original]]
+                  : ["/unrelated.png", ["./unrelated.png"]],
+              ]),
+            }),
+      };
+      const authored = setReplyPayloadMetadata(
+        { text: "Keep this narration.", mediaUrl: raw },
+        metadata,
+      );
+      const batch: MergeParams = {
+        toolMediaUrls: [raw],
+        carriedMediaSends: [
+          {
+            sources: [raw],
+            messagingToolSentTargets: [
+              {
+                tool: "message",
+                provider: "telegram",
+                to: "telegram:123",
+                mediaUrls: [original],
+              },
+            ],
+            messagingToolSentMediaUrls: [original],
+          },
+        ],
+      };
+      const carry = pending(batch);
+      carry.retainSends(batch.carriedMediaSends![0]!);
+      const payloads =
+        (source === "current"
+          ? mergeAttemptToolMediaPayloads({ ...batch, payloads: [authored] })
+          : carry.merge({ payloads: [authored] })) ?? [];
+      const selected = payloads.find((payload) => payload.mediaUrls?.includes(raw))!;
+      expect(selected).toBeDefined();
+      if (aliases === "relevant") {
+        expect(getReplyPayloadMetadata(selected)?.replyMediaSourceUrls).toEqual(
+          new Map([[raw, [original]]]),
+        );
+      } else {
+        expect(getReplyPayloadMetadata(selected)).not.toHaveProperty("replyMediaSourceUrls");
+      }
+      const final = await buildReplyPayloads({
+        payloads,
+        messageProvider: "telegram",
+        originatingTo: "telegram:123",
+        blockStreamingEnabled: false,
+        blockReplyPipeline: null,
+        replyToMode: "off",
+        normalizeMediaPaths: async (payload) =>
+          applyPreparedReplyMedia(payload, [
+            { source: raw, outcome: { mediaUrl: managed, trustedLocalMedia: true } },
+            { source: original, outcome: { mediaUrl: managed, trustedLocalMedia: true } },
+          ]),
+      });
+      expect(final.replyPayloads.map((payload) => payload.text)).toEqual([authored.text]);
+      expect(final.replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([]);
+      expect(authored).toEqual({ text: "Keep this narration.", mediaUrl: raw });
+      expect(getReplyPayloadMetadata(authored)).toEqual(metadata);
+      expect(getReplyPayloadMetadata(authored)?.replyMediaSourceUrls).toEqual(
+        aliases === "absent"
+          ? undefined
+          : new Map([
+              aliases === "relevant" ? [raw, [original]] : ["/unrelated.png", ["./unrelated.png"]],
+            ]),
+      );
+    },
+  );
+}

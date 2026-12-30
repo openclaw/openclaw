@@ -83,6 +83,85 @@ function pipelineFixture(
 
 describe("createBlockReplyDeliveryHandler", () => {
   it.each([false, true])(
+    "preserves normalization and final routing metadata precedence (annotated=%s)",
+    async (annotated) => {
+      const raw = "./report.png";
+      const managed = "/managed/report.png";
+      const previousFailure = {
+        code: "file-not-found" as const,
+        kind: "image" as const,
+        label: "old.png",
+      };
+      const freshFailure = {
+        code: "file-not-found" as const,
+        kind: "image" as const,
+        label: "new.png",
+      };
+      const sourceMetadata = {
+        assistantMessageIndex: 7,
+        replyMediaSourceUrls: new Map([[raw, ["old-source"]]]),
+        assistantMediaFailures: [previousFailure],
+        toolCreatedMediaUrls: [raw],
+        toolVoiceMediaUrls: [raw],
+        blockSourceText: "Original caption",
+        blockSourceRange: [0, 16] as const,
+      };
+      const source = setReplyPayloadMetadata(
+        { text: "Original caption", mediaUrl: raw },
+        sourceMetadata,
+      );
+      const freshAliases = new Map([[managed, [raw]]]);
+      const { handler, sent } = deliveryFixture({
+        blockStreamingEnabled: false,
+        currentMessageId: "current-message",
+        normalizeMediaPaths: async (payload) => {
+          expect(getReplyPayloadMetadata(payload)?.replyToIdExplicit).toBe(false);
+          const normalized = {
+            ...payload,
+            text: "Normalized caption",
+            mediaUrl: managed,
+            mediaUrls: [managed],
+          };
+          return annotated
+            ? setReplyPayloadMetadata(normalized, {
+                replyMediaSourceUrls: freshAliases,
+                assistantMediaFailures: [freshFailure],
+                toolCreatedMediaUrls: undefined,
+                toolVoiceMediaUrls: undefined,
+              })
+            : normalized;
+        },
+        applyReplyToMode: (payload) => {
+          const routed = { ...payload };
+          return annotated
+            ? setReplyPayloadMetadata(routed, { toolCreatedMediaUrls: [managed] })
+            : routed;
+        },
+      });
+      await handler(source);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        text: "Normalized caption",
+        mediaUrl: managed,
+        replyToId: "current-message",
+      });
+      expect(getReplyPayloadMetadata(sent[0]!)).toMatchObject({
+        assistantMessageIndex: 7,
+        replyToIdExplicit: false,
+        replyMediaSourceUrls: annotated ? freshAliases : sourceMetadata.replyMediaSourceUrls,
+        assistantMediaFailures: annotated ? [freshFailure] : [previousFailure],
+        toolCreatedMediaUrls: annotated ? [managed] : [raw],
+        toolVoiceMediaUrls: annotated ? undefined : [raw],
+        blockSourceText: undefined,
+        blockSourceRange: undefined,
+      });
+      expect(source).toEqual({ text: "Original caption", mediaUrl: raw });
+      expect(getReplyPayloadMetadata(source)).toMatchObject(sourceMetadata);
+      expect(sourceMetadata.replyMediaSourceUrls).toEqual(new Map([[raw, ["old-source"]]]));
+    },
+  );
+
+  it.each([false, true])(
     "delivers independent replies without buffering or completing the turn (streaming=%s)",
     async (blockStreamingEnabled) => {
       const delivered: Array<{ payload: ReplyPayload; context?: BlockReplyContext }> = [];

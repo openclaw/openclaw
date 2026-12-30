@@ -214,10 +214,13 @@ export function createBlockReplyDeliveryHandler(params: {
     if (isSilent) {
       mediaNormalizedPayload.text = undefined;
     }
-    const blockPayload = copyReplyPayloadMetadata(
-      payload,
-      params.applyReplyToMode(mediaNormalizedPayload),
-    );
+    const blockPayload = params.applyReplyToMode(mediaNormalizedPayload);
+    // Preserve inferred routing, then let later transformations own their metadata.
+    setReplyPayloadMetadata(blockPayload, {
+      ...getReplyPayloadMetadata(normalizedPayload),
+      ...getReplyPayloadMetadata(mediaNormalizedPayload),
+      ...getReplyPayloadMetadata(blockPayload),
+    });
     if (blockPayload.text?.trim() !== payload.text?.trim()) {
       setReplyPayloadMetadata(blockPayload, {
         blockSourceText: undefined,

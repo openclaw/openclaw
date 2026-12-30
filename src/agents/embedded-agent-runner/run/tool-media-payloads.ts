@@ -6,19 +6,17 @@ import {
   getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
+  type ReplyPayload,
   type ReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
 import { collectReplyMediaEntries } from "../../../infra/outbound/reply-media-entries.js";
 import { hasReplyPayloadContent } from "../../../interactive/payload.js";
-import { splitMediaFromOutput } from "../../../media/parse.js";
 import { normalizeMediaReferenceForComparison } from "../../../media/media-reference-comparison.js";
+import { splitMediaFromOutput } from "../../../media/parse.js";
 import {
   copyCoreTtsAttemptResultProvenance,
   getCoreTtsAttemptResultMediaUrls,
 } from "../../tools/tts-tool-result-provenance.js";
-import type { EmbeddedAgentRunResult } from "../types.js";
-
-type EmbeddedRunPayload = NonNullable<EmbeddedAgentRunResult["payloads"]>[number];
 
 type ToolMediaBatch = {
   toolMediaUrls?: readonly string[];
@@ -33,13 +31,13 @@ type ToolMediaBatch = {
 };
 
 type ToolMediaMergeParams = ToolMediaBatch & {
-  payloads?: EmbeddedRunPayload[];
+  payloads?: ReplyPayload[];
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   finalAnswerOnly?: boolean;
   allowImplicitToolMedia?: boolean;
 };
 
-function findAnswerWithSelectedMedia(payloads: EmbeddedRunPayload[], toolMediaUrls: string[]) {
+function findAnswerWithSelectedMedia(payloads: ReplyPayload[], toolMediaUrls: string[]) {
   let index = -1;
   let selected: string[] = [];
   for (const [candidate, payload] of payloads.entries()) {
@@ -74,10 +72,10 @@ function mergeToolMediaBatches(
   params: ToolMediaMergeParams,
   batches: ToolMediaBatch[],
   carried: boolean,
-): EmbeddedRunPayload[] | undefined {
+): ReplyPayload[] | undefined {
   const payloads = params.payloads?.length ? [...params.payloads] : [];
   const entries = payloads.map((payload) => collectReplyMediaEntries(payload));
-  const urlsFor = (payload: EmbeddedRunPayload) =>
+  const urlsFor = (payload: ReplyPayload) =>
     normalizeUniqueTrimmedStringList(collectReplyMediaEntries(payload).map(({ url }) => url));
   const references = (index: number, url: string) =>
     entries[index]?.some(
@@ -254,7 +252,8 @@ function mergeToolMediaBatches(
       return payload;
     }
     const urls = normalizeUniqueTrimmedStringList(remaining.map(({ url }) => url));
-    return copyReplyPayloadMetadata(payload, {
+    // Metadata is projected once below, after each output's files are known.
+    return {
       ...payload,
       mediaUrl: urls.includes(payload.mediaUrl ?? "") ? payload.mediaUrl : undefined,
       mediaUrls: urls.length ? urls : undefined,
@@ -263,7 +262,7 @@ function mergeToolMediaBatches(
         : undefined,
       audioAsVoice: urls.length && sourceVoiceFor(index, urls) ? true : undefined,
       trustedLocalMedia: urls.length ? payload.trustedLocalMedia : undefined,
-    });
+    };
   });
   type Group = { index: number; batch: ToolMediaBatch; kind: File["kind"]; files: File[] };
   const groups: Group[] = [];
@@ -301,12 +300,12 @@ function mergeToolMediaBatches(
       kindOrder[left.kind] - kindOrder[right.kind],
   );
   const claimed = new Set<number>();
-  const appended: Array<{ index: number; payload: EmbeddedRunPayload }> = [];
+  const appended: Array<{ index: number; payload: ReplyPayload }> = [];
   // Project from immutable source/batch facts onto this output's actual files.
   // Receipt identity includes send and route evidence, not just its file list.
   const project = (
-    source: EmbeddedRunPayload | undefined,
-    target: EmbeddedRunPayload,
+    source: ReplyPayload | undefined,
+    target: ReplyPayload,
     assigned: File[],
     text: boolean,
     independent = false,
@@ -400,21 +399,24 @@ function mergeToolMediaBatches(
       : undefined;
     // Independent artifacts own their delivery. Copy file/routing evidence,
     // never the anchor's transcript identity or nonterminal completion flags.
+    const { replyMediaSourceUrls, ...inherited } = original ?? {};
+    const sourceUrls = replyMediaSourceUrls
+      ? new Map(
+          sourceEntries
+            .filter((entry) => entry.sourceUrls?.length)
+            .map(
+              (entry) =>
+                [normalizeMediaReferenceForComparison(entry.url), entry.sourceUrls!] as const,
+            ),
+        )
+      : undefined;
     const metadata: ReplyPayloadMetadata = {
-      ...(!independent ? original : {}),
+      ...(!independent ? inherited : {}),
       ...(independent && target.replyToId
         ? { replyToIdExplicit: original?.replyToIdExplicit }
         : {}),
-      replyMediaSourceUrls: original?.replyMediaSourceUrls
-        ? new Map(
-            sourceEntries
-              .filter((entry) => entry.sourceUrls?.length)
-              .map(
-                (entry) =>
-                  [normalizeMediaReferenceForComparison(entry.url), entry.sourceUrls!] as const,
-              ),
-          )
-        : undefined,
+      // An absent alias map must not erase aliases added by later normalization.
+      ...(sourceUrls?.size ? { replyMediaSourceUrls: sourceUrls } : {}),
       ...(!text ? { tts: undefined } : {}),
       toolCreatedMediaUrls: created.length ? [...new Set(created)] : undefined,
       toolVoiceMediaUrls: voice.length ? [...new Set(voice)] : undefined,
@@ -458,7 +460,7 @@ function mergeToolMediaBatches(
       kind === "normal" &&
       (!carried || strict || !entries[index]?.length) &&
       (!voice || !urlsFor(remaining!).length || sourceVoiceFor(index, candidateUrls));
-    const target: EmbeddedRunPayload = merge
+    const target: ReplyPayload = merge
       ? { ...remaining }
       : {
           replyToId: source?.replyToId,
@@ -507,7 +509,7 @@ function mergeToolMediaBatches(
       project(payloads[index], target, [], true);
     }
   }
-  const retained = (payload: EmbeddedRunPayload, index: number) =>
+  const retained = (payload: ReplyPayload, index: number) =>
     !eligible.includes(index) ||
     hasReplyPayloadContent(payload, { extraContent: payload.audioAsVoice });
   return strict
@@ -523,7 +525,7 @@ function mergeToolMediaBatches(
 
 export function mergeAttemptToolMediaPayloads(
   params: ToolMediaMergeParams,
-): EmbeddedRunPayload[] | undefined {
+): ReplyPayload[] | undefined {
   return mergeToolMediaBatches(params, [params], false);
 }
 
@@ -612,7 +614,7 @@ export function createPendingToolMediaCarry() {
       this: void,
       params: ToolMediaMergeParams,
       operationalRunInstance?: object,
-    ): EmbeddedRunPayload[] | undefined {
+    ): ReplyPayload[] | undefined {
       if (batches.length === 0) {
         return mergeAttemptToolMediaPayloads(params);
       }

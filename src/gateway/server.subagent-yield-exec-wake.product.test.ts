@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { splitOpenAIFunctionCallPairing } from "@openclaw/ai/transports";
 import { expect, it, vi } from "vitest";
 import { hasUnjoinedWork } from "../../scripts/lib/managed-child-process.mts";
 import {
@@ -40,10 +41,10 @@ import {
   withStoreRemoteFixture,
   wrapStoreSaveRemoteMedia,
 } from "../media/store-network.test-support.js";
-import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { GatewayClient } from "./client.js";
-import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { writeToolCall, writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
 import {
   requireAttachmentIdFromUrl,
   requireManagedOriginalPath,
@@ -904,6 +905,15 @@ async function startSignalTransport(inspect: (send: SignalSend) => void) {
 }
 
 async function startSignalModel(workspaceDir: string, chosenUrl: string) {
+  const fetchId = randomUUID();
+  const fetchItem = {
+    type: "function_call",
+    id: `fc_${fetchId}`,
+    call_id: `call_${fetchId}`,
+    name: "fetch_artifact",
+    arguments: "{}",
+    status: "completed",
+  };
   const chosen = `Chosen A.\n![artifact A](${chosenUrl})`;
   const command = nodeCommand(
     [
@@ -932,7 +942,7 @@ async function startSignalModel(workspaceDir: string, chosenUrl: string) {
         const calls = calledTools(body);
         if (!calls.includes("fetch_artifact")) {
           expect(requests).toHaveLength(1);
-          writeToolCall(response, "fetch_artifact", {});
+          writeToolCallResponse(response, fetchItem, `resp_${fetchId}`, 10, 2);
         } else if (!calls.includes("exec")) {
           expectArtifactFetched(body);
           writeSignalStep(response, "Waiting.", "exec", {
@@ -975,6 +985,7 @@ async function startSignalModel(workspaceDir: string, chosenUrl: string) {
   return {
     ...server,
     chosen,
+    fetchItem,
     requests,
     errors,
     get completions() {
@@ -1342,7 +1353,22 @@ it("delivers a later selected Signal image once while its command is running", a
       .poll(
         async () => {
           try {
-            return await fixture.observedFetch();
+            const observed = await fixture.observedFetch();
+            const pairing = splitOpenAIFunctionCallPairing(observed.toolCallId);
+            expect(pairing).toEqual({
+              callId: model.fetchItem.call_id,
+              itemId: model.fetchItem.id,
+            });
+            const replay = inputItems(model.requests[1]);
+            const calls = replay.filter(
+              (item) => item.type === "function_call" && item.name === "fetch_artifact",
+            );
+            expect(calls).toHaveLength(1);
+            expect(calls[0]?.call_id).toBe(pairing.callId);
+            const outputs = replay.filter((item) => item.type === "function_call_output");
+            expect(outputs).toHaveLength(1);
+            expect(outputs[0]?.call_id).toBe(pairing.callId);
+            return observed;
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === "ENOENT") {
               return undefined;
@@ -1355,8 +1381,7 @@ it("delivers a later selected Signal image once while its command is running", a
       .toMatchObject({
         runId: waitingRunId,
         sessionKey: model.watcher!.sessionKey,
-        toolCallId: inputItems(model.requests[1]).find((item) => item.name === "fetch_artifact")
-          ?.call_id,
+        toolCallId: expect.any(String),
         text: "Fetched the artifact.",
         mediaUrls: fixture.artifacts.urls,
         error: null,

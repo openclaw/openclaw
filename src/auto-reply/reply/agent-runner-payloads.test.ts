@@ -169,6 +169,80 @@ describe("buildReplyPayloads media filter integration", () => {
     mediaUrls: ["file:///tmp/unsent-a.ogg", "file:///tmp/unsent-b.ogg"],
     audioAsVoice: true,
   };
+
+  it("keeps freshly normalized media facts ahead of source metadata", async () => {
+    const raw = "./report.png";
+    const managed = "/managed/report.png";
+    const previousFailure = {
+      code: "file-not-found" as const,
+      kind: "image" as const,
+      label: "old.png",
+    };
+    const freshFailure = {
+      code: "file-not-found" as const,
+      kind: "image" as const,
+      label: "new.png",
+    };
+    const sourceMetadata = {
+      assistantMessageIndex: 7,
+      replyMediaSourceUrls: new Map([[raw, ["old-source"]]]),
+      assistantMediaFailures: [previousFailure],
+      toolCreatedMediaUrls: [raw],
+    };
+    const source = setReplyPayloadMetadata({ text: "Report", mediaUrl: raw }, sourceMetadata);
+    const freshAliases = new Map([[managed, [raw]]]);
+    const { replyPayloads } = await buildTestReplyPayloads({
+      payloads: [source],
+      messageProvider: "telegram",
+      accountId: "synthetic",
+      normalizeMediaPaths: async (payload) =>
+        setReplyPayloadMetadata(
+          { ...payload, mediaUrl: managed, mediaUrls: [managed] },
+          {
+            replyMediaSourceUrls: freshAliases,
+            assistantMediaFailures: [freshFailure],
+            toolCreatedMediaUrls: undefined,
+            replyDelivery: { replyToMode: "all" },
+            replyDeliverySource: { channel: "discord" },
+          },
+        ),
+    });
+    expect(replyPayloads).toHaveLength(1);
+    expect(getReplyPayloadMetadata(replyPayloads[0]!)).toMatchObject({
+      assistantMessageIndex: 7,
+      replyMediaSourceUrls: freshAliases,
+      assistantMediaFailures: [freshFailure],
+      toolCreatedMediaUrls: undefined,
+      replyDelivery: { replyToMode: "off" },
+      replyDeliverySource: { channel: "telegram", accountId: "synthetic" },
+    });
+    expect(source).toEqual({ text: "Report", mediaUrl: raw });
+    expect(getReplyPayloadMetadata(source)).toEqual(sourceMetadata);
+    expect(sourceMetadata.replyMediaSourceUrls).toEqual(new Map([[raw, ["old-source"]]]));
+  });
+
+  it("retains source identity when a media normalizer returns an unannotated object", async () => {
+    const sourceMetadata = {
+      assistantMessageIndex: 8,
+      assistantTranscriptOwned: true,
+      assistantTranscriptIdempotencyKey: "source-answer",
+    };
+    const source = setReplyPayloadMetadata(
+      { text: "Report", mediaUrl: "./report.png" },
+      sourceMetadata,
+    );
+    const { replyPayloads } = await buildTestReplyPayloads({
+      payloads: [source],
+      normalizeMediaPaths: async (payload) => ({
+        text: payload.text,
+        mediaUrl: "/managed/report.png",
+      }),
+    });
+    expect(replyPayloads).toHaveLength(1);
+    expect(getReplyPayloadMetadata(replyPayloads[0]!)).toMatchObject(sourceMetadata);
+    expect(source).toEqual({ text: "Report", mediaUrl: "./report.png" });
+    expect(getReplyPayloadMetadata(source)).toEqual(sourceMetadata);
+  });
   const pinnedReply = { text: "already sent", delivery: { pin: { enabled: true } } };
   it.each<[string, ReplyPayload, ReplyPayload, string[]?]>([
     [
