@@ -223,6 +223,22 @@ export function ensureDeliveryState(entry: SubagentRunRecord): SubagentCompletio
   return entry.delivery;
 }
 
+/** Only a known silent turn (false) is private; missing evidence stays plainly delivered. */
+export function recordPrivateConsumption(
+  entry: SubagentRunRecord,
+  visibleFinalDelivered: boolean | undefined,
+): void {
+  if (entry.completionTarget === "parent" && visibleFinalDelivered === false) {
+    ensureDeliveryState(entry).consumedPrivately = true;
+  }
+}
+
+export function resolveSubagentDeliveryStatus(entry: SubagentRunRecord) {
+  return entry.delivery?.status === "delivered" && entry.delivery.consumedPrivately
+    ? "consumed_privately"
+    : entry.delivery?.status;
+}
+
 export function clearDeliveryState(entry: SubagentRunRecord): void {
   entry.delivery = {
     status: entry.expectsCompletionMessage === false ? "not_required" : "pending",
