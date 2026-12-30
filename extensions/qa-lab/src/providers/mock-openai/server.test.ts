@@ -1849,8 +1849,11 @@ describe("qa mock openai server", () => {
         marker,
       );
       expect(await openAiReply(server, [resumed, done], echoed)).toBe("");
-      const composite = { ...stillPending, call_id: `${stillPending.call_id}|${String(wait.id)}` };
-      const priorWait = [...running, wait, composite, second, done];
+      const pendingWithItemId = {
+        ...stillPending,
+        call_id: `${stillPending.call_id}|${String(wait.id)}`,
+      };
+      const priorWait = [...running, wait, pendingWithItemId, second, done];
       expect(await openAiReply(server, priorWait, restored)).toBe(marker);
       expect(await openAiReply(server, [redirected, done], restored)).toBe("");
       expect(await openAiReply(server, [...chain, second, done], restored)).toBe(marker);
