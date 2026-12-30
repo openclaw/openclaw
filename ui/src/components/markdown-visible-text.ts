@@ -251,11 +251,19 @@ export function markdownVisibleTexts(
         `${assistant}\0${parseLimit}\0${options.userSkillCommands?.length ?? -1}`,
         formattedMarkdown,
       );
-      const { boundary } = splitStableStreamingMarkdown(
+      let { boundary } = splitStableStreamingMarkdown(
         formattedMarkdown,
         live.split,
         truncated?.text.length ?? formattedMarkdown.length,
       );
+      if (
+        FENCE_LINE_RE.test(formattedMarkdown.slice(0, boundary)) &&
+        markdownHighlightingPending()
+      ) {
+        highlightPending = true;
+        const shown = live.stable?.markdown;
+        boundary = shown && formattedMarkdown.startsWith(shown) ? shown.length : 0;
+      }
       const tailParseLimit = streamingTailParseLimit(
         parseLimit,
         formattedMarkdown.length - boundary,
@@ -312,13 +320,6 @@ export function markdownVisibleTexts(
           parts.push(part.markdown);
         } else if (part.stable && live) {
           let stable = live.stable;
-          // Until the highlighter loads, the live reply keeps unrendered code as source.
-          if (FENCE_LINE_RE.test(part.markdown) && markdownHighlightingPending()) {
-            highlightPending = true;
-            const shown = stable && part.markdown.startsWith(stable.markdown) ? stable : undefined;
-            parts.push(...(shown?.parts ?? []), part.markdown.slice(shown?.markdown.length ?? 0));
-            continue;
-          }
           if (stable?.markdown !== part.markdown) {
             const appended = emptyProjection(assistant);
             const reuse = stable && canAppendStreamingMarkdown(stable.markdown, part.markdown);

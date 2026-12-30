@@ -246,9 +246,12 @@ function createStreamingRawHtmlScanner(
   };
 }
 
-const ROOT_INTERRUPTING_BLOCK_RE = /^(?:#{1,6}[ \t]|>|```[^`]*$|~~~)/u;
-// An unfinished marker can still become one of those blocks, so its line must be rescanned.
-const PARTIAL_INTERRUPTING_MARKER_RE = /^(?:#{1,6}|`{1,2}|```[^`]*|~{1,2})$/u;
+const ROOT_HEADING_OR_QUOTE_RE = /^(?:#{1,6}[ \t]|>)/u;
+const PARTIAL_INTERRUPTING_MARKER_RE = /^(?:#{1,6}|`{1,2}|`{3,}[^`]*|~{1,2})$/u;
+
+function interruptsRootParagraph(line: string): boolean {
+  return ROOT_HEADING_OR_QUOTE_RE.test(line) || (/^[`~]/u.test(line) && !!getFenceMarker(line));
+}
 
 function scanStableStreamingMarkdown(
   markdownLocal: string,
@@ -349,8 +352,6 @@ function scanStableStreamingMarkdown(
       const rawHtmlRange = findRawHtmlRange(line, index);
       rawHtmlLine = rawHtmlRange !== undefined;
       const startsListItem = LIST_ITEM_OPEN_RE.test(line);
-      // A root block after a blank line, or one that interrupts a paragraph, closes a list
-      // without reparsing the whole list.
       if (
         containerOffset !== null &&
         !rawHtmlLine &&
@@ -358,9 +359,8 @@ function scanStableStreamingMarkdown(
         detailsStack.length === 0 &&
         /^[^\s<]/u.test(line) &&
         (nextLineBreak !== -1 || !/^[-+*\d]/u.test(line)) &&
-        // Smaller lists are retired by parsing them, which keeps quoted blocks whole.
         (followsBlankLine(markdownLocal, index) ||
-          (index - containerOffset > MARKDOWN_PARSE_LIMIT && ROOT_INTERRUPTING_BLOCK_RE.test(line)))
+          (index - containerOffset > MARKDOWN_PARSE_LIMIT && interruptsRootParagraph(line)))
       ) {
         containerOffset = null;
         boundary = Math.max(boundary, index);

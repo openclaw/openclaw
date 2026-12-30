@@ -16,6 +16,18 @@ it("searches what the live reply shows while highlighting loads", async () => {
   expect(shown).toContain("**blue**");
   expect(find()).toContain("**blue**");
 
+  const short = `Use **blue** now\n\n\`\`\`ts\nconst a = 1;\n\`\`\`\n\nDone.`;
+  const shortOwner = {};
+  const formatted = toStreamingMarkdownParts(short, options, "highlight-short").join("");
+  expect(formatted).toContain("<strong>blue</strong>");
+  expect(markdownVisibleTexts(shortOwner, short, findOptions).texts.join("")).toContain(
+    "Use blue now",
+  );
+
+  const long = `${"word ".repeat(10_000)}\n\n\`\`\`ts\nconst a = 1;\n\`\`\`\n\nDone.`;
+  const [, tail] = toStreamingMarkdownParts(long, options, "highlight-long");
+  expect(tail).toContain("markdown-plain-text-fallback");
+
   await vi.waitFor(() => expect(markdownHighlightingReady()).toBe(true));
   expect(find()).toContain("Use blue now");
 });

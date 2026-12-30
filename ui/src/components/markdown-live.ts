@@ -77,14 +77,6 @@ export function toStreamingMarkdownDomParts(
     streamKey,
     truncated.text.length,
   );
-  const tailParseLimit = streamingTailParseLimit(
-    renderOptions.parseLimit,
-    input.length - candidateBoundary,
-  );
-  const tailOptions =
-    tailParseLimit === renderOptions.parseLimit
-      ? renderOptions
-      : { ...renderOptions, parseLimit: tailParseLimit };
   let boundary = candidateBoundary;
   const stableMarkdown = input.slice(0, boundary);
   let streamingTail = input.slice(boundary);
@@ -145,6 +137,11 @@ export function toStreamingMarkdownDomParts(
   if (!streamingTail.trim()) {
     return [stableHtml, ""];
   }
+  const tailParseLimit = streamingTailParseLimit(renderOptions.parseLimit, streamingTail.length);
+  const tailOptions =
+    tailParseLimit === renderOptions.parseLimit
+      ? renderOptions
+      : { ...renderOptions, parseLimit: tailParseLimit };
   const tailHtml = renderSanitizedMarkdown(
     tailRepairStart === null
       ? streamingTail

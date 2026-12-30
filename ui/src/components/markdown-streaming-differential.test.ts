@@ -120,6 +120,7 @@ describe("incremental parser work", () => {
     ["heading", "# Summary", "h1"],
     ["quote", "> Summary", "blockquote"],
     ["fence", "```\nSummary\n```", "pre"],
+    ["long fence", "````\nSummary\n````", "pre"],
   ])("resumes formatting at a %s that closes an oversized list", (name, block, selector) => {
     const list = `- ${"unfinished item ".repeat(50)}\n`.repeat(60);
     const key = `oversized-list-${name}`;
