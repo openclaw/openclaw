@@ -213,7 +213,6 @@ export async function patchSessionEntryInWorker(params: {
             const reservation = {
               ...params.database,
               admissionScope: params.chatKeys ? { chatKeys: params.chatKeys } : undefined,
-              sessionOperation: true,
             };
             const snapshot = await runOpenClawAgentWorkerWrite(reservation, async () => {
               const generation = execution.capturePreparedGenerationClaim();

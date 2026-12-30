@@ -61,7 +61,6 @@ type AdmissionFailureSource = "authority" | "domain" | "protocol";
 export type SqliteWorkerOperationAdmission = SqliteWorkerNativeSettlementOwner & {
   readonly port: MessagePort;
   requestClass?: string;
-  onPostgresWait?: (pending: () => number | undefined) => void;
   readonly attachment?: { value: unknown };
   readonly failure: unknown;
   readonly failureSource: AdmissionFailureSource | undefined;
@@ -187,25 +186,6 @@ function createOperationAdmission(
     const metric = isRecord(wire) ? wire : undefined;
     samplePayload = recordWorkerAuthorityMessage(metric, admission.requestClass, samplePayload);
     started = true;
-    if (metric?.kind === "postgres-wait") {
-      const { control, observed } = metric;
-      if (
-        currentCallbacks &&
-        control instanceof Int32Array &&
-        control.length > 2 &&
-        typeof observed === "number"
-      ) {
-        const pid = Atomics.load(control, 2);
-        if (pid > 0) {
-          admission.onPostgresWait?.(() =>
-            Atomics.load(control, 0) === observed && Atomics.load(control, 2) === pid
-              ? pid
-              : undefined,
-          );
-        }
-      }
-      return;
-    }
     if (metric?.kind === "sqlite-database-admissions") {
       const received = databaseReplies.receive(
         metric,

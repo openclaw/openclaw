@@ -534,10 +534,6 @@ function createWriter(
             : {}),
         });
       }
-      if (postgresWriter !== undefined) {
-        captured.admission.onPostgresWait =
-          agentDatabaseWriteAdmissionState.writer.getStore()?.onPostgresWait;
-      }
       captured.admission.observeRequests(observeNative);
       return captured;
     };

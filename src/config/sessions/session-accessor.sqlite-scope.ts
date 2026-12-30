@@ -210,7 +210,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
   let completedAt = startedAt;
   let outcome: "ok" | "error" = "ok";
   const reservation = chatKeys
-    ? { ...databaseOptions, admissionScope: { chatKeys }, sessionOperation: true }
+    ? { ...databaseOptions, admissionScope: { chatKeys } }
     : databaseOptions;
   const admitted = () => {
     assertAgentSessionWriteAdmission(databaseOptions, scope.agentId);

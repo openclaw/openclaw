@@ -46,7 +46,7 @@ export function createPostgresBridge(params: PostgresBridgeParameters): Postgres
     throw createPostgresPoolUnavailableError(nextStep);
   }
   const { port1, port2 } = new MessageChannel();
-  const connectionSignal = new SharedArrayBuffer(12);
+  const connectionSignal = new SharedArrayBuffer(8);
   const control = new Int32Array(connectionSignal);
   try {
     port.postMessage(

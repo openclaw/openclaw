@@ -14,10 +14,7 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import { captureSessionPendingInputWorkerCustody as capture } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker as withWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
-import {
-  withSessionEntriesFromStoresInWorker as readEntries,
-  readSessionEntryInWorker,
-} from "../../config/sessions/session-entry-read-runtime.js";
+import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
 import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
@@ -34,7 +31,6 @@ import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { captureSqliteDatabaseAdmissions } from "../../infra/sqlite-database-admission.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import * as cpu from "../../infra/worker-cpu.js";
-import * as sizing from "../../infra/worker-pool-sizing.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -162,19 +158,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const check = () => c.assertCurrent();
     return { reader: c.reader, claim: c, check, [Symbol.asyncDispose]: () => c.release() };
   }
-  async function reserve(
-    target = chat(),
-    postgresWriter?: number,
-    key = target.scope.sessionKey,
-    sessionOperation = false,
-  ) {
+  async function reserve(target = chat(), postgresWriter?: number, key = target.scope.sessionKey) {
     const entered = Promise.withResolvers<number>();
     const { promise: released, resolve: free } = Promise.withResolvers<void>();
-    const options = {
-      ...dbFor(target),
-      admissionScope: { chatKeys: [key], postgresWriter },
-      sessionOperation,
-    };
+    const options = { ...dbFor(target), admissionScope: { chatKeys: [key], postgresWriter } };
     const start = () => {
       entered.resolve(state.writer.getStore()!.index);
       return released;
@@ -315,42 +302,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(request.responses[0]?.[0]).toBe(true);
     expect((await exact(a))?.label).toBe(label);
     expect(scopes).toEqual(["session-entry"]);
-  });
-  it.each(["saves", "reads"])(
-    "keeps routine concurrent %s on two store writers on two cores",
-    async (mode) => {
-      using budget = vi.spyOn(sizing, "resolveWorkerComputeLimit");
-      budget.mockReturnValue(1);
-      const chats = Array.from({ length: 8 }, () => chat(undefined, "burst"));
-      await closeOpenClawAgentDatabaseByPathAsync(chats[0]!.scope.storePath, "burst");
-      using opens = vi.spyOn(SqliteWorkerBroker.prototype, "open");
-      if (mode === "reads") {
-        const rows = await Promise.all(chats.map(({ scope }) => readSessionEntryInWorker(scope)));
-        expect(rows.map((row) => row?.sessionId)).toEqual(
-          chats.map(({ scope }) => scope.sessionId),
-        );
-      } else {
-        const saved = await Promise.all(chats.map((target) => send(target, "save")));
-        expect(await Promise.all(chats.map(ids))).toEqual(saved.map((id) => [id]));
-      }
-      const writers = new Set(opens.mock.calls.flatMap((call) => call[3]?.postgresWriter ?? []));
-      expect(writers.size).toBe(2);
-    },
-  );
-  it("does not open a third writer for identity preparation during busy saves", async () => {
-    using budget = vi.spyOn(sizing, "resolveWorkerComputeLimit");
-    budget.mockReturnValue(1);
-    const target = chat(undefined, "preparing");
-    await closeOpenClawAgentDatabaseByPathAsync(target.scope.storePath, target.scope.agentId);
-    using a = await reserve(chat(), undefined, undefined, true),
-      b = await reserve(chat(), undefined, undefined, true);
-    using opens = vi.spyOn(SqliteWorkerBroker.prototype, "open");
-    const pendingIdentity = track(prepareIdentity(dbFor(target), checkCurrent));
-    await poll(() => state.waiting.length + opens.mock.calls.length).toBeGreaterThan(0);
-    a.release();
-    expect(await pendingIdentity).toBeDefined();
-    expect(opens.mock.calls.flatMap((call) => call[3]?.postgresWriter ?? [])).toEqual([a.index]);
-    expect(a.index).not.toBe(b.index);
   });
   it("opens only the selected writer for a cold agent", async () => {
     const { scope } = chat(undefined, "cold");
@@ -618,64 +569,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       });
     },
   );
-  it.each(["release", "transaction wait"])(
-    "keeps the third writer idle during table waits before %s",
-    async (next) => {
-      using budget = vi.spyOn(sizing, "resolveWorkerComputeLimit");
-      budget.mockReturnValue(1);
-      const [a, b] = pair();
-      const target = chat(undefined, "relation-probe");
-      const transition = next === "transaction wait";
-      if (!transition) {
-        await Promise.all([send(a, "seed"), send(b, "seed")]);
-      }
-      const blocked = await hold(...(transition ? [a, b] : []));
-      await gate!.query("SAVEPOINT rows_held");
-      const mode = transition ? "EXCLUSIVE" : "SHARE";
-      await gate!.query(`LOCK TABLE ${a.schema}.session_windows IN ${mode} MODE`);
-      const writes = [send(a, "A"), send(b, "B")];
-      await poll(blocked).toBe(2);
-      await poll(() => state.stalls.size).toBe(2);
-      const {
-        rows: [owner],
-      } = await gate!.query<{ pid: number }>("select pg_backend_pid() as pid");
-      const waiters = async (event: string) =>
-        (
-          await client.query(
-            "SELECT pid, query_start::text FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND wait_event=$2 ORDER BY pid",
-            [owner!.pid, event],
-          )
-        ).rows;
-      const queries = await waiters("relation");
-      expect(queries).toHaveLength(2);
-      using check = vi.spyOn(
-        await import("../../infra/postgres-sync/transaction-waits.js"),
-        "confirmTransactionWaits",
-      );
-      using opens = vi.spyOn(SqliteWorkerBroker.prototype, "open");
-      const prepared = track(prepareIdentity(dbFor(target), checkCurrent));
-      await poll(() => state.waiting.length + opens.mock.calls.length).toBeGreaterThan(0);
-      await poll(() => check.mock.settledResults[0]).toEqual({ type: "fulfilled", value: false });
-      await poll(() => state.checkingLocks).toBe(false);
-      expect(await waiters("relation")).toEqual(queries);
-      expect(await blocked()).toBe(2);
-      expect(state.waiting).toHaveLength(1);
-      expect(opens.mock.calls.flatMap((call) => call[3]?.postgresWriter ?? [])).toEqual([]);
-      if (transition) {
-        await gate!.query("ROLLBACK TO SAVEPOINT rows_held");
-        await poll(() => waiters("transactionid")).toEqual(queries);
-        await poll(() => check.mock.settledResults).toContainEqual({
-          type: "fulfilled",
-          value: true,
-        });
-        expect(await inTime(prepared)).not.toBe("blocked");
-        expect(await blocked()).toBe(2);
-      }
-      await gate!.query("ROLLBACK");
-      await Promise.all(writes);
-      expect(await prepared).toBeDefined();
-    },
-  );
   it("replies to Stop and saves C as killed while A and B are blocked", async () => {
     const runId = randomUUID();
     const [a, b, c] = [...pair(), chat({ runId })] as const;
@@ -691,10 +584,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     try {
       await poll(blocked).toBe(2);
       const blockedAtStop = await blocked();
-      using check = vi.spyOn(
-        await import("../../infra/postgres-sync/transaction-waits.js"),
-        "confirmTransactionWaits",
-      );
       const row = { status: "killed", run: runId };
       const request = { sessionKey, runId };
       const admin = { connect: { scopes: ["operator.admin"] } };
@@ -709,7 +598,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         const saved = await client.query(sql, [sessionId]);
         return { blockedAtStop, replied, row: saved.rows[0], blocked: await blocked() };
       }).toEqual({ blockedAtStop: 2, replied: true, row, blocked: 2 });
-      expect(check.mock.settledResults).toContainEqual({ type: "fulfilled", value: true });
     } finally {
       await gate?.query("ROLLBACK");
       await subs.agentUnsub();

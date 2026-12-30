@@ -258,18 +258,12 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     generatedName = result.rows[0]?.generated_name ?? null;
     backendPid = result.rows[0]?.backend_pid;
     schema = namespace;
-    if (control.length > 2) {
-      Atomics.store(control, 2, result.rows[0]?.backend_pid ?? 0);
-    }
     store = identity.family;
   }
 
   async function connect(namespace: string) {
     if (client) {
       await client.end().catch(() => {});
-    }
-    if (control.length > 2) {
-      Atomics.store(control, 2, 0);
     }
     connectionError = undefined;
     backendPid = undefined;
