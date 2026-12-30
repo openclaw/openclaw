@@ -24,6 +24,7 @@ const {
   compactions,
   send,
   until,
+  settled,
   start,
   useSharedGateway,
   expectReusedPrefix,
@@ -208,6 +209,50 @@ it("has the previous model save notes and summarize a chat the new one has no ro
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+function replacePlainKey(provider: string) {
+  const config = getRuntimeConfig();
+  onTestFinished(() => setRuntimeConfigSnapshot(config));
+  const providers = config.models!.providers!;
+  setRuntimeConfigSnapshot({
+    ...config,
+    models: {
+      ...config.models,
+      providers: {
+        ...providers,
+        [provider]: { ...providers[provider]!, apiKey: "key-replaced" },
+      },
+    },
+  });
+}
+
+it.each(["same", "replaced"])(
+  "saves the notes a ready summary still owes only with the key that served the chat (%s)",
+  async (plainKey) => {
+    fx.contextWindow = 400_000;
+    fx.otherWindow = 300_000;
+    fx.summaries = "write";
+    fx.notes = "fail";
+    await start("memory");
+    const key = `agent:main:switch-owed-notes-${plainKey}`;
+    await fillTasks(key, 310_000);
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    await until(() => expect(requests).toContain("notes"));
+    await settled();
+    if (plainKey === "replaced") {
+      replacePlainKey(stored(key)!.modelProvider!);
+    }
+    fx.notes = "write";
+    requests.length = 0;
+    await switchModel(key);
+
+    await send(key, "Asked on the new model", 20_000);
+    expect(requests).toEqual(plainKey === "same" ? ["notes", "answer"] : ["answer"]);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
+  },
+  180_000,
+);
+
 it.each(["known", "unknown", "added later", "plain key replaced"])(
   "asks the previous provider for a summary only on the account that served the chat (%s)",
   async (account) => {
@@ -228,21 +273,9 @@ it.each(["known", "unknown", "added later", "plain key replaced"])(
         });
       }
     };
-    const config = getRuntimeConfig();
     if (account === "plain key replaced") {
       await fillTasks(key, 300_000);
-      onTestFinished(() => setRuntimeConfigSnapshot(config));
-      const providers = config.models!.providers!;
-      setRuntimeConfigSnapshot({
-        ...config,
-        models: {
-          ...config.models,
-          providers: {
-            ...providers,
-            [provider]: { ...providers[provider]!, apiKey: "key-replaced" },
-          },
-        },
-      });
+      replacePlainKey(provider);
     } else if (account === "added later") {
       await fillTasks(key, 300_000);
       saveAccounts();
