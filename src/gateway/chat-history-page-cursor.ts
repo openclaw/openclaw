@@ -10,6 +10,7 @@ import { readChatHistoryMessageId } from "./session-history-tail.js";
 const PREFIX = "history-page:";
 const MAX_CURSOR_CHARS = 4096;
 const cursorSchema = z.object({
+  historical: z.literal(true).optional(),
   sessionId: z.string().min(1).max(1024),
   source: z.string().min(1).max(128),
   messageId: z.string().min(1).max(1024),
@@ -82,6 +83,7 @@ export function resolveChatHistoryPageCursors(
     encodeChatHistoryPageCursor({
       sessionId: anchor.sessionId,
       source: anchor.source,
+      ...(anchor.historical ? { historical: true } : {}),
       messageId,
       direction,
     });
