@@ -114,7 +114,8 @@ const ACP_TOOL_NARRATION =
 // ("NO_REPLY{% endraw %}"). Read that line as the plain token; core rules do the rest.
 const LIQUID_ENDRAW = "{% ENDRAW %}";
 const TAGGED_SILENT_LINE = /^(\s*NO_REPLY)[ \t]*\{% endraw %\}(?=[ \t]*(?:\n|$))/iu;
-const HEARTBEAT_ACK_ONLY = /^[*`~_]*HEARTBEAT_OK[*`~_]*$/u;
+const HEARTBEAT_EDGE_ACKS =
+  /^(?:[*`~_]*HEARTBEAT_OK[*`~_]*\s*)+|(?:\s*[*`~_]*HEARTBEAT_OK[*`~_]*)+$/gu;
 const plainSilentLine = (text: string) => text.replace(TAGGED_SILENT_LINE, "$1");
 function mayBecomeAcpSilentText(text: string): boolean {
   const candidate = plainSilentLine(text).trimStart().toUpperCase();
@@ -705,11 +706,15 @@ export async function runAcpHarnessAttempt(params: {
   let requestTextStart = 0;
   let antigravity = false;
   let replyLengthAtDenial: number | undefined;
+  let fallbackLengthAtDenial: number | undefined;
   const presentedText = (value: string) => {
     const visible = sanitizeAssistantVisibleText(
       antigravity ? stripAgyCompletionMarker(value) : value,
-    ).trim();
-    return HEARTBEAT_ACK_ONLY.test(visible) || isSilentReplyText(visible) ? "" : visible;
+    )
+      .trim()
+      .replace(HEARTBEAT_EDGE_ACKS, "")
+      .trim();
+    return isSilentReplyText(visible) ? "" : visible;
   };
   const joinedText = () => {
     if (!text) {
@@ -723,6 +728,7 @@ export async function runAcpHarnessAttempt(params: {
   };
   const noteDenial = () => {
     replyLengthAtDenial = joinedText().length;
+    fallbackLengthAtDenial = undefined;
   };
   const readGenerationFailure = (joined: string, streaming = false) => {
     if (!segmentText.trimStart().startsWith("⚠")) {
@@ -1978,7 +1984,10 @@ export async function runAcpHarnessAttempt(params: {
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
                 if (text.trim()) {
-                  preToolFallbackText = text;
+                  if (replyLengthAtDenial === undefined || presentedText(text)) {
+                    preToolFallbackText = text;
+                    fallbackLengthAtDenial = replyLengthAtDenial;
+                  }
                   text = "";
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
@@ -2198,7 +2207,7 @@ export async function runAcpHarnessAttempt(params: {
         text = preToolFallbackText;
         pendingNewAssistantStream = false;
         if (replyLengthAtDenial !== undefined) {
-          replyLengthAtDenial = text.length;
+          replyLengthAtDenial = fallbackLengthAtDenial ?? text.length;
         }
       }
       if (antigravity) {

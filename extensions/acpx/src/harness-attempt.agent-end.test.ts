@@ -2779,6 +2779,28 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         reply: "All clear.",
       },
       { name: "answers and calls a tool", after: ["Done.", ""], reply: "Done." },
+      {
+        name: "acknowledges a heartbeat twice",
+        after: ["HEARTBEAT_OK\nHEARTBEAT_OK"],
+        noted: true,
+      },
+      {
+        name: "acknowledges a heartbeat in the same reply",
+        after: [{ text: "\n\nHEARTBEAT_OK", messageId: "after" }],
+        noTool: true,
+        noted: true,
+        reply: "Checking.\n\nHEARTBEAT_OK",
+      },
+      {
+        name: "answers, calls a tool and only thinks",
+        after: ["Done.", "", "<think>Review.</think>"],
+        reply: "Done.",
+      },
+      {
+        name: "answers, then thinks between two tools",
+        after: ["Done.", "", "<think>Review.</think>", "", "<think>Again.</think>"],
+        reply: "Done.",
+      },
       { name: "replies by message tool", after: [], sent: true },
       { name: "only uses the message tool", before: "", after: [], sent: true, reply: "" },
       { name: "says nothing", before: "", after: [], fails: true },
