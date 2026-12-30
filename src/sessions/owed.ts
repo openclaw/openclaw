@@ -202,10 +202,10 @@ export async function withhold(
   item: Owed,
   cause: SessionPendingInputEndCause,
   disposition: "cancelled" | "interrupted" = "cancelled",
-): Promise<void> {
+): Promise<boolean> {
   const opened = await openOwed(item);
   if (!opened) {
-    return;
+    return false;
   }
   try {
     await closeQueued(opened, cause, disposition);
@@ -216,6 +216,7 @@ export async function withhold(
     const { agentId, sessionKey } = item.to;
     emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
   }
+  return Boolean(opened.pending);
 }
 
 async function withUnusedInput(

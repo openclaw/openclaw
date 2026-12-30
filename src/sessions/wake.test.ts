@@ -85,9 +85,11 @@ beforeEach(() => {
     others.forEach((other) => rows.delete(other.id));
   });
   vi.spyOn(owedStore, "withhold").mockImplementation(async (item, cause) => {
-    if (rows.delete(item.id)) {
-      withheld.push([item.id, cause]);
+    if (!rows.delete(item.id)) {
+      return false;
     }
+    withheld.push([item.id, cause]);
+    return true;
   });
 });
 
@@ -750,10 +752,12 @@ test.each([
   if (delayed) {
     expect(rows.get("a")).toBe("a\nb");
     expect(rows.has("b")).toBe(false);
-    if (ending === "an admitted Stop after restart") {
+    const applied = ending === "an admitted Stop after restart";
+    if (applied) {
       stop.cancel();
     }
-    await stop.settle();
+    expect(await stop.settle()).toBe(applied);
+    expect(await stop.settle()).toBe(applied);
   }
   expect(Object.fromEntries(withheld)).toEqual(
     Object.fromEntries(ended.map((id) => [id, "user-stop"])),

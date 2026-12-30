@@ -424,6 +424,7 @@ export function captureExecRequestCancellation(
   const capturedSessions = initialSessions.filter(matching);
   let wakeSettlement: Promise<PromiseSettledResult<void>[]> | undefined;
   let cancelled = false;
+  let withdrewResult = false;
   return {
     owners: [...owners],
     requestRunIds: [...new Set([...owners].flatMap((owner) => Array.from(owner.turnRunIds)))],
@@ -464,7 +465,7 @@ export function captureExecRequestCancellation(
     async settle() {
       const stoppedOwners = new Set([...owners].filter((owner) => owner.signal.aborted));
       if (stoppedOwners.size === 0) {
-        return;
+        return false;
       }
       const belongsToStop = (session: ProcessSession) =>
         sessionOwners(session).some((owner) => stoppedOwners.has(owner));
@@ -499,10 +500,9 @@ export function captureExecRequestCancellation(
       }
       // Last, because a command that is still finishing can add its result until here.
       if (cancelled) {
-        throwIfSettledRejected(
-          await Promise.allSettled(withholdWaitingResults(stoppedOwners)),
-          "Could not cancel waiting command results",
-        );
+        const results = await Promise.allSettled(withholdWaitingResults(stoppedOwners));
+        withdrewResult ||= results.some((row) => row.status === "fulfilled" && row.value === true);
+        throwIfSettledRejected(results, "Could not cancel waiting command results");
       }
       if (wakeSettlement) {
         throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
@@ -519,6 +519,7 @@ export function captureExecRequestCancellation(
           "Request stopped, but command cleanup could not be confirmed. Inspect its retained process output before retrying.",
         );
       }
+      return withdrewResult;
     },
   };
 }
