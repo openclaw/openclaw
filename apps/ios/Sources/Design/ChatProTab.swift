@@ -878,7 +878,7 @@ struct ChatProTab: View {
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
                 isComposerEnabled: self.gatewayConnected || self.canQueueOffline,
-                isAttachmentInputEnabled: self.gatewayConnected || self.canQueueOffline,
+                allowsOfflineDraft: self.appModel.chatTranscriptCacheGatewayID != nil,
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,

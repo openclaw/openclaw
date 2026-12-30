@@ -96,6 +96,14 @@ function decodeDnsSdEscapes(value: string): string {
   return Buffer.concat(parts).toString("utf8");
 }
 
+function decodeDnsSdTxtEscapes(value: string): string {
+  return value.replace(
+    /\\\\\\\\|\\\\x([0-9a-f]{2})|\\(.)/gi,
+    (_match, hex: string | undefined, escaped: string | undefined) =>
+      hex !== undefined ? String.fromCharCode(Number.parseInt(hex, 16)) : (escaped ?? "\\"),
+  );
+}
+
 function parseDigSrv(stdout: string): { host: string; port: number } | null {
   const line = stdout
     .split("\n")
@@ -155,7 +163,10 @@ function parseTailscaleStatusIPv4s(stdout: string): string[] {
   return uniqueStrings(out);
 }
 
-function parseTxtTokens(tokens: string[]): Record<string, string> {
+function parseTxtTokens(
+  tokens: string[],
+  decodeValue?: (value: string) => string,
+): Record<string, string> {
   const txt: Record<string, string> = {};
   for (const token of tokens) {
     const idx = token.indexOf("=");
@@ -163,7 +174,8 @@ function parseTxtTokens(tokens: string[]): Record<string, string> {
       continue;
     }
     const key = token.slice(0, idx).trim();
-    const value = decodeDnsSdEscapes(token.slice(idx + 1).trim());
+    const rawValue = token.slice(idx + 1);
+    const value = decodeValue ? decodeValue(rawValue) : decodeDnsSdEscapes(rawValue.trim());
     if (!key) {
       continue;
     }
@@ -221,7 +233,8 @@ function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjour
   const decodedInstanceName = decodeDnsSdEscapes(instanceName);
   const beacon: GatewayBonjourBeacon = { instanceName: decodedInstanceName };
   let txt: Record<string, string> = {};
-  for (const raw of stdout.split("\n")) {
+  const lines = stdout.split("\n");
+  for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (!line) {
       continue;
@@ -235,18 +248,20 @@ function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjour
       if (match?.[2]) {
         beacon.port = parseTcpPort(match[2]) ?? undefined;
       }
-      continue;
-    }
-
-    if (line.startsWith("txt") || line.includes("txtvers=")) {
-      const tokens = line.split(/\s+/).filter(Boolean);
-      txt = parseTxtTokens(tokens);
+      if (match) {
+        const record = lines[index + 1];
+        const tokens =
+          record?.startsWith(" ") && !/^ [0-9]:[0-9]{2}:[0-9]{2}[.][0-9]{3} {2}/.test(record)
+            ? (record.match(/(?:\\.|[^ \r\n\\])+/g) ?? [])
+            : [];
+        txt = parseTxtTokens(tokens, decodeDnsSdTxtEscapes);
+      }
     }
   }
 
   beacon.txt = Object.keys(txt).length ? txt : undefined;
   if (txt.displayName) {
-    beacon.displayName = decodeDnsSdEscapes(txt.displayName);
+    beacon.displayName = txt.displayName;
   }
   if (txt.lanHost) {
     beacon.lanHost = txt.lanHost;
