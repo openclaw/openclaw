@@ -117,6 +117,7 @@ const retainedGatewayRunOwners = new PreparedModelRuntimeOwnerRetention(8);
 const publicationQueue = new PreparedModelRuntimePublicationQueue();
 let refreshRequestEpoch = 0;
 let refreshCancellation = new AbortController();
+let profileLifetime = new AbortController();
 let pendingModelRuntimeReplacement: PreparedModelRuntimeReplacement | undefined;
 const modelRuntimeDrain = createPreparedModelRuntimePluginDrain(
   () => {
@@ -163,6 +164,7 @@ function captureModelRuntimeLifetime(): () => void {
   const assertCurrent = capturePreparedModelRuntimeLifetime();
   if (!releaseProcessLifetime) {
     refreshCancellation = new AbortController();
+    profileLifetime = new AbortController();
     releaseProcessLifetime = registerPreparedModelRuntimeClose(closeModelRuntime);
   }
   return assertCurrent;
@@ -174,7 +176,9 @@ export function cancelPreparedModelRuntimeRefresh(): void {
   }
   captureModelRuntimeLifetime();
   refreshRequestEpoch += 1;
-  refreshCancellation.abort(new Error("prepared model runtime acquisition stopped for shutdown"));
+  const error = new Error("prepared model runtime acquisition stopped for shutdown");
+  refreshCancellation.abort(error);
+  profileLifetime.abort(error);
 }
 
 async function closeModelRuntime(error: Error): Promise<void> {
@@ -192,6 +196,7 @@ async function closeModelRuntime(error: Error): Promise<void> {
   setPreparedModelRuntimeGatewayLifecycleActive(false);
   replyDispatchPublication.clear();
   refreshCancellation.abort(error);
+  profileLifetime.abort(error);
   const results = await Promise.allSettled([
     publicationQueue.settle(),
     ...agentBuildCompletions.values(),
@@ -533,9 +538,6 @@ export function refreshPreparedModelRuntimeSnapshots(
           replacement,
           background,
           owners: () => owners.values(),
-          // A config-only advance can invalidate deferred admission while this
-          // replacement still owns grace and ready siblings. The build and final
-          // commit must continue to check the original config and secrets revision.
           isCurrent: () =>
             pendingModelRuntimeReplacement === replacement &&
             requestEpoch === refreshRequestEpoch &&
@@ -752,6 +754,9 @@ function commitAuthPublication(
   transaction: PreparedModelRuntimeAuthTransaction,
   publishStartup?: () => void,
 ): void {
+  if (profileLifetime.signal.aborted) {
+    return;
+  }
   const replacement = getBlockingReplacement();
   if (replacement) {
     authPublication.adoptTransaction(transaction, replacement.gateId);
@@ -779,6 +784,7 @@ async function drainPendingAuthMutations(
   pluginMetadataSnapshot?: PreparedModelRuntimeRefreshOptions["pluginMetadataSnapshot"],
   completing?: PreparedModelRuntimeReplacement,
 ): Promise<void> {
+  const acquisitionSignal = profileLifetime.signal;
   await authPublication.drain({
     holdUntilCommit: completing?.deferredAgentIds,
     deferredAgentIds: () =>
@@ -795,6 +801,8 @@ async function drainPendingAuthMutations(
       await publishPreparedModelRuntimeOwnerBatch({
         ownersToPublish,
         isBuildCurrent,
+        acquisitionSignal,
+        isPublicationCurrent: () => !acquisitionSignal.aborted,
         owners,
         agentBuildCompletions,
         buildTimeoutMs: modelRuntimeBuildTimeoutMs,
@@ -803,6 +811,7 @@ async function drainPendingAuthMutations(
         selectPluginGeneration: reuseGenerations ? (owner) => owner.pluginGeneration : undefined,
       }),
     publishOwners: (publishedOwners) => {
+      acquisitionSignal.throwIfAborted();
       replyDispatchPublication.replace(publishedOwners);
       if (!getBlockingReplacement()) {
         PreparedModelRuntimeStartup.updateRemaining(

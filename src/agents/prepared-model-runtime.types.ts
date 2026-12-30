@@ -199,8 +199,6 @@ export type PreparedModelRuntimeRefreshOptions = {
   onBuildStats?: (stats: PreparedModelRuntimeBuildStats) => void;
   allowGatewaySubagentBinding?: boolean;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
-  // The replacement can still own ready siblings after a config-only reload
-  // obsoletes the original batch. Shutdown must still stop all publication.
   isStartupCurrent?: () => boolean;
   isPublicationCurrent?: () => boolean;
   joinSupersedingPublication?: boolean;

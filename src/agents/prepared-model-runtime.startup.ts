@@ -57,8 +57,6 @@ export class PreparedModelRuntimeStartup {
     if (current && event !== "stage" && this.host.replacement.degraded) {
       this.host.publish(ready);
       if (event === "rejected") {
-        // The failed commit won't schedule discovery. Include independent profiles
-        // settled by its final drain, but not generations already handled by a prior drain.
         const retained = ready.filter(
           (owner) =>
             this.#published.get(owner) === owner.generation || uncommittedProfiles?.has(owner),
@@ -73,8 +71,6 @@ export class PreparedModelRuntimeStartup {
   static updateRemaining(owners: Iterable<PreparedModelRuntimeOwner>, settling: boolean): void {
     const status = getPreparedModelRuntimeStartupStatus();
     if (status && (status.degraded || status.pendingAgents.length > 0)) {
-      // Independent profiles can recover while a degraded replacement is pending.
-      // Update its roster without prematurely clearing the degradation.
       PreparedModelRuntimeStartup.record(owners, status, settling);
     }
   }

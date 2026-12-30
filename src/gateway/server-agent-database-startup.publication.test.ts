@@ -728,12 +728,16 @@ it.for([
   "fails",
   "fails with a pre-grace profile",
   "reloads during pre-grace profile replay",
+  "shuts down during pre-grace profile replay",
+  "shuts down during post-grace profile replay",
   "fails with another pending agent",
 ] as const)(
   "settles an independent profile when deferred admission %s",
   async (outcome, { signal }) => {
     const reload = outcome === "reloads during pre-grace profile replay";
-    const beforeGrace = reload || outcome === "fails with a pre-grace profile";
+    const cancelAdopted = outcome === "shuts down during pre-grace profile replay";
+    const shutdown = cancelAdopted || outcome === "shuts down during post-grace profile replay";
+    const beforeGrace = reload || cancelAdopted || outcome === "fails with a pre-grace profile";
     const partial = outcome === "fails with another pending agent";
     const reject = outcome !== "commits";
     const deferred = reject && !partial ? "second" : "first";
@@ -802,6 +806,18 @@ it.for([
             ),
             signal,
           );
+          if (shutdown) {
+            expect(snapshot("observer")).toBeUndefined();
+            republished = false;
+            const cancelled = expect(independent).rejects.toThrow(/shutdown|superseded/);
+            cancelPreparedModelRuntimeRefresh();
+            hold.resolve();
+            await Promise.all([writer, cancelled]);
+            await nextEventLoopTurn();
+            expect(snapshot("observer")).toBeUndefined();
+            expect(republished).toBe(false);
+            return;
+          }
           if (reload) {
             advanceConfig();
             try {
