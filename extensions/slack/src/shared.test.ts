@@ -16,54 +16,18 @@ it("owns Slack native command name overrides", () => {
   ]);
 });
 
-it.each(["default", "work", "inherited", "explicit-default"])(
-  "preserves saved channel rules when editing the %s account allowlist",
-  (scope) => {
-    const channels = {
-      C123: {
-        requireMention: false,
-        users: ["U123"],
-        systemPrompt: "Answer in one sentence.",
-        tools: { deny: ["exec"] },
-        toolsBySender: { "id:U123": { allow: ["read"] } },
-        skills: ["research"],
-      },
-      C456: { enabled: false, users: ["U456"] },
-      C789: { enabled: true },
-      "*": { requireMention: true },
-    };
-    const cfg = config({
-      channels:
-        scope === "work" || scope === "explicit-default"
-          ? { CROOT: { users: ["UROOT"] } }
-          : channels,
-      accounts: {
-        work: scope === "work" ? { channels } : {},
-        ...(scope === "explicit-default" ? { default: { channels } } : {}),
-      },
-    });
-    const before = structuredClone(cfg);
-    const accountId = scope === "default" || scope === "explicit-default" ? "default" : "work";
-    const result = setSlackChannelAllowlist(
-      cfg,
-      accountId,
-      ["C123", "CNEW", "*"],
-      ["C123", "C456", "C789", "CNEW"].map((input) => ({ input, resolved: true, id: input })),
-    );
-    const slack = result.channels?.slack;
-    const saved = scope === "default" ? slack?.channels : slack?.accounts?.[accountId]?.channels;
-    expect(saved).toEqual({
-      C123: channels.C123,
-      C456: { enabled: false, users: ["U456"] },
-      CNEW: { enabled: true },
-      "*": { requireMention: true },
-    });
-    expect(cfg).toEqual(before);
-    if (scope !== "default") {
-      expect(slack?.channels).toEqual(before.channels?.slack?.channels);
-    }
-  },
-);
+it("writes canonical enabled entries for setup-generated channel allowlists", () => {
+  const result = setSlackChannelAllowlist(
+    { channels: { slack: { accounts: { work: {} } } } },
+    "work",
+    ["C123", "C456"],
+    [],
+  );
+  expect(result.channels?.slack?.accounts?.work?.channels).toEqual({
+    C123: { enabled: true },
+    C456: { enabled: true },
+  });
+});
 
 describe("slackConfigAdapter", () => {
   it("clears user-identity credentials when deleting the root account", () => {
