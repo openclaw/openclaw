@@ -617,6 +617,28 @@ fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Resul
 }
 
 #[cfg(target_os = "linux")]
+fn backup_conflict(
+    roots: impl Iterator<Item = PathBuf> + Send + 'static,
+    mime: &str,
+    exclude: &[&str],
+) -> bool {
+    // Even a metadata lookup can stall on a linked mount. Only the
+    // startup thread may write. A late read cannot publish an offer.
+    let mime = mime.to_owned();
+    let exclude: Vec<_> = exclude.iter().map(|id| id.to_string()).collect();
+    let (send, receive) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new().spawn(move || {
+        let found = declared_backup(roots, &mime, |id| !exclude.iter().any(|skip| skip == id));
+        let _ = send.send(found);
+    });
+    worker.is_err()
+        || !matches!(
+            receive.recv_timeout(std::time::Duration::from_millis(500)),
+            Ok(Ok(false))
+        )
+}
+
+#[cfg(target_os = "linux")]
 fn declared_backup(
     roots: impl Iterator<Item = PathBuf>,
     mime: &str,
@@ -846,16 +868,15 @@ fn saved_registration(
         let other = |app: &AppInfo| app.id().as_deref().is_none_or(candidate);
         // A removable installation can lose its desktop file too. While
         // a saved router works, defer a new offer until its index clears.
-        let has_slot = |ids: &[String]| {
-            ids.iter()
-                .any(|id| candidate(id) && id.ends_with(".desktop") && !id.contains('/'))
-        };
-        has_slot(user_cache)
-            || application_directories()
-                .skip(1)
-                .any(|dir| cached_handlers(&dir, mime).is_some_and(|ids| has_slot(&ids)))
+        user_cache
+            .iter()
+            .any(|id| candidate(id) && id.ends_with(".desktop") && !id.contains('/'))
             || AppInfo::all_for_type(mime).iter().any(other)
-            || declared_backup(application_directories(), mime, candidate).unwrap_or(true)
+            || backup_conflict(
+                application_directories(),
+                mime,
+                &[generated, gio, bare.unwrap_or_default()],
+            )
     };
     let mut selected = None;
     let mut higher_default = false;
@@ -1135,16 +1156,19 @@ fn saved_registration(
     if query_failed
         && user_cache.is_empty()
         && (gio.is_empty() || gio == generated || Some(gio) == bare)
-        && declared_backup(application_directories(), mime, |id| {
-            id != generated
-                && (id != package || matches!(launcher, PackageLauncher::Other))
-                && !legacy_profile
-                    .as_ref()
-                    .is_some_and(|old| old.offline && old.id == id)
-        })
-        .unwrap_or(true)
     {
-        return Ok(Registration::Keep);
+        let legacy = legacy_profile
+            .as_ref()
+            .filter(|old| old.offline)
+            .map_or("", |old| old.id.as_str());
+        let stock = if matches!(launcher, PackageLauncher::Other) {
+            ""
+        } else {
+            package
+        };
+        if backup_conflict(application_directories(), mime, &[generated, stock, legacy]) {
+            return Ok(Registration::Keep);
+        }
     }
     if others.is_empty() || unindexed_package {
         return Ok(repair);
@@ -1930,6 +1954,24 @@ mod tests {
         entry.set_boolean("Desktop Entry", "Terminal", false);
         entry.set_string("Desktop Entry", "MimeType", &format!("{mime};"));
         entry
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stalled_backup_search_defers_the_offer_before_the_mount_returns() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let (release, ready) = channel();
+        let (finished, worker) = channel();
+        let roots = std::iter::once_with(move || {
+            let loaded = ready.recv_timeout(Duration::from_secs(5)).is_ok();
+            finished.send(loaded).unwrap();
+            PathBuf::new()
+        });
+        assert!(backup_conflict(roots, "x-scheme-handler/openclaw", &[]));
+        release.send(()).unwrap();
+        assert!(worker.recv_timeout(Duration::from_secs(5)).unwrap());
     }
 
     #[cfg(target_os = "linux")]
