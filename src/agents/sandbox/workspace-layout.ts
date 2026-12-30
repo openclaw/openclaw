@@ -153,6 +153,10 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
     if (params.shared) {
       const { config, agentWorkspaceDir } = params.shared;
       const collect = (settings: OpenClawConfig) => {
+        const defaultWorkspace = settings.agents?.defaults?.workspace?.trim();
+        if (defaultWorkspace) {
+          agentWorkspaces.add(resolveUserPath(defaultWorkspace).replaceAll("\0", ""));
+        }
         sandboxRoots.add(
           settings.agents?.defaults?.sandbox?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
         );

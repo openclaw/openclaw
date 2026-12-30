@@ -276,7 +276,7 @@ it("holds shared and private workspaces when a configured root is inside the sha
   }
 });
 
-it.each(["agent", "sandbox"] as const)(
+it.each(["agent", "sandbox", "default"] as const)(
   "keeps the Gateway's protected %s workspace in scope for independently configured shared runs",
   async (protectedKind) => {
     listed = false;
@@ -285,13 +285,19 @@ it.each(["agent", "sandbox"] as const)(
     const protectedDir = path.join(shared, "private");
     await fs.mkdir(protectedDir, { recursive: true });
     await fs.writeFile(path.join(protectedDir, "marker"), "private");
+    config.agents!.ownership = "explicit";
     config.agents!.entries = {
-      main: {},
+      main: { workspace: workspaceDir },
       private:
         protectedKind === "agent"
           ? { workspace: protectedDir }
-          : { sandbox: { scope: "session", workspaceRoot: protectedDir } },
+          : protectedKind === "sandbox"
+            ? { sandbox: { scope: "session", workspaceRoot: protectedDir } }
+            : { workspace: path.join(state.root, "other") },
     };
+    if (protectedKind === "default") {
+      config.agents!.defaults!.workspace = protectedDir;
+    }
     setRuntimeConfigSnapshot(config);
     const detail = /overlaps (?:an agent workspace|a sandbox workspace root)/u;
     const gateway = prepareSandboxRegistryClose();
@@ -299,6 +305,9 @@ it.each(["agent", "sandbox"] as const)(
       await expectSandboxWorkspaceRecovery(prepare(), detail);
       const alternate = structuredClone(config);
       delete alternate.agents!.entries!.private;
+      if (protectedKind === "default") {
+        alternate.agents!.defaults!.workspace = workspaceDir;
+      }
       const params = { config: alternate, sessionKey: "agent:main:private", workspaceDir };
       await expectSandboxWorkspaceRecovery(ensureSandboxWorkspaceForSession(params), detail);
       await expectSandboxWorkspaceRecovery(resolveSandboxContext(params), detail);
@@ -306,10 +315,14 @@ it.each(["agent", "sandbox"] as const)(
       const callerProtected = structuredClone(config);
       const restored = path.join(state.root, "restored");
       await fs.rename(protectedDir, restored);
-      config.agents!.entries!.private =
-        protectedKind === "agent"
-          ? { workspace: restored }
-          : { sandbox: { scope: "session", workspaceRoot: restored } };
+      if (protectedKind === "default") {
+        config.agents!.defaults!.workspace = restored;
+      } else {
+        config.agents!.entries!.private =
+          protectedKind === "agent"
+            ? { workspace: restored }
+            : { sandbox: { scope: "session", workspaceRoot: restored } };
+      }
       setRuntimeConfigSnapshot(config);
       await expectSandboxWorkspaceRecovery(
         ensureSandboxWorkspaceForSession({ ...params, config: callerProtected }),
@@ -713,6 +726,7 @@ it.each(["prefix", "engine"] as const)(
   "keeps the Gateway's unregistered shared runtime in scope for SDK calls with a different %s",
   async (selection) => {
     const sharedBackend = selection === "engine" ? "podman" : "docker";
+    config.agents!.ownership = "explicit";
     config.agents!.entries = {
       main: {},
       shared: { sandbox: { scope: "shared", backend: sharedBackend } },
@@ -754,19 +768,26 @@ it.each(["prefix", "engine"] as const)(
       expect(running).toBe(true);
       if (selection === "prefix") {
         config.agents!.defaults!.sandbox!.mode = "off";
-        for (const entries of [config.agents!.entries, {}]) {
-          config.agents!.entries = entries;
-          setRuntimeConfigSnapshot(config);
-          await expectSandboxWorkspaceRecovery(
-            ensureSandboxWorkspaceForSession({
-              config: alternate,
-              sessionKey: "agent:main:private",
-              workspaceDir,
-            }),
-            detail,
-          );
-        }
+      } else {
+        config.agents!.defaults!.sandbox!.backend = "podman";
+        config.agents!.defaults!.sandbox!.scope = "shared";
+        config.agents!.entries = {
+          main: { sandbox: { backend: "docker", scope: "session" } },
+          shared: { sandbox: { backend: "docker", scope: "session" } },
+        };
       }
+      setRuntimeConfigSnapshot(config);
+      if (selection === "engine") {
+        await expectSandboxWorkspaceRecovery(prepare(), detail);
+      }
+      await expectSandboxWorkspaceRecovery(
+        ensureSandboxWorkspaceForSession({
+          config: alternate,
+          sessionKey: "agent:main:private",
+          workspaceDir,
+        }),
+        detail,
+      );
       listed = false;
       listedOnPodman = false;
       await expect(
@@ -839,6 +860,35 @@ it("checks shared names only on the engines selected by each configuration", asy
   } finally {
     await gateway.drain();
   }
+});
+
+it("ignores the implicit Docker default when every Gateway agent selects Podman", async () => {
+  const defaults = config.agents!.defaults!.sandbox!;
+  delete defaults.backend;
+  defaults.mode = "off";
+  config.agents!.entries = {
+    main: { sandbox: { mode: "all", backend: "podman", scope: "shared" } },
+  };
+  setRuntimeConfigSnapshot(config);
+  const alternate = structuredClone(config);
+  alternate.agents!.defaults!.sandbox!.mode = "all";
+  alternate.agents!.defaults!.sandbox!.docker!.containerPrefix = "alternate-";
+  alternate.agents!.entries!.main!.sandbox = { scope: "session" };
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "podman") {
+      return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
+    }
+    return original(engine, args, options);
+  });
+  await expect(
+    ensureSandboxWorkspaceForSession({
+      config: alternate,
+      sessionKey: "agent:main:private",
+      workspaceDir,
+    }),
+  ).resolves.toBeDefined();
+  expect(running).toBe(true);
 });
 
 it("checks the configured Podman shared name, including its engine suffix", async () => {

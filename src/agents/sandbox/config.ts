@@ -315,28 +315,27 @@ export function resolveSandboxWorkspaceAdmissionConfig(
     matchRequested = false,
   ) => {
     const defaults = config.agents?.defaults?.sandbox;
-    withAgentRosterFactsBatch(config, () => {
-      const agentIds = listAgentIds(config);
-      if (
-        matchRequested &&
-        !agentIds.length &&
-        (requested === "docker" || requested === "podman") &&
-        resolveSandboxBackendId({ globalBackend: defaults?.backend }) === requested
-      ) {
-        selected.add(requested);
+    const select = (sandbox?: AgentSandboxConfig) => {
+      const selection = resolveSandboxSelection(defaults, sandbox);
+      const shared = selection.mode !== "off" && selection.scope === "shared";
+      if (shared || matchRequested) {
+        const backend = resolveSandboxBackendId({
+          agentBackend: sandbox?.backend,
+          globalBackend: defaults?.backend,
+        });
+        if ((backend === "docker" || backend === "podman") && (shared || backend === requested)) {
+          selected.add(backend);
+        }
       }
-      for (const agentId of agentIds) {
+    };
+    if (defaults?.backend || (defaults?.mode && defaults.mode !== "off")) {
+      select();
+    }
+    withAgentRosterFactsBatch(config, () => {
+      for (const agentId of listAgentIds(config)) {
         const sandbox = readAgentConfigEntry(config, agentId)?.sandbox;
-        const selection = resolveSandboxSelection(defaults, sandbox);
-        const shared = selection.mode !== "off" && selection.scope === "shared";
-        if (shared || matchRequested) {
-          const backend = resolveSandboxBackendId({
-            agentBackend: sandbox?.backend,
-            globalBackend: defaults?.backend,
-          });
-          if ((backend === "docker" || backend === "podman") && (shared || backend === requested)) {
-            selected.add(backend);
-          }
+        if (sandbox || matchRequested) {
+          select(sandbox);
         }
       }
     });

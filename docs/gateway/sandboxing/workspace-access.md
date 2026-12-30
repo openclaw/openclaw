@@ -52,8 +52,9 @@ the previous sandboxes. Give the new directory the same owner and group as the s
 prepare the directory before upgrading, including any custom permissions needed for shared files.
 
 The Gateway checks the engine serving the request, Docker and Podman engines configured for shared
-sandboxes, and the recorded original engines of previous shared sandboxes. The first sandboxed reply
-can wait for this check, even if it needs no tools or uses a remote backend that prepares files on
+sandboxes, and the recorded original engines of previous shared sandboxes. Shared sandbox defaults
+also apply to the built-in system agent, even when every listed agent overrides them. The first
+sandboxed reply can wait for this check, even if it needs no tools or uses a remote backend that prepares files on
 the Gateway. The Gateway waits for active work in previous shared sandboxes, then stops them, including
 shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace files stay in place.
 For Podman, select the original connection before the Gateway can stop a sandbox or disable
@@ -83,8 +84,8 @@ recreating it.
 
 If several Gateways share an engine, give each one distinct Docker and browser container prefixes
 and nonoverlapping workspace roots. Retire any unregistered shared sandboxes through their original
-engine before changing engines or prefixes, switching the last shared agent on that engine to a
-private scope, or removing the last registration for an earlier engine. If you already made one of
+engine before changing engines or prefixes, removing the last shared sandbox configuration on that
+engine, or removing the last registration for an earlier engine. If you already made one of
 these changes, retire those sandboxes before upgrading. Stop the Gateway before restoring old
 containers or changing the selected engine connection. Restore containers with their original
 identities, names, and labels. Before restarting, retire any restored previous shared runtime whose
@@ -99,7 +100,8 @@ runtime still missing there, confirm the graph-root path from
 `podman info --format '{{.Store.GraphRoot}}'` with `--original-podman-store <path>` on the named
 recovery command. If the runtime is present, restart the Gateway to stop and retain it. If the connection
 changed, follow the [Podman connection recovery steps](/gateway/sandboxing/podman-backend#changing-connections-and-upgrading-existing-sandboxes).
-Use separate, nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an
+Use separate, nonoverlapping directories for managed sandboxes and agent workspaces, including
+`agents.defaults.workspace` when individual agents use other directories. Files inside an
 agent workspace are visible to sandboxes with `ro` or `rw` access
 to that workspace, including any sandbox directories you put there. A generated workspace
 directory must be a real directory.

@@ -606,8 +606,9 @@ Each `SessionTranscriptMessageEntry` contains:
     retry.
 
     These calls check the Gateway's configured shared sandbox engines and protected
-    workspace paths, together with any additional settings in `config`. Each engine
-    is checked for the container and browser names from the settings that selected it.
+    workspace paths, including the defaults, together with any additional settings in
+    `config`. Each engine is checked for the container and browser names from the settings
+    that selected it.
     The Gateway's names also apply when its settings use the requested engine, even if
     sandboxing is off, and to engines recorded for previous shared runtimes.
     If different container or browser prefixes would interrupt
