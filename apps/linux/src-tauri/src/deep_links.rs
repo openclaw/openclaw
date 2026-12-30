@@ -527,8 +527,8 @@ fn update_cached_handler(
         );
     }
     if let Some(index) = position {
-        // A first user index replaces generic XDG's directory scan. Retain
-        // its verified local choice unless another writer supplied an index.
+        // A first user index masks both a directory scan and a system
+        // index. Retain XDG's choice unless another writer filled the row.
         if ids.is_empty() {
             ids.extend(unindexed);
         }
@@ -881,17 +881,35 @@ fn missing_default(
 }
 
 #[cfg(target_os = "linux")]
-fn local_backup(dir: &Path, mime: &str, id: &str) -> bool {
+fn named_backup(roots: impl Iterator<Item = PathBuf>, mime: &str, id: &str, indexed: bool) -> bool {
     if !id.ends_with(".desktop") || id.contains(['/', ';', '\\', '\n', '\r']) {
         return false;
     }
-    let path = dir.join(id);
+    // Generic XDG can report an offline command from the system cache.
+    // A higher desktop file shadows that ID even when GIO cannot open it.
+    for dir in roots {
+        let path = dir.join(id);
+        if has_other_entry(&dir, id, Some(&path)).unwrap_or(true) {
+            return false;
+        }
+        if let Some(first) = cached_handlers(&dir, mime).and_then(|ids| ids.into_iter().next()) {
+            return first == id && backup_declares(&path, mime);
+        }
+        if path.is_symlink() || path.try_exists().unwrap_or(true) {
+            return !indexed && backup_declares(&path, mime);
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn backup_declares(path: &Path, mime: &str) -> bool {
     let entry = KeyFile::new();
     let group = "Desktop Entry";
     let mut bytes = Vec::new();
     !path.is_symlink()
         && path.is_file()
-        && read_desktop(&path, &mut bytes, 1024 * 1024).unwrap_or(false)
+        && read_desktop(path, &mut bytes, 1024 * 1024).unwrap_or(false)
         && entry
             .load_from_bytes(&glib::Bytes::from(bytes.as_slice()), KeyFileFlags::NONE)
             .is_ok()
@@ -1173,8 +1191,7 @@ fn saved_registration(
                         repair = if user_cache.first().is_some_and(|id| id == xdg) {
                             Registration::Repair
                         } else if user_cache.is_empty()
-                            && !stale_index
-                            && local_backup(&glib::user_data_dir().join("applications"), mime, xdg)
+                            && named_backup(application_directories(), mime, xdg, stale_index)
                         {
                             others.retain(|id| *id != xdg);
                             Registration::BehindBackup
@@ -2447,6 +2464,60 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn first_user_index_preserves_an_unshadowed_system_backup() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let user = root.join("user");
+        let system = root.join("system");
+        for dir in [&user, &system] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mime = "x-scheme-handler/openclaw-aot";
+        let backup = "backup.desktop";
+        let isolated = "isolated.desktop";
+        let file = system.join("mimeinfo.cache");
+        let contents = format!("[MIME Cache]\n{mime}={backup};\n");
+        let desktop = format!(
+            "[Desktop Entry]\nType=Application\nName=Backup\nExec=/offline %u\nMimeType={mime};\n"
+        );
+        let named = || {
+            named_backup(
+                [user.clone(), system.clone()].into_iter(),
+                mime,
+                backup,
+                true,
+            )
+        };
+        std::fs::write(&file, &contents).unwrap();
+        assert!(!named());
+        std::fs::write(system.join(backup), &desktop).unwrap();
+        assert!(named());
+        std::fs::write(user.join(backup), &desktop).unwrap();
+        assert!(!named());
+        std::fs::remove_file(user.join(backup)).unwrap();
+        std::fs::write(
+            &file,
+            contents.replace(backup, "other.desktop;backup.desktop"),
+        )
+        .unwrap();
+        assert!(!named());
+        std::fs::write(&file, &contents).unwrap();
+        let choice = named().then_some(backup);
+        update_cached_handler(
+            &user.join("mimeinfo.cache"),
+            mime,
+            isolated,
+            Some(usize::MAX),
+            &[],
+            choice,
+        )
+        .unwrap();
+        assert_eq!(cached_handlers(&user, mime).unwrap(), [backup, isolated]);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), contents);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn cache_fallback_preserves_other_handlers_and_rejects_invalid_input() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&dir).unwrap();
@@ -2466,11 +2537,13 @@ mod tests {
         let desktop =
             format!("[Desktop Entry]\nType=Application\nExec=/offline %u\nMimeType={mime};\n");
         std::fs::write(&path, &desktop).unwrap();
-        assert!(local_backup(&dir, mime, backup));
-        assert!(!local_backup(&dir, "text/plain", backup));
-        assert!(!local_backup(&dir, mime, "../backup.desktop"));
+        let named =
+            |mime: &str, id: &str| named_backup(std::iter::once(dir.clone()), mime, id, false);
+        assert!(named(mime, backup));
+        assert!(!named("text/plain", backup));
+        assert!(!named(mime, "../backup.desktop"));
         std::fs::write(&path, format!("{desktop}Hidden=true\n")).unwrap();
-        assert!(!local_backup(&dir, mime, backup));
+        assert!(!named(mime, backup));
         std::fs::remove_file(path).unwrap();
         update_cached_handler(&file, mime, id, Some(usize::MAX), &[], Some(backup)).unwrap();
         assert_eq!(cached_handlers(&dir, mime).unwrap(), [backup, id]);
