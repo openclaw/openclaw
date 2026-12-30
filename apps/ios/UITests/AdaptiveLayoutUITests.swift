@@ -87,7 +87,7 @@ final class AdaptiveLayoutUITests: XCTestCase {
         self.capture("folded-rail-sidebar", in: app)
 
         app.buttons["RootTabs.Sidebar.Destination.sessions"].firstMatch.tap()
-        let filter = app.buttons["Sessions.StatusScope"].firstMatch
+        let filter = app.descendants(matching: .any)["Sessions.StatusScope"].firstMatch
         XCTAssertTrue(filter.waitForExistence(timeout: 5))
         XCTAssertEqual(menu.frame, menuFrame)
         XCTAssertEqual(newChat.frame, newChatFrame)
@@ -96,7 +96,8 @@ final class AdaptiveLayoutUITests: XCTestCase {
         newChat.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertTrue(newChat.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["chat-draft-agent-picker"].firstMatch.waitForExistence(timeout: 5))
+        let agent = app.descendants(matching: .any)["chat-draft-agent-picker"].firstMatch
+        XCTAssertTrue(agent.waitForExistence(timeout: 5))
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         menu.tap()
@@ -122,7 +123,7 @@ final class AdaptiveLayoutUITests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 30))
         try XCTSkipUnless(Self.isDuoSimulator && !self.hasExpandedWindow(app), "Needs a folded iPhone Duo")
         let share = app.buttons["Share…"].firstMatch
-        let chatActions = app.buttons["Chat actions"].firstMatch
+        let chatActions = app.descendants(matching: .any)["Chat actions"].firstMatch
         let newChat = app.buttons["RootTabs.Rail.newChat"].firstMatch
         XCTAssertTrue(newChat.waitForExistence(timeout: 5))
         XCTAssertFalse(share.exists)
