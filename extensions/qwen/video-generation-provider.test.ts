@@ -129,6 +129,31 @@ it.each([
   },
 );
 
+it("finishes a slow Wan task beyond the attempt fallback without resubmitting", async () => {
+  vi.useFakeTimers();
+  try {
+    for (let i = 0; i < 120; i++) {
+      fetchWithTimeoutMock.mockResolvedValueOnce(
+        Response.json({ output: { task_status: "RUNNING" } }),
+      );
+    }
+    mockSuccessfulDashscopeVideoTask({ postJsonRequestMock, fetchWithTimeoutMock });
+    const result = generateVideo({
+      cfg: { timeouts: { "media.video.generation": 600_000 } },
+    }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(await result).toMatchObject({
+      metadata: { taskId: "task-1", taskStatus: "SUCCEEDED" },
+      videos: [{ mimeType: "video/mp4" }],
+    });
+    expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
+    expect(fetchWithTimeoutMock).toHaveBeenCalledTimes(122);
+    expect(fetchWithTimeoutMock.mock.calls.at(-1)?.[2]).toBe(300_000);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("routes a custom Standard endpoint to its own AIGC host", async () => {
   const aigcBaseUrl = "https://proxy.example.test/vendor-prefix";
   mockSuccessfulDashscopeVideoTask({ postJsonRequestMock, fetchWithTimeoutMock });
