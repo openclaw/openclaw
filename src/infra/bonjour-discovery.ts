@@ -190,7 +190,7 @@ function applyBeaconTxt(beacon: GatewayBonjourBeacon, txt: Record<string, string
 }
 
 function parseDnsSdBrowse(stdout: string): string[] {
-  const instances = new Map<string, string>();
+  const instances = new Map<string, Set<string>>();
   for (const raw of stdout.split("\n")) {
     const match = raw
       .trim()
@@ -199,14 +199,22 @@ function parseDnsSdBrowse(stdout: string): string[] {
       continue;
     }
     const instance = decodeDnsSdEscapes(match[4].trim());
-    const key = JSON.stringify([match[2], match[3], instance]);
+    const key = JSON.stringify([match[2], match[3]]);
+    const active = instances.get(instance);
     if (match[1] === "Add") {
-      instances.set(key, instance);
-    } else {
-      instances.delete(key);
+      if (active) {
+        active.add(key);
+      } else {
+        instances.set(instance, new Set([key]));
+      }
+    } else if (active) {
+      active.delete(key);
+      if (active.size === 0) {
+        instances.delete(instance);
+      }
     }
   }
-  return Array.from(new Set(instances.values()));
+  return Array.from(instances.keys());
 }
 
 function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjourBeacon {

@@ -109,10 +109,11 @@ describe("bonjour-discovery", () => {
       name: "removal on only one interface",
       events: [
         "Add 2 3 local. _openclaw-gw._tcp. Shared Gateway",
+        "Add 2 3 local. _openclaw-gw._tcp. Office Gateway",
         "Add 2 5 local. _openclaw-gw._tcp. Shared Gateway",
         "Rmv 0 3 local. _openclaw-gw._tcp. Shared Gateway",
       ],
-      expected: ["Shared Gateway"],
+      expected: ["Shared Gateway", "Office Gateway"],
     },
     {
       name: "removal on another domain",
