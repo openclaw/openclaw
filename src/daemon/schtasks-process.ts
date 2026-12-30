@@ -460,7 +460,6 @@ async function requestGatewayStop(
   ownership: ScheduledTaskGatewayOwnership,
   assertCurrent?: () => void,
   rootPid?: number,
-  deadline?: GatewayServiceControlArgs["deadline"],
 ): Promise<boolean> {
   const owner = ownership.owner;
   const lock =
@@ -496,7 +495,6 @@ async function requestGatewayStop(
       sharedStateMode: "read-only",
       allowLocalBackendAuthNone: true,
       requiredMethods: ["gateway.stop.request"],
-      signal: deadline?.signal,
       prepareDispatchCurrent: () => ownership.assertOwnerCurrent(target.pid),
       assertDispatchCurrent: () => {
         assertGatewayServiceUpdateCurrent();
@@ -510,7 +508,7 @@ async function requestGatewayStop(
       waitMs = 0;
     }
   }
-  return await waitForProcessExit(target.pid, Math.min(waitMs, deadline?.remainingMs() ?? waitMs));
+  return await waitForProcessExit(target.pid, waitMs);
 }
 
 export async function terminateStartupGateway(
@@ -519,6 +517,10 @@ export async function terminateStartupGateway(
   assertCurrent?: () => void,
   deadline?: GatewayServiceControlArgs["deadline"],
 ): Promise<void> {
+  if (deadline) {
+    await terminateGatewayProcessTree(pid, assertCurrent);
+    return;
+  }
   const startedAt = readWindowsProcessStartTimeSync(pid, 5_000);
   const ownership =
     startedAt !== null && shouldManageGatewayListenerPort(env)
@@ -526,9 +528,7 @@ export async function terminateStartupGateway(
           ignoreNonCleanupCommandError,
         )
       : null;
-  const stopped = ownership
-    ? await requestGatewayStop(ownership, assertCurrent, pid, deadline)
-    : false;
+  const stopped = ownership ? await requestGatewayStop(ownership, assertCurrent, pid) : false;
   const gone = new Error("Login item process exited after the Gateway stopped");
   try {
     await terminateGatewayProcessTree(pid, assertCurrent, async () => {

@@ -264,7 +264,7 @@
     {"surface":"operation","key":"gateway.discussion-title-wait","unit":"ms","fallback":10000,"locations":["src/gateway/server-methods/session-discussion.ts:115"]},
     {"surface":"operation","key":"gateway.node-package-update","unit":"ms","fallback":900000,"locations":["src/gateway/node-package-update.ts:95"]},
     {"surface":"operation","key":"gateway.node-package-update-reconnect","unit":"ms","fallback":180000,"locations":["src/gateway/node-package-update.ts:123"]},
-    {"surface":"operation","key":"gateway.service-stop","unit":"ms","fallback":330000,"locations":["src/daemon/schtasks-process.ts:490"]},
+    {"surface":"operation","key":"gateway.service-stop","unit":"ms","fallback":330000,"locations":["src/daemon/schtasks-process.ts:489"]},
     {"surface":"operation","key":"infra.native-broker-idle","unit":"ms","fallback":60000,"locations":["src/infra/worker-native-lifecycle.ts:394"]},
     {"surface":"operation","key":"projects.project-checkout-wait","unit":"ms","fallback":30000,"locations":["src/projects/project-checkout.ts:35"]},
     {"surface":"operation","key":"session-title","unit":"ms","fallback":"sentinel: 0 (caller-defined behavior)","locations":["src/gateway/dashboard-session-title.ts:108","src/gateway/dashboard-session-title.ts:81"]},

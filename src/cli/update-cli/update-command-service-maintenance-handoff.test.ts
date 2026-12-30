@@ -16,6 +16,7 @@ import { createUpdateRun } from "../../infra/update-run-ledger.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { createGatewayRestartDeadline } from "../daemon-cli/restart-health-deadline.js";
 import { createUpdateCommandExecutionGuards } from "./update-command-execution-guards.js";
 import {
   maintenanceDefaults,
@@ -121,6 +122,7 @@ it
       vi.spyOn(schtasksExec, "execSchtasks").mockResolvedValue(
         commandResult("<Task><Settings><Enabled>false</Enabled></Settings></Task>"),
       );
+      const deadline = createGatewayRestartDeadline({ timeoutMs: 60_000 });
       try {
         const { platform, identity, phase, splitRoot } = scenario;
         const replacedAtStop = identity === "replaced at stop";
@@ -209,7 +211,8 @@ it
                 return { status: "running", pid: process.ppid, systemd: { managerUid: 2001 } };
               };
             }
-            const updateRun = phase === "inspect" ? undefined : { runId, env: process.env };
+            const updateRun =
+              phase === "inspect" ? undefined : { runId, env: process.env, deadline };
             const { recordPhase } = createUpdateCommandExecutionGuards(
               { run: updateRun },
               packageRoot,
@@ -259,13 +262,14 @@ it
             );
             if ((authorized || external) && phase === "prepare") {
               expect(service.stop).toHaveBeenCalledWith(
-                expect.objectContaining({ updateHandoff: { root: packageRoot, runId } }),
+                expect.objectContaining({ deadline, updateHandoff: { root: packageRoot, runId } }),
               );
             }
             expectNoCalls(service.start, service.restart, service.stage, service.install);
           },
         );
       } finally {
+        deadline.dispose();
         await closeStateDatabaseForTest();
       }
     }),

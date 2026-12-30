@@ -12,6 +12,7 @@ import {
 } from "../infra/windows-install-roots.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import "./test-helpers/schtasks-base-mocks.js";
+import { restartScheduledTask, stopScheduledTask } from "./schtasks-control.js";
 import { installScheduledTask } from "./schtasks-install.js";
 import {
   buildStartupLauncherScript,
@@ -590,12 +591,9 @@ describe("Windows Startup launcher", () => {
     { action: "stop", source: "config", timeouts: 600_000, waitsMs: 600_000 },
     { action: "stop", source: "config", timeouts: 0, waitsMs: 330_000 },
     { action: "stop", source: "env", timeouts: 5_000, waitsMs: 5_000 },
-    { action: "restart", source: "default", remainingMs: 20_000, waitsMs: 20_000 },
-    { action: "stop", source: "config", timeouts: 5_000, remainingMs: 20_000, waitsMs: 5_000 },
-    { action: "restart", source: "default", remainingMs: 0, waitsMs: 0 },
   ])(
-    "$action ends a Gateway that accepted and hangs after $waitsMs ms (setting=$timeouts from $source, caller has $remainingMs ms)",
-    async ({ action, source, timeouts, remainingMs, waitsMs }) => {
+    "$action ends a Gateway that accepted and hangs after $waitsMs ms (setting=$timeouts from $source)",
+    async ({ action, source, timeouts, waitsMs }) => {
       await withWindowsEnv("openclaw-win-startup-wait-", async ({ env }) => {
         let now = performance.now();
         vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -610,28 +608,62 @@ describe("Windows Startup launcher", () => {
             await fs.writeFile(resolveConfigPath(env), JSON.stringify({ timeouts: settings }));
           }
         }
-        const signal = new AbortController().signal;
         let acceptedAt = Number.NaN;
         callGatewayCli.mockImplementation(async (options) => {
-          expect(options.signal).toBe(remainingMs === undefined ? undefined : signal);
           await options.prepareDispatchCurrent();
           options.assertDispatchCurrent();
           acceptedAt = now;
         });
 
-        await (action === "stop" ? stopStartupEntry : restartStartupEntry)(
-          env,
-          new PassThrough(),
-          undefined,
-          undefined,
-          remainingMs === undefined ? undefined : { remainingMs: () => remainingMs, signal },
-        );
+        await (action === "stop" ? stopStartupEntry : restartStartupEntry)(env, new PassThrough());
 
         expect(callGatewayCli).toHaveBeenCalledOnce();
         expect([...taskkilled]).toEqual([5151]);
         expect(now - acceptedAt).toBeGreaterThanOrEqual(waitsMs);
-        expect(now - acceptedAt).toBeLessThan(waitsMs * 1.5 + 1);
+        expect(now - acceptedAt).toBeLessThan(waitsMs * 1.5);
         expect(spawn).toHaveBeenCalledTimes(action === "restart" ? 1 : 0);
+      });
+    },
+  );
+
+  it.each([
+    { action: "stop", control: stopScheduledTask, launches: 0 },
+    { action: "restart", control: restartScheduledTask, launches: 1 },
+  ])(
+    "$action ends a login item at once within the time limit of its caller",
+    async ({ control, launches }) => {
+      await withWindowsEnv("openclaw-win-startup-limit-", async ({ env }) => {
+        let now = performance.now();
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        const { taskkilled } = await mockLoginItemGateway(env, (pid) => {
+          now += pid === 4242 ? 15_000 : 0;
+        });
+        const startup = resolveStartupEntryPath(env);
+        await fs.mkdir(path.dirname(startup), { recursive: true });
+        await fs.writeFile(startup, "@echo off\r\n");
+        schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+        schtasksResponses.push({ code: 0, stdout: "", stderr: "" }, schtasksRegistration.response);
+        callGatewayCli.mockImplementation(async (options) => {
+          await options.prepareDispatchCurrent();
+          options.assertDispatchCurrent();
+        });
+        const limitAt = now + 60_000;
+        const { signal } = new AbortController();
+
+        await control({
+          env,
+          stdout: new PassThrough(),
+          assertCurrent: () => {
+            if (now >= limitAt) {
+              throw new Error("update time limit");
+            }
+          },
+          deadline: { remainingMs: () => limitAt - now, signal },
+        });
+
+        expect(callGatewayCli).not.toHaveBeenCalled();
+        expect([...taskkilled]).toEqual([5151]);
+        expect(spawn).toHaveBeenCalledTimes(launches);
       });
     },
   );
