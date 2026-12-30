@@ -86,7 +86,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SYSTEM_AGENT: LegacyConfigMigratio
       const defaults = ensureRecord(ensureRecord(raw, "agents"), "defaults");
       ensureRecord(defaults, "systemAgent").agentId = agentId;
       changes.push(
-        `Set agents.defaults.systemAgent.agentId to ${agentId} for legacy ambient operations.`,
+        `Set agents.defaults.systemAgent.agentId to ${agentId} for background tasks. Messages with no matching binding can now go to ${agentId} without asking you to choose an agent. To route them to a different agent, add a matching rule in bindings.`,
       );
     },
   },

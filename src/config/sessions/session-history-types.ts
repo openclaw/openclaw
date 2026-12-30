@@ -59,13 +59,17 @@ export type ChatHistoryResponsePage = {
 };
 
 export type ChatHistoryPageCursor = {
+  historical?: true;
   sessionId: string;
   source: string;
   messageId: string;
   direction: "older" | "newer";
 };
 
-export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "source"> & {
+export type ChatHistoryPageAnchor = Pick<
+  ChatHistoryPageCursor,
+  "sessionId" | "source" | "historical"
+> & {
   direction?: ChatHistoryPageCursor["direction"];
   hasOlder: boolean;
   hasNewer: boolean;

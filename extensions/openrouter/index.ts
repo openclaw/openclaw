@@ -48,7 +48,7 @@ import {
   stripOpenRouterRoutingSuffixes,
 } from "./models.js";
 import { buildOpenRouterMusicGenerationProvider } from "./music-generation-provider.js";
-import { createOpenRouterOAuthAuthMethod } from "./oauth.js";
+import { createOpenRouterFreeAuthMethod, createOpenRouterOAuthAuthMethod } from "./oauth.js";
 import { applyOpenrouterConfig, OPENROUTER_DEFAULT_MODEL_REF } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import {
@@ -391,7 +391,7 @@ export default defineSingleProviderPluginEntry({
         defaultModel: OPENROUTER_DEFAULT_MODEL_REF,
         applyConfig: applyOpenrouterConfig,
       },
-      extraAuth: [createOpenRouterOAuthAuthMethod()],
+      extraAuth: [createOpenRouterOAuthAuthMethod(), createOpenRouterFreeAuthMethod()],
       catalog: {
         order: "simple",
         run: async (ctx) => {
@@ -493,6 +493,10 @@ export default defineSingleProviderPluginEntry({
           /\b(?:api\s+key\s+budget|key)\s+limit\s*(?:exceeded|reached|hit)\b/i.test(errorMessage)
         ) {
           return "billing";
+        }
+        // The model exists; the account's privacy settings exclude every endpoint that serves it.
+        if (/\bno endpoints\b[^]*\bdata policy\b/i.test(errorMessage)) {
+          return "route_unavailable";
         }
         return /provider returned error/i.test(errorMessage) ? "timeout" : undefined;
       },

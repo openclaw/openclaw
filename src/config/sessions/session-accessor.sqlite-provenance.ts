@@ -1,4 +1,4 @@
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasStoredTranscriptEvents } from "./session-accessor.sqlite-transcript-presence.js";
@@ -9,6 +9,7 @@ import {
   type SessionEntryWindowFacts,
   type SessionEntryWindowRow,
 } from "./session-entry-window.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 type SessionEntryWindowFactSelection = {
@@ -21,7 +22,7 @@ const sessionEntryWindowFactSelections = sessionEntryWindowColumns.map(
 );
 
 export function selectSessionEntryWindowFacts(database: Pick<OpenClawAgentDatabase, "db">) {
-  return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+  return getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_windows")
     .select(sessionEntryWindowFactSelections)
     .as("entry_window");
@@ -86,7 +87,7 @@ export function prepareSessionEntryWindowRow<
   postimage: SessionEntryWindowRow;
   changed: boolean;
 } {
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(params.database.db);
+  const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(params.database.db);
   const actor = readSessionActorTransactionState(params.database, {
     sessionId: params.entry.sessionId,
   });

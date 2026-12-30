@@ -24,13 +24,30 @@ import type { SessionRecoveryDiagnosticEvent } from "./service-types.js";
 // Fixed floor so trivial SQLite worker round trips do not each become a span.
 const SQLITE_WORKER_REQUEST_SPAN_MIN_MS = 1;
 
+const CALLER_ONLY_RPC_METHODS = new Set(["node.event", "health", "connect", "system-event"]);
+
+function rpcSpanParent(
+  runtime: DiagnosticsRecorderRuntime,
+  evt: Extract<DiagnosticEventPayload, { type: "gateway.rpc" }>,
+  metadata: DiagnosticEventMetadata,
+): Context | undefined {
+  if (!runtime.tracesEnabled || evt.method === CONTROL_UI_TELEMETRY_EXPORT_METHOD) {
+    return undefined;
+  }
+  return (
+    runtime.internalOrTrustedExplicitParentContext(evt, metadata) ??
+    (CALLER_ONLY_RPC_METHODS.has(evt.method) ? undefined : ROOT_CONTEXT)
+  );
+}
+
 export function prepareRpcDispatch(
   runtime: DiagnosticsRecorderRuntime,
   dispatchSpans: RpcDispatchSpans,
   evt: Extract<DiagnosticEventPayload, { type: "gateway.rpc"; phase: "received" }>,
   metadata: DiagnosticEventMetadata,
 ) {
-  if (!metadata.trusted || evt.method === CONTROL_UI_TELEMETRY_EXPORT_METHOD) {
+  const parentContext = metadata.trusted && rpcSpanParent(runtime, evt, metadata);
+  if (!parentContext) {
     return;
   }
   const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
@@ -43,8 +60,7 @@ export function prepareRpcDispatch(
         undefined,
         {
           startTimeMs: evt.ts,
-          parentContext:
-            runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
+          parentContext,
         },
       ),
       evt.ts,
@@ -291,11 +307,9 @@ export function createOperationsRecorders(
         return;
       }
       const attrs = { "openclaw.gateway.rpc.method": evt.method };
-      // Relayed browser telemetry keeps its metrics but adds no Gateway spans for exported batches.
-      const traced = runtime.tracesEnabled && evt.method !== CONTROL_UI_TELEMETRY_EXPORT_METHOD;
       if (evt.phase === "received") {
         runtime.gatewayRpcRequestsCounter.add(1, attrs);
-        if (traced && !preparesDispatch) {
+        if (!preparesDispatch) {
           prepareRpcDispatch(runtime, dispatchSpans, evt, metadata);
         }
         return;
@@ -326,7 +340,8 @@ export function createOperationsRecorders(
           }
           break;
       }
-      if (!traced) {
+      const parentContext = rpcSpanParent(runtime, evt, metadata);
+      if (!parentContext) {
         return;
       }
       const spanAttrs = {
@@ -354,8 +369,7 @@ export function createOperationsRecorders(
         liveDispatch?.span ??
         runtime.spanWithDuration(`openclaw.gateway.rpc.${evt.phase}`, spanAttrs, evt.durationMs, {
           endTimeMs: evt.ts,
-          parentContext:
-            runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
+          parentContext,
         });
       if (evt.outcome === "error" || evt.outcome === "threw") {
         span.setStatus({ code: SpanStatusCode.ERROR });
