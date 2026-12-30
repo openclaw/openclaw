@@ -156,7 +156,7 @@ export async function buildPluginControlUi(params: {
         throw error;
       }
       if (!(await matchesGeneration().catch(ignoreMissingPath))) {
-        const text = "An immutable Control UI build was modified. Remove that build and rebuild.";
+        const text = `An immutable Control UI build was modified. Remove ${output} and rebuild.`;
         const details = { message: text, humanOutput: text, machineOutput: text };
         throw new ExpectedCliError({ ...details, cause: error });
       }

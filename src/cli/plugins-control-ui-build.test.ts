@@ -326,13 +326,18 @@ export { flush };
     expect(await buildPluginControlUi({ ...project, check: true })).toEqual(first);
     const generation = path.join(project.rootDir, path.dirname(first.entry));
     const build = (check = false) => buildPluginControlUi({ ...project, check });
+    const expectModified = (entry: string) => {
+      const directory = path.posix.dirname(entry);
+      const message = `An immutable Control UI build was modified. Remove ${directory} and rebuild.`;
+      return assert.rejects(build(), { message, humanOutput: message });
+    };
     for (const added of ["extra.js", "index.css/child.js", null]) {
       if (added !== "extra.js") {
         await fs.unlink(path.join(generation, "index.css"));
       }
       await writeFiles(generation, added ? { [added]: "" } : {});
       await assert.rejects(build(true), { humanOutput: /missing or stale/ });
-      await assert.rejects(build(), { humanOutput: /immutable Control UI build was modified/ });
+      await expectModified(first.entry);
       await fs.rm(generation, { recursive: true });
       expect(await build()).toEqual(first);
       expect(await build(true)).toEqual(first);
@@ -355,6 +360,8 @@ export { flush };
       "updated dependency",
       "glob dependency",
     ]);
+    await fs.unlink(path.join(project.rootDir, changedChunk.entry));
+    await expectModified(changedChunk.entry);
     expect(
       JSON.parse(
         execNodeEvalSync(
