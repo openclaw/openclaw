@@ -127,34 +127,41 @@ export async function dispatchA2aInbound(params: {
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
-  const closeRun = (completion: RunCompletion) => {
+  const finishRun = async (completion: RunCompletion) => {
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
     }
     run.completion = completion;
-    return run.steered.map((settleSteered) => settleSteered(completion));
+    await Promise.all(run.steered.map((settleSteered) => settleSteered(completion)));
   };
   const deliverQueuedReply: NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]> = async (
     batch,
   ) => {
     if (batch.completion.kind !== "progress") {
       run.finals.push(...batch.payloads);
-      const writes = await Promise.allSettled([
-        settle(batch.payloads, batch.completion),
-        ...closeRun(batch.completion),
-      ]);
-      const errors = writes.flatMap((write) => (write.status === "rejected" ? [write.reason] : []));
-      const stored = writes.some((write) => write.status === "fulfilled" && write.value);
-      if (errors.length > 0 && !(completionRetained && stored)) {
-        throw errors[0];
-      }
-      errors.forEach(reportPersistenceError);
-      return stored;
+      await settle(batch.payloads, batch.completion);
+      await finishRun(batch.completion);
     }
-    return false;
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
-  deliverQueuedReply.awaitsCommands = true;
+  deliverQueuedReply.deliverAfterCommands = async ({ payloads, completion }) => {
+    if (completion.kind === "progress") {
+      return false;
+    }
+    run.finals.push(...payloads);
+    run.completion = completion;
+    const writes = await Promise.allSettled([
+      settle(payloads, completion),
+      ...run.steered.map((settleSteered) => settleSteered(completion)),
+    ]);
+    const stored = writes.some((write) => write.status === "fulfilled" && write.value);
+    const errors = writes.flatMap((write) => (write.status === "rejected" ? [write.reason] : []));
+    if (errors.length > 0 && !stored) {
+      throw errors[0];
+    }
+    errors.forEach(reportPersistenceError);
+    return stored;
+  };
   deliverQueuedReply.onYielded = () => {
     completionRetained = true;
     if (activeRuns.get(route.sessionKey) === run) {
@@ -254,14 +261,12 @@ export async function dispatchA2aInbound(params: {
     }
   } finally {
     if (!queuedAsFollowup && !completionRetained) {
-      await Promise.all(
-        closeRun(
-          runFailed
-            ? { kind: "failed", error: "Agent run failed" }
-            : runCompleted
-              ? { kind: "completed" }
-              : { kind: "aborted" },
-        ),
+      await finishRun(
+        runFailed
+          ? { kind: "failed", error: "Agent run failed" }
+          : runCompleted
+            ? { kind: "completed" }
+            : { kind: "aborted" },
       );
     }
   }

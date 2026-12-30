@@ -344,39 +344,50 @@ function collectReplyDisposition(
     return primary;
   }
   const deliver = primary?.kind === "deliver" ? primary.deliver : undefined;
-  let yielded = false;
+  const deliverAfterCommands = deliver?.deliverAfterCommands;
   return {
     kind: "deliver",
     deliver: Object.assign(
       async (batch: QueuedFollowupReplyBatch) => {
         if (batch.completion.kind === "progress") {
-          return deliver?.(batch);
+          await deliver?.(batch);
+          return;
         }
         const results = await Promise.allSettled([
           ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
           Promise.resolve().then(() => deliver?.(batch)),
         ]);
         const failure = results.find((result) => result.status === "rejected");
-        const last = results.at(-1);
-        const stored = last?.status === "fulfilled" && last.value === true;
         if (failure) {
-          if (!yielded || !stored) {
-            throw failure.reason;
-          }
-          logWarn(`collected request settlement: ${formatErrorMessage(failure.reason)}`);
+          throw failure.reason;
         }
-        return stored;
       },
       {
         ownsCompletion: deliver?.ownsCompletion,
-        awaitsCommands: deliver?.awaitsCommands,
-        onYielded: deliver?.onYielded
-          ? (runId: string) => {
-              yielded = true;
-              return Promise.all(
-                [...terminalRecipients, deliver].map(async (source) => source.onYielded?.(runId)),
-              );
+        deliverAfterCommands: deliverAfterCommands
+          ? async (batch: QueuedFollowupReplyBatch) => {
+              const [last, ...earlier] = await Promise.allSettled([
+                deliverAfterCommands(batch),
+                ...terminalRecipients.map(async (recipient) =>
+                  (recipient.deliverAfterCommands ?? recipient)({ ...batch, payloads: [] }),
+                ),
+              ]);
+              const stored = last.status === "fulfilled" && last.value;
+              const failure = [last, ...earlier].find((result) => result.status === "rejected");
+              if (failure && !stored) {
+                throw failure.reason;
+              }
+              if (failure) {
+                logWarn(`collected request settlement: ${formatErrorMessage(failure.reason)}`);
+              }
+              return stored;
             }
+          : undefined,
+        onYielded: deliver?.onYielded
+          ? (runId: string) =>
+              Promise.all(
+                [...terminalRecipients, deliver].map(async (source) => source.onYielded?.(runId)),
+              )
           : undefined,
         createSourceRetry: deliver?.createSourceRetry,
       },

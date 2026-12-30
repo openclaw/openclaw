@@ -710,6 +710,7 @@ export function enqueueSessionEventForHost(
         sourceReplyDelivery === "delivered" &&
         !hasUnansweredSteeredUserInput(operation)),
     yieldedReplies: yieldedReplies.read,
+    newerInputJoined: () => hasUnansweredSteeredUserInput(operation),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliveredReplies: ReplyPayload[] = [];

@@ -348,7 +348,6 @@ describe("A2A channel inbound dispatch", () => {
     ["a resumed answer", "first", true, undefined],
     ["a resumed answer", "joined", true, undefined],
     ["a resumed answer", "both", true, "database is gone"],
-    ["an ordinary answer", "first", false, "database is gone"],
     ["an ordinary answer", "joined", false, "database is gone"],
   ] as const)(
     "settles both tasks with %s when a save throws (%s)",
@@ -369,11 +368,11 @@ describe("A2A channel inbound dispatch", () => {
         }
         return complete(id, text);
       });
-      const deliver = options.onQueuedFollowupReplyBatch!;
-      expect(deliver.awaitsCommands).toBe(true);
+      const callback = options.onQueuedFollowupReplyBatch!;
       if (resumed) {
-        deliver.onYielded!("queued-run");
+        callback.onYielded!("queued-run");
       }
+      const deliver = resumed ? callback.deliverAfterCommands! : callback;
       const settled = deliver({
         kind: "queued-followup",
         runId: "successor",
@@ -404,10 +403,10 @@ describe("A2A channel inbound dispatch", () => {
     }
     fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
     await fixture.run({ store, taskId: task.id, messageId: "took" });
-    const deliver = fixture.dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
-    deliver.onYielded!("run");
+    const callback = fixture.dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
+    callback.onYielded!("run");
     await expect(
-      deliver({
+      callback.deliverAfterCommands!({
         kind: "queued-followup",
         runId: "successor",
         originatingChannel: "a2a",

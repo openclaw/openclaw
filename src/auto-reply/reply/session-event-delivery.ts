@@ -70,6 +70,8 @@ export function createSessionEventReplyDelivery(params: {
   sourceReplyDelivered: () => boolean;
   /** Set when this turn answers waiting requests instead of the route. */
   yieldedReplies?: () => readonly YieldedSourceReply[] | undefined;
+  /** True when a newer message joined this turn, so its last answer keeps the ordinary route. */
+  newerInputJoined?: () => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -124,7 +126,10 @@ export function createSessionEventReplyDelivery(params: {
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
-      const yieldedReplies = params.yieldedReplies?.();
+      const yieldedReplies =
+        metadata?.precedingInputAnswer || !params.newerInputJoined?.()
+          ? params.yieldedReplies?.()
+          : undefined;
       if (yieldedReplies) {
         if (kind !== "final") {
           return { visibleReplySent: false };

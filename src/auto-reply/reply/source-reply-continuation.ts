@@ -31,6 +31,7 @@ export function prepareSourceReplyContinuation(
   ) {
     return undefined;
   }
+  const { deliverAfterCommands } = source.deliver;
   const suppressReply =
     source.sendPolicy !== "allow" ||
     (followupRun.currentInboundEventKind === "room_event" && !isInternalMessageChannel(channel));
@@ -51,26 +52,6 @@ export function prepareSourceReplyContinuation(
   });
   const selectPayloads = (payloads: ReplyPayload[]) =>
     suppressReply ? [] : selectSourceDeliverablePayloads(payloads, followupRun.run);
-  const deliverToSource = async (
-    sourceRunId: string,
-    payloads: ReplyPayload[],
-    outcome: QueuedFollowupReplyBatch["completion"],
-  ) => {
-    if (signal.aborted) {
-      return false;
-    }
-    const stored = await source.deliver({
-      kind: "queued-followup",
-      runId: sourceRunId,
-      originatingChannel: channel,
-      payloads,
-      completion: outcome,
-    });
-    if (source.deliver.awaitsCommands && payloads.length > 0 && stored !== true) {
-      throw new Error("The request did not store the answer.");
-    }
-    return payloads.length > 0;
-  };
   const deliverRetainedReply = async (releaseCallbacks?: () => void) => {
     using resources = new DisposableStack();
     if (releaseCallbacks) {
@@ -103,7 +84,15 @@ export function prepareSourceReplyContinuation(
     } catch (error) {
       outcome = { kind: "failed", error: formatErrorMessage(error) };
     }
-    await deliverToSource(completion.runId, payloads, outcome);
+    if (!signal.aborted) {
+      await source.deliver({
+        kind: "queued-followup",
+        runId: completion.runId,
+        originatingChannel: channel,
+        payloads,
+        completion: outcome,
+      });
+    }
   };
   completion.markAccepted(runId);
   return {
@@ -117,7 +106,7 @@ export function prepareSourceReplyContinuation(
       }
       const settlement = await completion.settle(runId, { status: "ok", yielded: true });
       const commands =
-        settlement.kind !== "yielded" && source.deliver.awaitsCommands
+        settlement.kind !== "yielded" && deliverAfterCommands
           ? listYieldAwaitedCommands(runId, sessionKey)
           : [];
       if (settlement.kind !== "yielded" && commands.length === 0) {
@@ -130,15 +119,29 @@ export function prepareSourceReplyContinuation(
           defaultRuntime.error?.(`source yield notification: ${formatErrorMessage(error)}`),
         );
       }
-      if (commands.length > 0) {
+      if (deliverAfterCommands && commands.length > 0) {
         completion.close();
         holdSourceReplyForCommands({
           runId,
           commands,
           signal,
-          deliver: async (payloads, outcome) => {
+          deliver: async (reply, outcome) => {
             try {
-              return await deliverToSource(runId, selectPayloads(payloads), outcome);
+              if (signal.aborted) {
+                return false;
+              }
+              const payloads = selectPayloads(reply);
+              const stored = await deliverAfterCommands({
+                kind: "queued-followup",
+                runId,
+                originatingChannel: channel,
+                payloads,
+                completion: outcome,
+              });
+              if (payloads.length > 0 && !stored) {
+                throw new Error("The request did not store the answer.");
+              }
+              return stored;
             } finally {
               releaseCallbacks?.();
             }

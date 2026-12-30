@@ -117,14 +117,14 @@ export type QueuedFollowupReplyBatch = {
 
 export type QueuedFollowupReplyDelivery = ((
   batch: QueuedFollowupReplyBatch,
-) => Promise<boolean | void> | boolean | void) & {
+) => Promise<void> | void) & {
   ownsCompletion?: (originatingChannel: string | undefined) => boolean;
   onYielded?: (runId: string) => void;
   /**
-   * Also hold the terminal batch while a yielded run waits for its background commands. The
-   * callback then returns true when a task stored the answer; anything else is no delivery.
+   * Also holds the reply while a yielded run waits for its background commands. Gets the one
+   * terminal batch that ends that wait, and resolves true when a task stored the answer.
    */
-  awaitsCommands?: boolean;
+  deliverAfterCommands?: (batch: QueuedFollowupReplyBatch) => Promise<boolean>;
   createSourceRetry?: () => QueuedFollowupReplyDelivery;
 };
 

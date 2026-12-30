@@ -157,7 +157,7 @@ describe("followup queue collect routing", () => {
       const events: string[] = [];
       const error = new Error(`${failing} source delivery failed`);
       for (const prompt of ["first", "last"]) {
-        const deliver = async (batch: QueuedFollowupReplyBatch) => {
+        const settle = async (batch: QueuedFollowupReplyBatch) => {
           if (prompt === failing) {
             throw error;
           }
@@ -170,10 +170,12 @@ describe("followup queue collect routing", () => {
           ...createRun({ prompt, originatingChannel: "webchat" }),
           queuedFollowupReplyDisposition: {
             kind: "deliver",
-            deliver: Object.assign(deliver, {
-              awaitsCommands: prompt === "last",
-              onYielded: () => undefined,
-            }),
+            deliver: Object.assign(
+              async (batch: QueuedFollowupReplyBatch) => {
+                await settle(batch);
+              },
+              { deliverAfterCommands: settle },
+            ),
           },
         });
       }
@@ -182,12 +184,9 @@ describe("followup queue collect routing", () => {
       if (owner?.kind !== "deliver") {
         throw new Error("Collected execution lost its source delivery owner");
       }
-      expect(owner.deliver.awaitsCommands).toBe(true);
-      if (resumed) {
-        owner.deliver.onYielded?.("batch-execution");
-      }
+      const deliver = resumed ? owner.deliver.deliverAfterCommands! : owner.deliver;
       const delivery = Promise.resolve(
-        owner.deliver({
+        deliver({
           kind: "queued-followup",
           runId: "batch-execution",
           originatingChannel: "webchat",

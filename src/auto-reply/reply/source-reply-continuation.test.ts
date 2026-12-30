@@ -31,11 +31,16 @@ const yielded = createSettledExecution();
 yielded.outcome.result.meta.yielded = true;
 const withheld = { visibleReplySent: false, suppression: { reason: "channel_transform" } };
 
-const request = (awaitsCommands = true) =>
-  Object.assign(
-    vi.fn<QueuedFollowupReplyDelivery>(async (batch) => batch.payloads.length > 0),
-    { ownsCompletion: () => true, onYielded: vi.fn(), awaitsCommands },
+const request = (awaitsCommands = true) => {
+  const source = vi.fn<NonNullable<QueuedFollowupReplyDelivery["deliverAfterCommands"]>>(
+    async (batch) => batch.payloads.length > 0,
   );
+  return Object.assign(source, {
+    ownsCompletion: () => true,
+    onYielded: vi.fn(),
+    deliverAfterCommands: awaitsCommands ? source : undefined,
+  });
+};
 
 function startCommand(id: string, runId: string, owner = createExecRequestOwner({ runId })) {
   const command = withExecRequestOwners(createProcessSessionFixture({ id, backgrounded: true }), [
@@ -49,7 +54,7 @@ function startCommand(id: string, runId: string, owner = createExecRequestOwner(
 
 async function yieldFor(
   runId: string,
-  deliver: QueuedFollowupReplyDelivery,
+  source: ReturnType<typeof request> | QueuedFollowupReplyDelivery,
   commands: ProcessSession[],
   {
     sendPolicy = "allow" as "allow" | "deny",
@@ -60,6 +65,16 @@ async function yieldFor(
     await markProcessAwaitedByYield(command, runId);
   }
   const custody = vi.fn();
+  const deliver: QueuedFollowupReplyDelivery = Object.assign(
+    async (...batch: Parameters<QueuedFollowupReplyDelivery>) => {
+      await source(...batch);
+    },
+    {
+      ownsCompletion: source.ownsCompletion,
+      onYielded: source.onYielded,
+      deliverAfterCommands: source.deliverAfterCommands,
+    },
+  );
   const followupRun = createMockFollowupRun({
     originatingChannel: "a2a",
     abortSignal,
@@ -70,7 +85,11 @@ async function yieldFor(
   return { followupRun, custody };
 }
 
-function wake(command: ProcessSession, signal = new AbortController().signal) {
+function wake(
+  command: ProcessSession,
+  signal = new AbortController().signal,
+  newerInputJoined = false,
+) {
   const claim = claimYieldedSourceReplies(command.startedByRunId, signal);
   const onDelivered = vi.fn();
   const delivery = createSessionEventReplyDelivery({
@@ -85,6 +104,7 @@ function wake(command: ProcessSession, signal = new AbortController().signal) {
     assertEffectCurrent: () => {},
     sourceReplyDelivered: () => false,
     yieldedReplies: claim.read,
+    newerInputJoined: () => newerInputJoined,
     onDelivered,
   });
   return { claim, delivery, onDelivered };
@@ -147,6 +167,12 @@ type Owner = ReturnType<typeof createExecRequestOwner>;
 type Stop = (command: ProcessSession, owner: Owner, channel: AbortController) => void;
 it.each<[string, Stop, boolean, object | undefined]>([
   ["the command is cancelled", (c) => (c.requestCancelled = true), false, { kind: "aborted" }],
+  [
+    "an agent stops the command with the process tool",
+    (c) => Object.assign(c, { cancellationRequested: true, exitReason: "manual-cancel" }),
+    false,
+    { kind: "aborted" },
+  ],
   [
     "the request owner is cancelled",
     (_c, o) => cancelExecRequestOwners([o]),
@@ -284,6 +310,24 @@ it.each(["answers", "is stopped", "is denied"] as const)(
   },
 );
 
+it.each([
+  ["the answer to a newer message", false],
+  ["the request's own answer", true],
+])("gives the request, after a newer message joined its wake, %s: %s", async (label, own) => {
+  const source = request();
+  const command = startCommand(label, label);
+  await yieldFor(label, source, [command]);
+  const { delivery } = wake(command, undefined, true);
+  await delivery.deliver(
+    setReplyPayloadMetadata({ text: "answer" }, own ? { precedingInputAnswer: true } : {}),
+    "final",
+  );
+  await release(command);
+  expect(source.mock.calls).toMatchObject([
+    [own ? answered("answer") : { payloads: [], completion: { kind: "completed" } }],
+  ]);
+});
+
 it("does not count an answer that the request's send policy holds back", async () => {
   const source = request();
   const command = startCommand("denied", "denied");
@@ -298,7 +342,6 @@ const lost = async () => {
   throw new Error("store is gone");
 };
 const refused = async () => false;
-const none = async () => undefined;
 const stored = async () => true;
 it.each([
   ["the first save throws", lost, stored, undefined],
@@ -306,7 +349,6 @@ it.each([
   ["both saves throw", lost, lost, "store is gone"],
   ["one task refuses it and the other save throws", refused, lost, "did not store the answer"],
   ["both tasks refuse it", refused, refused, "did not store the answer"],
-  ["no callback confirms it", none, none, "did not store the answer"],
 ])("counts an answer as delivered only when a task stored it: %s", async (label, a, b, error) => {
   const [first, second] = [request(), request()];
   first.mockImplementation(a);

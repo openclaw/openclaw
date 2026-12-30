@@ -1,3 +1,4 @@
+import { isConfirmedRequestedStop } from "../../agents/bash-process-control.js";
 import { onYieldWaitReleased, type ProcessSession } from "../../agents/bash-process-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
@@ -80,6 +81,7 @@ export function holdSourceReplyForCommands(params: {
       pending.delete(command);
       stopped ||=
         command.requestCancelled === true ||
+        isConfirmedRequestedStop(command) ||
         readExecRequestOwners(command)?.some((owner) => owner.signal.aborted) === true;
       if (!waiting.has(reply) || (stopped ? awaitsOwnCommand() : pending.size > 0)) {
         return;
@@ -128,10 +130,16 @@ export function claimYieldedSourceReplies(sourceRunId: string | undefined, signa
       deliver: (batch: QueuedFollowupReplyBatch) => Promise<void>,
     ): QueuedFollowupReplyDelivery =>
       Object.assign(
-        (batch: QueuedFollowupReplyBatch) =>
-          carried ? settleCarried(carried, batch) : deliver(batch),
+        async (batch: QueuedFollowupReplyBatch) => {
+          if (carried) {
+            await settleCarried(carried, batch);
+          } else {
+            await deliver(batch);
+          }
+        },
         {
-          awaitsCommands: true,
+          deliverAfterCommands: (batch: QueuedFollowupReplyBatch) =>
+            settleCarried(carried ?? [], batch),
           ownsCompletion: () => read() !== undefined,
           onYielded: () => {
             const replies = read() ?? [];
