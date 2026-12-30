@@ -1644,7 +1644,9 @@ describe("usage archive identity", () => {
           type: "fulfilled",
           value: {
             remainingFiles: [{ sessionFile: selector, sourcePath: primary }],
-            ...(loss === "disappeared" ? { missingArchivePaths: new Set([selector]) } : {}),
+            ...(loss === "disappeared"
+              ? { missingArchivePaths: new Map([[selector, undefined]]) }
+              : {}),
           },
         });
         if (loss === "superseded") {
@@ -1662,10 +1664,16 @@ describe("usage archive identity", () => {
           type: "fulfilled",
           value:
             loss === "disappeared"
-              ? { disappearedDuringScan: [selector], missingArchivePaths: new Set([primary]) }
+              ? {
+                  disappearedDuringScan: [selector],
+                  missingArchivePaths: new Map([[primary, undefined]]),
+                }
               : {
                   missingTranscripts: [selector],
-                  missingArchivePaths: new Set([selector, primary]),
+                  missingArchivePaths: new Map([
+                    [selector, undefined],
+                    [primary, undefined],
+                  ]),
                 },
         });
         expect(report.totals.totalTokens).toBe(92);
@@ -1673,6 +1681,91 @@ describe("usage archive identity", () => {
       });
     },
   );
+
+  it("keeps aggregate coverage when only a different dirty file joined before deferral", async () => {
+    const lead = await archiveFixture();
+    const retained = await archiveFixture();
+    const dirty = await archiveFixture();
+    retained.manager.appendMessage(assistant(29));
+    const expired = await writeArchive(retained.manager, {
+      reason: "deleted",
+      mtime: archiveTime + 1000,
+    });
+    const target = { ...main, storePath: path.join(state.sessionsDir(), "sessions.json") };
+    const requestDirty = () =>
+      requestCostUsageCacheRefresh({
+        ...target,
+        sessionFiles: [dirty.sessionFile],
+        coalesce: true,
+      });
+    const reports: ReturnType<typeof loadCostUsageSummaryFromCache>[] = [];
+    const exact: ReturnType<typeof cachedSessions>[] = [];
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const run = worker.runUsageCostWorker;
+    const spy = vi.spyOn(worker, "runUsageCostWorker");
+    spy.mockImplementationOnce(async (prepared, operation, wait) => {
+      if (operation.kind !== "refresh") {
+        throw new Error("Expected a targeted refresh");
+      }
+      // The aggregate starts after this batch was selected. Only its new dirty
+      // file is in the aggregate's wait set when the detail scan yields.
+      requestDirty();
+      reports.push(loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }));
+      const reply = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+      await fs.rm(expired);
+      return reply;
+    });
+    spy.mockImplementationOnce(async (prepared, operation, wait) => {
+      const reply = await run(prepared, operation, wait);
+      // A second update keeps the aggregate subscribed through an independent
+      // retry for the expired winner. Only the exact reader should lose it.
+      requestDirty();
+      requestCostUsageCacheRefresh({ ...target, sessionFiles: [expired] });
+      exact.push(
+        cachedSessions({
+          ...main,
+          sessions: [{ sessionId: retained.sessionId, sessionFile: expired }],
+          requestRefresh: false,
+        }),
+      );
+      return reply;
+    });
+    await withWork(async (work) => {
+      const detail = await work.track(() => {
+        requestCostUsageCacheRefresh(target);
+        return cachedSessions({
+          ...main,
+          sessions: [lead, retained].map(({ sessionId, sessionFile }) => ({
+            sessionId,
+            sessionFile,
+          })),
+          requestRefresh: false,
+        });
+      });
+      expect(detail.summaries).toMatchObject([{ totalTokens: 17 }, { totalTokens: 17 }]);
+      const aggregate = await Promise.all(reports);
+      expect(await Promise.all(exact)).toMatchObject([
+        { summaries: [null], cacheStatus: { status: "partial" } },
+      ]);
+      await work.runWhenIdle(() => undefined);
+      const batches = spy.mock.calls.flatMap(([, op], index) =>
+        op.kind === "refresh"
+          ? [{ files: op.sessionFiles, result: spy.mock.settledResults[index] }]
+          : [],
+      );
+      expect(batches[0]?.result).toMatchObject({
+        type: "fulfilled",
+        value: { remainingFiles: [{ sessionFile: retained.sessionFile, sourcePath: expired }] },
+      });
+      expect(batches[1]?.files).toEqual([retained.sessionFile, dirty.sessionFile]);
+      expect(batches[2]).toMatchObject({
+        files: [dirty.sessionFile, expired],
+        result: { type: "fulfilled", value: { missingTranscripts: [expired] } },
+      });
+      expect(aggregate).toMatchObject([{ totals: { totalTokens: 51 } }]);
+      expect(aggregate[0]?.cacheStatus?.status).not.toBe("partial");
+    });
+  });
 
   const retentionChanges = [
     "selector",
@@ -1682,6 +1775,7 @@ describe("usage archive identity", () => {
     "damaged",
     "queued selector",
     "restored winner",
+    "restored under primary",
     "requeued selector",
     "requeued winner",
     "queued winner",
@@ -1691,7 +1785,8 @@ describe("usage archive identity", () => {
   it.each(retentionChanges)(
     "resumes a deferred archive after retention changes (%s)",
     async (change) => {
-      const restored = change === "restored winner";
+      const underPrimary = change === "restored under primary";
+      const restored = change === "restored winner" || underPrimary;
       const lostWinner =
         change === "winner" ||
         change === "queued winner" ||
@@ -1797,6 +1892,13 @@ describe("usage archive identity", () => {
             expect(
               await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 2000 }),
             ).toBe(removed);
+            if (underPrimary) {
+              manager.appendMessage(assistant(13));
+              await fs.writeFile(
+                path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl"),
+                serialize(manager),
+              );
+            }
           }
           if (requeue) {
             requestCostUsageCacheRefresh({ ...target, sessionFiles: [removed] });
@@ -1812,7 +1914,7 @@ describe("usage archive identity", () => {
             });
             return read();
           });
-          const totalTokens = lostWinner && !restored ? 17 : 46;
+          const totalTokens = underPrimary ? 59 : lostWinner && !restored ? 17 : 46;
           const current = { summaries: [{ totalTokens }], cacheStatus: { status: "fresh" } };
           const missing = { summaries: [null], cacheStatus: { status: "partial" } };
           expect(await Promise.all(reads)).toMatchObject(
@@ -1830,8 +1932,7 @@ describe("usage archive identity", () => {
           type: "fulfilled",
           value: {
             kind: "refresh",
-            missingArchivePaths: new Set([removed]),
-            survivingArchives: new Set([lostWinner ? selector : pair.sourcePath]),
+            missingArchivePaths: new Map([[removed, lostWinner ? selector : pair.sourcePath]]),
             archiveSources: lostWinner ? new Map() : new Map([[selector, pair.sourcePath]]),
           },
         });
@@ -1902,7 +2003,8 @@ describe("usage archive identity", () => {
       );
       if (change !== "both" && change !== "damaged" && change !== "busy") {
         expect(readRollups("main")).toHaveLength(2);
-        const tokens = lostWinner && !restored ? 17 : change === "primary" ? 59 : 46;
+        const tokens =
+          lostWinner && !restored ? 17 : change === "primary" || underPrimary ? 59 : 46;
         await expect(read()).resolves.toMatchObject({ totals: { totalTokens: 46 + tokens } });
       }
     },

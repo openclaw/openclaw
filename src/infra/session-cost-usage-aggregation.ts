@@ -31,8 +31,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   onMissingTranscripts?: (files: string[]) => void;
   onArchiveSources?: (
     archives: ReadonlyMap<string, string>,
-    missingPaths?: ReadonlySet<string>,
-    survivors?: ReadonlySet<string>,
+    missingPaths?: ReadonlyMap<string, string | undefined>,
   ) => void;
   onUnreadableTranscripts?: (files: string[], selectors?: string[]) => void;
   onBusyContinuation?: (sessionFiles: string[] | undefined) => void;
@@ -103,11 +102,7 @@ export async function refreshCostUsageCacheForAgent(params: {
         publishSessionCostUsageUpdated(agentId);
       }
       if (result.archiveSources) {
-        params.onArchiveSources?.(
-          result.archiveSources,
-          result.missingArchivePaths,
-          result.survivingArchives,
-        );
+        params.onArchiveSources?.(result.archiveSources, result.missingArchivePaths);
       }
       if (result.missingTranscripts) {
         params.onMissingTranscripts?.(result.missingTranscripts);

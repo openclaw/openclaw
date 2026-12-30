@@ -130,8 +130,7 @@ type UsageCostRefreshBatch = Map<string, UsageCostRefreshWindow | null | undefin
 type UsageCostPublicationSources = {
   unreadable?: Set<string>;
   archives?: ReadonlyMap<string, string>;
-  survivors?: ReadonlySet<string>;
-  missingPaths?: ReadonlySet<string>;
+  missingPaths?: ReadonlyMap<string, string | undefined>;
 };
 
 type UsageCostRefreshState = {
@@ -275,9 +274,23 @@ function collectMissingTranscripts() {
     paths: readonly string[] | undefined,
     discover = false,
   ) {
-    // A later yield may supersede an archive while a reader waits for it. The
-    // final exact lookup still sees its expiry, even in a nested report read.
+    // An archive can expire and return under a different winner across yields.
+    // A fresh exact lookup supersedes absence, never a failed scan.
     if (result.kind === "sessions" && paths && archives.size) {
+      if (missing.size) {
+        for (const [index, summary] of result.summaries.entries()) {
+          const file = paths[index];
+          if (
+            file &&
+            archives.has(file) &&
+            missing.get(file) === "missing" &&
+            summary &&
+            summary.staleSince === undefined
+          ) {
+            missing.delete(file);
+          }
+        }
+      }
       for (const index of result.missingSessionIndexes ?? []) {
         const file = paths[index];
         if (file && archives.has(file)) {
@@ -416,17 +429,18 @@ async function flushPendingUsageCostRefresh(
   function recordLoss(
     files: string[],
     source: UsageCostRefreshState,
-    { unreadable, archives: selected, missingPaths, survivors }: UsageCostPublicationSources,
+    { unreadable, archives: selected, missingPaths }: UsageCostPublicationSources,
   ) {
     linkArchives(selected);
-    for (const absent of missingPaths ?? []) {
-      missingArchivePaths.set(absent, undefined);
+    for (const [absent, survivor] of missingPaths ?? []) {
+      missingArchivePaths.set(absent, survivor);
       if (requestedPaths?.has(absent)) {
         lost.set(absent, lost.get(absent) ?? "missing");
       }
-    }
-    for (const survivor of survivors ?? []) {
-      clearLoss(survivor, "published");
+      if (survivor !== undefined) {
+        linkArchives([[absent, survivor]]);
+        clearLoss(survivor, "published");
+      }
     }
     for (const file of files) {
       const survivor = missingArchivePaths.get(file);
@@ -1351,10 +1365,9 @@ async function runQueuedUsageCostRefresh(
               missing.push(...files);
               state.fullRefreshRequested = true;
             },
-            onArchiveSources: (archives, missingPaths, survivors) => {
+            onArchiveSources: (archives, missingPaths) => {
               sources.archives = archives;
               sources.missingPaths = missingPaths;
-              sources.survivors = survivors;
             },
             onUnreadableTranscripts: (files, selectors = files) => {
               if (files.length) {
