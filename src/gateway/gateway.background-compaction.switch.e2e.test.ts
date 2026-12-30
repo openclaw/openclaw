@@ -193,21 +193,12 @@ it.each(["chosen", "automatic"])(
     fx.contextWindow = 1_000_000;
     fx.otherWindow = 200_000;
     fx.summaries = "write";
+    fx.fastModeDefault = speed === "automatic" ? "auto" : undefined;
     await start("memory");
     const key = `agent:main:switch-large-notes-${speed}`;
     await fillTasks(key, 300_000);
     if (speed === "chosen") {
       await chat.client.request("sessions.patch", { key, fastMode: true });
-    } else {
-      const config = getRuntimeConfig();
-      onTestFinished(() => setRuntimeConfigSnapshot(config));
-      setRuntimeConfigSnapshot({
-        ...config,
-        agents: {
-          ...config.agents,
-          defaults: { ...config.agents?.defaults, fastModeDefault: "auto" },
-        },
-      });
     }
     await send(key, "Asked on the previous model", 300_000);
     const chatRequest = answers.at(-1)!;
