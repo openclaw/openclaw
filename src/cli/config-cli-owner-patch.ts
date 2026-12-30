@@ -258,7 +258,7 @@ function buildConfigOwnerPatch(
   const gatewayResult = (paths: Iterable<string>) => apply(owner.config ?? change.previous, paths);
   const sentReadings = [...sentPathByReading.keys()];
   const mergesReplacedList =
-    replacedObjects.length > 0 &&
+    (replacedObjects.length > 0 || replacePaths.length > MAX_REPLACE_PATHS) &&
     !isDeepStrictEqual(
       gatewayResult(sentReadings),
       gatewayResult([...sentReadings, ...everyListNamed.keys()]),

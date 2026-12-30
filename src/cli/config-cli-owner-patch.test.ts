@@ -338,6 +338,19 @@ describe("bindConfigOwner", () => {
     ).rejects.toThrow("cannot be expressed as a Gateway config patch");
   });
 
+  it("refuses to drop duplicate paths past the limit when a removed entry would stay", async () => {
+    const cfg = (value: string, literal: { id: string }[], plain: { id: string }[]) => {
+      const others = Array.from({ length: 255 }, (_, i) => [`k${i}`, [value]]);
+      const params = { ...Object.fromEntries(others), people: plain, "people[]": literal };
+      return { agents: { entries: { main: { params } } } } as OpenClawConfig;
+    };
+    const [a, b] = [{ id: "a" }, { id: "b" }];
+    const previous = cfg("x", [a, b], [a]);
+    await expect(
+      commitThroughOwner({ previous, next: cfg("y", [a], [a, b]) }, { config: previous }, {}),
+    ).rejects.toThrow("cannot be expressed as a Gateway config patch");
+  });
+
   it("does not let an inferred confirmation push a request over the path limit", async () => {
     const cfg = (rules: unknown, lists: Record<string, unknown> = {}): OpenClawConfig => ({
       agents: { entries: { main: { params: { group: { rules, ...lists } } } } },
