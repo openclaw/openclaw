@@ -1292,6 +1292,10 @@ worktree_template() {
     btrfs:256) ;; *) return 1 ;;
   esac
 }
+worktree_git() {
+  # An explicit Git directory keeps a damaged destination from resolving to an enclosing checkout.
+  "$git" -C "$worktree_path" --git-dir="$worktree_path/.git" --work-tree="$worktree_path" "$@"
+}
 compatible_worktree() {
   # Git created the destination with the caller's owner, mode and ACL; a snapshot keeps the template's.
   template_access=$(command -p ls -ldn "$template" | command -p awk '{ print $1, $3, $4 }')
@@ -1301,21 +1305,21 @@ compatible_worktree() {
   "$git" -C "$template" ls-files --eol -- ':(glob)*' 2>/dev/null | command -p grep -Eq '^i/lf +w/(crlf|mixed)' && return 1
   [ ! -s "$common/info/attributes" ] || return 1
   for attributes in GIT_ATTR_GLOBAL GIT_ATTR_SYSTEM; do
-    attributes=$("$git" -C "$worktree_path" var "$attributes" 2>/dev/null)
+    attributes=$(worktree_git var "$attributes" 2>/dev/null)
     case $?:$attributes in 0:?*) [ ! -s "$attributes" ] || return 1 ;; 1:) ;; *) return 1 ;; esac
   done
-  worktree_settings=$("$git" -C "$worktree_path" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol|symlinks)|filter[.].*)$' 2>/dev/null)
+  worktree_settings=$(worktree_git config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol|symlinks)|filter[.].*)$' 2>/dev/null)
   case $worktree_settings in
     '') ;;
     *core.*) return 1 ;;
     *)
-      "$git" -C "$worktree_path" grep --cached -q 'filter=' -- ':(glob)**/.gitattributes' 2>/dev/null
+      worktree_git grep --cached -q 'filter=' -- ':(glob)**/.gitattributes' 2>/dev/null
       [ "$?" = 1 ] || return 1 ;;
   esac
-  "$git" -C "$worktree_path" diff-index --cached --quiet HEAD -- ':(glob)**/.gitattributes' 2>/dev/null
+  worktree_git diff-index --cached --quiet HEAD -- ':(glob)**/.gitattributes' 2>/dev/null
 }
 fill_worktree() {
-  worktree_index=$("$git" -C "$worktree_path" rev-parse --path-format=absolute --git-path index) || return 1
+  worktree_index=$(worktree_git rev-parse --path-format=absolute --git-path index) || return 1
   # An unchanged index without a lock proves that no template update overlapped the snapshot.
   if command -p cp "$template_index" "$worktree_index" 2>/dev/null && compatible_worktree &&
       command -p btrfs subvolume snapshot "$template" "$worktree_snapshot" >/dev/null 2>&1 &&
@@ -1359,8 +1363,8 @@ add_worktree() {
   trap 'exit 1' HUP INT TERM
   [ -z "$worktree_stopped" ] || exit 1
   fill_worktree
-  "$git" -C "$worktree_path" reset --hard --no-recurse-submodules $worktree_quiet &&
-    "$git" -C "$worktree_path" clean -ffdxq || exit "$?"
+  worktree_git reset --hard --no-recurse-submodules $worktree_quiet &&
+    worktree_git clean -ffdxq || exit "$?"
   worktree_added=
   exit 0
 }
