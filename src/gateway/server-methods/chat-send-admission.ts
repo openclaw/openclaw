@@ -15,8 +15,14 @@ import {
 } from "../../config/sessions/goals-operation-policy.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
+import { isRebuildingSessionTranscript } from "../../config/sessions/session-transcript-projection-unavailable.js";
+import {
+  waitForSessionTranscriptProjection,
+  isSessionTranscriptIndexReconcileRunning,
+} from "../../config/sessions/session-transcript-reconcile.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -316,6 +322,7 @@ export async function admitChatSend(
     }
     return true;
   };
+  let projectionFailure: unknown;
   const commitChatWorkAdmission = async (
     initialAcp: Awaited<ReturnType<typeof prepareChatSendAcpMetadata>> | null,
     preparedPlacement?: PreparedChatPlacement,
@@ -494,6 +501,7 @@ export async function admitChatSend(
         }
       }).catch((error: unknown) => {
         if (isSessionTranscriptProjectionUnavailableError(error)) {
+          projectionFailure = error;
           isPendingReservationCurrent();
         }
         throw error;
@@ -531,33 +539,84 @@ export async function admitChatSend(
     releaseCapturedOperator = capturedOperator.release;
     const acp = await prepareChatSendAcpMetadata(params);
     admissionPhase?.mark("detail.admission.lifecycle_prepare");
-    gatewayWorkAdmission = await beginSessionEffect({
-      producer: "chat-send",
-      agentId,
-      sourceInput: admittedRunAbort.entry?.input,
-      inspectAwaitedOperation: () => {
-        const adapter = admittedRunAbort.entry?.adapter;
-        return adapter?.projectSessionTerminalPending || adapter?.projectSessionTerminalPersistence
-          ? "chat-terminal-persistence"
-          : undefined;
-      },
-      isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
-      target: sessionTarget,
-      storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
-      assertAllowed: () => {
+    const acquire = (onRecheck?: () => void) =>
+      beginSessionEffect({
+        producer: "chat-send",
+        agentId,
+        sourceInput: admittedRunAbort.entry?.input,
+        inspectAwaitedOperation: () => {
+          const adapter = admittedRunAbort.entry?.adapter;
+          return adapter?.projectSessionTerminalPending ||
+            adapter?.projectSessionTerminalPersistence
+            ? "chat-terminal-persistence"
+            : undefined;
+        },
+        isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
+        target: sessionTarget,
+        storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
+        assertAllowed: () => {
+          params.assertCurrent?.();
+          assertSessionTargetCurrent();
+          assertChatSendExclusiveAdmission(request, session);
+        },
+        revalidateAllowed: async () => {
+          onRecheck?.();
+          admissionPhase?.finish();
+          using _ = diagnostics?.scope("detail.admission.revalidate");
+          return await commitChatWorkAdmission(acp);
+        },
+        onInterrupt: (reason) => {
+          admittedRunAbort.controller.abort(reason);
+        },
+      });
+    try {
+      gatewayWorkAdmission = await acquire();
+    } catch (error) {
+      const path = session.sessionTarget.storePath;
+      if (
+        error !== projectionFailure ||
+        !backingSessionId ||
+        p.queueMode === "steer" ||
+        !expectedLeafEntryId ||
+        retrying ||
+        !isRebuildingSessionTranscript(error, { sessionId: backingSessionId }) ||
+        !isPendingReservationCurrent() ||
+        !isSessionTranscriptIndexReconcileRunning({ agentId, path })
+      ) {
+        throw error;
+      }
+      const remaining = session.now + timeoutMs - Date.now();
+      if (remaining <= 0) {
+        throw error;
+      }
+      const signal = handler?.signal
+        ? AbortSignal.any([handler.signal, admittedRunAbort.controller.signal])
+        : admittedRunAbort.controller.signal;
+      const deadline = AbortSignal.timeout(
+        Math.min(remaining, resolveTimeoutMs("gateway.chat-history-wait", 3000, cfg)),
+      );
+      try {
+        await waitForSessionTranscriptProjection(
+          { agentId, sessionKey, sessionId: backingSessionId, storePath: path },
+          AbortSignal.any([signal, deadline]),
+        );
+      } catch {
+        throw error;
+      }
+      const assertRetryCurrent = () => {
+        if (
+          deadline.aborted ||
+          signal.aborted ||
+          Date.now() >= session.now + timeoutMs ||
+          !isPendingReservationCurrent()
+        ) {
+          throw error;
+        }
         params.assertCurrent?.();
-        assertSessionTargetCurrent();
-        assertChatSendExclusiveAdmission(request, session);
-      },
-      revalidateAllowed: async () => {
-        admissionPhase?.finish();
-        using _ = diagnostics?.scope("detail.admission.revalidate");
-        return await commitChatWorkAdmission(acp);
-      },
-      onInterrupt: (reason) => {
-        admittedRunAbort.controller.abort(reason);
-      },
-    });
+      };
+      assertRetryCurrent();
+      gatewayWorkAdmission = await acquire(assertRetryCurrent);
+    }
     if (request.activeSteer && !capturedOperator.authority) {
       throw new Error("This input requires a current authenticated operator request.");
     }
