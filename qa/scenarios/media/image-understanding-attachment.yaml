@@ -14,7 +14,7 @@ scenario:
     - Agent receives at least one image attachment.
     - The delivered reply identifies red on top and blue on the bottom, in that order.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/tools/index.md
   codeRefs:
     - src/gateway/server-methods/agent.ts
@@ -48,7 +48,7 @@ flow:
                 - mimeType: image/png
                   fileName: two-regions.png
                   content:
-                    expr: imageUnderstandingValidPngBase64
+                    expr: imageUnderstandingLargePngBase64
               timeoutMs:
                 expr: liveTurnTimeoutMs(env, 45000)
         - call: readSessionTranscriptSummary

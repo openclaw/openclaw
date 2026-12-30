@@ -1,6 +1,5 @@
+import { RUN_CONFIGURED_COMMAND_SENTINEL } from "./command-line.js";
 import { OPENCLAW_ACPX_LEASE_ID_ARG, OPENCLAW_GATEWAY_INSTANCE_ID_ARG } from "./process-lease.js";
-
-export const RUN_CONFIGURED_COMMAND_SENTINEL = "--openclaw-run-configured";
 
 type DiagnosticRedactionRuleSpec = {
   source: string;
@@ -119,6 +118,7 @@ export function buildAdapterWrapperScript(params: {
   displayName: string;
   packageSpec: string;
   binName: string;
+  standalone: boolean;
   installedBinPath?: string;
   envSetup: string;
   envConfigSetup?: string;
@@ -133,7 +133,7 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 function main() {
-${params.envSetup}
+${params.envSetup}${params.standalone ? "\ndelete env.BUN_BE_BUN;" : ""}
 const stderrLogFileNamePrefix = ${params.stderrLogFileNamePrefix ? JSON.stringify(params.stderrLogFileNamePrefix) : "undefined"};
 const stderrLogMaxChars = 256 * 1024;
 
@@ -335,7 +335,9 @@ function resolveNpmCliPath() {
   return existsSync(candidate) ? candidate : undefined;
 }
 
-const npmCliPath = resolveNpmCliPath();
+const npmCliPath = ${params.standalone ? "undefined" : "resolveNpmCliPath()"};
+// npm reads .npmrc and local packages from its prefix; keep that out of the workspace.
+const npmPrefixArg = "--prefix=" + path.dirname(fileURLToPath(import.meta.url));
 const installedBinPath = ${params.installedBinPath ? JSON.stringify(params.installedBinPath) : "undefined"};
 let defaultCommand;
 let defaultArgs;
@@ -346,10 +348,10 @@ if (installedBinPath && existsSync(installedBinPath)) {
   defaultArgs = [installedBinPath];
 } else if (npmCliPath) {
   defaultCommand = process.execPath;
-  defaultArgs = [npmCliPath, "exec", "--yes", "--package", "${params.packageSpec}", "--", "${params.binName}"];
+  defaultArgs = [npmCliPath, "exec", npmPrefixArg, "--yes", "--package", "${params.packageSpec}", "--", "${params.binName}"];
 } else {
   defaultCommand = process.platform === "win32" ? "npx.cmd" : "npx";
-  defaultArgs = ["--yes", "--package", "${params.packageSpec}", "--", "${params.binName}"];
+  defaultArgs = [npmPrefixArg, "--yes", "--package", "${params.packageSpec}", "--", "${params.binName}"];
 }
 const command =
   configuredArgs[0] === "${RUN_CONFIGURED_COMMAND_SENTINEL}" ? configuredArgs[1] : defaultCommand;

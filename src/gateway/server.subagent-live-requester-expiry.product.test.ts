@@ -50,7 +50,6 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
             messageId: `msg_${randomUUID()}`,
             responseId: `resp_${randomUUID()}`,
           });
-        // A completion check after a final reply is not a new completion call; nothing advances.
         if (isCompletionCheckRequest(body)) {
           reply("NO_REPLY");
           return;
@@ -119,8 +118,6 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
           await gateway.client.request("agent.wait", { runId: run.runId, timeoutMs: 30_000 });
           await vi.waitUntil(() => !hasLiveAgentRunContext(run.runId), { timeout: 10_000 });
         }
-        // Replay settled delivery metadata, then let normal retention clean it up.
-        // Current expiry itself is separately proven to retain live waits.
         await mutateSubagentRuns(
           cleaned.map((run) => run.runId),
           (rows) => ({
@@ -196,7 +193,6 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
         );
         await delay(realHoldMs);
       } else {
-        // Exercise the deadline without making every CI run wait thirty minutes.
         await mutateSubagentRuns([runId], (rows) => {
           const current = rows.get(runId)!;
           return {

@@ -38,7 +38,6 @@ import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 import { roleClient } from "./session-sharing.test-utils.js";
 
-// These synthetic sessions own no browser tabs or browser cleanup resources.
 vi.mock("../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: async () => {},
 }));
@@ -113,7 +112,6 @@ describe("sessions_send steering", () => {
             },
             async () => {
               await withDelayedSessionToolsSteering(cfg, async (receiver) => {
-                // Persisted membership permits discovery; it must not become creator authority.
                 expect(
                   await callAgentToolGatewayRequest({
                     method: "sessions.describe",
@@ -208,7 +206,7 @@ describe("sessions_send steering", () => {
     },
   );
 
-  it("commits accepted steering after the sending turn ends", async () => {
+  it.each(["commit", "restart"] as const)("settles a delayed steer on %s", async (outcome) => {
     await withParticipantSessionToolsFixture(async ({ cfg, turn, alice, bob }) => {
       expect(await turn.steer(alice)).toMatchObject({ status: "accepted" });
       await withDelayedSessionToolsSteering(
@@ -232,9 +230,27 @@ describe("sessions_send steering", () => {
             status: "accepted",
             targetDisposition: "steered",
           });
-          // The sender's turn ends before the receiver commits the accepted input.
           await turn.complete();
           await setImmediate();
+          if (outcome === "restart") {
+            await receiver.restartAfterDequeue();
+            await vi.waitFor(async () => {
+              const events = await sessionToolsTranscript(REQUESTER, "session-tools-requester-id");
+              const notes = events.filter((e) =>
+                JSON.stringify(e).includes("restart-undelivered-send"),
+              );
+              expect(notes).toHaveLength(1);
+              expect(notes[0]).toMatchObject({
+                display: false,
+                content: expect.stringContaining("may not have been delivered"),
+              });
+              expect(JSON.stringify(notes)).not.toContain(PARTICIPANT_SHARED);
+              expect(JSON.stringify(notes)).toContain("Check with the recipient");
+              expect(JSON.stringify(notes)).toContain("runId participant-delayed-steer");
+              expect(JSON.stringify(notes)).not.toContain("Alice's accepted steering");
+            });
+            return;
+          }
           await receiver.commit();
           expect(receiver.pendingCount()).toBe(0);
           const messages = (

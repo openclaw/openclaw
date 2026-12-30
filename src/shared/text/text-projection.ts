@@ -19,7 +19,6 @@ import { trimTextPreservingCode } from "./trim-code-text.js";
 export { trimTextPreservingCode };
 export type { TextProjection, TextProjector } from "./text-projection-types.js";
 
-// Token absence must prove identity; activated syntax stays with the canonical transform.
 type TextCheckpoint = {
   text: string;
   retainStart: number;
@@ -39,7 +38,6 @@ export type TextFilter = {
   boundaryWhitespaceOnly?: true;
 } & ({ activationTokens: readonly string[] } | { create: () => TextProjector });
 
-/** Preserve append provenance while a probe proves that the canonical transform is identity. */
 export function createConditionalTextProjector(
   transform: (text: string) => string,
   shouldTransform: (input: TextProjection) => boolean,
@@ -106,8 +104,6 @@ function createCheckpointTransform(project: CheckpointTransform) {
     previousOutput: string,
     retained?: TextProjectionUpdate["retained"],
   ): TextProjectionUpdate => {
-    // A validated append delta already names the appended suffix; slicing the cumulative
-    // source would flatten the growing reply on every delta once checkpoints are active.
     if (inputDelta === null && retained && initialized) {
       const offset = sourceLength - pending.length;
       pending = pending.slice(0, retained.prefix.length - offset) + retained.tail;
@@ -141,17 +137,11 @@ function createCheckpointTransform(project: CheckpointTransform) {
       boundary = { ...boundary, offset: result.retainStart, context: result.retainedContext };
     }
     const window = result.text.slice(contextLength);
-    // Reuse unchanged source bytes: comparing separately built cumulative ropes
-    // for identity would flatten the whole reply on every append.
     const reset = Boolean(result.resetSettled);
     const visible =
       !reset && settledMatchesSource && result.text === text
         ? source
         : (reset ? "" : settled) + window;
-    // Without a reset transition, while the stage kept emitting this transform's output the
-    // delta extends the previous visible text exactly when it extends the previous tail.
-    // A stream that skipped this transform (activation just flipped, or an upstream
-    // passthrough) still compares against the stage's previous output in full.
     const delta =
       inputDelta === null
         ? null
@@ -170,7 +160,6 @@ function createCheckpointTransform(project: CheckpointTransform) {
       : { prefix: settledContent, tail: settledWhitespace + window };
     previousVisible = visible;
     previousReset = reset;
-    // A provisional tool call can retain text before the Markdown checkpoint.
     let retain = 0;
     if (boundary.offset > contextLength && result.retainStart === boundary.offset) {
       if (result.resetSettled) {
@@ -194,7 +183,6 @@ function createCheckpointTransform(project: CheckpointTransform) {
       for (const definition of boundary.definitions ?? []) {
         if (definition.end <= boundary.offset && !definitions.has(definition.identifier)) {
           definitions.add(definition.identifier);
-          // Code ownership needs only the normalized label, never its destination or title.
           references += `[${definition.identifier}]: /\n\n`;
         }
       }
@@ -241,7 +229,6 @@ export function applyTextFilters(input: string, filters: readonly TextFilter[]):
   return text;
 }
 
-/** Runs internal stages while preserving their correction provenance. */
 export function createTextProjector(filters: readonly TextFilter[]) {
   const stages = filters.map(
     (filter): { filter: TextFilter; projector?: TextProjector; identity?: boolean } => ({
@@ -253,7 +240,6 @@ export function createTextProjector(filters: readonly TextFilter[]) {
       project.boundaryWhitespaceOnly = true;
       let input = value;
       for (const stage of stages) {
-        // Replacements can expose earlier syntax, so every downstream probe starts fresh.
         if (
           !stage.projector ||
           (input.delta === null &&
@@ -270,14 +256,11 @@ export function createTextProjector(filters: readonly TextFilter[]) {
           if (!identity) {
             project.boundaryWhitespaceOnly = false;
             if (input.retained && !next.retained) {
-              // A rewrite cannot attest where an upstream mutable tail maps in its output.
               next = { ...next, retained: { prefix: "", tail: next.text } };
             }
           } else if (input.retained && (!next.retained || next.retained === input.retained)) {
             const retained =
               stage.identity === false ? { prefix: "", tail: next.text } : input.retained;
-            // An identity stage cannot turn an append watermark into a correction:
-            // its advanced prefix can contain bytes absent from the previous tail.
             const delta =
               stage.identity === true && input.delta !== null ? input.delta : next.delta;
             if (next.retained !== retained || next.delta !== delta) {
@@ -310,13 +293,10 @@ export function createTextProjection(filters: readonly TextFilter[]) {
     get text() {
       return text;
     },
-    /** Prefix settled by retaining filters; filters without checkpoints preserve legacy behavior. */
     get settledLength() {
       return settledLength;
     },
     get matchesTrimmedSource(): boolean {
-      // Padding-only stages preserve the source span. Real transforms still need
-      // an exact comparison when their output happens to have the same length.
       return (matchesTrimmedSource ??=
         text.length === Math.max(0, trimEnd - trimStart) &&
         (project.boundaryWhitespaceOnly || source.startsWith(text, trimStart)));
@@ -329,13 +309,10 @@ export function createTextProjection(filters: readonly TextFilter[]) {
       if (contentLength > 0) {
         trimEnd = source.length + contentLength;
       }
-      // A validated cumulative snapshot already owns these bytes; rebuilding its
-      // rope would copy the growing reply again when a consumer reads it.
       source = preparedSource ?? source + delta;
       matchesTrimmedSource = undefined;
       const next = project({ text: source, delta });
       settledLength = next.retained?.prefix.length ?? next.text.length;
-      // A downstream filter can cancel an intermediate replacement without changing the final prefix.
       if (next.delta === null && next.text.startsWith(text)) {
         next.delta = next.text.slice(text.length);
       }
@@ -415,8 +392,6 @@ export function trimTextFilter(
         const appended = input.delta ?? input.text;
         let delta = leading ? appended.trimStart() : appended;
         if (leading && options?.preserveCodeIndentation && delta) {
-          // The first visible content classifies any preceding whitespace-only deltas.
-          // Replacements create a fresh projector; later appends retain this decision.
           delta = trimTextPreservingCode(input.text, "start");
           removedLeadingLength = input.text.length - delta.length;
         } else if (leading) {
@@ -486,8 +461,6 @@ export const duplicateParagraphTextFilter: TextFilter = {
       (text, settleBefore, context) => {
         const regions = context.codeRegions();
         duplicate = collapseDuplicateParagraphs(text, regions) !== text;
-        // Keep the previous paragraph until the next one can no longer become its
-        // duplicate. Canonical code spans own which blank lines are separators.
         let previousStart = context.contentStart;
         let paragraphStart = context.contentStart;
         let retainStart = context.contentStart;
@@ -527,8 +500,6 @@ export const duplicateParagraphTextFilter: TextFilter = {
         probe = undefined;
       }
       const output = checkpoint(input);
-      // The first real duplicate can normalize whitespace in earlier paragraphs;
-      // the canonical correction owner must see the complete source in that case.
       if (duplicate) {
         fallback = createDuplicateParagraphProjector();
         return fallback({ text: input.text, delta: null });

@@ -14,6 +14,7 @@ import type { DiffReadTiming } from "../infra/diff-read-timing.js";
 import * as gitWorkerContext from "../infra/git-worker-context.js";
 import { runGitWorkerOperation } from "../infra/git-worker.js";
 import * as execRunner from "../process/exec-runner.js";
+import * as processExec from "../process/exec.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import {
@@ -105,7 +106,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
       vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue(
         createHash("sha256").update(JSON.stringify(environment)).digest("hex"),
       );
-      // Only the admission heuristic is synthetic; Git reads the real index and files.
       const lstat = fsSync.lstatSync;
       vi.spyOn(fsSync, "lstatSync").mockImplementation((file, options) => {
         const stat = lstat(file, options);
@@ -132,6 +132,82 @@ it.skipIf(process.platform === "win32").each([false, true])(
     }),
 );
 
+it.skipIf(process.platform === "win32").each([false, true])(
+  "skips metadata and tree walks for summary revisions when the index exceeds the entry budget with sparse checkout %s",
+  (sparse) =>
+    withCheckout("openclaw-large-index-summary-diff-", async ({ root, git, write, timing }) => {
+      await seedRepository(root, { "tracked.txt": "before\n" });
+      const blob = (
+        await execute("git", ["-C", root, "rev-parse", "HEAD:tracked.txt"])
+      ).stdout.trim();
+      const indexInfo = Array.from(
+        { length: 10_001 },
+        (_, i) => `100644 ${blob}\tdir-${Math.floor(i / 100)}/file-${i}.txt`,
+      ).join("\n");
+      const update = execute("git", ["-C", root, "update-index", "--index-info"]);
+      update.child.stdin?.end(`${indexInfo}\n`);
+      await update;
+      await git("commit", "-q", "-m", "many");
+      if (sparse) {
+        await git("sparse-checkout", "set", "--no-cone", "tracked.txt");
+      }
+      await write("tracked.txt", "after\n");
+      const actual = await vi.importActual<typeof import("../agents/worktrees/git.js")>(
+        "../agents/worktrees/git.js",
+      );
+      vi.mocked(runGit).mockReset().mockImplementation(actual.runGit);
+      const environment = Object.entries(process.env)
+        .filter(([key]) => /^(GIT_|HOME$|XDG_CONFIG_HOME$|PATH$|SUDO_UID$)/i.test(key))
+        .toSorted(([left], [right]) => left.localeCompare(right));
+      vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue(
+        createHash("sha256").update(JSON.stringify(environment)).digest("hex"),
+      );
+      const directories = vi.spyOn(fsSync, "opendirSync");
+      const revision = await readCheckoutDiffRevision(root, { summaryOnly: true }, timing);
+      if (sparse) {
+        expect(revision).not.toBeNull();
+        expect(directories.mock.calls.filter(([directory]) => directory === root)).toHaveLength(1);
+      } else {
+        expect(revision).toBeNull();
+        expect(timing.revisionUnavailableReason).toBe("oversized");
+        expect(directories).not.toHaveBeenCalled();
+        expect(
+          vi.mocked(runGit).mock.calls.filter(([, args]) => args.includes("status")),
+        ).toHaveLength(0);
+      }
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "detects tracked edits between summaries when a real index exceeds 1 MiB with fewer than 10,000 entries",
+  () =>
+    withCheckout("openclaw-long-path-summary-diff-", async ({ root, git, write, timing }) => {
+      const longDir = Array.from({ length: 8 }, (_, i) => `segment-${i}-${"a".repeat(36)}`).join(
+        "/",
+      );
+      await fs.mkdir(path.join(root, longDir), { recursive: true });
+      const trackedFiles = Array.from({ length: 2_600 }, (_, i) => `${longDir}/file-${i}.txt`);
+      await Promise.all(
+        trackedFiles.map((file) => fs.writeFile(path.join(root, file), "before\n")),
+      );
+      await git("init", "-b", "main");
+      await git("add", ".");
+      await git("commit", "-q", "-m", "base");
+      expect(fsSync.statSync(path.join(root, ".git/index")).size).toBeGreaterThan(1_048_576);
+      const first = await loadCheckoutDiff(
+        { cwd: root, sessionKey: "fixture", summaryOnly: true },
+        timing,
+      );
+      expect(first.files).toEqual([]);
+      await write(trackedFiles[0]!, "after\n");
+      const second = await loadCheckoutDiff(
+        { cwd: root, sessionKey: "fixture", summaryOnly: true },
+        timing,
+      );
+      expect(second.files.map((file) => file.path)).toEqual([trackedFiles[0]]);
+    }),
+);
+
 it.each([undefined, "--show-object-format", "unknown-format"])(
   "reads Git's empty tree for format %s without retaining failures",
   async (objectFormat) => {
@@ -146,9 +222,12 @@ it.each([undefined, "--show-object-format", "unknown-format"])(
 
 it.each([
   ["feature", "origin/trunk", ["origin/trunk", "main"], "trunk"],
+  ["trunk", "origin/trunk", ["origin/trunk", "main"], "HEAD"],
+  ["release/v2", "origin/release/v2", ["origin/release/v2", "origin/main"], "HEAD"],
   ["feature", null, ["main", "master", "origin/main", "origin/master"], "main"],
   ["feature", null, ["master", "origin/main", "origin/master"], "master"],
   ["feature", null, ["origin/main", "origin/master"], "origin/main"],
+  ["feature", null, ["origin/master"], "origin/master"],
   [undefined, null, ["origin/main", "origin/master"], "HEAD"],
   ["main", null, ["origin/main", "origin/master"], "HEAD"],
   ["master", null, ["origin/main", "origin/master"], "HEAD"],
@@ -193,6 +272,12 @@ it("does not admit commits added after the checkout revision was captured", asyn
   expect(metadata.mergeBase?.subject).toBe("base");
 });
 
+function observeCommands() {
+  const text = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
+  const buffered = vi.spyOn(processExec, "runCommandBuffered");
+  return () => [...text.mock.calls, ...buffered.mock.calls];
+}
+
 it.skipIf(process.platform === "win32").each(["all", "uncommitted"] as const)(
   "reuses a clean status inventory for %s and still observes later edits",
   (scope) =>
@@ -203,11 +288,11 @@ it.skipIf(process.platform === "win32").each(["all", "uncommitted"] as const)(
       await fs.utimes(path.join(root, "file.txt"), new Date(0), new Date(0));
       const read = () => loadCheckoutDiff({ cwd: root, sessionKey: "fixture", scope });
 
-      const commands = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
+      const commands = observeCommands();
       expect(await read()).toMatchObject({ files: [], additions: 0, deletions: 0 });
-      expect(commands.mock.calls.filter(([argv]) => argv.includes("status"))).toHaveLength(1);
+      expect(commands().filter(([argv]) => argv.includes("status"))).toHaveLength(1);
       expect(
-        commands.mock.calls.filter(([argv]) => argv.includes("diff") || argv.includes("ls-files")),
+        commands().filter(([argv]) => argv.includes("diff") || argv.includes("ls-files")),
       ).toHaveLength(0);
       expect(await fs.readFile(indexPath)).toEqual(originalIndex);
 
@@ -217,7 +302,7 @@ it.skipIf(process.platform === "win32").each(["all", "uncommitted"] as const)(
         { path: "file.txt", status: "modified", additions: 1, deletions: 1 },
         { path: "new.txt", untracked: true, additions: 1 },
       ]);
-      expect(commands.mock.calls.filter(([argv]) => argv.includes("ls-files"))).toHaveLength(0);
+      expect(commands().filter(([argv]) => argv.includes("ls-files"))).toHaveLength(0);
     }),
 );
 
@@ -235,7 +320,7 @@ it("binds a clean inventory to its checkout, HEAD, and selected comparison", () 
       input: { cwd: root, scope: "uncommitted", worktreeStatus },
     });
     expect(clean).toMatchObject({ files: [], aheadCount: 1, commits: [{ subject: "feature" }] });
-    const commands = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
+    const commands = observeCommands();
     for (const input of [{ scope: "all" as const }, { scope: "commit" as const, commit: head }]) {
       const diff = await runGitWorkerOperation({
         type: "checkout.diff",
@@ -243,7 +328,7 @@ it("binds a clean inventory to its checkout, HEAD, and selected comparison", () 
       });
       expect(diff.files[0]).toMatchObject({ path: "file.txt", additions: 1, deletions: 1 });
     }
-    expect(commands.mock.calls.filter(([argv]) => argv.includes("ls-files"))).toHaveLength(0);
+    expect(commands().filter(([argv]) => argv.includes("ls-files"))).toHaveLength(0);
     await write("file.txt", "unstaged\n");
     for (const stale of [
       { ...worktreeStatus, head: base },
@@ -298,16 +383,14 @@ it.skipIf(process.platform === "win32")(
       await fs.symlink(checkout, path.join(root, "alias"));
       await fs.appendFile(path.join(checkout, "tracked.txt"), "after\n");
       await fs.writeFile(path.join(origin, ".git/worktrees/checkout/index.lock"), "writer\n");
-      const commands = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
+      const commands = observeCommands();
       for (const cwd of [path.join(checkout, "nested"), path.join(root, "alias")]) {
         const timing: DiffReadTiming = { durations: {} };
         const read = () =>
           loadCheckoutDiff({ cwd, sessionKey: "fixture", refreshIndex: true }, timing);
         const first = await read();
         expect(first.files[0]?.patch).toContain("+after");
-        expect(commands.mock.calls.filter(([argv]) => argv.includes("symbolic-ref"))).toHaveLength(
-          0,
-        );
+        expect(commands().filter(([argv]) => argv.includes("symbolic-ref"))).toHaveLength(0);
         await fs.writeFile(path.join(checkout, "ignored/build.txt"), "rebuilt\n");
         expect(await read()).toEqual(first);
         expect(timing.outcome).toBe("cache-hit");
@@ -426,18 +509,18 @@ it.skipIf(process.platform === "win32")(
       const withheld = await read();
       expect(withheld.files[0]?.truncated).toBe(true);
       expect(withheld.files[0]?.patch).toBeUndefined();
-      await read(); // Admit the clean committed file's displayed path.
+      await read();
       await fs.unlink(linked);
       const full = await read();
       expect(full.files[0]?.patch).toContain("+after");
-      await read(); // Admit displayed paths' attribute dependencies.
-      const commands = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
+      await read();
+      const commands = observeCommands();
       expect(await read()).toEqual(full);
-      expect(commands.mock.calls.length).toBe(0);
+      expect(commands()).toHaveLength(0);
       await write("ignored.txt", "rebuilt output\n");
       await fs.utimes(path.join(root, ".git/index"), new Date(0), new Date(0));
       expect(await read()).toEqual(full);
-      expect(commands.mock.calls.filter(([argv]) => !argv.includes("status")).length).toBe(0);
+      expect(commands().filter(([argv]) => !argv.includes("status"))).toHaveLength(0);
       await write("nested/tracked.txt", "before\nafter\nunstaged\n");
       await read();
       expect(timing.missReason).toBe("revision-changed-worktree-mtime");
@@ -457,3 +540,64 @@ it.skipIf(process.platform === "win32")(
       expect(changed.files[0]?.patch).toBeUndefined();
     }),
 );
+
+it("overlaps base resolution with tracked and untracked collection for uncommitted summary diffs", () =>
+  withCheckout("openclaw-uncommitted-summary-diff-", async ({ git, root, write }) => {
+    await seedRepository(root, { "tracked.txt": "line1\n" });
+    await git("checkout", "-b", "feature");
+    await write("tracked.txt", "line1\nline2\n");
+    await write("new.txt", "alpha\nbeta\n");
+
+    const originalRun = execRunner.runCommandBuffersWithTimeout;
+    const originalBuffered = processExec.runCommandBuffered;
+    let activeBase = 0;
+    let activeInventory = 0;
+    let overlappedBaseAndInventory = false;
+    const classify = (argv: readonly string[]): "base" | "inventory" | undefined => {
+      if (argv.includes("symbolic-ref") || argv.includes("merge-base")) {
+        return "base";
+      }
+      if (argv.includes("diff") || argv.includes("ls-files")) {
+        return "inventory";
+      }
+      return undefined;
+    };
+    const observe = async <T>(argv: readonly string[], run: () => Promise<T>) => {
+      const kind = classify(argv);
+      if (kind === "base") {
+        activeBase++;
+      } else if (kind === "inventory") {
+        activeInventory++;
+      }
+      if (activeBase > 0 && activeInventory > 0) {
+        overlappedBaseAndInventory = true;
+      }
+      try {
+        return await run();
+      } finally {
+        if (kind === "base") {
+          activeBase--;
+        } else if (kind === "inventory") {
+          activeInventory--;
+        }
+      }
+    };
+    vi.spyOn(execRunner, "runCommandBuffersWithTimeout").mockImplementation((argv, opts) =>
+      observe(argv, () => originalRun(argv, opts)),
+    );
+    vi.spyOn(processExec, "runCommandBuffered").mockImplementation((argv, opts) =>
+      observe(argv, () => originalBuffered(argv, opts)),
+    );
+    const diff = await loadCheckoutDiff({
+      cwd: root,
+      sessionKey: "fixture",
+      scope: "uncommitted",
+      summaryOnly: true,
+    });
+    expect(diff.baseRef).toBe("main");
+    expect(diff.files).toEqual([
+      { path: "new.txt", status: "added", additions: 2, deletions: 0, untracked: true },
+      { path: "tracked.txt", status: "modified", additions: 1, deletions: 0 },
+    ]);
+    expect(overlappedBaseAndInventory).toBe(true);
+  }));

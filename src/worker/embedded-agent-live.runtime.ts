@@ -102,7 +102,7 @@ function boundLiveEvent(event: WorkerLiveEvent): WorkerLiveEvent {
       payload: {
         ...event.payload,
         ...(event.payload.phase === "start"
-          ? { args: boundLiveValue(event.payload.args) }
+          ? { args: boundLiveValue(event.payload.args), parentToolCallId: undefined }
           : event.payload.phase === "update"
             ? { partialResult: boundLiveValue(event.payload.partialResult) }
             : { result: boundLiveValue(event.payload.result) }),
@@ -121,7 +121,6 @@ function readAssistantSnapshot(message: AgentMessage): { text: string; phase?: A
   if (message.role !== "assistant") {
     return { text: "" };
   }
-  // A late commentary signature applies to its block, not unphased siblings.
   const blocks = message.content.flatMap((part) =>
     part.type === "text"
       ? [{ text: part.text, phase: resolveAssistantMessagePhase({ ...message, content: [part] }) }]
@@ -161,14 +160,10 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
     }
   };
   const startedAt = Date.now();
-  // Terminal lifecycle events are deferred past the final transcript flush so the
-  // gateway never sees an end/error before the authoritative transcript commit.
   let terminalLiveEvent: WorkerLiveEvent | undefined;
   let terminalOutcome: AgentRunAttemptTerminal = { kind: "ok" };
   let replayInvalid = false;
   const enqueueTerminal = (input: { aborted?: boolean; error?: string; stopReason?: string }) => {
-    // Cleanup can fail after agent_end. Merge through the attempt owner so it
-    // promotes success to failure without replacing an earlier cancellation.
     terminalOutcome = mergeAgentRunAttemptTerminal(
       terminalOutcome,
       normalizeAgentRunAttemptTerminal({ aborted: input.aborted, promptError: input.error }),
@@ -196,7 +191,6 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
   let streamedThinking = "";
   const emitAssistantSnapshot = (message: AgentMessage, complete = false) => {
     const { text: rawText, phase } = readAssistantSnapshot(message);
-    // Cancellation can synthesize an empty final after checked text was streamed.
     if (complete && !rawText && message.role === "assistant" && message.stopReason === "aborted") {
       return;
     }
@@ -207,7 +201,6 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
     if (text === streamedText && phase === streamedPhase && !mediaUrls?.length) {
       return;
     }
-    // Commentary never contributed to the answer, even if a final repeats its prefix.
     const previousText =
       streamedPhase === "commentary" && phase !== "commentary" ? "" : streamedText;
     const replace = !text.startsWith(previousText);
@@ -254,12 +247,11 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
       emitAssistantSnapshot(message);
     }
   };
-  const handleSessionEvent = (event: AgentSessionEvent) => {
+  const handleSessionEvent = (event: AgentSessionEvent, parentToolCallId?: string) => {
     const updateType =
       event.type === "message_update" ? event.assistantMessageEvent.type : undefined;
     const isDelta = updateType === "text_delta" || updateType === "thinking_delta";
     if (!isDelta) {
-      // Materialize previews at semantic boundaries, before changing occurrence identity.
       flushPreview();
     }
     if (
@@ -271,11 +263,8 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
       if (event.type === "message_start" || !assistantSource) {
         assistantSource = { itemId: randomUUID() };
       }
-      // Persistence still needs occurrence identity after optional previews degrade.
       bindAgentAssistantSource(event.message, assistantSource);
     }
-    // Disabled previews no longer need snapshots or diagnostics, but agent_end
-    // still owns the terminal result deferred until the transcript is durable.
     if (!previewEnabled && event.type !== "agent_end") {
       return;
     }
@@ -297,8 +286,6 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
         if (pendingMessage && (pendingThinkingDelta !== undefined) !== thinking) {
           flushPreview();
         }
-        // Keep the provider-owned message lazy; copying its cumulative text here
-        // makes each small delta pay for the whole answer before wire pacing.
         pendingMessage = event.message;
         if (thinking) {
           pendingThinkingDelta = (pendingThinkingDelta ?? "") + update.delta;
@@ -326,7 +313,12 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
         kind: "tool",
         payload: {
           ...(event.type === "tool_execution_start"
-            ? { phase: "start" as const, ...tool, args: redactAgentDiagnosticPayload(event.args) }
+            ? {
+                phase: "start" as const,
+                ...tool,
+                args: redactAgentDiagnosticPayload(event.args),
+                ...(parentToolCallId ? { parentToolCallId } : {}),
+              }
             : event.type === "tool_execution_update"
               ? {
                   phase: "update" as const,
@@ -357,23 +349,21 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
   };
   const enqueueRunFailure = (failure: { aborted: boolean; error: Error }) => {
     flushPreview();
-    // Later terminal merges cannot reopen replay after an owned cleanup failure.
     replayInvalid ||= hasModelFallbackStop(failure.error);
     enqueueTerminal({ aborted: failure.aborted, error: formatErrorMessage(failure.error) });
   };
-  // Emits directly (not via the degradable preview queue): finishing is the durable
-  // result fence that must reach the Gateway before post-worker reconciliation.
   const emitTerminal = async () => {
     if (!terminalLiveEvent) {
       return;
     }
     await client.emitTerminal(boundLiveEvent(terminalLiveEvent));
   };
-  // Catalog calls bypass AgentSession's direct-tool stream. Forward identities only;
-  // the watchdog does not need another copy of tool arguments or results.
   const executeTool: ToolSearchCatalogToolExecutor = async (call) => {
     const tool = { toolName: call.toolName, toolCallId: call.toolCallId };
-    handleSessionEvent({ type: "tool_execution_start", ...tool, args: null });
+    handleSessionEvent(
+      { type: "tool_execution_start", ...tool, args: null },
+      call.parentToolCallId,
+    );
     let isError = true;
     try {
       const result = await call.acceptResultBeforeProjection(
@@ -393,14 +383,11 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
     }
   };
   const reportToolAttempt = (payload: WorkerToolAttempt) => {
-    // Dropping an observation must not disable chat previews or fail the tool.
     try {
       if (previewEnabled) {
         client.enqueuePreview({ kind: "exec_audit", payload });
       }
-    } catch {
-      // Drop the single observation and keep the turn running.
-    }
+    } catch {}
   };
   return { handleSessionEvent, executeTool, enqueueRunFailure, emitTerminal, reportToolAttempt };
 }

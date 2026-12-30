@@ -3,7 +3,6 @@ import {
   type GatewayLifecycleAuditSource,
 } from "../../daemon/restart-logs.js";
 import { createGatewayLifecycleMutationReporter } from "../../daemon/service-mutation.js";
-/** Gateway lifecycle audit helpers shared by managed and unmanaged CLI paths. */
 import type {
   GatewayLifecycleMutation,
   GatewayLifecycleMutationMode,

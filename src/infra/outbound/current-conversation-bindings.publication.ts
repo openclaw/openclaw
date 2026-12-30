@@ -30,7 +30,6 @@ import type { SessionBindingRecord } from "./session-binding.types.js";
 
 type CurrentConversationBindingPublication = {
   receipt: SqliteCommitReceipt<SessionBindingRecord>;
-  /** Exact reverse-index scopes touched; these are invalidations, not complete set postimages. */
   sessionKeys: readonly string[];
 };
 
@@ -138,16 +137,13 @@ function publicationState(publication: CurrentConversationBindingPublication) {
   };
 }
 
-/** Owns binding-fact staging and observation; callers retain native/foreign authority guards. */
 export const currentConversationBindingPublication = {
   stage: stageCurrentConversationBindingChanges,
-  /** Install/invalidate prepared facts only. */
   subscribeFacts(listener: (publication: CurrentConversationBindingFactChange) => void) {
     return registerListener(state.facts, listener);
   },
 };
 
-/** Called inside the owning write transaction using rows already read by its kernel. */
 function stageCurrentConversationBindingChanges(
   database: EngineConnection,
   changes: readonly BindingChange[],
@@ -168,7 +164,6 @@ function stageCurrentConversationBindingChanges(
   }
 }
 
-/** One receipt covers every changed row in this worker transaction, including mutating reads. */
 export function withCurrentConversationBindingWorkerReceipt<T>(
   database: EngineConnection,
   update: () => T,
@@ -178,7 +173,6 @@ export function withCurrentConversationBindingWorkerReceipt<T>(
     const changes = state.capture.getStore()!;
     if (changes.length) {
       const publication = capturePublication(database, changes);
-      // Even tombstone keys can exceed IPC limits; transport must not roll back a valid prune.
       deferSqliteWorkerCommitReceipt(
         database,
         serialize(publication).byteLength <= SQLITE_WORKER_MAX_MESSAGE_BYTES
@@ -210,7 +204,6 @@ function readPublication(value: unknown): CurrentConversationBindingPublication 
   };
 }
 
-/** Retain supersession until native settlement, independent of ordinary reply delivery. */
 export function withCurrentConversationBindingPublication(
   createAdmission: SqliteWorkerAdmissionFactory,
   identity: () => string,

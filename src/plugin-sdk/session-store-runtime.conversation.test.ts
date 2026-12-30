@@ -102,14 +102,12 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Retained reclamation cleanup still needs the shared-state broker.
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   clearRuntimeConfigSnapshot();
   fs.rmSync(tempDir, { recursive: true, force: true });
-  // A Vitest thread cannot retire an escaped reclamation lease after this case.
   expect(hasOpenClawAgentDatabaseAsyncResources()).toBe(false);
 });
 
@@ -277,7 +275,6 @@ it.each(["opaque", "prepared", "composed"] as const)(
         }),
       update: () => {
         expect(getConversationSession(address)?.sessionKey).toBe(scope.sessionKey);
-        // Another row can take the address while the SDK awaits this callback's result.
         queueMicrotask(() => replaceSessionEntrySync(replacementScope, replacement));
         return { displayName: "Late title for the original owner" };
       },

@@ -10,7 +10,6 @@ import { captureSessionMessageAdmission } from "./session-manager-message-admiss
 import { prepareSessionManagerMetadataCommand } from "./session-manager-metadata-command.js";
 import { SessionManagerActorCommittedError } from "./session-manager-persistence-error.js";
 
-/** Adapts the existing manager contract to its selected actor, without opening a database. */
 export function createSessionManagerMemoryDatabase(
   binding: ActiveSessionManagerMemoryBinding,
 ): SessionManagerIncognitoDatabase {
@@ -43,9 +42,6 @@ export function createSessionManagerMemoryDatabase(
       };
       const execute = async (command: SessionActorMemoryMetadataCommand) => {
         prepareSessionManagerMetadataCommand(command, admission.control);
-        if (command.type === "session.metadata.mutation") {
-          return storage.read(command, authority);
-        }
         const initialWriterRunId =
           "initialWriterRunId" in command.input ? command.input.initialWriterRunId : undefined;
         if (

@@ -3,6 +3,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { persistApprovedCliUserTurnTranscript } from "../../agents/cli-runner/cli-run-transcript.js";
+import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
 import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
@@ -25,20 +27,32 @@ import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-comple
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { peekSystemEvents } from "../../infra/system-events.js";
 import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import {
   registerMemoryCapability,
   type MemoryFlushPlanResolver,
 } from "../../plugins/memory-state.test-fixtures.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { noteReplyOperationSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import {
   createReplyOperation,
   getSessionControllerOperation,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
-import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import {
   compactState,
   loadCronStoreMock,
@@ -127,7 +141,6 @@ function expectReplyText(result: unknown, text: string): void {
   expect(requireRecord(result, "reply result")).toMatchObject({ text });
 }
 
-// Hoist mocks before static dependencies, but defer the runner to avoid incomplete cyclic exports.
 await vi.hoisted(async () => {
   await import("./agent-runner.misc.runreplyagent.test-support.js");
 });
@@ -236,8 +249,6 @@ describe("runReplyAgent auto-compaction token update", () => {
         expect(contextWindowTokens).toBe(32_768);
         return flushPlan();
       });
-      // The usage counters are from bounded QA metadata. This assembled prompt and
-      // transcript are synthetic; their estimates are not an observed second-turn budget.
       runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentInternalParams) => {
         expect(params.config?.models?.providers?.anthropic?.models).toEqual(
           config.models?.providers?.anthropic?.models,
@@ -267,8 +278,6 @@ describe("runReplyAgent auto-compaction token update", () => {
         });
       });
       try {
-        // Memory-flush persistence reads runtime config again; share its authoritative source
-        // with the queued turn so the selected model cannot escape into real catalog discovery.
         setRuntimeConfigSnapshot(config, config);
         await replaceSessionEntry(scope, sessionEntry);
         SessionManager.open(scope, tmp).appendMessage(assistantMessage(10_920, 10));
@@ -317,7 +326,6 @@ describe("runReplyAgent auto-compaction token update", () => {
         operation.completeWithAfterClearBarrier(delivery.promise, 1);
         await vi.advanceTimersByTimeAsync(1);
         expect(runEmbeddedAgentMock.mock.calls.map(([params]) => params.trigger)).toEqual(["user"]);
-        // Foreground priority has cleared, but maintenance still waits for actual delivery.
         let maintenanceSettled = false;
         const maintenance = waitForSessionMaintenance(sessionKey).then(() => {
           maintenanceSettled = true;
@@ -353,7 +361,6 @@ describe("runReplyAgent auto-compaction token update", () => {
             compactionCount: 0,
           });
           if (compactAfterFlush) {
-            // Fitting maintenance waits for the next attempt's request boundary.
             expect(compactState.compactEmbeddedAgentSessionMock).not.toHaveBeenCalled();
           }
         }
@@ -706,12 +713,12 @@ describe("runReplyAgent messaging tool dedupe", () => {
     {
       state: "missing",
       routed: true,
-      outcome: "missing",
+      outcome: "deduped",
       text: "hello world!",
       sourceReplyFinal: undefined,
     },
     { state: undefined, routed: true, outcome: "deduped", text: "Done", sourceReplyFinal: false },
-    { state: "missing", routed: true, outcome: "missing", text: "Done", sourceReplyFinal: false },
+    { state: "missing", routed: true, outcome: "deduped", text: "Done", sourceReplyFinal: false },
     { state: undefined, routed: false, outcome: "reply", text: "Done", sourceReplyFinal: false },
     { state: undefined, routed: true, outcome: "deduped", text: "✅", sourceReplyFinal: false },
     {
@@ -739,6 +746,147 @@ describe("runReplyAgent messaging tool dedupe", () => {
       } else if (outcome === "reply") {
         expect(result).toMatchObject({ text });
         expect(result).not.toHaveProperty("isError", true);
+      } else {
+        expect(result).toMatchObject({ isError: true, text: expect.any(String) });
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "a file with text",
+      media: ["https://example.com/a.pdf"],
+      text: "Report",
+      outcome: "deduped",
+    },
+    { name: "only a file", media: ["https://example.com/a.pdf"], outcome: "deduped" },
+    {
+      name: "only a file without proof that it arrived",
+      media: ["https://example.com/a.pdf"],
+      unproven: true,
+      outcome: "missing",
+    },
+    {
+      name: "only several files",
+      media: ["https://example.com/a.pdf", "https://example.com/b.pdf"],
+      outcome: "deduped",
+    },
+    {
+      name: "only the file of a captioned send",
+      media: ["https://example.com/a.pdf"],
+      caption: "Here is the report.",
+      outcome: "deduped",
+    },
+    {
+      name: "a partly sent album",
+      media: ["https://example.com/a.jpg"],
+      text: "Album",
+      partial: true,
+      outcome: "reply",
+    },
+    { name: "partly sent text", text: "Long answer.", partial: true, outcome: "reply" },
+    { name: "the answer to an earlier message", text: "Done.", steer: true, outcome: "missing" },
+    {
+      name: "an earlier answer without a delivery state",
+      text: "Done.",
+      steer: true,
+      stateless: true,
+      outcome: "missing",
+    },
+    {
+      name: "a file whose send failed",
+      media: ["https://example.com/a.pdf"],
+      failed: true,
+      outcome: "reply",
+    },
+    { name: "an empty reply after a failed send", failed: true, outcome: "missing" },
+    {
+      name: "nothing after a sent file",
+      media: ["https://example.com/a.pdf"],
+      unanswered: true,
+      outcome: "missing",
+    },
+    {
+      name: "a file with speech that was not sent yet",
+      media: ["https://example.com/a.pdf"],
+      speech: true,
+      outcome: "speech",
+    },
+  ] as {
+    name: string;
+    media?: string[];
+    text?: string;
+    caption?: string;
+    partial?: true;
+    unproven?: true;
+    failed?: true;
+    unanswered?: true;
+    speech?: true;
+    steer?: true;
+    stateless?: true;
+    outcome: string;
+  }[])(
+    "settles a reply that repeats $name as $outcome",
+    async ({
+      media,
+      text,
+      caption = text,
+      partial,
+      unproven,
+      failed,
+      unanswered,
+      speech,
+      steer,
+      stateless,
+      outcome,
+    }) => {
+      runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
+        if (steer) {
+          noteReplyOperationSteeredUserInput(
+            expectDefined(findSessionControllerOperationByRunId(params.runId), "reply operation"),
+          );
+        }
+        return {
+          payloads:
+            !unanswered && (text || media)
+              ? [
+                  setReplyPayloadMetadata(
+                    { text, mediaUrls: media },
+                    speech ? { tts: { tagged: true, text: "Spoken." } } : {},
+                  ),
+                ]
+              : [],
+          sourceReplyDeliveryState: stateless ? undefined : "missing",
+          messagingToolSentTexts: failed || !caption ? [] : [caption],
+          messagingToolSentMediaUrls: failed ? [] : (media ?? []),
+          messagingToolSentTargets: failed
+            ? []
+            : [
+                {
+                  tool: "slack",
+                  provider: "slack",
+                  to: "channel:C1",
+                  text: caption,
+                  mediaUrls: media,
+                  partialDelivery: partial,
+                  allMediaDelivered: !unproven,
+                },
+              ],
+          meta: {},
+        };
+      });
+      const result = await channelRun("slack", "channel:C1").run();
+      if (outcome === "deduped") {
+        expect(result).toBeUndefined();
+      } else if (outcome === "reply") {
+        expect(result).toMatchObject({
+          ...(text ? { text } : {}),
+          ...(media ? { mediaUrls: media } : {}),
+        });
+      } else if (outcome === "speech") {
+        const [reply] = [result].flat();
+        expect(reply?.mediaUrls).toBeUndefined();
+        expect(getReplyPayloadMetadata(reply ?? {})?.tts?.text).toBe("Spoken.");
       } else {
         expect(result).toMatchObject({ isError: true, text: expect.any(String) });
       }
@@ -777,17 +925,13 @@ it.each([
     reply: { sessionKey: "main" },
   }).run();
   expect(loadCronStoreMock).toHaveBeenCalled();
-  expectReplyText(
-    result,
-    text +
-      "\n\nNote: I did not schedule a reminder in this turn, so this will not trigger automatically.",
-  );
+  expectReplyText(result, text + "\n\nNote: This reply won’t trigger a reminder on its own.");
 });
 
 describe("completed reminder confirmations", () => {
   const text = "Done! I've set a reminder for 9am tomorrow.";
   const note =
-    "Note: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+    "Note: OpenClaw didn’t create a new reminder or automation. Check whether one already exists before scheduling another.";
   const bundled = { agentMeta: { agentHarnessId: "openclaw" } };
   const noCalls = { calls: 0, tools: [] };
 
@@ -1041,3 +1185,51 @@ it.each(["completed", "failed", "hidden"] as const)(
     expect(order).toEqual(outcome === "hidden" ? ["final"] : ["visible-work", "final"]);
   },
 );
+
+it("delivers a CLI reply after before_agent_run approves its deferred input (#216397)", async () => {
+  const registry = createEmptyPluginRegistry();
+  registry.typedHooks.push({
+    pluginId: "policy-gate",
+    hookName: "before_agent_run",
+    handler: async () => ({ outcome: "pass" }),
+    source: "test",
+  });
+  initializeGlobalHookRunner(registry);
+  try {
+    const { scope, reply } = await storedSession();
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "hello", idempotencyKey: "cli-gate:user" },
+      target: { ...scope, sessionEntry: reply.sessionEntry },
+    });
+    let approvedWriter: string | undefined;
+    runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+      // The gate passed: the CLI runner commits the deferred input and its writer claim.
+      await persistApprovedCliUserTurnTranscript(params);
+      approvedWriter = loadSessionEntry(scope)?.activeWriterRunId;
+      return replyResult("cli answer", {
+        agentMeta: {
+          provider: "claude-cli",
+          model: "opus-4.5",
+          sessionId: "native-session",
+          cliSessionBinding: { sessionId: "native-session" },
+        },
+      });
+    });
+    const testRun = channelRun("telegram", "chat", {
+      run: { provider: "claude-cli", model: "opus-4.5" },
+      followup: { userTurnTranscriptRecorder: recorder },
+      reply: { ...reply, defaultModel: "claude-cli/opus-4.5" },
+    });
+
+    const result = await testRun.run();
+
+    expect(approvedWriter).toBeDefined();
+    expectReplyText(result, "cli answer");
+    // Native continuity settles under the same writer fence.
+    expect(loadSessionEntry(scope)?.cliSessionBindings?.["claude-cli"]?.sessionId).toBe(
+      "native-session",
+    );
+  } finally {
+    resetGlobalHookRunner();
+  }
+});

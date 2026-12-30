@@ -13,7 +13,7 @@ import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
 import type { CronJob } from "../../cron/types.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
-import { projectCronListJobs } from "../../gateway/server-methods/cron-list-projection.js";
+import { projectCronListPage } from "../../gateway/server-methods/cron-list-projection.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { applyCodeModeCatalog } from "../code-mode.js";
@@ -219,7 +219,14 @@ describe("automations output contract", () => {
       ...job,
       enabled: false,
       schedule: { kind: "at", at: new Date(1000).toISOString() },
-      state: { oneShotEnded: true },
+      state: {
+        oneShotEnded: true,
+        review: {
+          reviewedAtMs: 1000,
+          configRevision: "reviewed",
+          offer: { kind: "prompt", message: "Check once.", reason: "Fewer reads." },
+        },
+      },
       id: "dm-capped-watcher",
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "Check the queue", toolsAllow: ["read"] },
@@ -231,11 +238,12 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(blocked))],
       snapshotRevision: "blocked-inventory",
     };
-    const compactList = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const compactList = projectCronListPage(cron, source, true);
     const details = cronJobReadView(blocked);
     expect(compactList.jobs[0]).toMatchObject({
       oneShotEnded: true,
       reauthorizationRequired: true,
+      review: blocked.state.review,
     });
     expect(details).toMatchObject({ reauthorizationRequired: true });
     const gatewayCall = vi
@@ -243,7 +251,7 @@ describe("automations output contract", () => {
       .mockResolvedValueOnce(await cron.status())
       .mockResolvedValueOnce(details)
       .mockResolvedValueOnce(compactList)
-      .mockResolvedValueOnce({ ...source, jobs: projectCronListJobs(cron, source, false) });
+      .mockResolvedValueOnce(projectCronListPage(cron, source, false));
     const gatewaySpy = vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(gatewayCall);
     onTestFinished(() => gatewaySpy.mockRestore());
     const tool = createCronTool();
@@ -258,6 +266,24 @@ describe("automations output contract", () => {
       expect(Value.Errors(outputSchema, result.details), args.action).toEqual([]);
     }
     expect(gatewayCall).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps due as the default and explains how to run a future job manually", async () => {
+    const gatewayCall = vi.fn().mockResolvedValue({ ok: true, ran: false, reason: "not-due" });
+    mockGateway(gatewayCall);
+    const tool = createCronTool();
+    const result = await tool.execute("not-due", { action: "run", jobId: "job" });
+    expect(gatewayCall.mock.calls[0]?.[2]).toEqual({
+      id: "job",
+      mode: "due",
+      waitTimeoutMs: 60_000,
+    });
+    expect(result.details).toMatchObject({
+      ran: false,
+      reason: "not-due",
+      note: expect.stringContaining('runMode: "force"'),
+    });
+    expectOutput(tool, result.details);
   });
 
   it("still runs on a shipped Gateway that rejects the run wait", async () => {
@@ -323,7 +349,6 @@ describe("automations output contract", () => {
         });
       }
     }
-    // Similar error text cannot turn a validation failure into a native decision.
     gatewayCall.mockRejectedValueOnce(
       new GatewayClientRequestError({
         code: "INVALID_REQUEST",
@@ -342,7 +367,7 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(compactSourceJob))],
       snapshotRevision: "inventory-revision",
     };
-    const list = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const list = projectCronListPage(cron, source, true);
     const replies: Record<string, unknown> = {
       "cron.list": list,
       "cron.status": { enabled: true, jobs: 1 },
@@ -388,8 +413,6 @@ describe("automations output contract", () => {
       update: { ...streamJob, streamExecutionApproval: receipt },
     };
     const execute = tool.execute;
-    // Approval integration owns receipt production. These accepted result samples
-    // exercise the strict model-facing schema and both result projections.
     tool.execute = async (...args) => {
       const input = args[1];
       if (isRecord(input) && input.action === "add") {

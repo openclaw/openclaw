@@ -2,7 +2,6 @@ import { parseClaudeCodeVersion } from "./cli-shared.js";
 
 type StoredRequirement = { version: string; learnedAt: number };
 
-/** The two plugin-state operations this owner needs; the plugin passes its keyed store. */
 export type ClaudeCodeVersionStore = {
   lookup(key: string): Promise<StoredRequirement | undefined>;
   register(key: string, value: StoredRequirement): Promise<unknown>;
@@ -25,11 +24,6 @@ function newer(a: string | undefined, b: string | undefined): string | undefined
   return a;
 }
 
-/**
- * Claude Code version Anthropic last required for OAuth requests, kept in plugin
- * state so a restarted Gateway or a new CLI process starts at it instead of
- * being rejected once more. Combined with the installed CLI version, newest wins.
- */
 export function createClaudeCodeVersionRequirement(params: {
   openStore: () => ClaudeCodeVersionStore;
   resolveInstalledVersion: () => Promise<string | undefined>;

@@ -18,7 +18,6 @@ import type { controlRealtimeVoiceAgentRun } from "../../talk/agent-run-control.
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
-/** Validate consult control or completion against its captured source identity. */
 export function isTalkConsultSourceCurrent(params: {
   entry?: RpcSourceRef;
   connectionId: string;
@@ -37,7 +36,6 @@ export function isTalkConsultSourceCurrent(params: {
   ) {
     return false;
   }
-  // Clean settlement retains completion custody, never active steering authority.
   if (
     !isRpcSourceRegistered(entry) &&
     !(
@@ -63,7 +61,6 @@ export function isTalkConsultSourceCurrent(params: {
 export function resolveOwnedActiveTalkRunTarget(params: {
   clientConnId?: string;
   sessionTarget: PreparedTalkSessionTarget;
-  /** The shipped talk.client.steer RPC is session-wide; attached transports select their call. */
   scope: { kind: "session" } | { kind: "voice-session"; voiceSessionId: string };
   assertCurrent?: () => void;
 }):
@@ -96,8 +93,6 @@ export function resolveOwnedActiveTalkRunTarget(params: {
     const handle = registration?.handle;
     const voiceBinding =
       params.scope.kind === "voice-session" ? resolveClientVoiceRunBinding(runId) : undefined;
-    // Session RPCs can own a queued reply before its backend exists. Attached
-    // voice controls instead preserve captured backend absence across their FIFO.
     const reply = params.scope.kind === "session" && !handle ? operation : undefined;
     const isCurrent = (resolvedSessionId?: string) => {
       params.assertCurrent?.();
@@ -111,8 +106,6 @@ export function resolveOwnedActiveTalkRunTarget(params: {
           : undefined;
       const replyAttachment = replyOwner ? getControllerEmbeddedAttachment(replyOwner) : undefined;
       if (params.scope.kind === "voice-session") {
-        // Retain the claim instance: A-to-B-to-A is reassignment, not revival.
-        // Identical registrations preserve this snapshot at the producer.
         if (
           !voiceBinding ||
           resolveClientVoiceRunBinding(runId) !== voiceBinding ||

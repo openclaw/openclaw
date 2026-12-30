@@ -109,6 +109,7 @@ export type PreparedModelRuntimeBuildCandidate = Readonly<{
   seedInventory?: Parameters<typeof createFullModelCatalogAccess>[0]["seedInventory"];
   pluginGeneration?: PreparedModelRuntimePluginGeneration;
   prepareInboundPluginRegistry?: boolean;
+  retainNativeInventory?: boolean;
   isGenerationCurrent?: () => boolean;
   retirementSignal: AbortSignal;
   isBuildCurrent?: () => boolean;
@@ -165,6 +166,7 @@ async function buildSnapshotBatch(
     agentFacts: PreparedModelRuntimeAgentFacts,
     pluginGeneration: PreparedModelRuntimePluginGeneration,
     catalogFacts: PreparedModelRuntimeCatalogFacts,
+    initialConfiguredCatalog?: PreparedModelRuntimeCatalogFacts["modelCatalog"],
   ) => {
     const catalogAccess = await createFullModelCatalogAccess(
       {
@@ -172,10 +174,15 @@ async function buildSnapshotBatch(
         agentFacts,
         nativeConfigFingerprint: candidate.nativeConfigFingerprint,
         catalogFacts,
+        initialConfiguredCatalog,
         pluginGeneration,
         isCurrent: candidate.isGenerationCurrent ?? (() => false),
         retirementSignal: candidate.retirementSignal,
         inventoryOwner: candidate.inventoryOwner ?? {},
+        retainNativeInventory:
+          candidate.retainNativeInventory &&
+          pluginGeneration.pluginRegistry !== undefined &&
+          candidate.pluginGeneration?.pluginRegistry === pluginGeneration.pluginRegistry,
         seedInventory: candidate.seedInventory,
       },
       () => assertBuildCurrent(candidate.input),
@@ -199,7 +206,6 @@ async function buildSnapshotBatch(
   try {
     const generations = groupRecords(candidates, (candidate) => candidate.pluginGeneration);
     const fresh = generations.get(undefined) ?? [];
-    // Reusable generations precede fresh ones; preserve first-seen order within each group.
     generations.delete(undefined);
     generations.set(undefined, fresh);
     const groups = [...generations].flatMap(([pluginGeneration, generationCandidates]) =>
@@ -230,8 +236,6 @@ async function buildSnapshotBatch(
     };
     const loadInboundPluginRegistry = createPreparedInboundRegistryLoader();
     const configuredModelRegistries: PreparedConfiguredModelRegistries = new Map();
-    // Config objects can change between publications. Share this projection only
-    // inside the current build batch so every later publication reads fresh config.
     const configuredHarnessRuntimesByConfig = new Map<OpenClawConfig, readonly string[]>();
     const configuredModelFactsByConfig = new Map<
       OpenClawConfig,
@@ -264,10 +268,7 @@ async function buildSnapshotBatch(
     let registryMs = 0;
     const preparedCatalogs = new Map<PreparedModelRuntimeInput, PreparedModelRuntimeCatalogFacts>();
     const workspaceFactsStartedAt = performance.now();
-    // Workspace plugin loading and static hooks are intentionally sequential. Large parallel
-    // workspace fanout recreates the CPU/RSS spike this generation boundary is meant to contain.
     for (const { groupCandidates, pluginGeneration } of groups) {
-      // Already-resolved promises do not let timers or Gateway I/O run.
       await nextTurn();
       for (const candidate of groupCandidates) {
         assertBuildCurrent(candidate.input);
@@ -281,14 +282,7 @@ async function buildSnapshotBatch(
         ) {
           const agentId = input.agentId ?? resolveAuthProfileDatabaseOwnerId(input.agentDir);
           const env = input.env ?? process.env;
-          // Background catalog saves must not create the shared session database underneath
-          // the first chat's missing-store facts. Admit local storage before publishing its
-          // configured owner and before capturing auth from that same physical database.
-          // Otherwise file creation can retire the credentials this build just captured.
-          // Discovery stays asynchronous; read-only admission must not borrow write permission.
           if (!readAgentDatabaseAdmissionRefusal(agentId, { env })) {
-            // Admission belongs to this build, not the individual catalog generation.
-            // Auth changes can retire that generation while this publication drains them.
             await prepareOpenClawAgentDatabaseExecution(
               { agentId, path: resolveAuthProfileDatabasePath(input.agentDir), env },
               () => assertBuildCurrent(input),
@@ -358,14 +352,18 @@ async function buildSnapshotBatch(
           assertCurrent: assertBuildCurrent,
           registries: configuredModelRegistries,
           ownedCatalogProviders: new Map(
-            groupCandidates.map((candidate) => [
-              candidate.input,
-              [
-                ...(candidate.inventoryOwner?.catalogInventory?.acquiredProviderIds ??
-                  candidate.inventoryOwner?.catalogInventory?.providers.keys() ??
-                  []),
-              ].toSorted(),
-            ]),
+            groupCandidates.map(({ input, inventoryOwner, seedInventory }) => {
+              const owned = new Set<string>();
+              for (const inventory of [inventoryOwner?.catalogInventory, seedInventory]) {
+                if (inventory) {
+                  for (const provider of inventory.acquiredProviderIds ??
+                    inventory.providers.keys()) {
+                    owned.add(provider);
+                  }
+                }
+              }
+              return [input, [...owned].toSorted()];
+            }),
           ),
         });
         runtimeRegistryCount += batch.registryCount;
@@ -373,13 +371,15 @@ async function buildSnapshotBatch(
         for (const candidate of groupCandidates) {
           await nextTurn();
           assertBuildCurrent(candidate.input);
-          const facts = batch.catalogs.get(candidate.input)!;
+          // Only this initial projection shares the capture. Later inventories own their model facts.
+          const { configuredCatalog, ...facts } = batch.catalogs.get(candidate.input)!;
           preparedCatalogs.set(candidate.input, facts);
           await prepareSnapshot(
             candidate,
             requirePreparedInput(candidate.input).agentFacts,
             prepared.pluginGeneration,
             facts,
+            configuredCatalog,
           );
         }
       }
@@ -402,14 +402,10 @@ async function buildSnapshotBatch(
           sourceErrors.push(error);
         },
         tasks: [...sourceCandidatesByAgentDir.values()].map((sourceCandidates) => async () => {
-          // Generated catalogs are agent-directory owned. Preserve write serialization within one
-          // directory while allowing bounded progress across distinct agents.
           for (const candidate of sourceCandidates) {
             await nextTurn();
             const { input } = candidate;
             const { agentFacts, pluginGeneration } = requirePreparedInput(input);
-            // A replacement waits for this batch's completion. Stop the stale batch before another
-            // same-directory write so a superseded generation cannot overwrite catalog state.
             assertPreparedModelRuntimeInputCurrent(input, candidate.isBuildCurrent);
             const catalogSource = await prepareAgentCatalogSource(
               agentFacts,
@@ -424,8 +420,6 @@ async function buildSnapshotBatch(
         }),
       });
       if (sourceBuild.hasError) {
-        // A superseded owner is lifecycle control flow. Preserve any genuine in-flight sibling
-        // failure so auth refresh diagnostics do not disappear behind that expected cancellation.
         throw toStringifiedError(
           sourceErrors.find(
             (error) => !(error instanceof PreparedModelRuntimePublicationSupersededError),
@@ -437,8 +431,6 @@ async function buildSnapshotBatch(
     const registryStartedAt = performance.now();
     onStage?.("model registries");
     if (catalogMode === "live") {
-      // Explicit live owners still request the complete inventory. Keep those builds sequential
-      // instead of multiplying heap and GC pressure when a command names several agents.
       for (const candidate of candidates) {
         await nextTurn();
         const { input } = candidate;
@@ -575,18 +567,13 @@ export function startSerializedSnapshotBuildBatch(
       candidates.filter(({ input }) => input.agentDir === agentDir).length,
     ]),
   );
-  // Lifecycle events may overlap. The timeout covers queueing plus this build, while completion
-  // follows the real work so a timed-out generation can never overlap a replacement.
   const startBuild = (async () => {
-    // Register before waiting: shutdown also owns resources from unfinished builds.
     registerPreparedPluginLifetime();
     await using registryResources = new PreparedModelRuntimeBuildResources(
       retainPreparedPluginRegistry,
     );
     if (previousBuildCompletions.length > 0) {
       await Promise.all(previousBuildCompletions);
-      // Queued publications register while the prior build settles. Recheck them here so a
-      // retired owner cannot start expensive workspace preparation ahead of its replacement.
       assertPreparedModelRuntimeCandidatesCurrent(candidates);
     }
     signal.throwIfAborted();
@@ -607,7 +594,6 @@ export function startSerializedSnapshotBuildBatch(
             const remaining = remainingByAgent.get(input.agentDir)! - 1;
             remainingByAgent.set(input.agentDir, remaining);
             if (remaining === 0) {
-              // This directory has no remaining writes; another workspace must not hold its auth refresh.
               agentCompletions!.get(input.agentDir)!.resolve();
             }
           }
@@ -623,10 +609,9 @@ export function startSerializedSnapshotBuildBatch(
     () => `prepared model runtime publication (${stage})`,
   ).catch((error: unknown) => {
     abandoned = true;
+    cancellation.abort(error);
     throw error;
   });
-  // A timeout only settles its observer. Serialize later builds behind the raw work
-  // and disposal of any result that can no longer be published.
   const completion = startBuild
     .then(
       async (results) => {

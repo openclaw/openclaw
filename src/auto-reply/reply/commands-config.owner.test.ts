@@ -177,7 +177,6 @@ it.each(
           blocked.finish();
           const outcome = await blocked.pending;
           const persisted = await readFile(state.configPath, "utf8");
-          // The owner decision is fixed when the command starts; a started command finishes.
           expect(outcome.error).toBeUndefined();
           expect(persistedValue(JSON.parse(persisted) as OpenClawConfig)).toEqual(expected);
           expect(outcome.result?.reply?.text).toContain(success);

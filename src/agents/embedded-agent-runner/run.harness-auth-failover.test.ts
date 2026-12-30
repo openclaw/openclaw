@@ -288,7 +288,6 @@ describe("native harness auth failover", () => {
 
   it("does not rotate or mark profiles for a preflight harness failure", async () => {
     const runEmbeddedAgent = prepareAuthFailoverRun();
-    // The harness resets modules before loading the runtime.
     const { AgentHarnessPreflightError } = await import("../harness/errors.js");
     const failure = new AgentHarnessPreflightError("handoff refused; reconnect before continuing", {
       cause: permanentAuthFailure(),

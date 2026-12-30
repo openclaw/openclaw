@@ -1,4 +1,3 @@
-// Preserve mock setup before modules that consume it.
 // oxfmt-ignore
 import { channelTurnMocks } from "./run-channel-turn.test-support.js";
 import { expect, vi } from "vitest";

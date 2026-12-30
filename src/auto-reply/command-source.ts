@@ -1,11 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { MsgContext } from "./templating.js";
 
-/** UTF-16 offsets in the channel's rendered sender text. */
 export type CommandSourceRange = { start: number; end: number };
 export type ChannelCommandSource = {
   text: string;
-  /** Display bytes supplied by another actor, excluded from text-command interpretation. */
   ranges: CommandSourceRange[];
 };
 
@@ -82,7 +80,6 @@ export function joinChannelCommandSources(
   return { text, ranges };
 }
 
-/** Replace transport-native references before their identities are flattened into labels. */
 export function replaceChannelCommandSource(
   source: ChannelCommandSource,
   pattern: RegExp,
@@ -109,7 +106,6 @@ export function replaceChannelCommandSource(
   return joinChannelCommandSources(parts);
 }
 
-/** Keep offsets stable and do not join tokens on either side of an excluded label. */
 export function projectChannelCommandText(source: ChannelCommandSource): string {
   let cursor = 0;
   let text = "";

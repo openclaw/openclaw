@@ -94,7 +94,6 @@ class AndroidReleaseWearTest {
     name: String,
   ) {
     ui.wearSend(marker(name))
-    ui.reply(marker(name))
     awaitSettled(ui, marker(name))
     ui.reply(marker(name))
     assertTrue("Settled Wear assistant reply must appear once", ui.device.findObjects(By.text(marker(name))).size == 1)
@@ -115,7 +114,8 @@ class AndroidReleaseWearTest {
       ui.device.wait(
         Condition<UiDevice, Boolean> {
           val state = viewModel.state.value
-          state.connected && !state.loading && !state.sending && !state.hasActiveStream && state.pendingReply == null
+          state.connected && !state.loading && !state.sending && !state.hasActiveStream && state.pendingReply == null &&
+            (expectedReply == null || state.messages.any { it.role == "assistant" && it.text == expectedReply })
         },
         30_000,
       ),

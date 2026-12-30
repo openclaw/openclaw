@@ -1,4 +1,3 @@
-/** Relay fs-safe's synchronous mutation guard to the host that owns live authority. */
 export function createWorkerMutationAuthority(assertCurrent: () => void, signal?: AbortSignal) {
   const decision = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   let failure: { error: unknown } | undefined;
@@ -49,8 +48,6 @@ export function workerMutationAssertion(
     Atomics.store(decision, 0, 0);
     notify();
     while (Atomics.load(decision, 0) === 0) {
-      // Retirement can suppress notifications; observe its cancellation fence
-      // even while fs-safe's synchronous mutation callback cannot yield.
       Atomics.wait(decision, 0, 0, 1_000);
       throwIfCancelled();
     }

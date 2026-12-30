@@ -23,7 +23,6 @@ export type PluginSourceFile = {
   generated?: true;
 };
 
-/** Compile within the capture's private namespace without materializing another file tree. */
 export function buildPluginTypeScriptSource(
   root: string,
   executionAlias: (filename: string) => string | undefined,
@@ -173,7 +172,6 @@ export const resolve = (specifier, options) => {
       });
       const error: unknown = result.error;
       if (error) {
-        // Keep the existing source-relative syntax diagnostic, only on a failed Jiti transform.
         transformSource(sourceText, path.relative(root, input));
         throw markPluginSourceAcquisitionError(
           new SyntaxError(
@@ -191,7 +189,6 @@ export const resolve = (specifier, options) => {
       });
       let needsHelper = asynchronous;
       if (!needsHelper) {
-        // Jiti has erased types and lowered runtime bindings; never infer globals from TS syntax.
         traverse(output, {
           ReferencedIdentifier(reference) {
             if (!reference.isIdentifier()) {
@@ -219,7 +216,6 @@ export const resolve = (specifier, options) => {
           ${asynchronous ? "module.require = require;" : ""}`
               : ""
           }`);
-      // Babel keeps directives separately, so the loader bindings follow "use strict".
       output.program.body.unshift(...header.program.body);
       const code = generate(output).code;
       const emitted = asynchronous
@@ -249,7 +245,6 @@ export { value as "openclaw:async-commonjs" };`
       });
       return;
     }
-    // Analyze runtime JavaScript so erased types, legacy syntax and value scopes share one owner.
     const analysis = transformSource(sourceText, path.relative(root, input));
     let parsed: ReturnType<typeof parse>;
     try {
@@ -349,7 +344,6 @@ export { value as "openclaw:async-commonjs" };`
       );
       parsed.program.body.unshift(...header.program.body);
       if (wildcardExports && !explicitInterop) {
-        // A CJS wildcard must not replace this source module's require(ESM) namespace.
         parsed.program.body.push(
           ...parse(
             `import * as ${namespace} from ${JSON.stringify(pathToFileURL(destination).href)};
@@ -362,7 +356,6 @@ export { value as "openclaw:async-commonjs" };`
     const emitted = transformSource(generate(parsed).code, input, esm ? "esm" : "cjs");
     compiled.set(destination, { format: esm ? "module" : "commonjs", source: emitted });
   };
-  // The capture owner resolves inputs; this hook only compiles and labels owned outputs.
   const hooks = Module.registerHooks({
     resolve(specifier, context, nextResolve) {
       const filename = specifier.startsWith("file:")
@@ -423,7 +416,6 @@ export { value as "openclaw:async-commonjs" };`
       }
       const entry = sources.get(filename) ?? { source };
       sources.set(filename, entry);
-      // Resolution may inspect a source before executing it. Only compilation fixes its mode.
       if (!compiled.has(filename)) {
         entry.mode = mode ?? entry.mode ?? "native";
         entry.nativeFormat = nativeFormat ?? entry.nativeFormat;

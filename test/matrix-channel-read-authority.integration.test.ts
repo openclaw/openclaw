@@ -148,8 +148,6 @@ function expectReads(requests: MatrixHarness["requests"], paths: string[]) {
   expect(requests.filter((request) => !Object.hasOwn(responses, request.path))).toEqual([]);
 }
 
-// Installation provenance is a registrar fixture, as in the shared dispatcher suite.
-// Policy, action handlers, SDK requests, host instance and lifecycle are real; E2EE is off.
 async function createHarness(origin: RegistrationOrigin) {
   const requests: Array<{
     method: string | undefined;
@@ -263,8 +261,6 @@ async function withHarness(
   }
 }
 
-// Payload projection belongs to matrix/actions/{messages,reactions,room}.test.ts and
-// tool-actions.test.ts; this suite proves each registered action's real authorized HTTP handoff.
 const reads = [
   ["read", { limit: 1 }, messagePath, { messages: [{ content: message.content.body }] }],
   ["reactions", { messageId, limit: 1 }, reactionPath, { reactions: [{ key: "👍" }] }],
@@ -295,7 +291,6 @@ describe("Matrix member info CLI", () => {
         import("../src/plugins/loader.js"),
         import("../src/cli/one-shot-exit.js"),
       ]);
-      // The harness owns config and registry admission; production owns parsed action dispatch.
       vi.spyOn(configGuard, "ensureConfigReady").mockResolvedValue(undefined);
       vi.spyOn(channelPluginIds, "resolveDiscoverableScopedChannelPluginIds").mockImplementation(
         ({ channelIds }) => [...channelIds],

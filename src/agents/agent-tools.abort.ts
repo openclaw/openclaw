@@ -5,10 +5,6 @@ import {
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { AsyncContext } from "../shared/async-context.js";
-/**
- * Combines per-call cancellation with run-level aborts while preserving
- * identity-backed metadata on wrapped tools.
- */
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
@@ -23,31 +19,29 @@ type ToolTurnHandoffReceipt = {
   yielded?: true;
   message: string;
 };
+export type ToolTurnHandoffRow = { toolCallId?: string };
 const acceptedHandoffs = new WeakMap<
   object,
-  { toolCallId: string | undefined; receipt: ToolTurnHandoffReceipt; owner?: object }
+  { toolCallId: string | undefined; receipt: ToolTurnHandoffReceipt; row?: ToolTurnHandoffRow }
 >();
 
-type ToolTurnHandoffContext = { owner: object; toolCallId: () => string };
-const toolTurnHandoffContext = new AsyncContext<ToolTurnHandoffContext>(
+const toolTurnHandoffContext = new AsyncContext<ToolTurnHandoffRow>(
   Symbol.for("openclaw.toolTurnHandoffContext"),
 );
 
-/** A Code Mode cell owns the row that carries a handoff accepted by one of its guest calls. */
-export function runWithToolTurnHandoffContext<T>(context: ToolTurnHandoffContext, run: () => T): T {
-  return toolTurnHandoffContext.run(context, run);
+export function runWithToolTurnHandoffContext<T>(row: ToolTurnHandoffRow, run: () => T): T {
+  return toolTurnHandoffContext.run(row, run);
 }
 
-/** Host-only acceptance evidence; guest JSON and ordinary aborts cannot mint a handoff. */
 export function createToolTurnHandoff(
   toolCallId: string | undefined,
   receipt: ToolTurnHandoffReceipt,
 ): ToolTurnHandoff {
   const reason = { code: "sessions_yield", turnHandoff: true } as const;
-  const context = toolTurnHandoffContext.getStore();
+  const row = toolTurnHandoffContext.getStore();
   acceptedHandoffs.set(reason, {
-    toolCallId: context?.toolCallId() ?? toolCallId,
-    owner: context?.owner,
+    toolCallId: row?.toolCallId ?? toolCallId,
+    row,
     receipt,
   });
   return reason;
@@ -61,15 +55,6 @@ function throwAbortError(signal: AbortSignal): never {
   throw registerTrustedToolNoStartError(createAgentRunToolAbortError(signal.reason));
 }
 
-/**
- * Races a tool execute promise against the combined abort signal so an abort
- * settles the wrapped call immediately instead of awaiting the tool forever.
- * JavaScript cannot cancel a running promise: a tool that never observes the
- * signal keeps executing in the background and may settle later, but its late
- * settlement is detached here so the result never lands in an aborted run.
- * Tool settlements pass through untouched to preserve tool error semantics,
- * including non-Error rejections.
- */
 export function raceWithAbortSignal<T>(
   promise: Promise<T>,
   signal: AbortSignal,
@@ -78,15 +63,12 @@ export function raceWithAbortSignal<T>(
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       signal.removeEventListener("abort", onAbort);
-      // A steer keeps the run alive, so tool cleanup must settle before it can resume.
       if (signal.reason instanceof ToolInterruptedByUser) {
         return;
       }
       const reason = yieldRunSignal?.reason as
         | { code?: unknown; turnHandoff?: unknown }
         | undefined;
-      // Only the initiating tool may finish its run owner's deliberate handoff;
-      // caller-authored aborts and concurrent sibling tools must still cancel.
       if (
         yieldRunSignal?.aborted &&
         signal.reason === reason &&
@@ -105,7 +87,6 @@ export function raceWithAbortSignal<T>(
       },
       (error: unknown) => {
         signal.removeEventListener("abort", onAbort);
-        // Tool settlements pass through untouched, including non-Error rejections.
         // oxlint-disable-next-line typescript/prefer-promise-reject-errors
         reject(error);
       },
@@ -124,8 +105,8 @@ function isTurnYieldCall(tool: AnyAgentTool, args: unknown): boolean {
     (tool.name === "github_publish" &&
       (input?.action === "prepare_pr" ||
         ((input?.action ?? "publish") === "publish" &&
-          // A participant's publication always hands off, even without a workspace path.
           (typeof input?.workspacePath === "string" ||
+            input?.publisher === "personal" ||
             getGatewayToolCallerIdentity()?.operatorAuthority?.participationCeiling !==
               undefined))))
   );
@@ -151,8 +132,6 @@ export function wrapToolWithAbortSignal(
         throwAbortError(combinedSignal);
       }
       const execution = execute(toolCallId, params, combinedSignal, onUpdate);
-      // Code Mode cancels its worker and bridges itself. Racing that owner loses
-      // completed output and turns an intentional permission change into unknown dispatch.
       return ownsCancellationOutcome
         ? await execution
         : await raceWithAbortSignal(

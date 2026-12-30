@@ -88,7 +88,6 @@ export function renderInto(container: HTMLElement, props: WorkboardRenderProps) 
       },
     });
     const dispose = render(() => {
-      // Prop-only renders must not re-subscribe during an owner notification.
       const currentHost = createMemo(() => current().host);
       createEffect(currentHost, (host) => subscribeWorkboard(host, publishPresentation));
       return createComponent(WorkboardView, reactiveProps);
@@ -155,7 +154,6 @@ export function openTestPopover(trigger: HTMLButtonElement): HTMLElement {
     ),
     "popover panel",
   );
-  // The unit DOM stubs native popover default actions; deliver its public event.
   panel.dispatchEvent(
     Object.assign(new Event("beforetoggle"), { oldState: "closed", newState: "open" }),
   );
@@ -237,12 +235,5 @@ export function statusButton(container: Element, label: string) {
       '.workboard-status-tabs[role="group"][aria-label="Status"]',
     ),
     label,
-  );
-}
-
-export function toast(container: Element) {
-  return expectDefined(
-    container.querySelector<HTMLElement>("openclaw-workboard-toast:not([hidden])"),
-    "openclaw-workboard-toast:not([hidden])",
   );
 }

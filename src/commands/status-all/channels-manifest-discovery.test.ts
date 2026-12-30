@@ -1,5 +1,3 @@
-// `status --all` must carry its prepared manifest records through missing-channel
-// repair rows instead of rebuilding the manifest registry once per row.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

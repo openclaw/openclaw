@@ -7,8 +7,8 @@ start_missing_load_path_baseline() {
   start_gateway || start_status=$?
   [ "$start_status" -eq 0 ] && return 0
   [ "$start_status" -eq 1 ] && [ -n "${gateway_pid:-}" ] || return "$start_status"
-  # Published startup may install migration plugins, then require one fresh process.
-  # Never restart a live/timed-out child or reinterpret an unrelated startup failure.
+
+
   if kill -0 "$gateway_pid" >/dev/null 2>&1; then
     local observation
     if observation="$(mktemp "$ARTIFACT_ROOT/missing-load-path/startup-readiness.XXXXXX")"; then
@@ -93,8 +93,8 @@ run_missing_load_path_fixture() {
         }
       ' "$baseline_version")" || return "$?"
       if [ -n "$companion_version" ]; then
-        # Before 2026.9.1 exempted official plugin consent, startup repairs needed
-        # their published companion cohort; core corrections share it.
+
+
         for plugin in codex discord whatsapp; do
           phase "missing-load-path-baseline-$plugin" openclaw_prepublish_plugin_registry_run_published \
             openclaw_e2e_fixture_plugin_command openclaw -- \

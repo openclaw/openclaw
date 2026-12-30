@@ -1,8 +1,3 @@
-/**
- * Integration-style tests for before_tool_call behavior.
- * Covers diagnostics, plugin approval, and skill telemetry
- * around wrapped tool execution.
- */
 import os from "node:os";
 import path from "node:path";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -18,6 +13,7 @@ import {
   type DiagnosticEventPayload,
   type DiagnosticEventPrivateData,
 } from "../infra/diagnostic-events.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { MAX_PLUGIN_APPROVAL_TIMEOUT_MS } from "../infra/plugin-approvals.js";
 import { resetDiagnosticRunActivityForTest } from "../logging/diagnostic-run-activity.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
@@ -30,6 +26,7 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { createHookRunner, type HookRunner } from "../plugins/hooks.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { consumeRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
@@ -177,6 +174,32 @@ describe("before_tool_call diagnostics behavior", () => {
     }
     return record;
   }
+
+  it.each(["probe__ping", "exec"])(
+    "runs %s inside the span reported by the tool start event",
+    async (name) => {
+      const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+      const active = vi.fn(getActiveDiagnosticTraceContext);
+      const source = asAgentTool({
+        name,
+        execute: vi.fn(async () => {
+          active();
+          return { content: [] };
+        }),
+      });
+      if (name === "probe__ping") {
+        setPluginToolMeta(source, { pluginId: "bundle-mcp", optional: false });
+      }
+      const tool = wrapToolWithBeforeToolCallHook(source, { trace, runId: "tool-run" });
+      await withToolExecutionEvents(async (emitted) => {
+        await tool.execute("tool-call", {}, undefined, undefined);
+        await waitForDiagnosticEventsDrained();
+        const started = expectEventFields(emitted[0], { type: "tool.execution.started" });
+        expect(started.trace).toMatchObject({ traceId: trace.traceId, parentSpanId: trace.spanId });
+        expect(active).toHaveReturnedWith(started.trace);
+      });
+    },
+  );
 
   it("emits diagnostic tool execution events without parameter values", async () => {
     const trace = {
@@ -781,7 +804,6 @@ describe("before_tool_call diagnostics behavior", () => {
       });
       expect(securityEvent?.eventId).toBeTypeOf("string");
       expect(JSON.stringify(securityEvent)).not.toContain("/tmp/file");
-      expect(emitted.some((event) => event.type === "tool.execution.blocked")).toBe(true);
     });
   });
 
@@ -853,8 +875,6 @@ describe("before_tool_call requireApproval handling", () => {
     hookRunner = createTestHookRunner();
     hookRunner.hasHooks.mockImplementation((hookName) => hookName === "before_tool_call");
     mockGetGlobalHookRunner.mockReturnValue(hookRunner);
-    // Keep the global singleton aligned as a fallback in case another setup path
-    // preloads hook-runner-global before this test's module reset/mocks take effect.
     setGlobalHookRunnerForTest(hookRunner);
     mockCallGateway.mockReset();
     setActivePluginRegistry(createEmptyPluginRegistry());
@@ -1583,7 +1603,6 @@ describe("before_tool_call tool content private-data capture", () => {
       } else {
         expect(terminal?.privateData.toolContent).toBeUndefined();
       }
-      // Public event payload must never carry raw params/results.
       expect(JSON.stringify(terminal?.event)).not.toContain("/etc/secret");
       expect(JSON.stringify(terminal?.event)).not.toContain("file body");
     });

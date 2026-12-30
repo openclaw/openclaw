@@ -18,7 +18,6 @@ import type {
   PluginBlobStoreWithReceipts,
 } from "./plugin-blob-store.types.js";
 
-/** Deterministic clocks and query budgets exercise the same kernels the worker consumes. */
 export function createPluginBlobKernelStore<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions & { env: NodeJS.ProcessEnv },

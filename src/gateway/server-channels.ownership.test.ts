@@ -51,7 +51,6 @@ async function start(cfg: OpenClawConfig) {
   setActivePluginRegistry(registry);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   await state.writeConfig(cfg);
-  // A restarted Gateway reads persisted config without the migration's in-memory owner.
   const runtimeConfig = JSON.parse(await readFile(state.configPath, "utf8")) as OpenClawConfig;
   manager = createTestChannelManager({
     getRuntimeConfig: () => runtimeConfig,

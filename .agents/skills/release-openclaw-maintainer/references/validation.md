@@ -11,16 +11,29 @@ waived by success on another surface.
 packaging or publish gate: npm preflight, prepack, `release-check`, and
 `release:prep` never consult live npm dist-tags, so another release moving
 `latest` or `beta` cannot invalidate a validated candidate. Refresh it on
-`main` (stable closeout or a normal PR) from every release in the supported
+`main` (stable closeout or a normal PR) by appending missing releases in the supported
 upgrade window with `pnpm update:compat:gen --registry-release <version>`,
-repeating `--registry-release` for every supported version. This mode downloads
+repeating `--registry-release` only for missing versions. Keep recorded rows intact:
+regeneration can restore deliberately pruned aliases. The generator downloads
 the exact registry tarball URL, verifies its published `dist.integrity`, and
 unpacks it without npm installation or freshness policy. For an already
 downloaded and verified artifact, use
 `--release '<unpacked-dir>=<verified-integrity>'`; both input modes may be mixed.
-Generation replaces the recorded set:
-keep empty entries, drop expired versions and their historical corrections, and
-never hand-edit recorded origins. Build the candidate with `pnpm build`, then run
+Generation appends; omission never retires a release. Keep empty entries.
+Starting with `2026.12.1-beta.1`, the recorder keeps identity and schema metadata
+but no hashed aliases for releases with the resident launcher, staged updater and
+retained import hooks. Their first-hop lanes still run. Older branches and builds
+missing those markers use the historical scanner. Do not clear those rows by date.
+If a new release unexpectedly records aliases, inspect the shipped updater before
+changing the cutoff or its detection. Before accepting a metadata-only row, require its
+`update-first-hop-compat-<version>` lane to pass with the published source and
+a bridge-free first target. Verify the running build ID and service restart.
+File markers alone are not qualification.
+
+When a version leaves the supported window, separately run `pnpm update:compat:gen
+--expire-release <version>` (repeat the flag for each expired version) and remove
+its obsolete recorder corrections. Never hand-edit surviving origins.
+Build the candidate with `pnpm build`, then run
 `pnpm update:compat:check`: it validates every recorded bridge against that
 checkout's `dist` without modifying build output, then reports npm
 `latest`/`beta`/`extended-stable` coverage. Repeat the generation arguments with
@@ -68,6 +81,9 @@ qualifies that source and its exact publication bytes. Only a later
 CHANGELOG-only descendant may reuse earlier product evidence through the
 changelog-only policy, while qualifying its changed package bytes.
 
+Core npm preflight blocks packaging if the full public Plugin SDK declaration
+graph exceeds its size budget. It reports the measured size, budget, and overage.
+
 `release:fast-pretag-check` protects package-root README, plugin-local runtime,
 and npm/ClawHub metadata contracts. Fix real packaging defects before tagging.
 For newly publishable packages, read [first-package registry
@@ -83,6 +99,25 @@ Dependency advisory findings in release dependency evidence and
 release-dispatched CI audits are warnings at every severity; only known malware
 blocks. Record them in the handoff and queue the bump on `main` after
 publication; never re-cut, change tooling, or rerun validation for them.
+
+For a focused installed-candidate smoke, start at the exact candidate root
+**after** the builds above. Raw root `npm pack` can leave `workspace:*`
+dependencies unresolved. Use the same product packer as install smoke and
+install its returned tarball in a disposable POSIX environment:
+
+```bash
+set -eu
+smoke=$(mktemp -d)
+tgz=$(node scripts/package-openclaw-for-docker.mjs --skip-build --output-dir "$smoke")
+npm install --global --prefix "$smoke/prefix" "$tgz"
+cd "$smoke"
+"$smoke/prefix/bin/openclaw" --version
+```
+
+Match the installed version to the candidate, then run the requested scenario
+through that same binary with isolated state. Record the source SHA, tarball
+digest and outcome. A direct adapter test does not prove the installed product,
+and this focused check does not replace the required install or update lanes.
 
 Install smoke also checks pack budget and direct npm global fresh/update paths;
 keep those enabled. `OPENCLAW_INSTALL_SMOKE_SKIP_NONROOT=1` is the existing
@@ -142,8 +177,8 @@ FRV `normalCi` Windows Node shards and all other unwaived hard-gate failures
 block. Only the exact checked-in operator grants may accept a failed job;
 preserve their explicit scope. Default new approved job waivers to the exact
 release version, child role, and job for all future FRV runs, attempts, and
-candidates of that release. Do not bind ordinary waivers to the diagnostic run
-or candidate. Attempt-specific waivers are only for exceptionally high-risk
+candidates of that release. Do not bind ordinary waivers to the run that surfaced
+the failure or to one candidate. Attempt-specific waivers are only for exceptionally high-risk
 cases with an explicitly limited approval; document the risk and honor any
 operator-requested narrower scope. Decide blocker or flake for every failure,
 rerun flakes on the same Release SHA at most twice, and file a fix-in-parallel
@@ -154,7 +189,7 @@ Native platform publication remains independent and follows its own gates.
 All-group cross-OS qualification requires all nine Linux/Windows/macOS
 install/upgrade pairs. Focused recovery may select individual lanes but does
 not itself qualify publication. Eligible failures and explicit not-run exemptions
-may use only the [checked-in release-tooling policy](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers),
+may use only the [checked-in release-tooling policy](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers),
 evaluated within FRV under the grant’s exact scope. All other hard gates and
 soak remain mandatory.
 
@@ -243,7 +278,7 @@ For declaration build errors, use the package producer's
 `OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm build:package`.
 Label local results as local. If you skipped the stage or used different settings
 or a different Git comparison base, mark it unverified and name its hosted job.
-For hosted proof, follow the [npm source and package build readback](../../../../docs/reference/full-release-validation/dispatch.md#check-the-hosted-npm-source-and-package-build)
+For hosted proof, follow the [npm source and package build readback](../../../../contributing/reference/full-release-validation/dispatch.md#check-the-hosted-npm-source-and-package-build)
 on the active FRV producer or an optional standalone diagnostic.
 
 For PR preparation/landing or observed hosted-runner stalls, use

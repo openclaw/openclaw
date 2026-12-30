@@ -56,7 +56,7 @@ const tool = (execute: WebSearchProviderToolDefinition["execute"]) => ({
 const customConfig = (apiKey: unknown): OpenClawConfig => ({
   plugins: { entries: { "custom-search": { enabled: true, config: { webSearch: { apiKey } } } } },
 });
-function customProvider(overrides: Partial<WebSearchTestProviderParams> = {}) {
+function customProvider(overrides: Partial<WebSearchTestProviderParams>) {
   return createWebSearchTestProvider({
     pluginId: "custom-search",
     id: "custom",

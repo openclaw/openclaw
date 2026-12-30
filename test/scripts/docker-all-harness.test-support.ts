@@ -53,7 +53,6 @@ export function copyDockerSchedulerHarness(root: string) {
     path.join(upgradeSurvivorDir, "config-recipe"),
     { recursive: true },
   );
-  // Real release jobs install their TypeScript toolchain in the harness before execution.
   const modulesDir = path.join(root, "node_modules");
   mkdirSync(modulesDir);
   symlinkSync(
@@ -65,7 +64,6 @@ export function copyDockerSchedulerHarness(root: string) {
 }
 
 export function packageArchiveBytes(packageDir: string): Buffer {
-  // Sync tar buffers the complete tree; gzipSync closes its compressor before returning.
   const bytes = Buffer.concat([
     ...tar.createSync({ cwd: path.dirname(packageDir) }, [path.basename(packageDir)]),
   ]);
@@ -91,7 +89,6 @@ export function writePackageTarball(
     archive = packageArchiveBytes(packageDir);
     preparedArchives.set(key, archive);
   }
-  // Only internally created manifest packages share bytes; each output remains writable.
   const tarball = path.join(root, fileName);
   writeFileSync(tarball, archive);
   return tarball;

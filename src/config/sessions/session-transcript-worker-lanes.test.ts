@@ -1,4 +1,3 @@
-// Register shared worker mocks before modules that consume them.
 // oxfmt-ignore
 import { input as baseInput, observed } from "./session-transcript-worker-lanes.test-support.js";
 import assert from "node:assert/strict";
@@ -6,7 +5,10 @@ import { channel } from "node:diagnostics_channel";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
-import { SESSION_TRANSCRIPT_FOREGROUND_WORKERS } from "../../infra/worker-pool-sizing.js";
+import {
+  resolveSessionHistoryWorkerCount,
+  SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
+} from "../../infra/worker-pool-sizing.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import {
   beginGatewayShutdownCleanup,
@@ -17,18 +19,19 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { createSessionTranscriptHistoryPool } from "./session-transcript-read-pools.js";
 import {
+  deferSessionStoreIdleRetirementUntil,
   historyLane,
   sessionStoreLane,
   transcriptSearchLane,
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import {
-  isSessionHistoryWorkerCold,
   prewarmSessionHistoryWorker,
   retainSessionHistoryWorkerDatabase,
   runSessionBranchSummaryWorkerRequest,
   withSessionHistoryWorkerDatabase,
 } from "./session-transcript-worker-runtime.js";
+import { isSessionHistoryWorkerCold } from "./session-transcript-worker.test-support.js";
 import type { SessionHistoryWorkerDatabase } from "./session-transcript-worker.types.js";
 
 function input() {
@@ -207,8 +210,9 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   const releaseReaders = createDeferredCore();
   let started = 0;
   let completed = 0;
+  const historyWorkers = resolveSessionHistoryWorkerCount(undefined);
   observed.run.mockImplementation(async () => {
-    if (++started === SESSION_TRANSCRIPT_FOREGROUND_WORKERS) {
+    if (++started === historyWorkers) {
       readersOccupied.resolve();
     }
     await releaseReaders.promise;
@@ -223,7 +227,7 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   let writer: Promise<string> | undefined;
   try {
     await withinTest(readersOccupied.promise, signal);
-    expect(started).toBe(SESSION_TRANSCRIPT_FOREGROUND_WORKERS);
+    expect(started).toBe(historyWorkers);
     expect(historyLane.pending).toBe(65);
     writer = runOpenClawAgentWriteAdmission(request.database, () => "foreground admitted");
     await expect(withinTest(writer, signal)).resolves.toBe("foreground admitted");
@@ -287,7 +291,6 @@ it("keeps cold reads progressing while history searches await the same writer", 
     cold = request.read();
     releaseWriter.resolve();
     await writer;
-    // Cold schema admission must not queue behind searches needing the same admission turn.
     expect(await coldQueued.promise).toBe(false);
     allowStatus.resolve();
     expect(await cold).toBe(false);
@@ -609,7 +612,7 @@ it("releases missing-store registrations across distinct stores", async () => {
   expect(observed.rotate).not.toHaveBeenCalled();
 });
 
-it("joins unfinished reads before accepting a sibling eviction", async () => {
+it.each([historyLane, sessionStoreLane])("joins pending $name reads on eviction", async (lane) => {
   const request = input();
   const preparing = createDeferredCore();
   const read = createDeferredCore<unknown>();
@@ -625,11 +628,11 @@ it("joins unfinished reads before accepting a sibling eviction", async () => {
     rotating.resolve();
     return retired.promise;
   });
-  const sibling = request.read();
+  const sibling = request.read(lane);
   let evicting: Promise<boolean> | undefined;
   try {
     await preparing.promise;
-    evicting = request.read();
+    evicting = request.read(lane);
     await Promise.race([
       rotating.promise,
       evicting.then(() => {
@@ -776,7 +779,6 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
     expect(pressure.hasSubscribers).toBe(true);
     expect(await owner.readEntryPresence(request.scope)).toBe(false);
   });
-  // A task cannot release reader custody held by another worker in the pool.
   expect(observed.unregister).not.toHaveBeenCalled();
   const retirement = createDeferredCore();
   observed.rotate.mockReturnValueOnce(retirement.promise);
@@ -802,7 +804,6 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
   await withSessionHistoryWorkerReadCandidates(request.candidates, (scope) =>
     scope.readStoreTarget(request.targetInput),
   );
-  // Closing discovery readers also leaves their worker available for reuse.
   expect(pressure.hasSubscribers).toBe(true);
   const reopenedRetirement = createDeferredCore();
   observed.rotate.mockReturnValueOnce(reopenedRetirement.promise);
@@ -813,7 +814,6 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
   const successor = request.read();
   reopenedRetirement.resolve();
   await Promise.all([reopenedRotation, successor]);
-  // The queued successor retains its newly opened native reader.
   expect(pressure.hasSubscribers).toBe(true);
   clock.mockReturnValue(3_000);
   pressure.publish(undefined);
@@ -824,4 +824,90 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
     expect(pressure.hasSubscribers).toBe(true);
   });
   expect(pressure.hasSubscribers).toBe(false);
+});
+
+it.each(["resolve", "reject"] as const)(
+  "defers store idle rotation until observer tail %s",
+  async (outcome) => {
+    const request = input();
+    observed.run.mockResolvedValue(absent);
+    const tail = createDeferredCore();
+    markGatewayRestartDraining();
+    beginGatewayShutdownCleanup();
+    try {
+      deferSessionStoreIdleRetirementUntil(tail.promise);
+      await request.read(sessionStoreLane);
+      await request.read();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(historyLane.native).toBe(false);
+      expect(sessionStoreLane.native).toBe(true);
+      expect(observed.rotate).toHaveBeenCalledTimes(1);
+      await request.read(sessionStoreLane);
+      expect(sessionStoreLane.native).toBe(true);
+      if (outcome === "reject") {
+        tail.reject(new Error("tail failed"));
+      } else {
+        tail.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessionStoreLane.native).toBe(false);
+      expect(observed.rotate).toHaveBeenCalledTimes(2);
+    } finally {
+      tail.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      resetGatewayWorkAdmission();
+    }
+  },
+);
+
+it("still revokes a store reader and releases native resources during an observer drain", async () => {
+  const request = input();
+  observed.run.mockResolvedValue(absent);
+  const tail = createDeferredCore();
+  markGatewayRestartDraining();
+  beginGatewayShutdownCleanup();
+  try {
+    deferSessionStoreIdleRetirementUntil(tail.promise);
+    const owner = await withSessionHistoryWorkerDatabase(
+      request.database,
+      async (reader) => {
+        await reader.readEntryPresence(request.scope);
+        return reader;
+      },
+      sessionStoreLane,
+    );
+    const resource = observed.resources[0]!;
+    resource.revoke();
+    expect(owner.assertCurrent).toThrow("revoked");
+    await resource.close();
+    expect(observed.closeResources).toHaveBeenCalledOnce();
+    expect(observed.unregister).toHaveBeenCalledOnce();
+  } finally {
+    tail.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    resetGatewayWorkAdmission();
+  }
+});
+
+it("still honors pressure retirement for an idle store during observer drain", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const request = input();
+  observed.run.mockResolvedValue(absent);
+  const tail = createDeferredCore();
+  markGatewayRestartDraining();
+  beginGatewayShutdownCleanup();
+  try {
+    deferSessionStoreIdleRetirementUntil(tail.promise);
+    await request.read(sessionStoreLane);
+    expect(sessionStoreLane.native).toBe(true);
+    clock.mockReturnValue(1000);
+    channel("openclaw.memory.critical").publish(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessionStoreLane.native).toBe(false);
+    expect(observed.rotate).toHaveBeenCalledOnce();
+  } finally {
+    tail.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    resetGatewayWorkAdmission();
+  }
 });

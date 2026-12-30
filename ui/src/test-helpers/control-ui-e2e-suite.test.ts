@@ -1,4 +1,3 @@
-// Exercise the harness through native Vitest forks, including its real hook ordering.
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -172,8 +171,6 @@ async function runFixture(mode: FixtureMode, signal: AbortSignal) {
   const root = path.join(fixtureRoot, mode);
   let completed = false;
   try {
-    // Healthy files share CLI setup, but each still gets a native isolated fork.
-    // Poisoned-fork cases retain their own invocation and teardown boundary.
     const { child, output, nativeReport } = await (healthyFixtureModes.includes(mode)
       ? (healthyRun ??= startNativeFixtures(healthyFixtureModes, signal))
       : diagnosticFixtureModes.includes(mode)
@@ -267,7 +264,6 @@ function runJoinedFixture(
   context: TestContext,
   check: (result: Awaited<ReturnType<typeof runFixture>>) => void,
 ) {
-  // Register before the body starts: native timeout does not join its callback.
   const run = Promise.resolve().then(() => {
     context.signal.throwIfAborted();
     return runFixture(mode, context.signal).then(check);

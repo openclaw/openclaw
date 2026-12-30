@@ -26,7 +26,7 @@ const memoryFiles = {
     "# 2026-10-02\n\n- The weekly Harbor Lane sync moved from Mondays to Tuesdays at 10:00.\n- Lesson: load tests must run against a copy of production data, not synthetic rows; the synthetic run missed the slow invoice query.\n",
   "memory/2026-10-03.md":
     "# 2026-10-03\n\n- Priya Natarajan owns the Harbor Lane billing integration.\n- The Harbor Lane project ships its first public beta on 2027-02-15.\n",
-  "memory/2026-10-04.md":
+  "memory/2026-10-04-payment-processor.md":
     "# 2026-10-04\n\n- Chose Stripe as the payment processor for Harbor Lane after comparing fees with Adyen.\n- Ines Okafor prefers written design reviews over meetings.\n",
   "memory/2026-10-05.md":
     "# 2026-10-05\n\n- The Harbor Lane mobile app will support iOS 18 and later only.\n- Marco Bellini finished the onboarding guide early, on 2026-10-14.\n",
@@ -140,8 +140,20 @@ it.skipIf(!isLiveTestEnabled() || !model || process.platform === "win32")(
         );
         url.hash = `token=${instance.gatewayToken}`;
         await page.goto(url.href);
-        await page.getByRole("button", { name: "Import…", exact: true }).click();
-        await page.getByRole("button", { name: "Start import", exact: true }).click();
+        await page.getByRole("button", { name: "Copy memories…", exact: true }).click();
+        await page.getByRole("button", { name: "Copy to Knowledge", exact: true }).click();
+        // Copy resolves after tool preflight, session creation and chat.send admission.
+        const dialog = page.getByRole("dialog");
+        const rejected = dialog.locator(".knowledge-dialog-feedback.knowledge-error");
+        await vi.waitFor(
+          async () => {
+            expect((await dialog.isHidden()) || (await rejected.isVisible())).toBe(true);
+          },
+          { timeout: 30_000, interval: 100 },
+        );
+        if (await rejected.isVisible()) {
+          throw new Error(`Memory import rejected: ${await rejected.textContent()}`);
+        }
         const session = await vi.waitFor(async () => {
           const row = await findSession();
           expect(row).toBeDefined();
@@ -173,17 +185,31 @@ it.skipIf(!isLiveTestEnabled() || !model || process.platform === "win32")(
         expect(instance.child?.pid).not.toBe(oldPid);
         console.log("Replacement Gateway started without another import request");
         observer = await connect();
-        await vi.waitFor(
-          async () => {
-            expect(completedFiles()).toEqual(expected);
-            expect(await findSession()).toMatchObject({
-              key: session.key,
-              status: "done",
-              hasActiveRun: false,
-            });
-          },
-          { timeout: 180_000, interval: 750 },
-        );
+        let completed: string[] | undefined;
+        let row: Awaited<ReturnType<typeof findSession>>;
+        await vi
+          .waitFor(
+            async () => {
+              completed = undefined;
+              completed = completedFiles();
+              expect(completed).toEqual(expected);
+              row = await findSession();
+              expect(row).toMatchObject({
+                key: session.key,
+                status: "done",
+                hasActiveRun: false,
+              });
+            },
+            { timeout: 180_000, interval: 750 },
+          )
+          .catch((error: unknown) => {
+            console.error(
+              `Memory import completed ${completed?.length ?? "unknown"}/${expected.length} files: ` +
+                `expected=${JSON.stringify(expected)} completed=${JSON.stringify(completed ?? "unavailable")} ` +
+                `hasActiveRun=${row?.hasActiveRun ?? "unknown"} status=${row?.status ?? "unknown"}`,
+            );
+            throw error;
+          });
         const lastSave = await observer.request<{ ok: boolean; result: { hits: unknown[] } }>(
           "plugins.sessionAction",
           {

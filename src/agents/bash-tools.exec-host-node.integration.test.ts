@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished as onTestCleanup, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { captureRuntimeConfigAsyncReader, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -24,11 +24,14 @@ import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.j
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
-import type { ExecAutoReviewer, ExecAutoReviewTranscript } from "../infra/exec-auto-review.js";
+import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
+import * as execHost from "../infra/exec-host.js";
+import * as jsonlSocket from "../infra/jsonl-socket.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
+import * as nodeCommand from "../node-host/invoke-run-command.js";
 import { handleInvoke } from "../node-host/invoke.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -43,11 +46,20 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
+import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
+
+const nodeHost = vi.hoisted(() => ({ app: false }));
+vi.mock("../node-host/runtime-manifest.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../node-host/runtime-manifest.js")>()),
+  get preferMacAppExecHost() {
+    return nodeHost.app;
+  },
+}));
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("./tools/gateway.js", () => ({
@@ -56,20 +68,24 @@ vi.mock("./tools/gateway.js", () => ({
 }));
 
 let state: OpenClawTestState;
+let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
-let afterPrepare: () => Promise<void>;
+let afterPrepare: (payload: {
+  allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
+  appSupportsCwdArgvV2?: boolean;
+}) => Promise<void>;
 let request: ExecuteNodeHostCommandParams & { workdir: string };
 let resolveDecision: (result: { decision: string }) => void;
 let decisionEntered: Deferred;
 beforeEach(async ({ onTestFinished }) => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
   const previousRegistry = captureActivePluginRegistrySnapshot();
   onTestFinished(() => {
     rollbackStagedPluginRegistry(previousRegistry);
   });
-  // A real Gateway already loaded its ingress channel before executing a tool.
-  // Keep this node-policy fixture from cold-loading the whole A2A plugin graph.
   stageActivePluginRegistry(
     createTestRegistry([
       { pluginId: "a2a", source: "test", plugin: createChannelTestPluginBase({ id: "a2a" }) },
@@ -78,6 +94,7 @@ beforeEach(async ({ onTestFinished }) => {
     "default",
   );
   state = await createOpenClawTestState({ label: "node-exec-policy" });
+  printfRealPath = await fs.realpath("/usr/bin/printf");
   await state.writeConfig({});
   await captureRuntimeConfigAsyncReader()();
   saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
@@ -110,7 +127,7 @@ beforeEach(async ({ onTestFinished }) => {
             nodeId: "node-1",
             connected: true,
             platform: "darwin",
-            caps: ["system.run.execution-context.v1"],
+            caps: nodeHost.app ? ["system"] : ["system.run.execution-context.v1"],
             commands: ["system.run", "system.run.prepare"],
           },
         ],
@@ -147,6 +164,7 @@ beforeEach(async ({ onTestFinished }) => {
         nodeId: "node-1",
         command: params.command,
         paramsJSON: JSON.stringify(params.params),
+        timeoutMs: params.timeoutMs,
       },
       {
         async request<T>(name: string, value?: unknown): Promise<T> {
@@ -163,12 +181,12 @@ beforeEach(async ({ onTestFinished }) => {
         details: { nodeError: response?.error },
       });
     }
-    if (params.command === "system.run.prepare") {
-      await afterPrepare();
-    }
     const payload = JSON.parse(response.payloadJSON ?? "{}");
-    if (legacyPrepare && params.command === "system.run.prepare") {
-      delete payload.plan.policySnapshot;
+    if (params.command === "system.run.prepare") {
+      await afterPrepare(payload);
+      if (legacyPrepare) {
+        delete payload.plan.policySnapshot;
+      }
     }
     return { payload };
   });
@@ -344,6 +362,195 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
   },
 );
 
+it("resolves SSH through the node catalog, scopes it to the agent and asks before connecting", async () => {
+  const list = () => ({
+    nodes: ["lab", "office"].map((name) => ({
+      nodeId: "ssh:" + name,
+      displayName: name,
+      connected: false,
+      commands: ["system.run"],
+    })),
+  });
+  const host = { host: "lab.example", user: "operator", port: 22 };
+  const tool = createExecTool({
+    mode: "auto",
+    config: {
+      gateway: { nodes: { ssh: { lab: host, office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
+    },
+    sessionKey: "agent:research:main",
+    agentId: "research",
+  });
+  rpc
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list());
+  await expect(tool.execute("stale", { node: "ssh:la", command: request.command })).rejects.toThrow(
+    "unknown node",
+  );
+  await expect(tool.execute("unbound", { host: "node", command: request.command })).rejects.toThrow(
+    /explicit node.*ssh:lab\.$/,
+  );
+  await expect(
+    tool.execute("excluded", { node: "office", command: request.command }),
+  ).rejects.toThrow("unknown node");
+  resolveDecision({ decision: "deny" });
+  await expect(
+    tool.execute("remote", { node: "lab", command: request.command, yieldMs: 1000 }),
+  ).rejects.toThrow("exec denied: user-denied");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+    "node.list",
+    "node.list",
+    "node.list",
+    "node.list",
+    "exec.approval.request",
+    "exec.approval.waitDecision",
+  ]);
+  expect(rpc.mock.calls[4]?.[2]).toMatchObject({
+    nodeId: "ssh:lab",
+    systemRunPlan: { commandText: request.command },
+    unavailableDecisions: ["allow-always"],
+  });
+});
+
+it.each([
+  { access: "unset", tools: undefined, host: "node" as const, node: undefined },
+  {
+    access: "unset",
+    tools: undefined,
+    host: "node" as const,
+    node: undefined,
+    boundNode: "ssh:cedar",
+  },
+  {
+    access: "unset",
+    tools: undefined,
+    host: "node" as const,
+    node: undefined,
+    boundNode: "cedar",
+  },
+  { access: "unset", tools: undefined, host: undefined, node: "ssh:cedar" },
+  { access: "unset", tools: undefined, host: undefined, node: "cedar" },
+  { access: "empty", tools: { exec: { allowMachines: [] } }, host: undefined, node: "cedar" },
+])(
+  "tells an agent with $access SSH access which setting to change for node=$node bound=$boundNode",
+  async ({ tools, host, node, boundNode }) => {
+    const paired = { nodeId: "paired", connected: true, commands: ["system.which"] };
+    const cedar = { nodeId: "ssh:cedar", displayName: "cedar", commands: ["system.run"] };
+    const tool = createExecTool({
+      node: boundNode,
+      config: {
+        gateway: {
+          nodes: { ssh: { cedar: { host: "private.example", user: "operator", port: 22 } } },
+        },
+        agents: { entries: { research: { tools } } },
+      },
+      sessionKey: "agent:research:main",
+      agentId: "research",
+    });
+    for (const nodes of [[cedar], [paired, cedar]]) {
+      rpc.mockResolvedValueOnce({ nodes });
+      const error: unknown = await tool
+        .execute("denied", { host, node, command: request.command })
+        .catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      const { message } = error as Error;
+      expect(message).toContain("no access to saved SSH machines");
+      expect(message).toContain("agents.entries.research.tools.exec.allowMachines");
+      expect(message).toContain("or in tools.exec.allowMachines for every agent");
+      expect(message).not.toContain("private.example");
+      if (!node) {
+        expect(message).not.toContain("cedar");
+      }
+    }
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list", "node.list"]);
+  },
+);
+
+it.each([
+  { allowMachines: ["lab"], boundNode: "Office", hidden: true },
+  { allowMachines: ["lab"], boundNode: "ssh:Office", hidden: true },
+  { allowMachines: [], boundNode: "Office", hidden: true },
+  { allowMachines: ["lab"], boundNode: "Studio", hidden: false },
+  { allowMachines: [], boundNode: "Studio", hidden: false },
+  { allowMachines: [], boundNode: "Twin", hidden: false },
+])(
+  "explains default node $boundNode when an agent is allowed $allowMachines",
+  async ({ allowMachines, boundNode, hidden }) => {
+    const host = { host: "private.example", user: "operator", port: 22 };
+    const paired = (nodeId: string, displayName: string) => ({
+      nodeId,
+      displayName,
+      connected: true,
+      commands: ["system.run"],
+    });
+    const tool = createExecTool({
+      host: "node",
+      node: boundNode,
+      config: {
+        gateway: { nodes: { ssh: { lab: host, Office: host } } },
+        agents: { entries: { research: { tools: { exec: { allowMachines } } } } },
+      },
+      sessionKey: "agent:research:main",
+      agentId: "research",
+    });
+    rpc.mockResolvedValueOnce({
+      nodes: [
+        paired("paired-1", "Twin"),
+        paired("paired-2", "Twin"),
+        paired("Office-desk", "Desk"),
+        ...["lab", "Office"].map((name) => ({
+          nodeId: `ssh:${name}`,
+          displayName: name,
+          commands: ["system.run"],
+        })),
+      ],
+    });
+    const error: unknown = await tool
+      .execute("default", { command: request.command })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    const { message } = error as Error;
+    expect(message).not.toContain("Office");
+    if (hidden) {
+      expect(message).toContain("is an SSH machine this agent is not allowed to use");
+    } else {
+      expect(message).toContain(boundNode);
+      expect(message).not.toContain("SSH machine");
+    }
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
+  },
+);
+
+it("does not send a command for a denied SSH machine to a similarly named device", async () => {
+  const host = { host: "private.example", user: "operator", port: 22 };
+  const tool = createExecTool({
+    host: "node",
+    config: {
+      gateway: { nodes: { ssh: { lab: host, Office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
+    },
+    sessionKey: "agent:research:main",
+    agentId: "research",
+  });
+  rpc.mockResolvedValueOnce({
+    nodes: [
+      {
+        nodeId: "Office-desk",
+        displayName: "Desk",
+        connected: true,
+        commands: ["system.run"],
+      },
+      { nodeId: "ssh:Office", displayName: "Office", commands: ["system.run"] },
+    ],
+  });
+  await expect(
+    tool.execute("requested", { node: "Office", command: request.command }),
+  ).rejects.toThrow("requested node not found: Office (unknown node)");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
+});
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
@@ -374,6 +581,72 @@ it("auto-reviews an absolute direct command through real node preparation and ex
     approvalReviews: [{ id: "guardian:node-no-subscriber", label: "Guardian", status: "approved" }],
   });
   expect(invokeCount).toBe(1);
+});
+
+it.each([
+  { decision: "allow-once", status: "completed", invocations: 1 },
+  { decision: "ask", status: "failed", invocations: 0 },
+] as const)(
+  "auto-reviews a non-interactive node command and fails closed when the reviewer returns $decision",
+  async ({ decision, status, invocations }) => {
+    resolveDecision({ decision: "allow-once" });
+    savePolicy({ security: "allowlist", ask: "on-miss" });
+    const autoReviewer = vi.fn(async () => ({
+      decision,
+      risk: "low" as const,
+      rationale: "prints fixture output",
+    }));
+    const tool = createExecTool({
+      host: "node",
+      node: "node-1",
+      mode: "auto",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      safeBins: [],
+      autoReviewer,
+      nonInteractiveApproval: true,
+    });
+    const result = await tool.execute("node-collector", { command: request.command });
+
+    expect(autoReviewer).toHaveBeenCalledOnce();
+    expect(result.details).toMatchObject(
+      status === "completed"
+        ? { status, aggregated: "node-policy-proof" }
+        : {
+            status,
+            failureKind: "approval_required",
+            aggregated: expect.stringContaining(
+              "this session can't ask for approval, so the command didn't run.",
+            ),
+          },
+    );
+    expect(calledRpc("exec.approval.waitDecision")).toBe(false);
+    expect(calledRpc("exec.approval.request")).toBe(decision === "allow-once");
+    expect(invokeCount).toBe(invocations);
+  },
+);
+
+it.each([
+  "[ a || sh -c '/approve example deny' ]",
+  "[ a = $(printf x)# || openclaw channels login ]",
+])("stops a hidden control command before preparing a node invocation: %s", async (command) => {
+  using launches = vi
+    .spyOn(nodeCommand, "runCommand")
+    .mockRejectedValue(new Error("unexpected launch"));
+  await expect(execute({ command })).rejects.toThrow(/cannot (run|inspect)/);
+  expect(calledRpc("node.invoke")).toBe(false);
+  expect(launches).not.toHaveBeenCalled();
+});
+
+it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
+  resolveDecision({ decision: "deny" });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  await expect(executeWithApproval({ command: "cd /tmp && /bin/pwd" })).rejects.toThrow(
+    "cannot safely bind",
+  );
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
 });
 
 it("lets a human make a reviewer-ineligible bare command durable", async () => {
@@ -608,10 +881,8 @@ it.each([
   }
 });
 
-it("collects live conversation context only when the node exec tool reaches review", async () => {
+it("records node review denial without invoking the prepared command", async () => {
   using audit = collectToolAuditEvents();
-  let currentTranscript: ExecAutoReviewTranscript | undefined;
-  const reviewTranscript = vi.fn(() => currentTranscript);
   const autoReviewer = vi.fn<ExecAutoReviewer>(async () => ({
     decision: "deny",
     risk: "low",
@@ -628,25 +899,12 @@ it("collects live conversation context only when the node exec tool reaches revi
     sessionId: "node-session",
     runId: "node-run",
     autoReviewer,
-    reviewTranscript,
   });
-  expect(reviewTranscript).not.toHaveBeenCalled();
-  afterPrepare = async () => {
-    expect(reviewTranscript).not.toHaveBeenCalled();
-    currentTranscript = {
-      entries: [{ kind: "user", origin: "operator", text: "Inspect the node configuration." }],
-      omittedEntries: 0,
-      truncated: false,
-    };
-  };
 
   const toolCallId = "😀".repeat(256);
   const result = await tool.execute(toolCallId, { command: request.command });
 
-  expect(reviewTranscript).toHaveBeenCalledTimes(1);
-  expect(autoReviewer).toHaveBeenCalledWith(
-    expect.objectContaining({ host: "node", transcript: currentTranscript }),
-  );
+  expect(autoReviewer).toHaveBeenCalledWith(expect.objectContaining({ host: "node" }));
   expect(result.details).toMatchObject({ status: "failed", approvalReviewOutcome: "denied" });
   expect(invokeCount).toBe(0);
   expect(audit.events).toHaveLength(1);
@@ -664,8 +922,208 @@ it("collects live conversation context only when the node exec tool reaches revi
   expect(audit.events[0]?.data.reviewId).toEqual(expect.any(String));
 });
 
+it.each([
+  ["selected", "selected", "full", "off", false, "automatic"],
+  ["inferred", undefined, "full", "off", false, "blocked"],
+  ["stale", "retired", "full", "off", false, "blocked"],
+  ["remote-ask", "selected", "full", "always", false, "blocked"],
+  ["remote-deny", "selected", "deny", "off", false, "denied"],
+  ["remote-strict", "selected", "full", "off", true, "remote-strict"],
+] as const)(
+  "keeps source Full consent separate from node authority: %s",
+  async (_name, receipt, security, ask, strictInlineEval, outcome) => {
+    savePolicy({ security, ask });
+    if (strictInlineEval) {
+      const config = { tools: { exec: { strictInlineEval: true } } };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+    }
+    const policy = projectAgentToolsExecPolicy({
+      options: {
+        sessionId: "selected",
+        sessionPermissionPolicy: {
+          mode: "full",
+          root: request.workdir,
+          fullAccessConsentSessionId: receipt,
+        },
+      },
+      execConfig: { host: "node" },
+      model: {},
+    });
+    const tool = createExecTool({
+      ...policy,
+      host: "node",
+      node: "node-1",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      strictInlineEval: true,
+      notifyOnExit: false,
+    });
+    const execution = tool.execute("source-full-consent", {
+      command: `${quoteCliArg(process.execPath)} -e ${quoteCliArg("process.stdout.write('explicit-full-node')")}`,
+    });
+    const settled = execution.then(
+      (result) => ({ kind: "result" as const, result }),
+      (error: unknown) => ({ kind: "error" as const, error }),
+    );
+    try {
+      const first = await Promise.race([
+        decisionEntered.promise.then(() => ({ kind: "ask" as const })),
+        settled,
+      ]);
+      expect(first.kind).not.toBe("ask");
+      if (outcome === "automatic") {
+        expect(first).toMatchObject({
+          kind: "result",
+          result: { details: { status: "completed", aggregated: "explicit-full-node" } },
+        });
+        const invocations = rpc.mock.calls.filter(([method]) => method === "node.invoke");
+        expect(
+          invocations.find((call) => call[2].command === "system.run.prepare")?.[2].params,
+        ).not.toHaveProperty("strictInlineEval", true);
+        const dispatched = invocations.find((call) => call[2].command === "system.run")?.[2].params;
+        expect(dispatched).not.toHaveProperty("approved", true);
+        expect(dispatched).toBeDefined();
+        expect(dispatched?.approvalDecision).toBeUndefined();
+        expect(dispatched?.approvalSource).toBeUndefined();
+      } else {
+        expect(first).toMatchObject({
+          kind: "error",
+          error: expect.objectContaining({
+            message: expect.stringMatching(/security=deny|safely bind|strictInlineEval/),
+          }),
+        });
+      }
+      expect(calledRpc("exec.approval.request")).toBe(false);
+    } finally {
+      resolveDecision({ decision: "deny" });
+      await settled;
+    }
+  },
+);
+
+it.each([
+  { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
+  { version: "updated once", prepareMs: 65_000, probeMs: 30_000 },
+  { version: "slow recheck", prepareMs: 15_000, probeMs: 30_000 },
+  { version: "slow untimed recheck", prepareMs: 15_000, probeMs: 30_000 },
+  { version: "updated untimed", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "changed after prepare", prepareMs: 8_000, probeMs: 500 },
+])(
+  "checks the permanent approval writer on a delegated node ($version)",
+  async ({ version, prepareMs, probeMs }) => {
+    if (version === "older node") {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", '{"exec.node-prepare":0,"exec.companion-probe":-1}');
+      onTestCleanup(() => {
+        vi.unstubAllEnvs();
+      });
+    } else if (version !== "older app") {
+      setRuntimeConfigSnapshot({
+        timeouts: { "exec.node-prepare": prepareMs, "exec.companion-probe": probeMs },
+      });
+    }
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([]);
+    using capability = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockResolvedValue(version.startsWith("updated") ? true : null);
+    if (version === "changed after prepare") {
+      capability.mockResolvedValueOnce(true);
+    }
+    const slow = version.startsWith("slow");
+    if (slow) {
+      capability
+        .mockResolvedValueOnce(true)
+        .mockImplementationOnce(async ({ timeoutMs }) => (timeoutMs >= 28_000 ? true : null));
+    }
+    if (version === "older node") {
+      afterPrepare = async (payload) => {
+        delete payload.appSupportsCwdArgvV2;
+      };
+    }
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    const unavailable = version === "older app" || version === "older node";
+    const once = unavailable || version === "updated once";
+    const decision = once ? "allow-once" : "allow-always";
+    resolveDecision({ decision });
+    const { signal } = new AbortController();
+    const untimed = version.includes("untimed");
+    const result = await executeWithApproval({
+      signal,
+      timeoutSec: untimed ? 0 : 60,
+      defaultTimeoutSec: 60,
+    });
+    const prepare = rpc.mock.calls.find((call) => call[2]?.command === "system.run.prepare");
+    expect(prepare?.[1].timeoutMs).toBe(prepareMs);
+    expect(prepare?.[2].timeoutMs).toBe(prepareMs);
+    expect(prepare?.[3].signal).toBe(signal);
+    const checks = capability.mock.calls.map(([probe]) => probe.timeoutMs);
+    if (slow) {
+      expect(checks).toHaveLength(2);
+      expect(checks[0]).toBeLessThanOrEqual(7_500);
+      expect(checks[1]).toBeLessThanOrEqual(15_000);
+    } else {
+      expect(checks).toEqual(once ? [probeMs] : [probeMs, probeMs]);
+    }
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    if (unavailable) {
+      expect(approval).toMatchObject({
+        unavailableDecisions: ["allow-always"],
+        warningText: expect.stringContaining("macOS companion app"),
+      });
+    } else {
+      expect(approval?.unavailableDecisions).toBeUndefined();
+    }
+    if (version === "changed after prepare" || slow) {
+      expect(result.details).toMatchObject({
+        aggregated: expect.stringContaining("companion app"),
+      });
+      expect(companion).not.toHaveBeenCalled();
+    } else {
+      expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+      expect(companion).toHaveBeenCalledTimes(1);
+      expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+        approvalDecision: decision,
+        timeoutMs: untimed ? 0 : 60_000,
+      });
+      const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+      const deadline = (untimed ? 65_000 : 85_000) + (once ? 0 : prepareMs);
+      expect(run?.[2].timeoutMs).toBe(deadline);
+      expect(run?.[1].timeoutMs).toBe(deadline + 5_000);
+    }
+  },
+);
+
+it("lets a companion finish approval without extending the five-second command", async () => {
+  nodeHost.app = true;
+  onTestCleanup(() => {
+    nodeHost.app = false;
+  });
+  using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+    ok: true,
+    payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+  });
+  const result = await execute({ timeoutSec: 5 });
+  expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+  expect(companion).toHaveBeenCalledTimes(1);
+  expect(companion.mock.calls[0]?.[0].request.timeoutMs).toBe(5_000);
+  const run = rpc.mock.calls.find(
+    ([method, , invoke]) => method === "node.invoke" && invoke.command === "system.run",
+  );
+  expect(run?.[2].timeoutMs).toBe(30_000);
+  expect(run?.[1].timeoutMs).toBe(35_000);
+});
+
 it("keeps ordinary node timeouts when background is requested", async () => {
-  // host=node ignores background and runs synchronously, so it is not a service.
   const tool = createExecTool({
     host: "node",
     node: "node-1",
@@ -688,6 +1146,55 @@ it("keeps ordinary node timeouts when background is requested", async () => {
   );
   expect(run?.[2].params.timeoutMs).toBe(1_800_000);
   expect(run?.[2].timeoutMs).toBe(1_805_000);
+});
+
+it("refuses standalone assignments before node dispatch", async () => {
+  const run = (command: string) => execute({ command, security: "allowlist" });
+  for (const command of [
+    "HOME=other\ntrue",
+    "ZDOTDIR=profile\nzsh -c true",
+    "localValue=$HOME\ntrue",
+  ]) {
+    await expect(run(command)).rejects.toThrow("cannot safely bind this interpreter");
+  }
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
+  expect((await run("true")).details.status).toBe("completed");
+  expect(invokeCount).toBe(1);
+});
+
+it.each([
+  "PATH=bin\nsh task.sh",
+  "PATH=bin\nHOME=profile\nsh task.sh",
+  "bash -c 'PATH=bin\nsh task.sh'",
+  "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
+])(
+  "refuses uncertain executable lookup before requesting node approval for %j",
+  async (command) => {
+    resolveDecision({ decision: "deny" });
+    await expect(executeWithApproval({ command })).rejects.toThrow("absolute paths");
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(0);
+  },
+);
+
+it.each(["value=$(PATH=bin)\nsh task.sh", "value=$(PATH=bin)\nsh -c true"])(
+  "rejects an unbound shell after a substitution before asking for approval for %j",
+  async (command) => {
+    await expect(executeWithApproval({ command })).rejects.toThrow(
+      "cannot safely bind this interpreter",
+    );
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(0);
+  },
+);
+
+it("keeps lookup changes inside the substitution while requiring approval", async () => {
+  resolveDecision({ decision: "deny" });
+  const command = "value=$(PATH=bin) true";
+  await expect(executeWithApproval({ command })).rejects.toThrow("user-denied");
+  expect(calledRpc("exec.approval.request")).toBe(true);
+  expect(invokeCount).toBe(0);
 });
 
 it("denies caller allowlist/off misses before dispatch to a permissive node", async () => {
@@ -865,7 +1372,7 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
 it("uses prepared node policy without administrator access", async () => {
   rawPolicyReadable = false;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf", argPattern: "^node-policy-proof$" }], {
+  saveRules([{ pattern: printfRealPath, argPattern: "^node-policy-proof$" }], {
     security: "allowlist",
     ask: "on-miss",
     askFallback: "deny",
@@ -882,12 +1389,98 @@ it("uses prepared node policy without administrator access", async () => {
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
 });
 
+it.each([
+  "allowed",
+  "denied",
+  "canonical",
+  "gateway-only",
+  "both-allowlists",
+  "gateway-tightened",
+  "canonical-tightened",
+] as const)(
+  "keeps remote absolute-path matching independent of Gateway aliases (%s)",
+  async (policy) => {
+    const gatewayRestricted = policy === "gateway-only" || policy === "both-allowlists";
+    const canonical = policy === "canonical" || policy === "canonical-tightened";
+    const allowed = policy === "allowed" || canonical;
+    const nodeState = await createOpenClawTestState({
+      label: "remote-path-node",
+      scenario: "minimal",
+      applyEnv: false,
+    });
+    onTestCleanup(() => nodeState.cleanup());
+    const command = canonical
+      ? `${path.dirname(printfRealPath)}/./${path.basename(printfRealPath)}`
+      : printfRealPath;
+    const realpath = fs.realpath;
+    let nodeFilesystem = false;
+    using launches = vi.spyOn(nodeCommand, "runCommand");
+    using _ = vi.spyOn(fs, "realpath").mockImplementation(async (target, options) => {
+      const resolved = await realpath(target, options);
+      return !canonical && !nodeFilesystem && target === command
+        ? "/synthetic-gateway/bin/printf"
+        : resolved;
+    });
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    rpc.mockImplementation(async (method, options, params) => {
+      if (method !== "node.invoke" && method !== "exec.approvals.node.get") {
+        return invoke(method, options, params);
+      }
+      nodeFilesystem = true;
+      try {
+        return await withEnvAsync(nodeState.envVars, () => invoke(method, options, params));
+      } finally {
+        nodeFilesystem = false;
+      }
+    });
+    resolveDecision({ decision: "deny" });
+    withEnv(nodeState.envVars, () =>
+      saveRules(policy !== "denied" ? [{ pattern: printfRealPath }] : [], {
+        security: policy === "gateway-only" ? "full" : "allowlist",
+        ask: canonical || gatewayRestricted ? "off" : "on-miss",
+      }),
+    );
+    if (policy === "gateway-tightened" || policy === "canonical-tightened") {
+      afterPrepare = async () => {
+        withEnv(state.envVars, () => savePolicy({ security: "allowlist", ask: "off" }));
+      };
+    }
+    const tool = createExecTool({
+      host: "node",
+      node: "node-1",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      security: gatewayRestricted ? "allowlist" : "full",
+      ask: "off",
+      safeBins: [],
+    });
+    const execution = tool.execute("remote-path-proof", {
+      command: `${quoteCliArg(command)} remote-path-proof`,
+    });
+    if (allowed) {
+      expect((await execution).details).toMatchObject({
+        status: "completed",
+        aggregated: "remote-path-proof",
+      });
+    } else {
+      await expect(execution).rejects.toThrow(/exec denied/);
+    }
+    expect(calledRpc("exec.approval.request")).toBe(policy === "denied");
+    expect(invokeCount).toBe(allowed ? 1 : 0);
+    expect(launches).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  },
+);
+
 it.each(["empty", "always", "deny"] as const)(
   "keeps prepared %s policy restrictive without fetching raw settings",
   async (mode) => {
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
-    saveRules(mode === "empty" ? [] : [{ pattern: "/usr/bin/printf" }], {
+    saveRules(mode === "empty" ? [] : [{ pattern: printfRealPath }], {
       security: mode === "deny" ? "deny" : "allowlist",
       ask: mode === "always" ? "always" : "on-miss",
     });
@@ -905,7 +1498,7 @@ it.each(["hit", "argv-miss", "cwd-miss"] as const)(
     resolveDecision({ decision: "deny" });
     saveRules([
       {
-        pattern: "/usr/bin/printf",
+        pattern: printfRealPath,
         source: "allow-always",
         argPattern: buildCwdBoundHashedArgPattern(
           ["/usr/bin/printf", "node-policy-proof"],
@@ -950,7 +1543,7 @@ it.each(["exact-command", "patterns"] as const)(
               commandText,
               patterns: [
                 {
-                  pattern: "/usr/bin/printf",
+                  pattern: printfRealPath,
                   argPattern: buildCwdBoundHashedArgPattern(
                     ["/usr/bin/printf", "node-policy-proof"],
                     request.workdir,
@@ -973,11 +1566,61 @@ it.each(["exact-command", "patterns"] as const)(
   },
 );
 
+it("offers one-time use and explains how to update a node with older approval coverage", async () => {
+  const rule = {
+    pattern: printfRealPath,
+    argPattern: buildCwdBoundHashedArgPattern(
+      ["/usr/bin/printf", "node-policy-proof"],
+      request.workdir,
+      "darwin",
+    ).replace(":v2:", ":v1:"),
+  };
+  saveRules([{ ...rule, source: "allow-always" }]);
+  afterPrepare = async (payload) => {
+    payload.allowAlwaysCoverage = { complete: true, patterns: [rule] };
+  };
+  resolveDecision({ decision: "allow-once" });
+  expect((await executeWithApproval()).details.status).toBe("completed");
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval).toMatchObject({
+    unavailableDecisions: ["allow-always"],
+    warningText: expect.stringContaining("Update the node and Gateway"),
+  });
+  const repeat = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(repeat.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("Update the node and Gateway"),
+  });
+  expect(repeat.details).not.toMatchObject({
+    aggregated: expect.stringContaining("Always allow here"),
+  });
+  expect(invokeCount).toBe(1);
+});
+
+it("explains how to renew a saved node approval before an unattended run", async () => {
+  const argv = ["/usr/bin/printf", "node-policy-proof"];
+  const current = buildCwdBoundHashedArgPattern(argv, request.workdir, "darwin");
+  saveRules([
+    {
+      pattern: printfRealPath,
+      source: "allow-always",
+      argPattern: current.replace(":v2:", ":v1:"),
+    },
+  ]);
+  const result = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(result.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("Always allow here"),
+  });
+  expect(invokeCount).toBe(0);
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
+
 it.each([true, false])("preserves snapshot-absent legacy policy access=%s", async (readable) => {
   legacyPrepare = true;
   rawPolicyReadable = readable;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printfRealPath }]);
   const execution = execute({ security: "allowlist", ask: "on-miss" });
   if (readable) {
     expect((await execution).details.status).toBe("completed");
@@ -991,7 +1634,7 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
 
 it("does not let prepared allowlist facts survive policy revocation", async () => {
   rawPolicyReadable = false;
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printfRealPath }]);
   afterPrepare = async () => {
     savePolicy({ security: "deny", ask: "off" });
   };

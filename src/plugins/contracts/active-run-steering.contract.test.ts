@@ -137,7 +137,6 @@ describe("plugin active-run steering", () => {
       if (delivery === "successor-run" || delivery === "successor-run-receipt") {
         startRun(queueMessage, true, "successor-run", target.storePath);
       }
-      // The controller stamps the accepted target run, so a replay names it.
       expect(await (second ?? steer(input))).toEqual(steered);
       expect(await readTranscriptMessages(target)).toEqual([
         expect.objectContaining({

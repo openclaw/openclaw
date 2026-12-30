@@ -17,6 +17,8 @@ struct RootSidebarRosterLoadingTests {
             let archived: Bool?
             let search: String?
             let includeDerivedTitles: Bool?
+            let ifRowsRevision: String?
+            let rowMode: String?
         }
 
         let id: String
@@ -163,8 +165,11 @@ struct RootSidebarRosterLoadingTests {
         """#
     }
 
-    @Test func `roster owner decodes all wire pages without changing request scope`() async throws {
-        try await self.withGateway(reply: { Self.page(offset: $0, total: 401) }) { appModel, requests in
+    @Test(arguments: [false, true])
+    func `roster owner decodes all wire pages without changing request scope`(packed: Bool) async throws {
+        try await self.withGateway(reply: { offset in
+            Self.page(offset: offset, total: 401, packed: packed, includePageCategory: true)
+        }) { appModel, requests in
             let roster = try await appModel.loadChatSessionRoster(limit: 200, archived: true)
 
             #expect(roster.sessions.count == 401)
@@ -173,12 +178,90 @@ struct RootSidebarRosterLoadingTests {
             #expect(roster.totalCount == 401)
             #expect(roster.isComplete)
             #expect(!roster.isCached)
+            #expect(roster.sessions.allSatisfy { $0.agentId == "alpha" && $0.archived == true })
+            #expect(roster.sessions[0].category == "Page 0")
+            #expect(roster.sessions[200].category == "Page 200")
+            #expect(roster.sessions[400].category == "Page 400")
             let captured = await requests.values
             #expect(captured.map(\.params.offset) == [0, 200, 400])
             #expect(captured.allSatisfy {
                 $0.method == "sessions.list" && $0.params.limit == 200 &&
-                    $0.params.agentId == "alpha" && $0.params.archived == true
+                    $0.params.agentId == "alpha" && $0.params.archived == true &&
+                    $0.params.includeDerivedTitles == true && $0.params.ifRowsRevision == "" &&
+                    $0.params.rowMode == nil
             })
+        }
+    }
+
+    @Test(arguments: [
+        "invalid sessions.list params: at root: unexpected property 'ifRowsRevision'",
+        "missing scope: operator.read",
+    ])
+    func `roster retries only an unsupported shared facts parameter`(message: String) async throws {
+        try await self.withGateway(
+            reply: { Self.page(offset: $0, total: 2) }, listError: message)
+        { appModel, requests in
+            if message.contains("unexpected property") {
+                let roster = try await appModel.loadChatSessionRoster(limit: 200, archived: true)
+                #expect(roster.sessions.count == 2 && roster.isComplete)
+                let values = await requests.values
+                #expect(values.map(\.params.ifRowsRevision) == ["", nil])
+                #expect(values.allSatisfy {
+                    $0.params.offset == 0 && $0.params.limit == 200 && $0.params.archived == true &&
+                        $0.params.agentId == "alpha" && $0.params.includeDerivedTitles == true &&
+                        $0.params.rowMode == nil
+                })
+            } else {
+                await #expect(throws: GatewayResponseError.self) {
+                    try await appModel.loadChatSessionRoster(limit: 200, archived: true)
+                }
+                #expect(await requests.values.count == 1)
+            }
+        }
+    }
+
+    @Test func `roster reload transfers only what changed`() async throws {
+        func row(_ index: Int, _ label: String) -> String {
+            #"{"key":"agent:alpha:session-\#(index)","kind":"direct","agentId":"alpha","label":"\#(label)"}"#
+        }
+        func page(_ revision: String, _ rows: [String], total: Int, extra: String = "") -> String {
+            #"{"rowsRevision":"\#(revision)","sessions":[\#(rows.joined(separator: ","))],"#
+                + #""totalCount":\#(total),"hasMore":false\#(extra)}"#
+        }
+        let replies = Mutex([
+            page("r1", [row(0, "a"), row(1, "b"), row(2, "c")], total: 3),
+            page("r1", [], total: 3, extra: #","rowsUnchanged":true"#),
+            page("r2", [row(2, "renamed")], total: 2, extra: #","rowsDelta":{"baseRevision":"r1","order":[3,0]}"#),
+            page("r9", [], total: 2, extra: #","rowsUnchanged":true"#),
+            page("r3", [row(4, "full")], total: 1),
+            page("r4", [row(5, "other agent")], total: 1),
+            page("r5", [row(6, "other person")], total: 1),
+            page("r6", [row(7, "archived")], total: 1),
+            page("r7", [row(7, "archived")], total: 1),
+        ])
+        try await self.withGateway(reply: { _ in replies.withLock { $0.removeFirst() } }) { appModel, requests in
+            var labels: [[String?]] = []
+            for _ in 0..<4 {
+                let roster = try await appModel.loadChatSessionRoster(limit: 200)
+                #expect(roster.isComplete && !roster.isCached)
+                labels.append(roster.sessions.map(\.label))
+                appModel.apply(.dropped, to: .operator, route: nil)
+                appModel.apply(.connected(GatewaySessionInfo(profileID: "viewer")), to: .operator, route: nil)
+            }
+            appModel.selectedAgentId = "beta"
+            try await labels.append(appModel.loadChatSessionRoster(limit: 200).sessions.map(\.label))
+            appModel.apply(.connected(GatewaySessionInfo(profileID: "someone else")), to: .operator, route: nil)
+            try await labels.append(appModel.loadChatSessionRoster(limit: 200).sessions.map(\.label))
+            for _ in 0..<2 {
+                let archive = try await appModel.loadChatSessionRoster(limit: 200, archived: true)
+                #expect(archive.sessions.map(\.label) == ["archived"])
+            }
+
+            #expect(labels == [
+                ["a", "b", "c"], ["a", "b", "c"], ["renamed", "a"], ["full"], ["other agent"], ["other person"],
+            ])
+            let revisions = await requests.values.map(\.params.ifRowsRevision)
+            #expect(revisions == ["", "delta:r1", "delta:r1", "delta:r2", "", "", "", "", ""])
         }
     }
 
@@ -243,15 +326,21 @@ struct RootSidebarRosterLoadingTests {
         }
     }
 
-    private nonisolated static func page(offset: Int, total: Int, archived: Bool = true, start: Int = 0) -> String {
+    private nonisolated static func page(
+        offset: Int, total: Int, archived: Bool = true, start: Int = 0, packed: Bool = false,
+        includePageCategory: Bool = false) -> String
+    {
         let end = min(offset + 200, total)
+        let category = includePageCategory ? #","category":"Page \#(offset)""# : ""
+        let facts = #""agentId":"alpha","archived":\#(archived)\#(category)"#
         let rows = ((start + offset)..<(start + end)).map {
             #"""
-            {"key":"agent:alpha:session-\#($0)","agentId":"alpha","kind":"direct",
-            "sessionId":"id-\#($0)","label":"Session \#($0)","archived":\#(archived)}
+            {"key":"agent:alpha:session-\#($0)","kind":"direct",
+            "sessionId":"id-\#($0)","label":"Session \#($0)",\#(packed ? "\"sharedFacts\":[0]" : facts)}
             """#
         }.joined(separator: ",")
-        return #"{"sessions":[\#(rows)],"totalCount":\#(total),"nextOffset":\#(end),"hasMore":\#(end < total)}"#
+        let shared = packed ? #","sharedFacts":[{\#(facts)}]"# : ""
+        return #"{"sessions":[\#(rows)],"totalCount":\#(total),"nextOffset":\#(end),"hasMore":\#(end < total)\#(shared)}"#
     }
 
     private func withGateway(
@@ -259,6 +348,7 @@ struct RootSidebarRosterLoadingTests {
         cronReplies: [String] = [],
         searchReply: (@Sendable (String) async -> String)? = nil,
         subscribeEvent: String? = nil,
+        listError: String? = nil,
         run: @MainActor (NodeAppModel, Requests) async throws -> Void) async throws
     {
         let requests = Requests(cronReplies: cronReplies)
@@ -284,6 +374,12 @@ struct RootSidebarRosterLoadingTests {
                     return
                 }
                 let request = try await requests.record(message)
+                if let listError, request.params.ifRowsRevision != nil {
+                    socket.emitReceiveSuccess(.data(Data(
+                        #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"INVALID_REQUEST","message":"\#(listError)"}}"#
+                            .utf8)))
+                    return
+                }
                 let payload = if let search = request.params.search, let searchReply {
                     await searchReply(search)
                 } else {

@@ -5,7 +5,10 @@ import { cronJobReadView } from "../../cron/job-read-view.js";
 import { toPublicCronJob } from "../../cron/public-job.js";
 import type { CronServiceContract } from "../../cron/service-contract.js";
 import type { CronListPageResult } from "../../cron/service/list-page-types.js";
-import { cronJobNeedsCreatorReauthorization } from "../../cron/tools-allow.js";
+import {
+  type CronCreatorChannelCheck,
+  cronJobNeedsCreatorReauthorization,
+} from "../../cron/tools-allow.js";
 import type { CronJob } from "../../cron/types.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import { registerSerializedJsonArray } from "../serialized-json.js";
@@ -15,17 +18,20 @@ type Projections = {
   defaultAgentId: string | undefined;
   rows: WeakMap<
     CronJob,
-    { compact?: ReturnType<typeof prepareJob>; full?: ReturnType<typeof prepareJob> }
+    {
+      confirmed: boolean;
+      compact?: ReturnType<typeof prepareJob>;
+      full?: ReturnType<typeof prepareJob>;
+    }
   >;
   compact?: Page;
   full?: Page;
 };
 const projections = new WeakMap<CronServiceContract, Projections>();
 
-/** Each owner's revision covers the filtered rows; the default agent completes presentation identity. */
-export function projectCronListJobs(
+export function projectCronListPage(
   owner: CronServiceContract,
-  page: CronListPageResult,
+  { confirmedChannels, selectedJobIds: _selectedJobIds, ...page }: CronListPageResult,
   compact: boolean,
 ) {
   const defaultAgentId = owner.getDefaultAgentId();
@@ -37,21 +43,27 @@ export function projectCronListJobs(
     projections.set(owner, cached);
   }
   if (cached[mode]?.key !== key) {
-    cached[mode] = { key, jobs: prepareJobs(page.jobs, cached, compact) };
+    cached[mode] = { key, jobs: prepareJobs(page.jobs, cached, compact, confirmedChannels) };
   }
-  return cached[mode].jobs;
+  return { ...page, jobs: cached[mode].jobs };
 }
 
-function prepareJobs(jobs: CronJob[], cached: Projections, compact: boolean) {
+function prepareJobs(
+  jobs: CronJob[],
+  cached: Projections,
+  compact: boolean,
+  confirmedChannels?: ReadonlyMap<string, CronCreatorChannelCheck>,
+) {
   const mode = compact ? "compact" : "full";
   const rows = jobs.map((job) => {
-    // listPage shares detached frozen rows across selections until its read snapshot changes.
+    const check = confirmedChannels?.get(job.id);
+    const confirmed = check !== undefined;
     let prepared = cached.rows.get(job);
-    if (!prepared) {
-      prepared = {};
+    if (prepared?.confirmed !== confirmed) {
+      prepared = { confirmed };
       cached.rows.set(job, prepared);
     }
-    return (prepared[mode] ??= prepareJob(job, cached.defaultAgentId, compact));
+    return (prepared[mode] ??= prepareJob(job, cached.defaultAgentId, compact, check));
   });
   return registerSerializedJsonArray(
     Object.freeze(rows.map(({ row }) => row)),
@@ -59,12 +71,18 @@ function prepareJobs(jobs: CronJob[], cached: Projections, compact: boolean) {
   );
 }
 
-function prepareJob(job: CronJob, defaultAgentId: string | undefined, compact: boolean) {
+function prepareJob(
+  job: CronJob,
+  defaultAgentId: string | undefined,
+  compact: boolean,
+  confirmedChannels?: CronCreatorChannelCheck,
+) {
   const row = freezeTrustedJsonSnapshot({
-    ...(compact ? compactCronListJob(toPublicCronJob(job)) : cronJobReadView(job)),
+    ...(compact
+      ? compactCronListJob(toPublicCronJob(job))
+      : cronJobReadView(job, confirmedChannels)),
     effectiveAgentId: tryResolveCronJobEffectiveAgentId(job, defaultAgentId) ?? null,
-    // Compact rows omit absent metadata; the flag is present only when the job is blocked.
-    ...(compact && cronJobNeedsCreatorReauthorization({ job })
+    ...(compact && cronJobNeedsCreatorReauthorization({ job, confirmedChannels })
       ? { reauthorizationRequired: true }
       : {}),
   });
@@ -82,12 +100,10 @@ function compactCronListJob(job: CronJob): CronCompactJob {
     ...(job.cyberAccessProgram !== undefined ? { cyberAccessProgram: job.cyberAccessProgram } : {}),
     owner: job.owner,
     enabled: job.enabled,
-    // Keep epoch fields for existing clients; readable dates avoid model timestamp arithmetic.
     nextRunAt: timestampMsToIsoString(job.state.nextRunAtMs) ?? null,
     nextRunAtMs: job.state.nextRunAtMs ?? null,
     scheduleKind: job.schedule.kind,
     ...(job.streamExecutionHost ? { streamExecutionHost: job.streamExecutionHost } : {}),
-    // Disabled jobs retain timing without exposing event commands.
     ...(job.schedule.kind === "at" || job.schedule.kind === "every" || job.schedule.kind === "cron"
       ? { schedule: job.schedule }
       : {}),
@@ -97,7 +113,7 @@ function compactCronListJob(job: CronJob): CronCompactJob {
     lastDurationMs: job.state.lastDurationMs,
     lastTriggerEvalAtMs: job.state.lastTriggerEvalAtMs,
     lastMeaningfulResult: job.state.lastMeaningfulResult,
-    scriptOffer: job.state.scriptOffer,
+    review: job.state.review,
     lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus ?? null,
     lastRunError: job.state.lastError ?? null,
     oneShotEnded: job.state.oneShotEnded,
@@ -112,7 +128,6 @@ function compactCronListJob(job: CronJob): CronCompactJob {
     lastFailureNotificationDeliveryStatus: job.state.lastFailureNotificationDeliveryStatus,
     lastFailureNotificationDeliveryError: job.state.lastFailureNotificationDeliveryError,
   };
-  // Direct RPC consumers need the same optional-key omission as serialized responses.
   for (const [key, value] of Object.entries(compact)) {
     if (value === undefined) {
       Reflect.deleteProperty(compact, key);

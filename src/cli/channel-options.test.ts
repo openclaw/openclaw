@@ -1,4 +1,3 @@
-// Channel option tests cover channel command option parsing and config resolution.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatCliChannelOptions, resolveCliChannelOptions } from "./channel-options.js";
 

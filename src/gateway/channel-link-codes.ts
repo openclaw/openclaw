@@ -1,13 +1,10 @@
 import { randomInt } from "node:crypto";
 
-/** Codes stay in Gateway memory; a restart invalidates them and the member requests another. */
 const CODE_TTL_MS = 10 * 60_000;
 const ISSUE_LIMIT = 5;
 const ISSUE_WINDOW_MS = 15 * 60_000;
-// No I, L, O, 0 or 1, so a code survives being read aloud or retyped.
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
-/** A message that is exactly `link XXXX-XXXX`; the hyphen and case are optional. */
 export const CHANNEL_LINK_CODE_MESSAGE = /^\s*link\s+([a-z2-9]{4})-?([a-z2-9]{4})\s*$/i;
 
 export type ChannelLinkCodeTarget = Readonly<{
@@ -33,7 +30,6 @@ export function cancelChannelLinkCode(target: ChannelLinkCodeTarget): void {
   }
 }
 
-/** One live code per profile, channel and account; issuing replaces the previous one. */
 export function issueChannelLinkCode(
   target: ChannelLinkCodeTarget,
   now = Date.now(),
@@ -59,7 +55,6 @@ export function issueChannelLinkCode(
   return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expiresAt };
 }
 
-/** Removes the code whether or not it is still valid: every presented code is spent. */
 export function takeChannelLinkCode(
   message: string,
   now = Date.now(),

@@ -4,6 +4,7 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { pathExists } from "../infra/fs-safe.js";
 import { acquireGitSource } from "../infra/git-source.js";
+import { runInstallCommand } from "../infra/install-command.js";
 import {
   resolveInstallWorkTimeoutMs,
   resolveTimedInstallModeOptions,
@@ -13,13 +14,15 @@ import {
   requestDeferredPackageDirInstall,
   resolvePackageDirInstallTransaction,
 } from "../infra/install-package-dir.js";
-import { withInstallWorkspace } from "../infra/install-source-utils.js";
+import {
+  formatNpmCommandFailureOutput,
+  withInstallWorkspace,
+} from "../infra/install-source-utils.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import {
   createSafeNpmInstallArgs,
   createSafeNpmInstallEnv,
 } from "../infra/safe-package-install.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveUserPath } from "../utils.js";
 import {
   formatLocalGitSpecForDisplay,
@@ -56,7 +59,6 @@ import { emitPluginInstallSecurityEvent } from "./security-events.js";
 
 const DEFAULT_GIT_TIMEOUT_MS = 120_000;
 
-/** Resolved Git source metadata persisted into plugin install records. */
 type GitPluginResolution = {
   url: string;
   ref?: string;
@@ -194,11 +196,10 @@ export async function installPluginFromGitSpec(
       mode: effectiveMode,
     };
 
-    // npm follows links and config committed in the clone, so it runs only after acceptance.
     if (!params.dryRun) {
       await params.onPluginArtifactAccept?.(artifact);
       logger.info?.("Installing plugin dependencies with npm…");
-      const install = await runCommandWithTimeout(
+      const install = await runInstallCommand(
         resolveNpmCommand(
           createSafeNpmInstallArgs({
             noAudit: true,
@@ -206,6 +207,7 @@ export async function installPluginFromGitSpec(
           }),
         ),
         {
+          mayPrompt: true,
           cwd: repoDir,
           timeoutMs: resolveInstallWorkTimeoutMs(
             workTimeoutMs,
@@ -221,7 +223,7 @@ export async function installPluginFromGitSpec(
       if (install.code !== 0) {
         return {
           ok: false,
-          error: `npm install failed: ${install.stderr.trim() || install.stdout.trim()}`,
+          error: `npm install failed: ${formatNpmCommandFailureOutput(install)}`,
         };
       }
     }
@@ -293,7 +295,6 @@ export async function installPluginFromGitSpec(
     ok: false as const,
     error: `failed to replace managed git plugin repository: ${String(error)}`,
   }));
-  // The directory owner settles its stage before the preparation's original error escapes.
   const result = preparation ? await preparation : undefined;
   if (!published.ok) {
     return published;

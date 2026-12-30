@@ -7,7 +7,6 @@ import { rawDataToString } from "../../../packages/gateway-client/src/websocket-
 const scenario = path.basename(process.argv[1], ".mjs");
 const attemptPath = path.join(path.dirname(process.argv[1]), "attempt.json");
 const attempt = existsSync(attemptPath) ? JSON.parse(readFileSync(attemptPath, "utf8")) + 1 : 1;
-writeFileSync(attemptPath, JSON.stringify(attempt));
 const failure = scenario === "workload" && attempt === 1 ? "none" : scenario;
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
 let agentStarted = false;
@@ -156,6 +155,16 @@ function shutdown(signal) {
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => shutdown(signal));
 }
+const collision = path.join(path.dirname(process.argv[1]), "collision");
+if (process.env.OPENCLAW_BENCH_TEST_COLLISION === "1" && !existsSync(collision)) {
+  const competingListener = createServer();
+  await new Promise((resolve, reject) => {
+    competingListener.once("error", reject);
+    competingListener.listen(port, "127.0.0.1", resolve);
+  });
+  writeFileSync(collision, "bound");
+}
 server.listen(port, "127.0.0.1", () => {
+  writeFileSync(attemptPath, JSON.stringify(attempt));
   console.log("startup trace: sidecars.ready 1ms total=1ms");
 });

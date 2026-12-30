@@ -132,7 +132,6 @@ async function mutateBackground(
       },
     );
   } finally {
-    // The worker owner joins accepted native settlement before releasing this publication fence.
     finishMutation();
   }
 }

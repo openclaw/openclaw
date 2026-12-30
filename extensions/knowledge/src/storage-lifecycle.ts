@@ -10,6 +10,7 @@ import type { LoadedRecord } from "./model.js";
 import {
   CorrectInput,
   correctInputErrors,
+  type CorrectToolInput,
   WithdrawInput,
   type Receipt,
   MergeInput,
@@ -23,9 +24,13 @@ import { StorageEdits } from "./storage-edits.js";
 import { canonical, scopeKey, type Prepared } from "./storage-types.js";
 import { planSupersede } from "./supersede.js";
 import { digest } from "./vault.js";
-/** Record lifecycle changes: correction, withdrawal, supersession, merge and unmerge. */
 export class StorageLifecycle extends StorageEdits {
-  async correct(input: CorrectInput, access: VaultAccess, actor: string): Promise<Receipt> {
+  async correct(
+    input: CorrectToolInput,
+    access: VaultAccess,
+    actor: string,
+    authoredExcerpt?: string,
+  ): Promise<Receipt> {
     if (!Check(CorrectInput, input)) {
       throw new Error(
         `Invalid correction input: ${correctInputErrors(input).slice(0, 5).join("; ")}`,
@@ -34,18 +39,18 @@ export class StorageLifecycle extends StorageEdits {
     if (!input.reason.trim()) {
       throw new Error("Invalid correction input: /reason: must not be blank");
     }
-    const { kind, ...replacement } = input.replacement;
     return this.publish(
       {
-        ...replacement,
+        ...input.replacement,
         requestId: input.requestId,
         expectedVaultId: input.expectedVaultId,
         expectedOntologyFingerprint: input.expectedOntologyFingerprint,
       },
-      kind,
+      input.replacement.kind,
       access,
       actor,
       input,
+      authoredExcerpt,
     );
   }
   async withdraw(input: WithdrawInput, access: VaultAccess, actor: string): Promise<Receipt> {
@@ -76,7 +81,6 @@ export class StorageLifecycle extends StorageEdits {
     });
     return this.accept(input.requestId, intent, prepared, access, actor);
   }
-  /** Supersede earlier claims by one existing claim (or undo that) in a single publication. */
   async supersede(input: SupersedeInput, access: VaultAccess, actor: string): Promise<Receipt> {
     if (!Check(SupersedeInput, input) || !input.reason.trim()) {
       throw new Error("Invalid supersede input.");
@@ -123,7 +127,6 @@ export class StorageLifecycle extends StorageEdits {
     });
     return this.accept(input.requestId, intent, prepared, access, actor);
   }
-  /** Merge one duplicate page into another in a single publication; references resolve on read. */
   async merge(input: MergeInput, access: VaultAccess, actor: string): Promise<Receipt> {
     if (!Check(MergeInput, input) || !input.reason.trim()) {
       throw new Error("Invalid merge input.");
@@ -133,7 +136,6 @@ export class StorageLifecycle extends StorageEdits {
     }
     return this.publishPair(input, access, actor);
   }
-  /** Undo one merge: the merged page is active again and the survivor loses what the merge added. */
   async unmerge(input: UnmergeInput, access: VaultAccess, actor: string): Promise<Receipt> {
     if (!Check(UnmergeInput, input) || !input.reason.trim()) {
       throw new Error("Invalid unmerge input.");
@@ -165,7 +167,6 @@ export class StorageLifecycle extends StorageEdits {
     }
     return merged;
   }
-  // Current records whose authored references name `id` (directly, or through pages merged into it).
   private namingCount(
     data: Prepared["data"],
     withdrawn: Set<string>,
@@ -186,7 +187,6 @@ export class StorageLifecycle extends StorageEdits {
         ].some(names),
     ).length;
   }
-  // One exact, active, valid page matching its revision fence.
   private activePage(
     data: Prepared["data"],
     fence: { id: string; expectedRevision: number; expectedHash: string },
@@ -213,7 +213,6 @@ export class StorageLifecycle extends StorageEdits {
     }
     return page;
   }
-  // Shared journal path for merge and unmerge: plan both page revisions, validate them together, publish once.
   private async publishPair(
     input: MergeInput | UnmergeInput,
     access: VaultAccess,
@@ -272,7 +271,6 @@ export class StorageLifecycle extends StorageEdits {
         fieldConflicts: plan.fieldConflicts,
         redirectedRecords: this.namingCount(data, withdrawn, absorbed.id, undo),
       };
-      // Both revisions are stored with compact evidence, exactly like any other page save.
       const read = (p: string) => readSourceDescriptor(path.join(this.config.root, scope), p);
       const nextSurvivor = encodeRecordEvidence(plan.survivor, read),
         nextAbsorbed = encodeRecordEvidence(plan.absorbed, read);

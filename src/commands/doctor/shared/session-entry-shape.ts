@@ -44,7 +44,6 @@ export type SessionEntryStateRepair = {
 
 function parseLegacyIsoEndedAt(value: string): number | undefined {
   const fraction = /\.(\d+)(?:[Zz]|[+-]\d{2}:?\d{2})$/.exec(value)?.[1];
-  // Require an explicit instant and preserve precision when converting to epoch milliseconds.
   if (
     !hasValidIsoCalendarComponents(value) ||
     isOffsetlessIsoDateTime(value) ||
@@ -55,7 +54,6 @@ function parseLegacyIsoEndedAt(value: string): number | undefined {
   return parseDateStringTimestampMs(value);
 }
 
-/** A dead owner is not proof that its custody belongs to this recovery cycle. */
 export function inspectLegacyRestartTombstone(
   value: Record<string, unknown>,
 ): { retire: boolean; doctorOnly?: true; warning: string } | undefined {
@@ -79,8 +77,6 @@ export function inspectLegacyRestartTombstone(
     ),
   );
   const runs = Array.isArray(value.restartRecoveryRuns) ? value.restartRecoveryRuns : [];
-  // An execution identity inside the cycle can bind its recorded fence generation.
-  // Explicit cycle generations win if a run ID was reused by a later generation.
   if (generations.size === 0) {
     for (const run of runs) {
       if (
@@ -177,7 +173,6 @@ export function inspectLegacyRestartTombstone(
   };
 }
 
-/** Retire file-era activity metadata without reconstructing an execution. */
 export function migrateLegacySessionRunOutcome(
   value: Record<string, unknown>,
   updatedAt: unknown = value.updatedAt,
@@ -192,7 +187,6 @@ export function migrateLegacySessionRunOutcome(
   }
   if (tombstone?.retire) {
     const next = { ...value };
-    // Tombstones predate the current admission owner. A continuation is not required.
     delete next.mainRestartRecovery;
     for (const key of Object.keys(next)) {
       if (key.startsWith("restartRecovery")) {
@@ -208,8 +202,6 @@ export function migrateLegacySessionRunOutcome(
       delete next.archivedBy;
       delete next.archiveReason;
     }
-    // Replaying a final under retired sender authority can duplicate or misroute it.
-    // The caller backs up the original row before retiring its delivery custody.
     const pending = normalizePendingFinalDelivery(next.pendingFinalDelivery);
     const deliveryUnknown =
       !pending?.deliveries?.length ||
@@ -217,14 +209,6 @@ export function migrateLegacySessionRunOutcome(
     if ((pending || next.pendingFinalDelivery === true) && deliveryUnknown) {
       next.lastRunError =
         "Legacy restart recovery retired pending final delivery with an unknown outcome; the original is preserved in the pre-startup migration backup.";
-      if (!tombstone.doctorOnly && pending?.context && !next.pendingDeliveryNotice) {
-        next.pendingDeliveryNotice = {
-          createdAt: pending.createdAt,
-          context: pending.context,
-          intentId: pending.intentId ?? `legacy-restart:${String(next.sessionId)}`,
-          state: "owed",
-        };
-      }
     }
     delete next.pendingFinalDelivery;
     for (const key of LEGACY_SESSION_ENTRY_STATE_FIELDS) {
@@ -232,7 +216,6 @@ export function migrateLegacySessionRunOutcome(
         delete next[key];
       }
     }
-    // Terminal unmatched rows are historical cleanup, never a new execution or notice.
     if (tombstone.doctorOnly) {
       return next;
     }
@@ -258,7 +241,6 @@ export function migrateLegacySessionRunOutcome(
   };
 }
 
-/** Doctor preserves July routing and scalar-state contracts before removing their old keys. */
 export function migrateLegacySessionEntryState(
   value: Record<string, unknown>,
   updatedAt: unknown = value.updatedAt,
@@ -348,7 +330,6 @@ export function migrateLegacySessionEntryState(
   };
 }
 
-// Persisted stores may contain old or malformed ids; reject path-like ids before use.
 function isSafeSessionId(value: unknown): value is string {
   if (typeof value !== "string") {
     return false;
@@ -368,7 +349,6 @@ function normalizeTranscriptSessionId(value: string): string | undefined {
   }
 }
 
-/** Doctor and file import normalize persisted identities before publishing canonical rows. */
 export function normalizePersistedSessionEntryShape(
   value: unknown,
   options: { sessionKey?: string } = {},
@@ -401,8 +381,6 @@ export function normalizePersistedSessionEntryShape(
       next = { ...pendingEntry, initializationPending: true } as SessionEntry;
     } else {
       if (modelSelectionLocked && sessionId !== value.sessionId) {
-        // A harness lock protects the exact durable identity. Repairing it here
-        // would make a corrupted row look valid before ownership validation.
         return undefined;
       }
       const transcriptSessionId = normalizeTranscriptSessionId(sessionId);

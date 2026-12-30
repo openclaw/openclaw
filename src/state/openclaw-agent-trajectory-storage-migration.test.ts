@@ -88,7 +88,6 @@ it.each(["commit", "rollback"] as const)(
         expect(() => assertPreserved(witness, agentWitness(database))).toThrow(/changed or lost/u);
         database.exec("ROLLBACK TO changed_payload; RELEASE changed_payload");
       }
-      // Historical ACP diagnostics still belong to their session window.
       const acpRows = () => rows(database, "SELECT event_json FROM acp_parent_stream_events");
       expect(acpRows()).toEqual([{ event_json: '{"type":"retained"}' }]);
       database.prepare("DELETE FROM session_windows WHERE session_id = ?").run("session");

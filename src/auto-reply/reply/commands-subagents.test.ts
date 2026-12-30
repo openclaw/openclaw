@@ -8,6 +8,7 @@ import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { buildActiveSubagentRuntimeContext } from "../../agents/subagents/registry/subagent-active-context.js";
 import * as controlScope from "../../agents/subagents/registry/subagent-control-scope.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../../agents/subagents/registry/subagent-lifecycle-events.js";
 import { captureSubagentListReadContext } from "../../agents/subagents/registry/subagent-list.js";
@@ -28,6 +29,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import * as sessionReads from "../../config/sessions/session-entry-read-runtime.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { expectText } from "../../test-utils/text-assertions.js";
 import { buildSubagentsStatusLine } from "./commands-status-subagents.js";
@@ -165,6 +168,36 @@ describe("subagents status", () => {
 describe("subagents command snapshots", () => {
   beforeEach(async () => {
     await configureMockSubagentRegistryPersistence({ persistRegistryRows: () => {} });
+  });
+
+  it("shows an approval wait in the list only while the approval is pending", async () => {
+    const runId = "list-approval-run";
+    const sessionKey = "agent:main:subagent:list-approval-child";
+    const approvalId = "list-approval-request";
+    const startedAt = Date.now() - 2_000;
+    seedRun({ runId, childSessionKey: sessionKey, createdAt: startedAt, startedAt });
+    registerAgentRunContext(runId, { sessionKey, projectSessionActive: true });
+    try {
+      emitAgentEvent({
+        runId,
+        stream: "execution",
+        data: { approval: { id: approvalId, state: "pending" } },
+      });
+      expect(await replyText(runCommand("/subagents list"))).toContain("waiting for approval");
+
+      emitAgentEvent({
+        runId,
+        stream: "execution",
+        data: { approval: { id: approvalId, state: "resolved" } },
+      });
+      expectText(
+        await replyText(runCommand("/subagents list")),
+        ["running"],
+        ["waiting for approval"],
+      );
+    } finally {
+      clearAgentRunContext(runId);
+    }
   });
 
   it("renders the captured controlled run and descendant facts after a concurrent settlement", async () => {
@@ -375,6 +408,48 @@ describe("subagents info", () => {
   }
 
   beforeEach(() => setRuntimeConfigSnapshot(infoConfig));
+
+  it("reports rejected collector results consistently and keeps successful collectors done", async () => {
+    const now = Date.now();
+    for (const [name, status, completionStatus] of [
+      ["rejected", "failed", "failed"],
+      ["successful", "done", "done"],
+      ["follow-up", "done", "failed"],
+    ] as const) {
+      const run = timedRun(`collector-${name}`, `collector ${name}`, now - 2_000, {
+        taskRunId: `collector-${name}`,
+        swarmRunId: name === "follow-up" ? "earlier-collector" : `collector-${name}`,
+        endedAt: now - 1_000,
+        outcome: { status: "ok" },
+        collect: true,
+        expectsCompletionMessage: false,
+        collectorCompletion:
+          completionStatus === "failed"
+            ? {
+                status: completionStatus,
+                schemaError: "result/verdict must be equal to one of the allowed values",
+              }
+            : { status: completionStatus, structured: { verdict: "approved" } },
+      });
+      seedSubagentRunForReadTest(run);
+      const context = buildInfoContext([run], [run.runId]);
+      expect(await replyText(handleSubagentsListAction(context))).toContain(`) ${status}`);
+      const info = await replyText(handleSubagentsInfoAction(context));
+      expectText(info, [`Status: ${status}`, `Outcome: ${status === "failed" ? "error" : "ok"}`]);
+      if (status === "failed") {
+        expect(info).toContain(
+          "Task error: result/verdict must be equal to one of the allowed values",
+        );
+      } else {
+        expect(info).not.toContain("Task error:");
+      }
+      const prompt = await buildActiveSubagentRuntimeContext({
+        cfg: infoConfig,
+        controllerSessionKey: "agent:main:main",
+      });
+      expect(prompt).toContain(`run=${run.runId}; status=${status};`);
+    }
+  });
 
   it("reads a raw child's session id from its recorded agent", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

@@ -25,7 +25,6 @@ import { McpEventsService } from "./service.js";
 import type { QueuedEvent, SubscriptionBinding } from "./state.js";
 import type { EventCron, EventSourceSnapshot, McpEventsDependencies } from "./types.js";
 
-// Network resolution is the external prerequisite; production still always enforces public HTTPS.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   resolvePinnedHostnameWithPolicy: vi.fn(async () => ({
@@ -87,7 +86,6 @@ function signed(secret: string, body: string, id: string, signedAt = epoch) {
   };
 }
 
-// One HTTP fixture exercises the real bounded-body/auth/admission path; state and queue are real SQLite.
 describe("MCP Events callback and subscription lifecycle", () => {
   let server: Server;
   let origin: string;
@@ -249,7 +247,6 @@ describe("MCP Events callback and subscription lifecycle", () => {
           principalId: "native-principal-" + capturedId,
           assertCurrent: assertAuthority,
           revalidate: async () => {
-            // Foreign-process changes become visible only through the canonical owner read.
             observedId = authorizationId;
             assertAuthority();
           },
@@ -272,7 +269,6 @@ describe("MCP Events callback and subscription lifecycle", () => {
             assert(typeof delivery?.secret === "string" && typeof delivery.url === "string");
             secret = delivery.secret;
             bindingId = new URL(delivery.url).pathname.split("/").at(-1)!;
-            // A separate real-store read proves pre-network persistence, not a fixture-supplied receipt.
             const stored = await bindings().lookup(bindingId);
             expect([stored?.secret, stored?.pendingSecret]).toContain(secret);
             const verification = JSON.stringify({
@@ -440,9 +436,82 @@ describe("MCP Events callback and subscription lifecycle", () => {
       await starting;
     }
     expect.soft(earlyStatus).toBe(503);
-    expect.soft(subscribed).toHaveLength(1);
+    expect.soft(subscribed).toHaveLength(2);
     expect(diagnostics()).toHaveLength(1);
     await expectEvent(200);
+  });
+
+  async function restart() {
+    await current!.stop();
+    deps = { ...deps, scheduler: createScheduler() };
+    current = new McpEventsService(deps);
+    await current.start();
+  }
+
+  it("unsubscribes the original webhook when removed after restart before renewal is due", async () => {
+    await current!.start();
+    await expectEvent(200);
+    const url = (await bindings().lookup(bindingId))!.callbackUrl;
+    await restart();
+    await current!.reconcile();
+    sources = [];
+    await current!.reconcile();
+
+    expect(unsubscribed).toEqual([
+      {
+        name: definition.name,
+        arguments: { document_id: "doc-1" },
+        delivery: { mode: "webhook", url },
+      },
+    ]);
+    expect(subscribed).toHaveLength(2);
+    expect(subscribed[1]).toMatchObject({ cursor: "cursor-1", delivery: { url } });
+    expect(await bindings().entries()).toEqual([]);
+  });
+
+  it("keeps in-flight signatures and the next rotation deadline across rapid restarts", async () => {
+    await current!.start();
+    const key = "refresh:" + bindingId;
+    const oldSecret = secret;
+    await runSchedule(key, true);
+    const currentSecret = secret;
+    expect(currentSecret).not.toBe(oldSecret);
+    const rotateAt = scheduled(key).atMs;
+
+    now += 5_000;
+    await restart();
+    now += 5_000;
+    await restart();
+
+    await expectEvent(200, "in-flight", oldSecret);
+    expect(secret).toBe(currentSecret);
+    expect(scheduled(key).atMs).toBe(rotateAt);
+    await runSchedule(key, true);
+    expect(secret).not.toBe(currentSecret);
+  });
+
+  it("preserves a failed renewal's retry deadline across restart", async () => {
+    await current!.start();
+    const key = "refresh:" + bindingId;
+    listEvents.mockImplementationOnce(() => {
+      throw new Error("Catalog unavailable");
+    });
+    await runSchedule(key, true);
+    const retryAt = scheduled(key).atMs;
+    await restart();
+    expect(subscribed).toHaveLength(1);
+    expect(scheduled(key).atMs).toBe(retryAt);
+    await runSchedule(key, true);
+    expect(subscribed).toHaveLength(2);
+  });
+
+  it("does not renew or unsubscribe a restored webhook under a different principal", async () => {
+    await current!.start();
+    authorizationId++;
+    await restart();
+    expect(subscribed).toHaveLength(1);
+    expect(unsubscribed).toHaveLength(0);
+    await expectEvent(410);
   });
 
   it("retries past eight failures and coalesces recovery with reconciliation", async () => {
@@ -481,10 +550,9 @@ describe("MCP Events callback and subscription lifecycle", () => {
     expect(diagnostics()).toContainEqual(expect.objectContaining({ status: "active" }));
     expect(unsubscribed).toHaveLength(0);
     authorityUnavailable = false;
-    now += 1; // Distinct receipt times exercise FIFO rather than the event-ID tie breaker.
+    now += 1;
     await expectEvent(200, "evt-2");
     await runSchedule("drain");
-    // One lane admits its oldest event first; the busy result keeps both accepted events pending.
     expect(vi.mocked(deps.cron.runEvent).mock.calls).toEqual([
       ["authored-job", expect.objectContaining({ eventId: "evt-1" })],
     ]);
@@ -503,7 +571,6 @@ describe("MCP Events callback and subscription lifecycle", () => {
       const oldBinding = bindingId;
       const oldSecret = secret;
       await expectEvent(200);
-      // The credential owner records a new lifetime even if no callback observed the disconnected interval.
       authorizationId++;
       if (trigger === "callback") {
         await expectEvent(410, "evt-2");
@@ -514,7 +581,6 @@ describe("MCP Events callback and subscription lifecycle", () => {
       expect(deps.cron.runEvent).not.toHaveBeenCalled();
       expect(await pending()).toHaveLength(0);
       expect(subscribed).toHaveLength(1);
-      // Run only the owner-scheduled recovery, not an external edit or explicit reconciliation.
       await runSchedule("reconcile");
       expect(bindingId).not.toBe(oldBinding);
       expect(secret).not.toBe(oldSecret);
@@ -588,10 +654,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
     await current!.start();
     await expectEvent(200);
     await expectEvent(200);
-    await current!.stop();
-    deps = { ...deps, scheduler: createScheduler() };
-    current = new McpEventsService(deps);
-    await current.start();
+    await restart();
     await expectEvent(200);
     expect(await pending()).toMatchObject([
       {
@@ -614,7 +677,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
     ]);
     const oldSecret = secret;
     now += 49_000;
-    await current.reconcile();
+    await current!.reconcile();
     expect(secret).not.toBe(oldSecret);
     expect(subscribed.at(-1)?.cursor).toBe("cursor-1");
     await expectEvent(200, "evt-2", oldSecret);

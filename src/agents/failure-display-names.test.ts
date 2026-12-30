@@ -12,7 +12,6 @@ import { configForProviders, modelDefinition } from "./model-auth.fixtures.test-
 
 const EXTENSIONS_DIR = fileURLToPath(new URL("../../extensions", import.meta.url));
 
-/** The shipped manifest, so the test fails if a provider stops declaring its names. */
 function bundledManifest(id: string) {
   const loaded = loadPluginManifest(path.join(EXTENSIONS_DIR, id), false);
   if (!loaded.ok) {
@@ -45,7 +44,6 @@ function publishBundledSnapshot(config: OpenClawConfig, ids = ["openai", "anthro
   );
 }
 
-/** A catalog row whose manifest name differs from its id. */
 function namedBundledModel(pluginId: string) {
   const model = bundledManifest(pluginId).modelCatalog?.providers?.[pluginId]?.models.find(
     (row) => row.name && row.name !== row.id,

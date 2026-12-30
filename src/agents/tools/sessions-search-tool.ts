@@ -1,9 +1,11 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type Static } from "typebox";
 import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
 } from "../../config/sessions/session-transcript-search-policy.js";
+import { sessionSearchTiming } from "../../config/sessions/session-transcript-search-timing.js";
 import {
   snippetMatchRanges,
   transcriptSearchPhrases,
@@ -51,7 +53,6 @@ import {
 
 const SESSIONS_SEARCH_DEFAULT_LIMIT = 10;
 const SESSIONS_SEARCH_MAX_LIMIT = 25;
-// Bounds FTS token expansion on the synchronous gateway path while leaving ample query context.
 const SESSIONS_SEARCH_MAX_QUERY_CHARS = 4096;
 const SESSIONS_SEARCH_MAX_BYTES = 32 * 1024;
 const SESSIONS_SEARCH_SNIPPET_MAX_CHARS = 300;
@@ -67,6 +68,7 @@ async function measureSessionsSearch<T>(
   run: (gatewayCall: GatewayCaller) => Promise<T>,
 ): Promise<T> {
   const started = performance.now();
+  const timing: NonNullable<ReturnType<typeof sessionSearchTiming.getStore>> = {};
   let searchMs = 0;
   const measuredCall: GatewayCaller = async (request) => {
     const before = performance.now();
@@ -80,7 +82,7 @@ async function measureSessionsSearch<T>(
     }
   };
   try {
-    return await run(measuredCall);
+    return await sessionSearchTiming.run(timing, run, measuredCall);
   } finally {
     const elapsedMs = performance.now() - started;
     if (elapsedMs >= 5_000) {
@@ -88,10 +90,12 @@ async function measureSessionsSearch<T>(
         log.warn("slow sessions search", {
           elapsedMs: Math.round(elapsedMs),
           searchMs: Math.round(searchMs),
+          visibilityMs: Math.round(timing.visibilityMs ?? 0),
+          admissionMs: Math.round(timing.admissionMs ?? 0),
+          workerMs: Math.round(timing.workerMs ?? 0),
+          indexStatusMs: Math.round(timing.indexStatusMs ?? 0),
         });
-      } catch {
-        // Diagnostics cannot replace the tool result or its original error.
-      }
+      } catch {}
     }
   }
 }
@@ -119,6 +123,15 @@ const SessionsSearchHitSchema = Type.Object(
     score: Type.Number(),
     sessionId: Type.Optional(Type.String()),
     messageId: Type.Optional(Type.String()),
+    otherForks: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { sessionKey: Type.String(), sessionId: Type.String() },
+          { additionalProperties: false },
+        ),
+        { description: "Other accessible forks that contain this same message." },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -162,18 +175,26 @@ function sanitizeHit(params: {
   ) {
     return undefined;
   }
+  const displayKey = (key: string) =>
+    resolveDisplaySessionKey({ key, alias: params.alias, mainKey: params.mainKey });
+  const otherForks = (Array.isArray(hit.otherForks) ? hit.otherForks : []).flatMap(
+    (fork: unknown) =>
+      isRecord(fork) &&
+      typeof fork.sessionKey === "string" &&
+      typeof fork.sessionId === "string" &&
+      !isIncognitoSessionKey(fork.sessionKey)
+        ? [{ sessionKey: displayKey(fork.sessionKey), sessionId: fork.sessionId }]
+        : [],
+  );
   return {
-    sessionKey: resolveDisplaySessionKey({
-      key: hit.sessionKey,
-      alias: params.alias,
-      mainKey: params.mainKey,
-    }),
+    sessionKey: displayKey(hit.sessionKey),
     timestamp: hit.timestamp,
     role: hit.role,
     snippet: hit.snippet,
     score: hit.score,
     ...(typeof hit.sessionId === "string" ? { sessionId: hit.sessionId } : {}),
     ...(typeof hit.messageId === "string" ? { messageId: hit.messageId } : {}),
+    ...(otherForks.length ? { otherForks } : {}),
   };
 }
 
@@ -228,8 +249,6 @@ export function createSessionsSearchTool(opts?: {
     outputSchema: SessionsSearchOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) =>
       measureSessionsSearch(callGateway, async (gatewayCall) => {
-        // Recall can include cross-agent descendants. Learning uses the bounded
-        // list and history tools instead of the general transcript index.
         if (opts?.sessionReadAgentOnly) {
           return jsonResult({
             status: "forbidden",
@@ -263,8 +282,6 @@ export function createSessionsSearchTool(opts?: {
           a2aPolicy,
           creatorReads,
         } = await resolveSessionReadToolContext(opts, gatewayCall);
-        // Host-bound and self scopes already identify the complete search universe.
-        // Reuse targeted authorization instead of enumerating unrelated sessions.
         const requestedSessionKey =
           readToolStringParam(params, "sessionKey") ||
           opts?.sessionReadScopeKey ||

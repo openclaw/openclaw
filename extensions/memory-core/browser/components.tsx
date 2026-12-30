@@ -17,7 +17,6 @@ export function createSettingsComponents(components: ControlUiSettingsComponents
     const owner = getOwner();
     let container: HTMLElement | undefined;
     let handle: ControlUiComponentHandle<P> | undefined;
-    // The host owns this visual island; apply its imperative update contract.
     createEffect(read, (props) => {
       if (!container) {
         return;
@@ -48,7 +47,6 @@ export function createSettingsComponents(components: ControlUiSettingsComponents
       </>
     );
   }
-  /** Rows joining a group the plugin draws itself; they sit in a portal as a section's do. */
   function SettingsRows(props: { children?: JSX.Element }) {
     const content = contentNode();
     return (
@@ -58,7 +56,6 @@ export function createSettingsComponents(components: ControlUiSettingsComponents
       </>
     );
   }
-  /** `setting` must be declared for this view in openclaw.plugin.json; the host refuses others. */
   function SettingsRow(props: {
     setting?: string;
     info?: true;

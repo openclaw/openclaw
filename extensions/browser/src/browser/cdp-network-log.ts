@@ -1,6 +1,7 @@
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Browser } from "playwright-core";
+import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import {
   MAX_NETWORK_REQUESTS,
   type BrowserNetworkRequest,
@@ -39,7 +40,6 @@ type NetworkLog = {
   pending: Map<string, ObservedEntry<BrowserNetworkRequest>>;
 };
 
-/** Observe the existing CDP stream without subscribing to Playwright's retained Request objects. */
 export function createCdpNetworkLog() {
   const targets = new Map<string, NetworkLog>();
   const sessions = new Map<string, { log: NetworkLog; parent?: string }>();
@@ -106,7 +106,6 @@ export function createCdpNetworkLog() {
             sessions.set(attachedId, { log, parent: sessionId });
           }
         }
-        // Auxiliary sessions must not duplicate events or replace the page's log.
         return;
       }
       if (method === "Target.detachedFromTarget") {
@@ -121,8 +120,11 @@ export function createCdpNetworkLog() {
       if (!sessionId || !log || !requestId) {
         return;
       }
-      // Chromium keeps request IDs across OOPIF and worker session transitions.
       const key = requestId;
+      if (getOptionalBrowserStateRuntime()?.loginRequests?.has(log.targetId)) {
+        log.pending.delete(key);
+        return;
+      }
       const previous = log.pending.get(key);
       if (method === "Network.requestWillBeSent") {
         const request = asOptionalRecord(params.request);
@@ -154,7 +156,6 @@ export function createCdpNetworkLog() {
       } else if (method === "Network.responseReceived") {
         setResponse(previous, params.response);
       } else if (method === "Network.loadingFailed") {
-        // Chromium aborts successful no-content navigations; Playwright reports completion.
         if (previous && previous.status !== 204) {
           const failure =
             readStringField(params, "errorText") || readStringField(params, "blockedReason");

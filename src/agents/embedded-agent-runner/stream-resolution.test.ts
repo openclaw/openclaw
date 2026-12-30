@@ -42,7 +42,6 @@ vi.mock("../../llm/stream.js", async (importOriginal) => {
   return { ...actual, streamSimple: streamMocks.streamSimple };
 });
 
-// Keep real transport routing unless a test needs to inspect forwarded options.
 vi.mock("@openclaw/ai/transports", async (importOriginal) => {
   const actual = await importOriginal<typeof providerTransportStream>();
   return {
@@ -196,8 +195,6 @@ describe("resolveEmbeddedAgentStream", () => {
       contextWindow: 128_000,
       maxTokens: 16_000,
     });
-    // Match createAgentSession's real auth-owning runtime wrapper without importing
-    // the complete session/plugin graph into this focused stream-routing suite.
     const resolveSessionAuth = vi.fn(async () => protectedAccessToken);
     const sessionBaseStream: StreamFn = async (sessionModel, context, options) => {
       const apiKey = await resolveSessionAuth();

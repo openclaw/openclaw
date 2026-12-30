@@ -92,7 +92,6 @@ function setup(sourceTool = "subagent_settle", requesterKey = sessionKey) {
     return (await dispatchDone.promise) as T;
   });
   onTestFinished(async () => {
-    // Revoke, release, and join before restoring shared dependencies.
     controller.abort();
     dispatchDone.resolve({ status: "error", stopReason: "rpc" });
     await Promise.allSettled(ownedDelivery ? [ownedDelivery] : []);
@@ -573,7 +572,6 @@ it.each([
     expect(queueMessage).not.toHaveBeenCalled();
   } else {
     expect(queueMessage).toHaveBeenCalledOnce();
-    // A committed steer is the delivery; only an unconfirmed commit still depends on its owner.
     expect(result).toMatchObject(
       outcome === "accepted"
         ? { delivered: true, path: "steered" }

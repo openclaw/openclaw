@@ -25,7 +25,6 @@ type SearchRow = SessionTranscriptSearchResult["hits"][number] & {
   order: number;
 };
 
-/** BM25 uses the whole owner's searchable corpus, before role/window/result filtering. */
 function rankRows(rows: SearchRow[], phrases: Phrase[]): void {
   const averageLength = rows.reduce((sum, row) => sum + row.tokens.length, 0) / rows.length;
   const inverseFrequency = phrases.map((_, index) => {
@@ -39,6 +38,20 @@ function rankRows(rows: SearchRow[], phrases: Phrase[]): void {
       return score + (inverseFrequency[index]! * frequency * 2.2) / (frequency + lengthPenalty);
     }, 0);
   }
+}
+
+function lowerBound(offsets: readonly number[], target: number, from = 0): number {
+  let low = from;
+  let high = offsets.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (offsets[mid]! < target) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
 }
 
 function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean | undefined) {
@@ -55,12 +68,15 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
     let bestScore = -1;
     for (const start of candidates) {
       const end = start + SESSION_SEARCH_SNIPPET_TOKENS;
-      const score = row.matches.reduce((sum, matches, index) => {
-        const count = matches.filter(
-          (offset) => offset >= start && offset + phrases[index]!.terms.length <= end,
-        ).length;
-        return sum + (count > 0 ? 1000 + count : 0);
-      }, 0);
+      let score = 0;
+      for (let i = 0; i < row.matches.length; i++) {
+        const matches = row.matches[i]!;
+        const first = lowerBound(matches, start);
+        const after = lowerBound(matches, end - phrases[i]!.terms.length + 1, first);
+        if (after > first) {
+          score += 1000 + (after - first);
+        }
+      }
       if (score > bestScore) {
         bestScore = score;
         bestStart = start;
@@ -77,7 +93,6 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
   if (!includeMatchLines) {
     return boundSessionTranscriptSearchSnippet(excerpt);
   }
-  // At most one span per token in the selected window, even when query phrases repeat.
   const ends = new Map<number, number>();
   for (const [i, matches] of row.matches.entries()) {
     for (const offset of matches) {
@@ -101,7 +116,6 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
   );
 }
 
-/** A committed actor snapshot has no stale index or asynchronous rebuild window. */
 export function readSessionActorMemorySearch(
   context: SessionActorMemoryStorageContext,
   input: SearchInput,
@@ -160,7 +174,6 @@ export function readSessionActorMemorySearch(
   );
   const limit = sessionTranscriptSearchLimit(input.limit);
   const hits = selected.slice(0, limit).map((row) => {
-    // The actor authorizes each selected session once immediately before disclosure.
     context.get(row.sessionKey);
     return Object.assign(snippet(row, phrases, input.includeMatchLines), {
       sessionKey: row.sessionKey,

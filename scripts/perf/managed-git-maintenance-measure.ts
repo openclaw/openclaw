@@ -1,9 +1,3 @@
-// Run only on an authorized benchmark host; prepare and measure in separate scopes.
-// Repeated owner proof (Linux or macOS, 48 MiB synthetic payload):
-//   node --import ./scripts/tsx.mjs scripts/perf/managed-git-maintenance-measure.ts --mode prepare --packs 1536 --promisor-packs 1257 --blobs-per-pack 1 --state-dir <new-directory>
-//   node --import ./scripts/tsx.mjs scripts/perf/managed-git-maintenance-measure.ts --mode measure --passes 3 --state-dir <prepared-directory>
-// Each pass starts a fresh maintenance owner, retains its production budgets, and
-// reports elapsed time and monotonic pack counts. The final check reads every blob.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
@@ -243,7 +237,7 @@ if (values.mode === "prepare-tail") {
   await prepareBacklog();
 } else if (values.mode === "prepare" || values.mode === "prepare-midx") {
   await checkDirty();
-  await fs.mkdir(root); // Refuse existing directories rather than overwrite another fixture.
+  await fs.mkdir(root);
   for (const directory of [repo, process.env.HOME!, process.env.TMPDIR!]) {
     await fs.mkdir(directory, { recursive: true });
   }
@@ -268,7 +262,6 @@ if (values.mode === "prepare-tail") {
     await checkDirty();
     const commands: Buffer[] = [];
     for (let blob = 0; blob < blobsPerPack; blob++) {
-      // Deterministic incompressible data gives paired fixtures identical bytes.
       const nonce = Buffer.alloc(16);
       nonce.writeUInt32LE(revisionBytes ? 0 : index, 0);
       nonce.writeUInt32LE(values["delta-revisions"] ? 0 : blob, 4);
@@ -333,8 +326,6 @@ if (values.mode === "prepare-tail") {
   assert.equal(await packs(), packCount);
   if (promisorPackCount > 0) {
     const directory = path.join(repo, ".git", "objects", "pack");
-    // Promisor history must include its ancestors, or index-pack promotes ordinary
-    // ancestors into additional packs and measures a different write workload.
     const names = values["delta-revisions"]
       ? deltaPacks
       : (await fs.readdir(directory)).filter((name) => name.endsWith(".pack")).toSorted();
@@ -372,25 +363,7 @@ if (values.mode === "prepare-tail") {
     }
   }
   if (!nativeMidx) {
-    const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
-    const { closeOpenClawStateDatabaseAsync } =
-      await import("../../src/state/openclaw-state-db.js");
-    try {
-      await insertRegistryWorktree(process.env, {
-        id: "synthetic-maintenance",
-        name: "synthetic-maintenance",
-        repoFingerprint: "synthetic-maintenance",
-        repoRoot: repo,
-        path: repo,
-        branch: "main",
-        baseRef: "main",
-        ownerKind: "manual",
-        createdAt: 1_700_000_000_000,
-        lastActiveAt: 1_700_000_000_000,
-      });
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-    }
+    await registerFixtureWorktree();
   }
   const fixture = {
     version: 1,
@@ -532,20 +505,15 @@ if (values.mode === "prepare-tail") {
     );
     const elapsedMs = performance.now() - started;
     const timing = await fs.readFile(timingPath, "utf8");
-    const peakProcessRssKiB =
-      process.platform === "darwin"
-        ? Number(/(\d+)\s+maximum resident set size/.exec(timing)?.[1]) / 1024
-        : Number(/Maximum resident set size \(kbytes\):\s+(\d+)/.exec(timing)?.[1]);
+    const { peakProcessRssKiB, userSeconds, systemSeconds } = parseTiming(timing);
     assert(peakProcessRssKiB > 0, "time did not report peak RSS");
     const savedIndexPath = path.join(root, "saved-multi-pack-index");
     const lookups: Array<{ midx: boolean; elapsedMs: number; objects: number }> = [];
-    // Mix packs deterministically rather than giving ordinary indexes pack-local reads.
     const lookupObjects = fixture.objects
       .map((oid) => ({ oid, order: createHash("sha256").update(oid).digest("hex") }))
       .toSorted((a, b) => a.order.localeCompare(b.order))
       .map(({ oid }) => oid);
     const input = `${lookupObjects.join("\n")}\n`;
-    // Both modes are warmed before the fixed ABBA order; every response is checked.
     const lookup = async (midx: boolean) => {
       const start = performance.now();
       const output = await git(
@@ -582,18 +550,8 @@ if (values.mode === "prepare-tail") {
           payloadBytes: fixture.payloadBytes,
           elapsedMs,
           peakProcessRssKiB,
-          userSeconds: Number(
-            (process.platform === "darwin"
-              ? /^user\s+([\d.]+)/m
-              : /User time \(seconds\):\s+([\d.]+)/
-            ).exec(timing)?.[1],
-          ),
-          systemSeconds: Number(
-            (process.platform === "darwin"
-              ? /^sys\s+([\d.]+)/m
-              : /System time \(seconds\):\s+([\d.]+)/
-            ).exec(timing)?.[1],
-          ),
+          userSeconds,
+          systemSeconds,
           midxBytes: (await fs.stat(indexPath)).size,
           lookups,
         },
@@ -736,10 +694,8 @@ if (values.mode === "prepare-tail") {
       String(passCount),
     ]);
     const timing = await fs.readFile(timeOutput, "utf8");
-    const peakProcessRssKiB =
-      process.platform === "darwin"
-        ? Number(/(\d+)\s+maximum resident set size/.exec(timing)?.[1]) / 1024
-        : Number(/Maximum resident set size \(kbytes\):\s+(\d+)/.exec(timing)?.[1]);
+    const resource = parseTiming(timing);
+    const { peakProcessRssKiB } = resource;
     assert(peakProcessRssKiB > 0, "time did not report peak RSS");
     const childCommands: Record<string, number> = {};
     for (const line of (await fs.readFile(trace, "utf8")).trim().split("\n")) {
@@ -788,7 +744,7 @@ if (values.mode === "prepare-tail") {
           hostLoad: loadavg(),
           policy: fixture.policy,
           gitVersion: await run("git", ["--version"]),
-          resource: parseTiming(timing),
+          resource,
           beforeReads,
           afterReads,
           peakProcessRssKiB,
@@ -805,6 +761,27 @@ if (values.mode === "prepare-tail") {
         2,
       ),
     );
+  }
+}
+
+async function registerFixtureWorktree() {
+  const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
+  const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
+  try {
+    await insertRegistryWorktree(process.env, {
+      id: "synthetic-maintenance",
+      name: "synthetic-maintenance",
+      repoFingerprint: "synthetic-maintenance",
+      repoRoot: repo,
+      path: repo,
+      branch: "main",
+      baseRef: "main",
+      ownerKind: "manual",
+      createdAt: 1_700_000_000_000,
+      lastActiveAt: 1_700_000_000_000,
+    });
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
   }
 }
 
@@ -868,24 +845,7 @@ async function prepareTail() {
   for (const oid of objects) {
     await git(["fetch", "--no-auto-maintenance", "--no-write-fetch-head", "origin", oid]);
   }
-  const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
-  const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
-  try {
-    await insertRegistryWorktree(process.env, {
-      id: "synthetic-maintenance",
-      name: "synthetic-maintenance",
-      repoFingerprint: "synthetic-maintenance",
-      repoRoot: repo,
-      path: repo,
-      branch: "main",
-      baseRef: "main",
-      ownerKind: "manual",
-      createdAt: 1_700_000_000_000,
-      lastActiveAt: 1_700_000_000_000,
-    });
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-  }
+  await registerFixtureWorktree();
   const fixture = {
     version: 1,
     policy: "candidate",
@@ -916,7 +876,6 @@ async function measureRegistrations(
   const requests: Array<Promise<{ branch: string; destination: string; elapsedMs: number }>> = [];
   let maintenance: Promise<{ error?: unknown }> = Promise.resolve({});
   try {
-    // Only the benchmark executable delays Git; the production owner and its queue are unchanged.
     await fs.writeFile(
       path.join(shim, "git"),
       `#!/bin/sh\ncase " $* " in\n*" verify-pack "*)\n  if mkdir ${quote(verifying)} 2>/dev/null; then sleep ${registrationDelayMs / 1000}; fi\n  ;;\nesac\nexec ${quote(realGit)} "$@"\n`,
@@ -1147,24 +1106,7 @@ async function prepareBacklog() {
   await git(["prune-packed"]);
   await git(["checkout", "--force", "main"]);
   assert.equal(await packs(), packCount);
-  const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
-  const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
-  try {
-    await insertRegistryWorktree(process.env, {
-      id: "synthetic-maintenance",
-      name: "synthetic-maintenance",
-      repoFingerprint: "synthetic-maintenance",
-      repoRoot: repo,
-      path: repo,
-      branch: "main",
-      baseRef: "main",
-      ownerKind: "manual",
-      createdAt: 1700000000000,
-      lastActiveAt: 1700000000000,
-    });
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-  }
+  await registerFixtureWorktree();
   const fixture = {
     version: 1,
     policy: values.policy,

@@ -5,7 +5,6 @@ import type {
   OperatorStandingGrantMintSpec,
 } from "./exec-approval-manager.types.js";
 
-/** A prepared standing grant is valid only while its request and tool owner still match. */
 export function assertExecApprovalStandingGrantCurrent<TPayload>(
   options: ExecApprovalManagerOptions<TPayload>,
   record: ExecApprovalRecord<TPayload> | undefined,

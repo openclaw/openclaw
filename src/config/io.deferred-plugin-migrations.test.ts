@@ -166,7 +166,6 @@ it("normal reads and writes never inspect deferred migration records", async () 
   await closeOpenClawStateDatabaseAsync();
   {
     using db = new DatabaseSync(databasePath);
-    // A pending-record read must fail even though canonical config remains usable.
     db.prepare("UPDATE migration_runs SET report_json = ? WHERE id = ?").run(
       "invalid migration report",
       "deferred-plugin-migration:sample",

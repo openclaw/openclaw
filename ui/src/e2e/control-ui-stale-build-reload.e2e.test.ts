@@ -28,7 +28,6 @@ it("reloads a stale document onto the current build when an unvisited lazy route
   const fixture = tempDirs.make("openclaw-stale-build-reload-");
   const rootA = path.join(fixture, "build-a");
   const rootB = path.join(fixture, "build-b");
-  // An older chunk layout retires a real lazy import; build identity alone preserves asset hashes.
   await buildProductionControlUiE2e(rootA, buildA, { includeBootGroups: false });
   await buildProductionControlUiE2e(rootB, buildB);
   const activityModuleA = controlUiE2eBuiltModuleRequest(
@@ -41,7 +40,6 @@ it("reloads a stale document onto the current build when an unvisited lazy route
   if (!activityAssetA) {
     throw new Error("Production build did not emit the Activity lazy chunk");
   }
-  // Keep unrelated old lazy assets available so only Activity triggers stale-build recovery.
   await cp(path.join(rootA, "assets"), path.join(rootB, "assets"), {
     recursive: true,
     force: false,
@@ -61,7 +59,6 @@ it("reloads a stale document onto the current build when an unvisited lazy route
             status: response.statusCode,
           });
         });
-        // Match the mock bootstrap policy so CSP reconciliation does not reload.
         void handleControlUiHttpRequest(request, response, { root, terminalEnabled: false }).then(
           (handled) => {
             if (!handled && !response.writableEnded) {
@@ -103,8 +100,6 @@ it("reloads a stale document onto the current build when an unvisited lazy route
 
       root = { kind: "bundled", path: rootB, realPath: await realpath(rootB) };
       await rm(rootA, { recursive: true, force: true });
-      // Persist the server identity for the next document without reconnecting
-      // the old one: only its first missing lazy chunk may trigger this reload.
       await gateway.setServerBuildId(buildB);
       const requestStart = requests.length;
       const documentReload = page.waitForEvent("domcontentloaded");
@@ -119,7 +114,7 @@ it("reloads a stale document onto the current build when an unvisited lazy route
         pathname: "/activity",
         search: "?view=live",
       });
-      await page.getByRole("region", { name: "Active sessions", exact: true }).waitFor();
+      await page.locator("openclaw-activity-page .activity-feed__toolbar").waitFor();
       await expectBuild(buildB);
       expect(requests.slice(requestStart)).toContainEqual({
         method: "GET",

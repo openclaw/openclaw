@@ -5,6 +5,10 @@ import { parseArgs } from "node:util";
 import { validateReleaseManifestAdvisoryJobs } from "../full-release-validation-policy.mjs";
 import { isRecord } from "./record-shared.mjs";
 import type { bindFastTrackPacket } from "./release-fast-track-publication.mts";
+import {
+  authenticateManifestRecovery,
+  type AuthenticatedReleaseEvidence,
+} from "./release-manifest-recovery.mts";
 import { readReleaseManifestWaivers } from "./release-manifest-waivers.mts";
 import { resolveReleasePublishInputs } from "./release-publish-inputs.mjs";
 import { parseReleaseVersion } from "./release-version.mjs";
@@ -32,6 +36,7 @@ function scalar(value: unknown): string {
 
 export function evaluateReleasePublishGates(input: {
   manifest: unknown;
+  authenticatedEvidence?: AuthenticatedReleaseEvidence;
   releaseTag: string;
   npmDistTag: string;
   consumer: ReleasePublishConsumer;
@@ -102,8 +107,6 @@ export function evaluateReleasePublishGates(input: {
       );
     }
   }
-  // The evidence owner independently authenticates policy/admission/artifacts before these
-  // result-only gates. A packet never changes source/channel/SDK/package integrity above.
   if (fastTrack) {
     if (
       fastTrack.request.releaseTag !== input.releaseTag ||
@@ -163,14 +166,12 @@ export function evaluateReleasePublishGates(input: {
       ? "Runtime waiver and known-flaky inputs are no longer accepted."
       : "";
   try {
-    validateReleaseManifestAdvisoryJobs(
-      manifest,
-      // The successful publisher already applied this manifest's Q policy. Closeout must not
-      // re-judge published evidence under a later evaluator, which can retire grant shapes.
-      consumer === "stable-closeout"
+    validateReleaseManifestAdvisoryJobs(manifest, {
+      authenticatedEvidence: input.authenticatedEvidence,
+      ...(consumer === "stable-closeout"
         ? { deferWaiverPolicy: true }
-        : { waiverPolicy: readReleaseManifestWaivers(manifest, input.readWorkflowSource) },
-    );
+        : { waiverPolicy: readReleaseManifestWaivers(manifest, input.readWorkflowSource) }),
+    });
   } catch (error) {
     selectedLanesError ||= error instanceof Error ? error.message : String(error);
   }
@@ -305,6 +306,7 @@ async function main() {
   }
   const gates = evaluateReleasePublishGates({
     manifest,
+    authenticatedEvidence: await authenticateManifestRecovery(manifest, values.manifest),
     consumer,
     releaseTag: env.RELEASE_TAG ?? "",
     npmDistTag: env.RELEASE_NPM_DIST_TAG ?? "",

@@ -10,6 +10,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForChatMenuWarmup } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI idle conversation updates" });
 const selectedKey = "agent:main:dashboard:idle-conversation";
@@ -19,11 +20,7 @@ const baseTime = 1_900_000_000_000;
 type MeasuredPane = HTMLElement & {
   state: Pick<
     ChatPageHost,
-    | "sessionKey"
-    | "chatMessages"
-    | "chatAvatarStatus"
-    | "modelAuthStatusResult"
-    | "chatBranchesSessionKey"
+    "sessionKey" | "chatMessages" | "chatAvatarStatus" | "modelAuthStatusResult"
   >;
   presence: { readonly snapshot: PresencePayload | undefined };
   render: () => unknown;
@@ -82,13 +79,12 @@ async function observePaneRenders(page: Page) {
 suite.define(() => {
   it("updates the shared roster and viewers without repeatedly redrawing an unchanged conversation", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      // Startup timers must belong to the clock before the app schedules them.
       await page.clock.install();
       let selected = createControlUiSessionRow(selectedKey, "Foreground conversation", baseTime);
       let foreign = createControlUiSessionRow(foreignKey, "Background conversation", baseTime);
       const gateway = await installMockGateway(page, {
         assistantAvatar: "",
-        deferredMethods: ["agent.identity.get", "models.authStatus", "sessions.branches.list"],
+        deferredMethods: ["agent.identity.get", "models.authStatus"],
         sessionKey: selectedKey,
         sessions: [selected, foreign],
         historyMessages: [
@@ -111,7 +107,6 @@ suite.define(() => {
       const mountedPane = await page.evaluateHandle(() =>
         document.querySelector<MeasuredPane>("openclaw-chat-pane.chat-pane-cache__pane--active"),
       );
-      // Await both accepted results; virtual time cannot settle their outstanding requests.
       await gateway.waitForRequest("agent.identity.get");
       expect(await mountedPane.evaluate((pane) => pane?.state.chatAvatarStatus)).toBeNull();
       await gateway.resolveDeferred("agent.identity.get");
@@ -123,26 +118,10 @@ suite.define(() => {
         (pane) => pane?.state.modelAuthStatusResult?.providers.length === 0,
         mountedPane,
       );
+      await waitForChatMenuWarmup(page);
       await pauseVirtualClock(page);
-      // Advance delayed swarm scheduling and queued render frames before measuring events.
       await page.clock.runFor(1_000);
-      await gateway.waitForRequest("sessions.branches.list");
-      expect(
-        await page.evaluate(
-          () =>
-            document.querySelector<MeasuredPane>("openclaw-chat-pane.chat-pane-cache__pane--active")
-              ?.state.chatBranchesSessionKey,
-        ),
-      ).toBeNull();
-      await gateway.resolveDeferred("sessions.branches.list");
-      // Branch discovery starts after transcript paint and publishes pane state.
-      // Join its accepted result before attributing renders to foreign events.
-      await page.waitForFunction(
-        (key) =>
-          document.querySelector<MeasuredPane>("openclaw-chat-pane.chat-pane-cache__pane--active")
-            ?.state.chatBranchesSessionKey === key,
-        selectedKey,
-      );
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
       const probe = await observePaneRenders(page);
       const counts = { foreign: [] as number[], presence: 0, selected: 0, viewer: 0 };
       try {
@@ -158,7 +137,6 @@ suite.define(() => {
             session,
             ancestorSessions: [],
           });
-          // Advance the real frame/debounce owners without wall-clock sleeps.
           await page.clock.runFor(1_000);
         };
         for (let revision = 1; revision <= 3; revision++) {
@@ -170,8 +148,6 @@ suite.define(() => {
           expect(observation).toMatchObject({ sharedLabel: label, selectedKey, messages: 2 });
           expect(await backgroundRow.textContent()).toContain(label);
         }
-        // The first publication can replace an empty-startup presentation memo.
-        // Later unrelated publications must not pay for the transcript again.
         expect.soft(counts.foreign[0]).toBeLessThanOrEqual(1);
         expect.soft(counts.foreign.slice(1)).toEqual([0, 0]);
 
@@ -217,6 +193,7 @@ suite.define(() => {
         );
         expect(await paneViewer.count()).toBe(1);
         await expect.poll(() => sidebarViewer.count()).toBe(1);
+        expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
         console.info(JSON.stringify({ proof: "idle-conversation-event-renders", ...counts }));
       } finally {
         await probe.evaluate((owner) => owner.restore());

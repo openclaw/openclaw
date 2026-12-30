@@ -43,6 +43,17 @@ export function readTelegramChatId(params: Record<string, unknown>) {
   );
 }
 
+// Topic actions act on readTelegramChatId's chat. Without a core destination it becomes the
+// target; next to one, core keeps the target and checks this chat on its own as well.
+export function resolveTelegramChatIdDeliveryTarget({ args }: { args: Record<string, unknown> }) {
+  if (readStringParam(args, "target") ?? readStringParam(args, "to")) {
+    return undefined;
+  }
+  return readStringParam(args, "channelId")
+    ? undefined
+    : (readStringOrNumberParam(args, "chatId") ?? readStringOrNumberParam(args, "channelId"));
+}
+
 export function readTelegramThreadId(params: Record<string, unknown>) {
   return (
     readTelegramPositiveIntegerParam(params, "messageThreadId") ??
@@ -74,7 +85,6 @@ export function normalizeTelegramDeliveryPin(params: Record<string, unknown>) {
   } as const;
 }
 
-/** Telegram effects take a numeric Bot API id and apply only to known private chats. */
 export function readTelegramMessageEffectId(params: Record<string, unknown>, to: string) {
   const effectId = readStringParam(params, "effectId") ?? readStringParam(params, "effect");
   if (

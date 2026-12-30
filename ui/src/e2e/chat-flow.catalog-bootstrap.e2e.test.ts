@@ -16,6 +16,7 @@ import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpe
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { revealChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import {
   createControlUiE2eContextOptions,
@@ -62,7 +63,6 @@ const suite = createControlUiE2eSuite({
       );
       const portClaim = await acquireGatewayE2ePortBlock();
       if (signal.aborted) {
-        // Gateway startup has not taken ownership of the claim yet.
         await portClaim.release();
         signal.throwIfAborted();
       }
@@ -113,7 +113,6 @@ const suite = createControlUiE2eSuite({
         },
       });
       realGateway = await gatewayStartup;
-      // Post-ready cron hydration invalidates catalogs separately from sidecar startup.
       await withinTest(cronBindingsLoaded.promise, signal);
       signal.throwIfAborted();
     },
@@ -178,8 +177,10 @@ suite.define(() => {
           });
         await page.routeWebSocket(`ws://127.0.0.1:${port}/**`, (socket) => {
           const server = socket.connectToServer();
+          const observedFrames = new ControlUiWebSocketFrames();
           disconnect.resolve(() => socket.close({ code: 1012, reason: "Reconnect proof" }));
           socket.onMessage((message) => {
+            observedFrames.sent(message);
             const frame = requireRecord(JSON.parse(message.toString()));
             if (
               frame.type === "req" &&
@@ -192,7 +193,12 @@ suite.define(() => {
             server.send(message);
           });
           server.onMessage((message) => {
-            const frame = requireRecord(JSON.parse(message.toString()));
+            const observed = observedFrames.received(message);
+            if (!observed?.complete) {
+              socket.send(message);
+              return;
+            }
+            const frame = requireRecord(JSON.parse(observed.text));
             if (catalogReloadStarted && frame.event === "models.snapshot") {
               reloadSnapshots += 1;
               const catalog = asOptionalRecord(asOptionalRecord(frame.payload)?.catalog);
@@ -335,7 +341,6 @@ suite.define(() => {
           await expect.poll(() => account.textContent()).toContain("Account B");
         }
         initial.deliver();
-        // Cross one browser render before releasing B so the stale snapshot can cancel it.
         await page.evaluate(
           () =>
             new Promise<void>((resolve) => {
@@ -352,7 +357,6 @@ suite.define(() => {
         catalogReloadStarted = true;
         recordCatalogFacts();
         await page.reload();
-        // Saved controls can appear before reload finishes its authoritative startup read.
         await expect
           .poll(() =>
             page

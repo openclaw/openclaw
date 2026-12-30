@@ -169,7 +169,6 @@ suite.define(() => {
         await gateway.waitForRequest("chat.startup", { after: startupRequests });
         await gateway.resolveDeferred("chat.startup");
 
-        // Hold the authoritative replacement: only correctly scoped loaded rows can appear.
         const mainQuery = { agentId: "main", includeLastMessage: true };
         await gateway.deferNext("sessions.list", mainQuery);
         await switchAgent(page, "main");

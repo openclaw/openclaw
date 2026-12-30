@@ -307,7 +307,6 @@ describe("downloadGoogleChatMedia", () => {
               return;
             }
           }
-          // No EOF: only the reader's overflow cancellation may close this response.
         };
         writeNext();
       },
@@ -369,7 +368,6 @@ describe("sendGoogleChatMessage", () => {
       const result = await send({ thread: badThread });
 
       const url = fetchMock.mock.calls[0]?.[0];
-      // Omitting both fields avoids the Chat API's 400 INVALID_ARGUMENT.
       expect(String(url)).not.toContain("messageReplyOption=");
       expect(requestBody(fetchMock).thread).toBeUndefined();
       expect(result).toEqual({ messageName: "spaces/AAA/messages/126" });

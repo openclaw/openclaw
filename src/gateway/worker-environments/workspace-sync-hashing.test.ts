@@ -123,7 +123,6 @@ it.each(["pending-open", "active-reader"] as const)(
     const first = path.join(workspace, "a.bin");
     const second = path.join(workspace, "b.bin");
     await Promise.all([fs.writeFile(first, "first"), fs.writeFile(second, Buffer.alloc(64))]);
-    // Real opens and streams are held at their I/O boundaries, without a timing race.
     const prelude = String.raw`
       const first = ${JSON.stringify(first)}, second = ${JSON.stringify(second)};
       const mode = ${JSON.stringify(mode)};

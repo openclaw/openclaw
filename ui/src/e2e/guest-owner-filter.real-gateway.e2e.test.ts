@@ -213,7 +213,6 @@ suite.define(() => {
             expect(denied).toBe(true);
           }
 
-          // Person grouping remains meaningful when reassignment leaves one readable owner.
           for (const i of [0, 1, 2]) {
             assignSessionOwner(
               { agentId: "main", sessionKey: "agent:main:dashboard:owner-proof-" + i },

@@ -27,10 +27,6 @@ const pluginApiMocks = vi.hoisted(() => ({
 
 vi.mock("./api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./api.js")>()),
-  PAIRING_SETUP_BOOTSTRAP_PROFILE: {
-    roles: ["node", "operator"],
-    scopes: ["operator.approvals", "operator.read", "operator.talk.secrets", "operator.write"],
-  },
   approveDevicePairing: vi.fn(),
   clearDeviceBootstrapTokens: pluginApiMocks.clearDeviceBootstrapTokens,
   definePluginEntry: vi.fn((entry) => entry),
@@ -71,11 +67,18 @@ function gatewayOptions(
 }
 
 const INTERNAL_PAIRING_SCOPES = ["operator.write", "operator.pairing"];
+const INTERNAL_ADMIN_SCOPES = ["operator.admin"];
 const INTERNAL_SETUP_SCOPES = [...INTERNAL_PAIRING_SCOPES, "operator.talk.secrets"];
 const LIMITED_SETUP_REQUEST = {
   profile: {
     roles: ["node", "operator"],
-    scopes: ["operator.approvals", "operator.read", "operator.talk.secrets", "operator.write"],
+    scopes: [
+      "operator.approvals",
+      "operator.questions",
+      "operator.read",
+      "operator.talk.secrets",
+      "operator.write",
+    ],
   },
 };
 const FULL_SETUP_REQUEST = {
@@ -84,6 +87,7 @@ const FULL_SETUP_REQUEST = {
     scopes: [
       "operator.admin",
       "operator.approvals",
+      "operator.questions",
       "operator.read",
       "operator.talk.secrets",
       "operator.write",
@@ -92,8 +96,8 @@ const FULL_SETUP_REQUEST = {
   },
 };
 const PAIRING_REQUIRED = "⚠️ This command requires operator.pairing.";
-const TALK_SECRETS_REQUIRED =
-  "⚠️ Setup code handoff includes Talk secrets and requires operator.talk.secrets.";
+const SETUP_ADMIN_REQUIRED =
+  "⚠️ Creating a device setup code requires operator.admin. Ask an administrator to create one.";
 const SECURE_URL_REQUIRED = "Tailscale and public mobile pairing require a secure gateway URL";
 
 function registerPairCommand(params: RegisterPairOptions = {}): OpenClawPluginCommandDefinition {
@@ -141,6 +145,15 @@ function requireText(result: { text?: unknown } | null | undefined): string {
     throw new Error("pair command did not return a text response");
   }
   return result.text;
+}
+
+function expectSetupCodeGuidance(text: string) {
+  expect(text).toContain("Settings → Gateway and tap Add Gateway or Upgrade access.");
+  expect(text).toContain("If the QR scanner is already open, tap Paste setup code instead.");
+  expect(text).toContain("3) Back here, run /pair approve");
+  expect(text).toContain("IMPORTANT: Run /pair cleanup when you’re done with this setup code.");
+  expect(text).toContain("If this setup code leaks, run /pair cleanup immediately.");
+  expect(text.match(/\/pair cleanup/g)).toHaveLength(2);
 }
 
 type SendPayload = { to: string; text: string; mediaUrl?: string; [key: string]: unknown };
@@ -269,7 +282,7 @@ describe("device-pair /pair qr", () => {
       return { messageId: "1" };
     });
     const result = await runPair(
-      { channel, ...context, gatewayClientScopes: INTERNAL_SETUP_SCOPES },
+      { channel, ...context, gatewayClientScopes: INTERNAL_ADMIN_SCOPES },
       { runtime: createChannelRuntime(channel, sendMessage) },
     );
     const text = requireText(result);
@@ -306,7 +319,7 @@ describe("device-pair /pair qr", () => {
         {
           channel: "discord",
           senderId: "123",
-          gatewayClientScopes: INTERNAL_SETUP_SCOPES,
+          gatewayClientScopes: INTERNAL_ADMIN_SCOPES,
         },
         { runtime: createChannelRuntime("discord", sendMessage) },
       ),
@@ -316,33 +329,35 @@ describe("device-pair /pair qr", () => {
       token: "first-token",
     });
     expect(pluginApiMocks.issueDeviceBootstrapToken).toHaveBeenCalledTimes(2);
-    expect(text).toContain("Pairing setup code generated.");
-    expect(text).toContain("If this code leaks or you are done, run /pair cleanup");
+    expect(text).toMatch(/^Use the setup code below instead of a QR image\./u);
+    expectSetupCodeGuidance(text);
   });
 
-  it("requires QR channel senders to be own entries", async () => {
+  it.each([
+    { channel: "matrix", senderId: "@owner:example.test", senderIsOwner: true },
+    {
+      channel: "__proto__",
+      senderId: "prototype-channel",
+      gatewayClientScopes: INTERNAL_ADMIN_SCOPES,
+    },
+  ])("returns a text setup code without attempting QR media on $channel", async (context) => {
     const loadAdapter = vi.fn(async () => undefined);
     const text = requireText(
-      await runPair(
-        {
-          channel: "__proto__",
-          senderId: "prototype-channel",
-          gatewayClientScopes: INTERNAL_SETUP_SCOPES,
-        },
-        {
-          runtime: {
-            channel: { outbound: { loadAdapter } },
-          } as unknown as OpenClawPluginApi["runtime"],
-        },
-      ),
+      await runPair(context, {
+        runtime: {
+          channel: { outbound: { loadAdapter } },
+        } as unknown as OpenClawPluginApi["runtime"],
+      }),
     );
     expect(pluginApiMocks.writeQrPngTempFile).not.toHaveBeenCalled();
     expect(loadAdapter).not.toHaveBeenCalled();
     expect(pluginApiMocks.revokeDeviceBootstrapToken).not.toHaveBeenCalled();
     expect(pluginApiMocks.issueDeviceBootstrapToken).toHaveBeenCalledTimes(1);
-    expect(text).toContain("QR image delivery is not available on this channel");
+    expect(text.split("\n", 1)[0]).toBe("Use the setup code below instead of a QR image.");
+    expect(text).not.toContain("Pairing setup code generated.");
+    expect(text).toContain("2) Paste the setup code below and tap Connect");
     expect(text).toContain("Setup code:");
-    expect(text).toContain("IMPORTANT: After pairing finishes, run /pair cleanup.");
+    expectSetupCodeGuidance(text);
     expect(text).not.toContain("```");
   });
 
@@ -358,6 +373,39 @@ describe("device-pair /pair qr", () => {
 });
 
 describe("device-pair /pair setup", () => {
+  it.each([
+    {
+      label: "original three-scope caller",
+      channel: "webchat",
+      gatewayClientScopes: INTERNAL_SETUP_SCOPES,
+      senderIsOwner: false,
+    },
+    {
+      label: "caller with every limited-profile scope",
+      channel: "webchat",
+      gatewayClientScopes: ["operator.pairing", ...LIMITED_SETUP_REQUEST.profile.scopes],
+      senderIsOwner: false,
+    },
+    {
+      label: "owner-looking internal caller",
+      channel: "telegram",
+      gatewayClientScopes: INTERNAL_SETUP_SCOPES,
+      senderIsOwner: true,
+    },
+  ])(
+    "rejects setup issuance for $label",
+    async ({ channel, gatewayClientScopes, senderIsOwner }) => {
+      for (const args of ["", "qr"]) {
+        expect(await runPair({ channel, args, gatewayClientScopes, senderIsOwner })).toEqual({
+          text: SETUP_ADMIN_REQUIRED,
+        });
+      }
+      expect(pluginApiMocks.issueDeviceBootstrapToken).not.toHaveBeenCalled();
+      expect(pluginApiMocks.writeQrPngTempFile).not.toHaveBeenCalled();
+      expect(runPluginCommandWithTimeout).not.toHaveBeenCalled();
+    },
+  );
+
   const trustedProxy = {
     config: {
       gateway: {
@@ -405,13 +453,13 @@ describe("device-pair /pair setup", () => {
   it.each`
     label                                                  | options                                                                                                          | context                                                                                                   | text                                                                                                 | issued                   | prepare                     | absent                                      | noDiscovery
     ${"trusted admin"}                                     | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: ["operator.admin"] }}                                                            | ${["Auth: trusted-proxy"]}                                                                           | ${FULL_SETUP_REQUEST}    | ${undefined}                | ${undefined}                                | ${false}
-    ${"trusted limited"}                                   | ${trustedProxy}                                                                                                  | ${{}}                                                                                                     | ${["Auth: trusted-proxy"]}                                                                           | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${undefined}                                | ${false}
+    ${"trusted non-admin"}                                 | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: INTERNAL_SETUP_SCOPES }}                                                         | ${SETUP_ADMIN_REQUIRED}                                                                              | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted owner"}                                     | ${trustedProxy}                                                                                                  | ${{ channel: "discord", gatewayClientScopes: undefined, senderIsOwner: true }}                            | ${["Auth: trusted-proxy"]}                                                                           | ${FULL_SETUP_REQUEST}    | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted non-owner"}                                 | ${trustedProxy}                                                                                                  | ${{ channel: "discord", gatewayClientScopes: undefined, senderIsOwner: false }}                           | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted read-only"}                                 | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: ["operator.read"] }}                                                             | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
-    ${"trusted no Talk scope"}                             | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                                                       | ${TALK_SECRETS_REQUIRED}                                                                             | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
+    ${"trusted no admin scope"}                            | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                                                       | ${SETUP_ADMIN_REQUIRED}                                                                              | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted no scopes"}                                 | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: undefined }}                                                                     | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
-    ${"QR owner with no Talk scope"}                       | ${{}}                                                                                                            | ${{ args: "qr", channel: "telegram", senderIsOwner: true, gatewayClientScopes: INTERNAL_PAIRING_SCOPES }} | ${TALK_SECRETS_REQUIRED}                                                                             | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
+    ${"QR owner with no admin scope"}                      | ${{}}                                                                                                            | ${{ args: "qr", channel: "telegram", senderIsOwner: true, gatewayClientScopes: INTERNAL_PAIRING_SCOPES }} | ${SETUP_ADMIN_REQUIRED}                                                                              | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"cleanup with no scopes"}                            | ${{}}                                                                                                            | ${{ args: "cleanup", gatewayClientScopes: undefined }}                                                    | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"external status with no scopes"}                    | ${{}}                                                                                                            | ${{ args: "status", channel: "telegram", gatewayClientScopes: undefined }}                                | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"unknown subcommand"}                                | ${{}}                                                                                                            | ${{ args: "foo", gatewayClientScopes: ["operator.write"] }}                                               | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
@@ -429,7 +477,7 @@ describe("device-pair /pair setup", () => {
     ${"Tailscale Serve"}                                   | ${gatewayOptions({ tailscale: { mode: "serve" } })}                                                              | ${{}}                                                                                                     | ${["Gateway: wss://gateway.tailnet.ts.net"]}                                                         | ${1}                     | ${discoverDns}              | ${undefined}                                | ${false}
     ${"publicOrigin"}                                      | ${gatewayOptions({ bind: "loopback", publicOrigin: "https://gateway.example.test" })}                            | ${{}}                                                                                                     | ${["Gateway: wss://gateway.example.test"]}                                                           | ${1}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"phone sign-in origin"}                              | ${verifiedPhoneRoutes}                                                                                           | ${{}}                                                                                                     | ${["Gateway: wss://gateway.example.test"]}                                                           | ${1}                     | ${undefined}                | ${undefined}                                | ${false}
-    ${"limited secure caller"}                             | ${{}}                                                                                                            | ${{}}                                                                                                     | ${["Access: limited"]}                                                                               | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${"Plaintext ws:// was limited for safety"} | ${false}
+    ${"secure admin"}                                      | ${{}}                                                                                                            | ${{}}                                                                                                     | ${["Access: full"]}                                                                                  | ${FULL_SETUP_REQUEST}    | ${undefined}                | ${"Plaintext ws:// was limited for safety"} | ${false}
     ${"private LAN admin"}                                 | ${pub("ws://192.168.1.20:18789")}                                                                                | ${{ gatewayClientScopes: ["operator.admin"] }}                                                            | ${["Gateway: ws://192.168.1.20:18789", "Access: limited", "Plaintext ws:// was limited for safety"]} | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted private LAN admin"}                         | ${{ ...trustedProxy, pluginConfig: { publicUrl: "ws://192.168.1.20:18789" } }}                                   | ${{ gatewayClientScopes: ["operator.admin"] }}                                                            | ${["Access: limited"]}                                                                               | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted public plaintext"}                          | ${{ ...trustedProxy, pluginConfig: { publicUrl: "ws://gateway.example.test" } }}                                 | ${{}}                                                                                                     | ${[SECURE_URL_REQUIRED]}                                                                             | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
@@ -454,7 +502,7 @@ describe("device-pair /pair setup", () => {
     async ({ options, context, text, issued, prepare, absent, noDiscovery }: SetupRow) => {
       prepare?.();
       const result = await runPair(
-        { args: "", gatewayClientScopes: INTERNAL_SETUP_SCOPES, ...context },
+        { args: "", gatewayClientScopes: INTERNAL_ADMIN_SCOPES, ...context },
         options,
       );
       if (typeof text === "string") {
@@ -523,11 +571,29 @@ describe("device-pair /pair setup", () => {
     },
   );
 
+  it("sends Telegram the setup instructions and returns the code separately", async () => {
+    const sendMessage = vi.fn(async (_payload: SendPayload) => ({ messageId: "1" }));
+    const result = await runPair(
+      { args: "", channel: "telegram", senderId: "123", senderIsOwner: true },
+      { runtime: createChannelRuntime("telegram", sendMessage) },
+    );
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const instructions = sendMessage.mock.calls[0]![0].text;
+    expectSetupCodeGuidance(instructions);
+    expect(instructions).toContain("2) Paste the setup code from the next message and tap Connect");
+    const code = requireText(result);
+    expect(code).toMatch(/^[A-Za-z0-9_-]+$/u);
+    expect(JSON.parse(Buffer.from(code, "base64url").toString("utf8"))).toMatchObject({
+      bootstrapToken: "boot-token",
+    });
+    expect(instructions).not.toContain(code);
+  });
+
   it.each(["publicUrl", "remote"] as const)(
     "keeps /pair setup codes origin-only for a path-qualified %s",
     async (source) => {
       const result = await runPair(
-        { args: "", gatewayClientScopes: INTERNAL_SETUP_SCOPES },
+        { args: "", gatewayClientScopes: INTERNAL_ADMIN_SCOPES },
         {
           ...gatewayOptions(
             source === "remote" ? { remote: { url: "https://pair.example/extra" } } : {},
@@ -547,6 +613,7 @@ describe("device-pair /pair setup", () => {
         bootstrapToken: "boot-token",
       });
       expect(text.split("\n")).toContain("Gateway: wss://pair.example");
+      expectSetupCodeGuidance(text);
     },
   );
 });

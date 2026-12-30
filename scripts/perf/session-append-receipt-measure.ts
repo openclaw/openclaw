@@ -1,31 +1,3 @@
-/**
- * Actual SessionManager appends across --sessions retained readers (default 2), followed by
- * a separate main-thread native-receipt delivery benchmark. Synthetic state only.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-append-receipt-measure.ts \
- *   --output .local/append-receipt/base --mode timing --iterations 2000
- * Repeat counterbalanced with --mode allocation. --owner-file substitutes a saved
- * session-actor-replica.ts on main only; native workers always use this checkout.
- * Each arm warms up one round; --text-repeats 1500 exercises an individually oversized
- * context. Use --sessions 100 --rows 4 for entry-only pool pressure. --check-compact asserts receipts stay below 64 KiB for the default small appends.
- * Acceptance: identical model-context bytes, proportional receipts, lower allocation
- * or CPU, no material latency/GC regression. Census includes capture overhead; replay
- * excludes fixture preparation and sender-thread CPU. This is not Gateway load proof.
- * --authority replays all native authority frames per append through the byte counter;
- * Use --sessions 2 --rows 4 for resident and --sessions 100 --rows 4 for evicted entries.
- * Each replay arm warms 8192 appends; compare timing and allocation separately, >=2000 measured appends/arm.
- * --compare-metrics-file <baseline> runs AB/BA plus A/A in one process on the same captured frames.
- * The saved baseline must export the same recordWorkerAuthorityMessage contract.
- * --extra-pair runs only one additional AB pair after a mixed-sign result.
- * Authority acceptance: unchanged frames, <=3% added main/worker CPU per append.
- * --sample-all measures the sampled path on every replay operation. Component census
- * always samples all captured frames and reports byte deltas, never payload content.
- * --fixture-agent-db and --workspace use an existing synthetic fixture. Use a fresh
- * fixture copy per run. --save-authority saves synthetic frames for interleaved replay
- * using --compare-authority-file <base-output>/authority.v8 on the candidate.
- * That comparison runs five interleaved rounds with two arms replaying the same baseline.
- * --writer-profile replaces replay with native writer profiling after warmup.
- * Use --mode timing for CPU and --mode allocation for a collected heap profile.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -40,7 +12,7 @@ import { parseArgs } from "node:util";
 import { deserialize, GCProfiler, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -456,7 +428,7 @@ try {
         const raw = await writerProfile.stop();
         writeFileSync(path.join(output, "writer.heapprofile"), raw);
         const profile: HeapProfiler.SamplingHeapProfile = JSON.parse(raw);
-        writerSampledBytesPerAppend = allocated(profile.head) / census.length;
+        writerSampledBytesPerAppend = sumSampledHeapBytes(profile.head) / census.length;
       }
     }
   }
@@ -473,9 +445,6 @@ try {
   Reflect.deleteProperty(globalThis, evictionKey);
   Reflect.deleteProperty(globalThis, authorityCaptureKey);
   rmSync(stateRoot, { recursive: true, force: true });
-}
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
 }
 const componentCensus = [];
 for (const [operation, frames] of authorityFrames.entries()) {
@@ -520,7 +489,6 @@ for (const [operation, frames] of authorityFrames.entries()) {
 }
 const replays: Record<string, unknown>[] = [];
 if (values["save-authority"]) {
-  // Decisions are shared mutable control cells. This receive-only replay needs their shape.
   writeFileSync(
     path.join(output, "authority.v8"),
     serialize(
@@ -548,7 +516,6 @@ const baselineAuthorityFrames = values["compare-authority-file"]
 async function measureReplay(arm: string): Promise<Record<string, unknown>> {
   const replayMetrics = (arm === "base" && baselineMetrics) || workerMetrics;
   assert(replayMetrics);
-  // The separate sender isolates native structured-clone decoding and allocation on main.
   const worker = new Worker(
     `const { parentPort, workerData } = require('node:worker_threads');
     let sent = 0;
@@ -654,7 +621,7 @@ async function measureReplay(arm: string): Promise<Record<string, unknown>> {
       workerCpuUsPerAppend: workerCpuUs / iterations,
       metricsBefore,
       metricsAfter: getWorkerMessageMetrics(),
-      sampledBytesPerReceipt: profile ? allocated(profile.head) / iterations : undefined,
+      sampledBytesPerReceipt: profile ? sumSampledHeapBytes(profile.head) / iterations : undefined,
       gc: pauses,
       memoryBefore,
       memoryAfter,

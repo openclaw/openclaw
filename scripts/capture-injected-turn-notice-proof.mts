@@ -1,9 +1,6 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { chromium } from "playwright";
-// Captures webchat proof that a CLI harness-injected user turn renders as a
-// collapsed system notice while the operator's own message keeps its bubble.
-// Usage: node --import tsx scripts/capture-injected-turn-notice-proof.mts [--mode after|before]
 import { createControlUiE2eArtifactDir } from "../ui/src/test-helpers/control-ui-e2e-artifacts.ts";
 import {
   canRunPlaywrightChromium,
@@ -31,11 +28,6 @@ const skillBody = [
   "",
   "Run the bundled structured review helper as a closeout check.",
 ].join("\n");
-// Mirrors the chat.history payload proven by the gateway integration test:
-// the operator turn is a plain user row; the harness-injected turn carries the
-// provenance recorded by the claude-cli importer. Before the fix the importer
-// dropped that provenance, so --mode before omits it to reproduce the shipped
-// payload.
 const historyMessages = [
   {
     role: "user",
@@ -88,8 +80,6 @@ try {
   await page.getByText("Autoreview finished: no findings.").waitFor({ state: "visible" });
   await page.getByText("Run the autoreview skill on this branch.").waitFor({ state: "visible" });
   if (mode === "after") {
-    // The injected turn renders as a collapsed system notice; expand it so the
-    // capture shows the disclosure carrying the skill body.
     const toggle = page.locator(".chat-notice__toggle");
     await toggle.waitFor({ state: "visible" });
     await toggle.click();

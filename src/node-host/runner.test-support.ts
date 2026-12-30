@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => {
       cancel: vi.fn(),
       cancelAll: vi.fn(async () => {}),
       tryPauseForUpdate: vi.fn(async () => true),
+      localAgentSessionConfig: () => undefined,
       resumeAfterUpdate: vi.fn(),
       updateGatewayConnection: vi.fn(),
       close: vi.fn(async () => {}),
@@ -196,13 +197,24 @@ vi.mock("./runtime.js", async (importOriginal) => {
   return {
     ...actual,
     prepareNodeHostRuntime: async (
-      ...args: Parameters<typeof actual.prepareNodeHostRuntime>
+      options: Parameters<typeof actual.prepareNodeHostRuntime>[0],
     ): ReturnType<typeof actual.prepareNodeHostRuntime> => {
       if (!mocks.useFakeRuntime) {
-        return await actual.prepareNodeHostRuntime(...args);
+        const nodeHost = options?.config?.nodeHost;
+        return await actual.prepareNodeHostRuntime({
+          ...options,
+          config: {
+            ...options?.config,
+            nodeHost: { ...nodeHost, workerRuns: { enabled: false, ...nodeHost?.workerRuns } },
+          },
+        });
       }
       return {
-        manifest: { caps: [], commands: [], pathEnv: process.env.PATH ?? "" },
+        manifest: {
+          caps: [],
+          commands: [...mocks.nodeHostCommands],
+          pathEnv: process.env.PATH ?? "",
+        },
         workerHostingEnabled: mocks.fakeRuntimeWorkerHosting,
         preparedWorkspacesEnabled: false,
         nativeInferenceEnabled: false,
@@ -217,7 +229,6 @@ vi.mock("./runtime.js", async (importOriginal) => {
   };
 });
 
-// Load after mock registration and retain local bindings for Vitest's export transform.
 const { loadResumableNodeHostGateway, runNodeHost } = await import("./runner.js");
 const { startNodeHostMcpManager } = await import("./mcp.js");
 

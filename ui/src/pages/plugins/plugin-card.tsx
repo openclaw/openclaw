@@ -6,7 +6,7 @@ import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
-export type InstalledPluginState = "enabled" | "disabled" | "needs-setup" | "error";
+type InstalledPluginState = "enabled" | "disabled" | "needs-setup" | "error";
 
 const INSTALLED_PLUGIN_STATUS = {
   enabled: ["pluginsPage.enabled", "ok"],
@@ -44,7 +44,6 @@ const INSTALLED_PLUGIN_STATUS_WORD = {
   error: ["pluginsPage.needsAttention", "danger"],
 } as const satisfies Record<InstalledPluginState, readonly [string, string]>;
 
-/** The row form: the state's word beside its dot, with the full notice on hover. */
 export function renderPluginStateWord(state: InstalledPluginState) {
   const [wordKey, kind] = INSTALLED_PLUGIN_STATUS_WORD[state];
   return (

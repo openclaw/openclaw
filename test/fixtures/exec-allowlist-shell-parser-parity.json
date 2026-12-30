@@ -94,6 +94,7 @@
       "id": "crlf-line-feed-still-separates-commands",
       "command": "echo a\r\nls",
       "ok": true,
+      "gatewayOk": false,
       "executables": ["echo", "ls"]
     }
   ]

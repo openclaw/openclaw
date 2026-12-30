@@ -6,15 +6,19 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
 import { Switch } from "../../components/solid/switch.tsx";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
+import { canExecuteCronJob } from "../../lib/cron/human-owner.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { CronJobActionProps, CronProps } from "./view-types.ts";
 
 registerCronEnglish();
-export function ErrorBanner(props: { error: string | null; reads?: CronProps["reads"] }) {
+export function ErrorBanner(props: Pick<CronProps, "error" | "statusError" | "reads">) {
   const modelRequest = createMemo(() => props.reads?.modelRequest());
   return (
     <>
+      <Show when={props.statusError}>
+        {(message) => <InlineAlert tone="danger">{message()}</InlineAlert>}
+      </Show>
       {props.error ? (
         <InlineAlert tone="danger">{props.error}</InlineAlert>
       ) : props.reads ? (
@@ -40,7 +44,6 @@ export function NoticeBanner(props: { notice: string | null }) {
     </>
   );
 }
-/** Without a sidebar listing the automations, the page's own list is the way back. */
 export function BackRow(
   props: Pick<CronProps, "listsJobs" | "busy" | "toggleSavingJobId" | "onClosePanel">,
 ) {
@@ -74,8 +77,6 @@ export function AdminRequired(props: CronProps) {
     </>
   );
 }
-// Run now and pause/resume are visible controls (rows and detail header);
-// the menu only carries the low-traffic actions.
 export function JobMenu(props: CronJobActionProps & { job: CronJob }) {
   const id = createUniqueId();
   const displayName = () => props.job.displayName ?? props.job.name;
@@ -124,11 +125,16 @@ export function JobMenu(props: CronJobActionProps & { job: CronJob }) {
   );
 }
 export function EnabledSwitch(
-  props: CronJobActionProps & {
-    job: CronJob;
-    compact?: boolean;
-  },
+  props: CronJobActionProps &
+    Pick<CronProps, "gateway" | "transferConflict"> & {
+      job: CronJob;
+      compact?: boolean;
+    },
 ) {
+  const canToggle = () =>
+    props.canManage &&
+    !props.transferConflict &&
+    (props.job.enabled || canExecuteCronJob(props.gateway, props.job));
   const stateLabel = () =>
     props.job.state?.autoDisabled
       ? t("cron.detail.autoDisabled")
@@ -150,15 +156,14 @@ export function EnabledSwitch(
         saving={props.toggleSavingJobId === props.job.id}
         disabled={
           !props.connected ||
-          !props.canManage ||
+          !canToggle() ||
           (props.busy && props.toggleSavingJobId !== props.job.id)
         }
         ariaLabel={props.compact ? actionLabel() : stateLabel()}
         onChange={(checked) => {
-          if (props.canManage) {
+          if (canToggle()) {
             props.onToggle(props.job, checked);
           }
-          // Keep the switch on the saved definition until the Gateway confirms the change.
           return false;
         }}
       />

@@ -59,8 +59,6 @@ export function createRealtimeVoiceAudioQueue(
         }
         bytes -= dropped.byteLength;
       }
-      // Capture transports can recycle caller-owned views before provider readiness,
-      // so the queue owns an immutable copy of every accepted chunk.
       const chunk = copyOwnedBuffer(audio);
       chunks.push(chunk);
       bytes += chunk.byteLength;

@@ -195,7 +195,55 @@ export function registerControlUiTrustedProxySuite(): void {
             }
           | undefined;
         expect(payload?.auth?.scopes).toEqual(["operator.read"]);
-        expect(payload?.auth?.deviceToken).toBeUndefined();
+        const token = payload?.auth?.deviceToken;
+        if (!token) {
+          throw new Error("expected personal browser credential");
+        }
+        const self = await rpcReq<{ profile: { id: string } }>(ws, "users.self", {});
+        expect(self.ok).toBe(true);
+        const boundedReplay = await openWs(port, TRUSTED_PROXY_CONTROL_UI_HEADERS);
+        try {
+          const accepted = await connectReq(boundedReplay, {
+            skipDefaultAuth: true,
+            scopes: ["operator.read"],
+            deviceToken: token,
+            deviceIdentityPath: seeded.identityPath,
+            client: { ...CONTROL_UI_CLIENT },
+          });
+          expect(accepted.ok, JSON.stringify(accepted.error)).toBe(true);
+          expect(accepted.payload).toMatchObject({
+            auth: { scopes: ["operator.read"], deviceToken: token },
+          });
+          const replaySelf = await rpcReq<{ profile: { id: string } }>(
+            boundedReplay,
+            "users.self",
+            {},
+          );
+          expect(replaySelf.ok).toBe(true);
+          expect(replaySelf.payload?.profile.id).toBe(self.payload?.profile.id);
+          expect((await rpcReq(boundedReplay, "exec.approvals.get", {})).ok).toBe(false);
+        } finally {
+          boundedReplay.close();
+        }
+        const replay = await openWs(port, {
+          ...TRUSTED_PROXY_CONTROL_UI_HEADERS,
+          "x-openclaw-scopes": "operator.admin",
+        });
+        try {
+          const escalation = await connectReq(replay, {
+            skipDefaultAuth: true,
+            scopes: ["operator.admin"],
+            deviceToken: token,
+            deviceIdentityPath: seeded.identityPath,
+            client: { ...CONTROL_UI_CLIENT },
+          });
+          expect(escalation.ok).toBe(false);
+          expect(escalation.error?.details).toMatchObject({
+            code: ConnectErrorDetailCodes.AUTH_SCOPE_MISMATCH,
+          });
+        } finally {
+          replay.close();
+        }
 
         const admin = await rpcReq(ws, "exec.approvals.get", {});
         expect(admin.ok).toBe(false);

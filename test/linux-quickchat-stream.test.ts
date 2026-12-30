@@ -685,6 +685,23 @@ test("a confirmed silent retry finishes the reply and unlocks the next draft", a
   expectState(harness, { sendDisabled: false });
 });
 
+test("a stopped replay clears the draft and unlocks the composer without another event", async () => {
+  const harness = readyHarness("Stopped draft");
+  const retry = harness.send(false);
+  harness.resolveSend({
+    ...chatTarget("stopped-run"),
+    status: "timeout",
+    recoveredMessages: [
+      { role: "assistant", content: [], openclawAbort: { aborted: true, runId: "stopped-run" } },
+    ],
+  });
+  await retry;
+  await harness.advanceTime(450);
+  expectState(harness, { draft: "", replyState: "Stopped", replyError: "", thinking: false });
+  harness.setMessage("Next draft");
+  expectState(harness, { sendDisabled: false });
+});
+
 test("a cached terminal retry presents the recovered reply and unlocks without another event", async () => {
   const harness = readyHarness("recover my reply");
   const first = harness.send(false);
@@ -952,10 +969,11 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   });
 });
 
-test.each(["missed final", "early final", "silent receipt", "saved stop"])(
+test.each(["missed final", "early final", "silent receipt", "saved stop", "source", "source-last"])(
   "saved replies survive a gap: %s",
   async (scenario) => {
-    const stopped = scenario === "saved stop";
+    const source = scenario.startsWith("source");
+    const stopped = source || scenario === "saved stop";
     const text = scenario === "silent receipt" ? null : "The answer";
     const snapshot = { role: "assistant", content: text };
     const messages = stopped
@@ -966,6 +984,15 @@ test.each(["missed final", "early final", "silent receipt", "saved stop"])(
       : text === null
         ? []
         : [snapshot];
+    if (source) {
+      const delivered = {
+        role: "assistant",
+        content: "Delivered answer",
+        quickChatSourceReply: true,
+        ...(scenario === "source-last" ? { openclawAbort: { aborted: true, runId: "reply" } } : {}),
+      };
+      messages.splice(1, scenario === "source-last" ? 1 : 0, delivered);
+    }
     const harness = readyHarness("First question", {
       savedReply: { runId: "reply", messages },
     });
@@ -980,7 +1007,14 @@ test.each(["missed final", "early final", "silent receipt", "saved stop"])(
     harness.setGatewayUp();
     await harness.drain();
     expectState(harness, {
-      replyText: stopped ? "The answer\n\n(stopped)" : (text ?? "The"),
+      replyText:
+        scenario === "source-last"
+          ? "The\n\nDelivered answer\n\n(stopped)"
+          : source
+            ? "Delivered answer\n\nThe answer\n\n(stopped)"
+            : stopped
+              ? "The answer\n\n(stopped)"
+              : (text ?? "The"),
       replyState: stopped ? "Stopped" : "",
       replyError: "",
       draft: "Next question",
@@ -1092,7 +1126,6 @@ async function createSlowWidgetHarness() {
 for (const kind of ["geometry", "structure"] as const) {
   test(`widget sync coalesces six ${kind} frames into initial and latest state`, async () => {
     const harness = await createSlowWidgetHarness();
-    // Six distinct RAF batches including the initial in-flight state.
     for (let frame = 1; frame <= 5; frame += 1) {
       if (kind === "structure") {
         updateWidgetKeys(harness, frame === 2 ? [] : [`widget-${frame}`]);

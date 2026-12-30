@@ -1,4 +1,3 @@
-/** Doctor-owned conversion of legacy heartbeat task definitions. */
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -328,6 +327,5 @@ export function commitHeartbeatTaskMigrationInDatabase(params: {
   if (updated.numAffectedRows !== 1n) {
     throw new Error("scratch revision changed inside task migration transaction");
   }
-  // The scheduler reloads these durable due times and owns timer arming.
   return { ok: true, currentRevision: params.plan.scratchRevision + 1 } as const;
 }

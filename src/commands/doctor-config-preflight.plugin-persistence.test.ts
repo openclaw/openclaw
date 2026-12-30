@@ -112,7 +112,6 @@ async function withPreflightPluginFixture(
     if (workspaceNames.length) {
       config.agents = {
         ownership: "explicit",
-        // Execution deliberately selects the aggregate's second workspace.
         defaults: { systemAgent: { agentId: workspaceNames[1] } },
         entries: Object.fromEntries(
           workspaceNames.map((name) => [name, { workspace: workspaces[name] }]),
@@ -143,7 +142,6 @@ it("admits validated derived metadata while the startup writer lease is unavaila
     const lease = await migrationCheckpoint.acquireStartupMigrationLeaseWithWait({
       timeoutMs: 0,
     });
-    // Fail immediately if startup tries to wait for the held writer; no wall-clock timeout.
     const acquire = vi
       .spyOn(migrationCheckpoint, "acquireStartupMigrationLeaseWithWait")
       .mockRejectedValue(new Error("fixture startup writer lease unavailable"));
@@ -191,7 +189,6 @@ it("retains the original beta scope and full config-wide inventory without persi
         metadataScope.run({ config, workspaceDir }, () =>
           getCurrentPluginMetadataSnapshot({ config }),
         );
-      // Unqualified Doctor work inherits its prepared view, not the system-agent workspace.
       expect(current()).toBe(aggregate);
       const otherWorkspace = workspaces[names[1]!];
       const other = current(sourceConfig, otherWorkspace);
@@ -207,7 +204,6 @@ it("retains the original beta scope and full config-wide inventory without persi
         resolveInstalledPluginIndexPolicyHash(changedPolicy, process.env),
       );
       expect(current()).toBe(aggregate);
-      // The invoking generation remains old while the new admission owns current package facts.
       await writeVersion("2.0.0");
       expect(await runOutsidePluginCache(() => freshCache(startup))).toMatchObject({
         pluginMetadataSnapshot: metadata(names, "2.0.0"),

@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 import { automationJobResultId } from "../../chat/automation-job-result.js";
 import { hasPluginCommandScheduleCreation } from "../../cron/plugin-command-creation.js";
 import type { CronStreamExecApprovalReceipt } from "../../cron/stream-exec-authority.js";
+import { readAutomationCreationPlans } from "../../infra/agent-run-registry.automation.js";
 import {
   automationSlotAtPosition,
   readAutomationCreationEvent,
@@ -14,7 +15,6 @@ import { withToolEffectBoundary } from "../tool-effect-receipt.js";
 import { CRON_CREATION_PLAN_MAX_SLOTS, CronCreationSlotsSchema } from "./cron-tool-schema.js";
 import { jsonResult } from "./tool-results.js";
 
-/** Preserve the ordinary RPC response; only the native add receipt can identify a new job. */
 export function cronMutationResult(
   result: unknown,
   creationReceipt?: (result: unknown) => AutomationCreationResult,
@@ -44,12 +44,15 @@ export function cronMutationResult(
   });
 }
 
-/** Per tool surface, shared by direct calls and its Code Mode binding; never process-wide. */
-export function createCronCreationPlans(onePlanPerTurn = false) {
-  let declared: AutomationCreationPlan | undefined;
-  const pending = new Map<string, Set<string>>();
+export function createCronCreationPlans(onePlanPerTurn = false, runId?: string) {
+  const local: { declared?: AutomationCreationPlan; pending: Map<string, Set<string>> } = {
+    pending: new Map(),
+  };
+  const state = () => readAutomationCreationPlans(runId) ?? local;
   return {
     declare(explicitSlots: unknown, names?: unknown) {
+      const current = state();
+      const { declared, pending } = current;
       let slots = explicitSlots;
       if (names !== undefined) {
         if (
@@ -71,7 +74,6 @@ export function createCronCreationPlans(onePlanPerTurn = false) {
       if (plan?.type !== "automation_creation_plan") {
         throw new Error("Plan requires 1–24 named slots with distinct slot IDs.");
       }
-      // The full declaration must survive the session's 8 KiB structured-details cap.
       if (Buffer.byteLength(JSON.stringify(plan)) > 7_680) {
         throw new Error("Shorten the slot IDs or names, or split this plan.");
       }
@@ -89,9 +91,8 @@ export function createCronCreationPlans(onePlanPerTurn = false) {
         );
       }
       if (onePlanPerTurn) {
-        declared = plan;
+        current.declared = plan;
       }
-      // An abandoned plan must not accumulate indefinitely on long-lived MCP tool surfaces.
       if (pending.size >= 64) {
         const oldest = pending.keys().next();
         if (!oldest.done) {
@@ -102,9 +103,21 @@ export function createCronCreationPlans(onePlanPerTurn = false) {
       return plan;
     },
     bindAdd(params: Record<string, unknown>) {
+      const { declared, pending } = state();
       let { planId, slotId } = params;
+      const positionBindsSlot = onePlanPerTurn && !hasPluginCommandScheduleCreation();
+      if ((planId === undefined) !== (slotId === undefined)) {
+        const [missing, supplied] =
+          planId === undefined ? ["planId", "slotId"] : ["slotId", "planId"];
+        const retry = positionBindsSlot
+          ? "Retry with position alone, or with both planId and slotId."
+          : "Retry with both planId and slotId.";
+        throw new Error(
+          `${missing} is required with ${supplied}. ${retry} Do not ask the user for IDs.`,
+        );
+      }
       if (planId === undefined && slotId === undefined) {
-        if (!onePlanPerTurn || hasPluginCommandScheduleCreation()) {
+        if (!positionBindsSlot) {
           return undefined;
         }
         if (!declared) {
@@ -134,7 +147,6 @@ export function createCronCreationPlans(onePlanPerTurn = false) {
         );
       }
       return {
-        // An evicted plan is never restored; release only the original reservation.
         release: () => slots.add(slotId),
         result: (result: unknown): AutomationCreationResult => {
           const jobId = automationJobResultId(result);
@@ -150,7 +162,6 @@ export function createCronCreationPlans(onePlanPerTurn = false) {
   };
 }
 
-/** Keep the reservation through uncertain dispatch, but allow correction before a possible effect. */
 export async function executePlannedCronMutation<T>(
   execute: (start: () => void) => Promise<T>,
   releaseReservation?: () => void,
@@ -159,7 +170,6 @@ export async function executePlannedCronMutation<T>(
     let release = releaseReservation;
     try {
       return await execute(() => {
-        // Approval or scheduler dispatch may have escaped. Never reopen on a lost response.
         release = undefined;
         start();
       });
