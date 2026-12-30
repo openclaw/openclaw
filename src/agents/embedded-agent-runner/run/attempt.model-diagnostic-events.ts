@@ -1,4 +1,5 @@
 import { observeAsyncIterator } from "@openclaw/llm-core";
+import { getEventStreamEndTime } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
@@ -23,8 +24,6 @@ async function safeReturnIterator(
   trackCleanup: ReturnType<typeof captureAsyncWorkTracker>,
 ): Promise<void> {
   const returnResult = trackCleanup(() => iterator.return?.());
-  // Early consumer return should not hang diagnostic completion forever; give
-  // provider cleanup a short chance, then emit completion for the observed call.
   await settlesWithin(
     Promise.resolve(returnResult).catch(() => undefined),
     MODEL_CALL_STREAM_RETURN_TIMEOUT_MS,
@@ -46,7 +45,6 @@ function observeModelCallIterator<T>(
     iterator: () => iterator,
     onEvent: (chunk) => lifecycle.observeChunk(chunk),
     onDone() {
-      // Result decorators retain cleanup ownership and explicit result() errors.
       if (!lifecycle.observer.state.terminalError) {
         void trackCleanup(observeSharedResult).catch(() => undefined);
       } else {
@@ -55,15 +53,12 @@ function observeModelCallIterator<T>(
     },
     onError: (error) => lifecycle.emitError(error),
     onClose(_iterator, reason) {
-      // Diagnostics historically close only on return; source/observer/consumer
-      // errors leave cleanup with the provider. Keep that policy at this boundary.
       if (reason === "return") {
         return safeReturnIterator(iterator, trackCleanup).then(() => lifecycle.emitCompleted());
       }
       return undefined;
     },
     async onUnopenedReturn(value) {
-      // Acquired eagerly; preserve the unopened return's unawaited value.
       await safeReturnIterator(iterator, trackCleanup);
       lifecycle.emitCompleted();
       return { done: true, value };
@@ -96,20 +91,20 @@ function createSharedResultObserver(
   lifecycle: ModelCallLifecycle,
 ): MutableAssistantMessageEventStream["result"] {
   const resultFn = stream.result.bind(stream);
-  // The stream contract exposes one no-argument final result. Share observation
-  // across iterator exhaustion and explicit callers, including rejected results.
   let cached: ReturnType<MutableAssistantMessageEventStream["result"]> | undefined;
   return () => {
     if (!cached) {
       cached = Promise.resolve()
         .then(() => lifecycle.runInTransportContext(resultFn))
         .then((resolved) => {
+          if (lifecycle.observer.request.observeOutputTiming) {
+            lifecycle.observer.request.completionEndAt = getEventStreamEndTime(stream);
+          }
           lifecycle.observer.observeFinalResult(lifecycle.eventBase, lifecycle.startedAt, resolved);
           lifecycle.emitCompleted();
           return resolved;
         })
         .catch((err: unknown) => throwModelCallError(lifecycle, err));
-      // Drain-only consumers never await this promise; retain rejection for callers.
       void cached.catch(() => undefined);
     }
     return cached;
@@ -120,6 +115,7 @@ function observeModelCallStream(
   stream: MutableAssistantMessageEventStream,
   lifecycle: ModelCallLifecycle,
 ): MutableAssistantMessageEventStream {
+  lifecycle.bindStream(stream);
   const observedResult = createSharedResultObserver(stream, lifecycle);
   const observedIterator = () => {
     try {
@@ -133,7 +129,6 @@ function observeModelCallStream(
       throw error;
     }
   };
-  // StreamFn exposes iteration and its final result, not provider implementation methods.
   return {
     [Symbol.asyncIterator]: observedIterator,
     result: observedResult,
@@ -155,7 +150,7 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
     );
     const lifecycle = createModelLifecycle({
       ctx,
-      modelReasoning: model.reasoning,
+      model,
       options,
       requestTimeoutMs,
       createObserver: (capturePromptStats, captureByteStats) =>

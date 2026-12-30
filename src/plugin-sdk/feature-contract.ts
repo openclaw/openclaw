@@ -1,10 +1,8 @@
-/** Browser-safe typed operations over the existing plugin session-action transport. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Static, TSchema } from "typebox";
 
 export type FeatureDisposer = () => void;
 
-/** A connection-owned transport usable from browsers or other feature clients. */
 export type FeatureTransport = {
   readonly pluginId: string;
   readonly signal: AbortSignal;
@@ -19,7 +17,6 @@ export type FeatureOperation = {
   description: string;
   input: TSchema;
   output: TSchema;
-  /** Canonical operation input when the agent tool presents several operations. */
   direct?: { input: TSchema; output: TSchema };
   tool?: { name: string; label?: string; optional?: boolean };
 };
@@ -30,7 +27,6 @@ export type FeatureContract = {
   events: Readonly<Record<string, TSchema>>;
 };
 
-/** Browser runtime metadata; schemas stay in the canonical contract's type. */
 export type FeatureClientContract<C extends FeatureContract> = {
   pluginId: C["pluginId"];
   operations: {
@@ -92,7 +88,6 @@ export type FeatureClient<C extends FeatureContract> = {
   ) => FeatureDisposer;
 };
 
-/** Uses only the current browser connection; it does not mint scopes or a backend client. */
 export function createFeatureClient<C extends FeatureContract>(
   contract: C,
   host: FeatureTransport,

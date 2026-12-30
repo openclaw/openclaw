@@ -1,10 +1,11 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { describe, beforeEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
@@ -15,15 +16,21 @@ import {
   loadPreparedGatewayModelCatalogSnapshot,
   readPreparedGatewayModelCatalogOwnerSnapshot,
 } from "../gateway/server-model-catalog.js";
+import { createSessionActivitySummaries } from "../gateway/session-activity-summaries.js";
+import { prepareSessionUtilityRoute } from "../gateway/session-utility-route.js";
+import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
+import { clearCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import {
   createOwnedTestInstance,
   createTestInstance,
 } from "../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { resolveEmbeddedRunModelSetup } from "./embedded-agent-runner/run/model-setup.js";
 import type { AgentHarnessModelCatalogResult, AgentHarness } from "./harness/types.js";
 import { harnessRegistry, snapshot } from "./model-catalog-fixtures.test-support.js";
@@ -113,6 +120,59 @@ async function prepareOwner(
   return owner;
 }
 
+it("admits a recap when native discovery makes the retained utility catalog authoritative", async () => {
+  const config = nativeConfig("custom/vendor/chat", {});
+  const utility = { ...saved, id: "vendor/small" };
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: "router",
+        modelCatalog: {
+          providers: { custom: { defaultUtilityModels: { vendor: utility.id }, models: [] } },
+        },
+      },
+    ],
+  });
+  installHarnesses({ id: "native-test", loadModelCatalog: async () => [] });
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([utility]));
+  setRuntimeConfigSnapshot(config);
+  setGatewayPluginMetadataSnapshot(metadata, { config });
+  const scheduler = createTestGatewayScheduler();
+  const service = createSessionActivitySummaries({
+    scheduler,
+    getConfig: () => config,
+    onChanged: () => {},
+  });
+  try {
+    await publish(config);
+    const agentId = "pro";
+    const owner = readSnapshot(fixture.agentInput(agentId, config))!;
+    const catalog = await owner.loadFullModelCatalog!({ includeNative: false });
+    expect(catalog.authoritative).toBe(false);
+    const target = {
+      key: "agent:pro:catalog-recap",
+      agentId,
+      storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
+    };
+    const entry: SessionEntry = { sessionId: "catalog-recap", updatedAt: 1 };
+    expect(service.beginCompletion(target, entry)).toBeUndefined();
+
+    expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
+    expect(catalog.authoritative).not.toBe(false);
+    expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBe("custom/vendor/small");
+    const completion = service.beginCompletion(target, entry);
+    expect(completion).toBeDefined();
+    completion?.release();
+
+    setGatewayPluginMetadataSnapshot(createPluginMetadataSnapshotFixture(), { config });
+    expect(service.beginCompletion(target, entry)).toBeUndefined();
+  } finally {
+    await service.dispose();
+    await scheduler.stop();
+    clearCurrentPluginMetadataSnapshot();
+  }
+});
+
 it("serves published models while native discovery outlives the requesting scope", async ({
   signal,
 }) => {
@@ -142,7 +202,6 @@ it("serves published models while native discovery outlives the requesting scope
     { sessionId: "catalog-reader", updatedAt: 1 },
   );
   const pick = createPicker(config, { sessionKey, view: "configured" });
-  // Freeze the foreground discovery deadline: returning on timeout is still blocking.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const requests = Array.from({ length: 3 }, () => scope.run(pick));
   try {
@@ -489,7 +548,6 @@ it("lets settled and uncalled plugins reload while another native lookup is hung
   });
   const started = createDeferredCore();
   const hung = createDeferredCore<never[]>();
-  // Discovery runs these in order: one returns, one throws, and the last stays pending.
   const harnesses = [
     { id: "native-fast", plugin: fastPlugin!, load: async () => [] },
     {
@@ -520,7 +578,6 @@ it("lets settled and uncalled plugins reload while another native lookup is hung
   try {
     const served = owner.loadNativeModelCatalog!();
     await started.promise;
-    // Plugins whose callbacks settled, and a plugin the lookup never called, hold nothing.
     for (const plugin of [fastPlugin!, failPlugin!, sibling!]) {
       expect(plugin.retainedWorkCount).toBe(0);
       expect(plugin.ordinaryCallCount).toBe(0);
@@ -528,7 +585,6 @@ it("lets settled and uncalled plugins reload while another native lookup is hung
       await plugin.waitForIdle(new AbortController().signal);
       releaseReservation();
     }
-    // The hung harness keeps its own plugin through its running call, attributed to discovery.
     expect(hangPlugin!.retainedWorkCount).toBe(0);
     expect(hangPlugin!.ordinaryCallCount).toBe(1);
     expect(hangPlugin!.retentionSnapshot().references).toContainEqual(
@@ -628,7 +684,6 @@ describe("native selection authority", () => {
     mocks.configuredAgentIds = ["pro"];
     setProviderCatalog([]);
     if (!standalone) {
-      // Gateway commits start background discovery. Publish the cold owner separately after activation.
       if (cold) {
         mocks.configuredAgentIds = [];
       }
@@ -763,7 +818,6 @@ describe("native selection authority", () => {
     expect(renewed.providerOutcomes).toContainEqual(failure);
     expectCatalogModels(renewed.entries, updatedB);
 
-    // An empty successful result also represents disabled or missing optional apps.
     loadA.mockResolvedValue({ entries: [] });
     const cleared = await owner.loadFullModelCatalog!({ refresh: true });
     expect(cleared.refreshFailed).toBeUndefined();

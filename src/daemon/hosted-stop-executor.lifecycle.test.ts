@@ -20,7 +20,6 @@ function executorChild(verifyPlacement?: (pid: number) => Promise<void>) {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
-    // Signalling deliberately does not deliver close; the OS owns completion.
     kill: vi.fn(() => true),
   });
   spawn.mockReturnValueOnce(child);

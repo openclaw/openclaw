@@ -111,6 +111,30 @@ describe("native hook relay CLI", () => {
     expect(call?.timeoutMs).toBeLessThanOrEqual(1234);
   });
 
+  it("forwards the exact digits of rounded PermissionRequest numbers", async () => {
+    const callGateway = vi.fn(async (_opts: unknown) => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const { run } = relayFixture();
+
+    await run(
+      { event: "permission_request" },
+      {
+        stdin: Readable.from([
+          '{"tool_name":"mcp__records__get","tool_input":{"ids":[1,9007199254740993],"exact":7}}',
+        ]),
+        invokeBridge: rejectMissingBridge,
+        callGateway: callGateway as never,
+      },
+    );
+
+    expect(callGateway.mock.calls[0]![0]).toMatchObject({
+      params: {
+        rawPayload: {
+          openclaw_inexact_number_sources: JSON.stringify([[["ids", "1"], "9007199254740993"]]),
+        },
+      },
+    });
+  });
+
   it.each(["", "5000ms"])(
     "rejects invalid timeout %j before reading relay input",
     async (timeout) => {
@@ -245,7 +269,6 @@ describe("native hook relay CLI", () => {
         expect(signal.aborted).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
         expect(signal.aborted).toBe(true);
-        // Cancellation is not settlement: no terminal output until cleanup joins.
         expect(stderr.text()).toBe("");
         response.resolve({ stdout: "late-response", stderr: "", exitCode: 0 });
         expect(await pending).toBe(0);
@@ -269,7 +292,6 @@ describe("native hook relay CLI", () => {
     const pending = run(
       { event: "pre_tool_use", timeout: "25" },
       {
-        // Codex's timeout includes process startup, which used most of this budget.
         processAgeMs: 20,
         invokeBridge: ({ signal }) => {
           if (!signal) {

@@ -2,37 +2,27 @@ import CryptoKit
 import Foundation
 import Security
 
-/// Atomic create-if-absent storage. A missing item differs from inaccessible/corrupt storage.
 public protocol OpenClawIDNodeIdentityStore: Sendable {
     func loadOrCreateSeed() async throws -> Data
 }
 
-/// Which OpenClaw ID key a Keychain item holds. Each has its own service, so a node worker's W
-/// can never be loaded as an owner or member device's D or W.
 public enum OpenClawIDKeyPurpose: String, Sendable {
-    /// W_node: the only key a node worker sees.
     case node = "ai.openclaw.node-enrollment"
-    /// D: an owner or member device's signing key.
     case device = "ai.openclaw.openclaw-id-device"
-    /// W: an owner or member device's own peer key.
     case devicePeer = "ai.openclaw.openclaw-id-peer"
 }
 
-/// Device-only Keychain owner for one OpenClaw ID key, separate from native pairing identities.
 public actor OpenClawIDNodeIdentityKeychainStore: OpenClawIDNodeIdentityStore {
     private let service: String
     private let account: String
     private let accessGroup: String?
 
-    /// A dedicated per-enrollment node identity on every Apple platform, including iOS.
-    /// Never reuse the phone's operator/client-pairing key or its Keychain namespace.
     public init(enrollmentID: UUID, purpose: OpenClawIDKeyPurpose = .node, accessGroup: String? = nil) {
         self.service = purpose.rawValue
         self.account = enrollmentID.uuidString
         self.accessGroup = accessGroup
     }
 
-    /// Deletes the key when its device or node is removed. A missing item is already deleted.
     public func delete() throws {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -46,7 +36,6 @@ public actor OpenClawIDNodeIdentityKeychainStore: OpenClawIDNodeIdentityStore {
         }
     }
 
-    /// Creates W only for a genuinely missing item; concurrent creators retain the winning key.
     public func loadOrCreateSeed() throws -> Data {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -64,7 +53,6 @@ public actor OpenClawIDNodeIdentityKeychainStore: OpenClawIDNodeIdentityStore {
         guard status == errSecSuccess || status == errSecDuplicateItem else {
             throw OpenClawIDNodeEnrollmentError.keychain(status)
         }
-        // Read back the retained winner rather than replace an identity after a concurrent creation.
         guard let retained = try Self.read(query) else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
         return retained
     }
@@ -82,7 +70,6 @@ public actor OpenClawIDNodeIdentityKeychainStore: OpenClawIDNodeIdentityStore {
     }
 }
 
-/// Swift-owned W signing material. It is never Codable and has no public seed getter.
 public struct OpenClawIDNodeIdentity: Sendable {
     private let key: Curve25519.Signing.PrivateKey
     public var peerKey: String {
@@ -93,7 +80,6 @@ public struct OpenClawIDNodeIdentity: Sendable {
         "ed25519:" + Self.hex(self.key.publicKey.rawRepresentation)
     }
 
-    /// Resolves the durable identity before any enrollment mail can be sent.
     public static func loadOrCreate(store: any OpenClawIDNodeIdentityStore) async throws -> Self {
         var seed = try await store.loadOrCreateSeed()
         defer { seed.resetBytes(in: 0..<seed.count) }
@@ -106,9 +92,7 @@ public struct OpenClawIDNodeIdentity: Sendable {
     }
 
     // periphery:ignore - Used only by the opt-in native iroh build (OPENCLAW_IROH_NATIVE), which the Periphery scans do not compile.
-    /// Module-only native adapter handoff. Never expose this to JSONL, configuration or diagnostics.
     func withNativeSeed<T>(_ body: (Data) async throws -> T) async rethrows -> T {
-        // CryptoKit can share its key storage with rawRepresentation; wipe only an owned copy.
         var seed = self.key.rawRepresentation.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
         defer { seed.resetBytes(in: 0..<seed.count) }
         return try await body(seed)

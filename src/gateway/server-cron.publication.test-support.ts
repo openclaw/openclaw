@@ -59,7 +59,6 @@ export function registerGatewayCronPublicationTests({
           const recipient = (role: "none" | "view", label: string) => {
             const peer = createBroadcastPeer<Record<string, unknown>>(label, true);
             const profileClient = roleClient(role, label);
-            // The profile owner's subscription must refresh the registered client itself.
             const client = Object.assign(profileClient, {
               connId: peer.client.connId,
               socket: peer.client.socket,
@@ -254,6 +253,29 @@ export function registerGatewayCronPublicationTests({
           expect(invalidations(peer)).toEqual([]);
           expect(peer.frames.filter((frame) => frame.event === "cron")).toEqual([]);
         }
+      },
+      { broadcast },
+    );
+  });
+
+  it("invalidates only the inventory when a transfer offer changes or is canceled", async () => {
+    const broadcast = vi.fn<GatewayBroadcastFn>();
+    await withCronService(
+      createCronConfig("server-cron-transfer-offer"),
+      async (state) => {
+        const job = await addAgentTurnJob(state, "Daily digest", "synthetic task", {
+          sessionKey: "agent:main:daily",
+        });
+        for (const offerOwnerProfileId of ["first", "second", null]) {
+          broadcast.mockClear();
+          await state.cron.update(job.id, {}, { offerOwnerProfileId });
+          expect(broadcast.mock.calls.filter(([event]) => event !== "cron")).toEqual([
+            ["cron.inventory.changed", undefined, { dropIfSlow: true }],
+          ]);
+        }
+        broadcast.mockClear();
+        await state.cron.update(job.id, {}, { offerOwnerProfileId: null });
+        expect(broadcast.mock.calls.filter(([event]) => event !== "cron")).toEqual([]);
       },
       { broadcast },
     );

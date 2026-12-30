@@ -69,7 +69,6 @@ it.each(fixtures)(
         });
       }
     }
-    // OpenAI's readiness/control methods are deliberately non-enumerable.
     for (const provider of catalog.realtimeVoiceProviders ?? []) {
       for (const key of Object.getOwnPropertySymbols(provider)) {
         expect(Object.getOwnPropertyDescriptor(provider, key)?.enumerable).toBe(false);

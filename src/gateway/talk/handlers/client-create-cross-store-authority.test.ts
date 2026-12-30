@@ -225,7 +225,6 @@ it.each([
         );
         await createTalkClient(admission.handler);
         expect(revoked).toBe(revocation !== "unchanged");
-        // Without a transport callback, the wrapper write takes the worker commit like the worker case.
         const committed = revocation === "unchanged" || (timing === "after" && writer !== "native");
         expect({
           persistedId,

@@ -83,7 +83,6 @@ function normalizeFreeformFieldAtError(
     return block;
   }
   const error = doc.errors.find((candidate) => candidate.pos?.[0] !== undefined);
-  // Aliases fail during toJS without adding a document error position.
   const descriptionAlias = doc.contents.items.find(
     (candidate) =>
       isScalar(candidate.key) && candidate.key.value === "description" && isAlias(candidate.value),
@@ -104,7 +103,6 @@ function normalizeFreeformFieldAtError(
   const isTopLevelField = doc.contents.items.some(
     (pair) => isScalar(pair.key) && pair.key.value === keyName && pair.key.range?.[0] === lineStart,
   );
-  // Keep shipped description recovery; other text fields only recover colon-rich parser errors.
   const recoverColonRichText = error?.code === "BLOCK_AS_IMPLICIT_KEY" && rawValue?.includes(": ");
   if (
     !keyName ||
@@ -165,23 +163,18 @@ function parseYamlFrontmatterOnce(
       const line = block.slice(start, lineEnd === -1 ? block.length : lineEnd);
       const match = line.match(/^([\w-]+):\s*(.*)$/);
       const valueEnd = isNode(pair.value) ? pair.value.range?.[1] : undefined;
-      // The raw line is the authored value only when that line holds all of it.
-      // A flow that continues past the line was being replaced by its first line.
       if (
         match?.[1] &&
         match[2]?.includes(":") &&
         valueEnd !== undefined &&
         (lineEnd === -1 || valueEnd <= lineEnd)
       ) {
-        // Keep authored JSON spacing, but exclude YAML comments after the value.
         const valueStart = start + line.length - match[2].length;
         const inlineValue = block.slice(valueStart, valueEnd).trim();
         try {
           JSON5.parse(inlineValue);
           inlineColonValues.set(match[1], inlineValue);
-        } catch {
-          // Unquoted YAML strings need the normalized JSON for metadata readers.
-        }
+        } catch {}
       }
     }
 
@@ -200,7 +193,6 @@ function parseYamlFrontmatterOnce(
     }
 
     for (const [key, value] of Object.entries(fallback)) {
-      // `key: # note` is a YAML comment; `key: #1 pick` is authored text the line parser rescues.
       if (!Object.hasOwn(result, key) && !/^#(?:\s|$)/.test(value)) {
         result[key] = value;
       }
@@ -215,8 +207,6 @@ function parseYamlFrontmatterOnce(
 function parseYamlFrontmatter(block: string): ParsedFrontmatterBlockResult {
   const fallback = parseLineFrontmatter(block);
   let parsed = parseYamlFrontmatterOnce(block, fallback);
-  // Recover one error-located field per iteration, retrying parse each time,
-  // so multiple colon-rich fields are fixed without rewriting valid siblings.
   let recoveredBlock = block;
   for (let i = 0; i < FREEFORM_TEXT_FIELDS.size && parsed.result.issues.length > 0; i += 1) {
     const next = normalizeFreeformFieldAtError(recoveredBlock, parsed.document);
@@ -263,29 +253,24 @@ function extractFrontmatterBlockFromNormalized(
   };
 }
 
-/** Splits a complete leading YAML frontmatter block from its Markdown body. */
 export function extractFrontmatterBlock(content: string): ExtractedFrontmatterBlock | undefined {
   const normalized = normalizeFrontmatterContent(content);
   return extractFrontmatterBlockFromNormalized(normalized);
 }
 
-/** Returns the normalized Markdown body with its authored whitespace intact. */
 export function extractMarkdownBody(content: string): string {
   const normalized = normalizeFrontmatterContent(content);
   return extractFrontmatterBlockFromNormalized(normalized)?.body ?? normalized;
 }
 
-/** Removes a leading YAML frontmatter block and trims the remaining body. */
 export function stripFrontmatterBlock(content: string): string {
   return extractMarkdownBody(content).trim();
 }
 
-/** Parses leading YAML frontmatter into string values used by skill and metadata loaders. */
 export function parseFrontmatterBlock(content: string): ParsedFrontmatter {
   return parseFrontmatterBlockResult(content).frontmatter;
 }
 
-/** Parses frontmatter once while retaining recoverable YAML parser issues for owning loaders. */
 export function parseFrontmatterBlockResult(content: string): ParsedFrontmatterBlockResult {
   const normalized = normalizeFrontmatterContent(content);
   const block = extractFrontmatterBlockFromNormalized(normalized)?.block;

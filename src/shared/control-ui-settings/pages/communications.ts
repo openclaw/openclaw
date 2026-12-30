@@ -6,7 +6,6 @@ export const COMMUNICATIONS_SETTINGS = defineSettingsPage({
   settings: {
     "transcripts.enabled": { label: "Enable transcript storage" },
     "communications.transcriptLibrary": { label: "Transcript library", section: "transcripts" },
-    // One row per configured source, by its place in the list.
     "communications.meetingSources.*": { label: "Auto-start source", section: "transcripts" },
     "communications.meetingSourceProvider": { label: "Provider", section: "transcripts" },
     "communications.meetingSourceField.*": { label: "Source field", section: "transcripts" },

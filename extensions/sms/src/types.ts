@@ -3,7 +3,6 @@ import type { SmsAccountConfigSchema, SmsConfigSchema } from "./config-schema.js
 
 type SmsAccountSchemaInput = z.input<typeof SmsAccountConfigSchema>;
 type SmsChannelConfigFields = Omit<SmsAccountSchemaInput, "allowFrom"> & {
-  /** Legacy scalar input normalized by the channel runtime. */
   allowFrom?: string | Array<string | number>;
 };
 
@@ -15,6 +14,7 @@ export type SmsChannelConfig = Omit<z.input<typeof SmsConfigSchema>, "accounts" 
 
 export interface ResolvedSmsAccount {
   accountId: string;
+  name?: string;
   enabled: boolean;
   accountSid: string;
   authToken: string;

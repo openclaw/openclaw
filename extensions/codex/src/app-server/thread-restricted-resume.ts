@@ -7,13 +7,11 @@ import { fingerprintRestrictedThreadConfig } from "./thread-fingerprints.js";
 import type { CodexThreadRequestContext } from "./thread-lifecycle-preflight.js";
 import type { CodexStartOrResumeThreadParams } from "./thread-lifecycle-types.js";
 
-/** Request restrictions isolate auxiliary work; configured conversation restrictions can persist. */
 export function isTransientCodexRestrictedTurn(
   params: CodexStartOrResumeThreadParams["params"],
   hostSystemAgentActive: boolean,
 ): boolean {
   return (
-    // Lifetime also covers additive grants that leave native tools unrestricted.
     params.pluginHarnessToolPolicyScope === "turn" ||
     params.disableTools === true ||
     params.requireWorkspaceOnly === true ||

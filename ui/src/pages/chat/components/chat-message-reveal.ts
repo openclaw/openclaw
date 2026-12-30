@@ -1,5 +1,9 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
 import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
+import {
+  transcriptViewportTop,
+  type TranscriptStickyElements,
+} from "./chat-transcript-geometry.ts";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import type { TranscriptMessageTarget } from "./chat-transcript-session.ts";
 
@@ -13,7 +17,10 @@ export class ChatMessageReveal {
   committed = emptyRows;
   private highlight: { elements: HTMLElement[]; timer: number } | null = null;
 
-  constructor(private readonly messageElements: ReadonlyMap<string, HTMLElement>) {}
+  constructor(
+    private readonly messageElements: ReadonlyMap<string, HTMLElement>,
+    private readonly stickyElements: TranscriptStickyElements,
+  ) {}
 
   resetRows() {
     this.committed = this.candidate = emptyRows;
@@ -44,22 +51,20 @@ export class ChatMessageReveal {
     state: Pick<TranscriptOffsetState, "scrollCommand">,
     virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
     rowIndexesByKey: ReadonlyMap<string, number>,
-  ): void {
+  ): boolean {
     const command = state.scrollCommand;
     if (command?.target !== "message") {
-      return;
+      return false;
     }
     if (this.reveal(root, command, state, virtualizer)) {
-      return;
+      return true;
     }
-    // Expanding folded work can move the target beyond the initially mounted rows.
     const rowKey = rowFor(this.committed, command.message);
     const rowIndex = rowKey ? rowIndexesByKey.get(rowKey) : undefined;
     if (rowIndex !== undefined) {
-      // Native scroll and row mounts continue the reveal. Requesting another
-      // render here can starve the offset notification that changes the range.
       virtualizer.scrollToIndex(rowIndex, { align: "center" });
     }
+    return false;
   }
 
   private reveal(
@@ -77,38 +82,39 @@ export class ChatMessageReveal {
               (candidate.dataset.entryId ?? candidate.dataset.messageId) === message,
           );
     const element = virtualizer.scrollElement;
-    // Parked DOM has no usable descendant geometry until its row becomes active.
-    if (
-      !bubble ||
-      !root?.contains(bubble) ||
-      !element ||
-      bubble.closest(".chat-virtual-row[data-prepared-row]")
-    ) {
+    if (!bubble || !root?.contains(bubble) || !element) {
       return false;
     }
     this.clear();
-    // The layout read in scrolling also resets a repeated target's CSS animation.
     const rect = bubble.getBoundingClientRect();
     const offset =
       element.scrollTop +
       rect.top -
-      element.getBoundingClientRect().top -
+      transcriptViewportTop(element, this.stickyElements) -
       element.clientTop +
       (rect.height - element.clientHeight) / 2;
-    // The final bubble offset can arrive synchronously, including when it is already visible.
-    state.scrollCommand = { behavior, target: "message-offset" };
+    const messageKey = bubble.dataset.messageId;
+    const rowKey = messageKey ? this.committed.byKey.get(messageKey) : undefined;
+    state.scrollCommand = {
+      behavior,
+      target: "message-offset",
+      anchor:
+        messageKey && rowKey
+          ? {
+              messageKey,
+              rowKey,
+              top:
+                element.clientTop + (element.clientHeight - rect.height) / 2 + Math.min(0, offset),
+            }
+          : undefined,
+    };
     virtualizer.scrollToOffset(offset, { behavior });
     const duration = behavior === "auto" ? 1_000 : 1_200;
     const elements = [bubble];
     if (typeof message !== "string" && message.matchedKeys) {
       for (const key of message.matchedKeys) {
         const part = this.messageElements.get(key);
-        if (
-          part &&
-          part !== bubble &&
-          root.contains(part) &&
-          !part.closest(".chat-virtual-row[data-prepared-row]")
-        ) {
+        if (part && part !== bubble && root.contains(part)) {
           elements.push(part);
         }
       }

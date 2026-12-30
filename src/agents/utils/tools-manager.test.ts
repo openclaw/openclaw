@@ -1,10 +1,12 @@
 import fs, { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import os, { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
 import type { FileLockOptions } from "../../infra/file-lock.js";
 import { snapshotFiles } from "../../infra/state-migrations.caller-mode.test-helpers.js";
 
@@ -37,8 +39,20 @@ let tempAgentDir: string;
 const binaryName = (tool = "rg") => tool + (process.platform === "win32" ? ".exe" : "");
 const binPath = (name = binaryName(), dir = tempAgentDir) => join(dir, "bin", name);
 const binFiles = () => fs.readdirSync(join(tempAgentDir, "bin"));
-const ensureTool = async (tool: "fd" | "rg") =>
-  (await import("./tools-manager.js")).ensureTool(tool);
+const stagedFileSizes = () =>
+  listDirectoryTreeStrictSync(join(tempAgentDir, "bin"))
+    .filter(({ dirent, relativePath }) => dirent.isFile() && relativePath.includes("install_tmp_"))
+    .map(({ relativePath }) => fs.statSync(join(tempAgentDir, "bin", relativePath)).size);
+const ensureTool = async (tool: "fd" | "rg", signal?: AbortSignal) =>
+  (await import("./tools-manager.js")).ensureTool(tool, signal);
+async function useRealFileLock(onLockCheck?: () => void) {
+  const { withFileLock } = await vi.importActual<typeof import("../../infra/file-lock.js")>(
+    "../../infra/file-lock.js",
+  );
+  withFileLockMock.mockImplementation((path, options, fn) =>
+    withFileLock(path, { ...options, assertResourceUnborrowed: onLockCheck }, fn),
+  );
+}
 
 function stubHome(home: string, stateDir = home) {
   vi.spyOn(os, "homedir").mockReturnValue(home);
@@ -242,6 +256,77 @@ it("reuses binaries published during the lock wait", async () => {
   expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
 });
 
+it.each(["release", "download"] as const)(
+  "cancels a stalled %s and installs on the next start",
+  async (phase) => {
+    await useRealFileLock();
+    const stalled = createDeferred();
+    const abort = new AbortController();
+    const release = vi.fn(async () => {});
+    if (phase === "download") {
+      fetchWithSsrFGuardMock.mockResolvedValueOnce(
+        guardedResponse(Response.json({ tag_name: "v10.3.0" })),
+      );
+    }
+    fetchWithSsrFGuardMock.mockImplementationOnce(async ({ signal }: { signal?: AbortSignal }) => {
+      if (phase === "release") {
+        stalled.resolve();
+        return await new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(64));
+          signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+          stalled.resolve();
+        },
+      });
+      return guardedResponse(new Response(body), release);
+    });
+    const install = ensureTool("fd", abort.signal);
+    await stalled.promise;
+    if (phase === "download") {
+      await vi.waitFor(() => expect(stagedFileSizes()).toEqual([64]));
+    }
+    abort.abort();
+    await expect(install).resolves.toBeUndefined();
+    expect(release).toHaveBeenCalledTimes(phase === "download" ? 1 : 0);
+    expect(extractArchiveMock).not.toHaveBeenCalled();
+    expect(binFiles()).toEqual([]);
+
+    extractArchiveMock.mockImplementation(async ({ destDir }: { destDir: string }) => {
+      writeFileSync(join(destDir, binaryName("fd")), "binary");
+    });
+    mockDownload(new Response("archive-bytes"));
+    await expect(ensureTool("fd", new AbortController().signal)).resolves.toBe(
+      binPath(binaryName("fd")),
+    );
+    expect(binFiles()).toEqual([binaryName("fd")]);
+  },
+);
+
+it("stops waiting for another process's install without touching its lock", async () => {
+  const onLockCheck = vi.fn();
+  await useRealFileLock(onLockCheck);
+  const lockPath = `${binPath(binaryName("fd"))}.lock`;
+  const lock = JSON.stringify({ pid: process.ppid, createdAt: new Date().toISOString() });
+  writeBinary(lockPath, lock);
+  const abort = new AbortController();
+  const settled = vi.fn();
+  const install = ensureTool("fd", abort.signal).finally(settled);
+  const entryCheck = 1;
+  const attempts = 2;
+  await vi.waitFor(() =>
+    expect(onLockCheck.mock.calls.length).toBeGreaterThanOrEqual(entryCheck + attempts),
+  );
+  expect(settled).not.toHaveBeenCalled();
+  abort.abort();
+  await expect(install).resolves.toBeUndefined();
+  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+  expect(readFileSync(lockPath, "utf8")).toBe(lock);
+});
+
 it.each(["Windows zip", "decoded body"])("installs %s with bounded extraction", async (kind) => {
   const windows = kind === "Windows zip";
   if (windows) {
@@ -264,7 +349,6 @@ it.each(["Windows zip", "decoded body"])("installs %s with bounded extraction", 
       }
     },
   );
-  // Fetch has already decoded the body; this header still describes wire bytes.
   const releases = mockDownload(
     new Response(archive, {
       headers: windows ? {} : { "content-encoding": "gzip", "content-length": "104857601" },
@@ -359,7 +443,6 @@ it.each(["release", "download"] as const)("releases %s HTTP errors", async (phas
   const guarded = guardedResponse(response);
   let releases;
   if (phase === "release") {
-    // A successful spawn with a nonzero exit (e.g. GLIBC mismatch) must still download.
     spawnSyncMock.mockReturnValue({ status: 1 });
     fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded);
     releases = [guarded.release];
@@ -370,3 +453,44 @@ it.each(["release", "download"] as const)("releases %s HTTP errors", async (phas
   expectReleased(releases);
   expect(cancel).toHaveBeenCalledOnce();
 });
+
+it.each(["release", "download"] as const)(
+  "closes the %s connection when cancelled during the TLS handshake",
+  async (phase) => {
+    const { fetchWithSsrFGuard } = await vi.importActual<
+      typeof import("../../infra/net/fetch-guard.js")
+    >("../../infra/net/fetch-guard.js");
+    const sockets = new Set<Socket>();
+    const server = createServer((socket) => {
+      sockets.add(socket.on("error", () => {}).resume());
+    });
+    onTestFinished(() => {
+      sockets.forEach((socket) => socket.destroy());
+      server.close();
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    if (phase === "download") {
+      fetchWithSsrFGuardMock.mockResolvedValueOnce(
+        guardedResponse(Response.json({ tag_name: "v10.3.0" })),
+      );
+    }
+    fetchWithSsrFGuardMock.mockImplementationOnce(
+      async (params: Parameters<typeof fetchWithSsrFGuard>[0]) =>
+        await fetchWithSsrFGuard({
+          ...params,
+          url: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
+          policy: { allowPrivateNetwork: true },
+        }),
+    );
+    const abort = new AbortController();
+    const install = ensureTool("fd", abort.signal);
+    await vi.waitFor(() => expect(sockets.size).toBe(1), { timeout: 10_000 });
+    abort.abort();
+    await expect(install).resolves.toBeUndefined();
+    const allConnectionsClosed = vi.fn();
+    server.close(allConnectionsClosed);
+    await vi.waitFor(() => expect(allConnectionsClosed).toHaveBeenCalledOnce());
+  },
+);

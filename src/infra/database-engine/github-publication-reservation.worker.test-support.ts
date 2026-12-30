@@ -11,7 +11,6 @@ import { SQLITE_WORKER_OPERATION_CLEANUP } from "../sqlite-worker-contract.js";
 
 const PUBLICATION_RETRY_BARRIER = "openclaw.test.publicationSourceRetry";
 
-/** Observe real failed acquisition and empty cleanup; never supply authority or a SQL result. */
 function observeRetries(backend: ReturnType<typeof createBackend>) {
   const shared: unknown = getEnvironmentData(PUBLICATION_RETRY_BARRIER);
   assert(shared instanceof SharedArrayBuffer);
@@ -37,7 +36,6 @@ function observeRetries(backend: ReturnType<typeof createBackend>) {
         busy = false;
         Atomics.store(barrier, 1, 1);
         Atomics.notify(barrier, 1);
-        // The host only changes in-memory policy while this worker owns no transaction.
         while (Atomics.load(barrier, 2) === 0) {
           Atomics.wait(barrier, 2, 0);
         }

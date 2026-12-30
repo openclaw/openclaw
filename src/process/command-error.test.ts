@@ -5,7 +5,6 @@ import type { SpawnResult } from "./exec-result.js";
 
 const failure: SpawnResult = createCommandResult({
   code: 124,
-  killed: true,
   termination: "timeout",
 });
 

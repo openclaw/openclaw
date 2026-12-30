@@ -1,28 +1,25 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isPathInside } from "../infra/path-guards.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { resolveActivePluginInstallRoots } from "./install-root-context.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
-import type {
-  InstalledPluginIndex,
-  InstalledPluginIndexRecord,
-} from "./installed-plugin-index-types.js";
+import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { safeRealpathSync } from "./path-safety.js";
-import type {
-  InspectionNativeEsmPolicy,
-  InspectionNativeEsmRetention,
-} from "./plugin-cache-artifacts.js";
-import { getPluginCache } from "./plugin-cache.js";
+import type { InspectionNativeEsmPolicy } from "./plugin-cache-artifacts.js";
+import {
+  assertPluginCacheCurrent,
+  getPluginCache,
+  getPluginCacheRetirementSignal,
+} from "./plugin-cache.js";
 import type { PluginCache } from "./plugin-cache.types.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 import { resolvePluginMetadataEnvFingerprint } from "./plugin-metadata-env.js";
+import type { AdmissionState } from "./plugin-native-admission-state.types.js";
 import type { PluginNativeCaptureRoot as NativeSnapshot } from "./plugin-native-root.types.js";
 import type {
-  PluginNativeArtifactFact,
-  PluginNativeNamespaceFact,
   PluginSourceAdmissionPublication,
   PluginSourceAdmissionReceipt,
 } from "./plugin-source-admission.types.js";
@@ -32,38 +29,13 @@ import {
   retainPluginNativeCapturePath,
 } from "./plugin-source-capture-directory.js";
 
-export type AdmissionState = {
-  readonly viewKey: string;
-  readonly captureStorage: PluginSourceCaptureStorage;
-  readonly publicationStateDir: string;
-  readonly artifactPreservingReadOnly: boolean;
-  createRoot(): NativeSnapshot;
-  preparedIndexes: WeakSet<InstalledPluginIndex>;
-  owners: Map<
-    string,
-    Pick<
-      InstalledPluginIndexRecord,
-      "pluginId" | "rootDir" | "installRecordHash" | "source" | "setupSource"
-    >
-  >;
-  managedRoots: Map<string, "retained-npm" | "installed">;
-  receipts: Map<string, PluginSourceAdmissionReceipt>;
-  receiptInventoryComplete: boolean;
-  files: Map<string, PluginNativeArtifactFact>;
-  namespaces: Map<string, PluginNativeNamespaceFact>;
-  pins: Map<string, () => void>;
-  roots: Set<NativeSnapshot>;
-  pending: Set<Promise<void>>;
-  publications: Map<string, { data: PluginSourceAdmissionPublication; run(): Promise<void> }>;
-  publishing: Set<string>;
-  borrowers: Set<object>;
-  inspectionNativeEsm?: InspectionNativeEsmRetention;
-};
-const admissions = new WeakMap<PluginCache, Map<string, AdmissionState>>();
-const admissionScopes = new WeakMap<PluginCache, Set<AdmissionState>>();
-export const snapshotOwners = new WeakMap<NativeSnapshot, Set<object>>();
+// Source and packaged loaders can evaluate this module separately while sharing
+// the same native root. Each lease must observe the same final owner.
+export const snapshotOwners = resolveGlobalSingleton(
+  Symbol.for("openclaw.pluginNativeSnapshotOwners"),
+  () => new WeakMap<NativeSnapshot, Set<object>>(),
+);
 
-/** Publication bounds reusable code to the installed entries and configured workspaces. */
 export function publishInspectionNativeEsmPolicy(
   cache: PluginCache,
   policy: InspectionNativeEsmPolicy,
@@ -72,7 +44,7 @@ export function publishInspectionNativeEsmPolicy(
     ...policy,
     viewKeys: new Set([resolveAdmissionViewKey(false), resolveAdmissionViewKey(true)]),
   });
-  for (const state of admissions.get(cache)?.values() ?? []) {
+  for (const state of cache.sourceAdmissions?.views.values() ?? []) {
     if (prepared.viewKeys.has(state.viewKey)) {
       state.inspectionNativeEsm ??= { ...prepared };
     }
@@ -85,7 +57,6 @@ export type PluginNativeAdmissionTransfer = {
   publications: PluginSourceAdmissionPublication[];
 };
 
-/** Adopt worker facts into the original admission view with independent root custody. */
 export function adoptPluginNativeAdmissions(
   state: AdmissionState,
   transfer: PluginNativeAdmissionTransfer,
@@ -115,15 +86,12 @@ export function adoptPluginNativeAdmissions(
   }
 }
 
-/** Return a detached receipt only when the live generation has new facts to publish. */
 export function updatePluginNativeAdmissionReceipt(
   state: AdmissionState,
   key: string,
   proposed: PluginSourceAdmissionReceipt,
 ): PluginSourceAdmissionReceipt | undefined {
   const replaced = state.receipts.get(key);
-  // A pending publication already owns a detached receipt. Otherwise preserve the
-  // clone-before-compare boundary, including normalization of caller-owned prototypes.
   if (
     replaced &&
     state.publications.get(key)?.data.receipt === replaced &&
@@ -140,7 +108,6 @@ export function updatePluginNativeAdmissionReceipt(
   return next;
 }
 
-/** A replaced receipt retires unreferenced file facts before pruning namespace maps. */
 function releaseReplacedNamespaces(
   state: AdmissionState,
   replaced: PluginSourceAdmissionReceipt | undefined,
@@ -183,26 +150,29 @@ export function retainNativePath(state: AdmissionState, filename: string): void 
 }
 
 export async function settlePluginNativeAdmissions(cache = getPluginCache()): Promise<void> {
-  for (const state of admissions.get(cache)?.values() ?? []) {
+  for (const state of cache.sourceAdmissions?.views.values() ?? []) {
     await settlePluginNativeAdmissionState(state);
   }
 }
 
 export async function settlePluginNativeAdmissionState(state: AdmissionState): Promise<void> {
   await Promise.all(state.pending);
-  // Explicit settlement also drains a newer receipt queued behind an earlier write.
   for (const key of state.publications.keys()) {
     startNativeAdmissionPublication(state, key);
   }
   await Promise.all(state.pending);
 }
 
-/** Publication intent belongs to admission custody, independently of source execution. */
 export function queuePluginNativeAdmissionPublication(
   state: AdmissionState,
   data: PluginSourceAdmissionPublication,
   publish: (publication: PluginSourceAdmissionPublication) => Promise<boolean>,
 ): void {
+  if (state.captureStorage.stateDir !== state.publicationStateDir) {
+    // The run owns these captures and may remove them independently of the index.
+    // Keep the live receipts, but never persist paths into another state directory.
+    return;
+  }
   const roots = [...state.roots].filter((root) => data.receipt.nativeNamespaces[root.directory]);
   const publication = {
     data,
@@ -237,52 +207,52 @@ export function startNativeAdmissionPublication(state: AdmissionState, key: stri
   state.pending.add(pending);
 }
 
-function bindAdmissionState(cache: PluginCache, state: AdmissionState): AdmissionState {
-  let scope = admissionScopes.get(cache);
-  if (!scope) {
-    scope = new Set();
-    admissionScopes.set(cache, scope);
-    const held = scope;
-    cache.sourceAdmissions = {
-      invalidate() {
-        // Existing generations keep their facts; the next admission starts a new snapshot.
-        admissions.delete(cache);
-      },
-      async dispose() {
-        for (const owned of held) {
-          await Promise.all(owned.pending);
-          owned.borrowers.delete(held);
-          if (owned.borrowers.size > 0) {
-            continue;
-          }
-          await owned.inspectionNativeEsm?.dispose?.();
-          await settlePluginNativeAdmissionState(owned);
-          for (const release of owned.pins.values()) {
-            release();
-          }
-          owned.pins.clear();
-          const released = [...owned.roots].filter((root) => {
-            const owners = snapshotOwners.get(root)!;
-            owners.delete(owned);
-            return owners.size === 0;
-          });
-          await Promise.all(released.map((root) => root.disposeAsync()));
-          owned.roots.clear();
+function createAdmissionScope() {
+  const held = new Set<AdmissionState>();
+  const views = new Map<string, AdmissionState>();
+  return {
+    held,
+    views,
+    invalidate() {
+      views.clear();
+    },
+    async dispose() {
+      // Retained readers settle before cache disposal starts. Once it starts,
+      // no new borrower may inherit a view whose last owner is releasing it.
+      views.clear();
+      for (const owned of held) {
+        await Promise.all(owned.pending);
+        owned.borrowers.delete(held);
+        if (owned.borrowers.size > 0) {
+          continue;
         }
-        held.clear();
-        admissions.delete(cache);
-        admissionScopes.delete(cache);
-      },
-    };
-  }
-  scope.add(state);
-  state.borrowers.add(scope);
-  let views = admissions.get(cache);
-  if (!views) {
-    views = new Map();
-    admissions.set(cache, views);
-  }
-  views.set(state.viewKey, state);
+        await owned.inspectionNativeEsm?.dispose?.();
+        await settlePluginNativeAdmissionState(owned);
+        for (const release of owned.pins.values()) {
+          release();
+        }
+        owned.pins.clear();
+        const released = [...owned.roots].filter((root) => {
+          const owners = snapshotOwners.get(root)!;
+          owners.delete(owned);
+          return owners.size === 0;
+        });
+        await Promise.all(released.map((root) => root.disposeAsync()));
+        owned.roots.clear();
+      }
+      held.clear();
+    },
+  };
+}
+
+function bindAdmissionState(cache: PluginCache, state: AdmissionState): AdmissionState {
+  assertPluginCacheCurrent(getPluginCacheRetirementSignal(cache));
+  // A cache can pass between source and packaged loaders. Its borrower and
+  // disposer must stay together even when those loaders have separate modules.
+  const scope = (cache.sourceAdmissions ??= createAdmissionScope());
+  scope.held.add(state);
+  state.borrowers.add(scope.held);
+  scope.views.set(state.viewKey, state);
   return state;
 }
 
@@ -295,12 +265,11 @@ export function nativeAdmissionStateFor(cache = getPluginCache()): AdmissionStat
     captureStorage,
     publicationStateDir,
   );
-  const state = admissions.get(cache)?.get(viewKey);
+  const state = cache.sourceAdmissions?.views.get(viewKey);
   return (
     state ??
     bindAdmissionState(cache, {
       viewKey,
-      // Deferred publication and disposal can run after the caller restores its environment.
       captureStorage,
       publicationStateDir,
       artifactPreservingReadOnly,
@@ -326,27 +295,24 @@ export function nativeAdmissionStateFor(cache = getPluginCache()): AdmissionStat
   );
 }
 
-/** Inspections in the same state view share payload custody, never registration authority. */
 export function inheritPluginNativeAdmissions(
   sourceCache: PluginCache,
   targetCache: PluginCache,
 ): void {
   if (sourceCache !== targetCache) {
-    targetCache.inspectionNativeEsmPolicy = sourceCache.inspectionNativeEsmPolicy;
     bindAdmissionState(targetCache, nativeAdmissionStateFor(sourceCache));
+    targetCache.inspectionNativeEsmPolicy = sourceCache.inspectionNativeEsmPolicy;
   }
 }
 
-/** Carry prepared receipts to workers without mutating the published metadata snapshot. */
 export function overlayPluginNativeAdmissions(
   index: InstalledPluginIndex,
   cache: PluginCache,
 ): InstalledPluginIndex {
-  const state = admissions.get(cache)?.get(resolveAdmissionViewKey());
+  const state = cache.sourceAdmissions?.views.get(resolveAdmissionViewKey());
   if (!state || state.receipts.size === 0) {
     return index;
   }
-  // A filtered registry can share a wider cache. Only materialize receipts for its roots.
   const receiptsByRoot = new Map<
     string,
     Record<string, PluginSourceAdmissionReceipt> | undefined
@@ -357,7 +323,6 @@ export function overlayPluginNativeAdmissions(
     return root;
   });
   for (const [key, receipt] of state.receipts) {
-    // The producer keeps the entry suffix opaque, including any further separators.
     const separator = key.indexOf("\0");
     if (separator < 0) {
       continue;
@@ -381,7 +346,6 @@ export function overlayPluginNativeAdmissions(
   };
 }
 
-/** Seed the existing cache generation once from its admitted installed-index payload. */
 export function preparePluginNativeAdmissions(
   index: InstalledPluginIndex,
   cache = getPluginCache(),
@@ -396,7 +360,6 @@ export function preparePluginNativeAdmissions(
     if (state.owners.has(root)) {
       continue;
     }
-    // Admission needs source and publication identity, not the inventory's catalogs or receipts.
     state.owners.set(root, {
       pluginId: record.pluginId,
       rootDir: record.rootDir,
@@ -433,7 +396,6 @@ export function preparePluginNativeAdmissions(
     for (const [key, receipt] of Object.entries(record.sourceAdmissions ?? {})) {
       state.receipts.set(key, receipt);
       for (const [id, namespace] of Object.entries(receipt.nativeNamespaces)) {
-        // Retain published membership until a native admission needs writable identities.
         state.namespaces.set(id, immutable ? { ...namespace } : structuredClone(namespace));
       }
       for (const [source, fact] of Object.entries(receipt.nativeArtifacts)) {

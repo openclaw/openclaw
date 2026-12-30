@@ -2,9 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, inject, it } from "vitest";
 import { startControlUiBenchGatewayServer } from "../../../scripts/lib/control-ui-bench-gateway-server.ts";
-// Prepare the file worker during collection, outside the suite setup deadline.
 import "../../../src/test-utils/prepare-compiled-subprocesses.ts";
-// Scenario probes use the action-timing owner's optional Window hook.
 import "../../../scripts/lib/control-ui-engine-action-timing.ts";
 import {
   filterInstalledDiscoverySkills,
@@ -46,14 +44,10 @@ const suite = createControlUiE2eSuite({
     return server;
   },
 });
-// First visits must not regain the removed request wave or eager Markdown reader.
 const readyWindowRequestLimits = {
-  // The two Customize sidebar assets can settle before page readiness on Linux.
   skills: 30,
-  // The three Settings sidebar assets can settle before page readiness on Linux.
   "skill-settings": 31,
   plugins: 56,
-  // Both lazy Settings sidebar assets can also finish before plugin readiness.
   "plugin-settings": 61,
 };
 type Route = keyof typeof readyWindowRequestLimits;
@@ -65,7 +59,6 @@ async function visit(page: Page, route: Route) {
   if (!scenario) {
     throw new Error(`Missing first-visit scenario for ${route}`);
   }
-  // The shared production E2E server owns build identity, as for ordinary mock callers.
   const {
     serverBuildId: _serverBuildId,
     serverVersion: _serverVersion,
@@ -101,7 +94,19 @@ async function visit(page: Page, route: Route) {
   await scenario.prepare(page, gateway);
   await settleInteractionNavigationPreloads(page);
   await page.waitForLoadState("networkidle");
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await using resourceTiming = await page.evaluateHandle(async () => {
+    await document.fonts.ready;
+    performance.setResourceTimingBufferSize(2048);
+    const sample = { overflowed: false };
+    performance.addEventListener(
+      "resourcetimingbufferfull",
+      () => {
+        sample.overflowed = true;
+      },
+      { once: true },
+    );
+    return sample;
+  });
   await frames(page);
   await resetControlUiPageObserver(page);
   const timing = await scenario.run(page, gateway);
@@ -113,6 +118,11 @@ async function visit(page: Page, route: Route) {
     throw new Error(`Missing browser-local readiness timing for ${route}`);
   }
   await finishControlUiPageObserver(page);
+  if ((await resourceTiming.jsonValue()).overflowed) {
+    throw new Error(
+      `Incomplete asset count for ${route}. The browser's resource timing buffer filled up.`,
+    );
+  }
   return readControlUiPageObserver(
     page,
     timing.visitStartedAtMs,
@@ -145,10 +155,12 @@ suite.define(() => {
           );
         }
         const readyAssets = observation.assets.filter((asset) => asset.completedByReady);
-        expect(readyAssets.length).toBeGreaterThan(0);
+        const limit = readyWindowRequestLimits[route];
+        const summary = `${route} loaded ${readyAssets.length} assets before the page was ready (limit ${limit})`;
+        expect(readyAssets.length, summary).toBeGreaterThan(0);
         expect
-          .soft(readyAssets.length, readyAssets.map((asset) => asset.name).join("\n"))
-          .toBeLessThanOrEqual(readyWindowRequestLimits[route]);
+          .soft(readyAssets.length, [summary, ...readyAssets.map((asset) => asset.name)].join("\n"))
+          .toBeLessThanOrEqual(limit);
 
         if (route === "skills" || route === "skill-settings") {
           expect(requested(reader)).toBe(false);

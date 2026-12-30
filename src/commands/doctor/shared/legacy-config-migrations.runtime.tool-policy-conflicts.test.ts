@@ -7,7 +7,6 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { validateConfigObjectWithPlugins } from "../../../config/validation.js";
 import { LEGACY_CONFIG_MIGRATIONS } from "./legacy-config-migrations.js";
 
-// Exercise the registered migration list so the test fails if the repair is never wired in.
 function runRegisteredMigrations(raw: unknown): { config: unknown; changes: string[] } {
   const next = structuredClone(raw) as Record<string, unknown>;
   const changes: string[] = [];

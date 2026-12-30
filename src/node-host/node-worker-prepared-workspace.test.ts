@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import { createServer } from "node:http";
+import http, { createServer } from "node:http";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  WebSocket,
+  WebSocketServer,
+} from "../../packages/gateway-client/src/websocket.test-support.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNodeWorkspaceTransferService } from "../gateway/worker-environments/node-workspace-transfer-service.js";
@@ -16,6 +21,7 @@ import {
   type WorkerWorkspaceManifest,
 } from "../gateway/worker-environments/workspace-manifest.js";
 import { workspaceProcessTestEntrypoints } from "../gateway/worker-environments/workspace-process-runtime.test-support.js";
+import { onInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
@@ -31,7 +37,10 @@ import type {
   NodeWorkerPreparedWorkspaceInput,
 } from "../worker/node-workspace-prepared-protocol.js";
 import { NODE_WORKSPACE_DRAIN_COMMAND } from "../worker/node-workspace-protocol.js";
-import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../worker/node-workspace-transfer-protocol.js";
+import {
+  NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+  type NodeWorkerWorkspaceTransferInput,
+} from "../worker/node-workspace-transfer-protocol.js";
 import { buildBundleFixture } from "./node-worker-bundle-installer.test-support.js";
 import { NodeWorkerPreparedWorkspaceStore } from "./node-worker-prepared-workspace-store.js";
 import { waitForNodeWorkerTerminal } from "./node-worker-supervisor.fixture.test-support.js";
@@ -77,7 +86,6 @@ async function fixture(setupWrites = false, setupPath = "source.txt") {
   );
   const workspaceDir = path.join(ownerRoot, "workspace");
   const homeDir = path.join(ownerRoot, "home");
-  // Match the private owner root created by project preparation, independent of host umask.
   await fsp.mkdir(ownerRoot, { recursive: true, mode: 0o700 });
   await Promise.all([
     fsp.mkdir(workspaceDir, { recursive: true, mode: 0o700 }),
@@ -116,7 +124,6 @@ async function fixture(setupWrites = false, setupPath = "source.txt") {
     path.join(manifests, `${sourceManifestRef.slice(7)}.json`),
     serializeWorkerWorkspaceManifest(manifest),
   );
-  // Setup output appears after the pristine source manifest, as in project preparation.
   await fsp.mkdir(path.join(workspaceDir, ".venv"));
   await fsp.writeFile(
     path.join(workspaceDir, ".venv", "absolute-path"),
@@ -132,7 +139,7 @@ async function fixture(setupWrites = false, setupPath = "source.txt") {
     serializeWorkerWorkspaceManifest(prepared.manifest),
   );
   const env = { ...process.env, HOME: root, OPENCLAW_STATE_DIR: path.join(root, "state") };
-  const options = { env, ephemeral: true };
+  const options = { env, ephemeral: true, gatewayProxyEnv: env };
   const runtime = new NodeWorkerWorkspaceRuntime(options);
   const registration = {
     action: "register" as const,
@@ -173,6 +180,20 @@ async function fixture(setupWrites = false, setupPath = "source.txt") {
     request,
     command,
     baseCommit,
+    async registerAndBind() {
+      await runtime.prepare(registration);
+      await runtime.prepare(binding);
+    },
+    readStoredWorkspace() {
+      return new NodeWorkerPreparedWorkspaceStore({ env }).find(binding.environmentId);
+    },
+    runTransfer(url: string, transfer: NodeWorkerWorkspaceTransferInput) {
+      return runtime.exec(
+        { ...command, argv: ["openclaw-internal-workspace-transfer"], transfer },
+        undefined,
+        { url },
+      );
+    },
   };
 }
 
@@ -267,9 +288,7 @@ describe("prepared node workspace ownership", () => {
             }),
         });
         expect(checkpoint).toBeUndefined();
-        expect(
-          await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId),
-        ).toMatchObject({ state: "available" });
+        expect(await f.readStoredWorkspace()).toMatchObject({ state: "available" });
         expect(await f.runtime.prepare(binding)).toMatchObject({ verifiedInitialState: true });
         await flushLogger();
         expect(await fsp.readFile(logFile, "utf8")).toContain(
@@ -328,7 +347,6 @@ describe("prepared node workspace ownership", () => {
     const first = await prepare();
     expect(first.result.code, first.result.stderr).toBe(0);
     expect(first.count).toBe(5);
-    // The preparation producer saves identity hashes before the snapshot is captured.
     await workspaceCommands.captureManifest({
       mode: "eligible",
       workspaceDir: f.workspaceDir,
@@ -414,7 +432,6 @@ describe("prepared node workspace ownership", () => {
                     if (uploads.size === 2) {
                       bothReceiving.resolve();
                     }
-                    // Registration must send both real uploads before either can finish.
                     await withinTest(bothReceiving.promise, signal);
                   }
                   return receiveUpload(request);
@@ -635,10 +652,7 @@ describe("prepared node workspace ownership", () => {
     await f.runtime.prepare(f.registration);
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "changed while ready\n");
     await expect(f.runtime.prepare(binding)).rejects.toThrow("does not match its manifest");
-    expect(
-      (await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId))
-        ?.state,
-    ).toBe("available");
+    expect((await f.readStoredWorkspace())?.state).toBe("available");
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "setup changed source\n");
     const bound = await f.runtime.prepare(binding);
     expect(bound).toMatchObject({ verifiedInitialState: true });
@@ -655,12 +669,87 @@ describe("prepared node workspace ownership", () => {
     );
   });
 
+  it("opens the prepared session upstream before worker connect-start", async () => {
+    const f = await fixture();
+    const gateway = http.createServer();
+    const wss = new WebSocketServer({ server: gateway });
+    const url = await listen(gateway);
+    const connected = once(wss, "connection");
+    const opened = createDeferred();
+    const unsubscribe = onInternalDiagnosticEvent((event) => {
+      if (
+        event.type === "log.record" &&
+        event.message === "Worker Gateway proxy phase" &&
+        event.attributes?.phase === "upstream-open"
+      ) {
+        opened.resolve();
+      }
+    });
+    setLoggerOverride({
+      level: "debug",
+      consoleLevel: "silent",
+      file: path.join(f.root, "upstream.log"),
+    });
+    const dial = vi.spyOn(http.globalAgent, "createConnection");
+    let supervisor: ReturnType<typeof createNodeWorkerSupervisor> | undefined;
+    try {
+      await f.runtime.prepare(f.registration);
+      await f.runtime.prepare(binding, undefined, { url });
+      expect(dial).toHaveBeenCalledTimes(1);
+      const [remote] = await connected;
+      await opened.promise;
+      expect(remote.readyState).toBe(WebSocket.OPEN);
+      const input = testWorkerLaunchInput(f.workspaceDir, "prepared-upstream", "wait");
+      input.gatewayNamespace = binding.gatewayNamespace;
+      input.sessionKey = binding.sessionKey;
+      Object.assign(input.descriptor.admission, {
+        environmentId: binding.environmentId,
+        sessionId: binding.sessionId,
+        ownerEpoch: binding.ownerEpoch,
+      });
+      const bundleRoot = path.join(f.root, "bundles");
+      const bundleDir = path.join(
+        bundleRoot,
+        binding.gatewayNamespace,
+        "bundles",
+        input.expectedBundleHash,
+      );
+      await fsp.mkdir(bundleDir, { recursive: true });
+      const source = TEST_WORKER_SOURCE.replace(
+        "const mode = descriptor.assignment.prompt;",
+        `
+        const mode = descriptor.assignment.prompt;
+        const { createRequire } = await import("node:module");
+        const { WebSocket } = createRequire(${JSON.stringify(import.meta.url)})("ws");
+        const client = new WebSocket("ws+unix:" + descriptor.connectionEndpoint.socketPath + ":/");
+        await new Promise((resolve, reject) => {
+          client.once("open", () => { client.send("fixture worker hello"); resolve(); });
+          client.once("error", reject);
+        });
+      `,
+      );
+      await fsp.writeFile(path.join(bundleDir, "worker.mjs"), source);
+      supervisor = createNodeWorkerSupervisor({ bundleRoot, env: f.env, workspace: f.runtime });
+      const hello = once(remote, "message");
+      await supervisor.launch(input, { kind: "websocket", url: url + "/__openclaw__/worker" });
+      expect(String((await hello)[0])).toBe("fixture worker hello");
+      expect(dial).toHaveBeenCalledTimes(1);
+    } finally {
+      await supervisor?.close();
+      f.runtime.gatewayUpstreams?.close();
+      unsubscribe();
+      await flushLogger();
+      setLoggerOverride(null);
+      wss.close();
+      await gateway[Symbol.asyncDispose]();
+    }
+  });
+
   it.each(["overlay", "checkpoint", "accepted"] as const)(
     "%s transfer preserves setup only for an initial project",
     async (mode) => {
       const f = await fixture(true);
-      await f.runtime.prepare(f.registration);
-      await f.runtime.prepare(binding);
+      await f.registerAndBind();
       const raw = await fsp.readFile(manifestPath(f.homeDir, f.registration.sourceManifestRef));
       const source = Buffer.from("prepared source\n");
       await using server = await serveManifest(
@@ -668,24 +757,16 @@ describe("prepared node workspace ownership", () => {
         new Map([[createHash("sha256").update(source).digest("hex"), source]]),
       );
       const { url, requests } = server;
-      const result = await f.runtime.exec(
-        {
-          ...f.command,
-          argv: ["openclaw-internal-workspace-transfer"],
-          transfer: {
-            direction: "download",
-            token: "checkpoint-revert",
-            manifestRef: f.registration.sourceManifestRef,
-            ...(mode === "checkpoint"
-              ? { checkpointBaseManifestRef: f.registration.sourceManifestRef }
-              : mode === "overlay"
-                ? { seedKey: "d".repeat(64) }
-                : {}),
-          },
-        },
-        undefined,
-        { url },
-      );
+      const result = await f.runTransfer(url, {
+        direction: "download",
+        token: "checkpoint-revert",
+        manifestRef: f.registration.sourceManifestRef,
+        ...(mode === "checkpoint"
+          ? { checkpointBaseManifestRef: f.registration.sourceManifestRef }
+          : mode === "overlay"
+            ? { seedKey: "d".repeat(64) }
+            : {}),
+      });
       expect(result.stdout.trim()).toBe(f.registration.sourceManifestRef);
       if (mode === "overlay") {
         expect(await fsp.readFile(path.join(f.workspaceDir, "setup-output.txt"), "utf8")).toBe(
@@ -706,21 +787,16 @@ describe("prepared node workspace ownership", () => {
       );
       expect(requests).toHaveLength(mode === "accepted" ? 2 : 1);
       expect(requests[0]).toMatch(/\/manifest$/);
-      expect(
-        (await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId))
-          ?.state,
-      ).toBe("bound");
+      expect((await f.readStoredWorkspace())?.state).toBe("bound");
     },
   );
 
   it("rejects checkpoint source publication when its staging parent changes", async () => {
     const f = await fixture(true, "tracked-dir/input.txt");
-    await f.runtime.prepare(f.registration);
-    await f.runtime.prepare(binding);
+    await f.registerAndBind();
     const raw = await fsp.readFile(manifestPath(f.homeDir, f.registration.sourceManifestRef));
     const outside = path.join(f.root, "outside");
     await fsp.mkdir(outside);
-    // Keep input.txt absent so exclusive creation can expose a redirected write.
     await fsp.writeFile(path.join(outside, "sentinel.txt"), "keep outside\n");
     const sourceRead = createDeferred();
     const releaseSource = createDeferred();
@@ -741,20 +817,12 @@ describe("prepared node workspace ownership", () => {
     });
     await using server = await serveManifest(raw);
     const { url } = server;
-    const transfer = f.runtime.exec(
-      {
-        ...f.command,
-        argv: ["openclaw-internal-workspace-transfer"],
-        transfer: {
-          direction: "download",
-          token: "checkpoint-parent-replacement",
-          manifestRef: f.registration.sourceManifestRef,
-          checkpointBaseManifestRef: f.registration.sourceManifestRef,
-        },
-      },
-      undefined,
-      { url },
-    );
+    const transfer = f.runTransfer(url, {
+      direction: "download",
+      token: "checkpoint-parent-replacement",
+      manifestRef: f.registration.sourceManifestRef,
+      checkpointBaseManifestRef: f.registration.sourceManifestRef,
+    });
     const settled = transfer.then(
       () => "fulfilled",
       () => "rejected",
@@ -812,9 +880,7 @@ describe("prepared node workspace ownership", () => {
     released.resolve();
     expect(await registrationResult).toBe(aborted ? "rejected" : "registered");
     expect(await bindingResult).toBe(aborted ? "rejected" : "bound");
-    const row = await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(
-      binding.environmentId,
-    );
+    const row = await f.readStoredWorkspace();
     if (aborted) {
       expect(row).toBeUndefined();
     } else {
@@ -824,8 +890,7 @@ describe("prepared node workspace ownership", () => {
 
   it("requires the bound host session key before launching a worker with prepared HOME", async () => {
     const f = await fixture();
-    await f.runtime.prepare(f.registration);
-    await f.runtime.prepare(binding);
+    await f.registerAndBind();
     const input = testWorkerLaunchInput(f.workspaceDir, "prepared-turn", "env");
     input.gatewayNamespace = binding.gatewayNamespace;
     input.descriptor.admission.environmentId = binding.environmentId;
@@ -911,12 +976,34 @@ describe("prepared node workspace ownership", () => {
     await expect(
       fsp.stat(path.join(f.root, "state", "node-host", binding.gatewayNamespace)),
     ).rejects.toMatchObject({ code: "ENOENT" });
-    await f.runtime.prepare(f.registration);
-    await f.runtime.prepare(binding);
+    await f.registerAndBind();
     await expect(f.runtime.exec({ ...f.command, preparationKey: "b".repeat(64) })).rejects.toThrow(
       "registration is missing or changed",
     );
   });
+
+  it.runIf(process.platform === "linux")(
+    "keeps prepared Node for local sessions and uses host Node for container commands",
+    async () => {
+      const f = await fixture();
+      await f.registerAndBind();
+      const bin = path.join(f.homeDir, ".local", "bin");
+      await fsp.mkdir(bin, { recursive: true });
+      await fsp.writeFile(path.join(bin, "node"), "#!/bin/sh\nprintf prepared\n", { mode: 0o700 });
+      const container = new NodeWorkerWorkspaceRuntime({ ...f.options, containerIsolation: true });
+      for (const nativeProcessOwner of [undefined, true] as const) {
+        const command = { ...f.command, nativeProcessOwner };
+        await expect(f.runtime.exec(command)).resolves.toMatchObject({
+          code: 0,
+          stdout: "prepared",
+        });
+        await expect(container.exec(command)).resolves.toMatchObject({
+          code: 0,
+          stdout: `${f.workspaceDir}\n${f.homeDir}`,
+        });
+      }
+    },
+  );
 
   it("keeps fixed paths and HOME through exact bind replay and restart, rejecting other owners", async () => {
     const f = await fixture();
@@ -932,9 +1019,7 @@ describe("prepared node workspace ownership", () => {
     const { verifiedInitialState: _verified, ...bound } = await f.runtime.prepare(binding);
     await expect(f.runtime.prepare(binding)).resolves.toEqual(bound);
     const restarted = new NodeWorkerWorkspaceRuntime(f.options);
-    expect(
-      await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId),
-    ).toMatchObject({
+    expect(await f.readStoredWorkspace()).toMatchObject({
       cache_key: cacheKey,
       preparation_key: preparationKey,
       workspace_dir: f.workspaceDir,
@@ -983,16 +1068,13 @@ describe("prepared node workspace ownership", () => {
     await fsp.rename(f.workspaceDir, outside);
     await fsp.symlink(outside, f.workspaceDir, "dir");
     await expect(f.runtime.prepare(f.registration)).rejects.toThrow("escaped");
-    expect(
-      await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId),
-    ).toBeUndefined();
+    expect(await f.readStoredWorkspace()).toBeUndefined();
     expect(await fsp.readFile(path.join(outside, "source.txt"), "utf8")).toBe("prepared source\n");
   });
 
   it("retains active bindings and leaves a permanent tombstone after retirement", async () => {
     const f = await fixture();
-    await f.runtime.prepare(f.registration);
-    await f.runtime.prepare(binding);
+    await f.registerAndBind();
     const retain = {
       version: 1 as const,
       gatewayNamespace: binding.gatewayNamespace,
@@ -1009,9 +1091,7 @@ describe("prepared node workspace ownership", () => {
     await expect(
       f.runtime.applyRetainSnapshot({ ...retain, sequence: 2 }, async () => []),
     ).resolves.toMatchObject({ deleted: 1 });
-    expect(
-      await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId),
-    ).toMatchObject({
+    expect(await f.readStoredWorkspace()).toMatchObject({
       state: "retired",
       cache_key: cacheKey,
       preparation_key: preparationKey,
@@ -1027,8 +1107,7 @@ describe("prepared node workspace ownership", () => {
 
   it("keeps retirement pending when its command aborts during filesystem verification", async () => {
     const f = await fixture();
-    await f.runtime.prepare(f.registration);
-    await f.runtime.prepare(binding);
+    await f.registerAndBind();
     const entered = createDeferred();
     const release = createDeferred();
     const controller = new AbortController();
@@ -1076,8 +1155,7 @@ describe("prepared node workspace ownership", () => {
 
   it("leaves an interrupted in-place mutation unusable after restart", async () => {
     const f = await fixture();
-    await f.runtime.prepare(f.registration);
-    await f.runtime.prepare(binding);
+    await f.registerAndBind();
     const store = new NodeWorkerPreparedWorkspaceStore({ env: f.env });
     const row = (await store.find(binding.environmentId))!;
     const mutation = await store.beginMutation(row);
@@ -1151,8 +1229,7 @@ describe("prepared node workspace ownership", () => {
       manifestPath(f.homeDir, prepared.manifestRef),
       serializeWorkerWorkspaceManifest(prepared.manifest),
     );
-    await f.runtime.prepare(f.registration);
-    await f.runtime.prepare(binding);
+    await f.registerAndBind();
     const incoming = await captureWorkspaceManifest({
       root: gatewayRoot,
       baseCommit: f.baseCommit,
@@ -1168,20 +1245,12 @@ describe("prepared node workspace ownership", () => {
       blobs,
     );
     const { url } = server;
-    const result = await f.runtime.exec(
-      {
-        ...f.command,
-        argv: ["openclaw-internal-workspace-transfer"],
-        transfer: {
-          direction: "download",
-          token: "initial-project-overlay",
-          manifestRef: incoming.manifestRef,
-          seedKey: "d".repeat(64),
-        },
-      },
-      undefined,
-      { url },
-    );
+    const result = await f.runTransfer(url, {
+      direction: "download",
+      token: "initial-project-overlay",
+      manifestRef: incoming.manifestRef,
+      seedKey: "d".repeat(64),
+    });
     expect(result.stdout.trim()).toBe(incoming.manifestRef);
     expect(await fsp.readFile(path.join(f.workspaceDir, "setup-output.txt"), "utf8")).toBe(
       "eligible setup output\n",
@@ -1225,8 +1294,7 @@ describe("prepared node workspace ownership", () => {
     "verifies the final prepared overlay without rereading unchanged content: %s",
     async (lateChange) => {
       const f = await fixture();
-      await f.runtime.prepare(f.registration);
-      await f.runtime.prepare(binding);
+      await f.registerAndBind();
       if (lateChange === "recreated ignored file") {
         await fsp.writeFile(path.join(f.workspaceDir, "late.txt"), "eligible original\n");
       }
@@ -1308,15 +1376,11 @@ describe("prepared node workspace ownership", () => {
           },
         );
       }
-      const transfer = f.runtime.exec(
-        {
-          ...f.command,
-          argv: ["openclaw-internal-workspace-transfer"],
-          transfer: { direction: "download", token: "test-transfer", manifestRef },
-        },
-        undefined,
-        { url },
-      );
+      const transfer = f.runTransfer(url, {
+        direction: "download",
+        token: "test-transfer",
+        manifestRef,
+      });
       if (lateChange === "apply failure" || lateChange === "publication failure") {
         await expect(transfer).rejects.toThrow("workspace-transfer-failed");
         await expect(transfer).rejects.toHaveProperty(
@@ -1328,9 +1392,10 @@ describe("prepared node workspace ownership", () => {
         expect(await fsp.readFile(path.join(f.workspaceDir, "source.txt"), "utf8")).toBe(
           "prepared source\n",
         );
-        expect(
-          await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId),
-        ).toMatchObject({ state: "bound", session_id: binding.sessionId });
+        expect(await f.readStoredWorkspace()).toMatchObject({
+          state: "bound",
+          session_id: binding.sessionId,
+        });
         const restarted = new NodeWorkerWorkspaceRuntime(f.options);
         expect((await restarted.exec(f.command)).code).toBe(0);
         expect((await fsp.readdir(f.ownerRoot)).toSorted()).toEqual(["home", "workspace"]);
@@ -1344,9 +1409,10 @@ describe("prepared node workspace ownership", () => {
         expect(await fsp.readFile(path.join(f.workspaceDir, "source.txt"), "utf8")).toBe(
           lateChange === "tracked edit" ? "late writer\n" : body.toString(),
         );
-        expect(
-          await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId),
-        ).toMatchObject({ state: "retiring", session_id: binding.sessionId });
+        expect(await f.readStoredWorkspace()).toMatchObject({
+          state: "retiring",
+          session_id: binding.sessionId,
+        });
         const restarted = new NodeWorkerWorkspaceRuntime(f.options);
         await expect(restarted.exec(f.command)).rejects.toThrow("does not own");
         return;
@@ -1364,9 +1430,10 @@ describe("prepared node workspace ownership", () => {
         `${f.workspaceDir}\n${f.homeDir}`,
       );
       expect(requests).toHaveLength(lateChange === "no delta" ? 1 : 2);
-      expect(
-        await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId),
-      ).toMatchObject({ state: "bound", session_id: binding.sessionId });
+      expect(await f.readStoredWorkspace()).toMatchObject({
+        state: "bound",
+        session_id: binding.sessionId,
+      });
       const acquired = await f.runtime.acquirePreparedWorkspace(f.request);
       expect(acquired?.workspaceDir).toBe(f.workspaceDir);
       acquired?.release();

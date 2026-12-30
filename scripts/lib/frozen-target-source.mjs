@@ -13,7 +13,6 @@ export function createFrozenTargetSource(root, sha) {
   }
   const deadline = Date.now() + 30_000;
   let remainingBytes = maxReadBytes;
-  // Ambient Git routing must not redirect a selected repository or its objects.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
   );
@@ -51,7 +50,6 @@ export function createFrozenTargetSource(root, sha) {
   }
   const readObject = (oid, type) => {
     const content = git("cat-file", type, oid);
-    // Hash the expected type too: typed cat-file can dereference a commit or tag.
     const actual = createHash("sha1")
       .update(`${type} ${content.length}\0`)
       .update(content)
@@ -61,7 +59,6 @@ export function createFrozenTargetSource(root, sha) {
     }
     return content;
   };
-  // Trees belong to this pinned reader; retain only entries verified within its read budget.
   const trees = new Map();
   const readTree = (oid) => {
     const cached = trees.get(oid);
@@ -78,7 +75,6 @@ export function createFrozenTargetSource(root, sha) {
       if (space <= offset || end <= space + 1 || end + 21 > content.length) {
         throw new Error("invalid selected source tree entry");
       }
-      // Match Git's uint16 mode parser and canon_mode, including old permission variants.
       let rawMode = 0;
       for (let index = offset; index < space; index++) {
         const digit = content[index] - 48;
@@ -103,7 +99,6 @@ export function createFrozenTargetSource(root, sha) {
       if (name.includes("/") || names.has(name) || name === "." || name === "..") {
         throw new Error("invalid selected source tree entry");
       }
-      // Keep the previous ls-tree output charge without rereading verified tree bytes.
       listingBytes += (type === "commit" ? 56 : 54) + end - space - 1;
       if (listingBytes > Math.min(maxObjectBytes, remainingBytes)) {
         throw new Error("unable to read selected source (ls-tree)");
@@ -225,9 +220,7 @@ if (process.argv[1]) {
   try {
     invokedAsMain =
       realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]);
-  } catch {
-    // Inline and stdin importers need not have a filesystem entrypoint.
-  }
+  } catch {}
 }
 
 if (invokedAsMain) {
@@ -248,7 +241,6 @@ if (invokedAsMain) {
         if (!needle) {
           throw new Error("missing selected source text");
         }
-        // Consume the bounded blob before matching; no early grep/SIGPIPE exit.
         present = source.readText(relativePath)?.includes(needle) ?? false;
         break;
       default:

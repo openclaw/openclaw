@@ -56,6 +56,26 @@ describe("Feishu read policy", () => {
     expectDenied({ account, chatId: "oc_other", ctx: currentContext });
   });
 
+  it.each(["group", "p2p"] as const)(
+    "preserves current and direct-operator %s reads with omitted group policy",
+    (chatType) => {
+      const account = createAccount({ groupPolicy: undefined });
+      expect(read({ account, chatId: "oc_current", chatType, ctx: currentContext })).toBe(
+        "oc_current",
+      );
+      expect(
+        read({
+          account,
+          chatId: "oc_other",
+          chatType,
+          ctx: { conversationReadOrigin: "direct-operator" },
+        }),
+      ).toBe("oc_other");
+      expectDenied({ account, chatId: "oc_other", chatType, ctx: currentContext });
+      expect(canEnumerateAllFeishuGroups(cfg, account)).toBe(false);
+    },
+  );
+
   it.each([
     [
       "untrusted delivery routing",

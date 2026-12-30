@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createPublicShareQr } from "./public-share-qr.ts";
 
 const url =
-  "https://team.openclaw.ai/chat/roboclaw/recognizable-halftone-lobster-619dfdde5f1b4f7fbe9c68ab72f812f8";
+  "https://example.test/chat/demo-bot/example-dashboard-sharing-preview-1a2b3c4d111142228333444455556666";
 afterEach(() => vi.restoreAllMocks());
 
 it("keeps function marks, centers and quiet zone exact while the surrounding cells carry the image", async () => {
@@ -55,13 +55,9 @@ it("keeps function marks, centers and quiet zone exact while the surrounding cel
       }
     }
   }
-  // Recover the artwork from eligible peripheral cells, not the overlaid QR bits.
-  // The rounded pincer has an upper notch and a centered wrist.
   expect(notch.filter(Boolean).length / notch.length).toBeLessThan(0.1);
   expect(wrist.filter(Boolean).length / wrist.length).toBeGreaterThan(0.9);
   expect(incorrect).toBe(0);
-  // The previous 0–64/192–255 periphery never crossed a QR bit's threshold,
-  // so its almost invisible artwork could pass a mere "pixels changed" test.
   expect(imageLed).toBeGreaterThan((image.width * image.height) / 5);
 });
 

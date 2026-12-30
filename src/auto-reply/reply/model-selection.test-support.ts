@@ -3,7 +3,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ThinkLevel } from "../thinking.shared.js";
 import type { createModelSelectionState } from "./model-selection.js";
 
-/** Supplies selected-model facts to tests outside the model-selection owner. */
 export function createModelSelectionStateFixture(params: {
   agentCfg: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]> | undefined;
   provider: string;

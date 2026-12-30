@@ -3,7 +3,6 @@ import { generateUUID } from "../lib/uuid.ts";
 import { buildWidgetInputShell, parseWidgetInputDocument } from "../lib/widget-input-document.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../lib/widget-theme.ts";
 
-/** The preview frame has no document authority, private port, or interactive messages. */
 export function createCanvasWidgetInput(options: {
   currentFrame: () => HTMLIFrameElement | undefined;
   activeHtml: () => string | undefined;
@@ -56,7 +55,6 @@ export function createCanvasWidgetInput(options: {
       Number.isFinite(event.data.height) &&
       event.data.height > 0
     ) {
-      // Incomplete markup can briefly shrink before the next input arrives.
       options.onHeight(Math.min(8000, Math.max(48, Math.trunc(event.data.height))));
     }
   }

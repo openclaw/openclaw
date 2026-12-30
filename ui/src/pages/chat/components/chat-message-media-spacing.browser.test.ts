@@ -129,7 +129,6 @@ it.each(viewports)(
     draw(content, true);
     await expectReadyRhythm(container, 11);
     const images = all<HTMLImageElement>(container, "img.chat-message-image");
-    // The last lazy image can be below Chromium's loading margin.
     for (const element of images) {
       element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
       await element.decode();

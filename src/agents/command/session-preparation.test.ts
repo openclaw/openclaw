@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildSourceConversationContext, buildGroupIntro } from "../../auto-reply/reply/groups.js";
@@ -36,7 +37,8 @@ vi.mock("../subagents/registry/subagent-registry-read.js", () => ({
 vi.mock("../../sessions/session-state-events.js", () => ({
   recordSessionHumanDirectMessage: vi.fn(),
 }));
-vi.mock("../../skills/discovery/agent-filter.js", () => ({
+vi.mock("../../skills/discovery/agent-filter.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../skills/discovery/agent-filter.js")>()),
   resolveEffectiveAgentSkillFilter: () => undefined,
 }));
 // mock-isolation: Session-preparation tests own their skill snapshot and exec eligibility without host storage.
@@ -51,7 +53,7 @@ vi.mock("./runtime-loaders.js", () => ({
 }));
 
 const { skillSnapshot } = vi.hoisted(() => ({
-  skillSnapshot: vi.fn(() => ({
+  skillSnapshot: vi.fn<(params: never) => unknown>(() => ({
     snapshot: undefined as SessionEntry["skillsSnapshot"],
     shouldRefresh: false,
   })),
@@ -240,7 +242,6 @@ it.each([
     let releaseWait: (() => void) | undefined;
     try {
       if (intake === "private") {
-        // Gateway admission registers private completion intake hidden before the command runs.
         claimAgentRunContext(preparedRunId, {
           sessionKey,
           agentId: "main",
@@ -435,7 +436,6 @@ const telegramConversation: SessionEntry = {
 it.each([
   { deliver: true, replyAccountId: "rich", markup: "markdown_telegram_rich" },
   { deliver: true, replyAccountId: "plain", markup: "markdown" },
-  // A private completion keeps the stored conversation's format, like the session's own turns.
   { deliver: false, replyAccountId: undefined, markup: "markdown_telegram_rich" },
 ])("uses the delivering account's format once ($deliver, $replyAccountId)", async (testCase) => {
   registerTelegramFormatPlugin();
@@ -485,7 +485,6 @@ it("describes the session's conversation on internal-channel peer turns", async 
     inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
     runContext: { messageChannel: "telegram", currentChannelId: "1222", accountId: "rich" },
   });
-  // sessions_send runs on the internal channel; its prompt still names the stored chat.
   const peer = await turn({
     channel: "webchat",
     inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
@@ -493,4 +492,64 @@ it("describes the session's conversation on internal-channel peer turns", async 
 
   expect(delivering).toContain("### Delivery Format");
   expect(peer).toBe(delivering);
+});
+
+it("keeps the chat's switched-off skills when an agent turn prepares the session", async () => {
+  const actual = await vi.importActual<typeof import("../../skills/runtime/session-snapshot.js")>(
+    "../../skills/runtime/session-snapshot.js",
+  );
+  skillSnapshot.mockImplementation(actual.resolveReusableWorkspaceSkillSnapshot);
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    for (const name of ["team-notes", "release-notes"]) {
+      const dir = path.join(state.workspaceDir, "skills", name);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, "SKILL.md"),
+        `---\nname: ${name}\ndescription: ${name} instructions\n---\nUse ${name}.\n`,
+      );
+    }
+    const cfg = { agents: { defaults: { workspace: state.workspaceDir } } };
+    const sessionKey = "agent:main:chat-b";
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      storePath: path.join(state.sessionsDir(), "sessions.json"),
+    };
+    const skillOverrides = { "team-notes": false };
+    const { snapshot } = await actual.resolveReusableWorkspaceSkillSnapshot({
+      workspaceDir: state.workspaceDir,
+      config: cfg,
+      agentId: "main",
+      skillOverrides,
+      watch: false,
+    });
+    const names = (saved?: SessionEntry["skillsSnapshot"]) =>
+      saved?.skills.map((skill) => skill.name).filter((name) => name.endsWith("-notes"));
+    expect(names(snapshot)).toEqual(["release-notes"]);
+    const initial = (await replaceSessionEntry(scope, {
+      sessionId: "chat-b-session",
+      updatedAt: 1,
+      toolOverrides: { skills: skillOverrides },
+      skillsSnapshot: snapshot,
+    }))!;
+
+    const prepared = await prepare({
+      cfg,
+      opts: { message: "report back" },
+      sessionEntry: initial,
+      sessionStore: { [sessionKey]: initial },
+      sessionKey,
+      sessionId: initial.sessionId,
+      storePath: scope.storePath,
+      executionWorkspaceDir: state.workspaceDir,
+      isSubagentLaneTurn: true,
+      suppressVisibleSessionEffects: false,
+    });
+
+    const saved = loadSessionEntry({ ...scope, readConsistency: "latest" });
+    for (const entry of [prepared.sessionEntry, saved]) {
+      expect(names(entry?.skillsSnapshot)).toEqual(["release-notes"]);
+      expect(entry?.skillsSnapshot?.prompt).not.toContain("team-notes");
+    }
+  });
 });

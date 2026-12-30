@@ -9,8 +9,10 @@ import { resolveSessionForRun } from "../server-session-key.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
-import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
-import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
+import {
+  prepareSessionMutationFacts,
+  SessionMutationFactsUnavailableError,
+} from "../session-sharing-preparation.js";
 import {
   authorizeIncognitoSessionTarget,
   createSessionListEntryFilter,
@@ -32,7 +34,6 @@ export type ArtifactSessionAccess = {
   retain: (release: () => void) => void;
 };
 
-/** RPCs and HTTP readers release their facts unless a download grant adopts them. */
 export function createArtifactSessionAccess(params: Omit<ArtifactSessionAccess, "retain">) {
   const releases = new Set<() => void>();
   return {
@@ -134,11 +135,13 @@ export async function prepareArtifactSessionResolution(
       if (!resolved) {
         return undefined;
       }
-      const facts = await prepareSessionSharingRead({
+      const facts = await prepareSessionMutationFacts({
         cfg,
         sessionKey: resolved.sessionKey,
         agentId: resolved.agentId,
         preserveQualifiedAddress: !query.sessionKey,
+        allowMissing: true,
+        sessionAccessOnly: true,
       });
       access.retain(facts.release);
       const initialTarget = facts.readCurrent(cfg).target;

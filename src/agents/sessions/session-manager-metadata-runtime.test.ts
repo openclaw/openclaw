@@ -133,7 +133,6 @@ it("publishes durable metadata without host SQLite and preserves it after its wo
       );
       const worker = requests.mock.contexts[opening];
       assert(worker instanceof Worker, "Metadata did not open its database in a worker");
-      // Terminate the native owner without checkpoint/close, preserving the committed WAL.
       await worker.terminate();
       const reopened = await open();
       const expected = [...initial, { id: custom, type: "custom", ...metadata }];

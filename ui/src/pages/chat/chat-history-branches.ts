@@ -4,9 +4,44 @@ import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import {
+  resolveUiConversationIdentity,
+  resolveUiDefaultAgentId,
+} from "../../lib/sessions/session-key.ts";
 import { chatHistoryRequests, type ChatBranchesQueryState } from "./chat-history-state.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import {
+  resolveChatSnapshotScopeKey,
+  resolveChatSnapshotSourceId,
+} from "./session-snapshot-key.ts";
+
+export function chatBranchConversationIdentity(state: ChatState, sessionKey = state.sessionKey) {
+  const identity = resolveUiConversationIdentity(state, sessionKey);
+  // Bare keys omit a canonical agent; bind their advertised default owner so
+  // same-epoch changes retire reads and presentation, independent of the picker.
+  return {
+    ...identity,
+    agentId: identity.agentId ?? resolveUiDefaultAgentId(state),
+  };
+}
+
+function branchDataScope(state: ChatState): string | undefined {
+  if (!state.client) {
+    return undefined;
+  }
+  // Share account provenance with snapshots, but keep per-sender global and
+  // main conversations distinct through their canonical live identity.
+  return JSON.stringify([
+    resolveChatSnapshotSourceId(state),
+    resolveChatSnapshotScopeKey(state),
+    chatBranchConversationIdentity(state),
+  ]);
+}
+
+export function chatBranchesScopeKey(state: ChatState): string | undefined {
+  const dataScope = branchDataScope(state);
+  return dataScope && JSON.stringify([state.connectionEpoch, dataScope]);
+}
 
 const pendingBranchLoads = new WeakMap<
   ChatState,
@@ -16,7 +51,6 @@ const pendingBranchLoads = new WeakMap<
 export function retireChatBranchRequests(state: ChatState): void {
   const requests = chatHistoryRequests(state);
   requests.branchVersion += 1;
-  // Parking cancels work, but a settled receipt remains valid for the same scope.
   if (requests.branchQuery?.query.status === "loading") {
     requests.branchQuery = undefined;
   }
@@ -26,30 +60,57 @@ export function retireChatBranchRequests(state: ChatState): void {
 export function invalidateChatBranches(state: ChatState): void {
   retireChatBranchRequests(state);
   chatHistoryRequests(state).branchQuery = undefined;
-  // Keep the displayed menu while the next history refresh reconciles saved tips.
-  state.chatBranchesConnectionEpoch = null;
 }
 
-/** Branches for the current pane; equivalence covers alias-canonicalization windows. */
-export function displayedChatSessionBranches(
-  state: Pick<ChatState, "chatBranches" | "chatBranchesSessionKey" | "sessionKey">,
-): SessionBranch[] {
-  return areUiSessionKeysEquivalent(state.chatBranchesSessionKey, state.sessionKey)
+export function displayedChatSessionBranches(state: ChatState): SessionBranch[] {
+  return state.client && chatHistoryRequests(state).branchDataScope === branchDataScope(state)
     ? (state.chatBranches ?? [])
     : [];
 }
 
-/** Read through the native request receipt; retained rows alone do not prove a successful query. */
 export function getChatBranchesQueryState(state: ChatState): ChatBranchesQueryState {
   const receipt = chatHistoryRequests(state).branchQuery;
-  return receipt?.isCurrent() ? receipt.query : { status: "idle" };
+  return receipt && receipt.scopeKey === chatBranchesScopeKey(state)
+    ? receipt.query
+    : { status: "idle" };
 }
 
 export function canLoadChatBranches(state: ChatState): boolean {
   return Boolean(state.sessions?.listBranches && state.client && state.connected);
 }
 
-export async function loadChatBranches(state: ChatState): Promise<void> {
+export function loadChatBranches(
+  state: ChatState,
+  options: { retry?: boolean } = {},
+): Promise<void> {
+  const requests = chatHistoryRequests(state);
+  const scopeKey = chatBranchesScopeKey(state);
+  if (scopeKey) {
+    requests.branchInterest = scopeKey;
+  }
+  return requestChatBranches(state, !options.retry);
+}
+
+export function refreshChatBranches(
+  state: ChatState,
+  options: { ifStale?: boolean } = {},
+): Promise<void> {
+  // Hidden-pane retirement and invalidation keep interest, but a new connection
+  // or conversation must earn its own demand before enumerating the full tree.
+  const scopeKey = chatBranchesScopeKey(state);
+  if (!scopeKey || chatHistoryRequests(state).branchInterest !== scopeKey) {
+    return Promise.resolve();
+  }
+  return requestChatBranches(state, options.ifStale);
+}
+
+async function requestChatBranches(state: ChatState, reuseSettled = false): Promise<void> {
+  // Reopening and passive hydration share a settled receipt. Mutations and
+  // explicit Retry own re-enumeration, including retrying errors.
+  const query = getChatBranchesQueryState(state);
+  if (reuseSettled && (query.status === "ready" || query.status === "error")) {
+    return;
+  }
   const { sessions, client, sessionKey, connectionEpoch } = state;
   const listBranches = sessions?.listBranches;
   if (!listBranches || !canLoadChatBranches(state)) {
@@ -60,15 +121,17 @@ export async function loadChatBranches(state: ChatState): Promise<void> {
     return pending.promise;
   }
   const requests = chatHistoryRequests(state);
+  const scopeKey = chatBranchesScopeKey(state)!;
   const version = ++requests.branchVersion;
   const agentParams = scopedAgentParamsForSession(state, sessionKey);
   const isScopeCurrent = () =>
     state.client === client &&
     state.connected &&
     state.connectionEpoch === connectionEpoch &&
+    chatBranchesScopeKey(state) === scopeKey &&
     visibleSessionMatches(state, sessionKey, agentParams.agentId);
   const isCurrent = () => requests.branchVersion === version && isScopeCurrent();
-  requests.branchQuery = { isCurrent, query: { status: "loading" } };
+  requests.branchQuery = { scopeKey, query: { status: "loading" } };
   const promise = (async () => {
     try {
       const branches = await listBranches.call(sessions, sessionKey, agentParams);
@@ -76,15 +139,15 @@ export async function loadChatBranches(state: ChatState): Promise<void> {
         if (JSON.stringify(state.chatBranches ?? []) !== JSON.stringify(branches)) {
           state.chatBranches = branches;
         }
-        state.chatBranchesSessionKey = sessionKey;
-        state.chatBranchesConnectionEpoch = connectionEpoch;
-        requests.branchQuery = { isCurrent: isScopeCurrent, query: { status: "ready" } };
+        // Retained rows survive a transient disconnect without retaining the old
+        // client. Account/agent replacement cannot display another scope's rows.
+        requests.branchDataScope = branchDataScope(state);
+        requests.branchQuery = { scopeKey, query: { status: "ready" } };
       }
     } catch (error) {
-      // Leave the success receipt unset so the next history load retries transient failures.
       if (isCurrent()) {
         requests.branchQuery = {
-          isCurrent: isScopeCurrent,
+          scopeKey,
           query: { status: "error", message: formatUiError(error) },
         };
       }
@@ -95,10 +158,7 @@ export async function loadChatBranches(state: ChatState): Promise<void> {
     }
   });
   pendingBranchLoads.set(state, {
-    matches: () =>
-      isCurrent() &&
-      state.sessionKey === sessionKey &&
-      scopedAgentParamsForSession(state, sessionKey).agentId === agentParams.agentId,
+    matches: isCurrent,
     promise,
   });
   return promise;

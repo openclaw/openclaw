@@ -2,7 +2,7 @@ import { action, createOptimistic, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import "../../../components/tooltip.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { downloadBlobFile, downloadHref } from "../../../lib/download.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
@@ -11,7 +11,7 @@ import type { FileReaderDownload } from "./chat-sidebar-content-types.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
-registerFilePreviewEnglish();
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 export function FileDownloadButton(props: {
   scopeKey: string;
@@ -41,8 +41,6 @@ export function FileDownloadButton(props: {
     const controller = new AbortController();
     const scopeKey = props.scopeKey;
     request = controller;
-    // A windowed row must survive until save/error handling finishes. Retiring
-    // its real owner still aborts and releases even when an RPC never settles.
     const releaseOwner = props.onDownloadStart?.();
     let released = false;
     const release = () => {
@@ -73,7 +71,6 @@ export function FileDownloadButton(props: {
             downloadBlobFile(file.filename, file.blob);
             return;
           }
-          // The browser owns the byte stream and save progress, not a JavaScript Blob.
           downloadHref(file.url, file.filename);
         }
       } catch (error) {
@@ -82,7 +79,6 @@ export function FileDownloadButton(props: {
         release();
       }
     })();
-    // Download callbacks may select their file. Let that owner update land first.
     await Promise.resolve();
     if (current()) {
       await presentDownload(completion).catch(failed);

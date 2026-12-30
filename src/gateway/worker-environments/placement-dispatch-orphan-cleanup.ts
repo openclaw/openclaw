@@ -21,20 +21,16 @@ import {
 
 type UnavailableTarget = WorkerPlacementWorkspaceUnavailableError["target"];
 
-/** Shared by the retry queue and unresolved set; notification scans reuse the record. */
 type PendingWorkspaceLookup = {
   placement: WorkerSessionPlacementIdentity;
   target: UnavailableTarget | undefined;
-  /** Publications during resolution leave the item eligible for the next sweep. */
   dirty: boolean;
 };
 
-/** One startup pass of orphan-ref cleanup: workspace roots resolved once, completed roots remembered. */
 export type PendingWorkspaceResultOrphanCleanup = {
   placements: PendingWorkspaceLookup[];
   initialDiscoveryPending: boolean;
   unresolved: Set<PendingWorkspaceLookup>;
-  /** sessionId → workspace root, or null when the placement has no local root to clean. */
   rootsBySession: Map<string, string | null>;
   completedRoots: Set<string>;
 };
@@ -77,8 +73,6 @@ export function subscribeWorkspaceResultOrphanChanges(
     }
     const scope =
       "sessionKey" in change ? change : typeof change.scope === "object" ? change.scope : {};
-    // A resolving item has not captured its physical store/canonical key yet.
-    // Keyed publications carry the logical agent, which may share another agent's store.
     wake(
       pass,
       (target) =>
@@ -90,11 +84,9 @@ export function subscribeWorkspaceResultOrphanChanges(
   });
   const stopWorktrees = worktreeRegistryPublication.subscribeFacts((change) => {
     const pass = getPass();
-    // A bare settlement may be a rollback; committed/unknown facts precede it.
     if (!pass?.unresolved.size || (change.kind !== "committed" && change.kind !== "unknown")) {
       return;
     }
-    // Lease-only receipts cannot restore a workspace; reject them before scanning lookups.
     if (change.kind === "committed") {
       let hasWorktree = false;
       change.receipt.facts.forEach((_fact, key) => {
@@ -146,8 +138,6 @@ export async function cleanupPendingWorkspaceResultOrphans(
   }
   const { placements } = deps;
   const { completedRoots, rootsBySession } = pass;
-  // Discover the startup set once, then rotate failed lookups instead of rescanning
-  // every unavailable workspace each minute. Snapshot the budget before requeueing.
   const attempts = pass.initialDiscoveryPending
     ? pass.placements.length
     : Math.min(pass.placements.length, 8);
@@ -173,7 +163,6 @@ export async function cleanupPendingWorkspaceResultOrphans(
   pass.initialDiscoveryPending = false;
   let complete = pass.unresolved.size === 0;
   const workspaceSessions = new Map<string, string[]>();
-  // Admission includes previously resolved siblings, even if only one root was found this sweep.
   for (const [sessionId, root] of rootsBySession) {
     if (root === null) {
       continue;
@@ -182,8 +171,6 @@ export async function cleanupPendingWorkspaceResultOrphans(
     sessionIds.push(sessionId);
     workspaceSessions.set(root, sessionIds);
   }
-  // The existing minute sweep owns continuation; orphan refs carry no live authority.
-  // Keep serial session admission and bound cold-start work independently of history size.
   let remaining = 8;
   for (const [root, sessionIds] of workspaceSessions) {
     if (completedRoots.has(root)) {
@@ -236,7 +223,6 @@ export async function cleanupPendingWorkspaceResultOrphans(
       );
       complete = admitted && !deferred && complete;
     } catch {
-      // Cleanup refs are independently retryable after the next restart.
       completedRoots.add(root);
     } finally {
       idleAdmission.release();

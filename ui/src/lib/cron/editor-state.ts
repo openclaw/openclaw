@@ -61,6 +61,7 @@ export const DEFAULT_CRON_FORM: CronFormState = {
   failureAlertAccountId: "",
   failureAlertThreadId: undefined,
   timeoutSeconds: "",
+  tokenBudget: "",
 };
 
 export function createInitialCronState<Row = CronJob>(
@@ -69,6 +70,7 @@ export function createInitialCronState<Row = CronJob>(
   return {
     ...createCronReadState<Row>(snapshot),
     cronStatus: null,
+    cronStatusError: null,
     cronMutations: new Map(),
     cronActionFeedback: new Map(),
     cronError: null,
@@ -77,6 +79,7 @@ export function createInitialCronState<Row = CronJob>(
     cronScopedNextWakeAtMs: null,
     cronNotice: null,
     cronForm: { ...DEFAULT_CRON_FORM },
+    cronFormEdited: false,
     cronCreateOpen: false,
     cronFieldErrors: {},
     cronCloningJob: null,
@@ -85,7 +88,6 @@ export function createInitialCronState<Row = CronJob>(
     cronRunsLoadingMore: false,
     cronRuns: [],
     cronRunsHasMore: false,
-    cronRunsScriptOffer: null,
     cronRunsNextOffset: null,
     cronRunsLimit: 50,
     cronRunsScope: "all",

@@ -164,7 +164,6 @@ describe("bounded inbound workspace transfer", () => {
       const renamed = createDeferred();
       const { completed, state, runTask } = pendingTransfer(transferState === "active");
       interceptStat(temporaryManifest, () => {
-        // Rsync publishes a listed temporary file before the quota walker stats it.
         fsSync.renameSync(temporaryManifest, finalManifest);
         renamed.resolve();
       });

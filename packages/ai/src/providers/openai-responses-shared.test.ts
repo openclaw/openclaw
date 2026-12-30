@@ -91,6 +91,7 @@ function startLifecycle(
     buildParams: () => replayRequest([]),
     ...params,
     createClient: () => ({
+      baseURL: nativeOpenAIModel.baseUrl,
       responses: {
         create: (request, options) => {
           requests.push(structuredClone(request));
@@ -437,6 +438,27 @@ describe("convertResponsesMessages", () => {
     expect(new Set(ids).size).toBe(3);
     const retired = { role: "user" as const, content: "Earlier turn", timestamp: 1 };
     expect(replayMessages([retired, ...messages]).slice(1)).toEqual(input);
+  });
+
+  it("does not replay the display-only parent tool call link", () => {
+    const input = replayMessages([
+      assistant(
+        [
+          {
+            type: "toolCall",
+            id: "call_child|fc_child",
+            name: "probe",
+            arguments: {},
+            parentToolCallId: "call_script",
+          },
+        ],
+        { stopReason: "toolUse", timestamp: 2 },
+      ),
+      makeTextToolResult("call_child|fc_child", "probe", "ok", false, 3),
+    ]);
+
+    expect(input).toContainEqual(expect.objectContaining({ type: "function_call", name: "probe" }));
+    expect(JSON.stringify(input)).not.toMatch(/parentToolCallId|call_script/u);
   });
 
   it("keeps the early turn identity when a response ID arrives later", () => {
@@ -1073,7 +1095,6 @@ describe("processResponsesStream", () => {
         ],
         {
           observe(event) {
-            // The runner normalizes aliases on the shared partial before completion.
             if ("partial" in event && event.partial) {
               for (const block of event.partial.content) {
                 if (block.type === "toolCall" && block.name === "tool_call") {

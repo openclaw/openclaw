@@ -8,7 +8,10 @@ import {
   listSessionChildEntriesReadOnly,
   loadSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import { requestActiveCronJobCancellation } from "../../cron/active-jobs.js";
+import {
+  requestActiveCronJobCancellation,
+  requestActiveCronJobCancellationsFor,
+} from "../../cron/active-jobs.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -28,9 +31,6 @@ import {
   withCommandPlugin,
 } from "./commands-plugin.scheduled-turns.test-support.js";
 
-// Every test doubles as a no-fallback guard: no scheduled occurrence may reach an ordinary
-// session prompt or the embedded model runner. Model choice is stubbed only for the child
-// lineage case, whose isolated state has no provider catalog; it is not the behavior under test.
 const guards = vi.hoisted(() => ({ embeddedRuns: 0, stubModelChoice: false }));
 vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/embedded-agent.js")>()),
@@ -91,7 +91,6 @@ describe("requester-admitted scheduled commands", () => {
       let accepted: { jobId: string } | undefined;
       let schedulingError: unknown;
       fixture.handler.mockImplementation(async (ctx) => {
-        // Scheduling stays outside the native helpers, which keep their optional list.
         const native = expectDefined(ctx.runtimeContext?.subagents, "native helpers");
         expect(Object.keys(native).toSorted()).toEqual(["collect", "list", "spawn"]);
         await expect(expectDefined(native.list, "native child list")()).resolves.toEqual([]);
@@ -176,7 +175,6 @@ describe("requester-admitted scheduled commands", () => {
     const original = agentTools.createOpenClawCodingToolsInternalAsync;
     const required = new Set(["automations", "sessions_spawn", "agents_wait"]);
     let refused: string | undefined;
-    // A listed tool this turn refuses must not become authority stored for later runs.
     using _ = vi
       .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
       .mockImplementation(async (...args) => {
@@ -199,6 +197,37 @@ describe("requester-admitted scheduled commands", () => {
       const toolsAllow = payload.kind === "agentTurn" ? payload.toolsAllow : undefined;
       expect(toolsAllow).toContain("automations");
       expect(toolsAllow).not.toContain(expectDefined(refused, "a refused listed tool"));
+    });
+  });
+  it.each([
+    ["grants automations only after admission", true],
+    ["still excludes automations after admission", false],
+  ])("refreshes the tool list when admission %s", async (_label, admitted) => {
+    const original = agentTools.createOpenClawCodingToolsInternalAsync;
+    let builds = 0;
+    using _ = vi
+      .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+      .mockImplementation(async (...args) => {
+        builds += 1;
+        const surface = await original(...args);
+        return builds === 1 || !admitted
+          ? surface.filter((tool) => tool.name !== "automations")
+          : surface;
+      });
+    await withCommandPlugin(async (fixture) => {
+      fixture.handler.mockImplementation(async (ctx) => {
+        const schedules = ctx.runtimeContext?.scheduledTurns;
+        if (!admitted) {
+          return { text: String(schedules !== undefined) };
+        }
+        await expectDefined(schedules, "schedule capability").schedule(scheduleRequest());
+        return { text: "scheduled" };
+      });
+      expect((await commandInvocation(fixture).run())?.reply?.text).toBe(
+        admitted ? "scheduled" : "false",
+      );
+      expect(await fixture.readJobs()).toHaveLength(admitted ? 1 : 0);
+      expect(builds).toBeGreaterThan(1);
     });
   });
   it("does not expose schedules to ordinary commands", async () => {
@@ -251,7 +280,6 @@ describe("requester-admitted scheduled commands", () => {
         const schedules = expectDefined(ctx.runtimeContext?.scheduledTurns, "schedule capability");
         const request = scheduleRequest();
         await expect(schedules.schedule(request)).rejects.toThrow(/not accepted|denied|blocked/i);
-        // The failed request is not pinned to its rejection; the retry reaches the scheduler.
         const retried = await schedules.schedule(request);
         expect(await schedules.schedule(request)).toEqual(retried);
         for (const requestId of ["second", "third", "fourth"]) {
@@ -297,7 +325,6 @@ describe("native scheduled command execution", () => {
     guards.stubModelChoice = true;
     await withCommandPlugin(async (fixture) => {
       const id = await createContinuation(fixture);
-      // Hold swarm capacity so the accepted child stays queued and never reaches a model.
       const capacity = holdScheduledChildCapacity(fixture);
       let childRunId: string | undefined;
       let childSessionKey: string | undefined;
@@ -332,7 +359,6 @@ describe("native scheduled command execution", () => {
         storePath: parent.storePath,
       });
       expect(child?.spawnedBy).toBe(parent.sessionKey);
-      // Retained admin authority keeps automations in the ceiling; child policy still denies it.
       expect(child?.inheritedToolAllow).toEqual([
         "read",
         "automations",
@@ -345,7 +371,6 @@ describe("native scheduled command execution", () => {
       });
     });
   });
-  /** A queued child keeps custody until capacity releases it to fresh turn admission. */
   async function releaseQueuedScheduledChild(
     change: "none" | "demotion" | "identity removal" | "unannounced narrowing",
   ) {
@@ -354,7 +379,6 @@ describe("native scheduled command execution", () => {
     await withCommandPlugin(async (fixture) => {
       fixture.installAgentTurnFacade();
       const id = await createContinuation(fixture);
-      // Hold swarm capacity so the child is still queued when its occurrence settles.
       const capacity = holdScheduledChildCapacity(fixture);
       let childRunId: string | undefined;
       fixture.handler.mockImplementation(async (ctx) => {
@@ -385,7 +409,6 @@ describe("native scheduled command execution", () => {
         } else if (change === "identity removal") {
           fixture.removeOwner();
         } else if (change === "unannounced narrowing") {
-          // A committed role change that no policy notification announced.
           const admin = expectDefined(fixture.cfg.gateway?.roles?.definitions.admin, "admin role");
           admin.scopes = ["operator.read"];
           await delay(50);
@@ -401,9 +424,6 @@ describe("native scheduled command execution", () => {
     return outcome;
   }
   it("admits a queued scheduled child's agent turn while its requester stays authorized", async () => {
-    // After its occurrence settled, the child passed the real agent turn's admission
-    // revalidation. This harness publishes no reply runtime, so the turn stops at that next
-    // seam, still before the model runner (the fixture's no-embedded-run guard).
     await expect(releaseQueuedScheduledChild("none")).resolves.toMatchObject({
       status: "error",
       error: "published reply runtime missing for main",
@@ -463,7 +483,6 @@ describe("native scheduled command execution", () => {
       expect(fixture.handler).not.toHaveBeenCalled();
       expect(await fixture.userInputs()).toEqual(before);
       expect(await fixture.assistantOutputs()).toEqual([]);
-      // The first refusal retires it; it never errors on toward generic auto-disable.
       const [retired] = await fixture.readJobs();
       expect(retired).toMatchObject({ enabled: false });
       expect(retired?.state.nextRunAtMs).toBeUndefined();
@@ -561,24 +580,22 @@ describe("native scheduled command execution", () => {
       });
     },
   );
-  it.each(["stop", "cancel", "reset", "restricted tools"] as const)(
+  it.each(["stop", "cancel", "lowered role", "reset", "restricted tools"] as const)(
     "refuses late effects after %s while a command is pending",
     async (change) => {
+      const cancelled = change === "cancel" || change === "lowered role";
       await withCommandPlugin(async (fixture) => {
         const id = await createContinuation(fixture);
         const entered = createDeferredCore();
         const release = createDeferredCore();
         const settled = createDeferredCore();
+        fixture.onScheduledResult = () => settled.resolve();
         let retained: PluginCommandContext["runtimeContext"];
         fixture.handler.mockImplementation(async (ctx) => {
           retained = ctx.runtimeContext;
           entered.resolve();
-          try {
-            await release.promise;
-            return { text: "must not appear after invalidation" };
-          } finally {
-            settled.resolve();
-          }
+          await release.promise;
+          return { text: "must not appear after invalidation" };
         });
         const running = fixture.cron.run(id, "force");
         try {
@@ -587,6 +604,11 @@ describe("native scheduled command execution", () => {
             fixture.cron.stop();
           } else if (change === "cancel") {
             requestActiveCronJobCancellation(id, "Requester stopped command");
+          } else if (change === "lowered role") {
+            requestActiveCronJobCancellationsFor(
+              fixture.ownerProfileId,
+              "Requester stopped command",
+            );
           } else if (change === "reset") {
             await fixture.resetParent();
           } else {
@@ -602,14 +624,14 @@ describe("native scheduled command execution", () => {
           executionStarted: true,
           delivered: false,
           deliveryAttempted: false,
-          ...(change === "cancel" ? { errorClassification: { kind: "aborted" } } : {}),
+          ...(cancelled ? { errorClassification: { kind: "aborted" } } : {}),
         });
         expect(await fixture.assistantOutputs()).toEqual([]);
         expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
         await expect(
           expectDefined(retained?.subagents, "invocation runtime").collect({ ids: [] }),
         ).rejects.toThrow(
-          change === "cancel"
+          cancelled
             ? /Requester stopped command/
             : /closed|active|ended|abort|current|changed|reset/i,
         );

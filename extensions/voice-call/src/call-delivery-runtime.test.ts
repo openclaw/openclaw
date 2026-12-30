@@ -29,7 +29,6 @@ import {
   writeCallsToStore,
 } from "./manager.test-harness.js";
 
-// Gateway delivery and shutdown are exercised at the production plugin adapter boundary.
 describe("call delivery runtime", () => {
   let testState: OpenClawTestState;
 
@@ -271,6 +270,9 @@ describe("call delivery runtime", () => {
           withSessionFacts: async () => {
             throw new Error("Unexpected session facts request");
           },
+          notifyPage: async () => {
+            throw new Error("Unexpected page notification");
+          },
           appendAgentMessage: async () => {
             throw new Error("Unexpected agent message");
           },
@@ -460,6 +462,9 @@ describe("call delivery runtime", () => {
           readSessionFacts: async () => ({ sessions: [] }),
           withSessionFacts: async () => {
             throw new Error("Unexpected session facts request");
+          },
+          notifyPage: async () => {
+            throw new Error("Unexpected page notification");
           },
           appendAgentMessage: async () => {
             throw new Error("Unexpected agent message");

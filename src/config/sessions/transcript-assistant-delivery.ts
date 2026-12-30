@@ -21,13 +21,11 @@ type AssistantDirectiveMessage = {
 
 type AssistantDeliveryFacts = NonNullable<AssistantHistoryMessage["openclawDelivery"]>;
 
-/** Turn-owned display preparation; source text precedes transcript-only hook rewrites. */
 export type PrepareAssistantTranscriptMessage = <T extends AssistantHistoryMessage>(
   message: T,
   sourceText: string | undefined,
 ) => T;
 
-/** Record display ownership without rewriting bytes used by runtime transcript identity. */
 export function recordAssistantManagedMediaUrls<T extends AssistantDirectiveMessage>(
   message: T,
   urls: readonly string[] | undefined,
@@ -57,11 +55,6 @@ function mergeTtsFacts(
   };
 }
 
-/** Strips final-answer directives in place so live state and persisted bytes stay identical. */
-// TRANSITIONAL(marker-retirement): once the visibleReplies default flips and the
-// model stops emitting inline markers, this projection parses nothing and the
-// whole applier (plus its parser imports) can be deleted; openclawDelivery facts
-// then come exclusively from structured message-tool sends and managed-media rewrites.
 export function applyAssistantDeliveryDirectives<T extends AssistantDirectiveMessage>(
   message: T,
   options?: { managedMediaUrls?: readonly string[] },

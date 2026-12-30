@@ -27,7 +27,6 @@ export function positionRailWindowIndexes(
   for (let index = start; index < end; index++) {
     indexes.add(index);
   }
-  // Roving Tab entry and an explored focus survive an independently scrolled rail.
   for (const id of retainedIds) {
     const index = id ? markerIndexes.get(id) : undefined;
     if (index !== undefined) {
@@ -56,12 +55,9 @@ export function resolvePositionRailReaderViewport(
   const state = { ...previous, viewport };
   let scheduleLayout = false;
   if (previous.viewport && viewport.height !== previous.viewport.height) {
-    // Intersections can precede resize compensation. Preserve the reader's
-    // rail offset while keeping any keyboard-focused marker in view.
     state.followingResize = true;
     state.followActive ||= focused;
     scheduleLayout ||= state.followActive;
-    // A measured end supersedes startup's non-end estimate; smooth follow may still be pending.
     const atEnd = state.resizeTarget?.atEnd || previous.viewport.anchorToEnd;
     const maxOffset = Math.max(0, measured.scrollHeight - viewport.height);
     state.resizeTarget = {
@@ -69,11 +65,8 @@ export function resolvePositionRailReaderViewport(
       atEnd,
     };
   }
-  // Navigation and a resize can arrive in the same observer delivery.
   if (previous.viewport && viewport.scrollTop !== previous.viewport.scrollTop) {
     const target = state.resizeTarget?.offset;
-    // Smooth resize compensation crosses intermediate offsets before its target.
-    // The transcript input owner retires it when the reader takes over.
     const compensating =
       target !== undefined &&
       (Math.abs(viewport.scrollTop - target) <= 1 ||
@@ -91,14 +84,15 @@ export function resolvePositionRailReaderViewport(
   return { state, scheduleLayout };
 }
 
-/** Row offsets start below the scroll padding plus the in-flow history header. */
 export function resolveTranscriptScrollMargin(
   scrollElement: Element | null,
   headerHeight: number,
 ): number {
   const margin =
     scrollElement instanceof HTMLElement && typeof getComputedStyle === "function"
-      ? Number.parseFloat(getComputedStyle(scrollElement).paddingTop)
+      ? Number.parseFloat(
+          scrollElement.style.paddingTop || getComputedStyle(scrollElement).paddingTop,
+        )
       : 0;
   return (Number.isFinite(margin) ? margin : 0) + headerHeight;
 }
@@ -132,14 +126,51 @@ export function isTranscriptRangeCommitted(
     return (
       node !== undefined &&
       inner?.contains(node) === true &&
-      // This records the committed size without feeding it back into the row's styles.
       (node.dataset.streamingRow === "true" ||
         Math.abs(Number.parseFloat(node.dataset.rowSize ?? "") - row.size) < 1)
     );
   });
 }
 
-// Transcript rows are border boxes; a transformed client rect is not their layout height.
+// Chromium and WebKit keep at least this much rastered beyond the visible rect while scrolling.
+const PAINTED_MARGIN_DEVICE_PX = 128;
+
+export type TranscriptStickyElements = {
+  readonly columnElement?: HTMLElement;
+  readonly layerElement?: HTMLElement;
+};
+
+export function stickTranscriptBlock(
+  viewport: HTMLElement,
+  { columnElement: column, layerElement: layer }: TranscriptStickyElements,
+): void {
+  const block = layer?.firstElementChild;
+  if (!layer || !column || !(block instanceof HTMLElement)) {
+    return;
+  }
+  const { clientHeight } = viewport;
+  const start = block.offsetTop;
+  const end = start + block.offsetHeight;
+  const first = start > 0 ? start : -column.offsetTop - clientHeight;
+  const last = end < layer.offsetHeight - 1 ? end : end + clientHeight;
+  const visible = viewport.getBoundingClientRect().top - column.getBoundingClientRect().top;
+  const margin = PAINTED_MARGIN_DEVICE_PX / devicePixelRatio;
+  const top = Math.max(first, visible - margin);
+  const bottom = Math.min(last, visible + clientHeight + margin);
+  layer.style.top = `min(0px, calc(100% - ${bottom}px))`;
+  layer.style.bottom = `min(0px, calc(100% - ${layer.offsetHeight - top}px))`;
+}
+
+export function transcriptViewportTop(
+  viewport: HTMLElement,
+  { columnElement: column, layerElement: layer }: TranscriptStickyElements,
+): number {
+  const { top } = viewport.getBoundingClientRect();
+  return layer && column
+    ? top + layer.getBoundingClientRect().top - column.getBoundingClientRect().top
+    : top;
+}
+
 export function transcriptRowLayoutHeight(row: HTMLElement): number {
   const height = Number.parseFloat(getComputedStyle(row).height);
   return Number.isFinite(height) ? height : row.offsetHeight;
@@ -159,18 +190,15 @@ export function readConnectedTranscriptRows(
   ) {
     return null;
   }
-  // Width changes and retired smooth commands can have undelivered sizes.
-  // Ordinary row refs stay on TanStack's observer path; never clear its cache.
   const measurements: Array<{ index: number; height: number }> = [];
   for (const row of rowElements) {
-    if (scrollElement.contains(row) && row.dataset.preparedRow !== "true") {
+    if (scrollElement.contains(row)) {
       measurements.push({
         index: virtualizer.indexFromElement(row),
         height: transcriptRowLayoutHeight(row),
       });
     }
   }
-  // Refs can arrive out of order during prepends; apply the measured indexes in DOM order.
   measurements.sort((left, right) => left.index - right.index);
   return () => {
     let changed = false;
@@ -190,21 +218,15 @@ export function measureTranscriptRow(
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
   rowHeights?: WeakMap<Element, number>,
 ): number {
-  const parked =
-    element.dataset.preparedRow === "true" && !element.hasAttribute("data-preparing-row");
-  if (!parked && (entry || !virtualizer.targetWindow?.ResizeObserver)) {
-    // Rounded row heights accumulate when skipped overscan uses those measurements.
+  if (entry || !virtualizer.targetWindow?.ResizeObserver) {
     const box = entry?.borderBoxSize?.[0];
     const size = box?.blockSize ?? measureElement(element, entry, virtualizer);
-    // A deferred zero can describe a hidden pane or an earlier parked row.
-    // Preserve that geometry even if the pane or row is visible again.
     if (
       size !== 0 ||
       (box?.inlineSize !== 0 &&
         virtualizer.scrollElement?.clientHeight !== 0 &&
         element.offsetHeight === 0)
     ) {
-      // Either observer can be ahead. Only read layout when their sizes disagree.
       const anchored = entry && rowHeights?.get(element);
       if (anchored === undefined || anchored === size) {
         return size;
@@ -214,8 +236,6 @@ export function measureTranscriptRow(
       }
     }
   }
-  // Parked rows have no visible extent. Retain their geometry until preparation or
-  // presentation resumes, also while a whole pane is hidden or awaiting layout.
   const index = virtualizer.indexFromElement(element);
   return (
     virtualizer.itemSizeCache.get(virtualizer.options.getItemKey(index)) ??
@@ -234,7 +254,6 @@ export function maxTranscriptScrollOffset(element: HTMLElement | null): number |
 export function createPositionRailGutter(
   scrollElement: () => HTMLDivElement | null,
   innerElement: () => HTMLDivElement | null,
-  columnElement: () => HTMLDivElement | undefined,
 ) {
   let resizeObserver: ResizeObserver | null = null;
   let observedViewport: HTMLDivElement | null = null;
@@ -257,7 +276,7 @@ export function createPositionRailGutter(
       return;
     }
     disconnect();
-    const column = columnElement();
+    const column = inner?.firstElementChild;
     if (!viewport?.isConnected || !inner || !viewport.contains(inner) || !region || !column) {
       return;
     }
@@ -283,8 +302,6 @@ export function createPositionRailGutter(
         sync();
       }
     });
-    // The virtual column has no flow height. Observing the owned range instead
-    // feeds row measurements back into shallower ResizeObserver delivery.
     resizeObserver.observe(column, { box: "border-box" });
     resizeObserver.observe(region, { box: "border-box" });
   };
@@ -297,8 +314,6 @@ export function createPositionRailGutter(
     }
     const left = viewport.getBoundingClientRect().left + viewport.clientLeft;
     const gutter = inner.getBoundingClientRect().left - left;
-    // Publish the resolved, unscaled column width: a saved percentage cannot be
-    // reused inside a descendant table without changing its containing block.
     const columnWidth = inner.clientWidth;
     const region = viewport.closest<HTMLElement>(".chat-main__conversation") ?? viewport;
     return { viewport, gutter, columnWidth, regionHeight: region.clientHeight };
@@ -312,10 +327,7 @@ export function createPositionRailGutter(
     if (columnWidth > 0) {
       viewport.style.setProperty("--chat-transcript-column-width", `${columnWidth}px`);
     }
-    // The conversation region stays fixed when its composer resizes the scrollport.
     viewport.style.setProperty("--chat-position-rail-viewport-height", `${regionHeight}px`);
-    // Reserve room for the compact left rail and breathing space, including
-    // when a saved width fills the pane.
     viewport.toggleAttribute("data-position-rail-gutter", gutter >= 68);
   };
 

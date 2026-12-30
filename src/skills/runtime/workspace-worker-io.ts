@@ -4,9 +4,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
 
-// This is same-version subprocess IPC from the provisioned workspace adapter,
-// not a network endpoint. Native Skills owners validate operation semantics;
-// node/SSH adapters own authentication and the admitted filesystem roots.
 export function decodeSkillWorkerRequest(text: string): Record<string, unknown> {
   const value: unknown = JSON.parse(text);
   if (!isRecord(value)) {
@@ -53,8 +50,6 @@ export function skillWorkerLines(input: Readable) {
 }
 
 export async function writeSkillWorkerResult(output: Writable, value: unknown): Promise<void> {
-  // Native discovery and change metadata are not Skill Library resource bundles.
-  // Preserve their existing sizes and wait for the stream before the child exits.
   await new Promise<void>((resolve, reject) => {
     output.write(`${JSON.stringify(value)}\n`, (error) => (error ? reject(error) : resolve()));
   });

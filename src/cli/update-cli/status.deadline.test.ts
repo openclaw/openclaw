@@ -4,7 +4,7 @@ const mocks = {
   run: vi.fn(),
   list: vi.fn(async () => []),
   migrations: vi.fn(async () => []),
-  sessionWarnings: vi.fn(() => [] as string[]),
+  sessionMigration: vi.fn(() => ({ warnings: [] as string[], historicalNotices: [] as string[] })),
   writeJson: vi.fn(),
   log: vi.fn(),
 };
@@ -28,7 +28,6 @@ const overrides = {
     formatGitInstallLabel: () => undefined,
   },
   "../../infra/update-run-status.js": {
-    // History settles first; owed-step enrichment may outlive it.
     readUpdateRunStatusWithOwedSteps: async (onStatus: (status: unknown) => void) => {
       const status = await mocks.run();
       onStatus(status);
@@ -42,7 +41,7 @@ const overrides = {
     formatDeferredPluginMigration: () => "",
   },
   "../../commands/doctor-session-sqlite-warnings.js": {
-    readSessionSqliteMigrationWarnings: mocks.sessionWarnings,
+    readSessionSqliteMigrationStatus: mocks.sessionMigration,
   },
   "../../gateway/call.js": { callGateway: async () => ({}) },
   "../../infra/device-identity-async.js": { loadDeviceIdentityIfPresentAsync: async () => null },
@@ -62,7 +61,7 @@ afterEach(() => {
   vi.clearAllMocks();
   mocks.list.mockResolvedValue([]);
   mocks.migrations.mockResolvedValue([]);
-  mocks.sessionWarnings.mockReturnValue([]);
+  mocks.sessionMigration.mockReturnValue({ warnings: [], historicalNotices: [] });
 });
 const lastRun = { runId: "completed-run", status: "succeeded" };
 const delayed = <T>(value: T, ms: number) =>
@@ -80,6 +79,36 @@ it("keeps history available when a short update-check timeout expires first", as
   expect(mocks.check).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 1000 }));
   expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({ lastRun });
   expect(mocks.writeJson.mock.lastCall?.[0]).not.toHaveProperty("runStatusError");
+});
+
+it.each([
+  { timeout: undefined, expected: 22_000 },
+  { timeout: "25", expected: 25_000 },
+  { timeout: "60", expected: 60_000 },
+])("keeps other sections when an update check uses its whole limit", async (testCase) => {
+  mocks.check.mockImplementation(({ timeoutMs }: { timeoutMs: number }) =>
+    delayed(
+      {
+        root: "/fixture/openclaw",
+        installKind: "package",
+        packageManager: "npm",
+        registry: { latestVersion: null, error: "TimeoutError: request timed out" },
+      },
+      timeoutMs,
+    ),
+  );
+  mocks.run.mockResolvedValue({ lastRun });
+  vi.useFakeTimers();
+  const pending = updateStatusCommand({ json: true, timeout: testCase.timeout });
+  await vi.advanceTimersByTimeAsync(testCase.expected + 1000);
+  await pending;
+  expect(mocks.check.mock.lastCall?.[0].timeoutMs).toBeLessThanOrEqual(testCase.expected);
+  expect(mocks.check.mock.lastCall?.[0].timeoutMs).toBeGreaterThan(testCase.expected - 500);
+  expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({
+    update: { installKind: "package", registry: { error: "TimeoutError: request timed out" } },
+    lastRun,
+  });
+  expect(mocks.writeJson.mock.lastCall?.[0]).not.toHaveProperty("inspectionErrors");
 });
 
 it.each(["2147483", "2147484", "9007199254740"])(
@@ -111,7 +140,10 @@ it("retains completed history when owed-step enrichment exceeds the overall dead
     started.resolve();
     return new Promise(() => {});
   });
-  mocks.sessionWarnings.mockReturnValue(["Retained migration needs repair."]);
+  mocks.sessionMigration.mockReturnValue({
+    warnings: ["Retained migration needs repair."],
+    historicalNotices: [],
+  });
   vi.useFakeTimers();
   const pending = updateStatusCommand({ json: true });
   await started.promise;
@@ -137,7 +169,10 @@ it("retains history and settled warnings when another migration reader exceeds t
     started.resolve();
     return new Promise(() => {});
   });
-  mocks.sessionWarnings.mockReturnValue(["Retained migration needs repair."]);
+  mocks.sessionMigration.mockReturnValue({
+    warnings: ["Retained migration needs repair."],
+    historicalNotices: [],
+  });
   vi.useFakeTimers();
   const pending = updateStatusCommand({ json: true });
   await started.promise;

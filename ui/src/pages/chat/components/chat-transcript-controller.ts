@@ -1,4 +1,3 @@
-// Session-owned virtualizer lifecycle for chat transcripts.
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import {
   getChatSessionScrollPosition,
@@ -43,8 +42,6 @@ export function createChatTranscript(
     renderSession<T>(sessionKey: string, render: (transcript: ChatTranscriptSession) => T): T {
       if (!sessionVirtualizer || !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)) {
         sessionVirtualizer?.dispose();
-        // Presentation identities include the session; the cache is instead
-        // bounded by physical panes, with a separate session LRU inside each pane.
         const paneId = scrollPaneId();
         const savedPosition = getChatSessionScrollPosition(paneId, sessionKey);
         const initialOffset = savedPosition?.anchorToEnd
@@ -63,6 +60,13 @@ export function createChatTranscript(
       }
       return render(sessionVirtualizer);
     },
+    get continuesReading(): boolean {
+      if (!sessionVirtualizer || sessionVirtualizer.searchReturn.hasPrepend) {
+        return false;
+      }
+      const input = sessionVirtualizer.offsetState;
+      return input.touchActive || (input.nativeInputActive && !input.inputTargetsStart);
+    },
     get isMaintenanceScroll(): boolean {
       return sessionVirtualizer?.isMaintenanceScroll ?? false;
     },
@@ -72,8 +76,24 @@ export function createChatTranscript(
     get hasMessageRows(): boolean {
       return sessionVirtualizer?.hasMessageRows ?? false;
     },
+    get awaitingStartRow(): boolean {
+      const key = sessionVirtualizer?.searchReturn.firstMessageKey;
+      return Boolean(
+        key &&
+        sessionVirtualizer?.scrollElement?.scrollTop === 0 &&
+        !sessionVirtualizer.messageElements.elements
+          .get(key)
+          ?.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      );
+    },
+    get observedScrollTop(): number | null {
+      return sessionVirtualizer?.observedScrollTop ?? null;
+    },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
+    },
+    get isFramePlaced(): boolean {
+      return sessionVirtualizer?.isFramePlaced ?? false;
     },
     scrollToEnd(options: ChatScrollToEndOptions = {}): boolean {
       return sessionVirtualizer?.scrollToEnd(options) ?? false;
@@ -86,7 +106,7 @@ export function createChatTranscript(
     },
     trackSearchTables(pans: SearchTablePans): void {
       if (sessionVirtualizer) {
-        sessionVirtualizer.prependAnchor.tablePans = pans;
+        sessionVirtualizer.searchReturn.tablePans = pans;
       }
     },
     revealMessage(target: TranscriptMessageTarget): boolean {
@@ -113,7 +133,6 @@ export function createChatTranscript(
     },
     dispose(this: void): void {
       connected = false;
-      // A retained pane may reconnect with its existing session and saved geometry.
       sessionVirtualizer?.disconnect();
     },
   };

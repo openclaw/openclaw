@@ -1,8 +1,3 @@
-/**
- * Shared state and context contracts for embedded-agent subscription handlers.
- * Message, tool, compaction, and liveness handlers all mutate this single
- * state shape while keeping their implementation files decoupled.
- */
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
 import type { AssistantMessage } from "../llm/types.js";
 import type { HookRunner } from "../plugins/hooks.js";
@@ -29,7 +24,6 @@ export type {
   ToolCallSummary,
 } from "./embedded-agent-subscribe.run-state.js";
 
-/** User-visible assistant stream payload emitted to subscribers. */
 export type AssistantStreamData = {
   text: string;
   delta: string;
@@ -87,6 +81,7 @@ export type EmbeddedAgentSubscribeContext = {
     options: { final: boolean; append?: string },
   ) => string | null;
   getPartialReplySourceText: () => string;
+  getPartialReplySourceAppend: () => string | undefined;
   resetPartialReplyDirectives: () => void;
   resetAssistantMessageState: (nextAssistantTextBaseline: number) => void;
   resetForCompactionRetry: () => void;

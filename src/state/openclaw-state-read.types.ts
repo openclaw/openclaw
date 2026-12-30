@@ -9,7 +9,10 @@ import type { ExecutionIdentityInspectionQuery } from "../audit/execution-identi
 import type { ChannelIngressReadCommand } from "../channels/message/ingress-queue-read-contract.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronScratchReadCommand } from "../cron/scratch-contract.js";
-import type { CronRunReceiptCurrentReadCommand } from "../cron/store/run-receipt.types.js";
+import type {
+  CronRunReceiptCurrentReadCommand,
+  CronRunWindowsReadCommand,
+} from "../cron/store/run-receipt.types.js";
 import type { PlacementGrantReadInput } from "../gateway/operator-approval-placement-grants.read.worker.js";
 import type { CronStandingGrantLookupInput } from "../gateway/operator-approval-standing-grants.types.js";
 import type { ListTerminalOperatorApprovalsInput } from "../gateway/operator-approval-store.types.js";
@@ -17,6 +20,8 @@ import type { LocalWorkspaceManifestInput } from "../gateway/worker-environments
 import type { WorkerPlacementConflictBinding } from "../gateway/worker-environments/placement-read-projection.types.js";
 import type { WorkspaceJournalReadCommand } from "../gateway/worker-environments/placement-workspace-journal.types.js";
 import type { DevicePairingReadCommand } from "../infra/device-pairing-read.types.js";
+import type { PostgresStatementBatch } from "../infra/diagnostic-process-types.js";
+import type { PostgresTrace } from "../infra/diagnostic-trace-propagation.js";
 import type { GatewayOwnerLeaseIdentity } from "../infra/gateway-owner-lease.types.js";
 import type { ConversationRef } from "../infra/outbound/session-binding.types.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -72,13 +77,9 @@ export type OpenClawStateReadSnapshotScope = RetainedReadScope & {
 
 export type StateReadScopeOptions = OpenClawStateDatabaseOptions & {
   admissionTimeoutMs?: number;
-  /** Only startup may inspect a hot journal privately before guarded canonical recovery. */
   allowStartupRollbackRecovery?: true;
-  /** Selected reports acquire shared bytes only when a reader actually needs them. */
   lazy?: boolean;
-  /** Read-only reports can use the canonical source when it has a verified live SQLite owner. */
   preferLiveOwner?: true;
-  /** Command owners may cancel preparation before the callback acquires its read scope. */
   signal?: AbortSignal;
 };
 
@@ -89,6 +90,7 @@ export type OpenClawStateReadLocation = {
   expectedIdentity?: string;
   snapshotRoot?: string;
   postgresSnapshot?: string;
+  checkSnapshotRequirement?: true;
 };
 
 export type OpenClawStateReadAuthority = {
@@ -107,6 +109,15 @@ export type OpenClawStateReadCommand =
   | { type: "capture.readOnlyEvents"; sessionId: string; limit?: number }
   | { type: "capture.readOnlyBlob"; blobId: string }
   | { type: "deliveryQueue.outbound"; id?: string; mode: "pending" | "unfinished" }
+  | {
+      type: "deliveryQueue.pendingSessionIds";
+      sessionGeneration: { agentId: string; sessionKey: string };
+    }
+  | {
+      type: "deliveryQueue.pendingSessionEntries";
+      sessionGeneration: { agentId: string; sessionKey: string };
+      ids: readonly string[];
+    }
   | { type: "config.snapshot.read" }
   | { type: "templates.inventory" }
   | { type: "gatewayOwnerLease.read"; schemaMaintenance: boolean }
@@ -157,6 +168,7 @@ export type OpenClawStateReadCommand =
           };
     }
   | CronRunReceiptCurrentReadCommand
+  | CronRunWindowsReadCommand
   | CronScratchReadCommand
   | { type: "cron.jobNames"; jobIds: string[]; storePath?: string }
   | { type: "cron.quarantine"; storeKey: string }
@@ -249,6 +261,7 @@ export type OpenClawStateReadCommand =
       conflictBindings: readonly WorkerPlacementConflictBinding[];
     };
 export type OpenClawStateReadRequest = {
+  postgresTrace?: PostgresTrace;
   context: SqliteWorkerStateContext;
   databasePath: string;
   location: string;
@@ -256,7 +269,7 @@ export type OpenClawStateReadRequest = {
   expectedIdentity?: string;
   snapshotRoot?: string;
   postgresSnapshot?: string;
-  /** Keep an admitted read worker's MVCC snapshot until the retained owner drains. */
+  checkSnapshotRequirement?: true;
   exportPostgresSnapshot?: true;
   command: OpenClawStateReadCommand;
 };
@@ -289,6 +302,7 @@ export type OpenClawStateReadResult =
 export type OpenClawStateReadReply = (
   | ({ ok: true; sourceAdmitted: true } & OpenClawStateReadResult)
   | { ok: true; type: "admit" }
+  | { ok: true; type: "source.snapshotRequired" }
   | {
       ok: true;
       type: "agentDatabaseRegistry.read";
@@ -302,7 +316,7 @@ export type OpenClawStateReadReply = (
       error: OpenClawStateWorkerErrorPayload | undefined;
     }
 ) & {
-  /** Native cleanup requires worker exit, possibly after a successful read. */
+  postgres?: PostgresStatementBatch & { startedAt: number; durationMs: number };
   nativeCleanupFailure?: { error: OpenClawStateWorkerErrorPayload | undefined };
 };
 
@@ -313,28 +327,20 @@ export type OpenClawStateReadOutcome =
 type OpenClawStateReadPhase = "before-read" | "read" | "unobserved";
 export type OpenClawStateReadReceipt = { phase: OpenClawStateReadPhase };
 export type OpenClawStateReadOptions = {
-  /** Cancellation abandons delivery only after the accepted read and cleanup settle. */
   signal?: AbortSignal;
-  /** Reuse the caller's captured authority instead of admitting a newer lifecycle. */
   context?: OpenClawStateWorkerContext;
-  /** Publication and authority reads must not inherit an inspection snapshot. */
   current?: boolean;
-  /** Active writers may observe live rows; their lifecycle drains the retained reader. */
   live?: true;
-  /** Named committed-status readers may reopen the matching retained warm source. */
   preferIndependentWarmRead?: true;
-  /** Promise-only callers can retain their snapshot child without synchronous servicing. */
   snapshotPreparation?: "awaited";
   mapError?: (error: unknown, phase: OpenClawStateReadPhase) => unknown;
 } & (
   | {
-      /** Consume private streamed facts synchronously; final settlement owns publication. */
       onChunk?: (value: unknown) => void;
       onChunkAsync?: never;
     }
   | {
       onChunk?: never;
-      /** Hold backpressure and read custody until consumption settles, including cancellation. */
       onChunkAsync: (value: unknown, signal: AbortSignal) => Promise<void>;
     }
 );

@@ -1,7 +1,6 @@
 import { ErrorCodes, GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionsResolveResult } from "../../../../packages/gateway-protocol/src/index.js";
-import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
@@ -12,7 +11,8 @@ import {
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
 import {
-  parseSessionChangedEvent,
+  readSessionChangedEvent,
+  type SessionChangedEventInfo,
   sessionChangedSnapshots,
 } from "../../lib/sessions/session-row-reconcile.ts";
 import type { SessionConnectionScope, SessionRowTarget } from "../../lib/sessions/session-types.ts";
@@ -38,7 +38,6 @@ type ParentScope = {
   query: { spawnedBy: string; agentId?: string };
 };
 
-/** Keep detail open across partial pages until the viewer's exact row or ancestry proves it has left the panel. */
 export class SubagentsPanelSelection {
   target: SessionRowTarget | null = null;
   private input?: ParentScope;
@@ -141,43 +140,36 @@ export class SubagentsPanelSelection {
     this.checkInspectedMembership();
   }
 
-  handleEvent(event: GatewayEventFrame): void {
-    if (event.event !== "sessions.changed" || !this.target) {
+  handleSessionChange(payload: unknown, info: SessionChangedEventInfo | null): void {
+    const check = this.missingInspection;
+    if (!this.target || !check) {
       return;
     }
-    const info = parseSessionChangedEvent(event.payload)?.[0];
-    const inspected = this.target?.key;
-    const envelope = asOptionalRecord(event.payload);
-    const targets = this.missingInspection?.targets ?? [];
     const coversAgent = (agent: string, changed: unknown) =>
       typeof changed !== "string" || normalizeAgentId(changed) === normalizeAgentId(agent);
-    if (
-      inspected &&
-      !this.placements.has(inspected) &&
-      ((!info &&
-        envelope &&
-        targets.some((target) => coversAgent(target.agentId, envelope.agentId))) ||
-        sessionChangedSnapshots(event.payload).some((payload) => {
-          const changed = parseSessionChangedEvent(payload)?.[0];
-          return (
-            changed &&
-            !changed.isAncestorReference &&
-            targets.some(
-              (target) =>
-                areUiSessionKeysEquivalent(target.key, changed.key) &&
-                coversAgent(target.agentId, changed.agentId),
-            )
-          );
-        }))
-    ) {
-      // A selected off-page row has no window publication to repair its descriptor.
-      // Changes during its exact read coalesce into one following read.
-      if (this.missingInspection && !this.missingInspection.settled) {
-        this.missingInspection.invalidated = true;
-      } else {
-        this.missingInspection = undefined;
-        this.checkInspectedMembership();
-      }
+    const envelope = !info && asOptionalRecord(payload);
+    const affected =
+      (envelope && check.targets.some((target) => coversAgent(target.agentId, envelope.agentId))) ||
+      sessionChangedSnapshots(payload, "skip-refs").some((snapshot) => {
+        const changed = snapshot === payload ? info : readSessionChangedEvent(snapshot);
+        return (
+          changed &&
+          !changed.isAncestorReference &&
+          check.targets.some(
+            (target) =>
+              areUiSessionKeysEquivalent(target.key, changed.key) &&
+              coversAgent(target.agentId, changed.agentId),
+          )
+        );
+      });
+    if (!affected) {
+      return;
+    }
+    if (!check.settled) {
+      check.invalidated = true;
+    } else {
+      this.missingInspection = undefined;
+      this.checkInspectedMembership();
     }
   }
 
@@ -203,7 +195,6 @@ export class SubagentsPanelSelection {
     const row =
       this.placements.get(key)?.session ??
       (check?.settled && !check.invalidated ? check.session : undefined);
-    // An off-page key can already name a successor while its descriptor is pending.
     if (!row?.sessionId) {
       return false;
     }
@@ -232,7 +223,6 @@ export class SubagentsPanelSelection {
     ) {
       return true;
     }
-    // A disappearing coordinator can still be waiting on its covering branch read.
     return (
       check.outside === true &&
       !check.targets.some(({ key: parent }) => this.children?.awaitsBranchAbsence(parent))
@@ -256,8 +246,6 @@ export class SubagentsPanelSelection {
         error instanceof GatewayProtocolRequestError &&
         error.gatewayCode === ErrorCodes.INVALID_REQUEST
       ) {
-        // A hidden descriptor shares INVALID_REQUEST with malformed requests.
-        // Exact discovery filters by visibility and distinguishes a missing key.
         const result = await scope.client
           .request<SessionsResolveResult>("sessions.resolve", {
             reference: { key: target.key },
@@ -286,7 +274,6 @@ export class SubagentsPanelSelection {
     }
     const root = input.query;
     let uncertain = false;
-    // Walk only this inspection's unknown physical owners; a repeated target closes a cycle.
     const add = (key: string, agentId: string) => {
       if (
         !check.targets.some(
@@ -371,7 +358,6 @@ export class SubagentsPanelSelection {
         this.placements.has(anchor))
     ) {
       if (previous.settled && anchor && !previous.requestedCover && this.children) {
-        // Mark before starting reads: a synchronous window publication can reenter here.
         previous.requestedCover = true;
         if (!this.children.repairMissingChild(anchor, this.placements.get(anchor)?.parentKey)) {
           previous.requestedCover = false;

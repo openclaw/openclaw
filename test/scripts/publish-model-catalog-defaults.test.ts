@@ -45,7 +45,6 @@ afterEach(() => {
 
 function fixture(compat: unknown = { defaultThinkingLevel: "low", supportsTools: true }) {
   const rootDir = roots.make("catalog-profile-defaults-");
-  // Directory names are packaging details, not the manifest owner's identity.
   const manifestPath = path.join(rootDir, "extensions/renamed-directory/openclaw.plugin.json");
   const manifest = {
     id: "fixture-owner",
@@ -109,9 +108,6 @@ describe("published profile default values", () => {
     expect(hasProfileDefaultOrigin(model.compat)).toBe(false);
     expect(Object.getOwnPropertySymbols(model.compat!)).toEqual([]);
     expect(manifests).toEqual(before);
-    expect(manifests.find((entry) => entry.manifest.id === "fixture-owner")?.pluginId).toBe(
-      "renamed-directory",
-    );
 
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     await f.publish();
@@ -127,6 +123,24 @@ describe("published profile default values", () => {
       expect(hasProfileDefaultOrigin(row.compat)).toBe(false);
     }
   });
+
+  it.each(["low", "high", undefined])(
+    "preserves a manifest-only scalar of %s in all published formats",
+    async (defaultThinkingLevel) => {
+      const f = fixture({ defaultThinkingLevel, supportsTools: true });
+      writeJsonFile(f.manifestPath, { ...f.manifest, providerCatalogEntry: undefined });
+      const [source] = associations.splice(0);
+      vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      await f.publish();
+      const original = f.files.map((file) => fs.readFileSync(file, "utf8"));
+      associations.push({ ...source!, providerCatalogEntry: undefined });
+      await f.publish();
+      expect(f.files.map((file) => fs.readFileSync(file, "utf8"))).toEqual(original);
+      const published = (await f.assemble()).providers.fixture!.models[0]!;
+      expect(published.compat?.defaultThinkingLevel).toBe(defaultThinkingLevel);
+      expect(hasProfileDefaultOrigin(published.compat)).toBe(false);
+    },
+  );
 
   it.each(["manifest id", "catalog entry", "provider", "model"] as const)(
     "does not project a mismatched %s",

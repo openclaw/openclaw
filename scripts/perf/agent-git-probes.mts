@@ -1,9 +1,4 @@
 import { spawnSync } from "node:child_process";
-// Synthetic Git-only benchmark; run: node --import ./scripts/tsx.mjs scripts/perf/agent-git-probes.mts --scratch-parent <directory>
-// Historical blobs: add --history-blobs --commits 600 --baseline-shim <saved-shim>;
-// --pickaxe selects range-wide content search; --history-repository uses an existing complete Git fixture.
-// --bounded-history exercises the unscoped pickaxe budget with fixed-size historical blobs.
-// --aa-only/--ab-only split controls from comparisons; --warm hydrates before measurement.
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -20,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { buildAgentGitShimInstallCommand } from "../../src/infra/agent-git-shim-install.ts";
+import { installAgentGitShim } from "../../src/infra/agent-git-shim-install.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -125,13 +120,7 @@ try {
       : `Synthetic fixture: ${files} files, ${commits} history commits; ${root}`,
   );
   mkdirSync(bin);
-  const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(bin)], {
-    env,
-    encoding: "utf8",
-  });
-  if (installed.status !== 0) {
-    throw new Error(installed.stderr);
-  }
+  await installAgentGitShim(bin, env.PATH ?? "");
   if (sharedShallow || historyBlobs) {
     mkdirSync(baselineBin);
     writeFileSync(path.join(baselineBin, "git"), readFileSync(baselineShimPath), { mode: 0o755 });
@@ -170,7 +159,6 @@ try {
     template,
   ]);
   const base = git(template, ["rev-parse", "HEAD"]);
-  // One materialized production-sized workspace; each sample gets isolated private Git metadata.
   if (historyRepository) {
     mkdirSync(workspace);
   } else {

@@ -70,7 +70,7 @@ async function resolveDirect(
   requestContext: GatewayRequestContext,
   options: Pick<
     GatewayRequestHandlerOptions,
-    "respond" | "signal" | "sessionMutationAuthorization"
+    "respond" | "signal" | "sessionMutationAuthorization" | "takeSessionInterventionDecision"
   >,
 ) {
   const { sessionSuggestionHandlers } = await import("./sessions-suggestions.js");
@@ -223,6 +223,38 @@ it("settles an accepted dispatch after caller revocation while its write waits",
     }
   }));
 
+it("releases Stop on a refused nested send before releasing the suggestion claim", () =>
+  withState(async (state) => {
+    const id = "refused-input";
+    const { scope, database } = await seedClaim(state.env, id);
+    const releaseWriter = createDeferred();
+    const writerEntered = createDeferred();
+    const decided = createDeferred();
+    const respond = vi.fn<RespondFn>();
+    let writer: Promise<void> | undefined;
+    mocks.handleChatSend.mockImplementationOnce(async (options: GatewayRequestHandlerOptions) => {
+      writer = runOpenClawAgentWorkerWrite({ ...scope, path: database.path }, async () => {
+        writerEntered.resolve();
+        await releaseWriter.promise;
+      });
+      await writerEntered.promise;
+      options.respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "declined"));
+    });
+    const resolving = resolveDirect({ id, resolution: "send" }, context(), {
+      respond,
+      takeSessionInterventionDecision: () => decided.resolve,
+    });
+    try {
+      await awaitGateBeforeSettlement(decided.promise, resolving, "receipt was not released");
+      expect(respond).not.toHaveBeenCalled();
+    } finally {
+      releaseWriter.resolve();
+      await resolving;
+      await writer;
+    }
+    expect(respond.mock.calls[0]).toMatchObject([false, undefined, { message: "declined" }]);
+  }));
+
 it("admits bare fixed-store keys only through their persisted owner", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const storePath = state.path("shared-sessions.sqlite");
@@ -369,7 +401,6 @@ it("keeps an uncertain dispatch claimed until retry reconciliation", () =>
     const alternate = await resolveSuggestion(id, "dismiss");
     expectFailure(alternate, /already in progress/);
 
-    // All requests have settled; expire this durable claim in its owning store.
     const expired = runOpenClawAgentWriteTransaction(
       ({ db }) =>
         executeSqliteQuerySync(
@@ -394,7 +425,6 @@ it("keeps an uncertain dispatch claimed until retry reconciliation", () =>
       },
     };
     expect(mocks.handleChatSend.mock.calls).toMatchObject([[dispatchedInput], [dispatchedInput]]);
-    // The approver sends the turn as their own; the author is display credit only.
     for (const [{ client: dispatchedClient }] of mocks.handleChatSend.mock.calls) {
       expect(dispatchedClient.internal).not.toHaveProperty("senderAttribution");
       expect(dispatchedClient.internal).not.toHaveProperty("syntheticClient");

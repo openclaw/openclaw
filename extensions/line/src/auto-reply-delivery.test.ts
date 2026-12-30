@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText } from "openclaw/plugin-sdk/reply-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
   createDeps,
@@ -27,12 +27,11 @@ function deliverMedia(url: string, lineData: LineChannelData = {}, text?: string
   );
 }
 const createMediaDeps = (overrides: Partial<LineAutoReplyDeps> = {}) =>
-  createDeps({ processLineMessage: () => [], chunkMarkdownText: () => [], ...overrides });
+  createDeps({ processLineMessage: () => [], chunkText: () => [], ...overrides });
 const createOrderedDeps = () =>
-  createDeps({ processLineMessage: processOrderedLineMessage, chunkMarkdownText });
+  createDeps({ processLineMessage: processOrderedLineMessage, chunkText });
 
 describe("deliverLineAutoReply", () => {
-  // Empty carousels must not take down the accompanying text.
   it("still sends the reply text when a carousel carries nothing to render", async () => {
     const { replyMessageLine } = createDeps({ buildTemplateMessageFromPayload });
 
@@ -254,22 +253,12 @@ describe("deliverLineAutoReply", () => {
     );
   });
 
-  it("delivers a bare audio URL through the shared media builder", async () => {
-    const { buildMediaMessage, replyMessageLine, pushMessagesLine } = createMediaDeps();
+  it("delivers a bare audio URL as an audio reply", async () => {
+    const { replyMessageLine, pushMessagesLine } = createMediaDeps();
 
     const result = await deliverMedia("https://example.com/voice.m4a");
 
     expect(result.status).toBe("delivered");
-    expect(buildMediaMessage).toHaveBeenCalledWith(
-      "https://example.com/voice.m4a",
-      {
-        mediaKind: undefined,
-        previewImageUrl: undefined,
-        durationMs: undefined,
-        trackingId: undefined,
-      },
-      "line:user:1",
-    );
     expect(replyMessageLine).toHaveBeenCalledExactlyOnceWith(
       ...replyArgs([
         { type: "audio", originalContentUrl: "https://example.com/voice.m4a", duration: 60_000 },

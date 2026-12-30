@@ -143,7 +143,6 @@ export async function resolveReactionSyntheticEvent(
     },
     message: {
       message_id: `${messageId}:reaction:${emoji}:${crypto.randomUUID()}`,
-      // Synthetic IDs are local-only; replies and topic routing must retain the real message facts.
       reply_target_message_id: messageId,
       typing_target_message_id: messageId,
       ...(reactedMsg.rootId ? { root_id: reactedMsg.rootId } : {}),
@@ -212,8 +211,6 @@ function parseFeishuCardActionEventPayload(value: unknown): FeishuCardActionEven
   const unionId = firstString(operator.union_id, operatorUserId?.union_id);
   const tag = readString(action.tag);
   const actionValue = action.value;
-  // Prefer context.open_message_id (original card message) over value.open_message_id
-  // which may be a temporary card-action-c-* ID that is not a valid Feishu message ID.
   const openMessageId = firstString(context.open_message_id, value.open_message_id);
   const contextOpenId = firstString(context.open_id, openId);
   const contextUserId = firstString(context.user_id, userId);
@@ -258,11 +255,6 @@ type MonitorSingleAccountParams = {
   abortSignal?: AbortSignal;
   botOpenIdSource?: BotOpenIdSource;
   fireAndForget?: boolean;
-  /**
-   * Optional status sink for Feishu channel health. When provided, it is
-   * propagated to the event dispatcher for message recency and the transport
-   * layer for lifecycle status.
-   */
   statusSink?: FeishuStatusSink;
 };
 
@@ -595,12 +587,8 @@ export async function monitorSingleAccount(params: MonitorSingleAccountParams): 
         getBotOpenId: (id) => botOpenIds.get(id),
         resolveSequentialKey: getFeishuSequentialKey,
       }),
-      "im.message.message_read_v1": async () => {
-        // Ignore read receipts
-      },
-      "im.chat.access_event.bot_p2p_chat_entered_v1": async () => {
-        // Ignore p2p chat entry notifications — no action needed
-      },
+      "im.message.message_read_v1": async () => {},
+      "im.chat.access_event.bot_p2p_chat_entered_v1": async () => {},
       "im.chat.member.bot.added_v1": (data) => handleBotMembership(data, "added"),
       "im.chat.member.bot.deleted_v1": (data) => handleBotMembership(data, "removed"),
       "drive.notice.comment_add_v1": createFeishuDriveCommentNoticeHandler(context),
@@ -666,7 +654,6 @@ export async function monitorSingleAccount(params: MonitorSingleAccountParams): 
       try {
         await durableIngress.stop();
       } finally {
-        // A claim can register its detached settlement while the account is closing.
         while (pendingTasks.size > 0) {
           await Promise.allSettled(pendingTasks);
         }

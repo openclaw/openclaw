@@ -1,10 +1,12 @@
-// CLI session binding lookup shared by session lifecycle and agent runtime code.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
-import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
+import type {
+  SessionEntry as TranscriptEntry,
+  SessionMessageEntry,
+} from "../../agents/sessions/session-manager-types.js";
 import type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
+import { readTranscriptRunMetadata } from "./transcript-message-identity.js";
 import type { SessionEntry } from "./types.js";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
@@ -21,7 +23,6 @@ export type OpeningCliFork = CliForkReplay & {
   successorSessionId?: string;
 };
 
-/** A fork can acquire its new native session ID before it records a new checkpoint. */
 export function resolveInheritedCliForkReplay(
   binding: CliSessionBinding | undefined,
   opening: OpeningCliFork | undefined,
@@ -35,25 +36,6 @@ export function resolveInheritedCliForkReplay(
     : undefined;
 }
 
-export function readCliTranscriptRunMetadata(message: object) {
-  return asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
-}
-
-/** A resume cursor covers the turn and its confirmed steers; a fork selects only the steers. */
-export function matchCliTranscriptRun(
-  message: object,
-  runId: string | undefined,
-): "turn" | "steer" | undefined {
-  if (runId === undefined) {
-    return undefined;
-  }
-  const metadata = readCliTranscriptRunMetadata(message);
-  if (metadata?.steerTargetRunId === runId) {
-    return "steer";
-  }
-  return metadata?.runId === runId ? "turn" : undefined;
-}
-
 export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcriptCursor"]) {
   const localSessionId = normalizeOptionalString(value?.localSessionId);
   const runId = normalizeOptionalString(value?.runId);
@@ -63,7 +45,32 @@ export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcrip
     : undefined;
 }
 
-/** First unseen entry in the copied branch, according to the binding's cursor or native checkpoint. */
+export function readCliTranscriptCheckpointId(
+  message: SessionMessageEntry["message"],
+  sessionId: string,
+): string | undefined {
+  if (
+    message.role !== "assistant" ||
+    (message.provider !== "claude-cli" && !isTranscriptArtifactProvider(message.provider))
+  ) {
+    return undefined;
+  }
+  const meta = readTranscriptRunMetadata(message);
+  return meta?.importedFrom === "claude-cli" &&
+    meta.cliSessionId === sessionId &&
+    typeof meta.externalId === "string"
+    ? meta.externalId
+    : undefined;
+}
+
+export function resolveCliTranscriptEndCheckpoint(
+  entries: readonly TranscriptEntry[],
+  binding: CliSessionBinding,
+): string | undefined {
+  const last = entries.findLast((entry) => entry.type === "message");
+  return last && readCliTranscriptCheckpointId(last.message, binding.sessionId);
+}
+
 export function resolveCliTranscriptResumeStart(params: {
   entries: readonly TranscriptEntry[];
   binding?: CliSessionBinding;
@@ -77,33 +84,16 @@ export function resolveCliTranscriptResumeStart(params: {
     if (!checkpointId) {
       return undefined;
     }
-    const checkpoint = entries.findLastIndex((entry) => {
-      if (
-        binding.compactionAnchor?.checkpointId === checkpointId &&
-        entry.id === binding.compactionAnchor.entryId
-      ) {
-        return true;
-      }
-      if (
-        entry.type !== "message" ||
-        entry.message.role !== "assistant" ||
-        (entry.message.provider !== "claude-cli" &&
-          !isTranscriptArtifactProvider(entry.message.provider))
-      ) {
-        return false;
-      }
-      // A delivered reply keeps OpenClaw as its transcript author and Claude as its native origin.
-      const meta = readCliTranscriptRunMetadata(entry.message);
-      return (
-        meta?.importedFrom === "claude-cli" &&
-        meta.cliSessionId === binding.sessionId &&
-        meta.externalId === checkpointId
-      );
-    });
+    const checkpoint = entries.findLastIndex(
+      (entry) =>
+        (binding.compactionAnchor?.checkpointId === checkpointId &&
+          entry.id === binding.compactionAnchor.entryId) ||
+        (entry.type === "message" &&
+          readCliTranscriptCheckpointId(entry.message, binding.sessionId) === checkpointId),
+    );
     if (checkpoint >= windowStart) {
       return checkpoint + 1;
     }
-    // A summary pinned to the closing reset resumes at the first post-reset entry.
     const marker = entries[checkpoint];
     return marker?.type === "reset" &&
       checkpoint + 1 === windowStart &&
@@ -121,7 +111,6 @@ export function resolveCliTranscriptResumeStart(params: {
       ? -1
       : entries.findIndex((entry) => entry.id === cursor.entryId)
     : lastOrdinaryReply;
-  // A missing stored anchor is different from a cursor recorded before the first entry.
   if (
     since === undefined ||
     since < windowStart - 1 ||
@@ -155,11 +144,6 @@ export function normalizeCliSessionReseedReceipt(
   };
 }
 
-/**
- * Re-own omitted reseed receipts when a reset intentionally preserves the
- * native CLI conversation. Persisted turns keep their old owner and fail open
- * because their canonical user row belongs to the archived local transcript.
- */
 export function rebindCliSessionReseedReceiptsForReset(
   bindings: Record<string, CliSessionBinding> | undefined,
   localSessionId: string,
@@ -187,7 +171,6 @@ export function rebindCliSessionReseedReceiptsForReset(
   return rebound ?? bindings;
 }
 
-/** Read the stored provider-keyed CLI session binding. */
 export function getCliSessionBinding(
   entry: CliSessionBindingEntry | undefined,
   provider: string,
@@ -228,8 +211,6 @@ export function getCliSessionBinding(
   return undefined;
 }
 
-// A copied binding must branch at the recorded checkpoint even if the parent advances.
-// Retain account/environment validation; force-reuse and reseed receipts belong to the parent.
 export function forkCliSessionBindings(
   parent: CliSessionBindingEntry | undefined,
   supportsFork: (provider: string) => boolean,

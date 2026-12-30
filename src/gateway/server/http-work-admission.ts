@@ -1,4 +1,3 @@
-// Gateway HTTP boundary helpers coordinate request and upgrade work with host suspension.
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { waitForHttpRequestRejection } from "../../infra/http-request-lifecycle.js";
@@ -28,7 +27,6 @@ async function runWithGatewayBoundaryWorkAdmission(
   }
 }
 
-/** Runs one HTTP user-work route under the same root fence as Gateway RPCs. */
 export async function runWithGatewayHttpWorkAdmission(
   res: ServerResponse,
   run: GatewayBoundaryHandler,
@@ -75,7 +73,6 @@ export function rejectGatewayUpgradeServiceUnavailable(
   });
 }
 
-/** Holds upgrade admission until one plugin handler owns or declines the socket. */
 export async function runWithGatewayUpgradeWorkAdmission(
   socket: Duplex,
   run: GatewayBoundaryHandler,

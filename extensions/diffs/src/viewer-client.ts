@@ -32,7 +32,6 @@ function parsePayload(element: HTMLScriptElement): DiffViewerPayload {
   if (!raw) {
     throw new Error("Diff payload was empty.");
   }
-  // Decode the typed payload emitted by renderDiffCard, not external tool input.
   try {
     return JSON.parse(raw);
   } catch {
@@ -233,9 +232,6 @@ function createRenderOptions(payload: DiffViewerPayload): FileDiffOptions<undefi
     disableLineNumbers: payload.options.disableLineNumbers,
     disableBackground: !viewerState.backgroundEnabled,
     unsafeCSS: payload.options.unsafeCSS,
-    // Image/PDF exports are static; the interactive toggle toolbar would
-    // render as dead UI in the captured file. Returning null keeps the
-    // library's built-in +N/-N header counts without the buttons.
     renderHeaderMetadata: () => (isImageRenderMode() ? null : createToolbar()),
   };
 }

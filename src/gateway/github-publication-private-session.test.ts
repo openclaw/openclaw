@@ -1,4 +1,3 @@
-// Register external transport fixtures before loading publication owners.
 // oxfmt-ignore
 import { root, githubPublicationTestMocks, installGitHubPublicationTestHarness } from "./github-publication.test-support.js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";

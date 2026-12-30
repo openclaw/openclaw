@@ -17,7 +17,6 @@ export type ManualRunOptions = {
   onEventTransferred?: (receipt: CronRunReceiptHandle) => void;
   onExit?: OnExitRunOptions;
   runId?: string;
-  /** Revalidates the caller before preflight effects and the durable request. */
   commitGuard?: () => void;
   scheduleOwnershipAtMs?: number;
   payload?: CronPayload;

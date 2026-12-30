@@ -89,7 +89,6 @@ async function collect(references: References) {
   const gc = globalThis.gc;
   assert.ok(gc, "The retention child requires --expose-gc");
   const control = new WeakRef({ unowned: true });
-  // Match the existing native service-retention proof's bounded GC convergence.
   for (let pass = 0; pass < 32; pass += 1) {
     await setImmediate();
     gc();
@@ -119,7 +118,6 @@ async function retireRegisteredPolicy(): Promise<References> {
   hostSignal.addEventListener("abort", onAbort, { once: true });
   assert.equal(hostSignal.aborted, false);
 
-  // Preserve the failing order: requester release, service stop, instance retirement, GC.
   hostSignal.removeEventListener("abort", onAbort);
   const reason = new RevocationReason(() => undefined);
   policy.grant.abort(reason);

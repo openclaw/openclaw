@@ -100,8 +100,6 @@ export function rawManifest({
   };
 }
 
-// Historical producer data remains useful for parsers, artifact I/O, and rejection tests.
-// Qualification/publication acceptance must use candidatePublicationFixture with P admission.
 export function trustedMainPackageFixture({
   manifestVersion = 2,
   parentPath = ".github/workflows/full-release-validation.yml",

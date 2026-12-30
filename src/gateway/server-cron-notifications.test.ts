@@ -6,8 +6,13 @@ import {
 import type { CliDeps } from "../cli/deps.types.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { CRON_QUEUED_JOB_REMOVED } from "../cron/execution-error-constants.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
+import { setupTimeoutErrorMessage } from "../cron/service/execution-errors.js";
+import { cronNotificationJob } from "../cron/service/notification-intents.js";
 import type { CronJob } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
 import {
@@ -19,6 +24,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 
 const mocks = vi.hoisted(() => ({
   fetchWithSsrFGuard:
@@ -70,6 +76,7 @@ vi.mock("./session-utils-store-worker.js", async (importOriginal) => ({
 
 import {
   dispatchGatewayCronFinishedNotifications,
+  sendGatewayCronWebhook,
   sendGatewayCronFailureAlert as sendGatewayCronFailureAlertBase,
 } from "./server-cron-notifications.js";
 
@@ -167,6 +174,7 @@ function dispatchCompletion(
 }
 
 const runAtMs = Date.parse("2026-01-15T15:30:00.000Z");
+const ROLE_REFUSAL = operatorRefusalText("role-denies", "run this automation");
 const presentation = { blocks: [{ type: "text" as const, text: "Recovery guidance" }] };
 
 const sensitiveSummary =
@@ -211,13 +219,29 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     { name: "quiet trigger", status: "skipped", quietTrigger: true, notice: false },
     { name: "unstarted skip", status: "skipped", quietTrigger: false, notice: true },
     { name: "deleted job", status: "skipped", error: CRON_QUEUED_JOB_REMOVED, notice: false },
+    {
+      name: "rescheduled job",
+      status: "skipped",
+      error: CRON_QUEUED_JOB_RESCHEDULED,
+      notice: false,
+    },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
+    { name: "first refusal", status: "error", error: ROLE_REFUSAL, errors: 1, notice: true },
+    { name: "repeated refusal", status: "error", error: ROLE_REFUSAL, errors: 2, notice: false },
+    { name: "unstarted error with an alert", status: "error", alertAt: runAtMs, notice: false },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
   ] as const)(
     "keeps the $name conversation outcome separate from its completion webhook",
     async ({ status, notice, ...admission }) => {
-      const job = { ...createCompletionWebhookJob(), sessionKey: "agent:main:owner" };
+      const job = {
+        ...createCompletionWebhookJob(),
+        sessionKey: "agent:main:owner",
+        state: {
+          consecutiveErrors: "errors" in admission ? admission.errors : 1,
+          lastFailureAlertAtMs: "alertAt" in admission ? admission.alertAt : undefined,
+        },
+      };
       const logger = { warn: vi.fn() };
       const evt = {
         jobId: job.id,
@@ -327,7 +351,6 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
   });
 
   it("sends a failure alert that starts after its run's async scope closed", async () => {
-    // The owner-repair fallback starts once the failed run's scope is closing.
     mocks.sendCronAnnouncePayloadStrict.mockResolvedValue(sentFailureAlert());
     const runScope = new AsyncWorkScope();
     runScope.beginClose();
@@ -542,16 +565,14 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       mocks.sendCronAnnouncePayloadStrict.mockImplementationOnce(
         ({
           abortSignal,
-          onDeliveryAttempt: reportDeliveryAttempt,
+          onDeliveryState,
         }: {
           abortSignal: AbortSignal;
-          onDeliveryAttempt?: (reachedRecipient: boolean) => void;
+          onDeliveryState?: (status: "delivered" | "not-delivered" | "unknown") => void;
         }) =>
           new Promise<void>(() => {
             deliverySignal = abortSignal;
-            if (recipientReached) {
-              reportDeliveryAttempt?.(true);
-            }
+            onDeliveryState?.(recipientReached ? "unknown" : "not-delivered");
             senderEntered.resolve();
           }),
       );
@@ -665,6 +686,101 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       expect(body.job.state).not.toHaveProperty("lastDiagnostics");
     },
   );
+
+  it("honors the provider details toggle for primary, completion and failure webhooks", async () => {
+    const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+      await import("../config/runtime-snapshot.js");
+    try {
+      for (const detail of [
+        "Failed.\n\nError details: Upstream refused this request",
+        "Failed.\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
+        "Upstream refused synthetic-private-reason",
+        setupTimeoutErrorMessage(),
+      ]) {
+        for (const enabled of [undefined, false]) {
+          const cfg = {
+            messages: { providerErrorDetails: { direct: false, cronWebhooks: enabled } },
+          };
+          setRuntimeConfigSnapshot(cfg);
+          const expected =
+            enabled === false && !detail.startsWith("cron: ")
+              ? detail.startsWith("Failed.")
+                ? "Failed."
+                : "Your request couldn't be completed."
+              : detail;
+          const job = createCompletionWebhookJob();
+          job.state.lastError = detail;
+          const evt = {
+            jobId: job.id,
+            action: "finished" as const,
+            status: "error" as const,
+            completionStatus: "failed" as const,
+            error: detail,
+            job,
+          };
+          mocks.fetchWithSsrFGuard.mockClear();
+          dispatchGatewayCronFinishedNotifications({ evt, job, logger: { warn: vi.fn() } });
+          await waitForFast(() => expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce());
+          expect(webhookRequestBody()).toMatchObject({
+            error: expected,
+            job: { state: { lastError: expected } },
+          });
+          mocks.fetchWithSsrFGuard.mockClear();
+          await sendGatewayCronWebhook({
+            event: evt,
+            job: createWebhookJob({ mode: "webhook", to: "https://example.invalid/cron" }),
+          });
+          expect(webhookRequestBody().error).toBe(expected);
+          mocks.fetchWithSsrFGuard.mockClear();
+          await sendFailureWebhook({
+            job: cronNotificationJob(job),
+            payload: { text: `Automation "job" failed\nCause: timeout\nLast error: ${detail}` },
+            resolveCronAgent: () => ({ agentId: "main", cfg }),
+          });
+          expect(webhookRequestBody().message).toBe(
+            `Automation "job" failed\nCause: timeout\nLast error: ${expected}`,
+          );
+          expect(evt.error).toBe(detail);
+          expect(job.state.lastError).toBe(detail);
+        }
+      }
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+
+  it("hides every line of a multiline agent error in failure webhooks when details are off", async () => {
+    const job = createCompletionWebhookJob();
+    const guidance = [
+      "Next run: 2026-01-15 10:30 EST",
+      "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+      "OpenClaw will check again on a later scheduled run.",
+    ];
+    await sendFailureWebhook({
+      job: cronNotificationJob(job),
+      payload: {
+        text: [
+          'Automation "job" failed',
+          "Cause: timeout",
+          "Last error: upstream unavailable",
+          "private-provider-reason",
+          ...guidance,
+        ].join("\n"),
+      },
+      resolveCronAgent: () => ({
+        agentId: "main",
+        cfg: { messages: { providerErrorDetails: { cronWebhooks: false } } },
+      }),
+    });
+    expect(webhookRequestBody().message).toBe(
+      [
+        'Automation "job" failed',
+        "Cause: timeout",
+        "Last error: Your request couldn't be completed.",
+        ...guidance,
+      ].join("\n"),
+    );
+  });
 
   it("keeps failure webhook messages stable and adds structured runAtMs", async () => {
     const job = createCompletionWebhookJob();

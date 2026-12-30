@@ -1,21 +1,6 @@
-/**
- * Synthetic mixed CJK/Latin paragraph replay through handleMessageUpdate and the real
- * directive/rendering owners. No Gateway, provider, database, or network is involved.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/assistant-text-update-measure.ts \
- *   --mode verify --output .local/text-update-golden.json
- * Repeat with --mode timing or allocation; run baseline/candidate serially in ABAB order.
- * --mode counts separately counts paragraph-scanner calls and input characters.
- * --cadence 10 simulates 100 deltas/s against commentary's 75ms publication cadence;
- * --cadence 80 exercises each delta. --owner selects a frozen bundle of the six owners below.
- * --paragraphs 346 --partial-free gives 2,021 deltas through agent-core's snapshot shape.
- * --matrix writes full emitted frames; compare the files from the two checkouts with cmp.
- * Acceptance: identical emitted-byte hashes/counts, lower allocation or CPU per turn,
- * and no >20% regression in the other metric. Timing excludes output hashing/sampling.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -33,9 +18,8 @@ import {
   extractAssistantVisibleText as defaultExtractVisible,
 } from "../../src/agents/embedded-agent-utils.js";
 import { makeAgentAssistantMessage } from "../../src/agents/test-helpers/agent-message-fixtures.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
-// This owner replay excludes diagnostic disk I/O, including operator-enabled raw logging.
 process.env.OPENCLAW_RAW_STREAM = "0";
 
 const { values } = parseArgs({
@@ -51,11 +35,16 @@ const { values } = parseArgs({
     workload: { type: "string" },
     warmup: { type: "string", default: "3" },
     "partial-free": { type: "boolean" },
+    "max-retained-mib": { type: "string" },
     matrix: { type: "boolean" },
     profiles: { type: "boolean", default: true },
   },
 });
-assert(["verify", "timing", "allocation", "counts"].includes(values.mode));
+assert(["verify", "timing", "allocation", "counts", "retention"].includes(values.mode));
+const maxRetainedMib =
+  values["max-retained-mib"] === undefined ? undefined : Number(values["max-retained-mib"]);
+assert(maxRetainedMib === undefined || (values.mode === "retention" && maxRetainedMib > 0));
+assert(values.mode !== "retention" || typeof globalThis.gc === "function");
 const cadence = Number(values.cadence);
 const turns = Number(values.turns);
 const samples = Number(values.samples);
@@ -110,7 +99,6 @@ const chunks = Array.from({ length: Math.ceil(source.length / 37) }, (_, index) 
 );
 type Workload = "responses-final" | "responses-commentary" | "generic-commentary";
 const workloads: Workload[] = ["responses-final", "responses-commentary", "generic-commentary"];
-// Captured before optimization on 52c106496b85; covers every emitted payload and terminal text.
 const goldenHashes: Record<Workload, string> = {
   "responses-final": "d65a8c48827fb30cab98265a88367ffa9c45de0cea0f1b6e66c4b5994a135a95",
   "responses-commentary": "e72e0e6c8c32c35d4686d58d6f2f330dd2bc188efa2555f34e5ea0f8a02b4181",
@@ -123,12 +111,10 @@ const unused = (): never => {
 };
 
 function createReplay(emitAssistantStreamData: Context["emitAssistantStreamData"]): Context {
-  // Only delivery/logging sinks are inert. All parsing, state, and rendering are real.
   const sinks = {
     params: {
       runId: "synthetic-text-replay",
       get session(): Context["params"]["session"] {
-        // The commentary message-end branch reads only the diagnostic session ID.
         return { id: "synthetic-text-replay" } as unknown as Context["params"]["session"];
       },
     },
@@ -170,15 +156,7 @@ function createReplay(emitAssistantStreamData: Context["emitAssistantStreamData"
   };
 }
 
-function replay(workload: Workload, verify: boolean) {
-  const output = verify ? createHash("sha256") : undefined;
-  let emissions = 0;
-  let lastText = "";
-  const ctx = createReplay((data, options) => {
-    emissions++;
-    lastText = data.text;
-    output?.update(JSON.stringify([data, options]));
-  });
+function streamDeltas(ctx: Context, workload: Workload) {
   const phase = workload === "responses-final" ? "final_answer" : "commentary";
   const block = {
     type: "text" as const,
@@ -205,6 +183,30 @@ function replay(workload: Workload, verify: boolean) {
     });
     assert.equal(pending, undefined);
   }
+  return { message, phase };
+}
+
+function retainedDuringStream(workload: Workload) {
+  globalThis.gc?.();
+  const before = process.memoryUsage().heapUsed;
+  const ctx = createReplay(noOp);
+  const { message } = streamDeltas(ctx, workload);
+  globalThis.gc?.();
+  const retainedBytes = process.memoryUsage().heapUsed - before;
+  assert.ok(ctx.state && message);
+  return { retainedBytes, retainedMib: Number((retainedBytes / 1024 / 1024).toFixed(2)) };
+}
+
+function replay(workload: Workload, verify: boolean) {
+  const output = verify ? createHash("sha256") : undefined;
+  let emissions = 0;
+  let lastText = "";
+  const ctx = createReplay((data, options) => {
+    emissions++;
+    lastText = data.text;
+    output?.update(JSON.stringify([data, options]));
+  });
+  const { message, phase } = streamDeltas(ctx, workload);
   const pending = handleMessageUpdate(ctx, {
     type: "message_update",
     message,
@@ -354,6 +356,18 @@ try {
       reports.push({ workload, ...golden });
       continue;
     }
+    if (values.mode === "retention") {
+      for (let warmup = 0; warmup < warmupCount; warmup++) {
+        replay(workload, false);
+      }
+      const retained = retainedDuringStream(workload);
+      reports.push({ workload, ...golden, ...retained });
+      assert(
+        maxRetainedMib === undefined || retained.retainedBytes <= maxRetainedMib * 1024 * 1024,
+        `${workload} held ${retained.retainedMib} MiB in flight; limit ${maxRetainedMib} MiB`,
+      );
+      continue;
+    }
     if (values.mode === "counts") {
       let paragraphScans = 0;
       let paragraphCharacters = 0;
@@ -393,9 +407,7 @@ try {
       if (values.mode === "allocation") {
         const { profile } = await inspector.post("HeapProfiler.stopSampling");
         inspector.disconnect();
-        const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-          node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-        sampledBytes = sum(profile.head);
+        sampledBytes = sumSampledHeapBytes(profile.head);
         if (values.profiles && values.output && sample === 0) {
           await writeFile(`${values.output}.${workload}.heapprofile`, JSON.stringify(profile));
         }

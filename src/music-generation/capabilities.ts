@@ -5,7 +5,6 @@ import type {
   MusicGenerationProviderCapabilities,
 } from "./types.js";
 
-/** Validate an explicitly declared model duration without changing the caller's value. */
 export function validateMusicGenerationDuration(params: {
   capabilities: MusicGenerationModeCapabilities;
   model: string;
@@ -35,7 +34,6 @@ export function validateMusicGenerationDuration(params: {
   return true;
 }
 
-/** List modes supported by a provider in stable display order. */
 export function listSupportedMusicGenerationModes(provider: {
   capabilities: MusicGenerationProviderCapabilities;
 }): MusicGenerationMode[] {
@@ -47,7 +45,6 @@ export function listSupportedMusicGenerationModes(provider: {
   return modes;
 }
 
-/** Resolve the provider capability contract for one request. */
 export function resolveMusicGenerationModeCapabilities(params: {
   provider: { capabilities: MusicGenerationProviderCapabilities };
   inputImageCount: number;

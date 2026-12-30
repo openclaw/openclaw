@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -17,11 +18,12 @@ const profile = {
   createdAt: 1,
   updatedAt: 2,
 };
+const contentHash = (content: string) => createHash("sha256").update(content).digest("hex");
 const file = {
   agentId: "main",
   profileId: profile.id,
   content: "Keep it concise.",
-  hash: "saved-1",
+  hash: contentHash("Keep it concise."),
   missing: false,
 };
 
@@ -45,6 +47,10 @@ suite.define(() => {
         const section = page.locator("openclaw-personal-instructions");
         await section.waitFor();
         const editor = section.getByRole("textbox", { name: "Personal instructions", exact: true });
+        const saveButton = section.getByRole("button", { name: "Save", exact: true });
+        const savingButton = section.getByRole("button", { name: "Saving…", exact: true });
+        const reload = section.getByRole("button", { name: "Reload", exact: true });
+        const focused = page.locator(":focus");
         const copyAdvice = section.getByText(/Your draft is unchanged/);
         expect(await editor.count()).toBe(0);
         await gateway.rejectDeferred("users.personalFile.get", {
@@ -69,20 +75,29 @@ suite.define(() => {
         expect(await copyAdvice.count()).toBe(0);
         await editor.fill("Keep this unsaved draft.");
         await gateway.deferNext("users.personalFile.set");
-        await section.getByRole("button", { name: "Save", exact: true }).click();
+        await page.keyboard.press("Tab");
+        await saveButton.and(focused).waitFor();
+        await page.keyboard.press("Enter");
         const save = await gateway.waitForRequest("users.personalFile.set");
         expect(save.params).toEqual({
           agentId: "main",
           content: "Keep this unsaved draft.",
-          expectedHash: "saved-1",
+          expectedHash: file.hash,
         });
+        await savingButton.waitFor();
+        expect(await savingButton.and(focused).count()).toBe(1);
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
         await gateway.rejectDeferred("users.personalFile.set", {
           code: "CONFLICT",
           message: "Personal instructions changed elsewhere",
         });
         await copyAdvice.waitFor();
         expect(await editor.inputValue()).toBe("Keep this unsaved draft.");
-        await section.getByRole("button", { name: "Reload", exact: true }).click();
+        expect(await saveButton.and(focused).count()).toBe(1);
+        await page.keyboard.press("Tab");
+        expect(await reload.and(focused).count()).toBe(1);
+        await page.keyboard.press("Enter");
         const dialog = page.getByRole("dialog");
         await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         expect(await editor.inputValue()).toBe("Keep this unsaved draft.");
@@ -90,11 +105,12 @@ suite.define(() => {
         const revertedRecovery = await copyAdvice.count();
         await editor.fill("Keep this unsaved draft.");
         const reads = (await gateway.getRequests("users.personalFile.get")).length;
-        await gateway.setMethodResponse("users.personalFile.get", {
+        const externalFile = {
           ...file,
           content: "External edit",
-          hash: "saved-2",
-        });
+          hash: contentHash("External edit"),
+        };
+        await gateway.setMethodResponse("users.personalFile.get", externalFile);
         await section.getByRole("button", { name: "Reload", exact: true }).click();
         await dialog.getByRole("button", { name: "Discard", exact: true }).click();
         await gateway.waitForRequest("users.personalFile.get", { after: reads });
@@ -106,6 +122,35 @@ suite.define(() => {
           needlessRecovery,
           "There is no personal-file draft to copy after a first-read failure",
         ).toBe(0);
+
+        const content = "Reviewed rehearsal notes.";
+        await editor.fill(content);
+        const after = await gateway.deferNext("users.personalFile.set");
+        await page.keyboard.press("Tab");
+        expect(await saveButton.and(focused).count()).toBe(1);
+        await page.keyboard.press("Enter");
+        expect((await gateway.waitForRequest("users.personalFile.set", { after })).params).toEqual({
+          agentId: "main",
+          content,
+          expectedHash: externalFile.hash,
+        });
+        await gateway.resolveDeferred("users.personalFile.set", {
+          ...externalFile,
+          content,
+          hash: contentHash(content),
+        });
+        await section
+          .getByRole("status")
+          .filter({ hasText: /^Saved$/ })
+          .waitFor();
+        expect(await saveButton.isDisabled()).toBe(true);
+        expect(await saveButton.and(focused).count()).toBe(1);
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Tab");
+        expect(
+          await page.getByRole("button", { name: "Add account", exact: true }).and(focused).count(),
+        ).toBe(1);
+        expect(await gateway.getRequests("users.personalFile.set")).toHaveLength(2);
       },
     );
   });

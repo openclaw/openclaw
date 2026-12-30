@@ -1,2 +1,0 @@
-# memory.search.excludePaths: default scope-hash compatibility, shared-watcher rebaseline, discovery and portable (Node/Bun) glob matching, and exclusion rebuild regressions.
-154

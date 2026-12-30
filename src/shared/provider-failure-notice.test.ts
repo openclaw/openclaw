@@ -31,7 +31,6 @@ const cases: {
   },
 ];
 const names = { provider: "Example Router", model: "Example Model" };
-// Settings-owner fixtures, not a claim that these anchors exist before #204987 lands.
 const url = "https://gateway.example/settings/model-providers#fixture-setting";
 
 describe("provider failure projection", () => {

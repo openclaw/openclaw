@@ -8,7 +8,6 @@ import type { SessionRuntimeScope } from "./server-methods/shared-types.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 export type { SessionRuntimeScope } from "./server-methods/shared-types.js";
 
-/** Capture the Gateway binding, not the mutable context returned by its resolver. */
 export function captureGatewayScopeMatcher(
   resolver: GatewayContextResolver | undefined,
 ): (owner: object) => boolean {
@@ -19,7 +18,6 @@ export function captureGatewayScopeMatcher(
       : getGatewayContextResolver(owner) === undefined;
 }
 
-/** Address the chat a reader holds; the controller owner maps the reader's store spelling. */
 export function captureRuntimeSessionTarget(
   scope: SessionRuntimeScope,
   chat: { sessionKey: string; aliases?: Iterable<string | undefined>; agentId?: string },

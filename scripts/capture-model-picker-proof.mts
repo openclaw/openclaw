@@ -1,10 +1,6 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { chromium } from "playwright";
-// Captures chat model-picker proof shots: the open picker inheriting the agent
-// default, the same picker with a session override, and the picker after a
-// failed catalog refresh. Also reports the x offset between the provider
-// heading label and the model row name (the row-alignment change).
 import { createControlUiE2eArtifactDir } from "../ui/src/test-helpers/control-ui-e2e-artifacts.ts";
 import {
   canRunPlaywrightChromium,
@@ -108,8 +104,6 @@ try {
   await shoot("override");
   await closePicker();
 
-  // A fresh page drops the per-client catalog cache, so the picker's own load
-  // reaches the mock gateway and fails there.
   await gateway.setMethodResponse("models.list", {
     __mockError: { code: "UNAVAILABLE", message: "mock catalog refresh failed" },
   });

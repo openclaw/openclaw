@@ -80,7 +80,6 @@ export function preparedInventoryDelta(before: PreparedEntry[], after: PreparedE
       removed: removed.length,
       changed: changed.length,
     },
-    // These are complete metadata deltas, never file contents.
     added,
     removed,
     changed,

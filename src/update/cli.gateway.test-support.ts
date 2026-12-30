@@ -8,6 +8,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
+import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import {
   buildMinimalGatewayHelloOkPayload,
   closeMinimalGatewayServer,
@@ -225,6 +226,36 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     );
   });
 
+  it("stops following a Gateway-owned update when the CLI is interrupted", async ({ signal }) => {
+    await withWireGateway({}, async (peer) => {
+      peer.output.status = "running";
+      peer.output.phase = "validating";
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      const update = peer.update({ json: false });
+      try {
+        await waitForFast(() => expect(peer.requests).toContain("update.runs.get"));
+        await withinTest(waitForSignalExitBarriers(), signal);
+        const outcome = await Promise.race([
+          update.then(
+            () => "finished",
+            (error: unknown) => String(error),
+          ),
+          sleep(1_000).then(() => "still following"),
+        ]);
+        expect(outcome).toBe(
+          `Error: Update ${peer.runId} keeps running in the Gateway. Run openclaw update status to see the result.`,
+        );
+        const polls = peer.requests.length;
+        await sleep(100);
+        expect(peer.requests).toHaveLength(polls);
+        expect(log.mock.calls.flat().join("\n")).not.toContain("OpenClaw updated");
+      } finally {
+        peer.output.status = "succeeded";
+        await update.catch(() => undefined);
+      }
+    });
+  });
+
   it("does not start a local update when the dispatched Gateway request loses its connection", async () => {
     await withWireGateway(
       {
@@ -290,7 +321,6 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
           const deadline = Date.now() + 5_000;
           const settled = Promise.allSettled([peer.update({ json, timeoutMs: 5_000 })]);
           try {
-            // Only an actual wire receipt proves that the held request was dispatched.
             await waitForFast(
               () => expect(held, "Gateway received the held request").toBeDefined(),
               { timeout: deadline - Date.now() },
@@ -298,9 +328,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
             const request = held!;
             if (scenario === "poll delay") {
               await vi.advanceTimersByTimeAsync(Math.max(0, deadline - Date.now() - 1_000));
-              // A bare promise would hide registration until the sleep itself finishes.
               const registered = createDeferred<{ wait: Promise<unknown> }>();
-              // Named promise timers can stay real on Node/Bun; control this poll's wait only.
               vi.mocked(sleep).mockImplementationOnce((delay, value) => {
                 const wait = new Promise((resolve) => {
                   globalThis.setTimeout(resolve, delay, value);
@@ -320,7 +348,6 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
               ).toBeUndefined();
             }
             await vi.advanceTimersByTimeAsync(Math.max(0, deadline - Date.now()));
-            // Freeze expiry while RPC cleanup joins; a longer timer must remain pending.
             const [outcome] = await withinTest(settled, signal);
             const error = outcome.status === "rejected" ? outcome.reason : undefined;
             await withinTest(heldClosed.promise, signal);
@@ -353,8 +380,6 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
             expect(context().createRun).not.toHaveBeenCalled();
             expect(context().prepared).toEqual([]);
           } finally {
-            // Release the peer even when the pre-fix client is still waiting, then
-            // join its command before the fixture closes sockets or restores the clock.
             if (held?.ws.readyState === WebSocket.OPEN) {
               sendMinimalGatewayResponse(
                 held.ws,
@@ -412,9 +437,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
           vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
           const deadline = Date.now() + 5_000;
           vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
-            // The first run is confirmed. Expiry while reporting it must not
-            // admit a second mutation or hide consent behind the first success.
-            if (scenario === "expired" && line === "finished: finished") {
+            if (scenario === "expired" && line === "finished") {
               vi.setSystemTime(deadline);
             }
           });
@@ -428,8 +451,6 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
           try {
             await waitForFast(() => expect(status).toBeDefined());
             await vi.advanceTimersByTimeAsync(Math.max(0, deadline - Date.now() - 2_500));
-            // The completed first run has released its exclusive auth custody;
-            // only the replacement connection may resolve credentials again.
             peer.releaseCustody();
             sendMinimalGatewayResponse(status!.ws, status!.id, { run: peer.output });
             await withinTest(statusClosed.promise, signal);

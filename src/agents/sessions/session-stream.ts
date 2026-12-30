@@ -12,9 +12,6 @@ function getAttributionHeaders(
   model: Model,
   settingsManager: SettingsManager,
 ): Record<string, string> | undefined {
-  // SDK-backed session streams do not all consult the attribution policy, so forward its
-  // documented header set as caller headers. Hidden (spec-only) attribution stays with the
-  // transports that verify it. Like the transport-side policy, this ignores install telemetry.
   const { attributionHeaders, allowsHiddenAttribution } = resolveProviderRequestPolicy({
     provider: model.provider,
     api: model.api,
@@ -44,12 +41,10 @@ function getAttributionHeaders(
   return undefined;
 }
 
-/** Builds a registry-owned provider stream without loading session history. */
 export function createSessionStreamFn(
   modelRegistry: ModelRegistry,
   settingsManager: SettingsManager,
   thinkingExplicit: boolean | undefined,
-  // Optional assertion from the already-admitted caller; never an admission factory.
   assertCurrent?: () => void,
 ): NonNullable<AgentOptions["streamFn"]> {
   const modelRegistryRuntime = getModelRegistryRuntime(modelRegistry);
@@ -63,9 +58,7 @@ export function createSessionStreamFn(
     if (!auth.ok) {
       throw new Error(auth.error);
     }
-    // The admitted caller owns liveness; this stream never creates authority.
     assertCurrent?.();
-    // Isolated session streams bypass the process-default stream facade.
     const { configureAiTransportRuntimeHost } = await import("../ai-transport-runtime-host.js");
     configureAiTransportRuntimeHost();
     optionsLocal?.signal?.throwIfAborted();

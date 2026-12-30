@@ -31,7 +31,6 @@ export type HasLocalCodexDoctorSession = (
   matches: (row: { sessionKey: string; entry: SessionEntry }) => boolean,
 ) => boolean | Promise<boolean>;
 
-/** Version checks verify the shipped package; sandbox checks exercise the turn launcher. */
 export async function resolveCodexDoctorStartOptions(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -167,7 +166,6 @@ export async function resolveCodexDoctorStartOptions(params: {
         resolveCodexAppServerStartOptionsForAgent({ startOptions: start, agentDir, env }),
       );
       if (resolved) {
-        // Linux has one configured stdio launcher; desktop precedence applies only on macOS.
         return { status: "selected", start: resolved };
       }
     }

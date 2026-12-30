@@ -1,6 +1,12 @@
-import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import type {
+  ModelsListResult,
+  ModelsListParams,
+} from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { RuntimeAuthMaterialization } from "../../agents/auth-profiles/runtime-materializations.js";
-import type { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
+import type {
+  createModelCatalogDecisions,
+  ModelCatalogDecisionParams,
+} from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { createOpenAIModelRoutesResolver } from "../../agents/openai-model-routes.js";
 import type { ResolvedPublishedModelCatalogOwner } from "../../agents/prepared-model-catalog.types.js";
@@ -30,14 +36,13 @@ export type BuildModelsListResultParams = {
   agentId?: string;
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;
-  /** Request authority does not imply a session/account-selection projection. */
   publicationScope?: Pick<
     ChatMetadataReadParams,
     "isCurrent" | "assertCurrent" | "withCurrent" | "beforeRequest"
   >;
   preparationAuthority?: CurrentReadAuthority;
+  bindAccountLinks?: PreparedModelsListRequest["bindAccountLinks"];
   params: ModelsListParams;
-  /** Internal setup callers need a completed listing; public picker reads can return pending. */
   waitForCatalogRefresh?: true;
   includeManualSelection?: boolean;
   preloadedCatalog?: {
@@ -53,7 +58,21 @@ export type BuildModelsListResultParams = {
 export type PreparedModelsListRequest = {
   agentId: string;
   params: ModelsListParams;
+  waitForCatalogRefresh?: true;
   includeManualSelection?: boolean;
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;
+  bindAccountLinks?: (isCurrent: () => boolean) => void;
 };
+
+export function usesRequesterModelDefaults({
+  params,
+  readScope,
+}: Pick<PreparedModelsListRequest, "params" | "readScope">) {
+  return params.view !== "provider-config" && !readScope?.sessionKey && !readScope?.sessionEntry;
+}
+
+export const preparedRecordingCatalog = new WeakMap<
+  ModelsListResult["models"],
+  { projector: ReturnType<typeof createModelCatalogDecisions>; params: ModelCatalogDecisionParams }
+>();

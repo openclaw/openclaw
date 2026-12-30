@@ -2,13 +2,13 @@ import { t } from "../../i18n/index.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { TerminalConnection, TerminalSessionInfo } from "./terminal-connection.ts";
-import { observeTerminalRestoreInput } from "./terminal-panel-session-boot.ts";
 import type {
   TerminalOperation,
   TerminalPanelError,
   TerminalPanelSessionTab,
   TerminalRestoreBatch,
 } from "./terminal-panel-session-types.ts";
+import { observeTerminalRestoreInput } from "./terminal-restore-input.ts";
 import {
   loadPersistedTerminalSessionIds,
   persistTerminalSessionIds,
@@ -39,7 +39,6 @@ type TerminalSessionRecoveryHost = {
   setError: (text: string, retryAction?: TerminalPanelError["retryAction"]) => void;
 };
 
-/** Owns saved-session custody until discovery confirms attachment, exit, or a deliberate close. */
 export class TerminalPanelSessionRecovery {
   private batch: TerminalRestoreBatch | null = null;
   private readonly unresolvedSessionIds = new Set<string>();
@@ -135,7 +134,6 @@ export class TerminalPanelSessionRecovery {
     for (const sessionId of persisted) {
       this.unresolvedSessionIds.add(sessionId);
     }
-    // Readiness can persist an adopted tab while later attaches are still pending.
     const restore: TerminalRestoreBatch = {
       operation,
       pending: new Map(persisted.map((sessionId) => [sessionId, undefined])),

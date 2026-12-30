@@ -7,7 +7,6 @@ import type { Page } from "./page-context.js";
 const record = { id: "rec-1", title: "Birdclaw", kind: "page", revision: 4, hash: "a".repeat(64) };
 
 beforeAll(() => {
-  // jsdom implements <dialog> without the modal API.
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true;
   };
@@ -21,7 +20,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Mounts the dialog against a fake host whose sessions.create result is supplied by the test.
 function mount(created: unknown, options: { correct?: boolean } = {}) {
   const root = document.createElement("div");
   document.body.append(root);

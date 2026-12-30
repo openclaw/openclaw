@@ -1,7 +1,5 @@
-import { createHash } from "node:crypto";
 import type { Bot } from "grammy";
 import type { LanguageCode } from "grammy/types";
-import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
   asOptionalObjectRecord,
@@ -12,7 +10,6 @@ import { truncateCodePoints } from "openclaw/plugin-sdk/text-utility-runtime";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import {
   getProcessKnownTelegramMenuLocales,
-  normalizeTelegramMenuLanguageCode,
   persistTelegramMenuLocaleLedger,
   readTelegramMenuLocaleLedger,
   resolveTelegramMenuRemoteOwner,
@@ -23,20 +20,15 @@ const TELEGRAM_MAX_COMMANDS = 100;
 const TELEGRAM_TOTAL_COMMAND_TEXT_BUDGET = 5700;
 const TELEGRAM_COMMAND_RETRY_RATIO = 0.8;
 const TELEGRAM_MAX_COMMAND_DESCRIPTION_LENGTH = 256;
-const TELEGRAM_MENU_RESULT_CACHE_MAX = 128;
 
 export type TelegramMenuCommand = {
   command: string;
   description: string;
-  descriptionLocalizations?: Record<string, string>;
-  isAlias?: boolean;
-  isSkill?: boolean;
 };
 
 type TelegramPluginCommandSpec = {
   name: unknown;
   description: unknown;
-  descriptionLocalizations?: Record<string, string>;
 };
 
 type TelegramSelectedPluginMenuCommand<TSpec extends TelegramPluginCommandSpec> =
@@ -44,13 +36,7 @@ type TelegramSelectedPluginMenuCommand<TSpec extends TelegramPluginCommandSpec> 
 
 const TELEGRAM_COMMAND_MENU_SCOPES = [undefined, "all_group_chats"] as const;
 
-// Successful command hashes stay process-local so restarts always republish.
-const syncedCommandHashes = new Map<string, string>();
-const cappedTelegramMenuCache = new Map<
-  string,
-  ReturnType<typeof buildUncachedCappedTelegramMenuCommands>
->();
-
+const syncedCommandMenus = new Map<string, string>();
 function countTelegramCommandText(value: string): number {
   return Array.from(value).length;
 }
@@ -115,7 +101,6 @@ export function buildPluginTelegramMenuCommands<TSpec extends TelegramPluginComm
   const issues: string[] = [];
   const pluginCommandNames = new Set<string>();
 
-  // Settle normalized collision ownership before display priority so discovery order cannot win.
   const sortedSpecs = specs
     .map((spec) => {
       const rawName = typeof spec.name === "string" ? spec.name : "";
@@ -134,8 +119,6 @@ export function buildPluginTelegramMenuCommands<TSpec extends TelegramPluginComm
       if (aExact !== bExact) {
         return aExact ? -1 : 1;
       }
-      // Plugin registration rejects duplicate exact invocation keys, so equal raw names
-      // cannot represent distinct production owners; transformed collisions settle above.
       return a.rawName < b.rawName ? -1 : a.rawName > b.rawName ? 1 : 0;
     });
 
@@ -162,147 +145,40 @@ export function buildPluginTelegramMenuCommands<TSpec extends TelegramPluginComm
     }
     pluginCommandNames.add(normalized);
     existingCommands.add(normalized);
-    const menuCommand: TelegramSelectedPluginMenuCommand<TSpec> = {
-      command: normalized,
-      description,
-      spec,
-    };
-    if (spec.descriptionLocalizations) {
-      menuCommand.descriptionLocalizations = spec.descriptionLocalizations;
-    }
-    selectedCommands.push(menuCommand);
+    selectedCommands.push({ command: normalized, description, spec });
   }
 
-  const commands = selectedCommands.map(({ spec: _spec, ...command }) => command);
-  return { commands, selectedCommands, issues };
+  return { selectedCommands, issues };
 }
 
 export function buildCappedTelegramMenuCommands(
-  allCommands: TelegramMenuCommand[],
-): ReturnType<typeof buildUncachedCappedTelegramMenuCommands> {
-  const cacheKey = hashCommandList(allCommands, true);
-  const cached = cappedTelegramMenuCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-  const result = buildUncachedCappedTelegramMenuCommands(allCommands);
-  cappedTelegramMenuCache.set(cacheKey, result);
-  pruneMapToMaxSize(cappedTelegramMenuCache, TELEGRAM_MENU_RESULT_CACHE_MAX);
-  return result;
-}
-
-function buildDirectSkillFallbackCommands(commands: TelegramMenuCommand[]): TelegramMenuCommand[] {
-  const fallback = commands.find((command) => command.command === "skill" && !command.isSkill);
-  const remaining = commands.filter((command) => !command.isSkill && command !== fallback);
-  return fallback ? [fallback, ...remaining] : remaining;
-}
-
-function buildUncachedCappedTelegramMenuCommands(allCommands: TelegramMenuCommand[]) {
-  const maxCommands = TELEGRAM_MAX_COMMANDS;
-  const maxTotalChars = TELEGRAM_TOTAL_COMMAND_TEXT_BUDGET;
-  const fitCommands = (commands: TelegramMenuCommand[]) => {
-    const cappedCommands = commands.slice(0, maxCommands);
-    const needsFitting =
-      cappedCommands.some(
-        (command) =>
-          countTelegramCommandText(command.description) > TELEGRAM_MAX_COMMAND_DESCRIPTION_LENGTH,
-      ) ||
-      cappedCommands.reduce(
-        (total, { command, description }) =>
-          total + countTelegramCommandText(command) + countTelegramCommandText(description),
-        0,
-      ) > maxTotalChars;
-    return needsFitting
-      ? fitTelegramCommandsWithinTextBudget(cappedCommands)
-      : { commands: cappedCommands, descriptionTrimmed: false, textBudgetDropCount: 0 };
-  };
-  let effectiveCommands = allCommands;
-  let fitted = fitCommands(allCommands);
-  // Direct skill menu entries are all-or-none; fallback keeps canonical /skill visible first.
-  const skillCommandCount = allCommands.filter((command) => command.isSkill).length;
-  const skillCommandsOmitted =
-    skillCommandCount > 0 &&
-    fitted.commands.filter((command) => command.isSkill).length < skillCommandCount;
-  if (skillCommandsOmitted) {
-    effectiveCommands = buildDirectSkillFallbackCommands(allCommands);
-    fitted = fitCommands(effectiveCommands);
-  }
-  const totalCommands = effectiveCommands.length;
+  customCommands: TelegramMenuCommand[],
+  builtinCommands: TelegramMenuCommand[],
+) {
+  const allCommands = [...customCommands, ...builtinCommands];
+  const cappedCommands = allCommands.slice(0, TELEGRAM_MAX_COMMANDS);
+  const needsFitting =
+    cappedCommands.some(
+      ({ description }) =>
+        countTelegramCommandText(description) > TELEGRAM_MAX_COMMAND_DESCRIPTION_LENGTH,
+    ) ||
+    cappedCommands.reduce(
+      (total, { command, description }) =>
+        total + countTelegramCommandText(command) + countTelegramCommandText(description),
+      0,
+    ) > TELEGRAM_TOTAL_COMMAND_TEXT_BUDGET;
+  const fitted = needsFitting
+    ? fitTelegramCommandsWithinTextBudget(cappedCommands)
+    : { commands: cappedCommands, descriptionTrimmed: false, textBudgetDropCount: 0 };
   return {
     commandsToRegister: fitted.commands,
-    totalCommands,
-    maxCommands,
-    overflowCount: Math.max(0, totalCommands - maxCommands),
-    maxTotalChars,
+    totalCommands: allCommands.length,
+    maxCommands: TELEGRAM_MAX_COMMANDS,
+    overflowCount: Math.max(0, allCommands.length - TELEGRAM_MAX_COMMANDS),
+    maxTotalChars: TELEGRAM_TOTAL_COMMAND_TEXT_BUDGET,
     descriptionTrimmed: fitted.descriptionTrimmed,
     textBudgetDropCount: fitted.textBudgetDropCount,
-    skillCommandsOmitted,
   };
-}
-
-function hashCommandList(commands: TelegramMenuCommand[], capped = false): string {
-  const digest = createHash("sha256");
-  const addField = (value: string) => {
-    digest.update(String(value.length));
-    digest.update(":");
-    digest.update(value);
-  };
-  const header = capped
-    ? [TELEGRAM_MAX_COMMANDS, TELEGRAM_TOTAL_COMMAND_TEXT_BUDGET]
-    : [commands.length];
-  for (const value of header) {
-    addField(String(value));
-  }
-  for (const command of commands) {
-    addField(command.command);
-    addField(command.description);
-    // Capped-menu caches also distinguish flags that affect which commands survive.
-    if (capped) {
-      addField(command.isAlias ? "1" : "0");
-      addField(command.isSkill ? "1" : "0");
-    }
-    const localizations = buildEffectiveTelegramCommandLocalizations(
-      command.descriptionLocalizations,
-    );
-    addField(String(localizations.length));
-    for (const [locale, description] of localizations) {
-      addField(locale);
-      addField(description);
-    }
-  }
-  return digest.digest("hex").slice(0, 16);
-}
-
-function reduceTelegramMenuCommands(
-  commands: TelegramMenuCommand[],
-  maxCommands: number,
-): TelegramMenuCommand[] {
-  const reduced = commands.slice(0, maxCommands);
-  const skillCommandCount = commands.filter((command) => command.isSkill).length;
-  const reducedSkillCommandCount = reduced.filter((command) => command.isSkill).length;
-  return reducedSkillCommandCount < skillCommandCount
-    ? buildDirectSkillFallbackCommands(commands).slice(0, maxCommands)
-    : reduced;
-}
-
-function buildEffectiveTelegramCommandLocalizations(
-  localizations: Record<string, string> | undefined,
-  unsupportedLanguageCodes?: Set<string>,
-): Array<[LanguageCode, string]> {
-  const effective = new Map<LanguageCode, string>();
-  for (const [rawLanguageCode, rawDescription] of Object.entries(localizations ?? {})) {
-    const languageCode = normalizeTelegramMenuLanguageCode(rawLanguageCode);
-    const description = normalizeOptionalString(rawDescription);
-    if (!description) {
-      continue;
-    }
-    if (!languageCode) {
-      unsupportedLanguageCodes?.add(rawLanguageCode);
-    } else if (!effective.has(languageCode)) {
-      effective.set(languageCode, description);
-    }
-  }
-  return [...effective.entries()].toSorted(([a], [b]) => a.localeCompare(b));
 }
 
 async function applyTelegramMenuCommandsForScopes(params: {
@@ -341,7 +217,6 @@ async function applyTelegramMenuCommandsForScopes(params: {
     if (commands) {
       await task;
     } else {
-      // Cleanup attempts every scope; publication stops on the first failure.
       const cleared = await task.then(() => true).catch(() => false);
       allCleared &&= cleared;
     }
@@ -359,14 +234,9 @@ export async function syncTelegramMenuCommands(params: {
 }): Promise<void> {
   const { bot, runtime, commandsToRegister } = params;
   const owner = resolveTelegramMenuRemoteOwner(params);
-  // A reload that overlaps this sync is best effort; the next sync reconciles it.
   try {
-    // Skip sync if the command list hasn't changed since the last successful
-    // sync. This prevents hitting Telegram's 429 rate limit when the gateway
-    // is restarted several times in quick succession.
-    const currentHash = hashCommandList(commandsToRegister);
-    const cachedHash = syncedCommandHashes.get(owner.hashKey);
-    if (cachedHash === currentHash) {
+    const currentMenu = JSON.stringify(commandsToRegister);
+    if (syncedCommandMenus.get(owner.hashKey) === currentMenu) {
       return;
     }
 
@@ -382,7 +252,6 @@ export async function syncTelegramMenuCommands(params: {
       ...(ledgerRead?.value?.languageCodes ?? []),
     ]);
 
-    // Keep every exact scope/language clear ahead of publication.
     const neutralCleared = await applyTelegramMenuCommandsForScopes({ bot, runtime });
     const unclearedLocales = new Set<LanguageCode>();
     for (const languageCode of [...trackedLocales].toSorted()) {
@@ -400,42 +269,34 @@ export async function syncTelegramMenuCommands(params: {
       processLocales.add(languageCode);
     }
 
-    const persistLocales = async (desiredLocales: LanguageCode[]): Promise<boolean> => {
-      const knownLocales = [...new Set([...unclearedLocales, ...desiredLocales])].toSorted();
-      processLocales.clear();
-      for (const languageCode of knownLocales) {
-        processLocales.add(languageCode);
-      }
-      if (!owner.botId || !ledgerRead) {
-        return true;
-      }
+    let ledgerComplete = true;
+    if (owner.botId && ledgerRead) {
       try {
         await persistTelegramMenuLocaleLedger({
           botId: owner.botId,
           read: ledgerRead,
-          languageCodes: knownLocales,
+          languageCodes: [...unclearedLocales].toSorted(),
         });
-        return true;
       } catch (error) {
+        ledgerComplete = false;
         runtime.error?.(
           `Telegram command menu locale ledger write failed for bot ${owner.botId}: ${String(error)}`,
         );
-        return false;
       }
-    };
+    }
 
-    const recordSuccess = (ledgerComplete: boolean) => {
+    const recordSuccess = () => {
       if (neutralCleared && unclearedLocales.size === 0 && ledgerComplete) {
-        syncedCommandHashes.set(owner.hashKey, currentHash);
+        syncedCommandMenus.set(owner.hashKey, currentMenu);
       } else {
         runtime.log?.(
-          "telegram: command menu cleanup incomplete; skipping success hash cache write",
+          "telegram: command menu cleanup incomplete; the next start will retry the cleanup",
         );
       }
     };
 
     if (commandsToRegister.length === 0) {
-      recordSuccess(await persistLocales([]));
+      recordSuccess();
       return;
     }
 
@@ -453,7 +314,7 @@ export async function syncTelegramMenuCommands(params: {
           runtime.log?.(
             `Telegram accepted ${retryCommands.length} commands after BOT_COMMANDS_TOO_MUCH ` +
               `(started with ${initialCommandCount}; omitted ${initialCommandCount - retryCommands.length}). ` +
-              "Reduce plugin/skill/custom commands to expose more menu entries.",
+              "Reduce custom commands to expose more menu entries.",
           );
         }
         break;
@@ -462,7 +323,7 @@ export async function syncTelegramMenuCommands(params: {
           throw err;
         }
         const reducedCount = Math.floor(retryCommands.length * TELEGRAM_COMMAND_RETRY_RATIO);
-        const nextCommands = reduceTelegramMenuCommands(commandsToRegister, reducedCount);
+        const nextCommands = commandsToRegister.slice(0, reducedCount);
         if (reducedCount <= 0 || nextCommands.length === 0) {
           runtime.error?.(
             "Telegram rejected native command registration (BOT_COMMANDS_TOO_MUCH); leaving menu empty. Reduce commands or disable channels.telegram.commands.native.",
@@ -476,55 +337,7 @@ export async function syncTelegramMenuCommands(params: {
       }
     }
 
-    const locales = new Set<LanguageCode>();
-    const unsupportedLanguageCodeSet = new Set<string>();
-    const commandsWithLocalizations = retryCommands.map((command) => {
-      const localizations = new Map(
-        buildEffectiveTelegramCommandLocalizations(
-          command.descriptionLocalizations,
-          unsupportedLanguageCodeSet,
-        ),
-      );
-      for (const languageCode of localizations.keys()) {
-        locales.add(languageCode);
-      }
-      return { command, localizations };
-    });
-    const variants = [...locales].toSorted().map((languageCode) => {
-      const localizedCommands = commandsWithLocalizations.map(({ command, localizations }) =>
-        Object.assign({}, command, {
-          description: localizations.get(languageCode) ?? command.description,
-        }),
-      );
-      return {
-        languageCode,
-        commands: buildCappedTelegramMenuCommands(localizedCommands).commandsToRegister,
-      };
-    });
-    const unsupportedLanguageCodes = [...unsupportedLanguageCodeSet].toSorted();
-    if (unsupportedLanguageCodes.length > 0) {
-      runtime.log?.(
-        `Telegram command menu ignored unsupported description localization codes: ${unsupportedLanguageCodes.join(", ")}.`,
-      );
-    }
-
-    const ledgerComplete = await persistLocales(variants.map((variant) => variant.languageCode));
-    if (!ledgerComplete) {
-      runtime.log?.(
-        "telegram: localized command menu skipped because locale intent was not durably recorded",
-      );
-      return;
-    }
-
-    for (const variant of variants) {
-      await applyTelegramMenuCommandsForScopes({
-        bot,
-        runtime,
-        commands: variant.commands,
-        languageCode: variant.languageCode,
-      });
-    }
-    recordSuccess(ledgerComplete);
+    recordSuccess();
   } catch (error) {
     runtime.error?.(`Telegram command sync failed: ${String(error)}`);
   }

@@ -52,7 +52,7 @@ const target = (storeScope: string, sessionKey = key, incarnation = "incarnation
 function adopt(
   input: Parameters<typeof adoptSource>[0],
   physical: ReturnType<typeof captureTarget>,
-  overrides: Partial<Parameters<typeof adoptSource>[1]> = {},
+  overrides: Partial<Parameters<typeof adoptSource>[1]>,
 ) {
   adoptSource(input, {
     protocolRunId: "settle-run",
@@ -80,7 +80,6 @@ function heldTurn(physical: ReturnType<typeof captureTarget>) {
 }
 afterEach(async () => {
   const receipts: Promise<void>[] = [];
-  // Capture owners before cleanup can mutate the registry or publish a successor.
   const capturedOwners = Array.from(sessionControllers.values());
   for (const entry of capturedOwners) {
     if (!entry.aliases.has(key)) {
@@ -97,6 +96,23 @@ afterEach(async () => {
     }
   }
   await Promise.allSettled(receipts);
+});
+
+it("declines an over-budget owner lookup without confusing physical sessions", () => {
+  const a = unboundTarget("/stores/a.sqlite");
+  const first = reserve(a);
+  const second = reserve(unboundTarget("/stores/b.sqlite"));
+  let declined: boolean;
+  let foundOwner: boolean;
+  try {
+    declined = findEntry(key, a, 1) === undefined;
+    foundOwner = findEntry(key, a, 2) === first.mailbox.owner;
+  } finally {
+    retireInput(first);
+    retireInput(second);
+  }
+  expect(declined).toBe(true);
+  expect(foundOwner).toBe(true);
 });
 
 it("treats equal active identities in two stores as busy and mutates only the selected owner", async () => {

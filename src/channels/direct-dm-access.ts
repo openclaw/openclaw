@@ -1,8 +1,3 @@
-/**
- * Legacy direct-DM access resolver.
- *
- * Bridges old DM allowlist/pairing behavior to channel ingress access decisions.
- */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   expandAllowFromWithAccessGroups,
@@ -18,7 +13,6 @@ import type { resolveCommandAuthorizedFromAuthorizers } from "./command-gating.j
 import type { ChannelId } from "./plugins/types.public.js";
 export type { AccessGroupMembershipResolver } from "../plugin-sdk/access-groups.js";
 
-/** Runtime hooks needed by the legacy direct-DM access resolver. */
 export type DirectDmCommandAuthorizationRuntime = {
   shouldComputeCommandAuthorized: (rawBody: string, cfg: OpenClawConfig) => boolean;
   /** @deprecated Command authorization is resolved by channel ingress. Kept for runtime injection compatibility. */
@@ -86,8 +80,6 @@ export async function resolveInboundDirectDmAccessWithRuntime(params: {
           readStore: params.readStoreAllowFrom,
         })
       : [];
-  // Pairing-mode store entries and configured allowlists both support access groups.
-  // Expand them separately so the access reason still reflects the source list.
   const [allowFrom, effectiveStoreAllowFrom] = await Promise.all(
     [params.allowFrom, storeAllowFrom].map((entries) =>
       expandAllowFromWithAccessGroups({
@@ -114,8 +106,6 @@ export async function resolveInboundDirectDmAccessWithRuntime(params: {
     params.senderId,
     access.effectiveAllowFrom,
   );
-  // Older channel plugins inject their command authorizer here. When absent,
-  // preserve the legacy direct-DM behavior: command access follows sender allowlist access.
   const commandAuthorized = shouldComputeAuth
     ? (params.runtime.resolveCommandAuthorizedFromAuthorizers?.({
         useAccessGroups: true,

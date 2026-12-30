@@ -82,7 +82,6 @@ it("skips covered empty history and reads a newly staged input after its owner c
         items: [{ id: receipt?.inputId, state: "queued" }],
       });
 
-      // A new empty current window cannot hide retained input from the old window.
       writeSessionEntry(database, scope.sessionKey, { sessionId: "next-window", updatedAt: 2 });
       await actor.read(authority);
       expect(await listSessionPendingInputs(scope)).toMatchObject({
@@ -255,7 +254,6 @@ it("reads pending history and exact messages without caller-thread data SQL", as
     }
     stale.finish("interrupted", "failed");
     await stale.settled?.();
-    // A persisted pre-restart row has no process-local custody.
     database.db
       .prepare(
         "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL WHERE input_id = ?",
@@ -302,7 +300,6 @@ it("reads all unowned durable FIFO inputs after a crash or graceful shutdown", a
     );
     crashed.finish("interrupted", "failed");
     await crashed.settled?.();
-    // A crash retains the accepted row; unavailable source capture leaves no origin.
     database.db
       .prepare(
         "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL, lifecycle_generation = 'previous-process', origin_source_json = NULL WHERE input_id = ?",
@@ -320,7 +317,7 @@ it("reads all unowned durable FIFO inputs after a crash or graceful shutdown", a
         ),
       );
     }
-    const captured = await captureSessionQueuedInputsForRestart(scope);
+    const captured = await captureSessionQueuedInputsForRestart(scope, [scope]);
     expect(captured.queuedInputIds).toEqual(receipts.map((receipt) => receipt.inputId));
     expect((await readSessionQueuedInputPage(scope)).rows.map((row) => row.input_id)).toEqual([
       crashed.inputId,

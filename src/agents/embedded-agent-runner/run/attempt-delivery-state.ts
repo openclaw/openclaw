@@ -3,25 +3,19 @@ import { MAX_MESSAGING_HISTORY_ENTRIES } from "../../embedded-agent-messaging-hi
 import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-/** Project settled facts, retaining prior generations without collapsing repeated sends. */
-export function copyAttemptDeliveryState(
-  attempt: EmbeddedRunAttemptResult & { asyncWorkStarted?: true },
-  previous?: Partial<EmbeddedRunAttemptResult> & { asyncWorkStarted?: true },
+export function copyMessagingToolHistory(
+  attempt: Pick<
+    EmbeddedRunAttemptResult,
+    | "messagingToolSentTargets"
+    | "messagingToolSentTexts"
+    | "messagingToolSentMediaUrls"
+    | "messagingToolSourceReplyPayloads"
+  >,
+  previous?: Partial<EmbeddedRunAttemptResult>,
 ) {
   const append = <T>(current: T[], before: T[] | undefined): T[] =>
     previous ? [...(before ?? []), ...current].slice(-MAX_MESSAGING_HISTORY_ENTRIES) : current;
   return {
-    latestMcpAppChannelView: attempt.latestMcpAppChannelView ?? previous?.latestMcpAppChannelView,
-    latestMcpConnectAction: attempt.latestMcpConnectAction ?? previous?.latestMcpConnectAction,
-    didSendViaMessagingTool: previous?.didSendViaMessagingTool || attempt.didSendViaMessagingTool,
-    sourceReplyDelivered: previous?.sourceReplyDelivered || attempt.sourceReplyDelivered,
-    sourceReplyDeliveryState:
-      attempt.sourceReplyDeliveryState ?? previous?.sourceReplyDeliveryState,
-    didDeliverSourceReplyViaMessageTool:
-      previous?.didDeliverSourceReplyViaMessageTool === true ||
-      attempt.didDeliverSourceReplyViaMessageTool === true,
-    didSendDeterministicApprovalPrompt:
-      previous?.didSendDeterministicApprovalPrompt || attempt.didSendDeterministicApprovalPrompt,
     ...visibleMessagingToolEvidence(
       append(attempt.messagingToolSentTargets, previous?.messagingToolSentTargets),
       append(attempt.messagingToolSentTexts, previous?.messagingToolSentTexts),
@@ -36,6 +30,26 @@ export function copyAttemptDeliveryState(
           previous.messagingToolSourceReplyPayloads,
         )
       : attempt.messagingToolSourceReplyPayloads,
+  };
+}
+
+export function copyAttemptDeliveryState(
+  attempt: EmbeddedRunAttemptResult & { asyncWorkStarted?: true },
+  previous?: Partial<EmbeddedRunAttemptResult> & { asyncWorkStarted?: true },
+) {
+  return {
+    latestMcpAppChannelView: attempt.latestMcpAppChannelView ?? previous?.latestMcpAppChannelView,
+    latestMcpConnectAction: attempt.latestMcpConnectAction ?? previous?.latestMcpConnectAction,
+    didSendViaMessagingTool: previous?.didSendViaMessagingTool || attempt.didSendViaMessagingTool,
+    sourceReplyDelivered: previous?.sourceReplyDelivered || attempt.sourceReplyDelivered,
+    sourceReplyDeliveryState:
+      attempt.sourceReplyDeliveryState ?? previous?.sourceReplyDeliveryState,
+    didDeliverSourceReplyViaMessageTool:
+      previous?.didDeliverSourceReplyViaMessageTool === true ||
+      attempt.didDeliverSourceReplyViaMessageTool === true,
+    didSendDeterministicApprovalPrompt:
+      previous?.didSendDeterministicApprovalPrompt || attempt.didSendDeterministicApprovalPrompt,
+    ...copyMessagingToolHistory(attempt, previous),
     successfulCronAdds: previous?.successfulCronAdds
       ? previous.successfulCronAdds + (attempt.successfulCronAdds ?? 0)
       : attempt.successfulCronAdds,

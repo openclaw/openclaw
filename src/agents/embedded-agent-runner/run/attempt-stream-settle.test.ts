@@ -7,6 +7,7 @@ import { withPluginRuntimeGenerationScope } from "../../../plugins/runtime/gener
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -53,7 +54,7 @@ function createSettleFixture({
       sessionKey: "agent:main:test",
       provider: "openai",
       modelId: "gpt-5.6-luna",
-      model: { api: "openai-responses" },
+      model: { api: "openai-responses", provider: "openai", id: "gpt-5.6-luna" },
       config: {},
       ...attempt,
     },
@@ -85,7 +86,7 @@ function createSettleFixture({
     abortable: async <T>(promise: Promise<T>) => await promise,
     prePromptMessageCount: 0,
     nestedToolActivityState: createAttemptNestedToolActivityState(),
-    cache: { retention: undefined },
+    cache: { retention: undefined, promptCacheTtl: undefined },
     shouldFlushForContextEngine: false,
     ...overrides,
   } as unknown as SettleInput;
@@ -158,6 +159,23 @@ describe("settleEmbeddedAttemptStream liveness", () => {
     });
   });
 
+  it("expires the prompt cache one observed tier after the request that wrote it", async () => {
+    const model = { ...testModel, api: "anthropic-messages", provider: "anthropic" } as const;
+    const assistant = createAssistant(model, "done");
+    assistant.timestamp = 1_000_000;
+    assistant.usage = { ...assistant.usage, cacheWrite: 2_000, cacheWrite5m: 2_000 };
+    const sessionManager = SessionManager.inMemory();
+    sessionManager.appendMessage({ role: "user", content: "hi", timestamp: 999_000 });
+    sessionManager.appendMessage(assistant);
+    const input = createSettleFixture({
+      sessionManager,
+      attempt: { provider: model.provider, modelId: model.id, model },
+      subscription: { getCurrentAttemptAssistant: () => assistant },
+    });
+    const result = await settleEmbeddedAttemptStream(input);
+    expect(result.promptCache?.expiresAt).toBe(1_000_000 + 5 * 60_000);
+  });
+
   it.each(["active provider failure", "aborted during admission", "storage failure"] as const)(
     "records prompt errors only while its writer is live: %s",
     async (scenario) => {
@@ -208,20 +226,16 @@ describe("settleEmbeddedAttemptStream liveness", () => {
                 .spyOn(sessionManager, "appendCustomEntryAsync")
                 .mockRejectedValue(new Error("synthetic storage failure"))
             : undefined;
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         let heldWriter: Promise<void> | undefined;
         let settlement: ReturnType<typeof settleEmbeddedAttemptStream> | undefined;
         try {
           if (scenario === "aborted during admission") {
             heldWriter = runOpenClawAgentWorkerWrite(
               { agentId: target.agentId, path: target.storePath },
-              async () => {
-                entered.resolve();
-                await release.promise;
-              },
+              gate.wait,
             );
-            await entered.promise;
+            await gate.entered;
           }
           let settled = false;
           settlement = settleEmbeddedAttemptStream(input).then((result) => {
@@ -232,7 +246,7 @@ describe("settleEmbeddedAttemptStream liveness", () => {
             await setImmediate();
             expect(settled).toBe(false);
             controller.abort(new Error("synthetic cancellation"));
-            release.resolve();
+            gate.release();
             await heldWriter;
           }
           const result = await settlement;
@@ -262,7 +276,7 @@ describe("settleEmbeddedAttemptStream liveness", () => {
             expect(warn).not.toHaveBeenCalled();
           }
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled([heldWriter, settlement]);
           await prepared.transcriptLifecycle.dispose();
           append?.mockRestore();
@@ -401,7 +415,6 @@ describe("attempt projection persistence through settlement", () => {
             toolResultMaxChars: 4_000,
             toolResultPromptProjectionState: projectionState,
             trajectoryRecorder: null,
-            transcriptLeafId: null,
             transcriptPrompt: "continue",
           });
           await settleWithPlugins(input);

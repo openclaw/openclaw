@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { watch } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -14,8 +15,10 @@ import {
   inspectFixtureStores,
   readSqliteStoreFacts,
 } from "../../scripts/e2e/lib/upgrade-survivor/schema-store-facts.mjs";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { acquireTestPortBlock } from "../../src/test-utils/port-claims.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const barrier = resolve("scripts/e2e/lib/upgrade-survivor/schema-downgrade-barrier.mjs");
@@ -115,8 +118,6 @@ describe("schema downgrade pre-listen barrier", () => {
   );
 });
 
-// Offline SQLite metadata fixtures exercise the controller's gate, not Gateway boot
-// or product seeding. Actual reader success remains the genuine-release E2E's job.
 function writeStore(
   file: string,
   role: "global" | "agent",
@@ -172,7 +173,6 @@ function observations(agentVersion = 7, sharedRole: "global" | "agent" = "global
   writeStore(shared, "global", 4, 3);
   writeStore(agent, "agent", 6, null);
   writeStore(lazy, "agent", 6);
-  // Native snapshots with a live-store basename are not additional owners.
   writeStore(join(state, "snapshots", "old", "openclaw.sqlite"), "global", 1);
   const before = inspectFixtureStores(state, join(root, "before-candidate"));
   expect(before).toHaveLength(3);
@@ -393,6 +393,55 @@ describe("schema downgrade controller classification", () => {
 
 describe("downgrade diff selection", () => {
   const manifest = { openclaw: { schemaVersions: { state: 41, agent: 42 } } };
+  it("records every path across a large fork diff without quoting or collapsing moves", () => {
+    const cwd = tempDirs.make("schema-downgrade-diff-");
+    const env = createNestedGitEnv();
+    const git = (args: string[], input?: string) =>
+      execFileSync("git", args, { cwd, env, input, encoding: "utf8" }).trim();
+    const commit = () => {
+      git([
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+      ]);
+      return git(["rev-parse", "HEAD"]);
+    };
+    git(["init", "-q", "--object-format=sha1"]);
+    git(["config", "diff.renames", "true"]);
+    writeFileSync(join(cwd, "package.json"), JSON.stringify(manifest));
+    writeFileSync(join(cwd, "before.txt"), "moved");
+    git(["add", "package.json", "before.txt"]);
+    const base = commit();
+
+    // Build a real fork range in the index without creating thousands of files.
+    const blob = git(["rev-parse", "HEAD:package.json"]);
+    const paths = Array.from(
+      { length: 6000 },
+      (_, i) => `src/state/${String(i).padStart(5, "0")}-${"x".repeat(169)}.test.ts`,
+    );
+    paths.push("src/state/naïve.test.ts");
+    expect(Buffer.byteLength(paths.join("\0"))).toBeGreaterThan(1024 * 1024);
+    git(["mv", "before.txt", " after.txt"]);
+    git(
+      ["update-index", "--add", "-z", "--index-info"],
+      paths.map((p) => `100644 ${blob}\t${p}\0`).join(""),
+    );
+    const head = commit();
+
+    const script = resolve("scripts/e2e/lib/upgrade-survivor/schema-downgrade-source.mjs");
+    execFileSync(resolveTestNodeExecPath(), [script, cwd, "unused.tgz", cwd, base], { cwd, env });
+    expect(JSON.parse(readFileSync(join(cwd, "downgrade-source.json"), "utf8"))).toEqual({
+      selected: false,
+      previousSource: base,
+      candidateSource: head,
+      changedPaths: [" after.txt", "before.txt", ...paths],
+    });
+  });
+
   it("selects a schema version or production migration, not test or unrelated state work", () => {
     expect(
       needsSchemaDowngrade(

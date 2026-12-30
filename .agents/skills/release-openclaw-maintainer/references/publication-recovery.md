@@ -84,14 +84,14 @@ runs still need full immutable evidence even with core npm disabled.
 Classify a failure before changing Git state:
 
 - Product defect: repair the release branch, freeze a new Code SHA, replace
-  downstream evidence; after npm publication use a new beta/version.
+  downstream evidence; after publication use a new version.
 - Changelog-only defect: replace Release SHA and reuse Code SHA evidence only
   after proving the exact changelog delta.
 - Qualification harness/contract defect: a tooling-only repair can preserve C
   and select an explicit reviewed exact Q through a new admission and
   successful parent. Missing contracts need a deliberate Q repair or candidate
   backport, not a moving-main fallback. Follow the
-  [frozen-C recovery procedure](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate);
+  [frozen-C recovery procedure](../../../../contributing/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate);
   never edit the old request or relabel a failed FRV.
 - P-only admission/verifier/publisher, credential, infrastructure, monitor,
   approval, or selector failure: keep C/Q and recover the smallest failed surface.
@@ -170,12 +170,11 @@ deadline, the parent reports its URL and stops before verification judges the
 beta floor. Inspect that existing run before resuming; do not dispatch another
 sync merely because the parent's wait expired.
 
-Follow the [release policy](../../../../docs/reference/RELEASING.md): once a beta tag has been pushed, use the
-next beta number rather than deleting or recreating it, even before npm
-publication. Published npm versions and final stable/extended-stable tags remain
-immutable. Routine release authority does not authorize destructive tag
-rewrites; an exceptional operator request must name its exact scope. Mac-only
-packaging recovery keeps the original tag and follows
+Publication recovery keeps the original candidate and tag. For pre-publication
+tag changes, follow the [release policy](../../../../contributing/reference/RELEASING.md#version-naming).
+Routine release authority does not authorize destructive tag rewrites; an
+exceptional operator request must name its exact scope. Mac-only packaging
+recovery keeps the original tag and follows
 [platform publication](platform-publication.md).
 
 ## Interrupted preparation and publication
@@ -333,9 +332,10 @@ ClawHub attempts separately, without holding core recovery.
 The release plan checks the public version publication-state endpoint: pending
 and failed versions are excluded from republishing, while only absent versions become
 candidates. Reconcile pending attempts with their original publication owner;
-failed attempts appear in the workflow summary with a recovery command when
-eligible, or an operator-action notice otherwise. Edit the pinned-checkout and reason placeholders
-before running recovery with a human publisher token. Recovery eligibility is
+failed attempts appear in the workflow summary with the checked recovery route
+when eligible, or an operator-action notice otherwise. Generate commands from the
+original receipts immediately before use. If the beta tag has advanced, reconcile
+that package instead of restoring the older tag. Recovery eligibility is
 advisory and is revalidated by ClawHub. A version 404 alone does not prove absence;
 older servers fall back to that probe until the publication endpoint is deployed.
 

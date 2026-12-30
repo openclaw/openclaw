@@ -35,7 +35,6 @@ const {
   listSpeechProvidersMock: vi.fn<(cfg?: OpenClawConfig) => SpeechProviderPlugin[]>(),
   getSpeechProviderMock:
     vi.fn<(providerId: string, cfg?: OpenClawConfig) => SpeechProviderPlugin | null | undefined>(),
-  // Keep the real return union so individual cases can enable transcoding.
   transcodeAudioBufferMock: vi.fn<
     typeof import("../media/audio-transcode.js").transcodeAudioBuffer
   >(async () => ({ ok: false, reason: "platform-unsupported" })),
@@ -114,7 +113,7 @@ export {
 };
 export const { prepareTtsRequest } = await import("./tts-request.js");
 export const { maybeApplyTtsToPayloadCore } = await import("./tts-payload.js");
-export const { textToSpeechCore } = await import("./tts-synthesis.js");
+export const { synthesizeTalkSpeech, textToSpeechCore } = await import("./tts-synthesis.js");
 
 export {
   clearRuntimeConfigSnapshot,
@@ -153,8 +152,6 @@ export function resetTtsRuntime(): void {
   installSpeechProviders([createMockSpeechProvider()]);
 }
 
-// macOS os.tmpdir() is a /var -> /private/var symlink and fs-safe rejects
-// symlinked store roots; resolve the canonical dir before writing prefs.
 const PREFS_TMP_DIR = realpathSync(os.tmpdir());
 
 async function persistTestTtsAudio({

@@ -27,8 +27,6 @@ export function readCodexResponseOutput(item: JsonObject): string | undefined {
   if (!Array.isArray(item.output)) {
     return undefined;
   }
-  // Preserve text-item boundaries and whitespace. Non-text payloads keep their
-  // media owner rather than bypassing display privacy as serialized plaintext.
   return JSON.stringify(
     item.output.map((part) =>
       isJsonObject(part) && part.type === "input_text" && typeof part.text === "string"

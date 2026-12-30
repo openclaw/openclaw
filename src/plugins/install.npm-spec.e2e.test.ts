@@ -44,7 +44,6 @@ async function makeInstallFixture(label: string) {
   const userconfig = path.join(rootDir, "empty.npmrc");
   const globalconfig = path.join(rootDir, "global.npmrc");
   await Promise.all([fs.writeFile(userconfig, ""), fs.writeFile(globalconfig, "")]);
-  // These cases exercise npm installs, not discovery of the operator's npm policies.
   for (const [key, value] of Object.entries({
     userconfig,
     globalconfig,
@@ -203,7 +202,6 @@ describe("installPluginFromNpmSpec e2e", () => {
       const stateDir = path.join(rootDir, "state");
       const configPath = path.join(stateDir, "openclaw.json");
       const reportPath = path.join(rootDir, "install-result.json");
-      // Reuse compiled modules while keeping the hook payload owner's state in a fresh process.
       const installCommandUrl = resolveRuntimeWorkerUrl(
         pluginProcessRuntimeEntrypoints.installCommand,
       );
@@ -300,7 +298,6 @@ describe("installPluginFromNpmSpec e2e", () => {
             OPENCLAW_AGENT_DIR: undefined,
             NPM_CONFIG_REGISTRY: registry,
             npm_config_registry: registry,
-            // npm pack seeds its cache; cancellation must observe a real tarball download.
             NPM_CONFIG_CACHE: path.join(rootDir, "npm-cache"),
             npm_config_cache: path.join(rootDir, "npm-cache"),
           },
@@ -321,7 +318,6 @@ describe("installPluginFromNpmSpec e2e", () => {
         });
         expect(observations.cancelled.pluginInstalls).toEqual({});
         expect(observations.cancelled.hookInstalls).toEqual({});
-        // The same artifact still installs under a fresh live claim; rejection is not a broken fixture.
         expect(observations.active.exitCode, observations.active.error).toBe(0);
         expect(observations.active.configUnchanged).toBe(false);
         if (kind === "plugin") {

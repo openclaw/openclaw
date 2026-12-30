@@ -1,5 +1,3 @@
-// Media-understanding runtime tests cover file APIs, provider dispatch, disabled
-// state, cleanup, remote references, and direct model-backed image calls.
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaUnderstandingOutput } from "../../packages/media-understanding-common/src/types.js";
@@ -85,8 +83,6 @@ vi.mock("../media/media-services.js", async () => {
 });
 
 function requireRunCapabilityRequest(): unknown {
-  // File API tests verify the normalized request handed to runCapability, not
-  // just the public return shape.
   const [call] = mocks.runCapability.mock.calls;
   if (!call) {
     throw new Error("expected runCapability call");
@@ -104,6 +100,7 @@ const IMAGE_MODEL_DEFAULTS = {
 
 describe("media-understanding runtime", () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
     mocks.buildProviderRegistry.mockReset();
     mocks.createMediaAttachmentCache.mockReset();
     mocks.createMediaAttachmentCache.mockReturnValue({
@@ -463,9 +460,40 @@ describe("media-understanding runtime", () => {
     },
   );
 
-  it("applies the pinned image entry's byte cap before reading and describing the image", async () => {
+  it.each([
+    ["entry prompt", "image prompt", undefined, "entry prompt Respond in at most 500 characters."],
+    [undefined, "image prompt", undefined, "image prompt Respond in at most 500 characters."],
+    ["entry prompt", "image prompt", "request prompt", "request prompt"],
+    [undefined, undefined, undefined, "Describe the image. Respond in at most 500 characters."],
+  ])(
+    "honors pinned image prompt precedence (%s, %s, %s)",
+    async (entry, image, request, expected) => {
+      await describeImageFileWithModel({
+        ...IMAGE_MODEL_DEFAULTS,
+        filePath: "/tmp/photo.png",
+        prompt: request,
+        cfg: {
+          tools: {
+            media: {
+              image: { prompt: image },
+              models: [
+                { provider: "zai", model: "glm-4.6v", capabilities: ["image"], prompt: entry },
+              ],
+            },
+          },
+        },
+      });
+      expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: expected }),
+      );
+    },
+  );
+
+  it("applies the pinned image entry's input and output limits", async () => {
     const mib = 1024 * 1024;
     const buffer = Buffer.alloc(12 * mib);
+    const prefix = "r".repeat(79);
+    mocks.describeImageWithModel.mockResolvedValue({ text: ` ${prefix}🦞tail `, model: "vision" });
     mocks.getBuffer.mockResolvedValue({
       buffer,
       fileName: "large.png",
@@ -473,16 +501,22 @@ describe("media-understanding runtime", () => {
       size: buffer.length,
     });
 
-    await describeImageFileWithModel({
+    const result = await describeImageFileWithModel({
       ...IMAGE_MODEL_DEFAULTS,
       filePath: "/tmp/large.png",
       cfg: {
         tools: {
           media: {
-            image: { maxBytes: 10 * mib },
+            image: { maxBytes: 10 * mib, maxChars: 160 },
             models: [
               { provider: "zai", model: "other", capabilities: ["image"], maxBytes: 8 * mib },
-              { provider: "zai", model: "glm-4.6v", capabilities: ["image"], maxBytes: 20 * mib },
+              {
+                provider: "zai",
+                model: "glm-4.6v",
+                capabilities: ["image"],
+                maxBytes: 20 * mib,
+                maxChars: 80,
+              },
             ],
           },
         },
@@ -491,9 +525,11 @@ describe("media-understanding runtime", () => {
 
     expect(mocks.getBuffer).toHaveBeenCalledWith(expect.objectContaining({ maxBytes: 20 * mib }));
     expect(mocks.describeImageWithModel.mock.calls[0]?.[0].buffer).toBe(buffer);
+    expect(result).toEqual({ text: prefix, model: "vision" });
   });
 
-  it("checks each image candidate against the source size after one shared read", async () => {
+  it("checks image candidate limits without requiring an unavailable fallback", async () => {
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     const source = Buffer.alloc(24);
     mocks.getBuffer.mockResolvedValue({
       buffer: source,
@@ -503,12 +539,15 @@ describe("media-understanding runtime", () => {
     });
     const pinned = { provider: "zai", model: "glm-4.6v" };
     const fallback = { provider: "zai", model: "other" };
+    const unavailable = { provider: "ollama", model: "gemma4:latest" };
     const cfg = {
       tools: {
         media: {
+          image: { maxBytes: 8 },
           models: [
             { ...pinned, capabilities: ["image" as const], maxBytes: 16 },
             { ...fallback, capabilities: ["image" as const], maxBytes: 32 },
+            { ...unavailable, model: "gemma4", capabilities: ["image" as const] },
           ],
         },
       },
@@ -516,7 +555,7 @@ describe("media-understanding runtime", () => {
     const image = await prepareImageDescriptionInput({
       filePath: "/tmp/photo.heic",
       cfg,
-      modelCandidates: [pinned, fallback],
+      modelCandidates: [pinned, fallback, unavailable],
     });
 
     expect(mocks.getBuffer).toHaveBeenCalledExactlyOnceWith(

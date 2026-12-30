@@ -20,7 +20,6 @@ import {
   PackageIntegrityMismatchError,
 } from "./package-update-integrity.js";
 
-/** Fill an already journal-owned directory without changing the live tree. */
 export async function copyPackagePublicationTree(
   source: string,
   destination: string,
@@ -138,9 +137,7 @@ export function createPackagePublicationTreeMatcher(
     if (!contents) {
       return true;
     }
-    // Legacy package code is reinstallable; accept its previous identity/version without the stale seal.
     const legacyPrevious = legacy && expected === descriptor.previous;
-    // Same-window content drift of our own private candidate is not detected; recovery still verifies fully.
     const checkContents = !(expected === descriptor.candidate && privateCandidate());
     if (checkContents && "digest" in expected && !legacyPrevious) {
       const observed = await createPackageIntegrityReader().tree(
@@ -164,13 +161,10 @@ export function createPackagePublicationTreeMatcher(
       if (observed.digest === expected.digest) {
         repairPackageIntegrityPermissions(observed, assertCurrent, warnPermissions);
       } else {
-        // Tightening a full-mode-only match would invalidate this unchanged old receipt.
         warnPermissions(
           "Retained package matched its original full-mode fingerprint; existing group/other permissions were preserved for recovery compatibility.",
         );
       }
-      // A fresh preparation read may predate digest reuse eligibility. Keep
-      // later settled observations, but always compare with the original bytes.
       verified.set(expected, observed);
       return true;
     }

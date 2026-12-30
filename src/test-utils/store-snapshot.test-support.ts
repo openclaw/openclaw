@@ -1,13 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/**
- * A SQLite WAL sidecar's recorded state. A live connection rewrites `-shm` and may leave
- * an empty `-wal` in place, so their bytes are not a write by the code under test. A sidecar
- * that appears or disappears is: a read-only open of a WAL database whose sidecars are
- * absent creates both and, unable to checkpoint, leaves them behind. A `-wal` that gains
- * frames, or a changed database file, is a write.
- */
 function sidecarState(pathname: string, size: bigint): string | undefined {
   if (pathname.endsWith("-shm")) {
     return "sqlite-shm";
@@ -18,11 +11,6 @@ function sidecarState(pathname: string, size: bigint): string | undefined {
   return undefined;
 }
 
-/**
- * Every file under root with its bytes and modification time; WAL sidecars by presence.
- * `ignoreReadSidecars` drops `-shm` and empty `-wal` files, for code that may read an unheld
- * store (a diagnostic) where only a write is a failure.
- */
 export function snapshotStoreFiles(
   root: string,
   options: { ignoreReadSidecars?: true } = {},
@@ -51,7 +39,6 @@ export function snapshotStoreFiles(
   return entries;
 }
 
-/** Files that differ, appeared or disappeared between two snapshots. */
 export function changedStoreFiles(
   before: Record<string, string>,
   after: Record<string, string>,
@@ -61,7 +48,6 @@ export function changedStoreFiles(
   );
 }
 
-/** SQLite sidecars under root, relative to it. */
 export function listSqliteSidecars(root: string): string[] {
   const found: string[] = [];
   const visit = (pathname: string) => {
@@ -77,11 +63,6 @@ export function listSqliteSidecars(root: string): string[] {
   return found;
 }
 
-/**
- * Removes the empty WAL sidecars a read-only open leaves behind, as SQLite removes them when a
- * writable connection closes. Call it only after closing every connection to the stores under
- * root; a `-wal` with frames, and its `-shm`, stay.
- */
 export function removeEmptySqliteSidecars(root: string): void {
   for (const file of listSqliteSidecars(root)) {
     const pathname = path.join(root, file);

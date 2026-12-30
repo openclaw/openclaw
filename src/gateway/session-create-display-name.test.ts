@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, it } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
@@ -90,14 +91,12 @@ it.each(["durable", "incognito", "cross-agent", "shared"])(
               .prepare("SELECT DISTINCT session_id FROM transcript_events ORDER BY session_id")
               .all();
       const beforeIds = transcriptIds();
-      const entered = createDeferredCore();
-      const proceed = createDeferredCore();
+      const gate = createEnteredGate();
       let phase = "";
       let forkPrepared = false;
       const withCommit: WithCommit = async (run) => {
         if (phase === "writerAdmission" || phase === "commit" || (incognito && forkPrepared)) {
-          entered.resolve();
-          await proceed.promise;
+          await gate.hold();
         }
         const result = await run(() => {});
         forkPrepared = true;
@@ -120,10 +119,10 @@ it.each(["durable", "incognito", "cross-agent", "shared"])(
       });
       let winner: Awaited<ReturnType<typeof createGatewaySession>>;
       try {
-        await awaitGateBeforeSettlement(entered.promise, loser, "Fork missed commit barrier");
+        await gate.waitForEntry(loser, "Fork missed commit barrier");
         winner = await createSession({ ...common, key: winnerKey, label: "Contended" });
       } finally {
-        proceed.resolve();
+        gate.release();
       }
       expect(await loser).toMatchObject(labelConflict("Contended"));
       assert(winner.ok);

@@ -4,7 +4,6 @@ import { finalizeDoctorConfigFlow } from "./finalize-config-flow.js";
 
 describe("doctor finalize config flow", () => {
   it.each([
-    // name, repair, pending, accepted, write, useCandidate
     ["confirmed preview", false, true, true, true, true],
     ["declined preview", false, true, false, false, false],
     ["automatic repair", true, true, true, true, false],

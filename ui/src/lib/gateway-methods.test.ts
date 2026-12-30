@@ -65,6 +65,7 @@ describe("canCallGatewayMethod", () => {
     ["chat.metadata", "operator.read", true],
     ["chat.startup", "operator.read", true],
     ["chat.history", "operator.read", true],
+    ["plugins.controlUi.list", "operator.read", true],
     ["sessions.create", "operator.write", false],
     ["chat.send", "operator.write", false],
     ["config.get", "operator.admin", false],

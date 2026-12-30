@@ -10,7 +10,6 @@ import {
 
 type PublicationIdentity = Parameters<typeof captureGitHubPublicationLifecycle>[1];
 
-/** Retain the immutable binding separately from request status and other authority owners. */
 export async function prepareGitHubPublicationSessionLifecycle(input: PublicationIdentity) {
   const authority = captureGitHubPublicationLifecycle(captureOpenClawStateReadContext(), input);
   if (!authority.loaded) {

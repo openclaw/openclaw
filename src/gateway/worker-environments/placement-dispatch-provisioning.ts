@@ -1,4 +1,5 @@
 import { supportsCurrentWorkerLaunch } from "../../worker/worker-build-identity.js";
+import { usesGatewayWorkerBundle } from "./device-provider-identity.js";
 import type { WorkerDispatchEnvironmentService } from "./placement-dispatch-failure.js";
 import type { WorkerPlacementDispatchRequest } from "./service-contract.js";
 import type { WorkerEnvironmentService } from "./service.js";
@@ -14,7 +15,8 @@ export function requireProvisionedEnvironment(
     environment.environmentId !== expectedEnvironmentId ||
     environment.destroyRequestedAtMs !== null ||
     !environment.bootstrapReceipt ||
-    !supportsCurrentWorkerLaunch(environment.bootstrapReceipt)
+    (usesGatewayWorkerBundle(environment) &&
+      !supportsCurrentWorkerLaunch(environment.bootstrapReceipt))
   ) {
     throw new Error(
       `Worker environment is not dispatchable with the current worker launch contract: ${environment.state}`,
