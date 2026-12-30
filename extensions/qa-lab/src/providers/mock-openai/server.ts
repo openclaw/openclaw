@@ -453,7 +453,7 @@ function matchesRequestedCall(
     model: string;
     body: Record<string, unknown>;
     input: ResponsesInputItem[];
-    user: ResponsesInputItem;
+    user: ResponsesInputItem | undefined;
     origin: ResponsesInputItem | undefined;
     findPlan: FindMockToolPlan;
   },
@@ -475,7 +475,7 @@ function matchesRequestedCall(
   }
 
   const fixture = READ_FIXTURES.find((entry) => entry.prompt.test(prompt));
-  if (!fixture || !origin) {
+  if (!fixture || !origin || !user) {
     return false;
   }
   const stage = fixture.followups.findIndex((step) => step.path === path);
@@ -2015,6 +2015,17 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       completion.writeState === "completed" && isCanonicalCompactionRetryWriteResult(completion);
     const rootCallId = completion.completedToolCallId;
     const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
+    const requestedCall =
+      echoedPlan &&
+      activeTask.prompt !== undefined &&
+      matchesRequestedCall(taskPrompt, echoedPlan, {
+        model,
+        body: toolDeclarationBody,
+        input,
+        user: activeTask.userItem,
+        origin: completion.taskOrigin,
+        findPlan,
+      });
     const bringsRequestedCall =
       !compactionTask &&
       activeTask.userItem &&
@@ -2024,15 +2035,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         (completion.pendingWait &&
           (!prior.started || (prior.write && prior.compactionRetry === "active")))) &&
       rootCallId === undefined &&
-      echoedPlan &&
-      matchesRequestedCall(taskPrompt, echoedPlan, {
-        model,
-        body: toolDeclarationBody,
-        input,
-        user: activeTask.userItem,
-        origin: completion.taskOrigin,
-        findPlan,
-      });
+      requestedCall;
     const replacesUnanchoredCall =
       activeTask.beforeUnanchoredReceipt &&
       ((prior.write !== undefined && !compactionTask) ||
@@ -2102,8 +2105,14 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       servedFaultMarkers: servedCompactionSummaryFaultMarkers,
     });
     const { rawToolOutput: toolOutput } = completion;
+    const unrelatedRead =
+      !prior.started &&
+      activeTask.prompt !== undefined &&
+      echoedPlan?.plannedToolName === "read" &&
+      !requestedCall;
     const recovering =
       requestKind === "tool-continuation" &&
+      !unrelatedRead &&
       (!task.started || (startsTask && !replacement && bringsRequestedCall));
     if (recovering && echoedPlan && !completion.conflictingEcho) {
       if (echoedPlan.plannedToolName === "sessions_yield") {
@@ -2214,7 +2223,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     try {
       const unownedWait =
         codeModeControlJson?.status === "waiting" &&
-        task.started &&
+        (task.started || unrelatedRead) &&
         completedToolCallId === undefined;
       const failedWrite = currentCompactionWrite && task.compactionRetry === "failed";
       if (!replacement && (completion.conflictingEcho || unownedWait || failedWrite)) {
@@ -2362,7 +2371,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (plan.plannedToolName === "write" && task.compactionRetry === "active") {
         task.write = plan;
       } else if (plan.plannedWireToolName === "exec") {
-        task.exec = plan.plannedToolName === "read" ? { ...plan, readReply } : plan;
+        task.exec =
+          plan.plannedToolName === "read" ? { ...plan, cursor: recorded.cursor, readReply } : plan;
       } else if (plan.plannedToolName === "wait" && root && !replay) {
         if (task.waits.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.waits.shift();

@@ -2912,6 +2912,12 @@ describe("qa mock openai server", () => {
         const response = await respondOpenAi(server, userInputs(task, exec, receipt), target);
         if (task !== source) {
           expectNoTool(response);
+          const cold = options("cold-unrelated");
+          expectNoTool(await respondOpenAi(server, userInputs(task, exec, receipt), cold));
+          findToolCall(
+            await respondOpenAi(server, userInputs(source, exec, receipt), cold),
+            "wait",
+          );
           expect(await openAiReply(server, [late], direct)).toBe(
             "Protocol note: replay unsafe after write.",
           );
@@ -4333,7 +4339,7 @@ describe("qa mock openai server", () => {
       const withRunId = `${primary} Run ID: ${newCode}.`;
       const runOnly = retained(withRunId);
       findToolCall(await respondOpenAi(server, runOnly, options), "read");
-      const continued = retained(primary, withRunId);
+      const continued = retained(primary, `${primary} The trace ID was ${newCode}.`);
       const read = findToolCall(await respondOpenAi(server, continued, options), "read");
       const result = toolResult(callIdOf(read, "read"), "Read code: bbbbbbbb-2222");
       const reply = await openAiReply(server, [...continued, read, result], options);
@@ -4413,6 +4419,13 @@ describe("qa mock openai server", () => {
         expect(original).toContain("bbbbbbbb-2222");
         expect(original).not.toContain("handoff confirmed");
         expect(original).not.toContain("cccccccc-3333");
+        for (const results of [
+          [current, previous],
+          [previous, current],
+        ]) {
+          const reply = await openAiReply(server, userInputs(prompt, ...results), alternate);
+          expect(reply).toBe(byResult);
+        }
       }
       const projected = `${resumedHistory}\n\n[toolResult]\ntool result: late (read)\nRead code: eeeeeeee-5555`;
       const input =

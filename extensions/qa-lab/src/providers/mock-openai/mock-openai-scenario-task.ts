@@ -151,7 +151,7 @@ export const QA_SOURCE_READ_REPORT = [
 export const QA_MODEL_SWITCH_MISSION =
   "QA mission: understand this OpenClaw repo from source + docs before acting.";
 
-function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
+function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }, preferLabeled = false) {
   if (turn.phase !== undefined && turn.phase !== null && turn.phase !== "final_answer") {
     return [];
   }
@@ -160,14 +160,17 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
     return summary.split(" ");
   }
   const codes: string[] = [];
+  const labeled: string[] = [];
   for (const [match, label, field] of turn.text.matchAll(
     /\b(?:read code|(?:re)?read (?:returned|produced|yielded)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id\b\s*[:=]?|[\w.-]+\s*[:=])\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
   )) {
-    if (!field) {
+    if (preferLabeled && label) {
+      labeled.push(label);
+    } else if (!field) {
       codes.push(label ?? match);
     }
   }
-  return codes;
+  return labeled.length ? labeled : codes;
 }
 
 function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
@@ -183,7 +186,7 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
         receipts.length = 0;
       }
     } else if (turn.role === "assistant" && !("leadsToolCall" in turn && turn.leadsToolCall)) {
-      const answer = modelSwitchAnswerCodes(turn);
+      const answer = modelSwitchAnswerCodes(turn, true);
       if (answer.length) {
         firstAnswer = answer.reverse();
       }

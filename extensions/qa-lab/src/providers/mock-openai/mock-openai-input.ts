@@ -564,6 +564,28 @@ export function readToolTurn(
           ),
         ));
   if (!unanchored && (!call || input.lastIndexOf(call) >= start) && !lastPlan?.retired) {
+    if (lastPlan?.plannedToolName === "read" && lastPlan.cursor !== undefined) {
+      let selected = output;
+      let cursor = lastPlan.cursor;
+      for (let i = end - 1; i >= start; i--) {
+        const candidate = input[i];
+        if (!candidate || !isResponsesToolCallOutput(candidate)) {
+          continue;
+        }
+        const plan = findPlan?.(readToolOutputCallId(candidate));
+        if (
+          plan?.plannedToolName === "read" &&
+          !plan.retired &&
+          plan.cursor !== undefined &&
+          plan.cursor > cursor &&
+          plan.plannedToolArgs?.path === lastPlan.plannedToolArgs?.path
+        ) {
+          selected = candidate;
+          cursor = plan.cursor;
+        }
+      }
+      return { output: selected };
+    }
     return { output };
   }
 
