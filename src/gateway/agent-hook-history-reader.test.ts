@@ -125,10 +125,18 @@ it("reads the active branch tail and keeps a newest message larger than the hook
       });
       expect(contents(await readCommandResetMessages(target))).toEqual(["active root", huge]);
 
+      const fitting = "f".repeat(10 * 1024 * 1024 - 128);
+      await appendTranscriptMessage(target, {
+        eventId: "fitting",
+        parentId: "tail",
+        message: { role: "assistant", content: fitting },
+      });
+      expect(await readCommandResetMessages(target)).toHaveLength(3);
+
       const newest = "z".repeat(17 * 1024 * 1024);
       await appendTranscriptMessage(target, {
         eventId: "oversized",
-        parentId: "tail",
+        parentId: "fitting",
         message: { role: "assistant", content: newest },
       });
       const tail = contents(await readCommandResetMessages(target));

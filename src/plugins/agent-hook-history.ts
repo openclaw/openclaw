@@ -147,13 +147,16 @@ export function boundAgentHookHistoryEvent<T>(hookName: string, event: T, recent
   if (from <= (keepFirst ? 1 : 0)) {
     return event;
   }
+  const firstTimed =
+    hookName === "before_prompt_build"
+      ? messages.find(
+          (message): message is { timestamp: unknown } =>
+            typeof message === "object" && message !== null && "timestamp" in message,
+        )
+      : undefined;
   return {
-    ...(hookName === "before_prompt_build" && !keepFirst
-      ? {
-          contextStartTimestamp: parseDateFirstTimestampMs(
-            asOptionalRecord(messages[0])?.timestamp,
-          ),
-        }
+    ...(firstTimed
+      ? { contextStartTimestamp: parseDateFirstTimestampMs(firstTimed.timestamp) }
       : {}),
     ...event,
     [field]: [...(keepFirst ? [messages[0]] : []), ...messages.slice(from)],

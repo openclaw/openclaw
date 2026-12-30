@@ -93,7 +93,12 @@ export function readSessionActorMemoryBoundedTail(
       yield row.serializedBytes;
     }
   }
-  const { start, end, maxBytes } = resolveBoundedMessageRange(options, totalMessages, messageSizes);
+  const { start, end, maxBytes } = resolveBoundedMessageRange(
+    options,
+    totalMessages,
+    messageSizes,
+    () => visibleMessages,
+  );
   const oversized = options.oversizedMessageCheck;
   const checked = oversized
     ? {

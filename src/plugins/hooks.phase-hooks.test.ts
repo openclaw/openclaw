@@ -755,7 +755,7 @@ describe("before_prompt_build dispatch", () => {
         "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms (operation=claim-search elapsedMs=300)",
       );
       expect(skipped).not.toHaveBeenCalled();
-      const messages = Array.from({ length: 10_001 }, (_, i) => ({ timestamp: i + 1 }));
+      const messages = Array.from({ length: 10_001 }, (_, i) => (i ? { timestamp: i } : {}));
       const cached = await runner.runBeforePromptBuild({ ...phaseEvent, messages }, {}, budget);
       expect(cached).toMatchObject({ appendSystemContext: "Pinned index" });
     } finally {

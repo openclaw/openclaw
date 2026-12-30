@@ -543,7 +543,11 @@ export function createCopilotAgentHarness(
         let pool: CopilotClientPool | undefined;
         let activeSdkSession: CopilotHistoryCompactSession | undefined;
         let cleanupByokProxy: (() => Promise<void>) | undefined;
-        const hookContext = buildCopilotCompactionHookContext(params);
+        const hookContext = {
+          ...buildCopilotCompactionHookContext(params),
+          historyAuthority: hostCapabilities.assertActive,
+          historySignal: params.abortSignal,
+        };
         try {
           throwIfAborted(params.abortSignal);
           pool = await getPool();

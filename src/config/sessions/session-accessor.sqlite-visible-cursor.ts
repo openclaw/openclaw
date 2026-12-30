@@ -1,4 +1,5 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptVisibleMessageDeltaLimits } from "./session-accessor.sqlite-contract.js";
 
 const VISIBLE_MESSAGE_CURSOR_VERSION = 1;
@@ -28,21 +29,35 @@ export type BoundedMessageRangeOptions = {
   fallback?: { maxMessages: number; maxBytes: number };
 };
 
-function exceedsByteBudget(sizes: Iterable<number>, maxBytes: number) {
-  let remaining = maxBytes;
+function fittingMessageRangeBytes(
+  sizes: Iterable<number>,
+  readMessages: () => Iterable<{ event: unknown }>,
+  maxBytes: number,
+) {
+  let storedBytes = 0;
   for (const size of sizes) {
-    remaining -= size;
-    if (remaining < 0) {
-      return true;
+    storedBytes += size;
+    if (storedBytes > MAX_VISIBLE_MESSAGE_MAX_BYTES) {
+      return undefined;
     }
   }
-  return false;
+  if (storedBytes > maxBytes) {
+    let remaining = maxBytes;
+    for (const { event } of readMessages()) {
+      remaining -= Buffer.byteLength(JSON.stringify(asOptionalRecord(event)?.message) ?? "");
+      if (remaining < 0) {
+        return undefined;
+      }
+    }
+  }
+  return Math.max(storedBytes, maxBytes);
 }
 
 export function resolveBoundedMessageRange(
   options: BoundedMessageRangeOptions,
   totalMessages: number,
   messageSizes: () => Iterable<number>,
+  readMessages: () => Iterable<{ event: unknown }>,
 ) {
   const upper = resolveIntegerOption(options.endExclusive, totalMessages, {
     min: 0,
@@ -55,7 +70,14 @@ export function resolveBoundedMessageRange(
   });
   const maxBytes = resolveIntegerOption(options.maxBytes, 0, { min: 0 });
   const fallback = options.fallback;
-  if (fallback && (totalMessages > maxMessages || exceedsByteBudget(messageSizes(), maxBytes))) {
+  if (fallback) {
+    const fullBytes =
+      totalMessages <= maxMessages
+        ? fittingMessageRangeBytes(messageSizes(), readMessages, maxBytes)
+        : undefined;
+    if (fullBytes !== undefined) {
+      return { start: 0, end, maxBytes: fullBytes };
+    }
     return {
       start: Math.max(0, end - Math.min(maxMessages, fallback.maxMessages)),
       end,

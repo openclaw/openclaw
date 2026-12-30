@@ -16,6 +16,7 @@ import {
   hasOversizedVisibleMessages,
   iterateBoundedVisibleMessageMetadata,
   iterateVisibleMessageMetadata,
+  iterateVisibleMessageRange,
   readLatestUsageBoundaryPosition,
   readVisibleMessageRange,
   resolveVisibleMessagePositions,
@@ -142,7 +143,9 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
     start,
     end: endExclusive,
     maxBytes,
-  } = resolveBoundedMessageRange(options, totalMessages, messageSizes);
+  } = resolveBoundedMessageRange(options, totalMessages, messageSizes, () =>
+    iterateVisibleMessageRange(projection, 0, totalMessages),
+  );
   const scannedMessages = endExclusive - start;
   const metadata =
     scannedMessages > 0 && maxBytes > 0
