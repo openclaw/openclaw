@@ -161,6 +161,48 @@ broader limits.
 
 See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 
+## Review a fleet inventory before installation
+
+Use `openclaw codex plugin-plan inventory.json` to compare a release with the
+marketplace offers and installed copies reported by your inventory system.
+This local command does not contact hosts, verify artifacts, grant approval,
+or install plugins. Treat its input as a report, not proof of machine state.
+
+```json
+{
+  "agent": "deploy",
+  "plugin": "security-review@company-tools",
+  "release": {
+    "version": "2.0.0",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "targets": [
+    {
+      "host": "pilot",
+      "account": "dev",
+      "offered": {
+        "version": "2.0.0",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "installed": null
+    },
+    { "host": "laptop", "account": "dev", "offline": true }
+  ]
+}
+```
+
+Use the same artifact format for each SHA-256 digest. For online targets,
+`null` means absent, not unknown. A missing offer or a different version or
+digest yields `source-mismatch`, even when the installed version looks current.
+Matching offers produce `install`, `update`, or `current` based on the installed
+copy. Offline targets stay separate. Each host/account pair must be unique.
+The input is limited to 1 MiB and 1,000 targets.
+
+To detect changes, rerun `openclaw codex plugin-plan inventory.json --expect-plan <planSha256>`
+with the fingerprint from the original JSON output. Reordering targets is fine;
+changing the agent, plugin, release, targets, or reported state fails the check.
+Keep the original fingerprint separately. It is not a signature or an install token.
+
 ## Manage plugins from chat
 
 | Command                                             | Effect                                                                                                                                                      |

@@ -275,6 +275,16 @@ export function registerCodexSessionCli(program: Command): void {
     .command("codex")
     .description("Inspect and branch from Codex sessions through the Gateway");
 
+  codex
+    .command("plugin-plan <inventory>")
+    .description("Review a local Codex plugin fleet inventory as JSON without installing anything")
+    .option("--expect-plan <sha256>", "Fail if the reviewed plan has changed")
+    .action(async (path: string, options: { expectPlan?: string }) => {
+      const { reviewCodexPluginPlan } = await import("./plugin-plan.js");
+      const plan = await reviewCodexPluginPlan(path, options.expectPlan);
+      process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+    });
+
   addGatewayClientOptions(
     codex
       .command("sessions")

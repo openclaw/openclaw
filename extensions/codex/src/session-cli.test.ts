@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Command } from "commander";
 import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,6 +88,75 @@ function expectGateway(
 describe("registerCodexSessionCli", () => {
   beforeEach(() => {
     callGatewayFromCli.mockReset().mockResolvedValue(gatewayCatalog(catalog.hosts));
+  });
+
+  describe("plugin-plan", () => {
+    const release = { version: "2.0.0", sha256: "a".repeat(64) };
+    const old = { version: "1.0.0", sha256: "b".repeat(64) };
+    const pilot = { host: "dev-1", account: "alice", offered: release, installed: old };
+    const inventory = {
+      plugin: "review@internal",
+      agent: "deploy",
+      release,
+      targets: [
+        pilot,
+        { ...pilot, account: "bob", installed: release },
+        { ...pilot, host: "dev-2", offered: { ...release, sha256: old.sha256 } },
+        { host: "dev-3", account: "alice", offline: true },
+        { ...pilot, host: "dev-4", installed: null },
+      ],
+    };
+
+    async function plan(data: unknown, expected?: string) {
+      const dir = await mkdtemp(join(tmpdir(), "codex-plan-"));
+      try {
+        const path = join(dir, "inventory.json");
+        await writeFile(path, JSON.stringify(data));
+        return await runCli(["plugin-plan", path], expected ? { "expect-plan": expected } : {});
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+
+    it("separates offline and mismatched sources from update candidates without contacting hosts", async () => {
+      const result = JSON.parse(await plan(inventory));
+      expect(result.targets.map((target: { action: string }) => target.action)).toEqual([
+        "update",
+        "current",
+        "source-mismatch",
+        "offline",
+        "install",
+      ]);
+      expect(result.planSha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(
+        await plan({ ...inventory, targets: inventory.targets.toReversed() }, result.planSha256),
+      ).toEqual(JSON.stringify(result, null, 2) + "\n");
+      for (const changed of [
+        { agent: "other" },
+        { plugin: "review@other" },
+        { release: old },
+        { targets: [pilot] },
+        { targets: [{ ...pilot, offered: old }, ...inventory.targets.slice(1)] },
+      ]) {
+        await expect(plan({ ...inventory, ...changed }, result.planSha256)).rejects.toThrow(
+          /plan changed/i,
+        );
+      }
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    });
+
+    it("rejects ambiguous targets and incomplete inventory", async () => {
+      for (const targets of [
+        [],
+        [pilot, pilot],
+        [{ ...pilot, installed: undefined }],
+        [{ ...pilot, offline: true }],
+        [{ ...pilot, offered: { ...release, sha256: "short" } }],
+      ]) {
+        await expect(plan({ ...inventory, targets })).rejects.toThrow(/inventory/i);
+      }
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    });
   });
 
   describe("sessions", () => {
