@@ -17,6 +17,7 @@ export function createStoredReference(
 
 type MockAppOptions = {
   createFn?: (activity: unknown) => Promise<unknown>;
+  createTargetedFn?: (activity: unknown) => Promise<unknown>;
   onClientCreated?: (serviceUrl: string, conversationId: string) => void;
   onReference?: (ref: unknown) => void;
 };
@@ -39,7 +40,7 @@ export function createMockApp(opts?: MockAppOptions): MSTeamsApp {
             opts?.onReference?.({ serviceUrl: apiServiceUrl, ...(activity as object) });
             return createFn(activity);
           },
-          createTargeted: createFn,
+          createTargeted: opts?.createTargetedFn ?? createFn,
         };
       },
     },

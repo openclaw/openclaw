@@ -258,15 +258,9 @@ describe("Teams follow-ups in channel threads the bot replied in", () => {
   ] as const)(
     "sends a recovered $style reply to a $audience message to its $audience audience",
     async ({ style, targeted }) => {
-      const publicSends: unknown[] = [];
-      const privateSends: unknown[] = [];
-      const app = createMockApp({
-        createFn: async (sent) => {
-          const { recipient } = sent as { recipient?: { isTargeted?: boolean } };
-          (recipient?.isTargeted ? privateSends : publicSends).push(sent);
-          return { id: `reply-${++sequence}` };
-        },
-      });
+      const create = vi.fn(async () => ({ id: "public-reply" }));
+      const createTargeted = vi.fn(async () => ({ id: "private-reply" }));
+      const app = createMockApp({ createFn: create, createTargetedFn: createTargeted });
       const { handler } = setup({ replyStyle: style });
       const root = `human-root-${++sequence}`;
       const incoming = buildChannelActivity({
@@ -286,10 +280,25 @@ describe("Teams follow-ups in channel threads the bot replied in", () => {
         messages: [{ text: "answer" }],
       });
 
-      expect(privateSends).toHaveLength(targeted ? 1 : 0);
-      expect(publicSends).toHaveLength(targeted ? 0 : 1);
+      expect(createTargeted).toHaveBeenCalledTimes(targeted ? 1 : 0);
+      expect(create).toHaveBeenCalledTimes(targeted ? 0 : 1);
     },
   );
+
+  it("keeps an unmentioned private message gated in a joined thread", async () => {
+    const { handle } = setup();
+    const root = `human-root-${++sequence}`;
+    await botRepliesInThread(handle, root);
+
+    await handle({
+      conversation: conversation(root),
+      entities: [],
+      recipient: { id: "bot-id", isTargeted: true },
+      text: "private follow-up",
+    });
+
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 
   it("does not carry participation over to a replacement bot", async () => {
     const { handle } = setup();

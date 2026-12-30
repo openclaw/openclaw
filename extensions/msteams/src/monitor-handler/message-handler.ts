@@ -314,6 +314,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         ...implicitMentionKindWhen(
           "bot_thread_participant",
           participatedInThread &&
+            !context.activity.recipient?.isTargeted &&
             currentMSTeamsCfg?.implicitMentions?.threadParticipation === true &&
             replyPolicy.requireMentionInBotThreads !== true,
         ),

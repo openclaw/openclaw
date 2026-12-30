@@ -128,8 +128,9 @@ You can also set it per account. The shared
 
 Once the bot posts a reply inside a channel thread, including through the message
 tool, later messages in that thread count as mentions. Other threads and new posts
-keep their usual mention rules. Private replies that only one person can see do not
-count, and neither do `replyStyle: "top-level"` replies, which start a new post.
+keep their usual mention rules, and so do private messages that only the bot and one
+person can see. Private replies do not start this, and neither do
+`replyStyle: "top-level"` replies, which start a new post.
 
 Where `requireMentionInBotThreads` is `true`, this setting has no effect. Messages
 there follow the channel's other mention rules.
