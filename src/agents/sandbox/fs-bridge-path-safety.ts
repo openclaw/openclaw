@@ -155,10 +155,30 @@ export class SandboxFsPathGuard {
 
   // Custom mounted guests need only shell built-ins for existing directories.
   private async resolveGuestDirectory(containerPath: string, signal?: AbortSignal) {
-    const result = await this.runCommand('CDPATH= cd -P "$1" && pwd -P', {
-      args: [containerPath],
-      signal,
-    });
+    // Dash's cd omits the filesystem reason. Diagnose a non-directory only
+    // on failure, without requiring any external tools in the guest.
+    const result = await this.runCommand(
+      `if CDPATH= cd -P "$1"; then
+  pwd -P
+else
+  status=$?
+  cursor=$1
+  while [ -n "$cursor" ] && [ "$cursor" != / ]; do
+    if [ -e "$cursor" ]; then
+      if [ ! -d "$cursor" ]; then
+        echo ENOTDIR >&2
+      fi
+      break
+    fi
+    cursor=\${cursor%/*}
+  done
+  exit "$status"
+fi`,
+      {
+        args: [containerPath],
+        signal,
+      },
+    );
     const physical = result.stdout.toString("utf8").replace(/\n$/, "");
     if (!physical.startsWith("/") || !Buffer.from(physical + "\n").equals(result.stdout)) {
       throw new Error("Cannot verify sandbox directory identity");

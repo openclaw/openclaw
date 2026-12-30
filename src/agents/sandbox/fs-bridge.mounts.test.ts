@@ -42,6 +42,27 @@ describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
 
   it.runIf(process.platform !== "win32")(
+    "diagnoses a regular file ancestor during mounted listing preparation with shell built-ins",
+    async () => {
+      await withTempDir("listing-parent-", async (root) => {
+        await fs.writeFile(path.join(root, "note"), "file");
+        const bridge = createSandboxFsBridge({ sandbox: mountedSandbox(root) });
+        mockedExecDockerRaw.mockImplementationOnce(async (args) => {
+          await promisify(execFile)(
+            "/bin/sh",
+            ["-c", getDockerScript(args), "guest", path.join(root, "note/child/nested")],
+            { env: { PATH: "" } },
+          );
+          throw new Error("Unexpected successful directory preparation");
+        });
+        await expect(
+          bridge.prepareDirectoryListing!({ filePath: "note/child/nested" }),
+        ).rejects.toMatchObject({ stderr: expect.stringContaining("ENOTDIR") });
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "filters protected guest names on a differently named host bind",
     async () => {
       await withTempDir("guest-keys-", async (root) => {
