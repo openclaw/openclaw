@@ -70,6 +70,7 @@ import {
   logMcpLoopbackTraffic,
   resolveMcpCliCaptureKey,
   resolveMcpHttpBodyTimeoutMs,
+  resolveMcpNativeToolAllowlistWaitTimeoutMs,
   resolveMcpRequestContext,
   validateMcpLoopbackRequest,
 } from "./mcp-http.request.js";
@@ -231,8 +232,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           writeJsonWithoutCharset(res, 200, jsonRpcError(null, -32600, "Invalid Request"));
           return;
         }
+        const requestMessages = Array.isArray(parsed) ? parsed : [parsed];
         const workspaceRequest = resolveMcpWorkspaceBoundRequest(
-          Array.isArray(parsed) ? parsed : [parsed],
+          requestMessages,
           auth.boundClientGrant,
         );
         if (!workspaceRequest) {
@@ -271,13 +273,32 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           });
         });
         markMcpLoopbackRequestClassified(cliRequestCaptureHandle);
-        const { boundClientGrant } = auth;
-        const grantRow = boundClientGrant?.row;
-        if (boundClientGrant && !boundClientGrant.isCurrent()) {
+        if (auth.boundClientGrant && !auth.boundClientGrant.isCurrent()) {
           writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
           return;
         }
         const cfg = getRuntimeConfig();
+        if (
+          auth.boundClientGrant?.context.nativeCronCreatorToolAllowlist === null &&
+          auth.waitForNativeToolAllowlist &&
+          messages.some((message) => isJsonRpcRequest(message) && message.method === "tools/call")
+        ) {
+          const refreshed = await auth.waitForNativeToolAllowlist(
+            resolveMcpNativeToolAllowlistWaitTimeoutMs(),
+          );
+          if (!refreshed?.isCurrent()) {
+            writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
+            return;
+          }
+          const rebound = resolveMcpWorkspaceBoundRequest(requestMessages, refreshed);
+          if (!rebound?.grant) {
+            writeJsonWithoutCharset(res, 401, { error: "unauthorized_workspace" });
+            return;
+          }
+          auth.boundClientGrant = rebound.grant;
+        }
+        const { boundClientGrant } = auth;
+        const grantRow = boundClientGrant?.row;
         const requestContext = resolveMcpRequestContext(req, cfg, auth);
         await withPreparedSessionCapabilityRead(
           () => {

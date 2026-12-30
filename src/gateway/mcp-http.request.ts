@@ -15,6 +15,7 @@ import { getHeader } from "./http-header-value.js";
 import {
   resolveAttachGrant,
   resolveMcpLoopbackClientGrant,
+  waitForMcpLoopbackClientGrantNativeToolAllowlist,
   type McpLoopbackRequestContext,
 } from "./mcp-grant-store.js";
 import { isLoopbackAddress } from "./net.js";
@@ -22,6 +23,15 @@ import { LOCAL_HOST } from "./operator-admission.js";
 import { checkBrowserOrigin } from "./origin-check.js";
 
 const DEFAULT_MCP_BODY_TIMEOUT_MS = 30_000;
+// Bounds how long a `tools/call` waits for a native CLI backend's tool-capture
+// handshake to resolve (see `nativeCronCreatorToolAllowlist` in
+// mcp-grant-store.ts) before falling back to the original hard reject. The
+// handshake is an early, in-process stdout callback from an already-spawned
+// child (comparable in shape to `ACP_BACKEND_READY_TIMEOUT_MS` in
+// gateway/server-startup-post-attach.ts, which bounds waiting for an ACP
+// backend to report readiness at 5s) — it does not wait on model generation,
+// so a few seconds is a conservative upper bound, not a typical wait time.
+const MCP_NATIVE_TOOL_ALLOWLIST_WAIT_TIMEOUT_MS = 5_000;
 
 function readPositiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name]?.trim();
@@ -50,6 +60,9 @@ type McpLoopbackRequestAuth = {
   boundSessionKey?: string;
   boundAgentId?: string;
   boundClientGrant?: NonNullable<ReturnType<typeof resolveMcpLoopbackClientGrant>>;
+  waitForNativeToolAllowlist?: (
+    timeoutMs: number,
+  ) => Promise<ReturnType<typeof resolveMcpLoopbackClientGrant>>;
 };
 
 function resolveScopedSessionKey(cfg: OpenClawConfig, rawSessionKey: string | undefined): string {
@@ -115,6 +128,17 @@ function resolveMcpSender(params: {
     return {
       senderIsOwner: clientGrant.context.senderIsOwner,
       boundClientGrant: clientGrant,
+      waitForNativeToolAllowlist: async (timeoutMs) => {
+        await waitForMcpLoopbackClientGrantNativeToolAllowlist({ token: grantToken, timeoutMs });
+        const refreshed = resolveMcpLoopbackClientGrant({
+          token: grantToken,
+          runtimeOwnerToken: params.ownerToken,
+          captureKey: clientGrant.captureKey,
+        });
+        return refreshed?.admittedRunContext === clientGrant.admittedRunContext
+          ? refreshed
+          : undefined;
+      },
     };
   }
   const grant = grantToken ? resolveAttachGrant(grantToken) : undefined;
@@ -233,6 +257,10 @@ export function validateMcpLoopbackRequest(params: {
 
 export function resolveMcpHttpBodyTimeoutMs(): number {
   return readPositiveIntEnv("OPENCLAW_MCP_LOOPBACK_BODY_TIMEOUT_MS", DEFAULT_MCP_BODY_TIMEOUT_MS);
+}
+
+export function resolveMcpNativeToolAllowlistWaitTimeoutMs(): number {
+  return MCP_NATIVE_TOOL_ALLOWLIST_WAIT_TIMEOUT_MS;
 }
 
 export function resolveMcpCliCaptureKey(
