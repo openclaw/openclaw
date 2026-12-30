@@ -46,6 +46,7 @@ const toolStarts = (count: number, pad = "") =>
 
 it.each([
   ["1. Parent @here\n   - Child\n2. Next", true],
+  ["1. Parent\n   - Child\n\n   Then wait.\n2. Next", true],
   ["Before\n\n- Parent\n  1. Child\n     - Deep\n  2. Next", true],
   ["# Plan\n\n- Parent\n  - Child\n\n| a | b |\n|---|---|\n| 1 | 2 |", false],
   ["3. First\n4. Second", false],

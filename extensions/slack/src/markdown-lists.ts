@@ -297,19 +297,14 @@ export function projectSlackNativeListText(
 }
 
 export function hasResumedSlackListNumbering(blocks: readonly KnownBlock[]): boolean {
-  return blocks.some(
-    (block) =>
-      block.type === "rich_text" &&
-      block.elements.some((element, index) => {
-        const previous = block.elements[index - 1];
-        return (
-          element.type === "rich_text_list" &&
-          element.style === "ordered" &&
-          Boolean(element.offset) &&
-          previous?.type === "rich_text_list" &&
-          (previous.indent ?? 0) > (element.indent ?? 0)
-        );
-      }),
+  const lists = blocks
+    .flatMap((block) => (block.type === "rich_text" ? block.elements : []))
+    .filter((element) => element.type === "rich_text_list");
+  return lists.some(
+    (list, index) =>
+      list.style === "ordered" &&
+      "offset" in list &&
+      (lists[index - 1]?.indent ?? 0) > (list.indent ?? 0),
   );
 }
 
