@@ -100,7 +100,8 @@ describe("speech provider registry", () => {
     const fallback = provider("fallback", {
       autoSelectOrder: 2,
       models: ["voice"],
-      isConfigured: () => fallbackConfigured,
+      isConfigured: ({ providerConfig }) =>
+        fallbackConfigured || providerConfig.apiKey === "persona-key",
     });
     const availableProviders = [first, fallback];
     const config = resolveTtsConfig({});
@@ -119,6 +120,16 @@ describe("speech provider registry", () => {
     expect(await resolveTtsProviderAsync(fallbackOnly, "/unused", registry, {})).toBe("fallback");
     fallbackConfigured = false;
     expect(await resolveTtsProviderAsync(fallbackOnly, "/unused", registry, {})).toBe("first");
+    const personaFallback = resolveTtsConfig({
+      ...fallbackOnly.sourceConfig,
+      tts: {
+        persona: "narrator",
+        personas: { narrator: { providers: { fallback: { apiKey: "persona-key" } } } },
+      },
+    });
+    expect(await resolveTtsProviderAsync(personaFallback, "/unused", registry, {})).toBe(
+      "fallback",
+    );
     const explicit = resolveTtsConfig({
       agents: { defaults: { voiceModel: { primary: "fallback/voice" } } },
     });
