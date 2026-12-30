@@ -393,6 +393,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
+    RepairCommand,
     Offer {
         user_defaults: bool,
         protect_backup: bool,
@@ -1179,7 +1180,9 @@ fn saved_registration(
             package
         };
         if backup_conflict(application_directories(), mime, &[generated, stock, legacy]) {
-            return Ok(Registration::Keep);
+            // A cacheless route needs the moved command, but a new
+            // index could take over when a different app is selected.
+            return Ok(Registration::RepairCommand);
         }
     }
     if others.is_empty() || unindexed_package {
@@ -1443,7 +1446,10 @@ pub(crate) fn register_linux(
             &[],
         )
     };
-    let keep = matches!(action, Registration::Keep | Registration::Offer { .. });
+    let keep = matches!(
+        action,
+        Registration::Keep | Registration::RepairCommand | Registration::Offer { .. }
+    );
     // Generic XDG takes the user's defaults.list before the cache without
     // probing Exec. In mimeapps.list it can skip even a valid quoted path.
     let shared_router = match action {
@@ -1619,7 +1625,9 @@ pub(crate) fn register_linux(
         // Neither resolver has to select a backup during its upgrade.
         // Record a verified in-place launch without rewriting its Exec.
         let repair = stock
-            && (!preserve_discovery || appimage.is_some() || registered.is_some())
+            && (!preserve_discovery
+                || appimage.is_some()
+                || (registered.is_some() && matches!(action, Registration::RepairCommand)))
             && !custom_launch(&entry)?
             && command.as_deref().is_some_and(|command| {
                 let Some(previous) =
