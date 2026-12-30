@@ -63,10 +63,8 @@ export function extractQueueDirective(
     if (lowered.startsWith("debounce:") || lowered.startsWith("debounce=")) {
       parsed.rawDebounce = token.split(/[:=]/)[1] ?? "";
       try {
-        const debounceMs = parsed.rawDebounce
-          ? parseDurationMs(parsed.rawDebounce.trim(), { defaultUnit: "ms" })
-          : 0;
-        parsed.debounceMs = debounceMs > 0 ? Math.round(debounceMs) : undefined;
+        const debounceMs = parsed.rawDebounce ? parseDurationMs(parsed.rawDebounce) : 0;
+        parsed.debounceMs = debounceMs > 0 ? debounceMs : undefined;
       } catch {
         parsed.debounceMs = undefined;
       }
@@ -84,7 +82,7 @@ export function extractQueueDirective(
         consumed = i;
         continue;
       }
-      if (consumed === firstToken && !parsed.queueReset && !parsed.hasOptions) {
+      if (consumed === firstToken) {
         parsed.rawMode = token;
         consumed = i;
       }
@@ -93,7 +91,6 @@ export function extractQueueDirective(
     parsed.hasOptions = true;
     consumed = i;
   }
-  parsed.cleaned = removeDirectiveSpan(body, match.index, argsStart + consumed);
   const rest = raw.slice(consumed).trim();
   if (
     !options?.strict &&
@@ -106,8 +103,6 @@ export function extractQueueDirective(
   ) {
     return { cleaned: body, hasDirective: false, queueReset: false, hasOptions: false };
   }
-  if (options?.onRemove) {
-    removeDirectiveSpan(body, match.index, argsStart + consumed, options.onRemove);
-  }
+  parsed.cleaned = removeDirectiveSpan(body, match.index, argsStart + consumed, options?.onRemove);
   return parsed;
 }
