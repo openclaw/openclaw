@@ -198,16 +198,12 @@ export async function loadSessionEntryForAdmission(
                   try {
                     generation.assertCurrent();
                   } catch (error) {
-                    // An idle worker can retire between reads. Follow only a prepared
-                    // successor on this borrower and file, never reopen during validation.
                     const next = borrowed.capturePreparedGenerationClaim();
                     if (!next || next.identity !== generation.identity) {
                       throw error;
                     }
                     generation = next;
                   }
-                  // A pending host open can hide a prepared worker without revoking
-                  // this claim. Pin the generation we just validated.
                   return generation;
                 };
                 const assertGenerationCurrent = () => {

@@ -16,6 +16,7 @@ import { assertAgentHarnessRunAdmission } from "../agents/embedded-agent-runner/
 import * as harnessRuntime from "../agents/harness/runtime-plugin.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import { bindReplyAdmissionRelease } from "../auto-reply/reply/reply-turn-admission-lifecycle.js";
+import { loadReplySessionInitializationSnapshot } from "../config/sessions/session-accessor.reset.js";
 import { loadSessionEntryForAdmission } from "../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import { createSessionActorFactory } from "../config/sessions/session-actor-durable.js";
@@ -152,8 +153,6 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
           closeWedgeEnabled: fault.enabled,
         }),
       );
-      // Shared brokers can reuse an older worker. Track the exact native lifetime
-      // carrying each operation before the request crosses the worker boundary.
       const post = worker.postMessage.bind(worker);
       worker.postMessage = (message: unknown, transfers) => {
         const authority = isRecord(message) && message.executionAuthority;
@@ -415,13 +414,16 @@ it("recovers retained borrowers after native loss without replaying the failed o
   }
 });
 
-async function retainSessionReader(cleanup: AsyncDisposableStack, native = false) {
+async function retainSessionReader(
+  cleanup: AsyncDisposableStack,
+  mode: "reader" | "reply" | "native" = "reader",
+) {
   const env = makeEnv();
   const session = { agentId: "first", env, sessionKey: "agent:first:retained-admission" };
   replaceSessionEntrySync(session, {
     sessionId: "retained",
     lifecycleRevision: "original",
-    ...(native ? { agentHarnessId: "codex", modelSelectionLocked: true } : {}),
+    ...(mode === "native" ? { agentHarnessId: "codex", modelSelectionLocked: true } : {}),
     updatedAt: 1,
   });
   const execution = capture(env);
@@ -431,12 +433,37 @@ async function retainSessionReader(cleanup: AsyncDisposableStack, native = false
   const claim = execution.captureGenerationClaim();
   expect(() => claim.assertCurrent()).not.toThrow();
   const { databaseClaim: admission } = await loadSessionEntryForAdmission(session);
-  cleanup.use(releaseOnExit(admission));
+  const target = {
+    agentId: session.agentId,
+    sessionKey: session.sessionKey,
+    sessionId: "retained",
+  };
+  const operation = mode === "reader" ? undefined : createTestReplyOperation(target);
+  if (operation) {
+    bindReplyAdmissionRelease({
+      operation,
+      databaseClaim: admission,
+      admission: undefined,
+      sessionKey: operation.key,
+      sessionId: operation.sessionId,
+    });
+    cleanup.defer(async () => {
+      operation.complete();
+      await waitForReplyRunSuccessorAdmission(operation.key, null);
+    });
+  } else {
+    cleanup.use(releaseOnExit(admission));
+  }
   const reader = "reader" in admission && admission.reader;
   if (!reader) {
     throw new Error("Expected a retained admission reader");
   }
-  return { session, execution, claim, admission, reader };
+  const reply = operation && {
+    ...target,
+    sessionTarget: { ...target, storePath: reader.database.path },
+    replyOperation: operation,
+  };
+  return { session, execution, claim, admission, reader, reply };
 }
 
 it("keeps retained reads valid while a host open is pending", async ({ signal }) => {
@@ -457,7 +484,6 @@ it("keeps retained reads valid while a host open is pending", async ({ signal })
   const entry = reader.readEntry(() => {}, "full");
   const ordered = reader.withRead(
     { sessionKeys: [session.sessionKey] },
-    // Skip the synchronous preflight. The next check runs after the FIFO pin.
     vi.fn(() => pinned.resolve()).mockImplementationOnce(() => {}),
     (read) => {
       expect(agentDatabaseLifecycle.pending.has(warm.path)).toBe(false);
@@ -487,8 +513,8 @@ it("keeps retained reads valid while a host open is pending", async ({ signal })
 
 it("waits for a queued writer to replace an already lost worker", async ({ signal }) => {
   await using cleanup = new AsyncDisposableStack();
-  const { session, execution, claim, reader } = await retainSessionReader(cleanup);
-  const { databaseClaim } = await loadSessionEntryForAdmission(session);
+  const { session, execution, claim, reader, reply } = await retainSessionReader(cleanup, "reply");
+  assert.isDefined(reply);
   const worker = fault.ownerByGeneration.get(claim.authority.native);
   assert.isDefined(worker);
   await worker.terminate();
@@ -513,41 +539,25 @@ it("waits for a queued writer to replace an already lost worker", async ({ signa
       awaitGateBeforeSettlement(entered.promise, writer, "Recovery writer did not enter"),
       signal,
     );
-    const operation = createTestReplyOperation({
-      sessionKey: session.sessionKey,
-      sessionId: "retained",
-    });
-    bindReplyAdmissionRelease({
-      operation,
-      databaseClaim,
-      admission: undefined,
-      sessionKey: session.sessionKey,
-      sessionId: "retained",
-    });
-    cleanup.defer(async () => {
-      operation.complete();
-      await waitForReplyRunSuccessorAdmission(operation.key, null);
-    });
     const waiting = read();
     const admission = assertAgentHarnessRunAdmission({
-      agentId: session.agentId,
-      sessionId: "retained",
-      sessionKey: session.sessionKey,
-      sessionTarget: {
-        agentId: session.agentId,
-        sessionKey: session.sessionKey,
-        sessionId: "retained",
-        storePath: reader.database.path,
-      },
-      replyOperation: operation,
+      ...reply,
       runId: "ordered-admission",
       prompt: "resume",
       workspaceDir: path.dirname(reader.database.path),
       timeoutMs: 30_000,
     });
+    const initialization = loadReplySessionInitializationSnapshot(reply.sessionTarget, { reader });
     release.resolve();
-    const [result, incarnation, admitted] = await Promise.all([writer, waiting, admission]);
-    expect(admitted?.entry).toMatchObject({ sessionId: "retained", lifecycleRevision: "original" });
+    const [result, incarnation, admitted, snapshot] = await Promise.all([
+      writer,
+      waiting,
+      admission,
+      initialization,
+    ]);
+    const original = { sessionId: "retained", lifecycleRevision: "original" };
+    expect(admitted?.entry).toMatchObject(original);
+    expect(snapshot.currentEntry).toMatchObject(original);
     expect(result).toMatchObject({ entries: [] });
     const replacement = execution.capturePreparedGenerationClaim();
     expect(replacement?.identity).toBe(claim.identity);
@@ -567,37 +577,16 @@ it("rejects a native ownership lookup that outlives its worker and accepts a fre
     return { model: "native", auth: "native" };
   });
   vi.spyOn(harnessRuntime, "ensureSelectedAgentHarnessPlugin").mockResolvedValue(undefined);
-  const { session, execution, claim: original, reader } = await retainSessionReader(cleanup, true);
+  const {
+    session,
+    execution,
+    claim: original,
+    reply,
+  } = await retainSessionReader(cleanup, "native");
+  assert.isDefined(reply);
   const worker = fault.ownerByGeneration.get(original.authority.native);
   assert.isDefined(worker);
-  const operation = createTestReplyOperation({
-    sessionKey: session.sessionKey,
-    sessionId: "retained",
-  });
-  const { databaseClaim } = await loadSessionEntryForAdmission(session);
-  bindReplyAdmissionRelease({
-    operation,
-    databaseClaim,
-    admission: undefined,
-    sessionKey: operation.key,
-    sessionId: operation.sessionId,
-  });
-  cleanup.defer(async () => {
-    operation.complete();
-    await waitForReplyRunSuccessorAdmission(operation.key, null);
-  });
-  Object.assign(fixture.runParams, {
-    agentId: session.agentId,
-    sessionKey: operation.key,
-    sessionId: operation.sessionId,
-    sessionTarget: {
-      agentId: session.agentId,
-      sessionKey: operation.key,
-      sessionId: operation.sessionId,
-      storePath: reader.database.path,
-    },
-    replyOperation: operation,
-  });
+  Object.assign(fixture.runParams, reply);
   const setup = await fixture.resolve();
   assert.isDefined(setup.nativeSessionRuntime);
   retire = async () => {
@@ -608,8 +597,6 @@ it("rejects a native ownership lookup that outlives its worker and accepts a fre
     expect(successor.identity).toBe(original.identity);
     expect(successor.incarnation).not.toBe(original.incarnation);
   };
-  // Other ownership guards can reject the same lookup. Require the retired
-  // worker itself to invalidate the prepared facts.
   await expect(setup.nativeSessionRuntime.assertCurrent()).rejects.toSatisfy(
     (error: unknown) =>
       error instanceof Error &&
@@ -636,7 +623,6 @@ it("reopens a native generation lost between operations before dispatch", async 
   };
   expect(isSqliteWorkerError(claimFailure(), "unavailable")).toBe(true);
 
-  // A read alone cannot create a successor. Keep the worker's unavailable outcome.
   await expect(reader.readEntry(() => {}, "full")).rejects.toMatchObject({ code: "unavailable" });
   expect(execution.capturePreparedGenerationClaim()).toBeUndefined();
 
@@ -655,7 +641,6 @@ it("reopens a native generation lost between operations before dispatch", async 
   assert.isDefined(replacement);
   const replacementWorker = fault.ownerByGeneration.get(replacement.authority.native);
   assert.isDefined(replacementWorker);
-  // Chat retains its admission across tool calls; a recovered worker is not a reset.
   for (let read = 0; read < 2; read++) {
     let afterRead: (() => void) | undefined;
     await expect(
@@ -675,15 +660,12 @@ it("reopens a native generation lost between operations before dispatch", async 
     expect(admission.incarnation).toBe(replacement?.incarnation);
   }
 
-  // Delay a real read's return until native loss and recovery have both settled.
   const readFacts = entryReadFacts.readSessionEntriesWithRetainedFacts;
   let queuedIncarnation: string | undefined;
   const interruptedRead = vi
     .spyOn(entryReadFacts, "readSessionEntriesWithRetainedFacts")
     .mockImplementationOnce(async (...args) => {
       const result = await readFacts(...args);
-      // Queue another read while the old generation is live. The writer ahead
-      // of it retires that generation and prepares its same-file successor.
       const queued = createDeferred();
       const recovery = runOpenClawAgentWorkerWrite(session, async () => {
         await queued.promise;

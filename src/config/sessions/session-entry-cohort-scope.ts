@@ -39,7 +39,6 @@ export function assertSessionEntryCohortScope(
   return assertOrderedSessionEntryTarget(reader, input);
 }
 
-// Only for withRead callers. The worker is pinned after the ordered reservation.
 export function assertOrderedSessionEntryTarget(
   reader: SessionEntryCohortReader,
   input: SessionAccessScope,

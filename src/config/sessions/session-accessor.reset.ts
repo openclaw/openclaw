@@ -38,7 +38,7 @@ import type {
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
-import { assertSessionEntryCohortScope } from "./session-entry-cohort-scope.js";
+import { assertOrderedSessionEntryTarget } from "./session-entry-cohort-scope.js";
 import type { SessionEntryCreationCommit } from "./session-entry-creation.types.js";
 import type { SessionEntryCohortReader } from "./session-entry-read-runtime.types.js";
 import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
@@ -210,6 +210,7 @@ export async function loadReplySessionInitializationSnapshot(
   } = {},
 ): Promise<
   ReplySessionInitializationSnapshot & {
+    assertGenerationCurrent?: () => void;
     databaseSource?: DatabasePathIdentity;
     lifecycleTimestamps?: SessionLifecycleTimestamps;
     coldArchives?: Array<Omit<SessionColdArchive, "archive_blob">>;
@@ -219,12 +220,13 @@ export async function loadReplySessionInitializationSnapshot(
   assertSessionInitializationAgentScope(params.agentId, params.sessionKey);
   assertCurrent();
   const storePath = resolveSessionStorePathForScope(params);
+  let assertGenerationCurrent: (() => void) | undefined;
   let store: Record<string, SessionEntry>;
   let databaseSource: DatabasePathIdentity | undefined;
   let lifecycleTimestamps: SessionLifecycleTimestamps | undefined;
   let coldArchives: Array<Omit<SessionColdArchive, "archive_blob">> | undefined;
   if (reader) {
-    const sessionKey = assertSessionEntryCohortScope(reader, { ...params, storePath });
+    const sessionKey = assertOrderedSessionEntryTarget(reader, { ...params, storePath });
     const prepared = await reader.withRead(
       {
         sessionKeys: [
@@ -239,12 +241,14 @@ export async function loadReplySessionInitializationSnapshot(
         ...(includeLifecycle ? { lifecycleSessionKey: sessionKey } : {}),
       },
       assertCurrent,
-      (read) => ({
+      (read, _assertPrepared, assertGeneration) => ({
+        assertGeneration,
         store: Object.fromEntries(read.entries.map(({ sessionKey: key, entry }) => [key, entry])),
         lifecycleTimestamps: includeLifecycle ? read.lifecycleTimestamps : undefined,
         coldArchives: read.coldArchives,
       }),
     );
+    assertGenerationCurrent = prepared.assertGeneration;
     store = prepared.store;
     lifecycleTimestamps = prepared.lifecycleTimestamps;
     coldArchives = prepared.coldArchives;
@@ -261,9 +265,11 @@ export async function loadReplySessionInitializationSnapshot(
     );
   }
   assertCurrent();
+  assertGenerationCurrent?.();
   const resolved = resolveSessionEntryFromStore({ store, sessionKey: params.sessionKey });
   const currentEntry = resolved.existing ? { ...resolved.existing } : undefined;
   return {
+    ...(assertGenerationCurrent ? { assertGenerationCurrent } : {}),
     ...(currentEntry ? { currentEntry } : {}),
     readEntry: (sessionKey) => {
       const entry = resolveSessionEntryFromStore({ store, sessionKey }).existing;

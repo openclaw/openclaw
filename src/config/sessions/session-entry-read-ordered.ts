@@ -107,7 +107,6 @@ export function createAdmittedSessionEntryCohortReader(params: {
           sessionStoreLane,
         ),
       );
-      // A replacement can serve the next read, never validate this result.
       generation.assertCurrent();
       assertCallerCurrent();
       const entry = read.entries.find((row) => row.sessionKey === params.sessionKey)?.entry;
@@ -127,7 +126,6 @@ export function createAdmittedSessionEntryCohortReader(params: {
       return { entry, source: read.source };
     },
     async withRead(request, assertCallerCurrent, consume) {
-      // A writer ahead of this read can still prepare the same-file successor.
       params.execution.assertCurrent();
       assertCallerCurrent();
       const captured = structuredClone({
@@ -190,8 +188,6 @@ export function createAdmittedSessionEntryCohortReader(params: {
             runOpenClawAgentWriteAdmissions(
               [database],
               async () => {
-                // Pin after the FIFO wait. Cached facts, worker reads and the consumer
-                // must all use that one generation, even if another reader recovers.
                 const generation = params.currentGeneration();
                 captured.expected.incarnation = generation.incarnation;
                 active = {

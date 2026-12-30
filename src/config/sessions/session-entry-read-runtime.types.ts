@@ -103,7 +103,6 @@ export type SessionEntryCohortReader = {
     consume: (
       read: SessionEntryCohortResult,
       assertCurrent: () => void,
-      // Remains bound to this read after the synchronous consumer returns.
       assertGenerationCurrent: () => void,
     ) => T,
   ): Promise<T>;

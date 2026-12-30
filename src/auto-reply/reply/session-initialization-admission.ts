@@ -182,11 +182,6 @@ export async function prepareReplySessionInitialization(
   params: InitSessionStateParams,
   attemptContext: InitSessionStateAttemptContext,
 ) {
-  const reader = resolveInitializationSessionReader(params, attemptContext);
-  const assertCurrent = () => {
-    params.signal?.throwIfAborted();
-    reader?.assertCurrent();
-  };
   const parentSessionKey = normalizeOptionalString(params.ctx.ParentSessionKey);
   const snapshot = await loadReplySessionInitializationSnapshot(
     {
@@ -196,12 +191,16 @@ export async function prepareReplySessionInitialization(
       relatedSessionKeys: parentSessionKey ? [parentSessionKey] : [],
     },
     {
-      reader,
+      reader: resolveInitializationSessionReader(params, attemptContext),
       includeColdMetadata: true,
       readerSnapshotFields: [],
-      assertCurrent,
+      assertCurrent: () => params.signal?.throwIfAborted(),
     },
   );
+  const assertCurrent = () => {
+    params.signal?.throwIfAborted();
+    snapshot.assertGenerationCurrent?.();
+  };
   const { restoreSessionColdTranscript } =
     await import("../../config/sessions/session-cold-storage.js");
   const restoreTargets = [
