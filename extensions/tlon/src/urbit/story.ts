@@ -1,6 +1,7 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 
 const BACKTICK_FENCE_PATTERN = /^(`{3,})([^`]*)$/u;
+const BLOCKQUOTE_LINE_PATTERN = /^>(?: |\s*$)/;
 
 type StoryInline =
   | string
@@ -79,6 +80,7 @@ function matchBareUrl(text: string): InlineMatch | null {
 
 const INLINE_MARKDOWN_RULES: ReadonlyArray<{
   pattern: RegExp | ((text: string) => InlineMatch | null);
+  wordStart?: true;
   render: (match: InlineMatch) => StoryInline;
 }> = [
   {
@@ -86,19 +88,39 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
     render: (match) => ({ ship: expectDefined(match[1], "ship mention capture") }),
   },
   {
-    pattern: /^\*\*(.+?)\*\*|^__(.+?)__/,
+    pattern: /^\*\*\*(?![\s*])(.+?)(?<!\s)\*\*\*/,
     render: (match) => ({
-      bold: parseInlineMarkdown(expectDefined(match[1] ?? match[2], "bold body capture")),
+      bold: [{ italics: parseInlineMarkdown(expectDefined(match[1], "bold italic body capture")) }],
     }),
   },
   {
-    pattern: /^\*([^*]+?)\*|^_([^_]+?)_(?![a-zA-Z0-9])/,
+    pattern: /^\*\*(?!\s)(.+?)(?<!\s)\*\*/,
     render: (match) => ({
-      italics: parseInlineMarkdown(expectDefined(match[1] ?? match[2], "italic body capture")),
+      bold: parseInlineMarkdown(expectDefined(match[1], "bold body capture")),
     }),
   },
   {
-    pattern: /^~~(.+?)~~/,
+    pattern: /^__(?!\s)(.+?)(?<!\s)__(?![\p{L}\p{N}])/u,
+    wordStart: true,
+    render: (match) => ({
+      bold: parseInlineMarkdown(expectDefined(match[1], "bold body capture")),
+    }),
+  },
+  {
+    pattern: /^\*(?!\s)([^*]+?)(?<!\s)\*/,
+    render: (match) => ({
+      italics: parseInlineMarkdown(expectDefined(match[1], "italic body capture")),
+    }),
+  },
+  {
+    pattern: /^_(?!\s)([^_]+?)(?<!\s)_(?![\p{L}\p{N}])/u,
+    wordStart: true,
+    render: (match) => ({
+      italics: parseInlineMarkdown(expectDefined(match[1], "italic body capture")),
+    }),
+  },
+  {
+    pattern: /^~~(?!\s)(.+?)(?<!\s)~~/,
     render: (match) => ({
       strike: parseInlineMarkdown(expectDefined(match[1], "strikethrough body capture")),
     }),
@@ -142,9 +164,13 @@ function parseInlineMarkdown(text: string): StoryInline[] {
   const result: StoryInline[] = [];
   let remaining = text;
   while (remaining.length > 0) {
+    const insideWord = /[\p{L}\p{N}_]/u.test(text.charAt(text.length - remaining.length - 1));
     let consumed = 1;
     let inline: StoryInline = remaining.charAt(0);
     for (const rule of INLINE_MARKDOWN_RULES) {
+      if (rule.wordStart && insideWord) {
+        continue;
+      }
       const match =
         typeof rule.pattern === "function"
           ? rule.pattern(remaining)
@@ -212,11 +238,6 @@ function hoistImageBlocks(inlines: StoryInline[], imageBlocks: StoryVerse[]): St
     }
     if ("strike" in inline) {
       return wrap(hoistImageBlocks(inline.strike, imageBlocks), (strike) => ({ strike }));
-    }
-    if ("blockquote" in inline) {
-      return wrap(hoistImageBlocks(inline.blockquote, imageBlocks), (blockquote) => ({
-        blockquote,
-      }));
     }
     return [inline];
   });
@@ -313,7 +334,7 @@ function startsTopLevelStoryBlock(line: string): boolean {
   return (
     /^(#{1,6})\s+(.+)$/.test(line) ||
     BACKTICK_FENCE_PATTERN.test(line) ||
-    line.startsWith("> ") ||
+    BLOCKQUOTE_LINE_PATTERN.test(line) ||
     /^(-{3,}|\*{3,})$/.test(line.trim())
   );
 }
@@ -557,24 +578,19 @@ export function markdownToStory(markdown: string): Story {
       continue;
     }
 
-    if (line.startsWith("> ")) {
+    if (BLOCKQUOTE_LINE_PATTERN.test(line)) {
       const quoteLines: string[] = [];
       while (true) {
         const quoteLine = lines.at(i);
-        if (quoteLine === undefined || !quoteLine.startsWith("> ")) {
+        if (quoteLine === undefined || !BLOCKQUOTE_LINE_PATTERN.test(quoteLine)) {
           break;
         }
         quoteLines.push(quoteLine.slice(2));
         i++;
       }
-      const quoteText = quoteLines.join("\n");
-      const imageBlocks: StoryVerse[] = [];
-      const inline = hoistImageBlocks(
-        [{ blockquote: parseInlineMarkdown(quoteText) }],
-        imageBlocks,
-      );
-      if (inline.length > 0) {
-        story.push({ inline });
+      const { inlines, imageBlocks } = parseInlinesWithBreaks(quoteLines.join("\n").trim());
+      if (inlines.length > 0) {
+        story.push({ inline: [{ blockquote: inlines }] });
       }
       story.push(...imageBlocks);
       continue;

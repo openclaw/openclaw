@@ -78,6 +78,16 @@ it.each<[string, Story]>([
   ],
   ["see https://example.com/a:( sad", inline("see ", link("https://example.com/a"), ":( sad")],
   ["> see ![chart](https://example.com/chart.png)", [...inline({ blockquote: ["see "] }), chart]],
+  [
+    "> first\n> second\n>\n> third\nafter",
+    [
+      ...inline({
+        blockquote: ["first", { break: null }, "second", { break: null }, { break: null }, "third"],
+      }),
+      ...inline("after"),
+    ],
+  ],
+  ["***both*** done", inline({ bold: [{ italics: ["both"] }] }, " done")],
   ["- see **![chart](https://example.com/chart.png)**", [...inline("- see "), chart]],
   [
     "intro\n#tag\n## Heading\ntail",
@@ -90,6 +100,13 @@ it.each<[string, Story]>([
 ])("renders Markdown without losing structure: %s", (markdown, expected) => {
   expect(markdownToStory(markdown)).toEqual(expected);
 });
+it.each(["5 * 3 * 2 = 30", "a ** b ** c", "1 ~~ 2 ~~ 3", "run snake_case_ and x__y__ now"])(
+  "keeps delimiters that are not emphasis: %s",
+  (markdown) => {
+    expect(markdownToStory(markdown)).toEqual(plain(markdown));
+  },
+);
+
 it.each([
   ["intro\n- one\n- two\noutro"],
   ["5. five\n6. six"],
