@@ -104,13 +104,17 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       onTestFinished(() => supervisor.shutdown());
       const starting = supervisor.spawn({
         mode: "child",
-        argv: [
-          "/bin/sh",
-          "-c",
-          partial ? "dd bs=1 count=1 2>/dev/null" : 'exec 0<&-; echo "$$" > "$1"; exec sleep 60',
-          "fixture",
-          marker,
-        ],
+        argv: partial
+          ? ["/bin/sh", "-c", "dd bs=1 count=1 2>/dev/null"]
+          : [
+              process.execPath,
+              "-e",
+              `const fs = require("node:fs");
+               fs.closeSync(0);
+               fs.writeFileSync(process.argv[1], String(process.pid));
+               setTimeout(() => {}, 60_000);`,
+              marker,
+            ],
         exactEnv: relay ? undefined : true,
         env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
         input: "x".repeat(1024 * 1024),

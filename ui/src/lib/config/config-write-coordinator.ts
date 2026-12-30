@@ -1,8 +1,10 @@
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
+import { formatUiError } from "../format-error.ts";
 import { createConfigAutoSaveSchedule } from "./config-autosave-schedule.ts";
 import { createConfigDraftDiscard } from "./config-draft-discard.ts";
 import {
@@ -54,6 +56,7 @@ export function createConfigWriteCoordinator({
   resetLoads,
   resetConfigLoad,
   refreshConnectionState,
+  scheduleBackground,
   canCallConfigMethod,
   appliedRefresh,
   isDisposed,
@@ -164,6 +167,7 @@ export function createConfigWriteCoordinator({
     task: (onSubmitted: ConfigSubmissionObserver) => Promise<T>,
     auto = false,
   ): Promise<T> => {
+    const revisionAtStart = draftRevision;
     const { flight, onSubmitted } = reconciliation.createFlight();
     const submit = task(onSubmitted);
     flight.promise = submit
@@ -182,9 +186,13 @@ export function createConfigWriteCoordinator({
           uncertainDraftWrite,
           auto ? reconcileAutoSaveDraftConnection : undefined,
         );
+        const editedDuringSave =
+          draftRevision !== revisionAtStart &&
+          flight.submission?.operation === "save" &&
+          flight.submission.form !== null;
         const wantsTrailing =
           autoSave.trailing ||
-          (auto &&
+          ((auto || editedDuringSave) &&
             saved &&
             state.configFormDirty &&
             state.configFormMode === "form" &&
@@ -356,6 +364,92 @@ export function createConfigWriteCoordinator({
   });
   let pluginGeneration = gateway.snapshot.pluginCapabilities?.generation;
   let canRead = hasOperatorReadAccess(gateway.snapshot.hello?.auth ?? null);
+  let queuedAutomaticRead: {
+    client: GatewayBrowserClient;
+    epoch: number;
+    invalidated: boolean;
+    promise: Promise<boolean>;
+  } | null = null;
+  const scheduleAutomaticRead = (options?: { background?: boolean }): Promise<boolean> => {
+    const client = state.client;
+    const epoch = currentConfigConnectionEpoch(state);
+    if (!client) {
+      return Promise.resolve(false);
+    }
+    if (queuedAutomaticRead?.client === client && queuedAutomaticRead.epoch === epoch) {
+      queuedAutomaticRead.invalidated ||= options?.background === true;
+      return queuedAutomaticRead.promise;
+    }
+    const initialRead = currentConfigRead(state);
+    const initialSnapshot = state.configSnapshot;
+    const completion = createDeferredCore<boolean>();
+    const queued = {
+      client,
+      epoch,
+      invalidated: options?.background === true,
+      promise: completion.promise,
+    };
+    queuedAutomaticRead = queued;
+    let loaded: boolean | Promise<boolean> = false;
+    const isCurrent = () =>
+      !isDisposed() &&
+      isCurrentConfigConnection(state, client, epoch) &&
+      canRead &&
+      hasOperatorReadAccess(client.auth);
+    const runRead = async () => {
+      if (queuedAutomaticRead === queued) {
+        queuedAutomaticRead = null;
+      }
+      if (!isCurrent()) {
+        return;
+      }
+      const currentRead = currentConfigRead(state);
+      if (queued.invalidated || currentRead !== initialRead) {
+        const result = await currentRead?.settled;
+        if (
+          !isCurrent() ||
+          currentConfigRead(state) !== currentRead ||
+          (result && !result.ok && result.denied)
+        ) {
+          return;
+        }
+        if (!queued.invalidated && (!result || result.ok)) {
+          loaded = result?.ok ?? false;
+          return;
+        }
+        if (pendingReconnectReply(client)) {
+          loaded = scheduleAutomaticRead(queued.invalidated ? { background: true } : options);
+          return;
+        }
+      } else if (state.configSnapshot !== initialSnapshot) {
+        return;
+      }
+      loaded = await refreshConnectionState(options);
+    };
+    const failed = (error: unknown) => {
+      if (isCurrent()) {
+        state.lastError = formatUiError(error);
+        publish();
+      }
+      completion.resolve(false);
+    };
+    try {
+      const scheduled = scheduleBackground?.(runRead) ?? runRead();
+      void scheduled
+        .then(() => completion.resolve(loaded), failed)
+        .finally(() => {
+          if (queuedAutomaticRead === queued) {
+            queuedAutomaticRead = null;
+          }
+        });
+    } catch (error) {
+      if (queuedAutomaticRead === queued) {
+        queuedAutomaticRead = null;
+      }
+      failed(error);
+    }
+    return completion.promise;
+  };
   const stopGateway = gateway.subscribe((snapshot) => {
     const clientChanged = state.client !== snapshot.client;
     const connectionChanged = state.connected !== (snapshot.phase === "connected");
@@ -414,7 +508,7 @@ export function createConfigWriteCoordinator({
           void refreshDraft(
             state,
             async () => {
-              const loaded = await refreshConnectionState();
+              const loaded = await scheduleAutomaticRead();
               if (
                 loaded &&
                 isCurrentConfigConnection(state, client, epoch) &&
@@ -443,7 +537,7 @@ export function createConfigWriteCoordinator({
     } else if (pluginsChanged && state.connected && state.configSnapshot) {
       void refreshDraft(
         state,
-        () => refreshConnectionState({ background: true }),
+        () => scheduleAutomaticRead({ background: true }),
         publish,
         appliedRefresh.reconcile,
       );

@@ -13,6 +13,7 @@ import {
   type AuthCredentialReasonCode,
 } from "./credential-state.js";
 import { resolveExplicitAuthOrderSelection } from "./explicit-order.js";
+import { isAgentKeyProfileId } from "./identity.js";
 import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { dedupeProfileIds } from "./profile-list.js";
 import { isSetupCredentialAccessible } from "./setup-access.js";
@@ -154,6 +155,7 @@ type ResolveAuthProfileOrderParams = {
 export type AuthProfileOrderResolution = {
   profileIds: string[];
   hasExplicitOrder: boolean;
+  unavailableReason?: "expired";
 };
 
 export function prependAuthProfilePin(
@@ -188,8 +190,11 @@ function resolveAuthProfileCandidateOrder(
     Object.entries(profiles)
       .filter(([, profile]) => matchesStoredProvider(profile.provider))
       .map(([profileId]) => profileId);
-  const explicitProfiles = compatibleProfileIds(cfg?.auth?.profiles ?? {});
   const storeProfiles = compatibleProfileIds(store.profiles);
+  const explicitProfiles = [
+    ...compatibleProfileIds(cfg?.auth?.profiles ?? {}),
+    ...storeProfiles.filter(isAgentKeyProfileId),
+  ];
   const baseOrder =
     explicitOrder ?? (explicitProfiles.length > 0 ? explicitProfiles : storeProfiles);
   const repairedFallbackToStoreProfiles =
@@ -220,6 +225,7 @@ export function resolveAuthProfileOrderWithMetadata(
     return { profileIds: [], hasExplicitOrder: explicitOrder !== undefined };
   }
 
+  let allProfilesExpired = true;
   const isValidProfile = (profileId: string): boolean => {
     const eligibility = resolveAuthProfileEligibility({
       cfg,
@@ -230,6 +236,7 @@ export function resolveAuthProfileOrderWithMetadata(
       now,
       includePendingOAuthRefresh: params.includePendingOAuthRefresh,
     });
+    allProfilesExpired &&= eligibility.reasonCode === "expired";
     return (
       eligibility.eligible ||
       (params.readinessMode === "read-only" && eligibility.reasonCode === "unresolved_ref")
@@ -262,7 +269,11 @@ export function resolveAuthProfileOrderWithMetadata(
       .map((entry) => entry.profileId),
   ];
   return prependAuthProfilePin(
-    { profileIds: ordered, hasExplicitOrder: explicitOrder !== undefined },
+    {
+      profileIds: ordered,
+      hasExplicitOrder: explicitOrder !== undefined,
+      ...(allProfilesExpired ? { unavailableReason: "expired" as const } : {}),
+    },
     preferredProfile && ordered.includes(preferredProfile) ? preferredProfile : undefined,
   );
 }

@@ -7,15 +7,18 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { notifyListeners } from "../shared/listeners.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
   hasNetworkChildResult,
   markNetworkChildResult,
 } from "./session-controller.child-result.js";
-import type {
-  SessionControllerMailboxClaim,
-  SessionControllerOperation,
-  SessionControllerTurnKind,
+import {
+  isProgressCardRefreshOnlyClaim,
+  sessionControllerOperationState,
+  type SessionControllerMailboxClaim,
+  type SessionControllerOperation,
+  type SessionControllerTurnKind,
 } from "./session-controller.contracts.js";
 import { notify } from "./session-controller.lifecycle-state.js";
 import {
@@ -97,6 +100,15 @@ export function installReplyOperationAdmission(
       markNetworkChildResult(operation);
     }
     mailboxClaim.operation = operation;
+  }
+  const kind = operation[sessionControllerOperationState].turnKind;
+  const listeners = owner.mailbox?.replyTakeovers;
+  if (kind === "queued_followup" && mailboxClaim?.sources.length) {
+    if (!isProgressCardRefreshOnlyClaim(mailboxClaim)) {
+      mailboxClaim.pendingReplyTakeovers = new Set(listeners);
+    }
+  } else if (listeners?.size && !isProgressCardRefreshOnlyClaim(mailboxClaim)) {
+    notifyListeners(listeners, kind === "direct" ? (mailboxClaim?.inputs ?? []) : undefined);
   }
   if (peekDiagnosticSessionState({ sessionKey: operation.key, sessionId })?.state === "waiting") {
     logSessionStateChange({

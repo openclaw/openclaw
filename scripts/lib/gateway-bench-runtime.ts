@@ -619,7 +619,7 @@ if (isMainThread) {
     "session-delivery-generation", "session-entry-source-authority", "session-event-handoff",
     "session-tool-overrides", "auth-policy", "sqlite-worker-identity",
     "user-profile-events", "user-profile-authority", "operator-run-recovery", "user-profiles-internal",
-    "server-cron", "cron-operator-source", "cron-delivery-attempt-fence"
+    "server-cron", "cron-owner-admission", "cron-delivery-attempt-fence"
   ]);
   registerHooks({ load(url, context, nextLoad) {
     const loaded = nextLoad(url, context);

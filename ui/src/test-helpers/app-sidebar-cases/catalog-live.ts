@@ -52,7 +52,6 @@ function catalogHost(
 }
 
 function expectRunIndicators(section: Element | null, rowSelector: string, active: boolean) {
-  expect(section).not.toBeNull();
   const dom = domProbe(section!);
   expect(dom.all(`${rowSelector} .sidebar-session-indicator .session-glyph__ring`)).toHaveLength(
     active ? 1 : 0,
@@ -261,7 +260,6 @@ describe("AppSidebar session catalog pagination", () => {
     });
     await settleLitElement(sidebar);
     const settledSection = dom.query('[data-session-section="catalog:claude"]');
-    expect(settledSection).not.toBeNull();
     expect(settledSection!.querySelector(rowSelector)).not.toBeNull();
     expectRunIndicators(settledSection, rowSelector, false);
   });

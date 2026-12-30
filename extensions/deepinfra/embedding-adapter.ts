@@ -29,7 +29,6 @@ export const deepinfraEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
       options: {
         ...createOptions,
         provider: "deepinfra",
-        model: normalizeDeepInfraIndexModel(createOptions.model),
       },
       defaultBaseUrl: DEEPINFRA_BASE_URL,
       normalizeModel: normalizeDeepInfraIndexModel,

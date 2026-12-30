@@ -969,10 +969,11 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   });
 });
 
-test.each(["missed final", "early final", "silent receipt", "saved stop"])(
+test.each(["missed final", "early final", "silent receipt", "saved stop", "source", "source-last"])(
   "saved replies survive a gap: %s",
   async (scenario) => {
-    const stopped = scenario === "saved stop";
+    const source = scenario.startsWith("source");
+    const stopped = source || scenario === "saved stop";
     const text = scenario === "silent receipt" ? null : "The answer";
     const snapshot = { role: "assistant", content: text };
     const messages = stopped
@@ -983,6 +984,15 @@ test.each(["missed final", "early final", "silent receipt", "saved stop"])(
       : text === null
         ? []
         : [snapshot];
+    if (source) {
+      const delivered = {
+        role: "assistant",
+        content: "Delivered answer",
+        quickChatSourceReply: true,
+        ...(scenario === "source-last" ? { openclawAbort: { aborted: true, runId: "reply" } } : {}),
+      };
+      messages.splice(1, scenario === "source-last" ? 1 : 0, delivered);
+    }
     const harness = readyHarness("First question", {
       savedReply: { runId: "reply", messages },
     });
@@ -997,7 +1007,14 @@ test.each(["missed final", "early final", "silent receipt", "saved stop"])(
     harness.setGatewayUp();
     await harness.drain();
     expectState(harness, {
-      replyText: stopped ? "The answer\n\n(stopped)" : (text ?? "The"),
+      replyText:
+        scenario === "source-last"
+          ? "The\n\nDelivered answer\n\n(stopped)"
+          : source
+            ? "Delivered answer\n\nThe answer\n\n(stopped)"
+            : stopped
+              ? "The answer\n\n(stopped)"
+              : (text ?? "The"),
       replyState: stopped ? "Stopped" : "",
       replyError: "",
       draft: "Next question",

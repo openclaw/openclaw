@@ -79,12 +79,20 @@ registerNewSessionSetupEnglish();
 function submitNewSession(
   options: NewSessionComposerOptions,
   textarea: NewSessionComposerTextarea,
+  background = false,
 ) {
+  if (textarea.slashMenu.state.pendingSkillPick) {
+    return;
+  }
   textarea.emojiMenu.close();
   textarea.mentionMenu.close();
   textarea.skillMenu.reset();
   textarea.slashMenu.reset();
-  options.onSubmit();
+  if (background) {
+    options.onBackgroundSubmit?.();
+  } else {
+    options.onSubmit();
+  }
 }
 
 function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessionComposerTextarea) {
@@ -107,6 +115,14 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
+    deviceEnvironments: options.deviceEnvironments,
+    commitDraft: (next) => {
+      const mentions = options.getMentions?.() ?? options.mentions;
+      options.onInput(
+        next,
+        mentions?.length ? updateHumanMentions(options.message, next, mentions) : undefined,
+      );
+    },
     resolveArgOptions: (command) => command.argOptions ?? [],
     runCommand: () => submitNewSession(options, textarea),
     canRun: (inline) => !inline,
@@ -153,14 +169,7 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     }
     if (options.canSubmit || options.submitDisabledReason !== undefined) {
       event.preventDefault();
-      if (background) {
-        textarea.skillMenu.reset();
-        textarea.slashMenu.reset();
-        textarea.mentionMenu.close();
-        options.onBackgroundSubmit?.();
-      } else {
-        submitNewSession(options, textarea);
-      }
+      submitNewSession(options, textarea, background);
     }
   };
   const updateEmojiMenu = (
@@ -339,7 +348,9 @@ function NewSessionComposerInput(props: {
       ]}
       class="new-session-page__message"
       rows="1"
-      autofocus={globalThis.matchMedia?.("(max-width: 560px)")?.matches ?? false}
+      autofocus={
+        !isMobileBrowserPlatform() && globalThis.matchMedia?.("(max-width: 560px)")?.matches
+      }
       disabled={props.options.submitting || props.options.messageLocked}
       readonly={props.options.dictationActive}
       placeholder={props.placeholder}
@@ -445,7 +456,9 @@ export function NewSessionComposer(props: {
   });
   const PetBoundary = petLoader.Boundary;
   onSettled(() => {
-    petLoader.schedule();
+    if (!isMobileBrowserPlatform()) {
+      petLoader.schedule();
+    }
     return petLoader.dispose;
   });
   const footerControl = createFooterControlRef();
@@ -540,7 +553,10 @@ export function NewSessionComposer(props: {
             "agent-chat__input--dictating": options().dictationActive,
           },
         ]}
-        onOpenclaw-composer-dismiss-invocations={() => {
+        onOpenclaw-composer-dismiss-invocations={(event) => {
+          if (textarea.slashMenu.state.pendingSkillPick) {
+            textarea.slashMenu.dismiss(event.detail);
+          }
           textarea.mentionMenu.close();
           textarea.emojiMenu.dismiss(textarea.getTextarea());
           options().onChange();
@@ -694,13 +710,25 @@ export function NewSessionComposer(props: {
                 actions = element;
               }}
             >
-              {options().voiceControl}
+              <Show when={options().voiceControl} keyed>
+                {(VoiceControl) => (
+                  <VoiceControl
+                    recordingControls={
+                      options().nativeTerminal ? undefined : frame().attachmentProps
+                    }
+                  />
+                )}
+              </Show>
               <Show when={!options().dictationActive}>
                 <Show
                   when={options().onStartTalk}
                   fallback={
                     <StartControl
-                      options={options()}
+                      options={{
+                        ...options(),
+                        canSubmit:
+                          options().canSubmit && !textarea.slashMenu.state.pendingSkillPick,
+                      }}
                       onSubmit={() => submitNewSession(options(), textarea)}
                     />
                   }

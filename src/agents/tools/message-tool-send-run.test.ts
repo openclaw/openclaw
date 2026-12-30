@@ -160,6 +160,7 @@ describe("message send with run", () => {
         target: merged.target,
         ...(merged.threadId ? { threadId: merged.threadId } : {}),
       }),
+      undefined,
     );
     return run;
   };
@@ -191,15 +192,18 @@ describe("message send with run", () => {
     });
   const executeRun = async (
     opts: {
+      target?: string;
+      cfg?: OpenClawConfig;
       sessionsSendCallable?: boolean;
       sessionsSendConfig?: OpenClawConfig;
       signal?: AbortSignal;
     } = {},
   ) => {
+    const cfg = opts.cfg ?? config;
     const tool = createMessageTool({
-      config,
+      config: cfg,
       agentSessionKey: requesterSessionKey,
-      sessionsSend: { ...sessionsSend, config: opts.sessionsSendConfig ?? config },
+      sessionsSend: { ...sessionsSend, config: opts.sessionsSendConfig ?? cfg },
     });
     const peer = { name: "sessions_send", description: "", parameters: {} };
     finalizeAgentToolAvailability(opts.sessionsSendCallable === false ? [tool] : [tool, peer]);
@@ -208,7 +212,7 @@ describe("message send with run", () => {
       {
         action: "send",
         channel: "slack",
-        target: "channel:C42",
+        target: opts.target ?? "channel:C42",
         message: "Summarize",
         run: true,
       },
@@ -309,6 +313,46 @@ describe("message send with run", () => {
       prepare({ target: "user:U1" }, { cfg: scoped("per-account-channel-peer") }),
     ).resolves.toMatchObject({ sessionKey: "agent:main:slack:default:direct:u1" });
   });
+
+  it.each(["default account", "agent binding"])(
+    "starts the isolated direct session selected by the %s",
+    async (selection) => {
+      const cfg: OpenClawConfig = {
+        ...config,
+        session: { ...config.session, dmScope: "per-account-channel-peer" },
+        channels: { slack: { enabled: true, accounts: { default: {}, ops: {} } } },
+        bindings:
+          selection === "agent binding"
+            ? [{ agentId: "main", match: { channel: "slack", accountId: "ops" } }]
+            : [],
+      };
+      const registry = exactSlackRegistry();
+      const slack = registry.channels.find((entry) => entry.plugin.id === "slack")!.plugin;
+      slack.config.listAccountIds = () => ["default", "ops"];
+      slack.config.defaultAccountId = () => (selection === "default account" ? "ops" : "default");
+      const sendText = vi.fn().mockResolvedValue({ channel: "slack", messageId: "1700.2" });
+      slack.outbound = { deliveryMode: "direct", sendText };
+      setActivePluginRegistry(registry);
+      setRuntimeConfigSnapshot(cfg);
+      targetSessionKey = "agent:main:slack:ops:direct:u012345678";
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: targetSessionKey },
+        { sessionId: "ops-session", updatedAt: Date.now() },
+      );
+      const actual = await vi.importActual<
+        typeof import("../../infra/outbound/message-action-runner.js")
+      >("../../infra/outbound/message-action-runner.js");
+      mocks.dispatch.mockImplementationOnce(actual.runMessageAction);
+      const details = await executeRun({ cfg, target: "user:U012345678" });
+      expect(sendText).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ accountId: "ops", text: "Summarize" }),
+      );
+      expect(details.run).toMatchObject({ status: "started" });
+      expect(agentCalls()).toEqual([
+        expect.objectContaining({ sessionKey: targetSessionKey, accountId: "ops" }),
+      ]);
+    },
+  );
 
   it("refuses a thread kept in the channel's session without allowThreadTargets", async () => {
     await expect(prepare({ threadId: "1700.9" })).rejects.toThrow(/allowThreadTargets/);

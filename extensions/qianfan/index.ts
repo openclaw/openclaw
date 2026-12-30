@@ -1,3 +1,4 @@
+import { getEmbeddingProvider } from "openclaw/plugin-sdk/embedding-providers";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { applyQianfanConfig, QIANFAN_DEFAULT_MODEL_REF } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -24,11 +25,16 @@ export default defineSingleProviderPluginEntry({
       id: PROVIDER_ID,
       transport: "remote",
       authProviderId: PROVIDER_ID,
-      normalizeModel: ({ model }) => model.trim().replace(/^(?:qianfan|openai-compatible)\//u, ""),
+      // Project through the same adapter as create. A second prefix can be part of the model ID.
+      resolveIndexModel: (model, provider) =>
+        getEmbeddingProvider("openai-compatible")?.resolveIndexModel?.(
+          model,
+          provider?.trim() || PROVIDER_ID,
+        ) ?? model,
       async create(options) {
-        const { getMemoryEmbeddingProvider, resolveRemoteEmbeddingBearerClient } =
+        const { resolveRemoteEmbeddingBearerClient } =
           await import("openclaw/plugin-sdk/memory-core-host-engine-embeddings");
-        const adapter = getMemoryEmbeddingProvider("openai-compatible", options.config);
+        const adapter = getEmbeddingProvider("openai-compatible", options.config);
         if (!adapter) {
           throw new Error("The OpenAI-compatible embedding provider is unavailable.");
         }
@@ -39,6 +45,7 @@ export default defineSingleProviderPluginEntry({
         });
         const result = await adapter.create({
           ...options,
+          provider: options.provider?.trim() || PROVIDER_ID,
           remote: { baseUrl: client.baseUrl, headers: client.headers },
         });
         if (result.provider) {

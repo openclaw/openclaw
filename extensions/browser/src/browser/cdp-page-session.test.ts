@@ -34,9 +34,13 @@ describe("prepareCdpTargetSession", () => {
 
   it("ignores Chrome's transient colon URL while navigation is settling", async () => {
     let frameReadCount = 0;
-    const send: CdpSendFn = async (method) => {
+    const routedSessionIds: (string | undefined)[] = [];
+    const send: CdpSendFn = async (method, _params, sessionId) => {
       if (method === "Target.attachToTarget") {
         return { sessionId: "SESSION" };
+      }
+      if (method !== "Target.detachFromTarget") {
+        routedSessionIds.push(sessionId);
       }
       if (method === "Page.getFrameTree") {
         frameReadCount += 1;
@@ -56,5 +60,8 @@ describe("prepareCdpTargetSession", () => {
       prepareCdpTargetSession(send, "TARGET", "https://example.com/start"),
     ).resolves.toBe("https://example.com/final");
     expect(frameReadCount).toBeGreaterThan(8);
+    for (const sessionId of routedSessionIds) {
+      expect(sessionId).toBe("SESSION");
+    }
   });
 });

@@ -13,6 +13,7 @@ import type { ChannelId } from "../channels/plugins/types.public.js";
 import { normalizeChatChannelId } from "../channels/registry.js";
 import type { OutboundDeliveryResult } from "../infra/outbound/deliver.js";
 import {
+  isQueuedMessageActionPayload,
   resolveMessageActionMessageId,
   resolveMessageActionOutcome,
   type MessageActionResult,
@@ -178,16 +179,33 @@ export function formatMessageCliText(
     const rows = results.map((entry) => ({
       Channel: resolveChannelLabel(entry.channel),
       Target: shortenText(formatTargetDisplay({ channel: entry.channel, target: entry.to }), 36),
-      Status: entry.ok ? "ok" : entry.attempted === false ? "not attempted" : "error",
+      Status:
+        entry.ok && isQueuedMessageActionPayload(entry.payload)
+          ? "pending"
+          : entry.ok
+            ? "ok"
+            : entry.attempted === false
+              ? "not attempted"
+              : "error",
       Error: entry.ok ? "" : shortenText(entry.error ?? "unknown error", 48),
     }));
-    const okCount = results.filter((entry) => entry.ok).length;
+    const pendingCount = results.filter(
+      (entry) => entry.ok && isQueuedMessageActionPayload(entry.payload),
+    ).length;
+    const okCount = results.filter((entry) => entry.ok).length - pendingCount;
     const notAttemptedCount = results.filter((entry) => entry.attempted === false).length;
-    const failedCount = results.length - okCount - notAttemptedCount;
+    const failedCount = results.length - okCount - pendingCount - notAttemptedCount;
     const total = results.length;
     const successful = outcome.ok;
-    const headingLine = (successful ? ok : fail)(
-      `${successful ? "✅ Broadcast complete" : notAttemptedCount ? "❌ Broadcast incomplete" : "❌ Broadcast failed"} (${okCount}/${total} succeeded, ${failedCount} failed${notAttemptedCount ? `, ${notAttemptedCount} not attempted` : ""})`,
+    const broadcastHeading = successful
+      ? pendingCount
+        ? "Broadcast pending"
+        : "✅ Broadcast complete"
+      : notAttemptedCount
+        ? "❌ Broadcast incomplete"
+        : "❌ Broadcast failed";
+    const headingLine = (successful ? (pendingCount ? muted : ok) : fail)(
+      `${broadcastHeading} (${okCount}/${total} succeeded${pendingCount ? `, ${pendingCount} pending` : ""}, ${failedCount} failed${notAttemptedCount ? `, ${notAttemptedCount} not attempted` : ""})`,
     );
     return [
       headingLine,
@@ -201,6 +219,17 @@ export function formatMessageCliText(
         ],
         rows,
       }).trimEnd(),
+      ...results.flatMap((entry) =>
+        entry.ok && isQueuedMessageActionPayload(entry.payload)
+          ? [
+              muted(
+                sanitizeTerminalText(
+                  `${formatTargetDisplay({ channel: entry.channel, target: entry.to })}: ${entry.payload.message}`,
+                ),
+              ),
+            ]
+          : [],
+      ),
     ];
   }
 

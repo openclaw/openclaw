@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import OpenClawDiscovery
+import OpenClawKit
 import os
 
 @Observable
@@ -126,11 +127,13 @@ final class TailscaleService {
         let cliInstalled = self.cliInstallationProbe()
         self.logger.info("Tailscale CLI installed: \(cliInstalled)")
         let apiResponse = await self.fetchTailscaleStatus()
+        let interfaceIPs = NetworkInterfaceIPv4.addresses().map(\.ip).filter { TailscaleNetwork.isTailnetIPv4($0) }
+        let fallbackIP = interfaceIPs.first { $0 == apiResponse?.iPv4 } ?? interfaceIPs.first
         self.applyStatusEvidence(
             appInstalled: appInstalled,
             cliInstalled: cliInstalled,
             apiResponse: apiResponse,
-            fallbackIP: TailscaleNetwork.detectTailnetIPv4())
+            fallbackIP: fallbackIP)
 
         if previousIP != self.tailscaleIP {
             await GatewayEndpointStore.shared.refresh()
@@ -143,10 +146,12 @@ final class TailscaleService {
         apiResponse: TailscaleAPIResponse?,
         fallbackIP: String?)
     {
+        let apiResponse: TailscaleAPIResponse? = apiResponse.flatMap { response in
+            guard let ip = response.iPv4, TailscaleNetwork.isTailnetIPv4(ip), ip == fallbackIP else { return nil }
+            return response
+        }
         self.isAppInstalled = appInstalled
         self.isInstalled = appInstalled || cliInstalled || apiResponse != nil
-        // RFC 6598 space is not Tailscale-exclusive. Only trust an interface
-        // fallback after the app, CLI, or local API proves this installation.
         let trustedFallbackIP = self.isInstalled ? fallbackIP : nil
 
         if let apiResponse {
@@ -161,7 +166,7 @@ final class TailscaleService {
                     .replacingOccurrences(of: ".tailscale.net", with: "")
 
                 self.tailscaleHostname = "\(deviceName).\(tailnetName).ts.net"
-                self.tailscaleIP = apiResponse.iPv4 ?? trustedFallbackIP
+                self.tailscaleIP = apiResponse.iPv4
                 self.statusError = nil
 
                 self.logger.info(

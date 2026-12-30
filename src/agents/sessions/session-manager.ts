@@ -1,9 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
-import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  buildSessionContext as buildCoreSessionContext,
+  iterateSessionContextEntries,
+} from "../../../packages/agent-core/src/harness/session/session.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import { prepareTranscriptRewriteSync } from "../../config/sessions/session-accessor.sqlite-branch-rewrite.js";
-import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
+import type {
+  SessionTranscriptBoundedActiveContext,
+  SessionTranscriptContextVersion,
+} from "../../config/sessions/session-accessor.sqlite-contract.js";
 import {
   readSessionTranscriptContextMessages,
   readSessionTranscriptModelContext,
@@ -17,15 +25,17 @@ import {
 } from "../../config/sessions/session-entry-codec.js";
 import type {
   SessionModelContextForkFacts,
-  SessionModelContextForkRead,
+  SessionForkHistoryBudget,
   SessionModelContextTokenPressure,
 } from "../../config/sessions/session-history-read.types.js";
+import { isRetiredCompactionReplay } from "../../config/sessions/session-model-context-entry.js";
 import {
   resolveSessionTranscriptReadFence,
   withSessionContextAdmission,
 } from "../../config/sessions/session-transcript-read-fence.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
+import { freezeTranscriptEvents } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   withOwnedSessionTranscriptWriterFence,
@@ -40,6 +50,7 @@ import {
 import { registerTurnObject } from "../../infra/turn-object-census.js";
 import type { Message } from "../../llm/types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import { SessionForkContextLimitError } from "../session-fork-result.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import {
@@ -77,7 +88,10 @@ import type {
   SessionManagerPersistenceTarget,
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
-import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerSealModelContext,
+} from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
   withSessionManagerWrite,
@@ -127,6 +141,45 @@ export function findInheritedBranchEnd(
     : end;
 }
 
+function loadedModelWindow(
+  branch: readonly SessionEntry[],
+  context: SessionTranscriptBoundedActiveContext,
+  maxEvents: number,
+): boolean {
+  const loaded = context.events.length - (findSessionTranscriptHeader(context.events) ? 1 : 0);
+  if (branch.length !== loaded) {
+    return false;
+  }
+  const boundary = branch.findLast(
+    (entry) => entry.type === "compaction" || entry.type === "reset",
+  );
+  const kept = boundary && context.firstKeptRanges.get(boundary.id);
+  const event = (index: number) => asOptionalRecord(context.events.at(index));
+  const first = String(kept && event(kept.startIndex)?.id);
+  const named = kept && event(kept.endIndex)?.firstKeptEntryId;
+  const skipped = context.skippedPromptCheckpoints?.length ?? 0;
+  const complete =
+    boundary?.type === "compaction"
+      ? !context.omittedAfterBoundary &&
+        kept !== undefined &&
+        !kept.truncated &&
+        branch.every((entry, index) => entry.id === event(index - branch.length)?.id) &&
+        (first === named || context.parents.get(first) === named)
+      : boundary
+        ? context.completeActivePath === true && loaded + skipped === context.totalEvents
+        : !context.truncated;
+  const replies = branch.flatMap((entry) =>
+    entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
+  );
+  return (
+    complete &&
+    (!context.truncated ||
+      replies.some((reply) => !isTranscriptArtifactProvider(reply.provider))) &&
+    !replies.some((reply) => isRetiredCompactionReplay(reply.providerReplay)) &&
+    Array.from(iterateSessionContextEntries(branch)).length <= maxEvents
+  );
+}
+
 export class SessionManager extends SessionManagerBranching {
   private preparedInitialContext?: { branch: SessionEntry[]; writeToken: string; view: object };
   [sessionManagerInheritedMessages]?: () => WeakSet<AgentMessage> | undefined;
@@ -164,7 +217,7 @@ export class SessionManager extends SessionManagerBranching {
       : null;
   }
 
-  async [sessionManagerReadInitialContext]() {
+  async [sessionManagerReadInitialContext](options?: { historyGuard?: boolean }) {
     const restore = (branch: SessionEntry[]) => {
       const through = this.getHeader()?.inheritedThrough;
       this[sessionManagerInheritedMessages] = through?.length
@@ -181,6 +234,17 @@ export class SessionManager extends SessionManagerBranching {
         : undefined;
       return buildCoreSessionContext(branch);
     };
+    if (
+      options?.historyGuard &&
+      this.boundedContextLimits &&
+      !("compaction" in this.boundedContextLimits)
+    ) {
+      if (this.getHistoryGuardPressure(this.boundedContextLimits).shouldCompact) {
+        await this.loadCompactionHistory();
+        this.preparedInitialContext = undefined;
+        return restore(this[sessionManagerReadTranscriptBranch]());
+      }
+    }
     const prepared = this.preparedInitialContext;
     this.preparedInitialContext = undefined;
     if (
@@ -189,7 +253,12 @@ export class SessionManager extends SessionManagerBranching {
       "compaction" in this.boundedContextLimits ||
       this.pendingDeliberateAppend
     ) {
-      return buildInitialContext(this[sessionManagerReadTranscriptBranch](), undefined, restore);
+      return buildInitialContext(
+        this[sessionManagerReadTranscriptBranch](),
+        undefined,
+        restore,
+        this.pendingWritableTranscriptEntries,
+      );
     }
     const initial = this.captureTranscriptView();
     const target = this.persistenceTarget;
@@ -266,13 +335,13 @@ export class SessionManager extends SessionManagerBranching {
       const assertNavigation = this.captureTranscriptNavigationAssertion();
       const target = this.persistenceTarget;
       if (!target) {
-        const detachedView = this.cloneTranscriptView();
+        const { pendingWritableTranscriptEntries: _preparedOwnership, ...detachedView } =
+          this.cloneTranscriptView();
         const assertPrepared = () => {
           assertNavigation();
-          if (
-            this.persistenceTarget ||
-            !isDeepStrictEqual(this.captureTranscriptView(), detachedView)
-          ) {
+          const { pendingWritableTranscriptEntries: _currentOwnership, ...currentView } =
+            this.captureTranscriptView();
+          if (this.persistenceTarget || !isDeepStrictEqual(currentView, detachedView)) {
             throw new Error("Session transcript changed before rewrite publication");
           }
         };
@@ -574,18 +643,24 @@ export class SessionManager extends SessionManagerBranching {
       (cwd, captured, context, limits) => {
         const manager = new SessionManager(cwd, captured, context.events, { ...context, limits });
         const branch = manager[sessionManagerReadTranscriptBranch]();
-        const reader = context.completeActivePath && getOwnedSessionTranscriptReader(captured);
+        const reader =
+          !resolveSessionTranscriptReadFence(captured) &&
+          "maxEvents" in limits &&
+          loadedModelWindow(branch, context, limits.maxEvents) &&
+          getOwnedSessionTranscriptReader(captured);
         const writeToken =
           reader &&
           readScopedWriteToken(reader.database.path, [
             sqliteSessionIdWriteScope(captured.sessionId),
           ]);
-        if (writeToken && !manager.migrated && branch.length === context.totalEvents) {
-          manager.preparedInitialContext = {
-            branch: projectSessionModelContextEntries(branch),
-            writeToken,
-            view: manager.captureTranscriptView(),
-          };
+        if (writeToken && !manager.migrated) {
+          const projectedBranch = projectSessionModelContextEntries(
+            branch,
+            manager.pendingWritableTranscriptEntries,
+          );
+          const { historyGuardSnapshot: _historyGuardSnapshot, ...view } =
+            manager.captureTranscriptView();
+          manager.preparedInitialContext = { branch: projectedBranch, writeToken, view };
         }
         return manager;
       },
@@ -611,7 +686,7 @@ export class SessionManager extends SessionManagerBranching {
 
   private static detachBounded(source: SessionManager) {
     const detached = SessionManager.fromSelectedEntries(
-      [source.getHeader(), ...source.getBranch()],
+      freezeTranscriptEvents([source.getHeader(), ...source[sessionManagerReadTranscriptBranch]()]),
       source.getCwd(),
     );
     detached.cacheTtlProjectionPrefixes = source.cacheTtlProjectionPrefixes;
@@ -659,12 +734,22 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
-      forkRead?: "token-pressure";
+      forkRead?: "history" | "token-pressure" | SessionForkHistoryBudget;
+      [sessionManagerSealModelContext]?: true;
     } = {},
   ): Promise<SessionManager> {
     return readSessionManagerModelContextAsync(target, options, (context) => {
+      if (
+        typeof options.forkRead === "object" &&
+        (context.forkFacts ?? prepareSessionForkContext(context.events, options.forkRead))
+          .historyFits === false
+      ) {
+        throw new SessionForkContextLimitError();
+      }
       const manager = SessionManager.fromSelectedEntries(
-        context.events,
+        options[sessionManagerSealModelContext]
+          ? freezeTranscriptEvents(context.events)
+          : context.events,
         options.cwd,
         context.version,
       );
@@ -682,7 +767,7 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
-      forkRead: Exclude<SessionModelContextForkRead, "token-pressure">;
+      forkRead: "latest-message" | "turn";
     },
   ): Promise<SessionModelContextForkFacts> {
     return readSessionManagerModelContextAsync(

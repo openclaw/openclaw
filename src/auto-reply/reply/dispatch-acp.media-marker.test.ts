@@ -41,6 +41,6 @@ it("passes the media notice to ACP without recording it as user text", async () 
 
   expect(runTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
   expect(persistTranscript).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ promptText: caption }),
+    expect.objectContaining({ promptText: text, transcriptPromptText: caption }),
   );
 });

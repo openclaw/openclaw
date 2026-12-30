@@ -213,6 +213,27 @@ describe("openclaw-exec-approval", () => {
     expect(onDecision).toHaveBeenCalledWith("approval-newer", "allow-once");
   });
 
+  it("keeps focus on a queued request while the dialog receives updates", async () => {
+    const active = createExecRequest({ id: "approval-active" });
+    const queued = createExecRequest({
+      id: "approval-queued",
+      request: { command: "pnpm test", agentId: "worker" },
+    });
+    const { approval } = await renderOpenedApproval([active, queued]);
+    const row = query(".exec-approval-list__item")!;
+    row.focus();
+    expect(document.activeElement).toBe(row);
+
+    const refreshed = { ...queued, request: { ...queued.request, command: "pnpm test ui" } };
+    const added = createExecRequest({ id: "approval-added" });
+    await renderApproval([added, active, refreshed]);
+    await approval.updateComplete;
+
+    expect(container.querySelectorAll(".exec-approval-list__item")).toHaveLength(2);
+    expect(row.textContent).toContain("pnpm test ui");
+    expect(document.activeElement).toBe(row);
+  });
+
   it("keeps complete queued commands and agent names available when the row is compact", async () => {
     const command = `${"a".repeat(60)}🙂 --with-extra-arguments\n  --output /workspace/report.txt`;
     const agent = "release-review-worker";

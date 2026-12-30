@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -104,7 +104,7 @@ describe("resolveSandboxHostPathViaExistingAncestor", () => {
       return;
     }
 
-    const root = mkdtempSync(join(tmpdir(), "openclaw-host-paths-"));
+    const root = tempDirs.make("openclaw-host-paths-", tmpdir());
     const workspace = join(root, "workspace");
     const outside = join(root, "outside");
     mkdirSync(workspace, { recursive: true });

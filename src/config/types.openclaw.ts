@@ -94,6 +94,7 @@ export type ConfigValidationIssue = {
   source?: string;
   path: string;
   pathSegments?: Array<string | number>;
+  unknownSettings?: { keys: readonly string[]; pluginId?: string };
   message: string;
   allowedValues?: string[];
   allowedValuesHiddenCount?: number;

@@ -23,6 +23,8 @@ function spawnLocalRemoteShell(file: string, args: string[], stdin?: string | Bu
     input: stdin,
     encoding: "buffer",
     stdio: ["pipe", "pipe", "pipe"],
+    // Reads return the file bytes on stdout, so the buffer must cover workspace document bounds.
+    maxBuffer: 16 * 1024 * 1024,
   });
 }
 

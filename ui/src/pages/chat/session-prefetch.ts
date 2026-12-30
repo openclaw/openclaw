@@ -4,7 +4,6 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import type { AgentCapability } from "../../lib/agents/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
 import {
   CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
@@ -13,6 +12,7 @@ import {
 import { chatPanesWithin } from "./chat-pane-elements.ts";
 import { getSessionCacheValue, MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
+import type { PrefetchedChatHistory } from "./session-prefetch-history.ts";
 import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-events.ts";
 import { resolveChatSnapshotKey, resolveChatSnapshotSessionKey } from "./session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
@@ -48,6 +48,7 @@ type SessionPrefetchSnapshot = {
   presentedTranscriptsReady: boolean;
   rows: readonly GatewaySessionRow[] | null;
   snapshotHost: ChatSnapshotKeyHost;
+  adoptOpened: (snapshotKey: string, history: PrefetchedChatHistory, cursor?: string) => void;
 };
 
 type SessionPrefetchCandidate = {
@@ -126,11 +127,14 @@ class SessionPrefetcher {
     const previous = this.snapshot;
     this.snapshot = snapshot;
     const running = this.running;
+    // Opening the intended chat keeps its reader, because the pane paints that reply while it
+    // subscribes. The reader gives way once another chat may preload.
+    const opened = running?.candidate && this.isOpen(running.candidate.snapshotKey);
+    const intended = mayPrefetchHistory(snapshot, running?.snapshot.intentSessionKey ?? undefined);
     if (
       running &&
       (!this.isCurrent(running.snapshot, running.candidate) ||
-        !mayPrefetchHistory(snapshot, running.snapshot.intentSessionKey ?? undefined) ||
-        (running.candidate && this.isOpen(running.candidate.snapshotKey)))
+        (!intended && (!opened || mayPrefetchHistory(snapshot))))
     ) {
       this.retireCycle();
     }
@@ -260,6 +264,8 @@ class SessionPrefetcher {
         isTargetCurrent: () => this.isCurrent(snapshot, candidate),
         stillIntended: () => mayPrefetchHistory(this.snapshot, candidate.sessionKey),
         isOpen: () => this.isOpen(candidate.snapshotKey),
+        adoptOpened: (history, cursor) =>
+          this.snapshot?.adoptOpened(candidate.snapshotKey, history, cursor),
         noteAttempt: () => this.lastAttemptAt.set(candidate.snapshotKey, Date.now()),
       });
     }
@@ -273,7 +279,7 @@ class SessionPrefetcher {
       }
     }
     const row = snapshot.rows?.find((candidate) => candidate.key === snapshot.intentSessionKey);
-    if (!row || isSessionRunStateActive(row)) {
+    if (!row) {
       return null;
     }
     const openKeys = new Set(
@@ -352,18 +358,47 @@ class SessionPrefetcher {
   }
 }
 
+function snapshotHostFor(source: SessionPrefetchContext): ChatSnapshotKeyHost {
+  return {
+    settings: source.gateway.connection,
+    client: source.gateway.snapshot.client,
+    assistantAgentId: source.gateway.snapshot.assistantAgentId,
+    agentsList: source.agents.state.agentsList,
+    hello: source.gateway.snapshot.hello,
+  };
+}
+
 export function createSessionPrefetch(
   host: HTMLElement,
   cache: ChatMessageCache,
   snapshotStore: SessionSnapshotStore,
   readContext: () => SessionPrefetchContext | undefined,
-): () => void {
+): {
+  sync: () => void;
+  warm: (sessionKey: string, agentId?: string) => Promise<unknown> | undefined;
+} {
   const prefetcher = new SessionPrefetcher(cache, snapshotStore);
   let context: SessionPrefetchContext | undefined;
   let subscriptions: Array<() => void> = [];
   let intentSessionKey: string | null = null;
+  let intentWarmTimer: ReturnType<typeof setTimeout> | undefined;
   let paneRoot: Element;
   let paneListeners: AbortController | undefined;
+
+  // Reads the stored snapshot only; the network refresh stays with the prefetcher's own rules.
+  function warm(sessionKey: string, agentId?: string): Promise<unknown> | undefined {
+    const source = context ?? readContext();
+    if (!source) {
+      return undefined;
+    }
+    const snapshotKey = resolveChatSnapshotKey(snapshotHostFor(source), {
+      sessionKey,
+      agentId:
+        agentId ??
+        source.sessions.state.result?.sessions.find((row) => row.key === sessionKey)?.agentId,
+    });
+    return getSessionCacheValue(cache, snapshotKey) ? undefined : snapshotStore.warm(snapshotKey);
+  }
 
   function clearSubscriptions(): void {
     for (const unsubscribe of subscriptions) {
@@ -410,12 +445,17 @@ export function createSessionPrefetch(
         (pane) => pane.presented !== false && pane.transcriptLoading === true,
       ),
       rows: source.sessions.state.result?.sessions ?? null,
-      snapshotHost: {
-        settings: source.gateway.connection,
-        client: source.gateway.snapshot.client,
-        assistantAgentId: source.gateway.snapshot.assistantAgentId,
-        agentsList: source.agents.state.agentsList,
-        hello: source.gateway.snapshot.hello,
+      snapshotHost: snapshotHostFor(source),
+      adoptOpened: (snapshotKey, history, cursor) => {
+        for (const pane of panes) {
+          const { sessionKey } = pane;
+          if (
+            sessionKey &&
+            resolveChatSnapshotKey(snapshotHostFor(source), { sessionKey }) === snapshotKey
+          ) {
+            pane.adoptPrefetchedHistory?.(history, cursor);
+          }
+        }
       },
     });
     prefetcher.connect();
@@ -436,6 +476,10 @@ export function createSessionPrefetch(
     const sessionKey = sidebarAction ? null : (row?.dataset.sessionKey ?? null);
     if (sessionKey !== intentSessionKey) {
       intentSessionKey = sessionKey;
+      clearTimeout(intentWarmTimer);
+      intentWarmTimer = sessionKey
+        ? setTimeout(() => void warm(sessionKey), SESSION_PREFETCH_INTENT_DELAY_MS)
+        : undefined;
       syncSnapshot();
     }
   }
@@ -456,11 +500,12 @@ export function createSessionPrefetch(
   }
 
   onCleanup(() => {
+    clearTimeout(intentWarmTimer);
     paneListeners?.abort();
     clearSubscriptions();
     prefetcher.disconnect();
   });
   sync();
   prefetcher.connect();
-  return sync;
+  return { sync, warm };
 }

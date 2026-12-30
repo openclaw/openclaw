@@ -5,6 +5,7 @@ import { runWithoutSessionActorStorage } from "../../../config/sessions/session-
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
+import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { PluginInstanceUnavailableError } from "../../../plugins/plugin-instance-error.js";
 import {
   getGatewayRestartDrainSignal,
@@ -13,7 +14,10 @@ import {
   runWithGatewayDetachedWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
 import { defaultRuntime } from "../../../runtime.js";
-import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
+import {
+  type ReplyOperation,
+  ReplyRunLifecycleAdmissionBlockedError,
+} from "../../../sessions/session-controller.contracts.js";
 import { deferSessionControllerClaimBeforeExecution } from "../../../sessions/session-controller.mailbox-claim.js";
 import { detachSessionControllerSummarySources } from "../../../sessions/session-controller.mailbox-cleanup.js";
 import { isSessionControllerSourceQueued } from "../../../sessions/session-controller.mailbox-source.js";
@@ -112,6 +116,30 @@ function resolveCollectedRun(items: readonly FollowupRun[], source: FollowupRun[
   return collected;
 }
 
+function reportClaimError(claim: SessionControllerMailboxClaim, error: unknown): void {
+  const fail = () =>
+    defaultRuntime.error?.(
+      "mailbox execution failed for " + claim.mailbox.key + ": " + String(error),
+    );
+  if (
+    !(error instanceof ReplyRunLifecycleAdmissionBlockedError) ||
+    !claim.retryBeforeExecution ||
+    claim.operation
+  ) {
+    fail();
+    return;
+  }
+  void claim.settlement.promise.then(() => {
+    if (claim.inputs.every((input) => input.claim !== claim)) {
+      diagnosticLogger.warn("mailbox turn admission deferred after a session change", {
+        queuedInputs: claim.inputs.length,
+      });
+    } else {
+      fail();
+    }
+  }, fail);
+}
+
 async function executeClaim(
   claim: SessionControllerMailboxClaim,
   execute: (run: FollowupRun) => Promise<void>,
@@ -182,7 +210,7 @@ async function executeClaim(
       },
     };
   }
-  let adoptionRefused = false;
+  let adoptionFailure: unknown;
   let waitForFreshKick = false;
   let pluginUnavailable = false;
   let executionFailed = false;
@@ -214,13 +242,14 @@ async function executeClaim(
       }
     }
     updateFollowupRetryHeartbeats(error, sources);
-    adoptionRefused = sources.some((item) => {
+    const adoptionRefused = sources.some((item) => {
       const custody = item.controllerInput?.custody;
       return (
         custody && !custody.adopted && custody.failure !== undefined && custody.failure === error
       );
     });
     if (adoptionRefused) {
+      adoptionFailure = error;
       deferSessionControllerClaimBeforeExecution(claim);
     }
     waitForFreshKick =
@@ -228,7 +257,7 @@ async function executeClaim(
       (error instanceof AgentDatabaseExecutionAdmissionClosedError ||
         isOperatorAuthorityUnavailable(error) ||
         (error instanceof GatewayDispatchUnavailableError && error.retryable));
-    defaultRuntime.error?.("mailbox execution failed for " + queue.key + ": " + String(error));
+    reportClaimError(claim, error);
   } finally {
     const preparationRefused = claim.retryBeforeExecution === true;
     if (preparationRefused && !pluginUnavailable && !waitForFreshKick) {
@@ -242,7 +271,7 @@ async function executeClaim(
             (item) =>
               !isFollowupRunAborted(item) &&
               !item.controllerInput?.retirementRequested &&
-              (!adoptionRefused || !item.controllerInput?.custody.adopted) &&
+              (adoptionFailure === undefined || !item.controllerInput?.custody.adopted) &&
               !item.controllerInput?.custody.completed,
           )
         : [];
@@ -253,7 +282,11 @@ async function executeClaim(
     detachSessionControllerSources(consumed);
     detachSessionControllerSummarySources(queue, (item) => consumed.includes(item));
     for (const item of retrySources) {
-      item.controllerInput!.payload = claim.summary ? "summary" : "ready";
+      const input = item.controllerInput!;
+      if (adoptionFailure !== undefined && input.custody.failure === adoptionFailure) {
+        input.custody.retryFailure = adoptionFailure;
+      }
+      input.payload = claim.summary ? "summary" : "ready";
     }
     if (retrySources.length) {
       queue.lastEnqueuedAt = performance.now();
@@ -274,8 +307,9 @@ async function executeClaim(
       }
     }
     cancellation.dispose();
-    if (!waitForFreshKick && queue.abortController === generation) {
-      queue.dispatchEnabled = true;
+    if (queue.abortController === generation) {
+      queue.stalled = waitForFreshKick;
+      queue.dispatchEnabled ||= !waitForFreshKick;
     }
     releaseSessionControllerClaim(claim);
   }
@@ -292,7 +326,6 @@ export function rememberFollowupDrainCallback(
   }
   mailbox.dispatch = async (claim) => {
     if (isGatewayRestartDraining() && deferSessionControllerClaimBeforeExecution(claim)) {
-      mailbox.dispatchEnabled = false;
       releaseSessionControllerClaim(claim);
       return;
     }

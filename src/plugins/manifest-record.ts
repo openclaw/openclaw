@@ -373,6 +373,9 @@ export function buildPluginManifestRecord(params: {
   return {
     id: pluginId,
     categories: params.manifest.categories,
+    homepage: params.manifest.homepage,
+    privacyPolicyUrl: params.manifest.privacyPolicyUrl,
+    termsOfServiceUrl: params.manifest.termsOfServiceUrl,
     backupResources: params.manifest.backupResources,
     doctorContract: params.manifest.doctorContract,
     doctorHealthChecks: params.manifest.doctorHealthChecks,
@@ -429,6 +432,7 @@ export function buildPluginManifestRecord(params: {
     commandAliases: params.manifest.commandAliases,
     cliCommands: params.manifest.cliCommands,
     providerUsageAuthEnvVars: params.manifest.providerUsageAuthEnvVars,
+    providerUsageProfileTypes: params.manifest.providerUsageProfileTypes,
     providerAuthAliases: params.manifest.providerAuthAliases,
     providerAuthChoices: params.manifest.providerAuthChoices,
     activation: params.manifest.activation,
@@ -467,6 +471,7 @@ export function buildPluginManifestRecord(params: {
     configSchema: params.configSchema,
     configUiHints: params.manifest.uiHints,
     configGroups: params.manifest.configGroups,
+    ...(params.manifest.contracts ? { artifactContracts: params.manifest.contracts } : {}),
     contracts: mergeManifestContracts(
       params.manifest.contracts,
       officialCatalogManifest?.contracts,

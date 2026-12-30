@@ -725,7 +725,7 @@ else {
     const selection = await discoverReusableReleaseChild(data.request, data.deps);
     expect(selection).not.toBeNull();
     expect(selection!.inputs).toEqual(data.receipt.inputs);
-    expect(selection!.inputs.mode).toBe("kova");
+    expect(selection!.inputs.mode).toBe("qa-lab");
     await expect(
       validateReusableReleaseChild({ ...selection, inputs }, data.request, data.deps),
     ).resolves.toMatchObject({ receipt: { inputs: data.receipt.inputs } });
@@ -734,6 +734,55 @@ else {
     data.request.inputs = selection!.inputs;
     expect(await discoverReusableReleaseChild(data.request, data.deps)).not.toBeNull();
   });
+
+  it("does not reuse prior performance mode inputs as native QA evidence", async () => {
+    const inputs = releaseChildDispatchInputs(
+      readFileSync(".github/workflows/openclaw-performance.yml", "utf8"),
+      [
+        "target_ref=" + TARGET,
+        "mode=qa-lab",
+        "profile=release",
+        "repeat=3",
+        "publish_reports=false",
+      ].flatMap((field) => ["-f", field]),
+    );
+    const data = await fixture("productPerformance", { ...inputs, mode: "previous-engine" });
+    const selection = await discoverReusableReleaseChild(data.request, data.deps);
+    expect(selection).not.toBeNull();
+    const request = { ...data.request, inputs };
+    expect(await discoverReusableReleaseChild(request, data.deps)).toBeNull();
+    await expect(validateReusableReleaseChild(selection, request, data.deps)).rejects.toThrow(
+      /selection identity or dispatch inputs changed/,
+    );
+  });
+
+  it.each(["2099.1.1-beta.1", "2099.1.1"])(
+    "does not reuse a selected failed QA execution for %s",
+    async (policyTargetVersion) => {
+      const data = await fixture("productPerformance", { mode: "qa-lab", target_ref: TARGET });
+      const request = { ...data.request, policyTargetVersion };
+      const selection = await discoverReusableReleaseChild(request, data.deps);
+      expect(selection).not.toBeNull();
+      data.run.conclusion = "failure";
+      data.jobs[0]!.name = "QA Lab mock provider performance";
+      data.jobs[0]!.conclusion = "failure";
+      data.receipt.workloadConclusion = "failure";
+      Object.assign(data.receipt.jobs[0]!, {
+        name: data.jobs[0]!.name,
+        conclusion: "failure",
+      });
+      data.receipt.compositeJobsSha256 = jsonDigest({
+        effectiveRunAttempt: 1,
+        plannedRunAttempt: 1,
+        jobs: data.receipt.jobs,
+      });
+      await data.seal();
+      expect(await discoverReusableReleaseChild(request, data.deps)).toBeNull();
+      expect(data.deps.report).toHaveBeenCalledWith(
+        expect.stringContaining("workload does not pass recovery release policy"),
+      );
+    },
+  );
 
   it.each([
     { workflowSha: "", reason: "current parent workflow SHA is invalid" },
