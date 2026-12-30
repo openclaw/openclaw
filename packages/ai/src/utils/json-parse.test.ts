@@ -1,4 +1,3 @@
-// JSON parse tests cover tolerant parsing of partial model JSON output.
 import { describe, expect, it } from "vitest";
 import { parseJsonWithRepair, parseStreamingJson, repairJson } from "./json-parse.js";
 
@@ -16,7 +15,6 @@ describe("json-parse repairJson invalid \\u escapes", () => {
   );
 
   it("preserves valid control escapes after a Windows-path prefix when asked to", () => {
-    // JS string is: {"oldText":"C:\nnext"} — a legitimately escaped newline after "C:".
     const escaped = '{"oldText":"C:\\nnext","raw":"a\nb"}';
     expect(parseJsonWithRepair(escaped)).toEqual({ oldText: "C:\\nnext", raw: "a\nb" });
     expect(JSON.parse(repairJson(escaped, { preserveValidControlEscapes: true }))).toEqual({

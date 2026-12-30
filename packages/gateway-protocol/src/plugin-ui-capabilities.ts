@@ -1,4 +1,3 @@
-/** Static UI contribution kinds, in canonical presentation order. */
 export const PLUGIN_UI_CAPABILITIES = [
   "page",
   "navigation",
@@ -6,13 +5,13 @@ export const PLUGIN_UI_CAPABILITIES = [
   "action",
   "accessory",
   "widget",
+  "inline",
   "replacement",
   "link-reader",
 ] as const;
 
 export type PluginUiCapability = (typeof PLUGIN_UI_CAPABILITIES)[number];
 
-/** Omission is unspecified; an empty declaration explicitly advertises no UI. */
 export function validatePluginUiCapabilities(
   value: unknown,
 ): { ok: true; capabilities?: PluginUiCapability[] } | { ok: false; error: string } {

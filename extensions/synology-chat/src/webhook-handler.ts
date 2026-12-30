@@ -1,5 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as querystring from "node:querystring";
+import type {
+  ChannelIngressContextBinding,
+  ResolvedChannelMessageIngress,
+} from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { writeJsonWithoutCharset as respondJson } from "openclaw/plugin-sdk/http-response-runtime";
 import {
@@ -37,6 +41,19 @@ const PREAUTH_BODY_TIMEOUT_MS = 5_000;
 const PREAUTH_MAX_REQUESTS_PER_MINUTE = 10;
 const INVALID_TOKEN_WINDOW_MS = 60_000;
 const INVALID_TOKEN_MAX_TRACKED_KEYS = 5_000;
+
+type SynologyInboundMessage = {
+  resolveChannelIngress: (
+    contextBinding: ChannelIngressContextBinding,
+  ) => Promise<ResolvedChannelMessageIngress>;
+  messageId: string;
+  body: string;
+  from: string;
+  senderName: string;
+  chatType: string;
+  commandAuthorized: boolean;
+  chatUserId?: string;
+};
 
 type InvalidTokenRateLimitState = {
   count: number;
@@ -87,50 +104,6 @@ class InvalidTokenRateLimiter {
   }
 }
 
-function getRateLimiter(account: ResolvedSynologyChatAccount): FixedWindowRateLimiter {
-  let entry = rateLimiters.get(account.accountId);
-  if (!entry || entry.limit !== account.rateLimitPerMinute) {
-    entry?.limiter.clear();
-    entry = {
-      limit: account.rateLimitPerMinute,
-      limiter: createFixedWindowRateLimiter({
-        windowMs: 60_000,
-        maxRequests: Math.max(1, Math.floor(account.rateLimitPerMinute)),
-        maxTrackedKeys: 5_000,
-      }),
-    };
-    rateLimiters.set(account.accountId, entry);
-  }
-  return entry.limiter;
-}
-
-function getInvalidTokenRateLimiter(account: ResolvedSynologyChatAccount): InvalidTokenRateLimiter {
-  const limit = Math.min(account.rateLimitPerMinute, PREAUTH_MAX_REQUESTS_PER_MINUTE);
-  let rl = invalidTokenRateLimiters.get(account.accountId);
-  if (!rl || rl.limit !== limit) {
-    rl?.clear();
-    rl = new InvalidTokenRateLimiter(limit);
-    invalidTokenRateLimiters.set(account.accountId, rl);
-  }
-  return rl;
-}
-
-function getSynologyWebhookInvalidTokenRateLimitKey(params: {
-  req: IncomingMessage;
-  trustedProxies?: string[];
-  allowRealIpFallback?: boolean;
-}): string {
-  return (
-    resolveRequestClientIp(
-      params.req,
-      params.trustedProxies,
-      params.allowRealIpFallback === true,
-    ) ??
-    params.req.socket?.remoteAddress ??
-    "unknown"
-  );
-}
-
 function pickAlias(record: Record<string, unknown>, aliases: string[]): string | undefined {
   for (const alias of aliases) {
     const normalized = firstNonEmptyString(record[alias]);
@@ -139,19 +112,6 @@ function pickAlias(record: Record<string, unknown>, aliases: string[]): string |
     }
   }
   return undefined;
-}
-
-function parseQueryParams(req: IncomingMessage): Record<string, unknown> {
-  try {
-    const url = new URL(req.url ?? "", "http://localhost");
-    const out: Record<string, unknown> = {};
-    for (const [key, value] of url.searchParams.entries()) {
-      out[key] = value;
-    }
-    return out;
-  } catch {
-    return {};
-  }
 }
 
 function parseJsonBody(body: string): Record<string, unknown> {
@@ -184,40 +144,6 @@ function extractTokenFromHeaders(req: IncomingMessage): string | undefined {
     return bearerMatch[1].trim();
   }
   return auth;
-}
-
-// Token precedence is body, query, then headers.
-function parseRawEvent(
-  req: IncomingMessage,
-  body: string,
-): {
-  rawEvent: SynologyWebhookRawEvent;
-  token: string | undefined;
-} {
-  const contentType = normalizeLowercaseStringOrEmpty(req.headers["content-type"]);
-
-  let bodyFields: Record<string, unknown>;
-  if (contentType.includes("application/json")) {
-    bodyFields = parseJsonBody(body);
-  } else if (contentType.includes("application/x-www-form-urlencoded")) {
-    bodyFields = querystring.parse(body);
-  } else {
-    // Fallback for clients with missing/incorrect content-type.
-    // Try JSON first, then form-urlencoded.
-    try {
-      bodyFields = parseJsonBody(body);
-    } catch {
-      bodyFields = querystring.parse(body);
-    }
-  }
-
-  const queryFields = parseQueryParams(req);
-  const headerToken = extractTokenFromHeaders(req);
-
-  return {
-    rawEvent: { bodyFields, queryFields },
-    token: pickAlias(bodyFields, ["token"]) ?? pickAlias(queryFields, ["token"]) ?? headerToken,
-  };
 }
 
 function parsePayload(
@@ -266,10 +192,7 @@ export interface WebhookHandlerDeps {
 
 export async function processSynologyWebhookIngressEvent(params: {
   account: ResolvedSynologyChatAccount;
-  deliver: (
-    msg: import("./inbound-context.js").SynologyInboundMessage,
-    lifecycle: SynologyIngressLifecycle,
-  ) => Promise<unknown>;
+  deliver: (msg: SynologyInboundMessage, lifecycle: SynologyIngressLifecycle) => Promise<unknown>;
   log?: WebhookHandlerDeps["log"];
   rawEvent: SynologyWebhookRawEvent;
   lifecycle: SynologyIngressLifecycle;
@@ -281,9 +204,7 @@ export async function processSynologyWebhookIngressEvent(params: {
       "Synology Chat claimed webhook cannot be normalized.",
     );
   }
-  const resolveChannelIngress = async (
-    contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,
-  ) => {
+  const resolveChannelIngress = async (contextBinding?: ChannelIngressContextBinding) => {
     const auth = await authorizeUserForDmWithIngress({
       accountId: params.account.accountId,
       userId: payload.user_id,
@@ -347,8 +268,28 @@ export async function processSynologyWebhookIngressEvent(params: {
 
 export function createWebhookHandler(deps: WebhookHandlerDeps) {
   const { account, log } = deps;
-  const rateLimiter = getRateLimiter(account);
-  const invalidTokenRateLimiter = getInvalidTokenRateLimiter(account);
+  let rateLimiterEntry = rateLimiters.get(account.accountId);
+  if (!rateLimiterEntry || rateLimiterEntry.limit !== account.rateLimitPerMinute) {
+    rateLimiterEntry?.limiter.clear();
+    rateLimiterEntry = {
+      limit: account.rateLimitPerMinute,
+      limiter: createFixedWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: Math.max(1, Math.floor(account.rateLimitPerMinute)),
+        maxTrackedKeys: 5_000,
+      }),
+    };
+    rateLimiters.set(account.accountId, rateLimiterEntry);
+  }
+  const rateLimiter = rateLimiterEntry.limiter;
+  const limit = Math.min(account.rateLimitPerMinute, PREAUTH_MAX_REQUESTS_PER_MINUTE);
+  let invalidTokenLimiterEntry = invalidTokenRateLimiters.get(account.accountId);
+  if (!invalidTokenLimiterEntry || invalidTokenLimiterEntry.limit !== limit) {
+    invalidTokenLimiterEntry?.clear();
+    invalidTokenLimiterEntry = new InvalidTokenRateLimiter(limit);
+    invalidTokenRateLimiters.set(account.accountId, invalidTokenLimiterEntry);
+  }
+  const invalidTokenRateLimiter = invalidTokenLimiterEntry;
 
   return async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method !== "POST") {
@@ -359,7 +300,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
       req,
       res,
       inFlightLimiter: webhookInFlightLimiter,
-      // Bound pre-auth body reads per account; invalid-token limits own client identity.
       inFlightKey: account.accountId,
     });
     if (!requestLifecycle.ok) {
@@ -374,7 +314,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
         body = await readRequestBodyWithLimit(req, {
           maxBytes: PREAUTH_MAX_BODY_BYTES,
           timeoutMs: bodyTimeoutMs === undefined ? PREAUTH_BODY_TIMEOUT_MS : bodyTimeoutMs,
-          // Defer destruction so the rejection owner can flush its response before closing.
           destroyOnLimit: false,
         });
       } catch (err) {
@@ -395,26 +334,54 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
         return;
       }
 
-      let raw: ReturnType<typeof parseRawEvent>;
+      let parsedRawEvent: SynologyWebhookRawEvent;
+      let parsedToken: string | undefined;
       try {
-        raw = parseRawEvent(req, body);
+        const contentType = normalizeLowercaseStringOrEmpty(req.headers["content-type"]);
+
+        let bodyFields: Record<string, unknown>;
+        if (contentType.includes("application/json")) {
+          bodyFields = parseJsonBody(body);
+        } else if (contentType.includes("application/x-www-form-urlencoded")) {
+          bodyFields = querystring.parse(body);
+        } else {
+          try {
+            bodyFields = parseJsonBody(body);
+          } catch {
+            bodyFields = querystring.parse(body);
+          }
+        }
+
+        let queryFields: Record<string, unknown>;
+        try {
+          const url = new URL(req.url ?? "", "http://localhost");
+          queryFields = {};
+          for (const [key, value] of url.searchParams.entries()) {
+            queryFields[key] = value;
+          }
+        } catch {
+          queryFields = {};
+        }
+        const headerToken = extractTokenFromHeaders(req);
+
+        parsedRawEvent = { bodyFields, queryFields };
+        parsedToken =
+          pickAlias(bodyFields, ["token"]) ?? pickAlias(queryFields, ["token"]) ?? headerToken;
       } catch (err) {
         log?.warn("Failed to parse webhook payload", err);
         respondJson(res, 400, { error: "Invalid request body" });
         return;
       }
-      const payload = parsePayload(raw.rawEvent, raw.token);
+      const payload = parsePayload(parsedRawEvent, parsedToken);
       if (!payload) {
         respondJson(res, 400, { error: "Missing required fields (token, user_id, text)" });
         return;
       }
       const { trustedProxies, allowRealIpFallback } = deps;
-      const invalidTokenRateLimitKey = getSynologyWebhookInvalidTokenRateLimitKey({
-        req,
-        trustedProxies,
-        allowRealIpFallback,
-      });
-      // Once a source has exhausted its invalid-token budget, reject all requests in the window.
+      const invalidTokenRateLimitKey =
+        resolveRequestClientIp(req, trustedProxies, allowRealIpFallback === true) ??
+        req.socket?.remoteAddress ??
+        "unknown";
       if (invalidTokenRateLimiter.isLocked(invalidTokenRateLimitKey)) {
         log?.warn(`Rate limit exceeded for remote IP: ${invalidTokenRateLimitKey}`);
         respondJson(res, 429, { error: "Rate limit exceeded" });
@@ -457,14 +424,12 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
       }
 
       if (rateLimiter.isRateLimited(payload.user_id)) {
-        // Keep a separate post-auth budget so authenticated users are still throttled per sender.
         log?.warn(`Rate limit exceeded for user: ${payload.user_id}`);
         respondJson(res, 429, { error: "Rate limit exceeded" });
         return;
       }
-      rawEvent = raw.rawEvent;
+      rawEvent = parsedRawEvent;
     } finally {
-      // Only bound the pre-auth request pipeline; async reply delivery is outside webhook ingress.
       requestLifecycle.release();
     }
 
@@ -480,8 +445,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
       respondJson(res, 400, { error: admitted.message });
       return;
     }
-    // Only a durably admitted event is acknowledged here; mark the ack so
-    // proxies can distinguish it from other responses (same marker as #104407).
     res.setHeader(SYNOLOGY_WEBHOOK_ACCEPTED_HEADER, SYNOLOGY_WEBHOOK_ACCEPTED_VALUE);
     res.writeHead(204);
     res.end();

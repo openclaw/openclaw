@@ -14,7 +14,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
 import { getMemoryEmbeddingProvider } from "../plugins/memory-embedding-provider-runtime.js";
-import type { MemoryEmbeddingProvider } from "../plugins/memory-embedding-providers.js";
 import {
   acquireEmbeddingProviderLease,
   closeEmbeddingProvider,
@@ -37,6 +36,7 @@ import {
   resolveAgentIdForRequest,
 } from "./http-utils.js";
 import { type OpenAiCompatError, resolveOpenAiCompatError } from "./openai-compat-errors.js";
+import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
 
 type OpenAiEmbeddingsHttpOptions = GatewayHttpRequestAuthOptions & {
   maxBodyBytes?: number;
@@ -54,12 +54,7 @@ const DEFAULT_EMBEDDINGS_BODY_BYTES = 5 * 1024 * 1024;
 const MAX_EMBEDDING_INPUTS = 128;
 const MAX_EMBEDDING_INPUT_CHARS = 8_192;
 const MAX_EMBEDDING_TOTAL_CHARS = 65_536;
-type MemorySearchEmbeddingConfig = Pick<
-  NonNullable<ReturnType<typeof resolveMemorySearchConfig>>,
-  "local" | "remote" | "inputType" | "queryInputType" | "documentInputType"
->;
 
-// Built only from the two sizes so provider URLs and response text stay in the Gateway log.
 function resolveEmbeddingDimensionsError(err: unknown): OpenAiCompatError | undefined {
   const record = asOptionalRecord(err);
   const expected = record?.expectedDimensions;
@@ -84,13 +79,10 @@ function resolveEmbeddingDimensionsError(err: unknown): OpenAiCompatError | unde
 }
 
 function encodeEmbeddingBase64(embedding: number[]): string {
-  // OpenAI-compatible base64 embeddings are raw float32 bytes, not JSON.
   const float32 = Float32Array.from(embedding);
   return Buffer.from(float32.buffer).toString("base64");
 }
 
-// Keep request limits local to the HTTP bridge; provider adapters may support
-// more, but this endpoint must protect gateway memory and request latency.
 function validateInputTexts(texts: string[]): string | undefined {
   if (texts.length === 0 || texts.some((text) => text.length === 0)) {
     return "`input` must contain at least one non-empty string.";
@@ -115,46 +107,6 @@ function isLocalEmbeddingProvider(cfg: OpenClawConfig, provider: string): boolea
   return getMemoryEmbeddingProvider(provider, cfg)?.transport === "local";
 }
 
-async function createConfiguredEmbeddingProvider(params: {
-  cfg: OpenClawConfig;
-  agentDir: string;
-  provider: string;
-  model: string;
-  dimensions?: number;
-  memorySearch?: MemorySearchEmbeddingConfig;
-}): Promise<MemoryEmbeddingProvider> {
-  const acquireLocalService = createConfiguredProviderLocalServiceAcquirer(() => params.cfg);
-  const providerId = params.provider;
-  const adapter = getMemoryEmbeddingProvider(providerId, params.cfg);
-  if (!adapter) {
-    throw new Error(`Unknown memory embedding provider: ${providerId}`);
-  }
-  const remote = params.memorySearch?.remote;
-  const createOptions = {
-    config: params.cfg,
-    agentDir: params.agentDir,
-    provider: providerId,
-    model: params.model || adapter.defaultModel || "",
-    local: params.memorySearch?.local,
-    remote: remote
-      ? { baseUrl: remote.baseUrl, apiKey: remote.apiKey, headers: remote.headers }
-      : undefined,
-    inputType: params.memorySearch?.inputType,
-    queryInputType: params.memorySearch?.queryInputType,
-    documentInputType: params.memorySearch?.documentInputType,
-    dimensions: params.dimensions,
-    fallback: "none",
-    acquireLocalService,
-  };
-  const { provider } = await adapter.create(createOptions);
-  if (!provider) {
-    throw new Error(`Memory embedding provider ${providerId} is unavailable.`);
-  }
-  return provider;
-}
-
-// Request model overrides are constrained to the configured memory provider so
-// a gateway client cannot select an arbitrary embedding provider by model name.
 function resolveEmbeddingsTarget(params: {
   requestModel: string;
   configuredProvider: string;
@@ -168,7 +120,6 @@ function resolveEmbeddingsTarget(params: {
   }
 
   const provider = normalizeLowercaseStringOrEmpty(raw.slice(0, slash));
-  // Unrecognized prefixes belong to the model ID, for example `library/bge-m3`.
   if (!getMemoryEmbeddingProvider(provider, params.cfg)) {
     return { provider: configuredProvider, model: raw };
   }
@@ -186,7 +137,6 @@ function resolveEmbeddingsTarget(params: {
   return { provider: configuredProvider, model };
 }
 
-/** Handles OpenAI-compatible embeddings requests for the configured agent memory provider. */
 export async function handleOpenAiEmbeddingsHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -247,6 +197,14 @@ export async function handleOpenAiEmbeddingsHttpRequest(
     }
     throw err;
   }
+  const agentAuth = authorizeGatewaySessionCreation(
+    { cfg, agentId, profileId: handled.requestAuth.personProfileId },
+    { policy: handled.requestAuth.operatorRolePolicy },
+  );
+  if (agentAuth) {
+    sendJson(res, 403, { error: { message: agentAuth.message, type: "forbidden" } });
+    return true;
+  }
   const agentDir = resolveAgentDir(cfg, agentId);
   const memorySearch = resolveMemorySearchConfig(cfg, agentId);
   const configuredProvider = memorySearch?.provider ?? "openai";
@@ -275,24 +233,42 @@ export async function handleOpenAiEmbeddingsHttpRequest(
     const { provider, release } = await acquireEmbeddingProviderLease(
       providerScopeKey,
       abortController.signal,
-      async () =>
-        await createConfiguredEmbeddingProvider({
-          cfg,
+      async () => {
+        const providerId = target.provider;
+        const model = target.model;
+        const dimensions = payload.dimensions ?? memorySearch?.outputDimensionality;
+        const acquireLocalService = createConfiguredProviderLocalServiceAcquirer(() => cfg);
+        const adapter = getMemoryEmbeddingProvider(providerId, cfg);
+        if (!adapter) {
+          throw new Error(`Unknown memory embedding provider: ${providerId}`);
+        }
+        const remote = memorySearch?.remote;
+        const createOptions = {
+          config: cfg,
           agentDir,
-          provider: target.provider,
-          model: target.model,
-          // Request dimensions apply even when the agent has disabled memory search.
-          dimensions: payload.dimensions ?? memorySearch?.outputDimensionality,
-          memorySearch: memorySearch ?? undefined,
-        }),
+          provider: providerId,
+          model: model || adapter.defaultModel || "",
+          local: memorySearch?.local,
+          remote: remote
+            ? { baseUrl: remote.baseUrl, apiKey: remote.apiKey, headers: remote.headers }
+            : undefined,
+          inputType: memorySearch?.inputType,
+          queryInputType: memorySearch?.queryInputType,
+          documentInputType: memorySearch?.documentInputType,
+          dimensions,
+          fallback: "none",
+          acquireLocalService,
+        };
+        const { provider: createdProvider } = await adapter.create(createOptions);
+        if (!createdProvider) {
+          throw new Error(`Memory embedding provider ${providerId} is unavailable.`);
+        }
+        return createdProvider;
+      },
       (createdProvider) =>
         requestedProviderNeedsCleanup || isLocalEmbeddingProvider(cfg, createdProvider.id),
     );
     try {
-      if (handled.requestAuth.hasCurrentClientAuthority?.() === false) {
-        await handled.requestAuth.revalidate?.();
-        return true;
-      }
       const usage = { prompt_tokens: 0, total_tokens: 0 };
       let completeUsage = true;
       const embeddings = await provider.embedBatch(texts, {

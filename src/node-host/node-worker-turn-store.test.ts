@@ -12,6 +12,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
+  type OpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY } from "../state/openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
@@ -42,6 +43,30 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     cleanup();
   }),
 );
+
+function withReceiptReads<T>(
+  database: OpenClawStateDatabase,
+  operation: (counts: { receipt: number }) => T,
+): T {
+  const admission = vi
+    .spyOn(operationAdmission, "requestSqliteWorkerOperationAdmission")
+    .mockImplementation(() => {});
+  const reads = trackSqliteStatementExecutions(
+    requireNativeSqliteDatabase(database.db),
+    ["receipt"],
+    (sql) =>
+      sql.startsWith("select ") &&
+      (sql.includes('from "node_worker_turns"') || sql.includes('from "node_worker_launches"'))
+        ? "receipt"
+        : null,
+  );
+  try {
+    return operation(reads.counts);
+  } finally {
+    reads.restore();
+    admission.mockRestore();
+  }
+}
 
 async function fixture(
   supervisor: NodeWorkerProcessIdentity = requireNodeWorkerProcessIdentity(process.pid),
@@ -107,28 +132,12 @@ describe("node worker turn journal", () => {
     await f.finish();
     const database = openOpenClawStateDatabase({ env: f.env });
     const kernel = new NodeWorkerTurnKernel({ database, env: f.env });
-    const measure = <T>(operation: () => T): T => {
-      const admission = vi
-        .spyOn(operationAdmission, "requestSqliteWorkerOperationAdmission")
-        .mockImplementation(() => {});
-      const reads = trackSqliteStatementExecutions(
-        requireNativeSqliteDatabase(database.db),
-        ["receipt"],
-        (sql) =>
-          sql.startsWith("select ") &&
-          (sql.includes('from "node_worker_turns"') || sql.includes('from "node_worker_launches"'))
-            ? "receipt"
-            : null,
-      );
-      try {
+    const measure = <T>(operation: () => T): T =>
+      withReceiptReads(database, (counts) => {
         const result = operation();
-        expect.soft(reads.counts.receipt).toBeLessThanOrEqual(2);
+        expect.soft(counts.receipt).toBeLessThanOrEqual(2);
         return result;
-      } finally {
-        reads.restore();
-        admission.mockRestore();
-      }
-    };
+      });
     const claimed = measure(() => kernel.claim({ claim: f.next, ...f.owner, nowMs: NOW_MS + 1 }));
     expect(claimed.action).toBe("start");
     expect(claimed.receipt).toEqual(await f.turns.get(f.next.launchId));
@@ -144,6 +153,52 @@ describe("node worker turn journal", () => {
     expect(finished).toMatchObject({ state: "completed", completedAtMs: NOW_MS + 2 });
     expect(finished).toEqual(await f.turns.get(f.next.launchId));
   });
+
+  it.each(["completed", "failed", "interrupted", "cancelled"] satisfies NodeWorkerTerminalState[])(
+    "returns the settled postimage without rereading when a predecessor leaves its owner %s",
+    async (state) => {
+      const f = await fixture();
+      await f.start();
+      const completed = await f.finish();
+      await f.turns.claim({ claim: f.next, ...f.owner, nowMs: NOW_MS + 2 });
+      const database = openOpenClawStateDatabase({ env: f.env });
+      const predecessor = new DatabaseSync(database.path);
+      try {
+        predecessor
+          .prepare(
+            "UPDATE node_worker_launches SET state = ?, result_json = ?, error_text = ?, completed_at_ms = ?, updated_at_ms = ? WHERE launch_id = ?",
+          )
+          .run(
+            state,
+            state === "completed" ? "{}" : null,
+            state === "completed" ? null : "predecessor cleanup",
+            NOW_MS + 1,
+            NOW_MS + 1,
+            f.first.launchId,
+          );
+      } finally {
+        predecessor.close();
+      }
+      const kernel = new NodeWorkerTurnKernel({ database, env: f.env });
+      const settled = withReceiptReads(database, (counts) => {
+        const receipt = kernel.get(f.next.launchId);
+        expect(receipt).toMatchObject({
+          state: state === "completed" ? "interrupted" : state,
+          resultJson: null,
+          errorText:
+            state === "completed"
+              ? "node worker stopped before its turn completed"
+              : "predecessor cleanup",
+          completedAtMs: NOW_MS + 2,
+          updatedAtMs: NOW_MS + 2,
+        });
+        expect.soft(counts.receipt).toBe(2);
+        return receipt;
+      });
+      expect(await f.turns.get(f.next.launchId)).toEqual(settled);
+      expect(await f.turns.get(f.first.launchId)).toEqual(completed);
+    },
+  );
 
   it("reads and replays durable receipts after supervisor shutdown without restarting recovery", async () => {
     const unexpected = () => {

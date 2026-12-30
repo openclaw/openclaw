@@ -89,19 +89,16 @@ it("coalesces machine metadata bursts off thread and selects only correlated pro
       }
     }
     const environments = await createWorkerEnvironmentStore({ database });
+    for (const id of ["unowned", "stale"]) {
+      expect(
+        readWorkerPlacementIdentity(
+          store.get(id)!,
+          undefined,
+          environments.get(`environment-${id}`),
+        ),
+      ).toBeUndefined();
+    }
     const expected = ["active", "pending", "terminal"];
-    expect(
-      (await store.listAsync())
-        .filter(
-          (row) =>
-            readWorkerPlacementIdentity(
-              row,
-              undefined,
-              row.environmentId ? (environments.get(row.environmentId) ?? null) : null,
-            )?.profileId === "development",
-        )
-        .map((row) => row.sessionId),
-    ).toEqual(expected);
     expect((await store.readChangeSnapshot(["development"])).map((row) => row.sessionId)).toEqual(
       expected,
     );
@@ -249,7 +246,6 @@ it("reports committed changes and cold retirement without reporting reads, inclu
       await flushPendingSessionsChangedEvents(context);
       expect(broadcastToConnIds.mock.calls).toEqual([eventFor("b")]);
       broadcastToConnIds.mockClear();
-      // Reopening drops the receipt replica: retirement must carry its own identity.
       await closeOpenClawStateDatabaseAsync();
       const reopenedStore = createWorkerSessionPlacementStore({ database });
       const publishRetirement = publisher(reopenedStore);

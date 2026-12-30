@@ -54,13 +54,29 @@ function parsePsRssBytes(raw: string): number | null {
   return Math.round(rssKiB * 1024);
 }
 
-function readLinuxProcessRssBytes(pid: number): number | null {
+function readLinuxProcessRssBytes(
+  pid: number,
+  rootPid: number,
+  onUnavailable?: (reason: string) => void,
+): number | null {
   try {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");
     const match = status.match(/^VmRSS:[ \t]+(\d+)[ \t]+kB[ \t]*$/mu);
     const rssKiB = parseStrictNonNegativeInteger(match?.[1]);
-    return rssKiB === undefined ? null : rssKiB * 1024;
+    if (rssKiB === undefined) {
+      if (
+        pid !== rootPid &&
+        /^State:[ \t]+Z\b/mu.test(status) &&
+        /^Threads:[ \t]+1[ \t]*$/mu.test(status)
+      ) {
+        return 0;
+      }
+      onUnavailable?.(`vmrss-unavailable pid=${pid}`);
+      return null;
+    }
+    return rssKiB * 1024;
   } catch {
+    onUnavailable?.(`proc-status-unreadable pid=${pid}`);
     return null;
   }
 }
@@ -118,8 +134,10 @@ function collectProcessTreeMetric(
   childrenByParent: Map<number, number[]>,
   metricByPid: Map<number, number | null>,
   readRequiredMetric?: (pid: number) => number | null,
+  onUnavailable?: (reason: string) => void,
 ): number | null {
   if (!metricByPid.has(rootPid)) {
+    onUnavailable?.(`root-missing pid=${rootPid}`);
     return null;
   }
 
@@ -178,16 +196,26 @@ function readProcessTreeMetric(params: {
   posixColumn: "time=" | "rss=";
   parsePosixMetric: (raw: string) => number | null;
   windowsMetric: "cpuByPid" | "rssByPid";
+  onUnavailable?: (reason: string) => void;
 }): number | null {
-  const { rootPid } = params;
+  const { rootPid, onUnavailable } = params;
   if (typeof rootPid !== "number" || !Number.isInteger(rootPid) || rootPid <= 0) {
+    onUnavailable?.("invalid-root-pid");
     return null;
   }
   if (process.platform === "win32") {
     const snapshot = readWindowsProcessTreeSnapshot();
-    return snapshot
-      ? collectProcessTreeMetric(rootPid, snapshot.childrenByParent, snapshot[params.windowsMetric])
-      : null;
+    if (!snapshot) {
+      onUnavailable?.("windows-snapshot-unavailable");
+      return null;
+    }
+    return collectProcessTreeMetric(
+      rootPid,
+      snapshot.childrenByParent,
+      snapshot[params.windowsMetric],
+      undefined,
+      onUnavailable,
+    );
   }
   const result = spawnSync("ps", ["-eo", `pid=,ppid=,${params.posixColumn}`], {
     encoding: "utf8",
@@ -196,14 +224,13 @@ function readProcessTreeMetric(params: {
     timeout: PROCESS_TREE_SNAPSHOT_TIMEOUT_MS,
   });
   if (result.status !== 0) {
+    onUnavailable?.(`ps-failed status=${result.status}`);
     return null;
   }
 
-  // ps can report zero after a leader exits while its threads still hold memory.
-  // Keep that process in the tree and require an available VmRSS for every member.
   const readRequiredMetric =
     process.platform === "linux" && params.posixColumn === "rss="
-      ? readLinuxProcessRssBytes
+      ? (pid: number) => readLinuxProcessRssBytes(pid, rootPid, onUnavailable)
       : undefined;
   const childrenByParent = new Map<number, number[]>();
   const metricByPid = new Map<number, number | null>();
@@ -229,7 +256,13 @@ function readProcessTreeMetric(params: {
     childrenByParent.set(ppid, children);
   }
 
-  return collectProcessTreeMetric(rootPid, childrenByParent, metricByPid, readRequiredMetric);
+  return collectProcessTreeMetric(
+    rootPid,
+    childrenByParent,
+    metricByPid,
+    readRequiredMetric,
+    onUnavailable,
+  );
 }
 
 export function readProcessTreeCpuMs(rootPid: number | null | undefined): number | null {
@@ -241,11 +274,137 @@ export function readProcessTreeCpuMs(rootPid: number | null | undefined): number
   });
 }
 
-export function readProcessTreeRssBytes(rootPid: number | null | undefined): number | null {
-  return readProcessTreeMetric({
+export function readProcessTreeRssBytes(
+  rootPid: number | null | undefined,
+  onUnavailable?: (reason: string) => void,
+): number | null {
+  let unavailable: string | undefined;
+  const params = {
     rootPid,
     posixColumn: "rss=",
     parsePosixMetric: parsePsRssBytes,
     windowsMetric: "rssByPid",
+  } as const;
+  const rss = readProcessTreeMetric({
+    ...params,
+    onUnavailable: (reason) => {
+      unavailable = reason;
+    },
   });
+  if (
+    unavailable?.startsWith("vmrss-unavailable ") ||
+    unavailable?.startsWith("proc-status-unreadable ")
+  ) {
+    return readProcessTreeMetric({ ...params, onUnavailable });
+  }
+  if (unavailable !== undefined) {
+    onUnavailable?.(unavailable);
+  }
+  return rss;
+}
+
+let linuxClockTicksPerSecond: number | undefined;
+
+function readLinuxProcessCpuMs(pid: number): number | null {
+  if (linuxClockTicksPerSecond === undefined) {
+    const clock = spawnSync("getconf", ["CLK_TCK"], {
+      encoding: "utf8",
+      timeout: PROCESS_TREE_SNAPSHOT_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (clock.status !== 0) {
+      return null;
+    }
+    linuxClockTicksPerSecond = parseStrictPositiveInteger(clock.stdout.trim());
+    if (linuxClockTicksPerSecond === undefined) {
+      return null;
+    }
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat
+      .slice(stat.lastIndexOf(")") + 2)
+      .trim()
+      .split(/\s+/u);
+    const user = parseStrictNonNegativeInteger(fields[11]);
+    const system = parseStrictNonNegativeInteger(fields[12]);
+    return user === undefined || system === undefined
+      ? null
+      : ((user + system) / linuxClockTicksPerSecond) * 1000;
+  } catch {
+    return null;
+  }
+}
+
+export function readQaProcessTreeResourceSnapshot(rootPid: number | null | undefined): {
+  rssBytes: number | null;
+  cpuMs: number | null;
+  rootRssBytes: number | null;
+  rootCpuMs: number | null;
+} {
+  const unavailable = { rssBytes: null, cpuMs: null, rootRssBytes: null, rootCpuMs: null };
+  if (!Number.isSafeInteger(rootPid) || !rootPid || rootPid < 1) {
+    return unavailable;
+  }
+  let snapshot: ProcessTreeSnapshot | null;
+  if (process.platform === "win32") {
+    snapshot = readWindowsProcessTreeSnapshot();
+  } else {
+    const result = spawnSync("ps", ["-eo", "pid=,ppid=,time=,rss="], {
+      encoding: "utf8",
+      killSignal: "SIGKILL",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: PROCESS_TREE_SNAPSHOT_TIMEOUT_MS,
+    });
+    if (result.status !== 0) {
+      return unavailable;
+    }
+    snapshot = { childrenByParent: new Map(), cpuByPid: new Map(), rssByPid: new Map() };
+    for (const line of result.stdout.split("\n")) {
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(\d+)$/u);
+      if (!match) {
+        continue;
+      }
+      const pid = Number(match[1]);
+      const parent = Number(match[2]);
+      const cpuMs = parsePsCpuTimeMs(match[3] ?? "");
+      const rssBytes = parsePsRssBytes(match[4] ?? "");
+      snapshot.childrenByParent.set(parent, [
+        ...(snapshot.childrenByParent.get(parent) ?? []),
+        pid,
+      ]);
+      if (cpuMs !== null) {
+        snapshot.cpuByPid.set(pid, cpuMs);
+      }
+      if (rssBytes !== null) {
+        snapshot.rssByPid.set(pid, rssBytes);
+      }
+    }
+  }
+  if (!snapshot) {
+    return unavailable;
+  }
+  const requiredRss =
+    process.platform === "linux"
+      ? (pid: number) => readLinuxProcessRssBytes(pid, rootPid)
+      : undefined;
+  return {
+    rssBytes: collectProcessTreeMetric(
+      rootPid,
+      snapshot.childrenByParent,
+      snapshot.rssByPid,
+      requiredRss,
+    ),
+    cpuMs: collectProcessTreeMetric(
+      rootPid,
+      snapshot.childrenByParent,
+      snapshot.cpuByPid,
+      process.platform === "linux" ? readLinuxProcessCpuMs : undefined,
+    ),
+    rootRssBytes: requiredRss ? requiredRss(rootPid) : (snapshot.rssByPid.get(rootPid) ?? null),
+    rootCpuMs:
+      process.platform === "linux"
+        ? readLinuxProcessCpuMs(rootPid)
+        : (snapshot.cpuByPid.get(rootPid) ?? null),
+  };
 }

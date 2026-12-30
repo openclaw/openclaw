@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createCliProcessFixture } from "./isolated-process-fixture.test-support.js";
 
@@ -14,7 +19,7 @@ const completion = (delta: { role?: string; content?: string }, finish_reason: "
 });
 
 it.each([
-  { name: "enabled", enabled: true, retention: "short", expected: "affinity-enabled:0" },
+  { name: "enabled", enabled: true, retention: "short", expected: undefined },
   { name: "cache-none", enabled: true, retention: "none", expected: undefined },
   { name: "opt-out", enabled: false, retention: "short", expected: undefined },
   { name: "configured", enabled: true, retention: "short", expected: "configured-affinity" },
@@ -46,13 +51,7 @@ it.each([
     });
   });
   try {
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Loopback receiver did not bind");
-    }
+    const baseUrl = `${await listenLoopback(server)}/v1`;
     const model = {
       id: "affinity-fixture",
       name: "Affinity fixture",
@@ -66,7 +65,7 @@ it.each([
     };
     const provider = {
       api: "openai-completions",
-      baseUrl: `http://127.0.0.1:${address.port}/v1`,
+      baseUrl,
       apiKey: "synthetic-loopback-key",
       models: [model],
     };
@@ -104,14 +103,22 @@ it.each([
       model: "affinity-fixture",
       stream: true,
     });
-    expect(
-      ["session_id", "x-client-request-id", "x-session-affinity"].map(
-        (header) => request.headers[header],
-      ),
-    ).toEqual(Array<string | undefined>(3).fill(testCase.expected));
+    const scope = JSON.stringify([
+      "main",
+      "affinity-fixture",
+      provider.api,
+      baseUrl,
+      model.id,
+      null,
+    ]);
+    const scopedKey = `openclaw-${createHash("sha256").update(scope).digest("hex").slice(0, 32)}`;
+    const expected = testCase.name === "enabled" ? scopedKey : testCase.expected;
+    expect(affinityHeaders.map((header) => request.headers[header.toLowerCase()])).toEqual([
+      expected,
+      expected,
+      expected,
+    ]);
   } finally {
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
+    await closeHttpServer(server);
   }
 });

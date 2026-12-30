@@ -14,6 +14,7 @@ import { Icon, type IconName } from "../../../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
 import { KeyboardShortcut } from "../../../components/solid/kbd.tsx";
 import { Menu, type MenuItem } from "../../../components/solid/menu.tsx";
+import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import "../../../components/tooltip.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import type { AgentIdentity } from "../../../lib/identity-avatar-view.ts";
@@ -21,7 +22,6 @@ import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { TabFocus } from "../../../lib/tabs.ts";
 import { showToast } from "../../../lib/toast.ts";
-import { readLinkFavicon } from "../link-favicon-cache.ts";
 import {
   sidebarActivePanel,
   sidebarSidePanels,
@@ -31,6 +31,7 @@ import {
   type SidebarSlotId,
 } from "../sidebar-layout.ts";
 import { ChatPanelHeaderActions } from "./chat-header-panel-actions.tsx";
+import { HostedPanelIcon, PanelIcon } from "./chat-panel-icon.tsx";
 import { DesktopFrameControls } from "./chat-sidebar-desktop-frame-controls.tsx";
 import type {
   SidebarPanelDefinition,
@@ -38,7 +39,6 @@ import type {
   RegionElement,
 } from "./chat-sidebar-region-types.ts";
 
-/** Complete a single close without interfering with Close all's retained launcher. */
 export function closeEmptyMobileHost(
   props: Pick<RegionProps, "mobileHost" | "layout">,
   scopeKey: string | undefined,
@@ -59,6 +59,7 @@ export function closeEmptyMobileHost(
 
 type SidebarRegionHeaderProps = RegionProps & {
   host: RegionElement;
+  onOpenPanel: (slot: SidebarSlotId) => void;
   onOpenMobileLauncher?: () => void;
   hostedRevision: () => number;
   refreshHostedTabs: () => void;
@@ -71,6 +72,7 @@ type RegionTab = SolidPanelTabStripTab & {
   hostedTab?: PanelHostedTab;
   conversationAvatar?: AgentIdentity;
   iconName?: IconName;
+  iconSvg?: string;
 };
 
 export function readRegionHostedTabs(host: RegionElement, panel: SidebarPanel) {
@@ -89,9 +91,15 @@ export function PanelTypeOption(props: { type: SidebarPanelDefinition }) {
   return (
     <>
       <span class="side-panel-type-option__icon" aria-hidden="true">
-        <Icon name={props.type.icon} />
+        <PanelIcon icon={props.type.icon} iconSvg={props.type.iconSvg} />
       </span>
-      <span class="side-panel-type-option__label">{props.type.label}</span>{" "}
+      <span
+        ref={createTextOverflow(() => props.type.label)}
+        class="side-panel-type-option__label"
+        title={props.type.label}
+      >
+        {props.type.label}
+      </span>{" "}
       <Show when={props.type.shortcut}>
         {(shortcut) => (
           <KeyboardShortcut combo={shortcut()} class="side-panel-type-option__shortcut" />
@@ -101,7 +109,6 @@ export function PanelTypeOption(props: { type: SidebarPanelDefinition }) {
   );
 }
 
-/** Catalog projection only: native availability and open operations remain with the pane. */
 export function SidebarPanelLauncher(props: {
   definitions: SidebarPanelDefinition[];
   onOpen: (slot: SidebarSlotId) => void;
@@ -109,6 +116,7 @@ export function SidebarPanelLauncher(props: {
   const quickSlots: SidebarSlotId[] = ["companion", "workspace", "browser"];
   const exploreSlots: SidebarSlotId[] = [
     "detail",
+    "context",
     "link-reader",
     "dashboard",
     "subagents",
@@ -146,6 +154,7 @@ export function SidebarPanelLauncher(props: {
                     aria-disabled={!type().available ? "true" : undefined}
                     onClick={() => {
                       if (type().available) {
+                        type().prepare?.();
                         props.onOpen(type().slot);
                       }
                     }}
@@ -178,7 +187,7 @@ export function SidebarPanelLauncher(props: {
   );
 }
 
-const HOSTED_TAB_REQUESTS = [
+export const HOSTED_TAB_REQUESTS = [
   ["browser", BROWSER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }],
   ["link-reader", LINK_READER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }],
   ["terminal", TERMINAL_PANEL_TOGGLE_EVENT, { open: true, newSession: true }],
@@ -206,8 +215,23 @@ function TypeMenu(props: SidebarRegionHeaderProps) {
             return current().label;
           },
           class: "side-panel-type-menu__item session-menu__item",
-          icon: <Icon name={current().icon} class="side-panel-type-option__icon" />,
+          icon: (
+            <PanelIcon
+              icon={current().icon}
+              iconSvg={current().iconSvg}
+              class="side-panel-type-option__icon"
+            />
+          ),
           labelClass: "side-panel-type-option__label",
+          content: (
+            <span
+              ref={createTextOverflow(() => current().label)}
+              style="display:block;overflow:hidden"
+              title={current().label}
+            >
+              {current().label}
+            </span>
+          ),
           details: (
             <Show when={current().shortcut}>
               {(shortcut) => (
@@ -226,53 +250,45 @@ function TypeMenu(props: SidebarRegionHeaderProps) {
       id={`side-panel-type-${id}`}
       class="side-panel-type-menu"
       panelClass="side-panel-type-menu__panel"
-      triggerClass="rail-header__action side-panel-type-menu__trigger"
+      triggerClass="oc-icon-button oc-icon-button--28 rail-header__action side-panel-type-menu__trigger"
       triggerAttributes={{ title: t("chat.sidePanel.addTab") }}
       placement="bottom-start"
       label={t("chat.sidePanel.addTab")}
       trigger={<Icon name="plus" />}
       items={entries()()}
       onSelect={(item) => {
-        const slot = props.panelDefinitions.find(
+        const definition = props.panelDefinitions.find(
           (type) => type.available && type.slot === item.id,
-        )?.slot;
-        if (!slot) {
+        );
+        if (!definition) {
           return;
         }
-        const alreadyOpen = openSlots().has(slot);
-        props.callbacks?.openSlot(slot);
-        const request = HOSTED_TAB_REQUESTS.find(([panel]) => panel === slot);
-        if (request && alreadyOpen) {
-          props.host.deliverPanelEvent(
-            slot,
-            new CustomEvent(request[1], { detail: { ...request[2] } }),
-          );
-        }
+        definition.prepare?.();
+        props.onOpenPanel(definition.slot);
       }}
     />
-  );
-}
-function HostedIcon(props: SidebarRegionHeaderProps & { tab: PanelHostedTab }) {
-  const favicon = () => {
-    props.hostedRevision();
-    if (props.tab.favicon) {
-      return props.tab.favicon;
-    }
-    const hostname = props.tab.url ? URL.parse(props.tab.url)?.hostname : "";
-    return hostname && props.fetchFavicon
-      ? readLinkFavicon(hostname, props.fetchFavicon, props.refreshHostedTabs)
-      : null;
-  };
-  return (
-    <Show when={favicon()} fallback={props.tab.icon}>
-      {(src) => <img class="tabstrip-tab__favicon" src={src()} alt="" />}
-    </Show>
   );
 }
 
 export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
   const desktop = () => props.presentation === "desktop";
-  const [closing, setClosing] = createSignal(false);
+  const panelScope = createMemo(() => props.panelIdPrefix);
+  const mobileHostScope = createMemo(() => props.mobileHost?.scopeKey);
+  const closeScope = createMemo(() => {
+    const initialScope = panelScope();
+    const initialMobileScope = mobileHostScope();
+    const [closing, setClosing] = createSignal(false);
+    return {
+      closing,
+      setClosing,
+      current: () =>
+        props.host.isConnected &&
+        props.host.panelIdPrefix === initialScope &&
+        props.host.mobileHost?.scopeKey === initialMobileScope,
+    };
+  });
+  const closing = () => closeScope().closing();
+  let activeClose: ReturnType<typeof closeScope> | undefined;
   const state = createMemo(() => {
     props.hostedRevision();
     const column = props.layout.columns[0];
@@ -333,9 +349,9 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           domId: `${props.panelIdPrefix}-tab-${encodeURIComponent(JSON.stringify([panel.id, tab.id]))}`,
           contentId,
           label: tab.label,
-          labelTooltip: tab.label,
-          title: tab.title,
+          title: tab.title || tab.label,
           hostedTab: tab,
+          audio: tab.audio,
           statusLabel: tab.statusLabel,
           badge: tab.badge,
           className: tab.className,
@@ -347,7 +363,14 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           onActivate:
             canRestore && tab.id === hosted.element.activeHostedTabId
               ? () => props.callbacks?.togglePanelExpanded(panel.id)
-              : undefined,
+              : tab.onActivate
+                ? () => {
+                    if (column?.activePanelId !== panel.id) {
+                      props.callbacks?.activatePanel(panel.id);
+                    }
+                    tab.onActivate?.();
+                  }
+                : undefined,
         }));
       }
       const type = sidebarPanelType(props.panelDefinitions, panel.slot);
@@ -363,7 +386,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           domId: `${props.panelIdPrefix}-tab-${encodeURIComponent(panel.id)}`,
           contentId,
           label: tab.label,
-          labelTooltip: activatesExpansion
+          title: activatesExpansion
             ? t(
                 props.layout.expanded &&
                   props.layout.expandedSide &&
@@ -378,6 +401,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
             : undefined,
           conversationAvatar: conversation?.avatar,
           iconName: conversation ? undefined : type.icon,
+          iconSvg: conversation ? undefined : type.iconSvg,
           closeLabel: t("chat.sidebarColumns.close", { panel: type.label }),
           closable: !(desktop() && panel.slot === "conversation"),
           draggable: !(desktop() && panel.slot === "conversation"),
@@ -409,8 +433,8 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     const mobileScope = props.mobileHost?.scopeKey;
     const current = () =>
       props.host.isConnected &&
-      props.panelIdPrefix === scope &&
-      props.mobileHost?.scopeKey === mobileScope;
+      props.host.panelIdPrefix === scope &&
+      props.host.mobileHost?.scopeKey === mobileScope;
     if (!current()) {
       return false;
     }
@@ -421,8 +445,8 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     }
     const hosted = state().resolveHostedTab(id);
     if (hosted) {
-      await hosted.element.closeHostedTab(hosted.tabId);
-      if (!current()) {
+      const closed = await hosted.element.closeHostedTab(hosted.tabId);
+      if (closed === false || (closed === "verified" && !activeClose?.current()) || !current()) {
         return false;
       }
       await settle();
@@ -456,28 +480,18 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     if (desktop() && panel.slot === "conversation") {
       return false;
     }
-    if (desktop() && panel.slot === "companion") {
-      const clear = props.panelDefinitions.find((definition) => definition.slot === "companion")
-        ?.view?.onClearCompanion;
-      if (!clear || !(await clear()) || !current() || !hasPanel(panel.id)) {
-        return false;
-      }
-    }
     props.callbacks?.closeSlot(panel.slot);
     await settle();
     return !hasPanel(panel.id);
   }
   async function closeAll() {
-    if (closing() || !props.callbacks?.newTab) {
+    const view = closeScope();
+    if (activeClose?.current() || !view.current() || !props.callbacks?.newTab) {
       return;
     }
-    setClosing(true);
-    const scope = props.panelIdPrefix;
-    const mobileScope = props.mobileHost?.scopeKey;
-    const current = () =>
-      props.host.isConnected &&
-      props.panelIdPrefix === scope &&
-      props.mobileHost?.scopeKey === mobileScope;
+    activeClose = view;
+    view.setClosing(true);
+    const current = view.current;
     try {
       const panels = sidebarSidePanels(props.layout).filter(
         (panel) => panel.slot !== "conversation",
@@ -496,7 +510,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           }
         }
         if (hasPanel(panel.id)) {
-          // A resource created while another close was being confirmed was not in this request.
           if (readRegionHostedTabs(props.host, panel)?.hostedTabs.length) {
             return;
           }
@@ -505,15 +518,19 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           }
         }
       }
-      // The owner refuses completion if another resource appeared during confirmation.
       if (!current()) {
         return;
       }
       props.callbacks?.newTab?.finishCloseAll();
     } catch (error) {
-      showToast({ message: formatUiError(error) });
+      showToast({ severity: "error", message: formatUiError(error) });
     } finally {
-      setClosing(false);
+      if (activeClose === view) {
+        activeClose = undefined;
+      }
+      if (view.current()) {
+        view.setClosing(false);
+      }
     }
   }
   const hostedActions = () =>
@@ -558,25 +575,29 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
               fallback={
                 <Show
                   when={tab().conversationAvatar}
-                  fallback={<Show when={tab().iconName}>{(name) => <Icon name={name()} />}</Show>}
+                  fallback={
+                    <Show when={tab().iconName}>
+                      {(name) => <PanelIcon icon={name()} iconSvg={tab().iconSvg} />}
+                    </Show>
+                  }
                 >
                   {(agent) => <AgentIdentityAvatar agent={agent()} />}
                 </Show>
               }
             >
-              {(hosted) => <HostedIcon {...props} tab={hosted()} />}
+              {(hosted) => <HostedPanelIcon {...props} tab={hosted()} />}
             </Show>
           )}
           tabs={state().tabs}
           activeId={state().activeId}
           ariaControls={(tab) => tab.contentId}
-          onSelect={(id) => {
+          onSelect={(id, event) => {
             const hosted = state().resolveHostedTab(id);
             if (hosted) {
               if (state().column?.activePanelId !== hosted.panel.id) {
                 props.callbacks?.activatePanel(hosted.panel.id);
               }
-              hosted.element.selectHostedTab(hosted.tabId);
+              hosted.element.selectHostedTab(hosted.tabId, event);
             } else {
               props.callbacks?.activatePanel(id);
             }
@@ -611,8 +632,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
             <Show when={state().tabs.length > 0 && props.callbacks?.newTab}>
               <button
                 type="button"
-                class="rail-header__action tabstrip-new"
-                title={t("browser.newTab")}
+                class="oc-icon-button oc-icon-button--28 rail-header__action tabstrip-new"
                 aria-label={t("browser.newTab")}
                 disabled={closing()}
                 onClick={() => props.callbacks?.newTab?.open()}
@@ -630,8 +650,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
             <Show when={props.onOpenMobileLauncher} fallback={<TypeMenu {...props} />}>
               <button
                 type="button"
-                class="rail-header__action tabstrip-new"
-                title={t("browser.newTab")}
+                class="oc-icon-button oc-icon-button--28 rail-header__action tabstrip-new"
                 aria-label={t("browser.newTab")}
                 onClick={() => props.onOpenMobileLauncher?.()}
               >
@@ -646,12 +665,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           {hostedActions()}
           <Show when={desktop()}>
             <Show when={activeDefinition()}>
-              {(definition) => (
-                <ChatPanelHeaderActions
-                  headerActionView={definition().headerActionView}
-                  headerLink={definition().headerLink}
-                />
-              )}
+              {(definition) => <ChatPanelHeaderActions headerLink={definition().headerLink} />}
             </Show>
             <DesktopFrameControls
               {...props}

@@ -12,21 +12,11 @@ async function loadRuntimeForHost(platform: NodeJS.Platform, arch: NodeJS.Archit
   try {
     Object.defineProperty(process, "platform", { ...platformDescriptor, value: platform });
     Object.defineProperty(process, "arch", { ...archDescriptor, value: arch });
-    // Capture the synthetic host only during module load.
     return await vi.importActual<LoaderModule>("./lancedb-runtime.js");
   } finally {
     Object.defineProperty(process, "platform", platformDescriptor);
     Object.defineProperty(process, "arch", archDescriptor);
   }
-}
-
-function expectFailure(error: unknown, message: string, dependencyFailure: Error) {
-  expect(error).toHaveProperty("message", expect.stringContaining(message));
-  // Preserve both the product error and Vitest's module-factory wrapper.
-  assert(error && typeof error === "object" && "cause" in error);
-  const importFailure = error.cause;
-  assert(importFailure && typeof importFailure === "object" && "cause" in importFailure);
-  expect(importFailure.cause).toBe(dependencyFailure);
 }
 
 afterEach(() => {
@@ -50,7 +40,6 @@ test("uses the bundled module when it is already available", async () => {
   const replacement = await import("@lancedb/lancedb");
   expect(replacement.connect).toBe(replacementConnect);
   expect(replacement).not.toBe(first);
-  // Replacement distinguishes the owner cache from Vite's module cache.
   expect((await loadLanceDbModule()) === first).toBe(true);
 });
 
@@ -64,13 +53,16 @@ test.each([
   });
   const { loadLanceDbModule } = await loadRuntimeForHost(platform, "x64");
   const error = await loadLanceDbModule().catch((cause: unknown) => cause);
-  expectFailure(error, diagnostic, dependencyFailure);
+  expect(error).toHaveProperty("message", expect.stringContaining(diagnostic));
+  assert(error && typeof error === "object" && "cause" in error);
+  const importFailure = error.cause;
+  assert(importFailure && typeof importFailure === "object" && "cause" in importFailure);
+  expect(importFailure.cause).toBe(dependencyFailure);
   if (platform === "linux") {
     const connect = vi.fn();
     vi.doMock("@lancedb/lancedb", () => ({ connect }));
     const available = await import("@lancedb/lancedb");
     expect(available.connect).toBe(connect);
-    // Do not reset the SUT: that would mask a sticky rejection.
     expect(await loadLanceDbModule()).toBe(available);
   }
 });

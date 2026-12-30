@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/provider-auth";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import lmstudioProviderDiscovery from "./provider-discovery.js";
+import { createLmstudioChatStream, resolveLmstudioReplyLimit } from "./src/chat.js";
 import { LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER, LMSTUDIO_PROVIDER_LABEL } from "./src/defaults.js";
 import {
   createLmstudioEmbeddingProvider,
@@ -32,29 +33,43 @@ const lmstudioMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
   defaultModel: DEFAULT_LMSTUDIO_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "lmstudio",
-  allowExplicitWhenConfiguredAuto: true,
   create: async (options) => {
     const providerId = options.provider?.trim() || "lmstudio";
-    const { provider, client } = await createLmstudioEmbeddingProvider({
+    const { provider, client, requestedInstanceId } = await createLmstudioEmbeddingProvider({
       ...options,
       provider: providerId,
       fallback: "none",
     });
+    const cacheKeyData = {
+      provider: providerId,
+      baseUrl: client.baseUrl,
+      model: client.model,
+      headers: sanitizeEmbeddingCacheHeaders(client.headers, ["authorization", "x-api-key"]),
+    };
     return {
       provider,
       runtime: {
         id: "lmstudio",
         inlineBatchTimeoutMs: 10 * 60_000,
-        cacheKeyData: {
-          provider: providerId,
-          baseUrl: client.baseUrl,
-          model: client.model,
-          headers: sanitizeEmbeddingCacheHeaders(client.headers, ["authorization", "x-api-key"]),
-        },
+        cacheKeyData,
+        // Older indexes used a mutable instance name. It can be reassigned,
+        // so rebuild from source instead of reusing its vectors as an alias.
+        ...(requestedInstanceId
+          ? {
+              indexRebuildFrom: {
+                model: requestedInstanceId,
+                cacheKeyData: { ...cacheKeyData, model: requestedInstanceId },
+              },
+            }
+          : {}),
       },
     };
   },
 };
+
+function usesLmstudioChat(api: string) {
+  return api === "openai-completions" || api === "anthropic-messages";
+}
 
 const PROVIDER_ID = "lmstudio";
 const loadSetup = createLazyRuntimeModule(() => import("./src/setup.js"));
@@ -124,7 +139,15 @@ export default definePluginEntry({
       prepareDynamicModel: setupMethod((setup) => setup.prepareLmstudioDynamicModel),
       augmentModelCatalog: ({ config }) =>
         normalizeLmstudioConfiguredCatalogEntries(config?.models?.providers?.lmstudio?.models),
+      resolveRequestOutputTokens: (model, options) =>
+        usesLmstudioChat(model.api)
+          ? resolveLmstudioReplyLimit(model, options.maxTokens)
+          : undefined,
+      createStreamFn: ({ model }) =>
+        usesLmstudioChat(model.api) ? createLmstudioChatStream() : undefined,
       wrapStreamFn: wrapLmstudioInferencePreload,
+      wrapSimpleCompletionStreamFn: (ctx) =>
+        ctx.agentDir ? wrapLmstudioInferencePreload(ctx) : undefined,
       ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
       wizard: {
         setup: {

@@ -78,13 +78,12 @@ function createSlackDirectoryLister<T>(options: {
     if (!client) {
       return [];
     }
-    const query = normalizeLowercaseStringOrEmpty(params.query);
+    const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
     const rows = (await options.fetchRows(client))
       .filter((row) => {
         const candidates = options
           .searchValues(row)
-          .map(normalizeOptionalLowercaseString)
-          .filter(Boolean);
+          .map((value) => normalizeOptionalLowercaseString(value)?.normalize("NFC"));
         return !query || candidates.some((candidate) => candidate?.includes(query));
       })
       .map(options.toEntry)
@@ -102,6 +101,7 @@ export const listSlackDirectoryPeersLive = createSlackDirectoryLister({
       collectPageItems: (res) => (Array.isArray(res.members) ? res.members : []),
     }),
   searchValues: (member) => [
+    member.id,
     member.profile?.display_name || member.profile?.real_name || member.real_name,
     member.name,
     member.profile?.email,

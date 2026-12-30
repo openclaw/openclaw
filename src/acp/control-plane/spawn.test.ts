@@ -1,5 +1,6 @@
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { callInProcessGatewayTool } from "../../agents/tools/in-process-gateway.js";
 import type { CliDeps } from "../../cli/deps.types.js";
@@ -52,16 +53,8 @@ function gatewayScope() {
   return { ...scope, context: scope.context };
 }
 function createGate() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  return {
-    entered: entered.promise,
-    open: release.resolve,
-    wait: async () => {
-      entered.resolve();
-      await release.promise;
-    },
-  };
+  const { entered, release: open, wait } = createEnteredGate();
+  return { entered, open, wait };
 }
 function lazyDeletion(prepare: () => Promise<void>) {
   const deletion = vi.fn(sessionDeleteHandlers["sessions.delete"]!);
@@ -83,14 +76,11 @@ function lazyDeletion(prepare: () => Promise<void>) {
   return { deletion, getGatewayMethodRegistry: () => registry };
 }
 
-// This fixture opens no browser; browser ownership has its own lifecycle tests.
 vi.mock("../../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: async () => {},
 }));
 
 beforeAll(async () => {
-  // Prepare the real lazy cleanup graph outside request deadlines. Vitest source
-  // transformation is not part of the running Gateway's ten-second RPC budget.
   await Promise.all([
     import("../../gateway/server-methods/sessions-delete.js"),
     import("../../gateway/server-methods/sessions.runtime.js"),
@@ -163,7 +153,6 @@ function createCleanupFixture(cfg: OpenClawConfig) {
   const socket = vi
     .spyOn(gatewayCall, "callGateway")
     .mockRejectedValue(new Error("Raw WebSocket transport is unavailable"));
-  // Only deadline scenarios advance the RPC clock; filesystem work must not consume it.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   return {
     cfg,
@@ -236,7 +225,9 @@ describe("failed ACP provisional cleanup", () => {
               agentId,
               sessionKey: "agent:main:main",
               operationalRunInstance: { instanceId: "parent-instance", runId: "parent-run" },
-              receiptAuthority: () => false,
+              receiptAuthority: () => {
+                throw new Error("agent tool caller authority is no longer active");
+              },
               gatewayContextResolver: resolveGatewayContext,
             },
             async () => {

@@ -1,6 +1,5 @@
 import { ACCESS_MODE_ALL, ACCESS_MODE_SELECTED } from "./relay-core.js";
 
-/** Register Chrome lifecycle events that can grant, revoke, or project tab access. */
 export function registerTabAccessEvents({
   accessReady,
   policy,
@@ -40,7 +39,6 @@ export function registerTabAccessEvents({
     if (typeof source.tabId !== "number") {
       return;
     }
-    // Preserve controlled-document pause evidence before native retirement revokes it.
     const revocation =
       reason === "canceled_by_user" ? policy.beginRevocation(source.tabId) : undefined;
     nativeDetached(source.tabId);
@@ -170,8 +168,6 @@ export function registerTabAccessEvents({
           return;
         }
         if (!policy.epochIsCurrent(tabId, epoch)) {
-          // The newer tab event owns validation. Replaying this old group event
-          // would revoke commands admitted after that validation completed.
           continue;
         }
         if (state.accessible) {

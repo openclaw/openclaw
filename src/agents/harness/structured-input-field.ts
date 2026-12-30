@@ -67,7 +67,6 @@ export function compileStringField(
   if (pattern !== undefined && pattern !== null && !regex) {
     return "uses an unsupported or unsafe pattern constraint.";
   }
-  // The configuration regex guard trims input; schema patterns retain significant whitespace.
   const exactRegex = regex && typeof pattern === "string" ? new RegExp(pattern, "u") : undefined;
   const suggestions = readSuggestions(schema, options);
   if (typeof suggestions === "string") {
@@ -298,7 +297,7 @@ export function normalizeChoices(
       ...(typeof thumbnail === "string" ? { thumbnail } : {}),
     });
   }
-  return validateChoices(choices) ?? choices;
+  return choices.length > 1 ? (validateChoices(choices) ?? choices) : choices;
 }
 
 export function validateChoices(choices: readonly Choice[]): string | undefined {

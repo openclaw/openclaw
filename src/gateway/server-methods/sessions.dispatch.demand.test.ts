@@ -1,20 +1,23 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentSummary } from "../../../packages/gateway-protocol/src/index.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { restoreAndClearMocks } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import { createChatRunState } from "../server-chat-state.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { createDevicePlacementDemandReader } from "../worker-environments/device-placement-demand.js";
 import { bindDeviceWorkerAvailability } from "../worker-environments/device-provider.js";
 import { createNodeWorkerBundleTestNode } from "../worker-environments/node-worker-bundle.test-support.js";
-import { coordinateWorkerPlacementDispatch } from "../worker-environments/placement-dispatch-coordinator.js";
 import {
   ACTIVE_PLACEMENT,
-  createCoordinatorTestService,
+  coordinate,
 } from "../worker-environments/placement-dispatch-coordinator.test-support.js";
 import { createDispatchEnvironmentFixtures } from "../worker-environments/placement-dispatch-test-fixtures.js";
 import type { WorkerSessionPlacementRecord } from "../worker-environments/placement-store.js";
@@ -35,25 +38,23 @@ type DispatchService = NonNullable<GatewayRequestContext["workerPlacementDispatc
 const dispatchTestMocks = getDispatchTestMocks();
 
 function connectedNode(deviceId: string): NodeWorkerSupervisorNodeProof {
-  const node = createNodeWorkerBundleTestNode();
-  return {
-    ...node,
+  return createNodeWorkerBundleTestNode({
     nodeId: deviceId,
     connId: `conn-${deviceId}`,
     pairingIdentity: `identity-${deviceId}`,
     pairingGeneration: `generation-${deviceId}`,
     workerHost: {
-      ...node.workerHost,
       capturedExecPolicy: true,
       promptContext: 1,
+      sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
     },
     commands: ["system.run"],
-  };
+  });
 }
 
 async function withDemandFixture(
   run: (fixture: {
-    dispatch: (sessionId: string, deviceId?: string) => Promise<string>;
+    dispatch: (sessionId: string) => Promise<string>;
     send: (sessionId: string) => Promise<HeldTurn>;
     nodes: NodeWorkerSupervisorNodeProof[];
     placements: Map<string, WorkerSessionPlacementRecord>;
@@ -62,6 +63,20 @@ async function withDemandFixture(
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     setRuntimeConfigSnapshot({});
+    // OpenClaw device placements consume no worker slot; demand accounting covers plugin
+    // harnesses that declare slot use.
+    registerAgentHarness({
+      id: "slot-runtime",
+      label: "Slot runtime",
+      cloudPlacement: {
+        mode: "remote-exec",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
     const sessionRuntime =
       await vi.importActual<typeof import("../session-utils.js")>("../session-utils.js");
     dispatchTestMocks.resolveTarget.mockImplementation(
@@ -113,31 +128,28 @@ async function withDemandFixture(
       available: true,
       node: nodes.find((node) => node.nodeId === deviceId),
     }));
-    const service: DispatchService = coordinateWorkerPlacementDispatch(
-      createCoordinatorTestService({
-        dispatch: async (request) => {
-          const deviceId = expectDefined(request.deviceId, "selected device");
-          const placement: WorkerSessionPlacementRecord = {
-            ...ACTIVE_PLACEMENT,
-            sessionId: request.sessionId,
-            sessionKey: request.sessionKey,
-            agentId: request.agentId,
-            environmentId: `worker:${request.sessionId}`,
-          };
-          placements.set(request.sessionId, placement);
-          environments.set(placement.environmentId, {
-            ...createDispatchEnvironmentFixtures().attached,
-            environmentId: placement.environmentId,
-            providerId: "device",
-            nodeDeviceId: deviceId,
-            ownerEpoch: placement.activeOwnerEpoch,
-            attachedSessionIds: [placement.sessionId],
-          });
-          return placement;
-        },
-      }),
-      async (_request, dispatch) => await dispatch(),
-    );
+    const service: DispatchService = coordinate({
+      dispatch: async (request) => {
+        const deviceId = expectDefined(request.deviceId, "selected device");
+        const placement: WorkerSessionPlacementRecord = {
+          ...ACTIVE_PLACEMENT,
+          sessionId: request.sessionId,
+          sessionKey: request.sessionKey,
+          agentId: request.agentId,
+          environmentId: `worker:${request.sessionId}`,
+        };
+        placements.set(request.sessionId, placement);
+        environments.set(placement.environmentId, {
+          ...createDispatchEnvironmentFixtures().attached,
+          environmentId: placement.environmentId,
+          providerId: "device",
+          nodeDeviceId: deviceId,
+          ownerEpoch: placement.activeOwnerEpoch,
+          attachedSessionIds: [placement.sessionId],
+        });
+        return placement;
+      },
+    });
     const context = makeDispatchTestContext({
       chatRunState: createChatRunState(),
       dedupe: new Map(),
@@ -159,16 +171,12 @@ async function withDemandFixture(
     });
     const client: GatewayClient = {
       connId: "demand-operator",
-      connect: {
-        minProtocol: 1,
-        maxProtocol: 1,
-        role: "operator",
-        scopes: ["operator.read", "operator.write", "operator.admin"],
-        client: { id: "cli", version: "test", platform: "test", mode: "cli" },
-      },
+      connect: gatewayConnect(["operator.read", "operator.write", "operator.admin"], {
+        id: "cli",
+        mode: "cli",
+      }),
     };
     const heldTurns = new Map<string, HeldTurn>();
-    // Preserve the real admission/ACK; the simulated node has not published a physical launch yet.
     vi.spyOn(chatDispatch, "startChatDispatch").mockImplementation(async (turn) => {
       heldTurns.set(turn.session.entry!.sessionId, turn);
     });
@@ -196,7 +204,7 @@ async function withDemandFixture(
       );
       return respond;
     };
-    const dispatch = async (sessionId: string, deviceId?: string) => {
+    const dispatch = async (sessionId: string) => {
       const key = sessionKey(sessionId);
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey: key },
@@ -205,14 +213,13 @@ async function withDemandFixture(
           updatedAt: Date.now(),
           providerOverride: "anthropic",
           modelOverride: "claude-test",
+          agentHarnessId: "slot-runtime",
+          agentRuntimeOverride: "slot-runtime",
+          modelSelectionLocked: true,
           worktree: { id: key, branch: "test", repoRoot: state.workspaceDir },
         },
       );
-      const respond = await invoke(
-        "dispatch",
-        sessionId,
-        deviceId ? { deviceId } : { autoDevice: true },
-      );
+      const respond = await invoke("dispatch", sessionId, { autoDevice: true });
       expect(respond).toHaveBeenCalledWith(
         true,
         expect.objectContaining({
@@ -239,11 +246,6 @@ async function withDemandFixture(
       return expectDefined(heldTurns.get(sessionId), "admitted session turn");
     };
     try {
-      for (const [index, node] of nodes.entries()) {
-        const id = `explicit-${index + 1}`;
-        expect(await dispatch(id, node.nodeId)).toBe(node.nodeId);
-        await send(id);
-      }
       nodes[0]!.workerHost.capacity = { total: 2, available: 1 };
       nodes[1]!.workerHost.capacity = { total: 2, available: 1 };
       await run({ dispatch, send, nodes, placements, service });
@@ -257,10 +259,7 @@ async function withDemandFixture(
 }
 
 describe("sessions.dispatch after admitted sessions.send", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-  });
+  afterEach(restoreAndClearMocks);
 
   it("spreads later Auto work while a completed dispatch awaits physical slot publication", async () => {
     await withDemandFixture(async ({ dispatch, send, nodes, placements, service }) => {

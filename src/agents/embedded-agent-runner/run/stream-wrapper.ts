@@ -11,7 +11,6 @@ const eventTransforms = new WeakMap<
   }
 >();
 
-/** Keep consumer completion behind repair work without changing producer identity. */
 export function wrapStreamObjectSettlement(
   stream: MutableAssistantMessageEventStream,
   settle: () => Promise<unknown>,
@@ -57,18 +56,11 @@ export function wrapStreamObjectSettlement(
   return stream;
 }
 
-/**
- * Mutates a stream so every object event passes through `onEvent` before the
- * consumer receives it. Used by stream adapters that need to normalize partial
- * and final message snapshots without replacing the stream object.
- */
 export function wrapStreamObjectEvents(
   stream: MutableAssistantMessageEventStream,
   onEvent: EventTransform,
 ): MutableAssistantMessageEventStream {
   const previous = eventTransforms.get(stream);
-  // Coalesce only adjacent decorators: an intervening iterator may buffer or
-  // replace events, and its position in the normalization pipeline must survive.
   if (previous?.iterator === stream[Symbol.asyncIterator]) {
     previous.transforms.push(onEvent);
     return stream;
@@ -76,25 +68,38 @@ export function wrapStreamObjectEvents(
   const transforms = [onEvent];
   const originalAsyncIterator = stream[Symbol.asyncIterator].bind(stream);
   const iterator = function () {
-    // An already opened iterator keeps the transforms installed when it opened.
     const activeTransforms = transforms.slice();
-    return createStreamIteratorWrapper({
-      iterator: originalAsyncIterator(),
-      next: async (streamIterator) => {
-        const result = await streamIterator.next();
-        if (!result.done && result.value && typeof result.value === "object") {
-          for (const transform of activeTransforms) {
-            const pending = transform(result.value as Record<string, unknown>);
-            if (pending) {
-              await pending;
-            }
+    function transformNext(
+      result: IteratorResult<AssistantMessageEvent>,
+      start = 0,
+    ): IteratorResult<AssistantMessageEvent> | Promise<IteratorResult<AssistantMessageEvent>> {
+      if (!result.done && result.value && typeof result.value === "object") {
+        for (
+          let index = start, transform = activeTransforms[index];
+          transform;
+          transform = activeTransforms[++index]
+        ) {
+          const pending = transform(result.value as Record<string, unknown>);
+          if (pending) {
+            return Promise.resolve(pending).then(() => transformNext(result, index + 1));
           }
         }
-        return result;
+      }
+      return result;
+    }
+    return createStreamIteratorWrapper({
+      iterator: originalAsyncIterator(),
+      next: (streamIterator) => {
+        try {
+          return Promise.resolve(streamIterator.next()).then(transformNext);
+        } catch (error) {
+          // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Preserve the source iterator's rejection value.
+          return Promise.reject(error);
+        }
       },
     });
   };
   stream[Symbol.asyncIterator] = iterator;
-  eventTransforms.set(stream, { iterator, transforms });
+  eventTransforms.set(stream, { iterator: stream[Symbol.asyncIterator], transforms });
   return stream;
 }

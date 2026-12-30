@@ -1,10 +1,80 @@
-/**
- * Session message conversion bridge from the shared agent-core harness package.
- *
- * Keeping the re-export here gives legacy session code a stable local import path while the
- * canonical message conversion logic lives in the shared package.
- */
-export { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
+import { convertToLlm as convertHarnessMessages } from "../../../packages/agent-core/src/harness/messages.js";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import type { Message } from "../../llm/types.js";
+import {
+  attachRuntimePromptMediaFacts,
+  isImageMediaFact,
+  readPersistedMediaFacts,
+  readRuntimePromptMediaFacts,
+} from "../../media/media-facts.js";
+import { memoizeFrozenPlainDataProjection } from "../../shared/immutable-data.js";
+
+const convertMessage = memoizeFrozenPlainDataProjection((message: AgentMessage) =>
+  convertHarnessMessages([message]),
+);
+
+export function convertToLlm(messages: AgentMessage[]): Message[] {
+  const converted: Message[] = [];
+  messages.forEach((message) => {
+    if (message.role === "user" || message.role === "assistant" || message.role === "toolResult") {
+      converted.push(message);
+    } else {
+      converted.push(...convertMessage(message));
+    }
+  });
+  return converted;
+}
+
+export function convertToLlmWithBlockImages(
+  messages: AgentMessage[],
+  blockImages: boolean,
+): Message[] {
+  const converted = convertToLlm(messages);
+  if (!blockImages) {
+    return converted;
+  }
+  return converted.map(blockMessageImages);
+}
+
+const blockMessageImages = memoizeFrozenPlainDataProjection((message: Message): Message => {
+  if (message.role !== "user" && message.role !== "toolResult") {
+    return message;
+  }
+  const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
+  const hasDeferredImages = media?.some(isImageMediaFact) === true;
+  const content = Array.isArray(message.content)
+    ? message.content
+    : [{ type: "text" as const, text: message.content }];
+  const hasInlineImages = content.some((block) => block.type === "image");
+  if (!hasInlineImages && !hasDeferredImages) {
+    return message;
+  }
+  const placeholder = { type: "text" as const, text: "Image reading is disabled." };
+  const filtered = content.map((block) => (block.type === "image" ? placeholder : block));
+  if (!hasInlineImages && hasDeferredImages) {
+    filtered.push(placeholder);
+  }
+  const next = Object.assign({}, message, {
+    content: filtered.filter((block, index, all) => {
+      const previous = all.at(index - 1);
+      return !(
+        index > 0 &&
+        block.type === "text" &&
+        block.text === placeholder.text &&
+        previous?.type === "text" &&
+        previous.text === placeholder.text
+      );
+    }),
+  });
+  return hasDeferredImages && media
+    ? attachRuntimePromptMediaFacts(
+        next,
+        media.map((fact) =>
+          isImageMediaFact(fact) ? Object.assign({}, fact, { hydrationSuppressed: true }) : fact,
+        ),
+      )
+    : next;
+});
 
 export type {
   BashExecutionMessage,

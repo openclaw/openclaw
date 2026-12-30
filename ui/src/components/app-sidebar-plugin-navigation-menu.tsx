@@ -1,11 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo } from "solid-js";
+import { formatUiError } from "../lib/format-error.ts";
 import { showToast } from "../lib/toast.ts";
-import { SidebarDropdown } from "./app-sidebar-nav-menus.tsx";
-import { iconData, type IconName } from "./icon-data.ts";
+import { renderSidebarMenuAction, SidebarDropdown } from "./app-sidebar-dropdown.tsx";
+import { isIconName } from "./icon-data.ts";
 import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
 import type { SidebarMenus } from "./sidebar-menus.tsx";
-import { Icon } from "./solid/icon.tsx";
 import type { MenuItem } from "./solid/menu.tsx";
 
 export function renderSidebarPluginNavigationMenuForMenus(
@@ -20,27 +20,18 @@ export function renderSidebarPluginNavigationMenuForMenus(
   const trigger = menus.triggers.get("pluginNavigation");
   const actions = entry.value.actions ?? [];
   const items = createMemo<MenuItem[]>(() =>
-    (entry.value.actions ?? []).map((action) => ({
-      id: action.id,
-      label: action.label,
-      class: [
-        "sidebar-customize-menu__item",
-        { "session-menu__item--destructive": action.destructive },
-      ],
-      variant: action.destructive ? "danger" : undefined,
-      icon:
-        action.icon && Object.hasOwn(iconData, action.icon) ? (
-          <span class="nav-item__icon" aria-hidden="true">
-            <Icon
-              name={
-                // SAFETY: The preceding own-key guard admits only keys of iconData.
-                action.icon as IconName
-              }
-            />
-          </span>
-        ) : undefined,
-      content: <span class="sidebar-customize-menu__text">{action.label}</span>,
-    })),
+    (entry.value.actions ?? []).map((action) => {
+      const item = renderSidebarMenuAction(
+        action.id,
+        action.label,
+        isIconName(action.icon) ? action.icon : undefined,
+        { className: action.destructive ? "session-menu__item--destructive" : undefined },
+      );
+      if (action.destructive) {
+        item.variant = "danger";
+      }
+      return item;
+    }),
   );
   const select = async (id: string) => {
     if (menus.pluginNavigationMenuPosition !== position) {
@@ -56,7 +47,10 @@ export function renderSidebarPluginNavigationMenuForMenus(
     } catch (error) {
       if (!entry.signal.aborted) {
         host.sessionDataContext?.plugins.reportError(entry.pluginId, error);
-        showToast({ message: error instanceof Error ? error.message : String(error) });
+        showToast({
+          severity: "error",
+          message: formatUiError(error),
+        });
       }
     }
   };

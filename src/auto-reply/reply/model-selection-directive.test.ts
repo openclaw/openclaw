@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
 import { buildModelAliasIndex } from "../../agents/model-selection.js";
 import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
@@ -78,6 +79,27 @@ it.each(["custom/custom/model", "chosen", "cho"])("resolves configured model %s"
   }
 });
 
+it.each(["literal", "lit", "lab/literal"])(
+  "does not score the alias of a forbidden sibling for %s",
+  (raw) => {
+    const { result } = resolveDirective({
+      cfg: {
+        ...config({
+          models: { "lab/lab/vision": { alias: "literal" } },
+          modelPolicy: { allow: ["lab/vision"] },
+        }),
+        ...providerConfig("lab", {
+          api: "openai-responses",
+          models: [modelDefinition("vision"), modelDefinition("lab/vision")],
+        }),
+      },
+      raw,
+    });
+    expect(result.selection).toBeUndefined();
+    expect(result.error).toBeTruthy();
+  },
+);
+
 it.each([undefined, { allow: [] }, { allow: ["openai/*"] }])(
   "permits uncataloged model: %j",
   async (modelPolicy) => {
@@ -121,15 +143,4 @@ it("rejects a configured fallback that the explicit policy does not allow", () =
   expect(policy.allowedKeys.has("external/sensitive")).toBe(false);
   expect(result.selection).toBeUndefined();
   expect(result.error).toContain('Model "external/sensitive" is not allowed.');
-});
-
-it("points unmarked legacy defaults repair at modelPolicy.allow", () => {
-  const { result } = resolveDirective({
-    cfg: config({ models: { "openai/safe": {} } }),
-    raw: "external/sensitive",
-  });
-  expect(result.error).toContain(
-    'Add "external/sensitive" or its provider wildcard to agents.defaults.modelPolicy.allow.',
-  );
-  expect(result.error).not.toContain("to agents.defaults.models.");
 });

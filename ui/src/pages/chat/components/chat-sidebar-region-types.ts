@@ -1,9 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import type { IconName } from "../../../components/solid/icon.tsx";
-import type { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
 import type { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import type { AgentIdentity } from "../../../lib/identity-avatar-view.ts";
 import type { KeyboardShortcutCombo } from "../../../lib/keyboard-shortcut-contract.ts";
+import type { PresentationBinding } from "../../../lib/presentation.ts";
 import type { SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import type { MobileSheetScrollFades } from "../chat-mobile-scroll-fades.ts";
@@ -13,21 +13,21 @@ import type {
 } from "../chat-pane-embedded-types.ts";
 import type { LinkFaviconFetcher } from "../link-favicon-cache.ts";
 import type { SidebarDock, SidebarLayout, SidebarSlotId } from "../sidebar-layout.ts";
+import type { SidebarPanelHost } from "./chat-sidebar-panel-host.ts";
 
 export type SidebarPanelDefinition = {
   slot: SidebarSlotId;
   label: string;
   icon: IconName;
+  iconSvg?: string;
   shortcut?: KeyboardShortcutCombo;
   available: boolean;
   unavailableReason?: string;
+  prepare?: () => void;
   content: JSX.Element;
-  /** Explicit host for caller-owned panel content. */
   panelHost?: SidebarPanelHost;
   view?: SidebarPanelData;
-  loadState?: Parameters<typeof LazyViewError>[0] | null;
   loading: Parameters<typeof PanelLoadingSkeleton>[0];
-  headerActionView?: SidebarPanelDefinitionParams;
   headerLink?: { href: string; label: string };
   empty: {
     description: string;
@@ -36,7 +36,6 @@ export type SidebarPanelDefinition = {
 };
 
 export type SidebarRegionCallbacks = {
-  /** Launcher capability; omitted by hosts without provisional tabs. */
   newTab?: {
     open: (options?: { returnPanelId?: string }) => void;
     close: () => void;
@@ -44,18 +43,18 @@ export type SidebarRegionCallbacks = {
     finishCloseAll: () => boolean;
   };
   activatePanel: (panelId: string) => void;
-  /** Provided by hosts that can promote a side panel into the main region. */
   promotePanel?: (panelId: string) => void;
   togglePanelExpanded: (panelId?: string) => void;
   setDock: (dock: SidebarDock) => void;
   closeSlot: (slot: SidebarSlotId) => void;
   openSlot: (slot: SidebarSlotId) => void;
   reorderPanel: (panelId: string, targetPanelId: string, placement: "before" | "after") => void;
-  resizePanel: (columnId: string, size: number) => void;
+  resizePanel: (columnId: string, size: number, options?: { persist?: boolean }) => void;
   setOpen: (open: boolean) => void;
 };
 
 export type RegionProps = {
+  visualPresentation?: PresentationBinding;
   elements: {
     readonly shell: HTMLElement;
     readonly header: HTMLElement;
@@ -64,7 +63,6 @@ export type RegionProps = {
   } | null;
   mobileHost?: ChatMobileHost;
   onScrollPortRef?: SidebarPanelDefinitionParams["onScrollPortRef"];
-  /** Native shell presentation; absence preserves existing consumers until their cutover. */
   presentation?: "desktop" | "mobile";
   panelIdPrefix: string;
   conversationTab?: Pick<SidebarPanelDefinition, "label"> & {
@@ -76,16 +74,10 @@ export type RegionProps = {
   callbacks: SidebarRegionCallbacks | null;
   narrow: boolean;
   sideFocusLocked: boolean;
-  sideFocusManaged?: boolean;
   sideFocusOrigin?: () => HTMLElement | null;
   availableWidth: number;
+  onPanelReady?: () => void;
 };
-export type SidebarPanelHost = HTMLElement & {
-  readonly updateComplete?: Promise<unknown>;
-  handleToggleRequest?: (event: Event) => void;
-  activateTerminalHost?: () => void;
-};
-export type SidebarPanelHostRegistration = (element: SidebarPanelHost) => () => void;
 export type RegionMethods = {
   readMobileChromeHeight(): number;
   readPanelHost: (slot: SidebarSlotId) => SidebarPanelHost | null;
@@ -97,6 +89,8 @@ export type RegionMethods = {
 export type RegionElement = SolidBridgeElement<RegionProps, RegionMethods>;
 
 export type SidebarRegionParams = {
+  visualPresentation?: PresentationBinding;
+  onPanelReady?: RegionProps["onPanelReady"];
   onRegionElementRef?: (element: HTMLElement) => void | (() => void);
   onHeaderElementRef?: (element: HTMLElement) => void | (() => void);
   onRegionViewRef?: (
@@ -104,7 +98,6 @@ export type SidebarRegionParams = {
   ) => void | (() => void);
   presentationId: string;
   presentation?: "desktop" | "mobile";
-  /** The composition owner moves the header toggle into the outer desktop row. */
   externalPanelsToggle?: boolean;
   conversationTab?: RegionProps["conversationTab"];
   fetchFavicon?: LinkFaviconFetcher;
@@ -114,9 +107,7 @@ export type SidebarRegionParams = {
   narrow: boolean;
   mobileHost?: ChatMobileHost;
   mobileScrollFades?: MobileSheetScrollFades;
-  /** A narrow pane's presentation can differ from the saved layout. */
   sideFocusLocked?: boolean;
-  sideFocusManaged?: boolean;
   sideFocusOrigin?: () => HTMLElement | null;
   panelDefinitions?: SidebarPanelDefinition[];
   header?: JSX.Element;
@@ -127,5 +118,4 @@ export type SidebarRegionParams = {
 export type SidebarRegionViewProps = SidebarRegionParams & {
   panelIdPrefix: string;
   panelDefinitions: SidebarPanelDefinition[];
-  regionError: Parameters<typeof LazyViewError>[0] | null | undefined;
 };

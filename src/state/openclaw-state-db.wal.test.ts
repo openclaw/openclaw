@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
@@ -150,6 +151,49 @@ function observeCheckpoints(pathname: string) {
   };
 }
 
+function holdPeriodicMaintenance() {
+  const entered = createDeferred();
+  const released = createDeferred();
+  const cancelled = createDeferred();
+  let running: Promise<walAdmission.SqliteWalPeriodicResult | undefined> | undefined;
+  let settled = false;
+  const register = walAdmission.registerSqliteWalWorkerMaintenance;
+  const registration = vi
+    .spyOn(walAdmission, "registerSqliteWalWorkerMaintenance")
+    .mockImplementation((database, execute, cancel) =>
+      register(
+        database,
+        (request) => {
+          running = released.promise
+            .then(() => execute(request))
+            .then((result) => {
+              settled = true;
+              return result;
+            });
+          entered.resolve();
+          return running;
+        },
+        () => {
+          const closing = cancel?.();
+          cancelled.resolve();
+          return closing;
+        },
+      ),
+    );
+  return {
+    entered: entered.promise,
+    cancelled: cancelled.promise,
+    release: released.resolve,
+    restore: () => registration.mockRestore(),
+    get running() {
+      return running;
+    },
+    get settled() {
+      return settled;
+    },
+  };
+}
+
 async function expectPeriodicCheckpoint(
   database: ReturnType<typeof openOpenClawStateDatabase>,
   periodic: () => unknown,
@@ -271,6 +315,15 @@ it("keeps periodic WAL off-host across native contention", async ({ signal }) =>
   const writer = new DatabaseSync(database.path);
   const { observations, wait, stop } = observeCheckpoints(database.path);
   const sql = observeHostSql(database.db);
+  const stat = fs.statSync;
+  const hostIdentityReads: string[] = [];
+  const inspection = vi.spyOn(fs, "statSync").mockImplementation((pathname, options) => {
+    if (String(pathname) === database.path) {
+      hostIdentityReads.push(String(pathname));
+    }
+    return stat(pathname, options);
+  });
+  syncBuiltinESMExports();
   let periodicWork: Promise<unknown> | undefined;
   try {
     writer.exec("BEGIN IMMEDIATE");
@@ -283,8 +336,11 @@ it("keeps periodic WAL off-host across native contention", async ({ signal }) =>
     expect(writer.isTransaction).toBe(true);
     expect(observations.every((state) => state === "complete" || state === "blocked")).toBe(true);
     sql.assertIdle();
+    expect(hostIdentityReads).toEqual([]);
     expect(readRow(writer, statsTableQuery)).toBeUndefined();
   } finally {
+    inspection.mockRestore();
+    syncBuiltinESMExports();
     stop();
     if (writer.isTransaction) {
       writer.exec("ROLLBACK");
@@ -334,7 +390,6 @@ it("refreshes planner stats without changing snapshots or indexes", async () => 
     grant();
   });
   const nativePost = admission.port.postMessage.bind(admission.port);
-  // The real backend runs on this thread so service the grant before its synchronous wait.
   const dispatch = vi
     .spyOn(admission.port, "postMessage")
     .mockImplementation((message, transfers) => {
@@ -347,7 +402,6 @@ it("refreshes planner stats without changing snapshots or indexes", async () => 
         backend.execute({ type: "database.walMaintenance", input }),
       ),
     );
-  // Preserve real scheduler continuation and native command execution while exposing SQL counts.
   walAdmission.registerSqliteWalWorkerMaintenance(
     requireNativeSqliteDatabase(database.db),
     async (request) => z.object({ reclaimedPages: z.number() }).parse(execute(request)),
@@ -391,7 +445,6 @@ it("refreshes planner stats without changing snapshots or indexes", async () => 
     );
     await periodic();
     expect(plannerPasses()).toBe(2);
-    // Missing statistics force real maintenance work before the refused commit.
     database.db.exec(`
       DELETE FROM sqlite_stat1 WHERE idx='idx_audit_events_run_sequence';
       ANALYZE sqlite_schema;
@@ -409,7 +462,7 @@ it("refreshes planner stats without changing snapshots or indexes", async () => 
   } finally {
     statements.mockRestore();
     dispatch.mockRestore();
-    admission.finish();
+    await admission.finish();
     if (reader.isTransaction) {
       reader.exec("ROLLBACK");
     }
@@ -421,28 +474,13 @@ it("refreshes planner stats without changing snapshots or indexes", async () => 
 it("joins private timer cancellation after publisher failure", async () => {
   const pathname = makeDatabasePath("private-owner");
   const { maintenance, close } = ownedMaintenance(pathname);
-  let periodicMaintenance: Promise<walAdmission.SqliteWalPeriodicResult | undefined> | undefined;
   let scheduledWork: Promise<unknown> | undefined;
-  let periodicSettled = false;
-  const register = walAdmission.registerSqliteWalWorkerMaintenance;
-  const registration = vi
-    .spyOn(walAdmission, "registerSqliteWalWorkerMaintenance")
-    .mockImplementation((database, execute, cancel) =>
-      register(
-        database,
-        (request) =>
-          (periodicMaintenance = execute(request).then((result) => {
-            periodicSettled = true;
-            return result;
-          })),
-        cancel,
-      ),
-    );
+  const held = holdPeriodicMaintenance();
   let database: ReturnType<typeof openOpenClawStateDatabase> | undefined;
   const failure = new Error("publisher failed after durable bind");
   try {
     const publish = () =>
-      maintenance.run(() => {
+      maintenance.run(async () => {
         const opened = openWithPeriodicMaintenance(pathname);
         database = opened.database;
         runOpenClawStateWriteTransaction(
@@ -455,21 +493,26 @@ it("joins private timer cancellation after publisher failure", async () => {
         );
         const sql = observeHostSql(database.db);
         scheduledWork = Promise.resolve(opened.periodic());
+        await held.entered;
         sql.assertIdle();
 
         throw failure;
       });
 
-    expect(publish).toThrow(failure);
+    await expect(publish()).rejects.toBe(failure);
 
-    await maintenance.close();
+    const closing = maintenance.close();
+    await held.cancelled;
+    held.release();
+    await closing;
+    expect(held.settled).toBe(true);
     await scheduledWork;
-    expect(periodicMaintenance).toBeDefined();
-    expect(periodicSettled).toBe(true);
-    await expect(periodicMaintenance).resolves.toBeUndefined();
+    expect(held.running).toBeDefined();
+    await expect(held.running).resolves.toBeUndefined();
     expect(database?.db.isOpen).toBe(false);
   } finally {
-    registration.mockRestore();
+    held.release();
+    held.restore();
     await close(scheduledWork);
   }
   const reopened = openOpenClawStateDatabase({ path: pathname });
@@ -584,7 +627,6 @@ it("does not borrow a timer caller's maintenance authority", async ({ signal }) 
   });
 });
 
-// Windows cannot rename a directory while SQLite retains its native files.
 it.runIf(process.platform !== "win32")(
   "refuses physical replacement after periodic admission yields",
   async ({ signal }) => {
@@ -616,16 +658,13 @@ it.runIf(process.platform !== "win32")(
       await periodicWork;
       expect(database.walMaintenance.health).toMatchObject({
         state: "error",
-        error: expect.stringContaining(
-          "SQLite database file identity changed before existing-only open",
-        ),
+        error: "SQLite Worker path no longer matches its borrowed native owner",
       });
       expect(observations).toEqual(["error"]);
       expect(sqliteBytes(database.path)).toEqual(replacementBytes);
     } finally {
       await periodicWork;
       stop();
-      // Restore each SQLite file family before closing the old native connection.
       if (replacementInstalled) {
         fs.renameSync(originalDirectory, replacementDirectory);
       }
@@ -638,6 +677,7 @@ it.runIf(process.platform !== "win32")(
 );
 
 it("cancels queued WAL work without replay on synchronous close", async () => {
+  const held = holdPeriodicMaintenance();
   const { database, periodic } = openWithPeriodicMaintenance(makeDatabasePath("close"));
   seedEvent(database.db, "maintenance-close");
   const { observations, stop } = observeCheckpoints(database.path);
@@ -645,14 +685,16 @@ it("cancels queued WAL work without replay on synchronous close", async () => {
   const periodicWork: Promise<unknown>[] = [];
   try {
     periodicWork.push(Promise.resolve(periodic()));
-    periodicWork.push(Promise.resolve(periodic()));
+    await held.entered;
     expect(observations).toEqual([]);
     const closed = closeOpenClawStateDatabaseByPath(database.path);
     expect(closed).toBe(true);
     expect(database.db.isOpen).toBe(false);
     expect(observations).toEqual([]);
     periodicWork.push(Promise.resolve(periodic()));
+    held.release();
     await Promise.all(periodicWork);
+    await expect(held.running).resolves.toBeUndefined();
     expect(observations).toEqual([]);
     sql.assertIdle();
     const reopened = openOpenClawStateDatabase({ path: database.path });
@@ -662,6 +704,8 @@ it("cancels queued WAL work without replay on synchronous close", async () => {
         .all("maintenance-close"),
     ).toEqual([{ event_key: "preserved" }]);
   } finally {
+    held.release();
+    held.restore();
     stop();
     try {
       await closeOpenClawStateDatabaseByPathAsync(database.path);
@@ -696,14 +740,11 @@ it("flushes worker writes before host close without host SQL", async () => {
 
 it("joins worker retirement before granting raw sole custody", async () => {
   const { database } = await pluginStore("worker-retirement", "value");
-  // Every open WAL connection keeps a shared file lock, so only a sole
-  // connection can take this exclusive lock.
   const claimSoleCustody = () => {
     using raw = new DatabaseSync(database.path);
     raw.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
   };
 
-  // The synchronous close only starts retirement of the worker's connection.
   closeOpenClawStateDatabaseForTest();
   expect(claimSoleCustody).toThrow(/database is locked/);
 

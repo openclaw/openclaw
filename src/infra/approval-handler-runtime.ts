@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { canChannelEnforcePluginReviewerPolicy } from "./approval-channel-policy-support.js";
+import { getGatewayNativeApprovalRuntime } from "./approval-gateway-runtime-context.js";
 import {
   CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY,
   createLazyChannelApprovalNativeRuntimeAdapter,
@@ -131,7 +132,6 @@ export function createChannelApprovalNativeRuntimeAdapter<
   };
 }
 
-/** Adapts a strongly typed channel native approval spec into the erased runtime contract. */
 export function createChannelApprovalNativeRuntimeAdapterAsync<
   TPendingPayload,
   TPreparedTarget,
@@ -279,9 +279,6 @@ type ChannelApprovalHandlerLifecycleSpec<
   onStopped?: () => Promise<void> | void;
 };
 
-/**
- * Adapter contract used by core to run a channel's native approval delivery lifecycle.
- */
 export type ChannelApprovalHandlerAdapter<
   TPendingEntry,
   TPreparedTarget,
@@ -327,12 +324,12 @@ type ChannelApprovalHandlerAdapterAsync<
     "isConfigured" | "shouldHandle" | "nativeAdapter"
   > & {
     nativeAdapter?: ChannelApprovalNativeAdapter | ChannelApprovalNativeAdapterAsync | null;
+    getRequestConfig?: (request: ApprovalRequest) => OpenClawConfig;
     isConfigured: () => boolean | Promise<boolean>;
     shouldHandle: (request: TRequest) => boolean | Promise<boolean>;
   };
 };
 
-/** Creates a channel approval handler with synchronous availability callbacks. */
 export function createChannelApprovalHandler<
   TPendingEntry,
   TPreparedTarget,
@@ -351,7 +348,6 @@ export function createChannelApprovalHandler<
   return createChannelApprovalHandlerAsync(adapter);
 }
 
-/** Creates the shared approval handler runtime from channel-specific content and transport hooks. */
 function createChannelApprovalHandlerAsync<
   TPendingEntry,
   TPreparedTarget,
@@ -377,6 +373,7 @@ function createChannelApprovalHandlerAsync<
     label: adapter.runtime.label,
     clientDisplayName: adapter.runtime.clientDisplayName,
     cfg: adapter.runtime.cfg,
+    getRequestConfig: adapter.runtime.getRequestConfig,
     gatewayUrl: adapter.runtime.gatewayUrl,
     eventKinds: adapter.runtime.eventKinds,
     channel: adapter.runtime.channel,
@@ -401,7 +398,6 @@ function createChannelApprovalHandlerAsync<
   });
 }
 
-/** Builds a shared approval handler from a plugin approval capability, or null when unsupported. */
 export async function createChannelApprovalHandlerFromCapability(params: {
   capability?: Pick<
     ChannelApprovalCapability,
@@ -432,17 +428,32 @@ export async function createChannelApprovalHandlerFromCapability(params: {
     const normalizedRequest = normalizeApprovalRequest(request);
     return nativeRuntime.resolveApprovalKind?.(normalizedRequest) ?? normalizedRequest.approvalKind;
   };
-  const baseContext: ChannelApprovalCapabilityHandlerContext = {
-    cfg: params.cfg,
+  const gatewayRuntime = getGatewayNativeApprovalRuntime();
+  const createContext = (): ChannelApprovalCapabilityHandlerContext => ({
+    cfg: gatewayRuntime ? gatewayRuntime.getRuntimeConfig() : params.cfg,
     accountId: params.accountId,
     gatewayUrl: params.gatewayUrl,
     context: params.context,
+  });
+  const requestContexts = new WeakMap<
+    ApprovalRequest["request"],
+    ChannelApprovalCapabilityHandlerContext
+  >();
+  const getRequestContext = (request: ApprovalRequest) => {
+    let context = requestContexts.get(request.request);
+    if (!context) {
+      context = createContext();
+      requestContexts.set(request.request, context);
+    }
+    return context;
   };
-  const pendingContext = <T extends { pendingContent: WrappedPendingContent }>({
+  const pendingContext = <
+    T extends { request: ApprovalRequest; pendingContent: WrappedPendingContent },
+  >({
     pendingContent,
     ...context
   }: T) => ({
-    ...baseContext,
+    ...getRequestContext(context.request),
     ...context,
     view: pendingContent.view,
     pendingPayload: pendingContent.payload,
@@ -452,6 +463,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
     entries: WrappedPendingEntry[],
     outcome: { phase: "resolved"; resolved: ApprovalResolved } | { phase: "expired" },
   ): Promise<void> => {
+    const context = getRequestContext(request);
     const active = activeEntries.get(request.id)?.entries ?? entries;
     activeEntries.delete(request.id);
     const approvalKind = resolveApprovalKind(request);
@@ -462,7 +474,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
       const view = buildResolvedApprovalView(request, outcome.resolved);
       buildResult = (entry) =>
         nativeRuntime.presentation.buildResolvedResult({
-          ...baseContext,
+          ...context,
           request,
           resolved: outcome.resolved,
           view,
@@ -472,18 +484,18 @@ export async function createChannelApprovalHandlerFromCapability(params: {
       const view = buildExpiredApprovalView(request);
       buildResult = (entry) =>
         nativeRuntime.presentation.buildExpiredResult({
-          ...baseContext,
+          ...context,
           request,
           view,
           entry,
         });
     }
-    for (const wrapped of active) {
+    for (const [index, wrapped] of active.entries()) {
       try {
-        const entryContext = { ...baseContext, entry: wrapped.entry, phase: outcome.phase };
+        const entryContext = { ...context, entry: wrapped.entry, phase: outcome.phase };
         if (wrapped.binding !== undefined) {
           await nativeRuntime.interactions?.unbindPending?.({
-            ...baseContext,
+            ...context,
             entry: wrapped.entry,
             binding: wrapped.binding,
             request,
@@ -498,6 +510,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
               request,
               approvalKind,
               payload: result.payload,
+              remainingEntries: active.slice(index + 1).map((pending) => pending.entry),
             });
             break;
           case "delete":
@@ -517,7 +530,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
       }
     }
     nativeRuntime.observe?.onFinalized?.({
-      ...baseContext,
+      ...context,
       request,
       approvalKind,
       phase: outcome.phase,
@@ -530,6 +543,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
       channel: params.channel,
       channelLabel: params.channelLabel,
       cfg: params.cfg,
+      getRequestConfig: (request) => getRequestContext(request).cfg,
       accountId: params.accountId,
       gatewayUrl: params.gatewayUrl,
       eventKinds: nativeRuntime.eventKinds,
@@ -537,17 +551,18 @@ export async function createChannelApprovalHandlerFromCapability(params: {
       ...(nativeRuntime.resolveApprovalKind
         ? { resolveApprovalKind: nativeRuntime.resolveApprovalKind }
         : {}),
-      isConfigured: () => nativeRuntime.availability.isConfigured(baseContext),
+      isConfigured: () => nativeRuntime.availability.isConfigured(createContext()),
       shouldHandle: (request) => {
         const approvalKind = resolveApprovalKind(request);
+        const context = getRequestContext(request);
         if (
           approvalKind === "plugin" &&
-          !canChannelEnforcePluginReviewerPolicy(params.cfg, params.channel, params.capability)
+          !canChannelEnforcePluginReviewerPolicy(context.cfg, params.channel, params.capability)
         ) {
           return false;
         }
         return nativeRuntime.availability.shouldHandle({
-          ...baseContext,
+          ...context,
           request,
           approvalKind,
         });
@@ -560,7 +575,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
         return {
           view,
           payload: await nativeRuntime.presentation.buildPendingPayload({
-            ...baseContext,
+            ...getRequestContext(request),
             request,
             approvalKind,
             nowMs,
@@ -578,9 +593,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
         if (!entry) {
           return null;
         }
-        const entryContext = { ...baseContext, entry, request, approvalKind };
-        // Stop may race delivery or binding. Never bind after stop, and clean up
-        // unbound delivery effects through cancelDelivered rather than unbindPending.
+        const entryContext = { ...getRequestContext(request), entry, request, approvalKind };
         const binding = stopped
           ? undefined
           : await nativeRuntime.interactions?.bindPending?.({
@@ -641,7 +654,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
             }
             try {
               await nativeRuntime.interactions.unbindPending({
-                ...baseContext,
+                ...getRequestContext(activeRequest.request),
                 entry: wrapped.entry,
                 binding: wrapped.binding,
                 request: activeRequest.request,

@@ -1,0 +1,86 @@
+import { expect, it, vi } from "vitest";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
+import "../../test-utils/prepare-compiled-subprocesses.js";
+
+it.for(["visible", "native"] as const)(
+  "keeps spawn runtimes cold and honors cancellation during the shared %s import",
+  async (stage, { signal }) => {
+    vi.resetModules();
+    const gate = createEnteredGate();
+    let suspend = false;
+    const spawn = vi
+      .fn<typeof import("../subagents/spawn/subagent-spawn.js").spawnSubagentDirect>()
+      .mockResolvedValue({
+        status: "accepted",
+        context: "isolated",
+        childSessionKey: "agent:main:subagent:live",
+        runId: "run-live",
+      });
+    const visible = vi
+      .fn<typeof import("./sessions-spawn-visible.js").maybeSpawnVisibleSession>()
+      .mockResolvedValue(undefined);
+    const loadNative = vi.fn(async () => {
+      if (suspend && stage === "native") {
+        await gate.hold();
+      }
+      return {
+        ...(await import("../subagents/spawn/subagent-spawn.types.js")),
+        spawnSubagentDirect: spawn,
+      };
+    });
+    const loadVisible = vi.fn(async () => {
+      if (suspend && stage === "visible") {
+        await gate.hold();
+      }
+      return { maybeSpawnVisibleSession: visible };
+    });
+    // mock-isolation: Observe import admission without creating child sessions.
+    vi.doMock("../subagents/spawn/subagent-spawn.js", loadNative);
+    // mock-isolation: Keep visible-session effects outside the import-lifecycle fixture.
+    vi.doMock("./sessions-spawn-visible.js", loadVisible);
+    let settlement: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    let clearConfig: (() => void) | undefined;
+    try {
+      const config = await import("../../config/runtime-snapshot.js");
+      clearConfig = config.clearRuntimeConfigSnapshot;
+      config.setRuntimeConfigSnapshot({});
+      const { createSessionsSpawnTool } = await import("./sessions-spawn-tool.js");
+      const tool = createSessionsSpawnTool({
+        config: { tools: { swarm: false } },
+        agentSessionKey: "agent:main:main",
+      });
+      expect(tool.parameters).toMatchObject({ properties: { task: { type: "string" } } });
+      expect(loadNative).not.toHaveBeenCalled();
+      expect(loadVisible).not.toHaveBeenCalled();
+
+      suspend = true;
+      const controller = new AbortController();
+      const cancellation = new Error("spawn invocation cancelled");
+      settlement = Promise.allSettled([
+        tool.execute("aborted", { task: "cancelled child" }, controller.signal),
+        tool.execute("live", { task: "live child" }),
+      ]);
+      await gate.waitForEntry(settlement, "spawn import was not reached", signal);
+      controller.abort(cancellation);
+      gate.release();
+      const [aborted, live] = await withinTest(settlement, signal);
+      expect(aborted).toEqual({ status: "rejected", reason: cancellation });
+      expect(live).toMatchObject({
+        status: "fulfilled",
+        value: { details: { status: "accepted", runId: "run-live" } },
+      });
+      expect(visible).toHaveBeenCalledTimes(stage === "visible" ? 1 : 2);
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(loadNative).toHaveBeenCalledOnce();
+      expect(loadVisible).toHaveBeenCalledOnce();
+    } finally {
+      gate.release();
+      await settlement;
+      clearConfig?.();
+      vi.doUnmock("../subagents/spawn/subagent-spawn.js");
+      vi.doUnmock("./sessions-spawn-visible.js");
+      vi.resetModules();
+    }
+  },
+);

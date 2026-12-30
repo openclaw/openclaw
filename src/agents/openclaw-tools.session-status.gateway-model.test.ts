@@ -1,11 +1,9 @@
-// Keep cold handler imports outside the in-process request deadline.
 import "../gateway/server-methods/sessions-mutations.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import * as configRuntime from "../config/config.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createRequestGatewayMethodRegistry } from "../gateway/server-methods.js";
 import { flushPendingSessionsChangedEvents } from "../gateway/server-methods/session-change-event.js";
@@ -35,7 +33,8 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { registerAgentHarness } from "./harness/registry.js";
 import type { AgentHarness } from "./harness/types.js";
-import type { ModelCatalogEntry } from "./model-catalog.js";
+import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as preparedCatalog from "./prepared-model-catalog.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { createSessionStatusTool } from "./tools/session-status-tool.js";
@@ -97,23 +96,11 @@ function modelConfig(policy = false): OpenClawConfig {
         sandbox: { mode: "off", sessionToolsVisibility: "all" },
       },
     },
-    models: {
-      providers: {
-        fixture: {
-          api: "openai-completions",
-          baseUrl: "https://fixture.invalid/v1",
-          agentRuntime: { id: "openclaw" },
-          models: entries.map<ModelDefinitionConfig>((entry) => ({
-            id: entry.id,
-            name: entry.name,
-            reasoning: false,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            maxTokens: 1024,
-          })),
-        },
-      },
-    },
+    ...configFor("fixture", "https://fixture.invalid/v1", {
+      api: "openai-completions",
+      agentRuntime: { id: "openclaw" },
+      models: entries.map(({ id }) => modelDefinition(id, { reasoning: false, maxTokens: 1024 })),
+    }),
   };
 }
 
@@ -377,7 +364,6 @@ it("routes status model changes through the original operator policy and preserv
   };
   configRuntime.setRuntimeConfigSnapshot(cfg);
   vi.mocked(preparedCatalog.loadPublishedPreparedModelCatalog).mockResolvedValue(policyCatalog);
-  // Operator policy uses real preparation; native-runtime cases inject availability failures.
   const actualRuntime = await vi.importActual<typeof import("./model-runtime-choice.js")>(
     "./model-runtime-choice.js",
   );
@@ -393,7 +379,6 @@ it("routes status model changes through the original operator policy and preserv
       createdActor: { type: "human", source: "profile", id: limited.id },
       providerOverride: "fixture",
       modelOverride: "blocked",
-      agentRuntimeOverride: "openclaw",
     },
   });
   await withPluginRuntimeGatewayRequestScope(target.gatewayScope, async () => {

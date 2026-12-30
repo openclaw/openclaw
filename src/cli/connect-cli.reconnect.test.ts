@@ -1,5 +1,3 @@
-// Real CLI, node-host auth, native credential storage, and WebSocket client.
-// Only command capabilities and the remote Gateway protocol peer are fixtures.
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
@@ -7,10 +5,16 @@ import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import type { RequestFrame } from "../../packages/gateway-protocol/src/index.js";
+import {
+  closeMinimalGatewayServer,
+  sendMinimalGatewayConnectChallenge,
+  sendMinimalGatewayResponse,
+} from "../gateway/minimal-gateway.test-helpers.js";
 import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { configureNodeHost, loadNodeHostConfig } from "../node-host/config.js";
-import { encodePairingSetupCode } from "../pairing/setup-code.js";
+import { encodePairingSetupCode } from "../pairing/setup-code-payload.js";
+import { restoreAndClearMocks } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { registerConnectCli } from "./connect-cli.js";
@@ -40,10 +44,7 @@ vi.mock("../node-host/runtime.js", () => ({
   }),
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-});
+afterEach(restoreAndClearMocks);
 
 async function runConnect(args: string[]) {
   const program = new Command();
@@ -66,8 +67,6 @@ describe("connect setup-code replay", () => {
           connected.resolve();
         }
       });
-      // Ignore earlier import-time listeners: the foreground runner registers its
-      // shutdown handler last, before opening the connection.
       const stop = () => on.mock.calls.findLast(([event]) => event === "SIGTERM")?.[1]?.("SIGTERM");
       const frames: RequestFrame[] = [];
       try {
@@ -81,7 +80,6 @@ describe("connect setup-code replay", () => {
           token: "synthetic-paired-node-token",
           scopes: [],
         });
-        // Ambient auth must not turn an expired ticket into shared-credential enrollment.
         process.env.OPENCLAW_GATEWAY_TOKEN = "synthetic-unrelated-gateway-token";
         const code = encodePairingSetupCode({
           url: `ws://127.0.0.1:${claim.port}`,
@@ -91,31 +89,21 @@ describe("connect setup-code replay", () => {
         const targetFile = state.path("setup-code");
         await fs.writeFile(targetFile, code, { mode: 0o600 });
         server.on("connection", (socket) => {
-          socket.send(
-            JSON.stringify({
-              type: "event",
-              event: "connect.challenge",
-              payload: { nonce: "synthetic-challenge", ts: Date.now() },
-            }),
-          );
+          sendMinimalGatewayConnectChallenge(socket, "synthetic-challenge");
           socket.on("message", (data) => {
             const frame = JSON.parse(rawDataToString(data)) as RequestFrame;
             frames.push(frame);
-            socket.send(
-              JSON.stringify({
-                type: "res",
-                id: frame.id,
-                ok: true,
-                payload:
-                  frame.method === "connect"
-                    ? {
-                        type: "hello-ok",
-                        protocol: 4,
-                        features: { methods: [], events: [] },
-                        policy: { tickIntervalMs: 30_000 },
-                      }
-                    : {},
-              }),
+            sendMinimalGatewayResponse(
+              socket,
+              frame.id,
+              frame.method === "connect"
+                ? {
+                    type: "hello-ok",
+                    protocol: 4,
+                    features: { methods: [], events: [] },
+                    policy: { tickIntervalMs: 30_000 },
+                  }
+                : {},
             );
           });
         });
@@ -145,12 +133,7 @@ describe("connect setup-code replay", () => {
         stop();
         await running;
         fixture.connected.mockReset();
-        for (const socket of server.clients) {
-          socket.terminate();
-        }
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-        });
+        await closeMinimalGatewayServer(server);
         await claim.release();
         process.exitCode = previousExitCode;
       }
@@ -188,7 +171,9 @@ describe("connect setup-code replay", () => {
           ...args,
         ]);
 
-        expect(fixture.runtime.error).toHaveBeenCalledWith("Pairing setup code has expired.");
+        expect(fixture.runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("Reason: Pairing setup code has expired."),
+        );
         expect(fixture.runtime.exit).toHaveBeenCalledWith(1);
         expect(fixture.connected).not.toHaveBeenCalled();
         expect(await loadNodeHostConfig()).toEqual(saved);

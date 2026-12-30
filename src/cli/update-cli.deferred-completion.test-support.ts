@@ -1,13 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createDirectorySync, createFileSync } from "@openclaw/fs-safe/advanced";
 import { afterEach, beforeEach, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { TempHomeEnv } from "../test-utils/temp-home.js";
 import { createCliRuntimeCapture } from "./test-runtime-capture.js";
-import { createUpdateFixtureAssertions } from "./update-cli-shared-fixture.test-support.js";
+import {
+  createUpdateFixtureAssertions,
+  withPostCoreUpdateFixtureRun,
+} from "./update-cli-shared-fixture.test-support.js";
 
 export const readPackageVersion = vi.fn();
 export const syncPluginsForUpdateChannel = vi.fn();
@@ -18,7 +20,6 @@ const spawn = vi.fn();
 export const observeUpdateGatewayReadiness =
   vi.fn<typeof import("./update-cli/update-command-readiness.js").observeUpdateGatewayReadiness>();
 const { defaultRuntime: runtimeCapture, resetRuntimeCapture } = createCliRuntimeCapture();
-const sqliteHostPlatform = process.platform;
 const sourceRuntimeCompletion = vi.hoisted(() =>
   vi.fn<typeof import("./update-cli/update-command-runtime.js").completeSourceUpdateRuntime>(),
 );
@@ -52,10 +53,10 @@ vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: runtimeCapture,
 }));
-vi.mock("../infra/update-runner-git.js", () => ({
-  updateGitCheckout: vi.fn(),
+// mock-isolation: the real runner builds Git worktrees; this suite owns deferred completion only.
+vi.mock("../infra/update-runner-git-release.js", () => ({
+  updateGitRelease: vi.fn(),
 }));
-// Runtime publication has its own fixture; this suite owns deferred completion and config writes.
 vi.mock("./update-cli/update-command-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-cli/update-command-runtime.js")>()),
   completeSourceUpdateRuntime: sourceRuntimeCompletion,
@@ -95,8 +96,7 @@ vi.mock("../daemon/gateway-entrypoint.js", async (importOriginal) => {
 
 vi.mock("./update-cli/update-command-readiness.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-cli/update-command-readiness.js")>()),
-  observeUpdateGatewayReadiness: (...args: Parameters<typeof observeUpdateGatewayReadiness>) =>
-    observeUpdateGatewayReadiness(...args),
+  observeUpdateGatewayReadiness,
 }));
 
 vi.mock("./update-cli/update-command-post-plugin-readiness.js", async (importOriginal) => {
@@ -111,20 +111,13 @@ vi.mock("./update-cli/update-command-post-plugin-readiness.js", async (importOri
   };
 });
 
-vi.mock("../utils.js", async (importOriginal) => {
-  const [actual, { isRecord: isRecordGuard }] = await Promise.all([
-    importOriginal<typeof import("../utils.js")>(),
-    import("@openclaw/normalization-core/record-coerce"),
-  ]);
-  return {
-    ...actual,
-    displayString: (input: string) => input,
-    isRecord: isRecordGuard,
-    pathExists: (...args: unknown[]) => pathExists(...args),
-    resolveConfigDir: () => "/tmp/openclaw-config",
-    sleep: vi.fn(async () => undefined),
-  };
-});
+vi.mock("../utils.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils.js")>()),
+  displayString: (input: string) => input,
+  pathExists,
+  resolveConfigDir: () => "/tmp/openclaw-config",
+  sleep: vi.fn(async () => undefined),
+}));
 
 vi.mock("../plugins/official-external-install-records.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/official-external-install-records.js")>()),
@@ -132,14 +125,11 @@ vi.mock("../plugins/official-external-install-records.js", async (importOriginal
   resolveTrustedSourceLinkedOfficialNpmInstall: vi.fn(() => undefined),
 }));
 
-vi.mock("../plugins/update.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/update.js")>();
-  return {
-    ...actual,
-    syncPluginsForUpdateChannel: (...args: unknown[]) => syncPluginsForUpdateChannel(...args),
-    updateNpmInstalledPlugins: (...args: unknown[]) => updateNpmInstalledPlugins(...args),
-  };
-});
+vi.mock("../plugins/update.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/update.js")>()),
+  syncPluginsForUpdateChannel,
+  updateNpmInstalledPlugins,
+}));
 
 // mock-isolation: Deferred completion supplies convergence facts without running Doctor or plugin installs.
 vi.mock("../commands/doctor/shared/post-core-plugin-convergence.js", () => ({
@@ -160,12 +150,8 @@ const {
   stableWhatsAppConfig,
 } = await import("./update-cli/update-cli-config.test-support.js");
 const { writeJsonFixture } = await import("./update-cli/update-cli-package.test-support.js");
-const nodeSqlite = await import("../infra/node-sqlite.js");
-const windowsPrivateDirectory = await import("../infra/windows-private-directory.js");
 const { createTempHomeEnv } = await import("../test-utils/temp-home.js");
-const existingHostUri = nodeSqlite.resolveExistingSqliteFileUri;
-const immutableHostUri = nodeSqlite.resolveImmutableSqliteFileUri;
-export const { updateGitCheckout } = await import("../infra/update-runner-git.js");
+export const { updateGitRelease } = await import("../infra/update-runner-git-release.js");
 const { runExec, runCommandWithTimeout } = await import("../process/exec.js");
 export { runExec };
 export const { defaultRuntime, ExitError } = await import("../runtime.js");
@@ -175,7 +161,7 @@ export const { resolveGatewayInstallEntrypoint } = await import("../daemon/gatew
 export const { updateFinalizeCommand } = await import("./update-cli/update-command-finalize.js");
 const { updateCommand } = await import("./update-cli/update-command.js");
 const { closeOpenClawStateDatabaseForTest } = await import("../state/openclaw-state-db.js");
-const shared = await import("./update-cli/shared.js");
+const packageJson = await import("../infra/package-json.js");
 const postCorePluginConvergence =
   await import("../commands/doctor/shared/post-core-plugin-convergence.js");
 export const runPostCorePluginConvergenceSpy = vi.spyOn(
@@ -186,9 +172,7 @@ export const runPostCorePluginConvergenceSpy = vi.spyOn(
 export function installDeferredCompletionFixture() {
   const dirs = useAutoCleanupTempDirTracker(afterEach);
   let tempHome: TempHomeEnv | undefined;
-  let fixtureRoot = "";
-  let fixtureCount = 0;
-  const createCaseDir = (prefix: string) => path.join(fixtureRoot, `${prefix}-${fixtureCount++}`);
+  const createCaseDir = (prefix: string) => dirs.make(`${prefix}-`);
   const FRESH_POST_UPDATE_ENTRYPOINT = "/tmp/openclaw-updated-entry.mjs";
   const baseConfig: OpenClawConfig = {};
   const baseSnapshot = createUpdateCliBaseSnapshot(baseConfig);
@@ -232,14 +216,13 @@ export function installDeferredCompletionFixture() {
         OPENCLAW_COMPATIBILITY_HOST_VERSION: process.env.OPENCLAW_COMPATIBILITY_HOST_VERSION,
         ...env,
       },
-      () => updateCommand(options),
+      () => withPostCoreUpdateFixtureRun(() => updateCommand(options)),
     );
   const runPostCoreUpdate = (env: NodeJS.ProcessEnv = {}) =>
     runPostCoreCommand({ yes: true, restart: false }, env);
 
   beforeEach(async () => {
     tempHome = await createTempHomeEnv("openclaw-deferred-completion-");
-    fixtureRoot = dirs.make("openclaw-deferred-completion-fixtures-");
     vi.resetAllMocks();
     sourceRuntimeCompletion.mockResolvedValue({ changed: false });
     resetRuntimeCapture();
@@ -252,11 +235,10 @@ export function installDeferredCompletionFixture() {
     ]) {
       vi.stubEnv(key, undefined);
     }
-    vi.spyOn(shared, "readPackageVersion").mockImplementation(readPackageVersion);
+    vi.spyOn(packageJson, "readPackageVersion").mockImplementation(readPackageVersion);
     readPackageVersion.mockResolvedValue("1.0.0");
     vi.mocked(defaultRuntime.exit).mockImplementation(() => {});
     vi.mocked(readConfigFileSnapshot).mockResolvedValue(baseSnapshot);
-    // Finalization failure observes the fixture's absent Gateway without contacting the host.
     observeUpdateGatewayReadiness.mockImplementation(async ({ gatewayPort, assertCurrent }) => {
       assertCurrent?.();
       return {
@@ -277,7 +259,6 @@ export function installDeferredCompletionFixture() {
     mockNoopPostUpdatePluginConvergence();
     const entrypoint = path.join(process.cwd(), "dist", "index.js");
     pathExists.mockImplementation(async (candidate: string) => candidate === entrypoint);
-    // Child completion may invoke only Doctor and config validation.
     vi.mocked(runExec).mockImplementation(async (file, args) => {
       if (file === process.execPath && (args[1] === "doctor" || args[1] === "config")) {
         return { stdout: "", stderr: "" };
@@ -287,28 +268,10 @@ export function installDeferredCompletionFixture() {
     vi.mocked(runCommandWithTimeout).mockRejectedValue(
       new Error("Completion must not run a core install"),
     );
-    vi.mocked(updateGitCheckout).mockRejectedValue(
-      new Error("Completion must not run core update"),
-    );
+    vi.mocked(updateGitRelease).mockRejectedValue(new Error("Completion must not run core update"));
     spawn.mockImplementation(() => {
       throw new Error("Completion must not spawn core update");
     });
-    vi.spyOn(nodeSqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>
-      existingHostUri(file, sqliteHostPlatform),
-    );
-    vi.spyOn(nodeSqlite, "resolveImmutableSqliteFileUri").mockImplementation((file) =>
-      immutableHostUri(file, sqliteHostPlatform),
-    );
-    if (sqliteHostPlatform !== "win32") {
-      vi.spyOn(windowsPrivateDirectory, "createPrivateWindowsDirectory").mockImplementation(
-        (dir) => {
-          createDirectorySync(dir, { mode: 0o700 });
-        },
-      );
-      vi.spyOn(windowsPrivateDirectory, "createPrivateWindowsFile").mockImplementation((file) =>
-        createFileSync(file, { mode: 0o600 }),
-      );
-    }
   });
   afterEach(async () => {
     closeOpenClawStateDatabaseForTest();

@@ -1,5 +1,6 @@
 import { afterEach, assert, expect, vi } from "vitest";
 import { holdForeignWriter } from "../infra/sqlite-worker-shared-state-admission.test-support.js";
+import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import { preparePluginStateRead } from "../plugin-sdk/plugin-state-runtime.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import {
@@ -7,8 +8,9 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { stateTest } from "./plugin-state-fixtures.test-support.js";
-import { pluginStatePublication } from "./plugin-state-publication.js";
+import { pluginStatePublication, withPluginStatePublication } from "./plugin-state-publication.js";
 import {
   createPluginStateKeyedStore,
   createPluginStateSyncKeyedStore,
@@ -53,7 +55,6 @@ it.for(["reject-new", "evict-oldest"] as const)(
     const a = await prepareGuard(store, "a");
     const b = await prepareGuard(store, "b-\ufffd");
     const foreign = holdForeignWriter(captureOpenClawStateWorkerContext({ env }));
-    // A real SQLite writer lock prevents the sibling write from settling.
     const writing = store.register("b-\ud800", "replacement");
     try {
       expect(() => b.read()).toThrow("authority is unavailable");
@@ -66,7 +67,6 @@ it.for(["reject-new", "evict-oldest"] as const)(
         expect(fresh.read()).toBe("independent");
         fresh.release();
       } else {
-        // A register that can evict another key still denies the whole namespace.
         expect(() => a.read()).toThrow("authority is unavailable");
       }
     } finally {
@@ -124,7 +124,6 @@ it("denies queued writes until postimage publication", async ({ state: { env } }
         try {
           current = guard.read();
         } catch (error) {
-          // A queue hold can outlive the individual worker admission.
           expect(error).toMatchObject({ message: "Plugin state authority is unavailable" });
           return;
         }
@@ -142,7 +141,9 @@ it("denies queued writes until postimage publication", async ({ state: { env } }
   expect(guard.read()).toBe("replacement");
 });
 
-it("keeps unknown publications denied after recovery attempts", async ({ state: { env } }) => {
+it("restores authority after unknown publications only from re-read committed state", async ({
+  state: { env },
+}) => {
   const store = openStore<string>(env);
   await store.register("session", "original");
   const guard = await prepareGuard(store, "session");
@@ -160,7 +161,52 @@ it("keeps unknown publications denied after recovery attempts", async ({ state: 
   await store.register("session", "later");
   expect(await store.lookup("session")).toBe("later");
   expect(() => guard.read()).toThrow("unavailable");
-  await expect(preparePluginStateRead(store, "session")).rejects.toThrow("unavailable");
+  const fresh = await prepareGuard(store, "session");
+  expect(fresh.read()).toBe("later");
+  expect(() => guard.read()).toThrow("unavailable");
+});
+
+it("preserves binding authority when a write is refused before dispatch", async ({
+  state: { env },
+}) => {
+  const store = openStore<string>(env);
+  await store.register("session", "original");
+  const guard = await prepareGuard(store);
+  const context = captureOpenClawStateWorkerContext({ env });
+  const scope = { pluginId: "guard-test", namespace: "bindings", key: "session" };
+  const revoked = new Error("Write owner was revoked before dispatch");
+  let current = true;
+  const assertCurrent = () => {
+    if (!current) {
+      throw revoked;
+    }
+  };
+  const createAdmission = withPluginStatePublication(
+    createSqliteWorkerWriteAdmission(assertCurrent, [context.admission.databasePath]),
+    context,
+    undefined,
+    undefined,
+    scope,
+  );
+  await expect(
+    runOpenClawStateWorkerOperation(
+      context,
+      (worker) => worker.execute({ type: "pluginState.delete", input: scope }),
+      {
+        assertCurrent,
+        createAdmission(operation) {
+          const owner = createAdmission(operation);
+          current = false;
+          return owner;
+        },
+      },
+    ),
+  ).rejects.toThrow(revoked);
+  expect(await store.lookup("session")).toBe("original");
+  expect(guard.read()).toBe("original");
+  expect((await prepareGuard(store)).read()).toBe("original");
+  await store.register("session", "later");
+  expect(guard.read()).toBe("later");
 });
 
 it("updates prepared absences and preserves opaque adapters", async ({ state: { env } }) => {

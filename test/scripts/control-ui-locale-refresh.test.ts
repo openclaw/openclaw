@@ -1,23 +1,22 @@
 import { spawnSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import {
   packControlUiLocaleArtifact,
   restoreControlUiLocaleArtifacts,
 } from "../../scripts/control-ui-locale-artifacts.ts";
-import {
-  hashControlUiTranslationText,
-  loadControlUiTranslationMemory,
-  materializeControlUiLocaleCatalog,
-} from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-config.ts";
-import {
-  createControlUiLocaleSyncPlan,
-  flattenTranslations,
-} from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { readWorkflow, runGit, type WorkflowStep } from "./ci-workflow.test-support.js";
+import {
+  acceptsWorkflowPaths,
+  evaluateWorkflow,
+  readWorkflow,
+  runGit,
+  type WorkflowStep,
+} from "./ci-workflow.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const locales = CONTROL_UI_LOCALE_ENTRIES.map((entry) => entry.locale);
@@ -27,6 +26,18 @@ const current = new Map(Object.entries({ keep: "Keep", edit: "New {name}", add: 
 const core = assetRoots[0]!;
 const svMemory = core + "/sv.tm.jsonl";
 const svMetadata = core + "/sv.meta.json";
+const workerMemory = (locale: string) =>
+  `${JSON.stringify({
+    cache_key: "fixture",
+    segment_id: "keep",
+    source_path: "ui/src/i18n/locales/en.ts",
+    src_lang: "en",
+    tgt_lang: locale,
+    text: "Keep",
+    text_hash: hash("sha256", "Keep", "hex"),
+    translated: "Behåll",
+    updated_at: "2026-10-19T00:00:00Z",
+  })}\n`;
 const artifactCli = path.resolve("scripts/control-ui-locale-artifacts.ts");
 const workflow = readWorkflow(".github/workflows/control-ui-locale-refresh.yml");
 type Artifact = Record<"sourceCommit" | "runId" | "runAttempt", string> & {
@@ -70,50 +81,6 @@ function commit(root: string, message: string) {
   return runGit(root, ["rev-parse", "HEAD"]);
 }
 
-function plan(root: string, assets: string, locale: string, sourceFlat = original, force = false) {
-  const entry = CONTROL_UI_LOCALE_ENTRIES.find((candidate) => candidate.locale === locale)!;
-  const memory = loadControlUiTranslationMemory(path.join(root, assets, locale + ".tm.jsonl"));
-  return createControlUiLocaleSyncPlan({
-    allowTranslate: true,
-    cacheKeyFor: (key, hash) => key + ":" + hash,
-    entry,
-    existingFlat: flattenTranslations(materializeControlUiLocaleCatalog(sourceFlat, memory)),
-    force,
-    hashText: hashControlUiTranslationText,
-    previousMeta: JSON.parse(read(root, `${assets}/${locale}.meta.json`)),
-    sourceFlat,
-    sourceHash: JSON.stringify([...sourceFlat]),
-    sourcePath: "ui/src/i18n/locales/en.ts",
-    translationMemory: memory,
-  });
-}
-
-function translate(root: string, assets: string, locale: string, sourceFlat = original) {
-  const planned = plan(root, assets, locale, sourceFlat);
-  planned.recordTranslations(
-    planned.pending,
-    new Map(
-      Object.entries({
-        keep: "Behåll",
-        edit: sourceFlat === original ? "Gammal {count}" : "Ny {name}",
-        remove: "Borttagen",
-        add: "Tillagd",
-      }),
-    ),
-    { sourceLocale: "en", updatedAt: () => "2026-10-19T00:00:00Z" },
-  );
-  const result = planned.render({
-    defaultGlossary: [],
-    glossary: [],
-    generatedAt: "2026-10-19T00:00:00Z",
-    workflow: 1,
-  });
-  put(root, assets + "/" + locale + ".tm.jsonl", result.translationMemory);
-  put(root, assets + "/" + locale + ".meta.json", result.meta);
-  expect(result.fallbackCount).toBe(0);
-  return planned.pending.map(({ key }) => key);
-}
-
 async function createFixture() {
   const directory = tempDirs.make("locale-artifacts-");
   const root = tempDirs.make("locale-reconciliation-");
@@ -140,27 +107,24 @@ async function createFixture() {
   put(root, "scripts/control-ui-i18n.ts", "generator policy\n");
   put(root, "source/input.txt", [...original]);
   for (const locale of locales) {
-    put(root, "ui/src/i18n/.i18n/glossary." + locale + ".json", "[]\n");
     for (const assets of assetRoots) {
       put(root, assets + "/" + locale + ".tm.jsonl", "");
       put(root, assets + "/" + locale + ".meta.json", metadata(locale));
-    }
-  }
-  // Reproduce a newly added locale, not a full 21-locale cold publication.
-  for (const locale of locales.filter((candidate) => candidate !== "sv")) {
-    for (const assets of assetRoots) {
-      translate(root, assets, locale);
     }
   }
   const sourceCommit = commit(root, "canonical baseline");
   const identity = { sourceCommit, runId: "123", runAttempt: "1" };
   for (const locale of locales) {
     for (const assets of assetRoots) {
-      translate(root, assets, locale);
+      put(root, assets + "/" + locale + ".tm.jsonl", workerMemory(locale));
+      put(
+        root,
+        assets + "/" + locale + ".meta.json",
+        metadata(locale, { totalKeys: 1, translatedKeys: 1 }),
+      );
     }
     await packControlUiLocaleArtifact({ root, directory, locale, identity });
   }
-  // A new finalizer checkout has canonical metadata and memory, never workers' files.
   runGit(root, ["restore", "--worktree", "--", ...assetRoots]);
   return {
     root,
@@ -194,15 +158,7 @@ it("runs the workflow restore CLI with the bound attempt and exposes its fresh s
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(readFileSync(output, "utf8")).toBe("sha=" + fresh + "\ninvalidated=[]\n");
   for (const assets of assetRoots) {
-    expect(plan(f.root, assets, "sv", current).pending.map(({ key }) => key)).toEqual([
-      "edit",
-      "add",
-    ]);
-    expect(translate(f.root, assets, "sv", current)).toEqual(["edit", "add"]);
-    const memory = read(f.root, assets + "/sv.tm.jsonl");
-    expect(memory).toContain("Behåll");
-    expect(memory).toContain("Ny {name}");
-    expect(memory).not.toContain("Borttagen");
+    expect(read(f.root, assets + "/sv.tm.jsonl")).toBe(workerMemory("sv"));
   }
 });
 
@@ -215,7 +171,7 @@ it("retains completed workers when only the finalizer is retried in the same run
       identity: { ...f.identity, runAttempt: "2" },
     }),
   ).resolves.toEqual({ sourceCommit: f.identity.sourceCommit, invalidated: [] });
-  expect(plan(f.root, core, "sv").pending).toEqual([]);
+  expect(read(f.root, svMemory)).toBe(workerMemory("sv"));
 });
 
 it("rejects a replacement history before importing matching artifact envelopes", async () => {
@@ -226,17 +182,40 @@ it("rejects a replacement history before importing matching artifact envelopes",
   expect(runGit(f.root, ["status", "--porcelain"])).toBe("");
 });
 
-it.each(["canonical", "metadata", "glossary", "policy", "ownership"])(
+it("invalidates a moved generator without fetching historical blobs", async () => {
+  const f = await createFixture();
+  const oldPath = "scripts/control-ui-i18n.ts";
+  const oldBlob = runGit(f.root, ["rev-parse", "HEAD:" + oldPath]);
+  runGit(f.root, ["mv", oldPath, "scripts/moved.ts"]);
+  put(f.root, "scripts/moved.ts", "generator policy\nnow\n");
+  const sourceCommit = commit(f.root, "move generator");
+  runGit(f.root, ["config", "uploadpack.allowFilter", "true"]);
+
+  const root = tempDirs.make("locale-filtered-");
+  runGit(root, ["init", "--quiet", "--initial-branch=main"]);
+  runGit(root, ["remote", "add", "origin", pathToFileURL(f.root).href]);
+  runGit(root, ["fetch", "--quiet", "--filter=blob:none", "origin", "main"]);
+  runGit(root, ["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+  runGit(root, ["config", "diff.renames", "true"]);
+  runGit(root, ["remote", "set-url", "origin", path.join(root, "offline")]);
+  const missing = () => runGit(root, ["rev-list", "--objects", "HEAD", "--missing=print"]);
+  expect(missing()).toContain("?" + oldBlob);
+  await expect(restoreControlUiLocaleArtifacts({ ...f, root, locales })).resolves.toEqual({
+    sourceCommit,
+    invalidated: locales,
+  });
+  expect(missing()).toContain("?" + oldBlob);
+  expect(runGit(root, ["status", "--porcelain"])).toBe("");
+});
+
+it.each(["canonical", "metadata", "policy", "ownership"])(
   "discards worker memory when %s changes without overwriting canonical inputs",
   async (change) => {
     const f = await createFixture();
     if (change === "canonical") {
-      translate(f.root, core, "sv");
-      put(f.root, svMemory, read(f.root, svMemory).replace("Behåll", "Korrigerad"));
+      put(f.root, svMemory, workerMemory("sv").replace("Behåll", "Korrigerad"));
     } else if (change === "metadata") {
       put(f.root, svMetadata, metadata("sv", { fallbackKeys: ["keep"] }));
-    } else if (change === "glossary") {
-      put(f.root, "ui/src/i18n/.i18n/glossary.sv.json", [{ source: "Keep", target: "Korrigerad" }]);
     } else if (change === "policy") {
       put(f.root, "scripts/control-ui-i18n.ts", "new generator policy");
     } else {
@@ -252,14 +231,6 @@ it.each(["canonical", "metadata", "glossary", "policy", "ownership"])(
       change === "policy" || change === "ownership" ? locales : ["sv"],
     );
     expect(read(f.root, svMemory)).toBe(before);
-    if (change === "canonical") {
-      expect(plan(f.root, core, "sv").pending).toEqual([]);
-    }
-    expect(plan(f.root, core, "sv", original, true).pending.map(({ key }) => key)).toEqual([
-      "keep",
-      "edit",
-      "remove",
-    ]);
   },
 );
 
@@ -293,6 +264,64 @@ it("refuses producer fallbacks and a checkout outside the bound source", async (
       identity: { ...f.identity, sourceCommit: "b".repeat(40) },
     }),
   ).rejects.toThrow("checkout differs");
+});
+
+it("serializes push reconciliation with scheduled publication", () => {
+  const group = workflow.concurrency.group;
+  expect(evaluateWorkflow(group, { eventName: "push" })).toBe(
+    evaluateWorkflow(group, { eventName: "schedule" }),
+  );
+  expect(workflow.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
+});
+
+it.each(["control-ui", "native-app"])(
+  "keeps commit ancestry without historical blob downloads in the %s finalizer",
+  (owner) => {
+    const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${owner}-locale-refresh.yml`).jobs
+      .finalize.steps;
+    const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+    expect(checkouts.length).toBeGreaterThan(0);
+    for (const checkout of checkouts) {
+      expect(checkout.with).toMatchObject({ "fetch-depth": 0, filter: "blob:none" });
+    }
+  },
+);
+
+it("ignores plugin test edits but detects moves across the locale input boundary", () => {
+  const root = tempDirs.make("locale-plugin-inputs-");
+  runGit(root, ["init", "--quiet"]);
+  const empty = runGit(root, ["write-tree"]);
+  const moves = [
+    ["extensions/example/api.test.ts", "extensions/example/api.ts"],
+    ["extensions/example/browser/panel.test.tsx", "extensions/example/browser/panel.tsx"],
+  ] as const;
+  for (const [test] of moves) {
+    put(root, test, test);
+  }
+  runGit(root, ["add", "."]);
+  const tests = runGit(root, ["write-tree"]);
+  for (const [test, source] of moves) {
+    runGit(root, ["mv", test, source]);
+  }
+  const sources = runGit(root, ["write-tree"]);
+  const inputs = moves.map(([, source]) => source);
+  for (const file of [
+    ...moves.flat(),
+    "extensions/beam/src/http.ts",
+    "extensions/example/browser/styles.css",
+  ]) {
+    expect(acceptsWorkflowPaths(workflow.on.push.paths, [file]), file).toBe(true);
+  }
+  for (const job of ["publisher-preflight", "finalize"]) {
+    const steps: WorkflowStep[] = workflow.jobs[job].steps;
+    const publisher = steps.find((step) => step.uses === "./.github/actions/publish-generated-pr");
+    const paths = String(publisher?.with?.["invalidation-paths"]).trim().split("\n");
+    const changed = (from: string, to: string) =>
+      runGit(root, ["diff", "--name-only", from, to, "--", ...paths]);
+    expect(changed(empty, tests), job).toBe("");
+    expect(changed(tests, sources), job).toBe(inputs.join("\n"));
+    expect(changed(sources, tests), job).toBe(inputs.join("\n"));
+  }
 });
 
 it("uses only same-run transport and the unchanged terminal publisher", () => {

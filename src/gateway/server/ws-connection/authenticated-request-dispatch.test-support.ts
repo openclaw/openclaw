@@ -1,4 +1,3 @@
-// Shared fixture for tests driving createGatewayAuthenticatedRequestDispatcher.
 import { vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
@@ -6,6 +5,7 @@ import { GatewayClientRegistry } from "../client-registry.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
+import { GatewayNodeLifecycleDispatchTracker } from "./node-lifecycle-dispatch.js";
 
 export type GatewayTestResponseFrame = {
   type: "res";
@@ -14,6 +14,13 @@ export type GatewayTestResponseFrame = {
   payload?: unknown;
   error?: { code?: string; message?: string } & Record<string, unknown>;
 };
+
+export const requestFrame = (id: string, method: string, params: unknown = {}) => ({
+  type: "req",
+  id,
+  method,
+  params,
+});
 
 export function createOperatorWsClient(
   overrides: {
@@ -48,17 +55,17 @@ export function createDispatchTestHarness(
     extraHandlers?: GatewayWsMessageHandlerParams["extraHandlers"];
     buildRequestContext?: () => unknown;
     isClosed?: () => boolean;
+    waitForConnectWork?: (signal?: AbortSignal) => Promise<void>;
     getRequiredSharedGatewaySessionGeneration?: () => string | undefined;
+    getMethodRegistry?: GatewayWsMessageHandlerParams["getMethodRegistry"];
   } = {},
 ) {
   const clients = new GatewayClientRegistry();
   const sentResponses: GatewayTestResponseFrame[] = [];
   const responseWaiters: { id: string; deferred: Deferred<GatewayTestResponseFrame> }[] = [];
   const send = vi.fn<GatewayWsMessageHandlerParams["send"]>(() => ({ kind: "sent" }));
-  // Recording lives outside the spy so tests may replace send's implementation
-  // (to observe call context) without silently breaking awaitResponseFrame.
-  const sendForDispatcher = (frame: unknown) => {
-    const response = frame as GatewayTestResponseFrame;
+  const sendForDispatcher = (...args: Parameters<GatewayWsMessageHandlerParams["send"]>) => {
+    const response = args[0] as GatewayTestResponseFrame;
     if (response?.type === "res") {
       sentResponses.push(response);
       for (let index = responseWaiters.length - 1; index >= 0; index -= 1) {
@@ -69,7 +76,7 @@ export function createDispatchTestHarness(
         }
       }
     }
-    return send(frame) ?? ({ kind: "sent" } as const);
+    return send(...args) ?? ({ kind: "sent" } as const);
   };
   const close = vi.fn();
   const setCloseCause = vi.fn();
@@ -80,6 +87,7 @@ export function createDispatchTestHarness(
     handler: {
       socket: { acceptsDeflatedSegments: false },
       clients,
+      nodeLifecycleDispatch: new GatewayNodeLifecycleDispatchTracker(),
       connId: options.connId ?? "dispatch-test-connection",
       extraHandlers: options.extraHandlers ?? {},
       buildRequestContext: () => (options.buildRequestContext?.() ?? context) as never,
@@ -87,13 +95,13 @@ export function createDispatchTestHarness(
       close,
       isClosed: options.isClosed ?? (() => false),
       getRequiredSharedGatewaySessionGeneration: options.getRequiredSharedGatewaySessionGeneration,
+      getMethodRegistry: options.getMethodRegistry,
       setCloseCause,
       logGateway,
     } as unknown as GatewayWsMessageHandlerParams,
     isWebchatConnect: () => false,
+    waitForConnectWork: options.waitForConnectWork,
   });
-  // A response can precede handler completion. Tests driving ongoing work wait
-  // for this event, then release their gates and join the original dispatch.
   const awaitResponseFrame = (id: string): Promise<GatewayTestResponseFrame> => {
     const already = sentResponses.find((frame) => frame.id === id);
     if (already) {

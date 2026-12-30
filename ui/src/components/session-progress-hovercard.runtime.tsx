@@ -1,8 +1,8 @@
+import "../styles/session-progress-hovercard.css";
 import type { ProgressCard, ProgressCardGetParams } from "@openclaw/gateway-protocol";
 import { render, spread } from "@solidjs/web";
 import { createMemo, onSettled, runWithOwner, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { resolveControlUiAvatarAuth } from "../app/control-ui-auth.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
@@ -10,6 +10,7 @@ import { t } from "../i18n/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
+import { resolveSessionChannelDetails } from "../lib/session-channel-details.ts";
 import {
   sessionProgressCardsForGateway,
   type SessionProgressCardStore,
@@ -20,17 +21,20 @@ import {
 } from "../lib/session-pull-requests.ts";
 import { parseAgentSessionKey, scopedSessionArtifactKey } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
+import { installCatalogHovercardProjector } from "./app-sidebar-session-lookup.ts";
 import type { AppSidebarElement, AppSidebarMethods } from "./app-sidebar.tsx";
 import { registryFor } from "./overlay-registry.ts";
 import { personActivityRouting } from "./person-activity-link.ts";
 import { controlsForHovercard, HovercardControlsContext } from "./portaled-hovercard-focus.ts";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "./portaled-hovercard.ts";
+import { findCatalogSessionHovercardRow } from "./session-hovercard-catalog.ts";
 import { SessionHovercard, type SessionHovercardInput } from "./session-hovercard-solid.tsx";
 import { SessionLinkTitler } from "./session-link-titling.ts";
 import {
   SESSION_MENU_OPEN_EVENT,
   sessionProgressHoverPlacementForTarget,
   sessionProgressHoverTargetFromEvent,
+  type SessionTitleDisplay,
 } from "./session-progress-hovercard-target.ts";
 
 const OPEN_DELAY_MS = 450;
@@ -57,7 +61,12 @@ type SessionProgressHovercardProps = {
 };
 
 type SessionProgressHovercardMethods = {
-  registerSessionTitleTarget: (target: HTMLElement, label: HTMLElement) => () => void;
+  readSessionLinkTitle: SessionLinkTitler["readTitle"];
+  registerSessionTitleTarget: (
+    target: HTMLElement,
+    label: HTMLElement,
+    display?: SessionTitleDisplay,
+  ) => () => void;
 };
 
 type HovercardFrame = {
@@ -93,7 +102,6 @@ function createSessionProgressHovercard(
       ? scopedSessionArtifactKey(activeSession.sessionKey, activeSession.agentId)
       : null;
   }
-  // Hover/focus admission must be visible within the same event turn.
   let open = false;
   let delayed = true;
   let animateNextOpen = true;
@@ -101,6 +109,7 @@ function createSessionProgressHovercard(
     delayed = true;
   }, SKIP_DELAY_MS);
   let lastProgressCard: ProgressCard | null = null;
+  let gatewaySnapshotRevision = 0;
   let renderedRevision: string | null = null;
   let current: HovercardFrame | undefined;
   let refreshCurrent = () => {};
@@ -119,6 +128,15 @@ function createSessionProgressHovercard(
     }
   });
 
+  let pressedSession: string | undefined;
+  const handlePointerDown = (event: PointerEvent) => {
+    const row = sessionProgressHoverTargetFromEvent(event);
+    if (row?.matches(".sidebar-recent-session")) {
+      pressedSession = row.dataset.sessionKey;
+      close();
+    }
+  };
+
   const handlePointerOver = (event: PointerEvent) => {
     if (event.pointerType === "touch" || !globalThis.matchMedia?.("(hover: hover)").matches) {
       return;
@@ -127,8 +145,20 @@ function createSessionProgressHovercard(
     if (!target || sessionHovercardMenuOpen(host)) {
       return;
     }
-    activate(target, target, delayed ? OPEN_DELAY_MS : SWEEP_OPEN_DELAY_MS, delayed);
-    hovercard.pointerInside = true;
+    if (pressedSession && target.matches(".sidebar-recent-session")) {
+      if (target.dataset.sessionKey === pressedSession) {
+        return;
+      }
+      pressedSession = undefined;
+    }
+    const enter = () => {
+      activate(target, target, delayed ? OPEN_DELAY_MS : SWEEP_OPEN_DELAY_MS, delayed);
+      hovercard.pointerInside = true;
+    };
+    if (target !== activeTarget && hovercard.deferPointerSwitch(event, target, enter)) {
+      return;
+    }
+    enter();
   };
 
   const handlePointerOut = (event: PointerEvent) => {
@@ -139,7 +169,7 @@ function createSessionProgressHovercard(
     if (event.relatedTarget instanceof Node && target.contains(event.relatedTarget)) {
       return;
     }
-    hovercard.schedulePointerExit();
+    hovercard.schedulePointerExit(event);
   };
 
   const handleFocusIn = (event: FocusEvent) => {
@@ -152,6 +182,9 @@ function createSessionProgressHovercard(
       ? focused?.closest<HTMLElement>("a.sidebar-recent-session__link")
       : focused;
     if (!target || !trigger || sessionHovercardMenuOpen(host)) {
+      return;
+    }
+    if (pressedSession && target.dataset.sessionKey === pressedSession && target !== trigger) {
       return;
     }
     activate(target, trigger, 0, false);
@@ -206,14 +239,30 @@ function createSessionProgressHovercard(
       }
       return;
     }
-    close(delay > 0);
+    const sweep =
+      open &&
+      hovercard.card &&
+      !hovercard.cardFocusInside &&
+      !hovercard.focusInside &&
+      target === trigger &&
+      activeTarget?.matches(".sidebar-recent-session") &&
+      target.matches(".sidebar-recent-session") &&
+      target.closest("openclaw-app-sidebar") === activeTarget.closest("openclaw-app-sidebar");
+    if (!sweep) {
+      close(delay > 0);
+    }
     activeTarget = target;
     activeTrigger = trigger;
     activeSession = { sessionKey, agentId };
-    open = false;
     animateNextOpen = animateEntry;
     lastProgressCard = null;
     progressCards?.watch(watchOwner, [activeSession]);
+    if (sweep) {
+      hovercard.pointerInside = true;
+      hovercard.moveToTrigger(trigger);
+      loadAndShow(sessionKey);
+      return;
+    }
     hovercard.markTrigger(trigger);
     activeTargetObserver.observe(host, {
       attributes: true,
@@ -229,7 +278,16 @@ function createSessionProgressHovercard(
     const artifactKey = activeArtifactKey();
     const session = activeSession;
     if (target instanceof HTMLAnchorElement && target.dataset.sessionKey === sessionKey) {
-      void sessionLinkTitler.decorate(target);
+      const titleReady = sessionLinkTitler.decorate(target);
+      if (target.classList.contains("markdown-session-link--stored")) {
+        void titleReady
+          .then(() => {
+            if (activeTarget === target) {
+              showCurrent();
+            }
+          })
+          .catch(() => {});
+      }
     }
     if (
       session?.sessionKey !== sessionKey ||
@@ -250,7 +308,6 @@ function createSessionProgressHovercard(
       pullRequestStore.watch(watchOwner, [artifactKey], { foreground: true });
     }
     showCurrent();
-    // The projection receives both successful loads and failures; keep the last useful card.
     void progressCards?.load(session).catch(() => {});
   }
 
@@ -264,7 +321,16 @@ function createSessionProgressHovercard(
     if (!force && !hovercard.held) {
       return current;
     }
-    const sidebarRow = host.lookupSidebarRow?.(sessionKey);
+    const projected = host.lookupSidebarRow?.(sessionKey);
+    const sidebarRow = projected?.channelPresentation
+      ? {
+          ...projected,
+          channelPresentation: resolveSessionChannelDetails(projected.channelPresentation),
+        }
+      : projected;
+    const title = activeTarget.classList.contains("markdown-session-link--stored")
+      ? sessionLinkTitler.readTitle(sessionKey, activeTarget.dataset.sessionHref ?? "")
+      : undefined;
     const pullRequests = pullRequestStore?.get(artifactKey);
     const currentProgressCard = progressCards?.get(session);
     if (currentProgressCard !== undefined) {
@@ -272,6 +338,9 @@ function createSessionProgressHovercard(
     }
     const gateway = applicationGateway();
     const revision = JSON.stringify({
+      artifactKey,
+      gateway: gatewaySnapshotRevision,
+      title,
       progress: lastProgressCard?.revision ?? null,
       pullRequests: pullRequests
         ? {
@@ -286,20 +355,20 @@ function createSessionProgressHovercard(
       row: sidebarRow
         ? {
             label: sidebarRow.label,
-            color: sidebarRow.color,
             attention: sidebarRow.attention,
-            boardFace: sidebarRow.boardFace,
-            hasAutomation: sidebarRow.hasAutomation,
             hasActiveRun: sidebarRow.hasActiveRun,
+            gatewayHasActiveRun: sidebarRow.gatewayHasActiveRun,
+            hasActiveSubagentRun: sidebarRow.hasActiveSubagentRun,
+            lastRunError: sidebarRow.lastRunError,
             channelAvatarUrl: sidebarRow.channelAvatarUrl,
             channelPresentation: sidebarRow.channelPresentation,
-            lastMessagePreview: sidebarRow.lastMessagePreview,
             createdActor: sidebarRow.createdActor,
             participants: sidebarRow.participants,
             expandedParticipants: sidebarRow.expandedParticipants,
             participantCount: sidebarRow.participantCount,
             workContext: sidebarRow.workContext,
-            placementMachine: sidebarRow.placementMachine,
+            placementProviderId: sidebarRow.placementProviderId,
+            placementProfileId: sidebarRow.placementProfileId,
             createdAt: sidebarRow.createdAt,
             startedAt: sidebarRow.startedAt,
             updatedAt: sidebarRow.updatedAt,
@@ -324,34 +393,16 @@ function createSessionProgressHovercard(
     const currentContext = applicationContext();
     const input: SessionHovercardInput = {
       row: sidebarRow,
+      title,
+      connected: gateway?.snapshot.phase === "connected",
       selfUserId: currentContext?.gateway.snapshot.selfUser?.id,
       avatarAuth: resolveControlUiAvatarAuth({
         hello: gateway?.snapshot.hello,
         settings: gateway?.connection,
         password: gateway?.connection.password,
       }),
-      // The card can outlive its row after navigation.
       personActivity: currentContext
         ? personActivityRouting(currentContext, () => close())
-        : undefined,
-      automationLink: currentContext
-        ? {
-            gateway: applicationGateway(),
-            sessionKey,
-            agentId: session.agentId!,
-            href: `${pathForRoute("cron", currentContext.basePath)}?${new URLSearchParams({ session: sessionKey, agent: session.agentId! })}`,
-            navigate: (jobId) => {
-              const context = applicationContext();
-              const search = new URLSearchParams({ session: sessionKey, agent: session.agentId! });
-              if (jobId) {
-                search.set("job", jobId);
-              }
-              close();
-              context?.navigate("cron", {
-                search: `?${search}`,
-              });
-            },
-          }
         : undefined,
       pullRequests,
       progressCard: lastProgressCard,
@@ -389,8 +440,6 @@ function createSessionProgressHovercard(
 
   function showCurrent(): void {
     const next = readCurrent(true);
-    // Empty renders retire their portal; retain the revision so our trigger mutation
-    // cannot remount the same empty input in a MutationObserver loop.
     if (!next || renderedRevision === next.revision) {
       return;
     }
@@ -438,7 +487,6 @@ function createSessionProgressHovercard(
             const frame = read();
             pending = frame;
             renderedRevision = frame.revision;
-            // A second settle follows the Markdown islands' DOM-writing effects.
             onSettled(() => onSettled(commit));
             return { "aria-label": t("sessionHovercard.ariaLabel") };
           },
@@ -451,7 +499,6 @@ function createSessionProgressHovercard(
         );
       }, card),
     );
-    // An empty initial render can retire its portal before render() returns its disposer.
     if (!isCurrentCard()) {
       dispose?.();
     }
@@ -486,14 +533,23 @@ function createSessionProgressHovercard(
     }
   }
 
-  const readSources = () => ({ context: applicationContext(), progressCards, pullRequestStore });
+  const readSources = () => ({
+    context: applicationContext(),
+    gateway: applicationGateway(),
+    progressCards,
+    pullRequestStore,
+  });
   const projection = projectSource<ReturnType<typeof readSources>, HovercardFrame | undefined>(
-    { context: null, progressCards: null, pullRequestStore: null },
+    { context: null, gateway: null, progressCards: null, pullRequestStore: null },
     {
       read: () => readCurrent(),
       subscribe: (sources, notify) => {
         refreshCurrent = notify;
         const stops = [
+          sources.gateway?.subscribe(() => {
+            gatewaySnapshotRevision += 1;
+            notify();
+          }),
           sources.context?.sessions.subscribe(notify),
           sources.progressCards?.subscribe(notify),
           sources.pullRequestStore?.subscribe(notify),
@@ -510,6 +566,28 @@ function createSessionProgressHovercard(
   onSettled(() => {
     host.style.display = "contents";
     const stops = [
+      listen(host, "pointerdown", handlePointerDown, true),
+      listen(
+        document,
+        "pointermove",
+        (event) => {
+          if (
+            pressedSession &&
+            sessionProgressHoverTargetFromEvent(event)?.dataset.sessionKey !== pressedSession
+          ) {
+            pressedSession = undefined;
+          }
+        },
+        { passive: true },
+      ),
+      listen(
+        document,
+        "keydown",
+        () => {
+          pressedSession = undefined;
+        },
+        true,
+      ),
       listen(host, "pointerover", { handleEvent: handlePointerOver }),
       listen(host, "pointerout", { handleEvent: handlePointerOut }),
       listen(host, "focusin", { handleEvent: handleFocusIn }),
@@ -533,7 +611,7 @@ function createSessionProgressHovercard(
     <>
       <Show when={projection.read()} keyed>
         {(_frame) => {
-          onSettled(() => {
+          queueMicrotask(() => {
             if (open && hovercard.held && !hovercard.card) {
               showCurrent();
             }
@@ -551,9 +629,7 @@ function createSessionProgressHovercard(
               sessionLinkTitler.refresh();
             }
             projection.replaceSource(readSources());
-            // The title owner decorates retained Markdown links even when no card is open.
             const stopTitles = context?.sessions.subscribe(() => sessionLinkTitler.refresh());
-            // A retained global row can keep its DOM/key while its selected owner changes.
             const stopSelection = context?.agentSelection.subscribe(() => close());
             return () => {
               stopTitles?.();
@@ -568,7 +644,6 @@ function createSessionProgressHovercard(
           onSettled(() => {
             close();
             progressCards = sessionProgressCardsForGateway(gateway);
-            // Provider-lifetime custody keeps cached cards when the projection reconnects.
             const stopCache = progressCards.subscribe(() => {});
             projection.replaceSource(readSources());
             return () => {
@@ -584,6 +659,8 @@ function createSessionProgressHovercard(
     </>
   );
 }
+
+installCatalogHovercardProjector(findCatalogSessionHovercardRow);
 
 export const SessionProgressHovercard = defineSolidBridge<
   SessionProgressHovercardProps,
@@ -607,8 +684,10 @@ export const SessionProgressHovercard = defineSolidBridge<
       lookupSidebarRow: { default: null, attribute: false },
     },
     methods: {
-      registerSessionTitleTarget: (host, target, label) =>
-        sessionLinkTitlers.get(host)?.register(target, label) ?? (() => {}),
+      readSessionLinkTitle: (host, sessionKey, href) =>
+        sessionLinkTitlers.get(host)?.readTitle(sessionKey, href),
+      registerSessionTitleTarget: (host, target, label, display) =>
+        sessionLinkTitlers.get(host)?.register(target, label, display) ?? (() => {}),
     },
   },
 );

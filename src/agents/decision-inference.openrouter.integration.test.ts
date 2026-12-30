@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { normalizeModelCatalogProviderRows } from "../../packages/model-catalog-core/src/model-catalog-normalize.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
-import { normalizeManifestModelCatalog } from "../plugins/manifest-decision-catalog.js";
 import { loadPluginManifest } from "../plugins/manifest.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -91,7 +90,11 @@ it.each([
               fs.copyFileSync(path.join(pluginRoot, file.name), path.join(fixtureRoot, file.name));
             }
           }
-          // The owning plugin, not config or upstream modalities, declares this route.
+          const profiles = path.join(pluginRoot, "model-profiles");
+          fs.cpSync(profiles, path.join(fixtureRoot, "model-profiles"), {
+            recursive: true,
+            filter: (file) => file === profiles || file.endsWith(".generated.ts"),
+          });
           const declared = readOpenRouterManifest();
           const models = declared.modelCatalog?.providers?.openrouter?.models;
           if (!models) {
@@ -106,7 +109,6 @@ it.each([
           );
           pluginRoot = fixtureRoot;
         } else {
-          // Keep the shipped manifest and actual SSRF/host boundary. Only HTTP I/O is synthetic.
           mockFetch(baseUrl + "/systemone");
         }
         const credential =
@@ -184,7 +186,6 @@ it.each([
           }),
           async () => {
             if (auth === "oauth-key") {
-              // PKCE persists an API key selected through the normal profile owner.
               await state.writeAuthProfiles({
                 version: 1,
                 profiles: {
@@ -210,8 +211,6 @@ it.each([
             if (!runtime) {
               throw new Error("Missing registered decision SDK");
             }
-            // Warm the lazy import before ProviderHost starts its operation deadline.
-            await import("./decision-inference.js");
             const options = () =>
               harness.decisionOptions({
                 agentId: "main",
@@ -249,9 +248,10 @@ it.each([
             await expect(evaluate()).rejects.toMatchObject({
               code: "LLM_COMPLETION_NOT_AUTHORIZED",
             });
-            expect(received).toHaveLength(0);
-            expect(events).toHaveLength(0);
+            expect({ received, events }).toEqual({ received: [], events: [] });
             setRuntimeConfigSnapshot(cfg, sourceConfig);
+            await harness.warmPreparedDecisionHttp(registry, cfg, batch, options());
+            expect({ received, events }).toEqual({ received: [], events: [] });
             const outcome = await evaluate();
             expect(outcome, JSON.stringify({ outcome, received })).toMatchObject({
               status: "ok",
@@ -292,21 +292,20 @@ it.each([
                 require_parameters: true,
               },
             });
-            expect(events).toHaveLength(1);
-            expect(events[0]).toMatchObject({
-              provider: "openrouter",
-              model: modelId,
-              usage: { input: 476, output: 70 },
-              costUsd: cost,
-            });
+            expect(events).toMatchObject([
+              {
+                provider: "openrouter",
+                model: modelId,
+                usage: { input: 476, output: 70 },
+                costUsd: cost,
+              },
+            ]);
             if (auth === "oauth-key") {
               await resetPreparedModelRuntimeSnapshotsForTest();
               return;
             }
             cost = 0;
-            expect(await evaluate()).toMatchObject({
-              result: { usage: { costUsd: 0 } },
-            });
+            expect(await evaluate()).toMatchObject({ result: { usage: { costUsd: 0 } } });
             expect(events).toHaveLength(2);
             expect(events[1]?.costUsd).toBe(0);
             const legacy = { state: "Synthetic evidence", questions: batch.questions };
@@ -321,22 +320,20 @@ it.each([
               result: { answers: { q: { probabilityTrue: 0.37 } } },
             });
             const calls = received.length;
-            expect(await evaluate({ reasoning: "on" })).toMatchObject({
-              reason: "unsupported-input",
-            });
-            expect(received).toHaveLength(calls);
+            const expectNoDispatch = async (
+              reason: string,
+              overrides: Parameters<typeof evaluate>[0] = {},
+            ) => {
+              expect(await evaluate(overrides)).toMatchObject({ status: "unavailable", reason });
+              expect(received).toHaveLength(calls);
+            };
+            await expectNoDispatch("unsupported-input", { reasoning: "on" });
             const foreign = structuredClone(cfg);
             foreign.models!.providers!.openrouter!.baseUrl = origin + "/undeclared";
             setRuntimeConfigSnapshot(foreign);
-            expect(await evaluate()).toMatchObject({
-              reason: "unsupported-input",
-            });
-            expect(received).toHaveLength(calls);
+            await expectNoDispatch("unsupported-input");
             selectModel(`${modelRef}@missing-fixture-profile`);
-            expect(await evaluate()).toMatchObject({
-              reason: "credentials-unavailable",
-            });
-            expect(received).toHaveLength(calls);
+            await expectNoDispatch("credentials-unavailable");
             setRuntimeConfigSnapshot(cfg, sourceConfig);
             if (route === "declared-proxy") {
               const provider = registry.decisionProviders.find(
@@ -348,23 +345,16 @@ it.each([
               const providerEvaluate = provider.evaluate.bind(provider);
               let closedDuringPreparation = false;
               vi.spyOn(provider, "evaluate").mockImplementationOnce((offered, context) => {
-                // Revoke authority after preparation yields, before physical dispatch.
                 queueMicrotask(() => {
                   closedDuringPreparation = true;
                   selectModel("");
                 });
                 return providerEvaluate(offered, context);
               });
-              const interrupted = await evaluate();
+              await expectNoDispatch("retiring");
               expect(closedDuringPreparation).toBe(true);
-              expect(interrupted).toMatchObject({
-                status: "unavailable",
-                reason: "retiring",
-              });
-              expect(received).toHaveLength(calls);
               setRuntimeConfigSnapshot(cfg, sourceConfig);
             }
-            // Authentication latches the generation; test it last so other errors prove recovery.
             for (const code of [413, 401]) {
               status = code;
               expect(await evaluate()).toMatchObject({
@@ -381,15 +371,9 @@ it.each([
   },
 );
 
-it("projects the declared Jev routes as decision-only without fabricated chat fields", () => {
+it("projects declared decision routes without fabricated chat fields", () => {
   const manifest = readOpenRouterManifest();
-  const catalog = normalizeManifestModelCatalog({
-    providers: manifest.providers ?? [],
-    cliBackends: [],
-    decisionProviders: manifest.contracts?.decisionProviders,
-    decisionModels: undefined,
-    modelCatalog: manifest.modelCatalog,
-  });
+  const catalog = manifest.modelCatalog;
   const providerCatalog = catalog?.providers?.openrouter;
   if (!providerCatalog) {
     throw new Error("Missing canonical OpenRouter model catalog");
@@ -401,22 +385,41 @@ it("projects the declared Jev routes as decision-only without fabricated chat fi
   });
   expect(rows.map((row) => row.id)).toEqual([
     "~typesafe/jev-latest",
+    "parallel/decisions-fast",
+    "parallel/decisions-fast:free",
     "typesafe/jev-1.13",
     "typesafe/jev-1.14",
   ]);
   for (const row of rows) {
+    const parallel = row.id.startsWith("parallel/");
+    expect(row.inference?.chat).toBe(false);
     expect({ maxTokens: row.maxTokens, cost: row.cost }).toEqual({
       maxTokens: undefined,
       cost: undefined,
     });
-    expect(row.inference?.decision).toMatchObject({
-      input: ["text", "image"],
-      limits: {
-        maxStateAndQuestionTokens: 262144,
-        image: { maxBytes: 4194304, mimeTypes: ["image/png", "image/jpeg"], remoteUrls: false },
-      },
-    });
-    expect(Boolean(row.inference?.decision?.questions?.box)).toBe(row.id !== "typesafe/jev-1.13");
+    expect(row.inference?.decision).toMatchObject(
+      parallel
+        ? {
+            input: ["text"],
+            grounding: { webSearch: true },
+            limits: { maxQuestions: 100, maxStateAndQuestionTokens: 32000 },
+            billing: { unit: "requests" },
+          }
+        : {
+            input: ["text", "image"],
+            limits: {
+              maxStateAndQuestionTokens: 262144,
+              image: {
+                maxBytes: 4194304,
+                mimeTypes: ["image/png", "image/jpeg"],
+                remoteUrls: false,
+              },
+            },
+          },
+    );
+    expect(Boolean(row.inference?.decision?.questions?.box)).toBe(
+      !parallel && row.id !== "typesafe/jev-1.13",
+    );
   }
   const conversational = buildAllowedModelSet({
     cfg: {},

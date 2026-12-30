@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildChildEnv } from "./ci-run-node-test-shard.mts";
 import { createVitestCacheWarmGroups } from "./lib/ci-node-test-plan.mts";
-import { BUN_UI_TEST_ENV } from "./lib/ci-test-runtime.mts";
+import { BUN_UI_TEST_ENV, resolveCiTestRuntimePolicy } from "./lib/ci-test-runtime.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 
-// Consumer entrypoints choose their own reusable cache leaves; the planner owns
-// membership for both backend-local protected seeds. Publish both runtimes over
-// that bounded inventory regardless of the consumer workflow's runtime policy.
 const hosted = process.env.CACHE_WARM_PLATFORM === "linux-hosted";
+const runtimePolicy = resolveCiTestRuntimePolicy({
+  OPENCLAW_CI_TEST_RUNTIME_POLICY: process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY?.trim() || "bun-all",
+});
 const groups = createVitestCacheWarmGroups(hosted ? "hybrid-hosted" : "full");
 const ui = groups.find((group) => group.shard_name === "cache-warm:ui-package");
 if (!ui?.includePatterns) {
@@ -22,7 +22,6 @@ const baseEnv: NodeJS.ProcessEnv = {
   OPENCLAW_CI_TEST_RUNTIME_POLICY: "node",
   OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify(collectionArgs),
   OPENCLAW_NODE_TEST_PLAN_CONCURRENCY: "1",
-  // The final Node UI collection prunes both roots after all producers join.
   OPENCLAW_VITEST_FS_MODULE_CACHE_WRITER: "0",
   OPENCLAW_NODE_COMPILE_CACHE_WRITER: "0",
 };
@@ -76,8 +75,6 @@ try {
         OPENCLAW_VITEST_INCLUDE_FILE: includeFile,
       });
     }
-    // Direct entrypoints retain the Node tooling and contract seeds. Only the
-    // tooling inventory also has a Bun consumer; contract lanes remain on Node.
     await collect(process.execPath, ["--import", "tsx", "scripts/ci-run-node-test-shard.mts"], {
       ...baseEnv,
       OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-all",
@@ -86,13 +83,11 @@ try {
   } else {
     await collect(process.execPath, ["--import", "tsx", "scripts/ci-run-node-test-shard.mts"], {
       ...baseEnv,
-      OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all",
+      OPENCLAW_CI_TEST_RUNTIME_POLICY: runtimePolicy,
       OPENCLAW_NODE_TEST_GROUPS_JSON: JSON.stringify(groups.filter((group) => group !== ui)),
     });
   }
 
-  // Collection is intentionally a partial selection, so invoke the normal
-  // Vitest launcher directly instead of the CI runtime-admission policy.
   const bunEnv = buildChildEnv(
     { kind: "group", name: ui.shard_name, plan: ui },
     { ...baseEnv, ...BUN_UI_TEST_ENV, NODE_OPTIONS: undefined },
@@ -100,8 +95,6 @@ try {
     0,
     { runtime: "bun", cacheSlot: 0 },
   );
-  // Keep the inherited Bun selection: the launcher verifies it, and CI resolves the
-  // pinned fork from PATH, which is not an OPENCLAW_BUN_PATH file.
   bunEnv.OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE = bunEnv.OPENCLAW_VITEST_INCLUDE_FILE;
   delete bunEnv.OPENCLAW_VITEST_INCLUDE_FILE;
   await collect(

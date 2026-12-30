@@ -23,7 +23,6 @@ afterEach(() => {
   fs.rmSync(fixture.root, { recursive: true, force: true });
 });
 
-// Simulate a crash between file creation and permission repair.
 function interruptFirstWrite(mode = 0o644) {
   openNodeSqliteDatabase(databasePath, { readOnly: false }).close();
   fs.chmodSync(databasePath, mode);
@@ -44,6 +43,7 @@ function acquireLease() {
   const install = path.join(fixture.root, "install");
   fs.mkdirSync(install);
   expect(store.acquire(install, "owner", { kind: "update" }).kind).toBe("acquired");
+  expect(fileMode()).toBe(0o600);
   return store;
 }
 
@@ -51,11 +51,6 @@ unix("recovers a store left world-readable by an interrupted first write", async
   interruptFirstWrite();
   expect(fileMode()).toBe(0o644);
   await writeConfig();
-  expect(fileMode()).toBe(0o600);
-});
-
-unix("keeps the private mode once an ordinary lease has been admitted", () => {
-  acquireLease();
   expect(fileMode()).toBe(0o600);
 });
 
@@ -69,7 +64,6 @@ unix("recovers a store owned by another user without adopting it", async () => {
   interruptFirstWrite();
   const foreignIno = fs.lstatSync(databasePath).ino;
   const realLstatSync = fs.lstatSync.bind(fs);
-  // Only the original inode is foreign; its replacement must remain adoptable.
   vi.spyOn(fs, "lstatSync").mockImplementation(((target: fs.PathLike, ...rest: never[]) => {
     const stat = realLstatSync(target, ...rest);
     return stat?.ino === foreignIno

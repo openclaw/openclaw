@@ -12,6 +12,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getMatrixRuntime } from "../runtime.js";
 import {
   chunkMatrixStateJson,
+  pruneMatrixStateChunks,
   readMatrixStateChunks,
   writeMatrixStateChunks,
 } from "./chunked-state.js";
@@ -64,6 +65,12 @@ export type MatrixSnapshotStateRuntime = Pick<PluginRuntime["state"], "openKeyed
 
 export type MatrixSnapshotStateReader = {
   openKeyedStoreV2: <T>(options: OpenKeyedStoreOptions) => Pick<PluginStateKeyedStore<T>, "lookup">;
+};
+
+export type MatrixSnapshotStateAccess = {
+  openKeyedStoreV2: <T>(
+    options: OpenKeyedStoreOptions,
+  ) => Pick<PluginStateKeyedStore<T>, "lookup" | "lookupMany" | "entries" | "register">;
 };
 
 export function openMatrixRecoveryKeyStoreOptions(storageRootDir: string) {
@@ -130,14 +137,13 @@ export async function writeMatrixRecoveryKeyStateForPathAsync(params: {
 
 export async function readMatrixIdbSnapshotJson(
   storageRootDir: string,
-  stateRuntime: MatrixSnapshotStateRuntime = getMatrixRuntime().state,
+  stateRuntime: MatrixSnapshotStateAccess = getMatrixRuntime().state,
 ): Promise<string | null> {
   const store = stateRuntime.openKeyedStoreV2<MatrixIdbSnapshotRecord>(
     openMatrixIdbSnapshotStoreOptions(storageRootDir),
   );
   const meta = await store.lookup(idbMetaKey());
   if (meta === undefined) {
-    // Chunks without metadata can be an interrupted first publication, not a fresh account.
     if ((await store.entries()).length !== 0) {
       throw new MatrixIdbSnapshotInvalidError("metadata is missing");
     }
@@ -178,11 +184,10 @@ export async function readMatrixIdbSnapshotOwnerGeneration(
   return meta.cleanOwnerGeneration;
 }
 
-/** Publish last, after the final snapshot and clean sync cursor have settled. */
 export async function sealMatrixIdbSnapshotOwnerGeneration(
   storageRootDir: string,
   generation: string,
-  stateRuntime: MatrixSnapshotStateRuntime = getMatrixRuntime().state,
+  stateRuntime: MatrixSnapshotStateAccess = getMatrixRuntime().state,
 ): Promise<void> {
   const store = stateRuntime.openKeyedStoreV2<MatrixIdbSnapshotRecord>(
     openMatrixIdbSnapshotStoreOptions(storageRootDir),
@@ -219,6 +224,24 @@ export async function writeMatrixIdbSnapshotJson(params: {
   await writeMatrixStateChunks(store, rows, idbChunkKeyPrefix());
 }
 
+export async function pruneMatrixIdbSnapshotChunks(
+  storageRootDir: string,
+  stateRuntime: MatrixSnapshotStateRuntime,
+): Promise<void> {
+  const store = stateRuntime.openKeyedStoreV2<MatrixIdbSnapshotRecord>(
+    openMatrixIdbSnapshotStoreOptions(storageRootDir),
+  );
+  const meta = await store.lookup(idbMetaKey());
+  if (!isIdbSnapshotMeta(meta)) {
+    throw new MatrixIdbSnapshotInvalidError("metadata is missing or malformed");
+  }
+  await pruneMatrixStateChunks(
+    store,
+    Array.from({ length: meta.chunkCount }, (_, index) => idbChunkKey(meta.generation, index)),
+    idbChunkKeyPrefix(),
+  );
+}
+
 export async function scoreMatrixCryptoStateInStore(storageRootDir: string): Promise<number> {
   if (!matrixCryptoStateDatabaseExists(storageRootDir)) {
     return 0;
@@ -238,9 +261,7 @@ export async function scoreMatrixCryptoStateInStore(storageRootDir: string): Pro
     ) {
       score += 3;
     }
-  } catch {
-    // Storage root scoring must stay best-effort; unreadable state should not block startup.
-  }
+  } catch {}
   try {
     if (
       await readMatrixRecoveryKeyStateForPathAsync(
@@ -250,16 +271,12 @@ export async function scoreMatrixCryptoStateInStore(storageRootDir: string): Pro
     ) {
       score += 2;
     }
-  } catch {
-    // Storage root scoring must stay best-effort; unreadable state should not block startup.
-  }
+  } catch {}
   try {
     if (await hasMatrixIdbSnapshotState(storageRootDir)) {
       score += 2;
     }
-  } catch {
-    // Storage root scoring must stay best-effort; unreadable state should not block startup.
-  }
+  } catch {}
   return score;
 }
 

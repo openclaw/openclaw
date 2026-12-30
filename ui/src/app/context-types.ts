@@ -5,7 +5,7 @@ import type { AgentsListResult } from "../api/types.ts";
 import type { RouteId } from "../app-route-paths.ts";
 import type { AgentIdentityCapability } from "../lib/agents/identity.ts";
 import type { AgentCapability } from "../lib/agents/index.ts";
-import type { ChannelCapability } from "../lib/channels/index.ts";
+import type { ChannelCapability, createChannelCapability } from "../lib/channels/index.ts";
 import type {
   ChatAttachment,
   ChatComposerMemoryFallback,
@@ -25,6 +25,7 @@ import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 import type { ScopeUpgradeCapability } from "./device-scope-upgrade.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import type { GuestWelcomeHandle } from "./guest-welcome-handle.ts";
 import type { NativeChatDrafts } from "./native-bridge.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
 import type { NativeDeviceSettingsCapability } from "./native-device-settings.ts";
@@ -76,6 +77,11 @@ export type ApplicationNavigationOptions = Partial<
   Pick<RouteLocation, "pathname" | "search" | "hash">
 >;
 
+export type CanonicalHistoryWrite = {
+  readonly source: Readonly<RouteLocation>;
+  readonly destination: Readonly<RouteLocation>;
+};
+
 export type MountedApplicationShell = {
   readonly element: HTMLElement;
   readonly routeOutlet?: ControlUiReadinessOutlet;
@@ -118,6 +124,12 @@ export type ApplicationChatAttachmentHandoff = {
   dispose(): void;
 };
 
+type UnreadBadgeReporter = {
+  /** Whether this window supplies the app badge; other native windows leave counting off. */
+  readonly active: boolean;
+  report(sidebar: { readonly isConnected: boolean }): void;
+};
+
 export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly basePath: string;
   readonly resourceBasePath: string;
@@ -128,16 +140,15 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
     "getState" | "subscribe" | "navigate"
   >;
   readonly gateway: ApplicationGateway;
-  /** App-owned queue for automatic Gateway reconnect bootstrap work. */
   readonly connectionBootstrap: ConnectionBootstrapCoordinator;
   readonly agents: AgentCapability;
-  /** Admitted local routing defaults, never a discoverable agent roster. */
-  readonly offlineSessionDefaults?: Pick<AgentsListResult, "mainKey" | "scope"> | null;
+  readonly offlineSessionDefaults?:
+    | (Pick<AgentsListResult, "mainKey" | "scope"> & { homeRequiresConfirmation?: boolean })
+    | null;
   readonly agentIdentity: AgentIdentityCapability;
   readonly agentSelection: AgentSelectionCapability;
-  /** Configured agent targeted by Settings, independent of chat/session selection. */
   readonly settingsAgentSelection: AgentSelectionCapability;
-  readonly channels: ChannelCapability;
+  readonly acquireChannels: (create: typeof createChannelCapability) => ChannelCapability;
   readonly config: ApplicationConfigCapability;
   readonly scopeUpgrade: ScopeUpgradeCapability;
   readonly sidebarAttention: SidebarAttentionStore;
@@ -145,6 +156,7 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly sessions: SessionCapability;
   readonly placementStartup: ApplicationPlacementStartup;
   readonly plugins: ControlUiPluginCapability;
+  readonly guestWelcome?: GuestWelcomeHandle;
   readonly assistantDock: AssistantDock;
   readonly overlays: ApplicationOverlays;
   readonly navigation: ApplicationNavigationPreferences;
@@ -152,18 +164,23 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly nativeChatDrafts: NativeChatDrafts;
   readonly nativeConversation?: NativeConversationBridge | null;
   readonly nativeDeviceSettings: NativeDeviceSettingsCapability | null;
+  /** Present once the native gateway reporter module starts. */
+  unreadBadge?: UnreadBadgeReporter;
   readonly nativeNotifications: NativeNotificationsCapability | null;
   readonly webPush: WebPushCapability;
   readonly chatSubmissions: ApplicationChatSubmissions;
   readonly chatAttachmentHandoff: ApplicationChatAttachmentHandoff;
   readonly navigate: (routeId: TRouteId, options?: ApplicationNavigationOptions) => void;
-  /** Navigates and resolves after any route-specific handoff completes. */
   readonly navigateAndWait: (
     routeId: TRouteId,
     options?: ApplicationNavigationOptions,
   ) => Promise<void>;
-  readonly replace: (routeId: TRouteId, options?: ApplicationNavigationOptions) => void;
+  readonly canonicalHistoryWrite?: CanonicalHistoryWrite;
+  readonly replace: (
+    routeId: TRouteId,
+    options?: ApplicationNavigationOptions,
+    canonicalSource?: Readonly<RouteLocation>,
+  ) => void;
   readonly revalidate: (routeId?: TRouteId) => Promise<void>;
-  /** Warms a named route; dynamic locations load as part of navigation. */
   readonly preload: (routeId: TRouteId) => Promise<void>;
 };

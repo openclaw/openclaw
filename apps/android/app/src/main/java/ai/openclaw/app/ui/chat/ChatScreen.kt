@@ -1,8 +1,9 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.ChatDraft
-import ai.openclaw.app.ChatDraftPlacement
+import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayAgentSummary
+import ai.openclaw.app.GatewayApprovalKind
+import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.MainViewModel
@@ -10,7 +11,6 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.R
-import ai.openclaw.app.SHARED_AUDIO_DOCUMENT_MIME_TYPES
 import ai.openclaw.app.SessionCatalog
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatCommandEntry
@@ -18,9 +18,12 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatFastMode
+import ai.openclaw.app.chat.ChatHistoryAccess
+import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageCost
+import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -38,12 +41,16 @@ import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
+import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
-import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
+import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
+import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveGatewayDefaultAgentId
 import ai.openclaw.app.currentAppLanguage
@@ -62,8 +69,12 @@ import ai.openclaw.app.operatorScopesAllowAdmin
 import ai.openclaw.app.operatorScopesAllowRead
 import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.providerDisplayName
+import ai.openclaw.app.providerQualifiedRef
+import ai.openclaw.app.requiresSetup
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
+import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.ui.AppModalBottomSheet
+import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.FoldAwareDropdownMenu
 import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
@@ -84,7 +95,9 @@ import ai.openclaw.app.ui.localizedUppercase
 import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.sessionPresentationTitle
+import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.sidebarCatalogHosts
+import android.icu.text.BreakIterator
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -133,6 +146,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -150,6 +164,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.GppMaybe
@@ -161,6 +176,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -192,11 +208,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.autoSaver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
@@ -236,6 +254,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -246,10 +265,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -294,18 +315,20 @@ internal fun resolveChatComposerPrimaryAction(
 
 private enum class ChatComposerPickerPage { Models, Permissions }
 
+private const val PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS = 700L
+
 internal object ChatUserMessageDisclosurePolicy {
   const val collapsedLineLimit = 12
   const val collapsedCharacterLimit = 700
+  private val loneCarriageReturn = Regex("""\r(?!\n)""")
 
   fun collapsedPreview(text: String): String? {
     var end = minOf(text.length, collapsedCharacterLimit)
-    if (end in 1 until text.length && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) {
-      end -= 1
-    }
     var lineCount = 1
     for (index in 0 until end) {
-      if (text[index] != '\n') continue
+      val char = text[index]
+      if (char != '\r' && char != '\n') continue
+      if (char == '\n' && index > 0 && text[index - 1] == '\r') continue
       if (lineCount == collapsedLineLimit) {
         end = index
         break
@@ -313,7 +336,12 @@ internal object ChatUserMessageDisclosurePolicy {
       lineCount += 1
     }
     if (end == text.length) return null
-    return text.substring(0, end).trimEnd() + "…"
+    // One code point beyond the cutoff lets ICU recognize a cluster that crosses it.
+    val boundaries = BreakIterator.getCharacterInstance(Locale.ROOT)
+    boundaries.setText(text.substring(0, text.offsetByCodePoints(end, 1)))
+    if (!boundaries.isBoundary(end)) end = boundaries.preceding(end)
+    // Compose Text needs LF to display a lone CR as a line break in the folded preview.
+    return text.substring(0, end).trimEnd().replace(loneCarriageReturn, "\n") + "…"
   }
 }
 
@@ -336,21 +364,6 @@ private data class ChatBrowserPresentation(
   val tab: ChatBrowserTab,
 )
 
-private fun sessionEditorDraft(
-  owner: ChatComposerOwner,
-  expectedInput: String,
-  editorText: String?,
-  editorAttachments: List<SessionEditorAttachment>,
-): ChatDraft =
-  ChatDraft(
-    text = editorText.orEmpty(),
-    placement = ChatDraftPlacement.Replace,
-    owner = owner,
-    expectedExistingText = expectedInput,
-    acceptsEmptyText = true,
-    attachments = editorAttachments.toPendingAttachments(),
-  )
-
 /** Full chat surface that wires MainViewModel state to messages, attachments, voice, and composer actions. */
 @Composable
 internal fun ChatScreen(
@@ -362,10 +375,18 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
+  allowDesktopHandoffPresentation: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
+  offlineNotice: ChatOfflineNoticeKind,
 ) {
+  var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
+  var talkStarting by remember { mutableStateOf(false) }
+  liveCameraTarget?.let { target ->
+    key(target) { LiveCameraDialog(viewModel, target, onDismiss = { liveCameraTarget = null }) }
+  }
   val messages by viewModel.chatMessages.collectAsState()
+  val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
   val canReact by viewModel.chatCanReact.collectAsState()
   val reactionViewerId by viewModel.chatReactionViewerId.collectAsState()
@@ -388,9 +409,18 @@ internal fun ChatScreen(
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
+  val historyAccess by viewModel.chatHistoryAccess.collectAsState()
+  val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
+  val errorOffersRefresh by viewModel.chatErrorOffersRefresh.collectAsState()
+  val modelDiscoveryRetrying by viewModel.chatModelDiscoveryRetrying.collectAsState()
+  val refreshChat: () -> Unit = {
+    viewModel.refreshChat()
+    viewModel.refreshChatSessions(limit = 100)
+  }
   val talkStatusText by viewModel.talkModeStatusText.collectAsState()
+  val talkMicrophoneMuted by viewModel.talkMicrophoneMuted.collectAsState()
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
   val selectedActiveRun by viewModel.chatSelectedActiveRunPresentation.collectAsState()
   val healthOk by viewModel.chatHealthOk.collectAsState()
@@ -411,9 +441,11 @@ internal fun ChatScreen(
   val gatewayAgents by viewModel.gatewayAgents.collectAsState()
   val thinkingLevel by viewModel.chatThinkingLevel.collectAsState()
   val thinkingLevelSelection by viewModel.chatThinkingLevelSelection.collectAsState()
-  val streamingAssistantText by viewModel.chatStreamingAssistantText.collectAsState()
+  val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
+  val refreshingReplies by viewModel.chatRefreshingReplies.collectAsState()
   val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
+  val approvalInbox by viewModel.execApprovalInbox.collectAsState()
   val progressCard by viewModel.chatProgressCard.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
   val swarmGroups by viewModel.chatSwarmGroups.collectAsState()
@@ -481,6 +513,9 @@ internal fun ChatScreen(
   val effectiveGatewayDefaultAgentId =
     resolveGatewayDefaultAgentId(activeGatewayStableId, gatewayDefaultAgentId, gatewayComposerDefaultAgentOwner)
   val sessionAgentId = resolveAgentIdFromMainSessionKey(sessionKey) ?: sessionOwnerAgentId ?: effectiveGatewayDefaultAgentId ?: "main"
+  LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, sessionAgentId, gatewayConnectionDisplay.isConnected) {
+    if (liveCameraTarget != null && (!gatewayConnectionDisplay.isConnected || liveCameraTarget != viewModel.selectedTalkTarget())) liveCameraTarget = null
+  }
   val composerOwner =
     resolveChatComposerOwner(
       gatewayStableId = activeGatewayStableId,
@@ -497,6 +532,20 @@ internal fun ChatScreen(
       ownerAgentId = composerOwner.agentId,
       messages = messages,
     )
+  val renameWarnings =
+    buildMap {
+      for (item in currentSessionOutboxItems) {
+        if (item.status != ChatOutboxStatus.Failed) continue
+        val title = queuedRenameTitle(item.text) ?: continue
+        val warning =
+          when (item.lastError) {
+            OUTBOX_RENAME_CHANGED_ERROR -> nativeText("This chat’s name changed while you were offline. Rename to “\$title”?", title)
+            OUTBOX_RENAME_UNVERIFIED_ERROR -> nativeText("Couldn’t check the previous chat name. Rename to “\$title”?", title)
+            else -> continue
+          }
+        put(item.id, warning)
+      }
+    }
   var providerSignIn by remember { mutableStateOf<ProviderAuthController?>(null) }
 
   fun openProviderSignIn() {
@@ -513,6 +562,12 @@ internal fun ChatScreen(
       providerSignIn = null
     }
   }
+  val pendingApproval =
+    approvalInbox.approvals.firstOrNull { approval ->
+      val key = approval.sessionKey?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
+      approval.kind == GatewayApprovalKind.Exec &&
+        sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
+    }
   val activeAgentId = sessionAgentId
   val activeAgent = gatewayAgents.firstOrNull { it.id == activeAgentId }
   val headerCatalogState by viewModel.sessionCatalogState.collectAsState()
@@ -527,6 +582,80 @@ internal fun ChatScreen(
   val gatewayHandoff by viewModel.gatewayConnectionHandoff.collectAsState()
   // Keep stale rendered owners disabled until all presentation flows catch up to the runtime.
   val composerOwnerReady = !gatewayHandoff.pending && viewModel.isCurrentChatComposerOwner(composerOwner)
+  val sessionQuestions = questionsForSession(questions, sessionKey, mainSessionKey, activeAgentId)
+  val desktopQuestions = sessionQuestions.filter { it.desktopHandoffQuestion() != null }
+  var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
+  var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
+  val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+  val canPresentDesktop = foreground && composerOwnerReady && allowDesktopHandoffPresentation && !talkStarting && liveCameraTarget == null
+  val acceptsDesktopCommand = composerOwnerReady && allowDesktopHandoffPresentation && gatewayConnectionDisplay.isConnected
+  var presentedDesktopCommand by remember(composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
+    mutableStateOf<DesktopCommandPresentation?>(null)
+  }
+  LaunchedEffect(composerOwner, controlPage, desktopQuestions, canPresentDesktop) {
+    val owners = desktopQuestions.map { it.promptOwner }.toSet()
+    dismissedDesktopOwners = dismissedDesktopOwners.intersect(owners)
+    if (desktopPromptOwner !in owners) desktopPromptOwner = null
+    if (canPresentDesktop && desktopPromptOwner == null && presentedDesktopCommand == null) {
+      desktopPromptOwner = desktopQuestions.firstOrNull { it.promptOwner !in dismissedDesktopOwners }?.promptOwner
+    }
+  }
+  LaunchedEffect(lifecycleOwner, composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
+    if (!acceptsDesktopCommand) return@LaunchedEffect
+    lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+      try {
+        viewModel.desktopCommands.collect { intent ->
+          if (intent.page === controlPage && intent.selectionGeneration == selectionGeneration &&
+            intent.agentId == composerOwner.agentId && viewModel.isCurrentChatSelection(composerOwner, intent.selectionGeneration)
+          ) {
+            presentedDesktopCommand = intent.takeIf { it.open }
+            if (!intent.open) desktopPromptOwner?.let { dismissedDesktopOwners = dismissedDesktopOwners + it }
+            desktopPromptOwner = null
+          }
+        }
+      } finally {
+        presentedDesktopCommand = null
+      }
+    }
+  }
+  presentedDesktopCommand?.takeIf { canPresentDesktop }?.let { intent ->
+    key(intent.id) {
+      ChatDesktopCommand(
+        sourceID = intent.sourceID ?: return@let,
+        page = controlPage,
+        connected = gatewayConnectionDisplay.isConnected,
+        foreground = foreground,
+        onDismiss = { if (presentedDesktopCommand === intent) presentedDesktopCommand = null },
+      )
+    }
+  }
+  desktopQuestions.firstOrNull { it.promptOwner === desktopPromptOwner }?.takeIf { canPresentDesktop }?.let { prompt ->
+    key(prompt.promptOwner) {
+      ChatDesktopHandoff(
+        prompt = prompt,
+        page = controlPage,
+        connected = gatewayConnectionDisplay.isConnected,
+        foreground = foreground,
+        onDismiss = {
+          if (desktopPromptOwner === prompt.promptOwner) {
+            dismissedDesktopOwners = dismissedDesktopOwners + prompt.promptOwner
+            desktopPromptOwner = null
+          }
+        },
+        onDraftChanged = viewModel::updateChatQuestionDraft,
+        onSubmit = { expected, answers ->
+          if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && viewModel.isCurrentChatComposerOwner(composerOwner)) {
+            viewModel.resolveChatQuestion(expected, answers)
+          }
+        },
+        onSkip = { expected ->
+          if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && viewModel.isCurrentChatComposerOwner(composerOwner)) {
+            viewModel.skipChatQuestion(expected)
+          }
+        },
+      )
+    }
+  }
   val composerState = remember(viewModel) { viewModel.chatComposerState }
   val inputDrafts = composerState.textDrafts
   val imagePickerOwnerCheckpoint =
@@ -535,7 +664,6 @@ internal fun ChatScreen(
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val voiceNoteCommitCheckpoint = remember { ChatComposerMediaCheckpoint() }
   val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey)
-  val input = inputDrafts[composerOwner]
   val attachmentsByOwner by composerState.attachments.collectAsState()
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
@@ -569,7 +697,7 @@ internal fun ChatScreen(
     )
 
   fun canChangeThinking() =
-    operatorScopesAllowAdmin(viewModel.operatorScopes.value) &&
+    operatorScopesAllowWrite(viewModel.operatorScopes.value) &&
       chatThinkingSupported(
         selection = viewModel.chatThinkingLevelSelection.value,
         fallbackSupported = thinkingSupportedForSelection(viewModel.chatSelectedModelRef.value, viewModel.chatModelCatalog.value),
@@ -582,13 +710,13 @@ internal fun ChatScreen(
           requestSupported = currentFastModeRequestSupported(),
           hasConfiguredFastModeOverride = currentEffortSession()?.fastMode != null,
         ),
-      adminAuthorized = operatorScopesAllowAdmin(viewModel.operatorScopes.value),
+      writeAuthorized = operatorScopesAllowWrite(viewModel.operatorScopes.value),
       connected = viewModel.gatewayConnectionDisplay.value.isConnected,
       gatewayAvailable = viewModel.chatHealthOk.value,
       loading = viewModel.chatHistoryLoading.value || viewModel.chatSessionCreating.value,
       sending = expected in composerState.sendStates.value,
       activeRun = viewModel.pendingRunCount.value > 0,
-      streaming = viewModel.chatStreamingAssistantText.value != null,
+      streaming = viewModel.chatStreamingAssistant.value?.text != null,
       settingsMutationPending = viewModel.chatSessionKey.value in viewModel.chatPendingSessionSettingsKeys.value,
     )
 
@@ -617,7 +745,7 @@ internal fun ChatScreen(
     selectionGeneration,
     thinkingLevel,
     thinkingLevelSelection.options,
-    canAdminSessionSettings,
+    canWriteSessionSettings,
   ) { mutableStateOf<String?>(null) }
   val reviewDiff = rememberChatPicker(viewModel)
   val attachmentPicker = rememberChatPicker(viewModel)
@@ -703,6 +831,7 @@ internal fun ChatScreen(
   fun importPickedMedia(
     lease: ChatComposerMediaLease,
     uris: List<android.net.Uri>,
+    maxAttempts: Int = uris.size,
   ) {
     if (uris.isEmpty()) {
       composerState.cancelMediaAcquisition(lease.authorizationId)
@@ -710,27 +839,14 @@ internal fun ChatScreen(
     }
     val importOwner =
       if (shouldMigrateComposerDraft(lease.owner, currentPickerOwner, currentPickerMainSessionKey)) currentPickerOwner else lease.owner
-    viewModel.importChatComposerAttachments(
-      owner = importOwner,
-      mediaAuthorizationId = lease.authorizationId,
-      mainSessionKey = currentPickerMainSessionKey,
-      expectedCount = uris.size,
-    ) {
-      uris.take(CHAT_COMPOSER_MAX_ATTACHMENTS).mapNotNull { uri ->
-        try {
-          loadPickedMediaOrDocumentAttachment(resolver, uri)
-        } catch (err: CancellationException) {
-          throw err
-        } catch (_: Exception) {
-          null
-        }
-      }
+    viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentPickerMainSessionKey, uris, maxAttempts) { uri ->
+      loadPickedMediaOrDocumentAttachment(resolver, uri)
     }
   }
   val pickImages =
     rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(CHAT_COMPOSER_MAX_ATTACHMENTS)) { uris ->
       val lease = imagePickerOwnerCheckpoint.consume() ?: return@rememberLauncherForActivityResult
-      importPickedMedia(lease, uris)
+      importPickedMedia(lease, uris, maxAttempts = CHAT_COMPOSER_MAX_ATTACHMENTS)
     }
   val pickMediaOrDocument =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -771,36 +887,24 @@ internal fun ChatScreen(
   }
 
   val shareImportNotice =
-    when (attachmentNotices[composerOwner]) {
-      ChatComposerAttachmentNotice.Attachment -> {
-        NativeText.Resource(source = "Could not stage an attachment for sending.", formatArgs = emptyList())
+    attachmentNotices[composerOwner]?.let(::attachmentOmissionGuidance) ?: when {
+      sendMessageTooLong -> {
+        joinedNativeText(
+          separator = " ",
+          parts =
+            listOf(
+              chatOutboxQueueFailureText(),
+              verbatimText("${inputDrafts[composerOwner].length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
+            ),
+        )
       }
 
-      ChatComposerAttachmentNotice.Image -> {
-        nativeText("Some shared images were omitted or could not be added.")
+      sendCheckpointFull -> {
+        chatOutboxQueueFailureText()
       }
 
-      null -> {
-        when {
-          sendMessageTooLong -> {
-            joinedNativeText(
-              separator = " ",
-              parts =
-                listOf(
-                  chatOutboxQueueFailureText(),
-                  verbatimText("${input.length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
-                ),
-            )
-          }
-
-          sendCheckpointFull -> {
-            chatOutboxQueueFailureText()
-          }
-
-          else -> {
-            null
-          }
-        }
+      else -> {
+        null
       }
     }
 
@@ -813,11 +917,8 @@ internal fun ChatScreen(
         mainSessionKey = mainSessionKey,
       ) ?: return@LaunchedEffect
     val merged =
-      mergeChatDraft(draft = claimed, currentInput = input, currentOwner = composerOwner) ?: return@LaunchedEffect
+      mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    // Rewind/fork replace the composer wholesale; an attachment staged during the
-    // in-flight round-trip is accepted collateral rather than a draft revision field.
-    claimed.attachments?.let { composerState.replaceAttachments(composerOwner, it) }
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -852,10 +953,12 @@ internal fun ChatScreen(
       // have been merged together, and disposal before this point leaves the head for retry.
       inputDrafts[ownerSnapshot] =
         mergeSharedChatText(sharedText = staged.text, currentInput = inputDrafts[ownerSnapshot])
-      val admissionOmissions = composerState.addAttachments(ownerSnapshot, staged.attachments)
-      composerState.reportAttachmentOmission(
+      composerState.addAttachments(
         ownerSnapshot,
-        staged.failedAttachmentCount + staged.droppedAttachmentCount + admissionOmissions,
+        staged.attachments,
+        omittedBeforeAdmission = staged.failedAttachmentCount + staged.droppedAttachmentCount,
+        unsupportedCount = staged.unsupportedAttachmentCount,
+        unreadableMetadataCount = staged.unreadableMetadataCount,
       )
       viewModel.acknowledgeChatShareDraft(share.id, ownerSnapshot)
     }
@@ -904,6 +1007,7 @@ internal fun ChatScreen(
         },
       healthOk = healthOk,
       pendingRunCount = pendingRunCount,
+      waitingForApproval = pendingApproval != null,
       sessionCreating = sessionCreating,
       newChatEnabled = newChatEnabled,
       workspaceGit = workspaceGit,
@@ -914,10 +1018,8 @@ internal fun ChatScreen(
         dismissDetails()
         startNewChat(true)
       },
-      onRefresh = {
-        viewModel.refreshChat()
-        viewModel.refreshChatSessions(limit = 100)
-      },
+      modelDiscoveryRetrying = modelDiscoveryRetrying,
+      onRefresh = refreshChat,
       onOpenDashboard = {
         dismissDetails()
         onOpenDashboard(sessionKey)
@@ -951,27 +1053,52 @@ internal fun ChatScreen(
     )
   }
   val conversationStatus: @Composable () -> Unit = {
+    if (pendingApproval != null) {
+      key(composerOwner, pendingApproval.id) {
+        ChatExecApprovalCard(pendingApproval, viewModel.chatComposerAgentName(composerOwner), viewModel::resolveExecApproval)
+      }
+    }
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
-        body = userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        trailingContent =
+          if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
+            {
+              ClawSecondaryButton(
+                text = if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh"),
+                onClick = refreshChat,
+                enabled = !modelDiscoveryRetrying,
+              )
+            }
+          } else {
+            null
+          },
       )
     }
     if (talkActive) {
-      ChatNotice(title = nativeString("Talk"), body = talkStatusText)
+      ChatNotice(
+        title = if (talkMicrophoneMuted) nativeString("Talk · Microphone muted") else nativeString("Talk"),
+        body = talkStatusText,
+      ) {
+        TalkMicrophoneButton(
+          muted = talkMicrophoneMuted,
+          onClick = { viewModel.setTalkMicrophoneMuted(!talkMicrophoneMuted) },
+        )
+      }
     }
     ChatSwarmProgress(groups = swarmGroups)
   }
   val fastModeEnabled =
     chatFastModeControlEnabled(
       supported = fastModeSupported,
-      adminAuthorized = canAdminSessionSettings,
+      writeAuthorized = canWriteSessionSettings,
       connected = gatewayConnectionDisplay.isConnected,
       gatewayAvailable = healthOk,
       loading = historyLoading || sessionCreating,
       sending = sendInFlight,
       activeRun = pendingRunCount > 0,
-      streaming = streamingAssistantText != null,
+      streaming = streamingAssistant != null,
       settingsMutationPending = sessionSettingsPending,
     )
   ChatMessageList(
@@ -983,6 +1110,7 @@ internal fun ChatScreen(
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
     messages = messages,
+    sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
     onReact =
@@ -997,16 +1125,26 @@ internal fun ChatScreen(
       },
     transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
+    historyAccess = historyAccess,
+    historyPaging = historyPaging,
+    onRefresh = refreshChat,
+    onLoadHistoryPage = { older ->
+      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(older)
+    },
+    localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
+    waitingForApproval = pendingApproval != null,
     activeRunId = selectedActiveRun.runId,
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
     pendingToolCalls = pendingToolCalls,
-    questions = questionsForSession(questions, sessionKey, mainSessionKey, activeAgentId),
-    streamingAssistantText = streamingAssistantText,
+    questions = sessionQuestions,
+    streamingAssistant = streamingAssistant,
+    refreshingReplies = refreshingReplies,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
-    outboxItems = currentSessionOutboxItems,
+    showRecovery = offlineNotice == ChatOfflineNoticeKind.Panel,
+    outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
     recoveryOutboxItems =
       outboxItemsForRecovery(
         items = outboxItems,
@@ -1016,29 +1154,21 @@ internal fun ChatScreen(
     onResolveQuestion = viewModel::resolveChatQuestion,
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
+    onOpenDesktop = { prompt ->
+      if (composerOwnerReady && foreground && allowDesktopHandoffPresentation) {
+        presentedDesktopCommand = null
+        desktopPromptOwner = prompt.promptOwner
+      }
+    },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
     onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
     sessionActionsEnabled =
       pendingRunCount == 0 &&
         !sessionBranchSwitching &&
         outboxPresentationRestored &&
-        currentSessionOutboxItems.none { it.status != ChatOutboxStatus.Failed },
-    onRewindMessage = { entryId ->
-      val expectedInput = inputDrafts[composerOwner].orEmpty()
-      scope.launch {
-        val result = viewModel.rewindChatAtEntry(entryId) ?: return@launch
-        viewModel.setChatDraft(sessionEditorDraft(composerOwner, expectedInput, result.editorText, result.editorAttachments))
-      }
-    },
-    onForkMessage = { entryId ->
-      scope.launch {
-        val result = viewModel.forkChatAtEntry(entryId) ?: return@launch
-        val newOwner = composerOwner.copy(sessionKey = result.sessionKey)
-        val expectedInput = inputDrafts[newOwner].orEmpty()
-        viewModel.switchChatSession(result.sessionKey, composerOwner.agentId)
-        viewModel.setChatDraft(sessionEditorDraft(newOwner, expectedInput, result.editorText, result.editorAttachments))
-      }
-    },
+        currentSessionOutboxItems.none { it.status.isPending },
+    onRewindMessage = { entryId -> viewModel.rewindChatAtEntry(entryId, composerOwner) },
+    onForkMessage = { entryId -> viewModel.forkChatAtEntry(entryId, composerOwner, selectionGeneration) },
     speechState = messageSpeechState,
     onToggleListen = viewModel::toggleChatMessageSpeech,
     inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
@@ -1047,6 +1177,7 @@ internal fun ChatScreen(
     loadSourceFavicon = viewModel::loadChatSourceFavicon,
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
+    loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,
     modifier = Modifier.fillMaxSize().imePadding(),
     tabletopPanes = tabletopPanes,
     features = features,
@@ -1073,6 +1204,7 @@ internal fun ChatScreen(
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
+      owner = composerOwner,
       onInputPositioned = { composerAnchor = it },
       agentName = viewModel.chatComposerAgentName(composerOwner),
       ownerReady = composerOwnerReady,
@@ -1080,11 +1212,18 @@ internal fun ChatScreen(
       detailsExpanded = detailsExpanded,
       onDetailsExpandedChange = { detailsExpanded = it },
       conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
-      conversationStatus = {
+      composerNotices = {
         if (!tabletop) conversationStatus()
+        renameWarnings.forEach { (id, warning) ->
+          ComposerWarning(warning) {
+            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
+            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
+          }
+        }
       },
       progressCard = progressCard,
-      value = input,
+      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
+      readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
         sendMessageTooLong = false
@@ -1095,15 +1234,14 @@ internal fun ChatScreen(
       thinkingLevel = effortPreview ?: thinkingLevel,
       thinkingOptions = thinkingLevelSelection.options,
       thinkingSupported = thinkingSupported,
-      thinkingLevelEnabled = canAdminSessionSettings,
+      thinkingLevelEnabled = canWriteSessionSettings,
       fastMode = fastMode,
       fastModeEnabled = fastModeEnabled,
       selectedModelLabel = selectedModelLabel,
       modelPickerEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-      healthOk = healthOk,
-      gatewayOffline = gatewayOffline,
+      offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
       offlineStatus = offlineStatus,
-      pendingRunCount = pendingRunCount,
+      activeRunCount = selectedActiveRun.count,
       shareStaging = shareStaging,
       sendInFlight = sendInFlight,
       shareImportNotice = shareImportNotice,
@@ -1148,6 +1286,7 @@ internal fun ChatScreen(
               composerState.isMediaAcquisitionActive(mediaAuthorizationId)
             ) {
               voiceNoteCommitCheckpoint.begin(ownerSnapshot, mediaAuthorizationId, mediaAuthorizationId)
+              detailsExpanded = false
             } else {
               voiceNoteRecorder.cancel()
             }
@@ -1181,7 +1320,26 @@ internal fun ChatScreen(
         }
       },
       talkActive = talkActive,
-      onToggleTalk = onToggleTalk,
+      talkStarting = talkStarting,
+      onToggleTalk = {
+        if (talkActive || viewModel.talkSetupReadiness.value.launch.requiresSetup) {
+          onToggleTalk()
+        } else if (!talkStarting) {
+          val target = viewModel.selectedTalkTarget()
+          talkStarting = true
+          scope.launch {
+            try {
+              if (viewModel.shouldStartWebRtcTalk(target)) liveCameraTarget = target else onToggleTalk()
+            } catch (failure: CancellationException) {
+              throw failure
+            } catch (_: Exception) {
+              viewModel.showTalkSetupMessage(nativeText("Could not load Talk configuration. Check the selected Gateway and try again."))
+            } finally {
+              talkStarting = false
+            }
+          }
+        }
+      },
       onFixConnection = onOpenGatewaySettings,
       onOpenProvidersModels = ::openProviderSignIn,
       onCopyDiagnostics = {
@@ -1252,7 +1410,7 @@ internal fun ChatScreen(
           }
         },
         onPickFile = {
-          pickAttachment(filePickerOwnerCheckpoint) { pickMediaOrDocument.launch(SHARED_AUDIO_DOCUMENT_MIME_TYPES) }
+          pickAttachment(filePickerOwnerCheckpoint) { pickMediaOrDocument.launch(arrayOf("*/*")) }
         },
         onLocation = { location ->
           if (attachmentPicker.admit(opening)) {
@@ -1303,7 +1461,7 @@ internal fun ChatScreen(
         options = options,
         selectedId = selectedId,
         thinkingSupported = thinkingSupported,
-        thinkingLevelEnabled = canAdminSessionSettings,
+        thinkingLevelEnabled = canWriteSessionSettings,
         fastMode = fastMode,
         fastModeEnabled = canChangeFastMode(opening.composerOwner),
         onPreviewChange = { level ->
@@ -1464,6 +1622,44 @@ internal fun ChatScreen(
   }
 }
 
+internal enum class ChatOfflineNoticeKind { None, Reconnecting, Panel }
+
+private const val CHAT_RECONNECT_HINT_MS = 3_000L
+private const val CHAT_RECOVERY_PANEL_MS = 30_000L
+
+internal fun resolveChatOfflineNotice(
+  display: GatewayConnectionDisplay,
+  offlineMs: Long?,
+): ChatOfflineNoticeKind =
+  when {
+    display.isConnected -> ChatOfflineNoticeKind.None
+    offlineMs == null || display.statusText == "Offline" -> ChatOfflineNoticeKind.Panel
+    display.problem?.run { pauseReconnect || isPairingRequired } == true -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_RECOVERY_PANEL_MS -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_RECONNECT_HINT_MS -> ChatOfflineNoticeKind.Reconnecting
+    else -> ChatOfflineNoticeKind.None
+  }
+
+@Composable
+internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatOfflineNoticeKind {
+  var wasConnected by rememberSaveable { mutableStateOf(display.isConnected) }
+  if (display.isConnected || display.statusText == "Offline") {
+    SideEffect { wasConnected = display.isConnected }
+    return resolveChatOfflineNotice(display, null)
+  }
+  if (!wasConnected) return ChatOfflineNoticeKind.Panel
+
+  val droppedAt = rememberSaveable { SystemClock.elapsedRealtime() }
+  var elapsed by remember { mutableStateOf(SystemClock.elapsedRealtime() - droppedAt) }
+  LaunchedEffect(droppedAt) {
+    for (threshold in listOf(CHAT_RECONNECT_HINT_MS, CHAT_RECOVERY_PANEL_MS)) {
+      delay(threshold - (SystemClock.elapsedRealtime() - droppedAt))
+      elapsed = SystemClock.elapsedRealtime() - droppedAt
+    }
+  }
+  return resolveChatOfflineNotice(display, elapsed)
+}
+
 @Composable
 private fun rememberChatPicker(
   viewModel: MainViewModel,
@@ -1517,6 +1713,7 @@ private fun ChatHeader(
   onJumpToLatest: (() -> Unit)?,
   healthOk: Boolean,
   pendingRunCount: Int,
+  waitingForApproval: Boolean,
   sessionCreating: Boolean,
   newChatEnabled: Boolean,
   workspaceGit: Boolean,
@@ -1524,6 +1721,7 @@ private fun ChatHeader(
   branches: List<SessionBranch>,
   branchSwitchEnabled: Boolean,
   onNewChatInWorktree: () -> Unit,
+  modelDiscoveryRetrying: Boolean,
   onRefresh: () -> Unit,
   onOpenDashboard: () -> Unit,
   onOpenBrowser: (() -> Unit)?,
@@ -1535,13 +1733,14 @@ private fun ChatHeader(
   val statusLabel =
     when {
       sessionCreating -> nativeString("Loading")
+      waitingForApproval -> nativeString("Waiting for approval")
       pendingRunCount > 0 -> nativeString("Working")
       healthOk -> nativeString("Ready")
       else -> nativeString("Not ready")
     }
   val statusColor =
     when {
-      pendingRunCount > 0 -> ClawTheme.colors.warning
+      waitingForApproval || pendingRunCount > 0 -> ClawTheme.colors.warning
       healthOk -> ClawTheme.colors.success
       else -> ClawTheme.colors.danger
     }
@@ -1657,7 +1856,15 @@ private fun ChatHeader(
           onDismissRequest = { actionsMenuExpanded = false },
           items =
             buildList {
-              add(FoldAwareMenuItem("refresh", nativeString("Refresh chat"), onRefresh, Icons.Default.Refresh))
+              add(
+                FoldAwareMenuItem(
+                  "refresh",
+                  if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
+                  onRefresh,
+                  Icons.Default.Refresh,
+                  enabled = !modelDiscoveryRetrying,
+                ),
+              )
               add(
                 FoldAwareMenuItem(
                   "context",
@@ -1693,7 +1900,7 @@ private fun ChatHeader(
               add(FoldAwareMenuItem("dashboard", nativeString("Dashboard"), onOpenDashboard, Icons.Default.Dashboard))
               onOpenBrowser?.let { add(FoldAwareMenuItem("browser", nativeString("Agent browser"), it, Icons.Default.Language)) }
               if (workspaceGit) {
-                add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, enabled = newChatEnabled))
+                add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, Icons.Default.CreateNewFolder, enabled = newChatEnabled))
               }
             },
         )
@@ -1731,20 +1938,29 @@ private fun ChatMessageList(
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
   session: ChatSessionEntry?,
   messages: List<ChatMessage>,
+  sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
   onReact: ((String, String, Boolean) -> Unit)?,
   transcriptAnchor: ChatTranscriptAnchorState?,
   historyLoading: Boolean,
+  historyAccess: ChatHistoryAccess,
+  historyPaging: ChatHistoryPaging,
+  onRefresh: () -> Unit,
+  onLoadHistoryPage: (Boolean) -> Unit,
+  localSendAdmission: String?,
   activeRunCount: Int,
+  waitingForApproval: Boolean,
   activeRunId: String?,
   activeRunClockKey: String?,
   activeRunOutputTokens: Long?,
   pendingToolCalls: List<ChatPendingToolCall>,
   questions: List<ChatQuestionPrompt>,
-  streamingAssistantText: String?,
+  streamingAssistant: ChatController.StreamingAssistant?,
+  refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
   gatewayOffline: Boolean,
+  showRecovery: Boolean,
   outboxItems: List<ChatOutboxItem>,
   recoveryOutboxItems: List<ChatOutboxItem>,
   onRetryOutbox: (String) -> Unit,
@@ -1752,6 +1968,7 @@ private fun ChatMessageList(
   onResolveQuestion: (ChatQuestionPrompt, Map<String, List<String>>) -> Unit,
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
+  onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   onStarterPrompt: (String) -> Unit,
   onReplyMessage: (String) -> Unit,
   sessionActionsEnabled: Boolean,
@@ -1765,6 +1982,7 @@ private fun ChatMessageList(
   loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage?,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
+  loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
   modifier: Modifier = Modifier,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
@@ -1773,7 +1991,15 @@ private fun ChatMessageList(
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
+  val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
   val history = remember(messages, sessionKey, mainSessionKey) { prepareChatHistory(messages, sessionKey, mainSessionKey) }
+  val anchors = rememberChatReaderAnchors(readerKey)
+  val reply =
+    key(fullMessageOwner, selectionGeneration) {
+      anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
+    }
+  val streamingAssistantText = reply?.text
+  val subagentRunning = session?.hasActiveSubagentRun == true
   val indicatorVisible = activeRunCount > 0
   val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
   val workingRun =
@@ -1789,19 +2015,16 @@ private fun ChatMessageList(
       sessionKey = sessionKey,
       indicatorVisible = indicatorVisible,
       row = session,
-      transcript =
-        TurnRecapTranscriptState(
-          sessionKey = transcriptAnchor?.sessionKey,
-          newestItemId = transcriptAnchor?.newestItemId,
-          completedEndedAt = transcriptAnchor?.completedEndedAt,
-          completedNewestItemId = transcriptAnchor?.completedNewestItemId,
-        ),
+      transcript = transcriptAnchor,
     )
   val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
   val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
-  var expandedWorkKeys by remember(sessionKey) { mutableStateOf(emptySet<String>()) }
+  var expandedWorkKeys by rememberSaveable(
+    fullMessageOwner,
+    stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
+  ) { mutableStateOf(emptySet()) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -1812,13 +2035,18 @@ private fun ChatMessageList(
           questions = questions,
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
-        ).withTurnRecap(turnRecap)
+          subagentRunning = subagentRunning && !gatewayOffline && healthOk,
+        ).withTurnRecap(turnRecap.takeUnless { subagentRunning })
     }
   val readerScroll =
     rememberChatReaderScrollController(
-      sessionKey = sessionKey,
+      sessionKey = readerKey,
+      anchors = anchors,
       timeline = timeline,
       historyLoading = historyLoading,
+      localSendAdmission = localSendAdmission,
+      historyPaging = historyPaging,
+      onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(true) },
     )
   DisposableEffect(sessionKey, turnRecapResolver) {
     onDispose { turnRecapResolver.abandonActiveWatch(sessionKey) }
@@ -1856,6 +2084,10 @@ private fun ChatMessageList(
           catalogRevision = gatewayCatalogRevision,
           prepareRead = prepareFullMessageRead,
         ) { visibleContent, disclosure ->
+          val codeReaderFor =
+            key(fullMessageOwner, selectionGeneration, sessionKey) {
+              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
+            }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(
               modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
@@ -1864,12 +2096,21 @@ private fun ChatMessageList(
               verticalArrangement = Arrangement.spacedBy(12.dp),
               contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
             ) {
+              if (historyPaging.hasNewer) {
+                item(key = "history-newer") {
+                  HistoryPageControl(historyPaging, older = false, enabled = !gatewayOffline) {
+                    readerScroll.navigation.pause()
+                    onLoadHistoryPage(false)
+                  }
+                }
+              }
               itemsIndexed(items = timeline.items, key = { _, item -> chatTimelineItemKey(item) }) { _, item ->
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
-                      key(fullMessageOwner, selectionGeneration) {
+                      val messageBubble: @Composable () -> Unit = {
                         ChatBubble(
+                          codeReaders = codeReaderFor(item),
                           messageId = item.message.id,
                           entryId = item.message.entryId,
                           role = item.message.role,
@@ -1877,6 +2118,7 @@ private fun ChatMessageList(
                           content = visibleContent(item.message).filter { it.toolActivity == null },
                           timestampMs = item.message.timestampMs,
                           metadata = chatMessageMetadata(item.message),
+                          interrupted = item.message.interrupted,
                           reactions = messageReactions[item.message.entryId].orEmpty(),
                           reactionViewerId = reactionViewerId,
                           onReact = onReact,
@@ -1909,11 +2151,31 @@ private fun ChatMessageList(
                           disclosure = { disclosure(item.message) },
                         )
                       }
+                      key(fullMessageOwner, selectionGeneration) {
+                        val answer = sideAnswers[item.message.id]
+                        if (answer == null) {
+                          messageBubble()
+                        } else {
+                          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            messageBubble()
+                            val label = nativeString("Side answer")
+                            ChatBubbleContainer(
+                              user = false,
+                              speaker = label,
+                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, content = body) },
+                            ) {
+                              Text(label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+                              ChatMarkdown(text = answer, textColor = ClawTheme.colors.text)
+                            }
+                          }
+                        }
+                      }
                     }
 
                     is ChatTimelineItem.OutboxCommand -> {
                       ChatOutboxBubble(
                         item = item.item,
+                        loadImagePreview = loadOutboxImagePreview,
                         onRetry = { onRetryOutbox(item.item.id) },
                         onDelete = { onDeleteOutbox(item.item.id) },
                       )
@@ -1922,6 +2184,7 @@ private fun ChatMessageList(
                     is ChatTimelineItem.RecoveryOutboxCommand -> {
                       ChatOutboxBubble(
                         item = item.item,
+                        loadImagePreview = loadOutboxImagePreview,
                         retryEnabled = false,
                         onRetry = { onRetryOutbox(item.item.id) },
                         onDelete = { onDeleteOutbox(item.item.id) },
@@ -1940,11 +2203,11 @@ private fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.ToolActivity -> {
-                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey) }
+                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey, waitingForApproval) }
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
-                      ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion)
+                      ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop)
                     }
 
                     is ChatTimelineItem.WorkedSummary -> {
@@ -1967,6 +2230,7 @@ private fun ChatMessageList(
 
                     is ChatTimelineItem.StreamingAssistant -> {
                       ChatBubble(
+                        codeReaders = codeReaderFor(item),
                         messageId = null,
                         entryId = null,
                         role = "assistant",
@@ -1987,9 +2251,18 @@ private fun ChatMessageList(
                       )
                     }
 
+                    ChatTimelineItem.SubagentWait -> {
+                      Text(
+                        text = nativeString("Waiting for subagents"),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = ClawTheme.type.caption,
+                        color = ClawTheme.colors.textMuted,
+                      )
+                    }
+
                     ChatTimelineItem.Thinking -> {
                       val run = workingRun
-                      if (run != null) {
+                      if (run != null && !waitingForApproval) {
                         ChatTypingIndicatorBubble(
                           runKey = run.clockKey,
                           observedAtElapsedMs = run.observedAtElapsedMs,
@@ -2000,16 +2273,22 @@ private fun ChatMessageList(
                   }
                 }
               }
+              item(key = "history-older") {
+                // Hiding a confirmed boundary during a refresh shifts the oldest visible row.
+                ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty()) {
+                  readerScroll.navigation.pause()
+                  onLoadHistoryPage(true)
+                }
+              }
             }
 
-            if (timeline.items.isEmpty()) {
-              if (showChatLoadingPlaceholder(historyLoading = historyLoading, healthOk = healthOk, gatewayOffline = gatewayOffline)) {
-                ClawLoadingState(title = nativeString("Loading thread"), modifier = Modifier.align(Alignment.Center))
-              } else {
-                EmptyChatHint(
-                  healthOk = healthOk,
-                  gatewayOffline = gatewayOffline,
+            if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
+              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
+              if (empty != EmptyChatState.GatewayOffline || showRecovery) {
+                EmptyChatBody(
+                  state = empty,
                   onStarterPrompt = onStarterPrompt,
+                  onRefresh = onRefresh,
                   modifier = Modifier.align(Alignment.Center),
                 )
               }
@@ -2019,6 +2298,41 @@ private fun ChatMessageList(
       }
     },
   )
+}
+
+@Composable
+internal fun ChatHistoryOlderBoundary(
+  paging: ChatHistoryPaging,
+  enabled: Boolean,
+  showBoundary: Boolean,
+  onLoad: () -> Unit,
+) {
+  if (paging.hasOlder) {
+    HistoryPageControl(paging, older = true, enabled = enabled, onClick = onLoad)
+  } else if (showBoundary && paging.olderComplete) {
+    Text(nativeString("Beginning of conversation"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+  }
+}
+
+@Composable
+private fun HistoryPageControl(
+  paging: ChatHistoryPaging,
+  older: Boolean,
+  enabled: Boolean,
+  onClick: () -> Unit,
+) {
+  Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    if (paging.failed) Text(nativeString("Could not load messages. Try again."), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
+    TextButton(onClick = onClick, enabled = enabled && !paging.loading) {
+      Text(
+        when {
+          paging.loading -> nativeString("Loading messages…")
+          older -> nativeString("Load older messages")
+          else -> nativeString("Load newer messages")
+        },
+      )
+    }
+  }
 }
 
 internal data class ChatWorkingRun(
@@ -2058,24 +2372,55 @@ internal class ChatWorkingRunTracker(
   }
 }
 
-internal fun showChatLoadingPlaceholder(
+internal enum class EmptyChatState { Loading, Ready, HistoryUnavailable, GatewayOffline, NotReady }
+
+internal fun emptyChatState(
   historyLoading: Boolean,
+  historyAccess: ChatHistoryAccess,
   healthOk: Boolean,
   gatewayOffline: Boolean,
-): Boolean = historyLoading && !healthOk && !gatewayOffline
+): EmptyChatState =
+  when {
+    healthOk && historyAccess == ChatHistoryAccess.Loaded -> EmptyChatState.Ready
+    gatewayOffline -> EmptyChatState.GatewayOffline
+    historyLoading -> EmptyChatState.Loading
+    healthOk || historyAccess == ChatHistoryAccess.Refused -> EmptyChatState.HistoryUnavailable
+    else -> EmptyChatState.NotReady
+  }
 
 @Composable
-private fun EmptyChatHint(
-  healthOk: Boolean,
-  gatewayOffline: Boolean,
+private fun EmptyChatBody(
+  state: EmptyChatState,
   onStarterPrompt: (String) -> Unit,
+  onRefresh: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val (title, body) =
-    when {
-      healthOk -> nativeString("Ready when you are") to nativeString("Start with a prompt, or use voice.")
-      gatewayOffline -> nativeString("Gateway offline") to nativeString("Use the recovery options below to reconnect.")
-      else -> nativeString("Chat not ready") to nativeString("Use Refresh chat to check Gateway health.")
+    when (state) {
+      EmptyChatState.Loading -> {
+        ClawLoadingState(title = nativeString("Loading thread"), modifier = modifier)
+        return
+      }
+
+      EmptyChatState.HistoryUnavailable -> {
+        Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text(nativeString("Could not load messages. Try again."), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+          ClawSecondaryButton(text = nativeString("Refresh chat"), onClick = onRefresh)
+        }
+        return
+      }
+
+      EmptyChatState.Ready -> {
+        nativeString("Ready when you are") to nativeString("Start with a prompt, or use voice.")
+      }
+
+      EmptyChatState.GatewayOffline -> {
+        nativeString("Gateway offline") to nativeString("Use the recovery options below to reconnect.")
+      }
+
+      EmptyChatState.NotReady -> {
+        nativeString("Chat not ready") to nativeString("Use Refresh chat to check Gateway health.")
+      }
     }
   Column(
     modifier = modifier.fillMaxWidth().padding(horizontal = 2.dp),
@@ -2095,7 +2440,7 @@ private fun EmptyChatHint(
         textAlign = TextAlign.Center,
       )
     }
-    if (healthOk) {
+    if (state == EmptyChatState.Ready) {
       StarterPromptList(onStarterPrompt = onStarterPrompt)
     }
   }
@@ -2193,11 +2538,13 @@ internal fun ChatBubble(
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
+  codeReaders: ChatCodeReaderRow? = null,
   sourcePreviews: List<ChatSourcePreview> = emptyList(),
   sourcePreviewConfig: GatewaySourcePreviewConfig? = null,
   loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage? = { _, _ -> null },
   senderLabel: String? = null,
   metadata: List<Pair<String, String>> = emptyList(),
+  interrupted: Boolean = false,
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
@@ -2219,7 +2566,7 @@ internal fun ChatBubble(
       peerSenderLabel != null -> peerSenderLabel
       else -> null
     }
-  val displayableContent =
+  val visibleContent =
     content.filter { part ->
       when (part.type) {
         "text" -> {
@@ -2239,9 +2586,19 @@ internal fun ChatBubble(
         }
       }
     }
-  if (displayableContent.isEmpty()) return
+  // User turns keep one shape across composer, sent and transcribed states: attachments,
+  // the author's text without the "See attached." placeholder, then the voice transcript.
+  val attachmentMessage =
+    remember(visibleContent, isUser) {
+      if (isUser) splitChatAttachmentMessage(visibleContent) else ChatAttachmentMessageParts(visibleContent, null)
+    }
+  val displayableContent = attachmentMessage.content
+  val transcript = attachmentMessage.transcript
+  if (displayableContent.isEmpty() && transcript == null) return
 
   val messageText = chatMessagePlainText(displayableContent)
+  // Copy, Select text, Share and Reply act on what the bubble shows, transcript included.
+  val actionText = listOfNotNull(messageText.takeIf(String::isNotBlank), transcript).joinToString("\n\n")
   val reactionMessageId = entryId?.takeIf { !live && (isUser || normalizedRole == "assistant") }
   val canReact = reactionMessageId != null && onReact != null
   var reactionPickerOpen by remember(reactionMessageId, canReact) { mutableStateOf(false) }
@@ -2263,7 +2620,7 @@ internal fun ChatBubble(
     separateContent = true,
     messageActions = { modifier, body ->
       ChatMessageActionHost(
-        text = messageText,
+        text = actionText,
         onReply = onReplyMessage,
         showSessionActions = isUser && entryId != null && sessionActionsEnabled,
         onRewind = entryId?.let { value -> { onRewindMessage(value) } },
@@ -2294,10 +2651,12 @@ internal fun ChatBubble(
       }
     val groups = remember(orderedContent) { chatMessageContentGroups(orderedContent) }
     var imageOffset = 0
+    var transcriptShown = false
+    val firstTextGroup = if (codeReaders == null) -1 else groups.indexOfFirst { parts -> parts.any { it.type == "text" } }
     caption?.let {
       Text(it, modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
     }
-    groups.forEach { parts ->
+    groups.forEachIndexed { groupIndex, parts ->
       if (parts.first().isDetachedChatAttachment()) {
         val groupImageOffset = imageOffset
         imageOffset += parts.count { it.type == "image" }
@@ -2307,6 +2666,7 @@ internal fun ChatBubble(
           firstImageIndex = groupImageOffset,
           imagePage = currentImagePage,
           resolverReady = inlineWidgetResolverReady,
+          inboundMediaBasePath = sourcePreviewConfig?.basePath,
           loadImage = loadImageArtifact,
           loadMedia = loadMediaArtifact,
         )
@@ -2320,15 +2680,18 @@ internal fun ChatBubble(
               onExpandedChange = { userMessageExpanded = it },
             )
           }
-          parts.forEach { part ->
+          val firstTextIndex = if (groupIndex == firstTextGroup) parts.indexOfFirst { it.type == "text" } else -1
+          parts.forEachIndexed { partIndex, part ->
             when {
               part.type == "text" && !collapsibleUserText -> {
-                ChatMarkdown(
-                  text = part.text.orEmpty(),
-                  textColor = ClawTheme.colors.text,
-                  isStreaming = live,
-                  bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
-                )
+                CompositionLocalProvider(LocalChatCodeReaderHandoff provides codeReaders.takeIf { partIndex == firstTextIndex }) {
+                  ChatMarkdown(
+                    text = part.text.orEmpty(),
+                    textColor = ClawTheme.colors.text,
+                    isStreaming = live,
+                    bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
+                  )
+                }
               }
 
               part.type == "text" -> {}
@@ -2359,33 +2722,33 @@ internal fun ChatBubble(
               }
             }
           }
+          if (transcript != null && !transcriptShown) {
+            transcriptShown = true
+            ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
+          }
         }
       }
     }
-    if (imageCount > CHAT_MESSAGE_IMAGE_WINDOW) {
-      val imageNavigation = rememberChatReaderAction()
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        TextButton(onClick = {
-          imageNavigation.pause()
-          imagePage = currentImagePage - 1
-        }, enabled = currentImagePage > 0) { Text(nativeString("Previous images")) }
-        TextButton(onClick = {
-          imageNavigation.pause()
-          imagePage = currentImagePage + 1
-        }, enabled = currentImagePage < lastImagePage) { Text(nativeString("Next images")) }
-        Text(
-          nativeString("Images \$first–\$last of \$count", currentImagePage * CHAT_MESSAGE_IMAGE_WINDOW + 1, minOf((currentImagePage + 1) * CHAT_MESSAGE_IMAGE_WINDOW, imageCount), imageCount),
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textMuted,
-        )
+    if (transcript != null && !transcriptShown) {
+      ChatMessageTextSurface(isUser) {
+        ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
       }
     }
+    ChatImagePageControls(
+      imageCount = imageCount,
+      currentPage = currentImagePage,
+      lastPage = lastImagePage,
+      onPageChange = { imagePage = it },
+    )
     Column(Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       if (messageId != null) {
         ChatSourcePreviews(sourcePreviews, sourcePreviewConfig, loadSourceFavicon)
-        ChatMessageLinkPreview(messageId = messageId, role = normalizedRole, content = displayableContent, excludedUrls = sourcePreviews.flatMap { it.aliases }.toSet())
+        ChatMessageLinkPreview(messageId = messageId, role = normalizedRole, content = attachmentMessage.linkPreviewContent, excludedUrls = sourcePreviews.flatMap { it.aliases }.toSet())
       }
       disclosure()
+      if (interrupted) {
+        Text(text = nativeString("Interrupted"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+      }
       messageSpeech?.let { speech ->
         FullChatSpeechIndicator(
           phase = speech.phase,
@@ -2458,6 +2821,32 @@ private fun FullChatSpeechIndicator(
   }
 }
 
+/** Transcript of a voice note: a light quote under the voice row, collapsed only when tall. */
+@Composable
+internal fun ChatVoiceTranscriptBlock(
+  transcript: String,
+  stateKey: String?,
+) {
+  var expanded by rememberSaveable(stateKey, transcript) { mutableStateOf(false) }
+  val barColor = ClawTheme.colors.textMuted.copy(alpha = 0.35f)
+  Column(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .testTag("chat-voice-transcript")
+        .drawBehind { drawRect(barColor, size = Size(2.dp.toPx(), size.height)) }
+        .padding(start = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    ChatUserMessageText(
+      textParts = listOf(transcript),
+      plainText = transcript,
+      expanded = expanded,
+      onExpandedChange = { expanded = it },
+    )
+  }
+}
+
 @Composable
 private fun ChatUserMessageText(
   textParts: List<String>,
@@ -2526,8 +2915,9 @@ private fun ChatUserMessageText(
 private fun ToolActivityDisclosure(
   item: ChatTimelineItem.ToolActivity,
   sessionKey: String,
+  waitingForApproval: Boolean,
 ) {
-  val tools = item.tools
+  val tools = item.tools.map { it.activity }
   val stableKey = "$sessionKey:${item.disclosureKey}"
   if (tools.isEmpty()) return
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
@@ -2535,7 +2925,9 @@ private fun ToolActivityDisclosure(
   val summary = completedToolGroupSummary(tools)
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
-  val running = item.liveTools.values.any { !it.isComplete }
+
+  fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
+  val running = item.liveTools.values.any { it.isRunning() }
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
   // Remeasure disclosures immediately: nested size springs leave blank space
   // while the reverse-layout transcript readjusts its bottom anchor.
@@ -2616,13 +3008,16 @@ private fun ToolActivityDisclosure(
             }.padding(start = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        (if (showAll) tools else tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEachIndexed { index, tool ->
-          val toolKey = item.toolKeys[index]
-          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 } ?: item.liveTools[toolKey]?.presentationId ?: toolKey
+        (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
+          val tool = entry.activity
+          val toolKey = entry.identity
+          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
           key(rowKey) {
+            val live = item.liveTools[toolKey]
             ToolActivityItem(
               tool = tool,
-              live = item.liveTools[toolKey],
+              running = live?.isRunning() == true,
+              liveDiff = live?.liveDiff,
               saveableKey = rowKey,
               parentStableKey = stableKey,
             )
@@ -2662,8 +3057,9 @@ private fun ToolActivityDisclosure(
 @Composable
 private fun ToolActivityItem(
   tool: ChatToolActivity,
-  live: ChatPendingToolCall?,
-  saveableKey: String,
+  running: Boolean,
+  liveDiff: ChatDiffStat?,
+  saveableKey: Pair<String, String?>,
   parentStableKey: String,
 ) {
   val kind = completedToolKind(tool.name)
@@ -2676,7 +3072,7 @@ private fun ToolActivityItem(
   var expanded by rememberSaveable(parentStableKey, saveableKey) { mutableStateOf(false) }
   val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
-  val outcome = resultPresentation.outcome ?: if (live?.isComplete == false) nativeString("OpenClaw is working") else null
+  val outcome = resultPresentation.outcome ?: if (running) nativeString("OpenClaw is working") else null
   val preview =
     tool.detail
       ?.lineSequence()
@@ -2748,7 +3144,7 @@ private fun ToolActivityItem(
             overflow = TextOverflow.Ellipsis,
           )
         }
-        live?.liveDiff?.let { DiffStatChips(it) }
+        liveDiff?.let { DiffStatChips(it) }
         if (expandable) {
           Icon(
             imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -2920,6 +3316,7 @@ private fun DiffStatChip(
 private fun ChatNotice(
   title: String,
   body: String,
+  trailingContent: (@Composable () -> Unit)? = null,
 ) {
   Surface(
     modifier = Modifier.fillMaxWidth(),
@@ -2938,6 +3335,7 @@ private fun ChatNotice(
         Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
         Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
       }
+      trailingContent?.invoke()
     }
   }
 }
@@ -2952,10 +3350,20 @@ internal fun progressCardIsComplete(
     card.steps.all { it.status == ChatPlanStepStatus.Completed }
   }
 
+internal fun progressCardIsPaused(
+  card: ChatProgressCard,
+  activeRunCount: Int,
+  session: ChatSessionEntry?,
+): Boolean =
+  card.steps.any { it.status == ChatPlanStepStatus.InProgress } &&
+    activeRunCount == 0 &&
+    session?.hasActiveSubagentRun != true
+
 @Composable
 private fun ProgressCardPill(
   card: ChatProgressCard,
   hasActiveRun: Boolean,
+  paused: Boolean,
   modifier: Modifier = Modifier,
   attachedToComposer: Boolean = false,
 ) {
@@ -3021,7 +3429,7 @@ private fun ProgressCardPill(
             }
 
             currentStep != null -> {
-              PlanStepMarker(status = currentStep.status)
+              PlanStepMarker(status = currentStep.status, paused = paused)
             }
 
             else -> {
@@ -3076,19 +3484,19 @@ private fun ProgressCardPill(
           val textColor =
             when (step.status) {
               ChatPlanStepStatus.Completed -> ClawTheme.colors.textMuted
-              ChatPlanStepStatus.InProgress -> ClawTheme.colors.text
+              ChatPlanStepStatus.InProgress -> if (paused) ClawTheme.colors.textMuted else ClawTheme.colors.text
               ChatPlanStepStatus.Pending -> ClawTheme.colors.textSubtle
             }
           val textStyle =
             when (step.status) {
-              ChatPlanStepStatus.InProgress -> ClawTheme.type.label
+              ChatPlanStepStatus.InProgress -> if (paused) ClawTheme.type.caption else ClawTheme.type.label
               else -> ClawTheme.type.caption
             }
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            PlanStepMarker(status = step.status)
+            PlanStepMarker(status = step.status, paused = paused)
             Text(text = step.step, style = textStyle, color = textColor)
           }
         }
@@ -3098,13 +3506,23 @@ private fun ProgressCardPill(
 }
 
 @Composable
-private fun PlanStepMarker(status: ChatPlanStepStatus) {
+private fun PlanStepMarker(
+  status: ChatPlanStepStatus,
+  paused: Boolean,
+) {
   Box(modifier = Modifier.width(14.dp), contentAlignment = Alignment.Center) {
     if (status == ChatPlanStepStatus.Completed) {
       Text(
         text = "✓",
         style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Bold),
         color = ClawTheme.colors.success,
+      )
+    } else if (status == ChatPlanStepStatus.InProgress && paused) {
+      Icon(
+        imageVector = Icons.Default.Pause,
+        contentDescription = nativeString("Paused"),
+        modifier = Modifier.size(14.dp),
+        tint = ClawTheme.colors.textMuted,
       )
     } else {
       Box(modifier = Modifier.size(8.dp).background(if (status == ChatPlanStepStatus.InProgress) ClawTheme.colors.primary else ClawTheme.colors.textSubtle, CircleShape))
@@ -3145,6 +3563,7 @@ private fun minimumChatInputHeight(): Dp {
 
 @Composable
 private fun ChatComposer(
+  owner: ChatComposerOwner,
   onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
@@ -3152,9 +3571,10 @@ private fun ChatComposer(
   detailsExpanded: Boolean,
   onDetailsExpandedChange: (Boolean) -> Unit,
   conversationHeader: @Composable (() -> Unit) -> Unit,
-  conversationStatus: @Composable () -> Unit,
+  composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
-  value: String,
+  progressCardPaused: Boolean,
+  readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
   thinkingLevel: String,
@@ -3165,10 +3585,9 @@ private fun ChatComposer(
   fastModeEnabled: Boolean,
   selectedModelLabel: String,
   modelPickerEnabled: Boolean,
-  healthOk: Boolean,
-  gatewayOffline: Boolean,
+  offlineNotice: ChatOfflineNoticeKind,
   offlineStatus: String,
-  pendingRunCount: Int,
+  activeRunCount: Int,
   shareStaging: Boolean,
   sendInFlight: Boolean,
   shareImportNotice: NativeText?,
@@ -3192,12 +3611,16 @@ private fun ChatComposer(
   onToggleDictation: () -> Unit,
   talkActive: Boolean,
   onToggleTalk: () -> Unit,
+  talkStarting: Boolean,
   onFixConnection: () -> Unit,
   onOpenProvidersModels: () -> Unit,
   onCopyDiagnostics: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
 ) {
+  val value = readValue()
+  val lastPrimaryActionTap = remember(owner) { mutableLongStateOf(-PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS) }
+  val replacementActionReady = { SystemClock.uptimeMillis() - lastPrimaryActionTap.longValue >= PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS }
   val slashCommands =
     remember(value, commands) {
       matchingSlashCommands(input = value, commands = commands)
@@ -3219,7 +3642,7 @@ private fun ChatComposer(
 
   val attachedProgress = progressCard != null && voiceNoteState !is VoiceNoteRecorderState.Recording && voiceNoteState !is VoiceNoteRecorderState.Preparing
   val auxiliaryContent: @Composable (Dp) -> Unit = { availableHeight ->
-    conversationStatus()
+    composerNotices()
     if (shareImportNotice != null) {
       ComposerWarning(shareImportNotice) {
         IconButton(onClick = onDismissShareImportNotice, modifier = Modifier.size(32.dp)) {
@@ -3254,7 +3677,9 @@ private fun ChatComposer(
     if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason == ChatDictationFailure.Unavailable) {
       TextButton(onClick = onStartVoiceNote) { Text(voiceNoteRecordLabel()) }
     }
-    if (!healthOk && gatewayOffline) {
+    if (offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
+      Text(nativeString("Reconnecting…"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+    } else if (offlineNotice == ChatOfflineNoticeKind.Panel) {
       ChatOfflineNotice(
         status = offlineStatus,
         onFixConnection = onFixConnection,
@@ -3262,7 +3687,7 @@ private fun ChatComposer(
       )
     }
     progressCard?.let { card ->
-      ProgressCardPill(card, pendingRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
+      ProgressCardPill(card, activeRunCount > 0, progressCardPaused, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
   }
 
@@ -3329,6 +3754,7 @@ private fun ChatComposer(
               BasicTextField(
                 value = textFieldValue,
                 enabled = inputEnabled,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 // A pending IME callback must not edit the draft behind Details.
                 onValueChange = { if (inputEnabled) updateTextFieldValue(it) },
                 textStyle = draftStyle.copy(color = ClawTheme.colors.text),
@@ -3378,35 +3804,57 @@ private fun ChatComposer(
         )
         BoxWithConstraints(Modifier.fillMaxWidth()) {
           val toolbarInset = if (maxWidth >= 360.dp) 4.dp else 0.dp
-          val iconWidth = if (onOpenDetails != null) 36.dp else ClawTheme.spacing.touchTarget
           val showEffort = thinkingSupported || fastModeEnabled || fastMode
-          val primaryAction = resolveChatComposerPrimaryAction(talkActive, pendingRunCount > 0, hasContent)
+          val primaryAction = resolveChatComposerPrimaryAction(talkActive, activeRunCount > 0, hasContent)
           Row(Modifier.fillMaxWidth().padding(horizontal = toolbarInset), verticalAlignment = Alignment.CenterVertically) {
             if (onOpenDetails != null) {
-              IconButton(onClick = onOpenDetails, modifier = Modifier.size(width = 36.dp, height = ClawTheme.spacing.touchTarget)) {
+              IconButton(onClick = onOpenDetails, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {
                 Icon(Icons.Default.MoreVert, contentDescription = nativeString("Details"))
               }
             }
-            IconButton(onClick = onOpenAttachments, enabled = inputEnabled, modifier = Modifier.size(width = iconWidth, height = ClawTheme.spacing.touchTarget)) {
+            IconButton(onClick = onOpenAttachments, enabled = inputEnabled, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {
               Icon(Icons.Default.Add, contentDescription = nativeString("Add attachment"), tint = ClawTheme.colors.textMuted, modifier = Modifier.size(24.dp))
             }
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-              ChatComposerModelPicker(
-                label = selectedModelLabel,
-                enabled = ownerReady && modelPickerEnabled,
-                onClick = onOpenModelPicker,
-                modifier = Modifier.weight(1f, fill = false).widthIn(max = 160.dp),
-              )
-              if (showEffort) {
-                ChatThinkingLevelPicker(
-                  options = thinkingOptions,
-                  selectedId = thinkingLevel,
-                  thinkingSupported = thinkingSupported,
-                  thinkingLevelEnabled = thinkingLevelEnabled,
-                  fastMode = fastMode,
-                  fastModeEnabled = fastModeEnabled,
-                  onOpen = onOpenEffortPicker,
+              if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Panel) {
+                TextButton(
+                  onClick = onOpenDetails,
+                  contentPadding = PaddingValues(horizontal = 4.dp),
+                ) {
+                  Text(
+                    text = nativeString("Gateway offline"),
+                    style = ClawTheme.type.caption,
+                    color = ClawTheme.colors.warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
+                Text(
+                  text = nativeString("Reconnecting…"),
+                  style = ClawTheme.type.caption,
+                  color = ClawTheme.colors.textMuted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
+              } else {
+                ChatComposerModelPicker(
+                  label = selectedModelLabel,
+                  enabled = ownerReady && modelPickerEnabled,
+                  onClick = onOpenModelPicker,
+                  modifier = Modifier.weight(1f, fill = false).widthIn(max = 160.dp),
+                )
+                if (showEffort) {
+                  ChatThinkingLevelPicker(
+                    options = thinkingOptions,
+                    selectedId = thinkingLevel,
+                    thinkingSupported = thinkingSupported,
+                    thinkingLevelEnabled = thinkingLevelEnabled,
+                    fastMode = fastMode,
+                    fastModeEnabled = fastModeEnabled,
+                    onOpen = onOpenEffortPicker,
+                  )
+                }
               }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3415,7 +3863,6 @@ private fun ChatComposer(
               } else {
                 Box {
                   ChatComposerMicButton(
-                    modifier = Modifier.width(iconWidth),
                     dictationState = dictationState,
                     dictationEnabled = ownerReady && dictationEnabled,
                     voiceNoteEnabled = ownerReady && recordVoiceNoteEnabled,
@@ -3435,10 +3882,32 @@ private fun ChatComposer(
                 }
               }
               when (primaryAction) {
-                ChatComposerPrimaryAction.Send -> SendButton(enabled = inputEnabled && sendEnabled, onClick = onSend)
-                ChatComposerPrimaryAction.Stop -> StopButton(onClick = onAbort)
-                ChatComposerPrimaryAction.Talk -> LiveTalkButton(active = false, enabled = inputEnabled && !dictationState.isActive, onClick = { if (ownerReady) onToggleTalk() })
-                ChatComposerPrimaryAction.None -> Unit
+                ChatComposerPrimaryAction.Send -> {
+                  SendButton(enabled = inputEnabled && sendEnabled, onClick = {
+                    lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                    onSend()
+                  })
+                }
+
+                ChatComposerPrimaryAction.Stop -> {
+                  StopButton(onClick = {
+                    if (replacementActionReady()) {
+                      lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                      onAbort()
+                    }
+                  })
+                }
+
+                ChatComposerPrimaryAction.Talk -> {
+                  LiveTalkButton(
+                    active = false,
+                    starting = talkStarting,
+                    enabled = inputEnabled && !dictationState.isActive && !talkStarting,
+                    onClick = { if (ownerReady && replacementActionReady()) onToggleTalk() },
+                  )
+                }
+
+                ChatComposerPrimaryAction.None -> {}
               }
             }
           }
@@ -3513,6 +3982,28 @@ private fun ChatComposer(
       }
     }
   }
+}
+
+private fun attachmentOmissionGuidance(reasons: Set<ChatComposerAttachmentNotice>): NativeText {
+  val parts =
+    buildList {
+      if (ChatComposerAttachmentNotice.UnsupportedType in reasons) {
+        add(nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file."))
+      }
+      if (ChatComposerAttachmentNotice.UnreadableMetadata in reasons) {
+        add(nativeText("Could not read the file name to determine its type. Select the file again."))
+      }
+      if (ChatComposerAttachmentNotice.Attachment in reasons || ChatComposerAttachmentNotice.Image in reasons) {
+        add(
+          when {
+            isNotEmpty() -> nativeText("Other files could not be added. Check file size limits and try adding them one at a time.")
+            ChatComposerAttachmentNotice.Attachment in reasons -> nativeText("Could not stage an attachment for sending.")
+            else -> nativeText("Some shared images were omitted or could not be added.")
+          },
+        )
+      }
+    }
+  return joinedNativeText(separator = " ", parts = parts)
 }
 
 @Composable
@@ -3924,6 +4415,7 @@ private fun BranchSwitcherSheet(
         Surface(
           onClick = { if (!branch.active) onSelect(branch.leafEntryId) },
           enabled = selectionEnabled && !branch.active,
+          modifier = Modifier.semantics { selected = branch.active },
           color = if (branch.active) ClawTheme.colors.surfacePressed else Color.Transparent,
           contentColor = ClawTheme.colors.text,
         ) {
@@ -4368,7 +4860,7 @@ private fun ChatPermissionPicker(
             )
             if (!selectable) {
               Text(
-                text = nativeString("Full access requires operator.admin access."),
+                text = nativeString("You don’t have permission to turn on Full access."),
                 style = ClawTheme.type.caption,
                 color = ClawTheme.colors.warning,
               )
@@ -4501,6 +4993,7 @@ private fun ChatComposerModelPicker(
 private fun LiveTalkButton(
   active: Boolean,
   enabled: Boolean = true,
+  starting: Boolean = false,
   onClick: () -> Unit,
 ) {
   val buttonDescription = if (active) nativeString("End Talk") else nativeString("Start Talk")
@@ -4511,7 +5004,7 @@ private fun LiveTalkButton(
     contentColor = if (active) ClawTheme.colors.accent else ClawTheme.colors.primaryText,
     background = if (active) Color.Transparent else ClawTheme.colors.primary,
   ) {
-    LiveTalkWaveform(active = active, modifier = Modifier.size(20.dp))
+    if (starting) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp) else LiveTalkWaveform(active = active, modifier = Modifier.size(20.dp))
   }
 }
 
@@ -4718,7 +5211,7 @@ internal fun chatThinkingSupported(
 
 internal fun chatFastModeControlEnabled(
   supported: Boolean,
-  adminAuthorized: Boolean,
+  writeAuthorized: Boolean,
   connected: Boolean,
   gatewayAvailable: Boolean,
   loading: Boolean,
@@ -4728,7 +5221,7 @@ internal fun chatFastModeControlEnabled(
   settingsMutationPending: Boolean,
 ): Boolean =
   supported &&
-    adminAuthorized &&
+    writeAuthorized &&
     connected &&
     gatewayAvailable &&
     !loading &&
@@ -4760,4 +5253,31 @@ internal fun chatThinkingOptionLabel(
       rawLabel
     }
   return localizedUppercase(localizedLabel.take(1), languageTag) + localizedLabel.drop(1)
+}
+
+/** Previous/next controls for one message's image window; shown only past a single window. */
+@Composable
+internal fun ChatImagePageControls(
+  imageCount: Int,
+  currentPage: Int,
+  lastPage: Int,
+  onPageChange: (Int) -> Unit,
+) {
+  if (imageCount <= CHAT_MESSAGE_IMAGE_WINDOW) return
+  val imageNavigation = rememberChatReaderAction()
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    TextButton(onClick = {
+      imageNavigation.pause()
+      onPageChange(currentPage - 1)
+    }, enabled = currentPage > 0) { Text(nativeString("Previous images")) }
+    TextButton(onClick = {
+      imageNavigation.pause()
+      onPageChange(currentPage + 1)
+    }, enabled = currentPage < lastPage) { Text(nativeString("Next images")) }
+    Text(
+      nativeString("Images \$first–\$last of \$count", currentPage * CHAT_MESSAGE_IMAGE_WINDOW + 1, minOf((currentPage + 1) * CHAT_MESSAGE_IMAGE_WINDOW, imageCount), imageCount),
+      style = ClawTheme.type.caption,
+      color = ClawTheme.colors.textMuted,
+    )
+  }
 }

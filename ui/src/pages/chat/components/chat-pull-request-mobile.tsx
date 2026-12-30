@@ -1,28 +1,32 @@
-import { For, Show, createSignal, onSettled } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
 import type {
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequestSnapshot,
 } from "../../../../../src/gateway/control-ui-contract.js";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
+import { GitDiffValues } from "../../../components/session-git-diff.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
+import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerGitHubEnglish } from "../../../i18n/locales/en-github.ts";
-import { copyToClipboard } from "../../../lib/clipboard.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { sessionPullRequestStateIcons } from "../../../lib/session-pull-request-presentation.ts";
+import {
+  sessionPullRequestStateIcons,
+  type SessionDisplayPullRequest,
+} from "../../../lib/session-pull-request-presentation.ts";
 import { showToast } from "../../../lib/toast.ts";
-import { ChecksRow } from "./chat-pull-request-shared.tsx";
+import { ChatCiAutomationPanel, ChatCiDetailsPanel } from "./chat-ci-panels.tsx";
+import { createPullRequestCopy } from "./chat-pull-request-copy.ts";
+import { ChecksRows, PullRequestCopyError } from "./chat-pull-request-shared.tsx";
 import { chatPullRequestId } from "./chat-pull-requests.ts";
 import "./chat-pull-request-presenters.css";
-import "./chat-ci-details.ts";
-import "./chat-ci-automation-control.ts";
 
 registerGitHubEnglish();
+registerChatDetailsEnglish();
 
-/** Recovery facts belong to the snapshot owner, including a successful empty result. */
-export type ChatPullRequestMobileRecoveryProps = {
+type ChatPullRequestMobileRecoveryProps = {
   status: ControlUiSessionPullRequestSnapshot["status"];
   hasSnapshot: boolean;
-  lastUpdatedAt?: number;
   retrying: boolean;
   onRetry: () => void;
 };
@@ -57,17 +61,8 @@ export function ChatPullRequestMobileRecovery(
                   : "chat.pullRequests.couldNotLoad",
             )}
           </strong>
-          <Show when={props.hasSnapshot} fallback={<p>{t("chat.pullRequests.tryAgain")}</p>}>
-            <Show when={props.lastUpdatedAt !== undefined}>
-              <p>
-                {t("chat.pullRequests.lastUpdated", {
-                  time: new Date(props.lastUpdatedAt!).toLocaleTimeString(undefined, {
-                    hour: "numeric",
-                    minute: "2-digit",
-                  }),
-                })}
-              </p>
-            </Show>
+          <Show when={!props.hasSnapshot}>
+            <p>{t("chat.pullRequests.tryAgain")}</p>
           </Show>
         </div>
         <button
@@ -86,68 +81,98 @@ export function ChatPullRequestMobileRecovery(
   );
 }
 
-export type ChatPullRequestMobileRowProps = {
-  pullRequest: ControlUiSessionPullRequest;
+type ChatPullRequestMobileRowProps = {
+  pullRequest: SessionDisplayPullRequest;
   onOpen: (pullRequest: ControlUiSessionPullRequest) => void;
 };
 
-/** A whole-row destination. The host retains origin/Back and chooses the root subset. */
 export function ChatPullRequestMobileRow(props: ChatPullRequestMobileRowProps) {
-  return (
-    <button
-      type="button"
-      class="chat-pr-mobile__row"
-      data-state={props.pullRequest.state}
-      onClick={() => props.onOpen(props.pullRequest)}
-    >
-      <Icon
-        name={sessionPullRequestStateIcons[props.pullRequest.state]}
-        class="chat-pr-mobile__state-icon"
-      />
-      <span class="chat-pr-mobile__row-copy">
-        <span class="chat-pr-mobile__row-title">{props.pullRequest.title}</span>
-        <span class="chat-pr-mobile__row-meta">
-          <span>{props.pullRequest.repo}</span>
-          <span aria-hidden="true"> · </span>
-          <span>#{props.pullRequest.number}</span>
-          <Show
-            when={
-              props.pullRequest.additions !== undefined || props.pullRequest.deletions !== undefined
-            }
-          >
+  const verified = () => {
+    const request = props.pullRequest;
+    return request.state === undefined ? undefined : request;
+  };
+  function RowContent() {
+    return (
+      <>
+        <Icon
+          name={verified() ? sessionPullRequestStateIcons[verified()!.state] : "gitPullRequest"}
+          class="chat-pr-mobile__state-icon"
+        />
+        <span class="chat-pr-mobile__row-copy">
+          <span class="chat-pr-mobile__row-title">{props.pullRequest.title}</span>
+          <span class="chat-pr-mobile__row-meta">
+            <span>{props.pullRequest.repo}</span>
             <span aria-hidden="true"> · </span>
-            <Show when={props.pullRequest.additions !== undefined}>
-              <span class="chat-pr__additions">
-                +{props.pullRequest.additions?.toLocaleString("en-US")}
-              </span>
-            </Show>{" "}
-            <Show when={props.pullRequest.deletions !== undefined}>
-              <span class="chat-pr__deletions">
-                −{props.pullRequest.deletions?.toLocaleString("en-US")}
-              </span>
+            <span>#{props.pullRequest.number}</span>
+            <Show
+              when={
+                props.pullRequest.additions !== undefined ||
+                props.pullRequest.deletions !== undefined
+              }
+            >
+              <span aria-hidden="true"> · </span>
+              <GitDiffValues item={props.pullRequest} classPrefix="chat-pr" locale="en-US" spaced />
             </Show>
-          </Show>
+          </span>
         </span>
-      </span>
-      <Icon name="chevronRight" class="chat-pr-mobile__chevron" />
-    </button>
+        <Icon name={verified() ? "chevronRight" : "externalLink"} class="chat-pr-mobile__chevron" />
+      </>
+    );
+  }
+  return (
+    <Show
+      when={verified()}
+      fallback={
+        <a
+          class="chat-pr-mobile__row"
+          href={props.pullRequest.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-link-reader-preview="off"
+        >
+          <RowContent />
+        </a>
+      }
+    >
+      {(request) => (
+        <button
+          class="chat-pr-mobile__row"
+          type="button"
+          data-state={request().state}
+          onClick={() => props.onOpen(request())}
+        >
+          <RowContent />
+        </button>
+      )}
+    </Show>
   );
 }
 
 export type ChatPullRequestMobileCollectionProps = ChatPullRequestMobileRecoveryProps & {
-  /** Already ordered by the existing owner; this presenter never sorts or truncates. */
-  pullRequests: readonly ControlUiSessionPullRequest[];
+  pullRequests: readonly SessionDisplayPullRequest[];
   onOpen: (pullRequest: ControlUiSessionPullRequest) => void;
 };
 
 export function ChatPullRequestMobileCollection(props: ChatPullRequestMobileCollectionProps) {
   return (
-    <div class="chat-pr-mobile">
+    <div
+      class={[
+        "chat-pr-mobile",
+        { "chat-pr-mobile--empty": props.hasSnapshot && props.pullRequests.length === 0 },
+      ]}
+    >
       <ChatPullRequestMobileRecovery {...props} collection />
       <Show when={props.hasSnapshot}>
         <Show
           when={props.pullRequests.length}
-          fallback={<p class="chat-pr-mobile__empty">{t("chat.pullRequests.empty")}</p>}
+          fallback={
+            <PanelEmptyState
+              presentation="mobile"
+              icon={<Icon name="gitPullRequest" />}
+              heading={t("chat.sessionDetails.pullRequests")}
+              description={t("chat.pullRequests.empty")}
+            />
+          }
         >
           <div class="chat-pr-mobile__group">
             <For each={props.pullRequests} keyed={chatPullRequestId}>
@@ -167,43 +192,15 @@ export type ChatPullRequestMobileDetailProps = ChatPullRequestMobileRecoveryProp
   dismissDisabled?: boolean;
   onOpenChecks?: () => void;
   onOpenMonitoring?: () => void;
-  /** The host decides the destination after the native session dismissal succeeds. */
   onDismiss: (pullRequest: ControlUiSessionPullRequest) => void;
 };
 
-/** Body only: actual title, Back, scroll fades and presentation are owned by the mobile host. */
 export function ChatPullRequestMobileDetail(props: ChatPullRequestMobileDetailProps) {
-  const [copying, setCopying] = createSignal(false);
-  const [copyFailed, setCopyFailed] = createSignal(false);
-  let mounted = false;
-  onSettled(() => {
-    mounted = true;
-    return () => {
-      mounted = false;
-    };
+  const clipboard = createPullRequestCopy({
+    url: () => props.pullRequest?.url,
+    presented: () => props.hasSnapshot,
+    onCopied: () => showToast({ severity: "success", message: t("chat.pullRequests.linkCopied") }),
   });
-  const copy = async () => {
-    const pr = props.pullRequest;
-    if (!pr || copying()) {
-      return;
-    }
-    setCopying(true);
-    setCopyFailed(false);
-    const current = () => mounted && props.pullRequest?.url === pr.url;
-    const copied = await copyToClipboard(pr.url, current);
-    if (!mounted) {
-      return;
-    }
-    setCopying(false);
-    if (!current()) {
-      return;
-    }
-    if (copied) {
-      showToast({ message: t("chat.pullRequests.linkCopied") });
-    } else {
-      setCopyFailed(true);
-    }
-  };
   return (
     <div class="chat-pr-mobile">
       <ChatPullRequestMobileRecovery {...props} />
@@ -241,16 +238,7 @@ export function ChatPullRequestMobileDetail(props: ChatPullRequestMobileDetailPr
                         })}
                       </span>
                     </Show>
-                    <Show when={pullRequest().additions !== undefined}>
-                      <span class="chat-pr__additions">
-                        +{pullRequest().additions?.toLocaleString("en-US")}
-                      </span>
-                    </Show>
-                    <Show when={pullRequest().deletions !== undefined}>
-                      <span class="chat-pr__deletions">
-                        −{pullRequest().deletions?.toLocaleString("en-US")}
-                      </span>
-                    </Show>
+                    <GitDiffValues item={pullRequest()} classPrefix="chat-pr" locale="en-US" />
                   </div>
                 </Show>
               </div>
@@ -280,26 +268,7 @@ export function ChatPullRequestMobileDetail(props: ChatPullRequestMobileDetailPr
               >
                 <h3>{t("chat.pullRequests.checksTitle")}</h3>
                 <div class="chat-pr-mobile__group chat-pr-mobile__check-rows">
-                  <ChecksRow
-                    label={t("chat.pullRequests.checksFailed")}
-                    count={pullRequest().checks?.failed ?? 0}
-                    modifier="failed"
-                  />
-                  <ChecksRow
-                    label={t("chat.pullRequests.checksPassed")}
-                    count={pullRequest().checks?.passed ?? 0}
-                    modifier="passed"
-                  />
-                  <ChecksRow
-                    label={t("chat.pullRequests.checksRunning")}
-                    count={pullRequest().checks?.running ?? 0}
-                    modifier="running"
-                  />
-                  <ChecksRow
-                    label={t("chat.pullRequests.checksSkipped")}
-                    count={pullRequest().checks?.skipped ?? 0}
-                    modifier="skipped"
-                  />
+                  <ChecksRows checks={pullRequest().checks} />
                   <Show when={pullRequest().checksUrl}>
                     {(url) => (
                       <a
@@ -337,15 +306,15 @@ export function ChatPullRequestMobileDetail(props: ChatPullRequestMobileDetailPr
                 <span>{t("chat.pullRequests.openGitHub")}</span>
                 <Icon name="externalLink" />
               </a>
-              <button type="button" disabled={copying()} onClick={() => void copy()}>
+              <button
+                type="button"
+                disabled={clipboard.copying()}
+                onClick={() => void clipboard.copy()}
+              >
                 <Icon name="link" />
                 <span>{t("chat.pullRequests.copyLink")}</span>
               </button>
-              <Show when={copyFailed()}>
-                <p class="chat-pr-menu__error" role="alert">
-                  {t("chat.pullRequests.copyFailed")}
-                </p>
-              </Show>
+              <PullRequestCopyError clipboard={clipboard} />
               <button
                 type="button"
                 class="chat-pr-mobile__hide"
@@ -371,20 +340,20 @@ export type ChatPullRequestMobileCiProps = ChatPullRequestMobileRecoveryProps & 
   presented: boolean;
 };
 
-/** Native CI owners retain requests and mutations across the host's nested pages. */
 export function ChatPullRequestMobileChecks(props: ChatPullRequestMobileCiProps) {
+  const [visited] = createSignal<boolean>((previous) => previous || props.presented);
   return (
     <div class="chat-pr-mobile">
       <ChatPullRequestMobileRecovery {...props} />
-      <Show when={props.pullRequest}>
+      <Show when={visited() && props.pullRequest}>
         {(pullRequest) => (
           <>
-            <openclaw-chat-ci-details
-              prop:pullRequest={pullRequest()}
-              prop:gateway={props.gateway}
-              prop:sessionKey={props.sessionKey}
-              prop:presented={props.presented}
-              prop:inline={true}
+            <ChatCiDetailsPanel
+              pullRequest={pullRequest()}
+              gateway={props.gateway}
+              sessionKey={props.sessionKey}
+              presented={props.presented}
+              inline
             />
             <Show when={pullRequest().checksUrl}>
               {(url) => (
@@ -407,19 +376,20 @@ export function ChatPullRequestMobileChecks(props: ChatPullRequestMobileCiProps)
 }
 
 export function ChatPullRequestMobileMonitoring(props: ChatPullRequestMobileCiProps) {
+  const [visited] = createSignal<boolean>((previous) => previous || props.presented);
   return (
     <div class="chat-pr-mobile">
       <ChatPullRequestMobileRecovery {...props} />
-      <Show when={props.pullRequest}>
+      <Show when={visited() && props.pullRequest}>
         {(pullRequest) => (
-          <openclaw-chat-ci-automation
-            prop:pullRequest={pullRequest()}
-            prop:gateway={props.gateway}
-            prop:sessionKey={props.sessionKey}
-            prop:sessionId={props.sessionId ?? ""}
-            prop:presented={props.presented}
-            prop:inline={true}
-            prop:menuPresentation={true}
+          <ChatCiAutomationPanel
+            pullRequest={pullRequest()}
+            gateway={props.gateway}
+            sessionKey={props.sessionKey}
+            sessionId={props.sessionId ?? ""}
+            presented={props.presented}
+            inline
+            menuPresentation
           />
         )}
       </Show>

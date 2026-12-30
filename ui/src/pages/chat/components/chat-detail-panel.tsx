@@ -1,12 +1,12 @@
 import { toErrorObject } from "@openclaw/normalization-core";
-import { createEffect, onCleanup } from "solid-js";
+import { createEffect, onSettled } from "solid-js";
 import { nativeGatewaysCapability } from "../../../app/native-gateways.runtime.ts";
 import {
   isStaleChunkImportError,
   retryStaleChunkReloadWhenReachable,
   scheduleStaleChunkReload,
 } from "../../../app/stale-chunk-reload.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
@@ -19,9 +19,17 @@ import {
   createFilePresentationState,
   renderFilePanelPresentation,
 } from "./chat-detail-file-presentation.ts";
+import {
+  createDetailOperationPresentation,
+  detailPanelOperationLifetime,
+  registerDetailPanelRetirement,
+} from "./chat-detail-panel-operation-lifetime.ts";
 import { createFileCopy } from "./chat-file-copy.ts";
 import { captureFileEditorDraft, readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
+import { createFilePreviewRenderer } from "./chat-file-plugin-preview.tsx";
+import { createFileSessionAttachment } from "./chat-file-session-attachment.ts";
 import { createFileHtmlPreview } from "./chat-html-preview.ts";
+import { bindMcpAppTab } from "./chat-mcp-app-tab.tsx";
 import type {
   FileSidebarNavigation,
   AttachmentSidebarRuntime,
@@ -32,12 +40,17 @@ import type {
   FileReaderViewRequest,
 } from "./chat-sidebar-content-types.ts";
 import { buildRawContent, SidebarPanel, type SidebarPanelProps } from "./chat-sidebar-content.tsx";
-import type { ChatDetailPanel, ChatDetailPanelProps } from "./chat-sidebar-view-types.ts";
+import type {
+  ChatDetailPanel as ChatDetailPanelElement,
+  ChatDetailPanelProps,
+} from "./chat-sidebar-view-types.ts";
 import type { FileEditorViewHandle } from "./file-editor-view.ts";
 
-registerEnglishCatalog(registerFilePreviewEnglish);
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
-function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
+function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) {
+  const fileAttachment = createFileSessionAttachment(props);
+  const renderer = createFilePreviewRenderer(() => props.content);
   const gateways = nativeGatewaysCapability();
   const nativeGateways = gateways && projectOwner(gateways, (owner) => owner);
   let disposed = false;
@@ -61,6 +74,7 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
   let fileDirty = false;
   let fileReloading = false;
   let fileSaving = false;
+  const fileOperation = createDetailOperationPresentation();
   let fileSaveNotice: { kind: "conflict" } | { kind: "error"; message: string } | null = null;
 
   const htmlPreview = createFileHtmlPreview(
@@ -84,19 +98,9 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
     syncFileEditor,
     restoreFileReadingPresentation,
     showRequestedReadingMode,
-    handlePanelClick,
-    handlePanelKeyDown,
     resetFilePresentation,
     beginEditPresentation,
-    fileSearchMatches,
-    closeFileSearch,
-    toggleFileSearch,
-    toggleFileWrap,
-    updateFileSearch,
-    moveFileSearch,
-    handleFileSearchKeydown,
-    openInEditor,
-    changeFileReadingMode,
+    ...fileActions
   } = createFilePresentationActions({
     props,
     presentation,
@@ -166,14 +170,9 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
   function updateSelection(
     contentChanged: boolean,
     navigationChanged: boolean,
-    previousRuntime: AttachmentSidebarRuntime | undefined,
     content: ChatDetailPanelContent | null,
     navigation: FileSidebarNavigation | null,
-    runtime: AttachmentSidebarRuntime,
   ) {
-    if (previousRuntime && previousRuntime.connectionEpoch !== runtime.connectionEpoch) {
-      attachmentDownload.cancel();
-    }
     if (!contentChanged) {
       if (
         navigationChanged &&
@@ -182,16 +181,12 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
       ) {
         presentation.fileReadingMode = "highlighted";
       }
-      // A line link is navigation, not replacement content: keep drafts, undo,
-      // save operations, and the mounted editor intact. Plain tab selection
-      // does not change this request and must not reset raw view or scroll.
       if (navigationChanged && navigation && content?.kind === "file" && rawView) {
         visibleContent = rawView.file ?? content;
         rawView = null;
       }
       return;
     }
-    attachmentDownload.cancel();
     visibleContent = content;
     error = null;
     rawView = null;
@@ -315,13 +310,11 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
           editor.destroy();
           return;
         }
-        // Reload may settle while the editor awaits its language support.
         editor.setContent(currentFileText());
         fileEditor = editor;
         fileDraftContent = null;
         editor.onDocChanged((nextContent) => {
           const draft = captureFileEditorDraft(content, {
-            // Reload synchronization may normalize display text without a user edit.
             editing: fileEditing && !fileReloading,
             content: nextContent,
             dirty: !editor.contentEquals(fileSavedContent),
@@ -342,7 +335,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
         if (version !== fileOperationVersion || !isConnected()) {
           return;
         }
-        // A failed load is terminal for this selection; renders must not retry it.
         error = toErrorObject(cause, t("lazyView.errorTitle"));
         if (isStaleChunkImportError(error)) {
           void scheduleStaleChunkReload();
@@ -428,7 +420,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
       void editFile(current);
       return;
     }
-    // A view request never saves, discards, or exits an existing edit session.
     if (fileEditing) {
       return;
     }
@@ -463,7 +454,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
     fileDraftContent = !fileEditor && fileDirty ? draftContent : null;
     setFileDraft(content, fileDirty ? { content: draftContent, expectedHash: hash } : null);
     fileSaveNotice = null;
-    // The retained file tab owns the saved buffer used by later reads and opens.
     content.content = nextContent;
     content.rawText = nextContent;
     if (content.edit) {
@@ -512,10 +502,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
     return version === fileOperationVersion && !fileDirty && !fileSaveNotice;
   };
 
-  const reloadFile = () => startLatestFileOperation("reload");
-
-  const overwriteFile = () => startLatestFileOperation("overwrite");
-
   function startLatestFileOperation(action: "reload" | "overwrite"): void {
     const content = visibleContent;
     if (content?.kind !== "file" || !content.edit || fileSaving) {
@@ -546,7 +532,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
           return;
         }
         if (action === "overwrite") {
-          // Overwrite uses the local text captured at the user's click, not the fetched text.
           await saveFileContent(content, localContent, latest.hash, version);
           return;
         }
@@ -554,9 +539,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
         fileDraftContent = fileEditor ? null : latest.content;
         htmlPreview.discard(latest.content);
         updateSavedFile(content, latest.content, latest.hash);
-        // A reload can bring back content that no longer qualifies for edit
-        // mode (e.g. the agent rewrote the file with mixed line endings);
-        // drop the edit capability instead of letting a save corrupt it.
         if (!latest.editable) {
           setFileDraft(content, null);
           fileEditing = false;
@@ -570,27 +552,32 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
   }
 
   function trackFileOperation(operation: Promise<unknown>, version: number) {
-    return operation
-      .catch((cause: unknown) => {
-        if (version === fileOperationVersion) {
-          fileSaveNotice = { kind: "error", message: formatUiError(cause) };
+    const reportError = (cause: unknown) => {
+      if (version === fileOperationVersion) {
+        fileSaveNotice = { kind: "error", message: formatUiError(cause) };
+        invalidate();
+      }
+    };
+    const pending = operation.catch(reportError).finally(() => {
+      if (version === fileOperationVersion) {
+        fileSaving = false;
+        if (fileReloading) {
+          fileReloading = false;
+          fileEditor?.setEditable(fileEditing);
         }
-      })
-      .finally(() => {
-        if (version === fileOperationVersion) {
-          fileSaving = false;
-          if (fileReloading) {
-            fileReloading = false;
-            fileEditor?.setEditable(fileEditing);
-          }
-          invalidate();
-        }
-      });
+        invalidate();
+      }
+    });
+    void fileOperation
+      .observe(pending, () => isConnected() && version === fileOperationVersion)
+      .catch(reportError);
+    return pending;
   }
 
   const close = () => {
     host.dispatchEvent(new CustomEvent("chat-detail-panel-close", { bubbles: true }));
   };
+  const notifyAppTab = bindMcpAppTab(host, () => props.content, close);
 
   const showRawText = () => {
     if (htmlPreview.file) {
@@ -611,6 +598,16 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
   let previousContent: ChatDetailPanelContent | null | undefined;
   let previousNavigation: FileSidebarNavigation | null | undefined;
   let previousRuntime: AttachmentSidebarRuntime | undefined;
+  const unregisterRetirement = registerDetailPanelRetirement(
+    host,
+    () => previousContent,
+    () => previousRuntime,
+    () => {
+      attachmentDownload.cancel();
+      fileOperation.retire();
+    },
+    fileAttachment.retire,
+  );
   let handledFileViewRequest: FileReaderViewRequest | undefined;
   let fileViewRequestVersion = 0;
   let navigate = false;
@@ -620,6 +617,27 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
     const navigation = props.fileNavigation;
     const runtime = props.attachmentRuntime;
     const contentChanged = content !== previousContent;
+    const nextRenderer = renderer();
+    if (
+      !contentChanged &&
+      content?.kind === "file" &&
+      nextRenderer &&
+      !presentation.filePreviewRenderer &&
+      !presentation.fileReadingModeExplicit &&
+      !presentation.fileSearchOpen &&
+      !fileEditing &&
+      navigation?.line == null &&
+      content.line == null
+    ) {
+      presentation.fileReadingMode = "preview";
+    } else if (presentation.filePreviewRenderer && !nextRenderer && !contentChanged) {
+      if (presentation.fileReadingMode === "preview") {
+        presentation.fileReadingMode = "highlighted";
+      }
+      presentation.fileReadingModeBeforeEdit = null;
+      presentation.fileReadingModeBeforeSearch = null;
+    }
+    presentation.filePreviewRenderer = nextRenderer;
     const navigationChanged = navigation !== previousNavigation;
     if (
       contentChanged ||
@@ -633,14 +651,7 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
     }
     if (contentChanged || navigationChanged || runtime !== previousRuntime) {
       navigate ||= contentChanged || (navigationChanged && navigation?.line != null);
-      updateSelection(
-        contentChanged,
-        navigationChanged,
-        previousRuntime,
-        content,
-        navigation,
-        runtime,
-      );
+      updateSelection(contentChanged, navigationChanged, content, navigation);
       previousContent = content;
       previousNavigation = navigation;
       previousRuntime = runtime;
@@ -648,6 +659,7 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
 
     t("common.loading");
     return renderFilePanelPresentation({
+      fileAttachment: fileAttachment(),
       props,
       presentation,
       htmlPreview,
@@ -663,34 +675,26 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
         fileEditorLoading,
         fileOperationVersion,
         fileSaveNotice,
-        fileSaving,
+        get fileSaving() {
+          return fileOperation.pending() || fileSaving;
+        },
       },
       setEditorMount: (element) => {
         editorMount = element;
       },
       actions: {
-        fileSearchMatches,
+        ...fileActions,
         currentFileText,
         retryFileEditor,
         toggleHtmlSource,
-        closeFileSearch,
         interact,
-        changeFileReadingMode,
         discardFileEdits,
         editFile,
-        moveFileSearch,
-        openInEditor,
-        overwriteFile,
-        reloadFile,
+        overwriteFile: () => startLatestFileOperation("overwrite"),
+        reloadFile: () => startLatestFileOperation("reload"),
         saveFile,
-        updateFileSearch,
-        handleFileSearchKeydown,
-        toggleFileSearch,
-        toggleFileWrap,
         close,
         showRawText,
-        handlePanelClick,
-        handlePanelKeyDown,
         invalidate,
       },
     });
@@ -704,11 +708,11 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
   invalidateRender = () => lifecycle.invalidate();
   createEffect(
     () => lifecycle.snapshot(),
-    () => {
+    (panel) => {
       publishDraft();
-      const request = props.fileNavigation?.view;
+      notifyAppTab(panel.content);
+      const request = previousNavigation?.view;
       if (request && request !== handledFileViewRequest) {
-        // Consume even a mismatched request: it must not wait for a later selection.
         handledFileViewRequest = request;
         const version = fileViewRequestVersion;
         const current = () =>
@@ -720,7 +724,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
       }
       const scrollToNavigation = navigate;
       navigate = false;
-      // Mount CodeMirror after the sidebar has committed its editor host.
       queueMicrotask(() => {
         if (!disposed) {
           updateEditor(scrollToNavigation);
@@ -728,7 +731,9 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
       });
     },
   );
-  onCleanup(() => {
+  onSettled(() => props.registerPanelHost?.(host));
+  onSettled(() => () => {
+    unregisterRetirement();
     disposed = true;
     draftListener?.(null);
     if (fileDirty) {
@@ -739,6 +744,7 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanel) {
   return <SidebarPanel {...lifecycle.snapshot()} />;
 }
 
-defineSolidBridge("openclaw-chat-detail-panel", DetailPanel, {
+export const ChatDetailPanel = defineSolidBridge("openclaw-chat-detail-panel", DetailPanel, {
   properties: chatDetailPanelProperties,
+  ...detailPanelOperationLifetime,
 });

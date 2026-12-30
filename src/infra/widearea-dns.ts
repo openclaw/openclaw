@@ -1,14 +1,17 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
+import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { fnv1aUtf16 } from "../shared/fnv1a.js";
 import { CONFIG_DIR } from "../utils.js";
+import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { ignoreMissingPath } from "./errno.js";
 
 const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const MAX_DNS_NAME_LENGTH = 253;
+const MAX_TXT_ENTRY_BYTES = 255;
 const INVALID_DOMAIN_ERROR = "wide-area discovery domain must be a valid DNS name";
 
 function normalizedDomainLabels(raw: string): string[] {
@@ -55,9 +58,9 @@ export function getWideAreaZonePath(domain: string): string {
   return zonePath;
 }
 
-/** Durably replace the CoreDNS zone only after its complete sibling write succeeds. */
-export function replaceWideAreaZoneFile(zonePath: string, content: string): void {
-  replaceFileAtomicSync({
+export async function replaceWideAreaZoneFile(zonePath: string, content: string): Promise<void> {
+  await replaceFileAtomic({
+    allowDrvfsRenameRecovery: true,
     filePath: zonePath,
     content,
     dirMode: 0o700,
@@ -89,45 +92,9 @@ function txtQuote(value: string): string {
   return `"${escaped}"`;
 }
 
-function formatYyyyMmDd(date: Date): string {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(date.getUTCDate()).padStart(2, "0");
-  return `${y}${m}${d}`;
-}
-
-function nextSerial(existingSerial: number | null, now: Date): number {
-  const base = Number.parseInt(`${formatYyyyMmDd(now)}01`, 10);
-  if (existingSerial === null || !Number.isFinite(existingSerial)) {
-    return base;
-  }
-  // RFC 1982 accepts only advances smaller than half the unsigned serial space.
-  const distance = (base - existingSerial) >>> 0;
-  return distance > 0 && distance < 0x80000000 ? base : (existingSerial + 1) >>> 0;
-}
-
-function extractSerial(zoneText: string): number | null {
-  const match = zoneText.match(/^\s*@\s+IN\s+SOA\s+\S+\s+\S+\s+(\d+)\s+/m);
-  if (!match) {
-    return null;
-  }
-  const parsed = Number.parseInt(expectDefined(match[1], "widearea dns regex capture 1"), 10);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 function extractContentHash(zoneText: string): string | null {
   const match = zoneText.match(/^\s*;\s*openclaw-content-hash:\s*(\S+)\s*$/m);
   return match?.[1] ?? null;
-}
-
-function computeContentHash(body: string): string {
-  // Cheap stable hash; avoids importing crypto (and keeps deterministic across runtimes).
-  let h = 2166136261;
-  for (let i = 0; i < body.length; i++) {
-    h ^= body.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
 }
 
 export type WideAreaGatewayZoneOpts = {
@@ -142,6 +109,7 @@ export type WideAreaGatewayZoneOpts = {
   tailnetDns?: string;
   sshPort?: number;
   cliPath?: string;
+  warn?: (message: string) => void;
 };
 
 export function renderWideAreaGatewayZoneText(
@@ -152,8 +120,11 @@ export function renderWideAreaGatewayZoneText(
   const instanceLabel = dnsLabel(`${hostname}-gateway`, "openclaw-gw");
   const domain = normalizeWideAreaDomain(opts.domain) ?? "local.";
 
+  const displayName = `displayName=${opts.displayName.trim() || hostname}`;
   const txt = [
-    `displayName=${opts.displayName.trim() || hostname}`,
+    Buffer.byteLength(displayName) <= MAX_TXT_ENTRY_BYTES
+      ? displayName
+      : truncateUtf8Prefix(displayName.replace(/ \(OpenClaw\)$/i, ""), MAX_TXT_ENTRY_BYTES),
     `role=gateway`,
     `transport=gateway`,
     `gatewayPort=${opts.gatewayPort}`,
@@ -167,15 +138,25 @@ export function renderWideAreaGatewayZoneText(
   if (opts.gatewayDirectReachable) {
     txt.push(`gatewayDirectReachable=1`);
   }
-  if (opts.tailnetDns?.trim()) {
-    txt.push(`tailnetDns=${opts.tailnetDns.trim()}`);
+  function addHint(key: "tailnetDns" | "cliPath") {
+    const value = opts[key]?.trim();
+    if (!value) {
+      return;
+    }
+    const entry = `${key}=${value}`;
+    if (Buffer.byteLength(entry) > MAX_TXT_ENTRY_BYTES) {
+      opts.warn?.(
+        `wide-area DNS-SD: omitting ${key}, TXT entry exceeds ${MAX_TXT_ENTRY_BYTES} bytes`,
+      );
+      return;
+    }
+    txt.push(entry);
   }
+  addHint("tailnetDns");
   if (typeof opts.sshPort === "number" && opts.sshPort > 0) {
     txt.push(`sshPort=${opts.sshPort}`);
   }
-  if (opts.cliPath?.trim()) {
-    txt.push(`cliPath=${opts.cliPath.trim()}`);
-  }
+  addHint("cliPath");
 
   const soaLine = `@ IN SOA ns1 hostmaster ${opts.serial} 7200 3600 1209600 60`;
   const records = [
@@ -200,7 +181,7 @@ export function renderWideAreaGatewayZoneText(
       line === soaLine ? `@ IN SOA ns1 hostmaster SERIAL 7200 3600 1209600 60` : line,
     )
     .join("\n")}\n`;
-  const contentHash = computeContentHash(hashBody);
+  const contentHash = fnv1aUtf16(hashBody).toString(16).padStart(8, "0");
 
   return `; openclaw-content-hash: ${contentHash}\n${contentBody}`;
 }
@@ -223,17 +204,26 @@ export async function writeWideAreaGatewayZone(
     }
   })();
 
-  const nextNoSerial = renderWideAreaGatewayZoneText({ ...normalizedOpts, serial: 0 });
-  const nextHash = extractContentHash(nextNoSerial);
-  const existingHash = existing ? extractContentHash(existing) : null;
-
-  if (existing && nextHash && existingHash === nextHash) {
+  const serialMatch = existing?.match(/^\s*@\s+IN\s+SOA\s+\S+\s+\S+\s+(\d+)\s+/m);
+  const parsedSerial = serialMatch
+    ? Number.parseInt(expectDefined(serialMatch[1], "widearea dns regex capture 1"), 10)
+    : Number.NaN;
+  const existingSerial = Number.isFinite(parsedSerial) ? parsedSerial : null;
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(now.getUTCDate()).padStart(2, "0");
+  const base = Number.parseInt(`${y}${m}${d}01`, 10);
+  let serial = base;
+  if (existingSerial !== null && Number.isFinite(existingSerial)) {
+    const distance = (base - existingSerial) >>> 0;
+    serial = distance > 0 && distance < 0x80000000 ? base : (existingSerial + 1) >>> 0;
+  }
+  const next = renderWideAreaGatewayZoneText({ ...normalizedOpts, serial });
+  const nextHash = extractContentHash(next);
+  if (existing && nextHash && extractContentHash(existing) === nextHash) {
     return { zonePath, changed: false };
   }
-
-  const existingSerial = existing ? extractSerial(existing) : null;
-  const serial = nextSerial(existingSerial, new Date());
-  const next = renderWideAreaGatewayZoneText({ ...normalizedOpts, serial });
-  replaceWideAreaZoneFile(zonePath, next);
+  await replaceWideAreaZoneFile(zonePath, next);
   return { zonePath, changed: true };
 }

@@ -1,87 +1,11 @@
 import * as fs from "node:fs";
-import { getCapabilities } from "@earendil-works/pi-tui";
 import chalk from "chalk";
-import { type Static, Type } from "typebox";
-import { Compile } from "typebox/compile";
+import { Errors } from "typebox/schema";
 import type { SourceInfo } from "../../../sessions/source-info.js";
 import { highlight, supportsLanguage } from "../../../utils/syntax-highlight.js";
-
-const ColorValueSchema = Type.Union([
-  Type.String(), // hex "#ff0000", var ref "primary", or empty ""
-  Type.Integer({ minimum: 0, maximum: 255 }), // 256-color index
-]);
-
-type ColorValue = Static<typeof ColorValueSchema>;
-
-const ThemeJsonSchema = Type.Object({
-  $schema: Type.Optional(Type.String()),
-  name: Type.String(),
-  vars: Type.Optional(Type.Record(Type.String(), ColorValueSchema)),
-  colors: Type.Object({
-    accent: ColorValueSchema,
-    border: ColorValueSchema,
-    borderAccent: ColorValueSchema,
-    borderMuted: ColorValueSchema,
-    success: ColorValueSchema,
-    error: ColorValueSchema,
-    warning: ColorValueSchema,
-    muted: ColorValueSchema,
-    dim: ColorValueSchema,
-    text: ColorValueSchema,
-    thinkingText: ColorValueSchema,
-    selectedBg: ColorValueSchema,
-    userMessageBg: ColorValueSchema,
-    userMessageText: ColorValueSchema,
-    customMessageBg: ColorValueSchema,
-    customMessageText: ColorValueSchema,
-    customMessageLabel: ColorValueSchema,
-    toolPendingBg: ColorValueSchema,
-    toolSuccessBg: ColorValueSchema,
-    toolErrorBg: ColorValueSchema,
-    toolTitle: ColorValueSchema,
-    toolOutput: ColorValueSchema,
-    mdHeading: ColorValueSchema,
-    mdLink: ColorValueSchema,
-    mdLinkUrl: ColorValueSchema,
-    mdCode: ColorValueSchema,
-    mdCodeBlock: ColorValueSchema,
-    mdCodeBlockBorder: ColorValueSchema,
-    mdQuote: ColorValueSchema,
-    mdQuoteBorder: ColorValueSchema,
-    mdHr: ColorValueSchema,
-    mdListBullet: ColorValueSchema,
-    toolDiffAdded: ColorValueSchema,
-    toolDiffRemoved: ColorValueSchema,
-    toolDiffContext: ColorValueSchema,
-    syntaxComment: ColorValueSchema,
-    syntaxKeyword: ColorValueSchema,
-    syntaxFunction: ColorValueSchema,
-    syntaxVariable: ColorValueSchema,
-    syntaxString: ColorValueSchema,
-    syntaxNumber: ColorValueSchema,
-    syntaxType: ColorValueSchema,
-    syntaxOperator: ColorValueSchema,
-    syntaxPunctuation: ColorValueSchema,
-    thinkingOff: ColorValueSchema,
-    thinkingMinimal: ColorValueSchema,
-    thinkingLow: ColorValueSchema,
-    thinkingMedium: ColorValueSchema,
-    thinkingHigh: ColorValueSchema,
-    thinkingXhigh: ColorValueSchema,
-    bashMode: ColorValueSchema,
-  }),
-  export: Type.Optional(
-    Type.Object({
-      pageBg: Type.Optional(ColorValueSchema),
-      cardBg: Type.Optional(ColorValueSchema),
-      infoBg: Type.Optional(ColorValueSchema),
-    }),
-  ),
-});
-
-type ThemeJson = Static<typeof ThemeJsonSchema>;
-
-const validateThemeJson = Compile(ThemeJsonSchema);
+import { loadTuiRuntime } from "../tui-runtime.js";
+import { ThemeJsonSchema, type ColorValue, type ThemeJson } from "./theme-schema.js";
+import { isThemeJson } from "./theme-validator.generated.js";
 
 type ThemeColor = Exclude<keyof ThemeJson["colors"], ThemeBg>;
 
@@ -119,10 +43,8 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
   return { r, g, b };
 }
 
-// The 6x6x6 color cube channel values (indices 0-5)
 const CUBE_VALUES = [0, 95, 135, 175, 215, 255];
 
-// Grayscale ramp values (indices 232-255, 24 grays from 8 to 238)
 const GRAY_VALUES = Array.from({ length: 24 }, (_, i) => 8 + i * 10);
 
 function findClosestPaletteIndex(value: number, palette: readonly number[]): number {
@@ -146,7 +68,6 @@ function colorDistance(
   g2: number,
   b2: number,
 ): number {
-  // Weighted Euclidean distance (human eye is more sensitive to green)
   const dr = r1 - r2;
   const dg = g1 - g2;
   const db = b1 - b2;
@@ -175,8 +96,6 @@ function rgbTo256(r: number, g: number, b: number): number {
   const grayIndex = 232 + grayIdx;
   const grayDist = colorDistance(r, g, b, grayValue, grayValue, grayValue);
 
-  // Check if color has noticeable saturation (hue matters)
-  // If max-min spread is significant, prefer cube to preserve tint
   const maxC = Math.max(r, g, b);
   const minC = Math.min(r, g, b);
   const spread = maxC - minC;
@@ -235,7 +154,6 @@ function resolveThemeColors<T extends Record<string, ColorValue>>(
   return resolved as Record<keyof T, string | number>;
 }
 
-// Keep formatting independent of overridable public ANSI getters.
 function getThemeAnsi(colors: ReadonlyMap<string, string>, color: string, label: string): string {
   const ansi = colors.get(color);
   if (!ansi) {
@@ -274,12 +192,12 @@ export class Theme {
 
   fg(color: ThemeColor, text: string): string {
     const ansi = getThemeAnsi(this.fgColors, color, "color");
-    return `${ansi}${text}\x1b[39m`; // Reset only foreground color
+    return `${ansi}${text}\x1b[39m`;
   }
 
   bg(color: ThemeBg, text: string): string {
     const ansi = getThemeAnsi(this.bgColors, color, "background color");
-    return `${ansi}${text}\x1b[49m`; // Reset only background color
+    return `${ansi}${text}\x1b[49m`;
   }
 
   bold(text: string): string {
@@ -327,16 +245,14 @@ export class Theme {
 }
 
 function parseThemeJson(label: string, json: unknown): ThemeJson {
-  if (!validateThemeJson.Check(json)) {
-    const errors = Array.from(validateThemeJson.Errors(json));
+  if (!isThemeJson(json)) {
+    const errors = Errors(ThemeJsonSchema, json)[1];
     const missingColors = new Set<string>();
     const otherErrors: string[] = [];
 
     for (const error of errors) {
       if (error.keyword === "required" && error.instancePath === "/colors") {
-        const requiredProperties = (error.params as { requiredProperties?: string[] })
-          .requiredProperties;
-        for (const requiredProperty of requiredProperties ?? []) {
+        for (const requiredProperty of error.params.requiredProperties) {
           missingColors.add(requiredProperty);
         }
         continue;
@@ -378,7 +294,8 @@ function parseThemeJsonContent(label: string, content: string): ThemeJson {
 }
 
 function createTheme(themeJson: ThemeJson, mode?: ColorMode, sourcePath?: string): Theme {
-  const colorMode = mode ?? (getCapabilities().trueColor ? "truecolor" : "256color");
+  const colorMode =
+    mode ?? (loadTuiRuntime().getCapabilities().trueColor ? "truecolor" : "256color");
   const resolvedColors = resolveThemeColors(themeJson.colors, themeJson.vars);
   const fgColors: Record<ThemeColor, string | number> = {} as Record<ThemeColor, string | number>;
   const bgColors: Record<ThemeBg, string | number> = {} as Record<ThemeBg, string | number>;
@@ -402,7 +319,6 @@ export function loadThemeFromPath(themePath: string, mode?: ColorMode): Theme {
   return createTheme(themeJson, mode, themePath);
 }
 
-// Use globalThis to share theme across module loaders (tsx + jiti in dev mode)
 const THEME_KEY = Symbol.for("openclaw:agent-theme");
 
 export const interactiveAgentTheme: Theme = new Proxy({} as Theme, {
@@ -415,7 +331,6 @@ export const interactiveAgentTheme: Theme = new Proxy({} as Theme, {
   },
 });
 
-// Resolve the shared proxy at render time so replacing the global theme stays live.
 const cliHighlightTheme: Record<string, (s: string) => string> = {
   keyword: (s) => interactiveAgentTheme.fg("syntaxKeyword", s),
   built_in: (s) => interactiveAgentTheme.fg("syntaxType", s),
@@ -435,11 +350,7 @@ const cliHighlightTheme: Record<string, (s: string) => string> = {
 };
 
 export function highlightCode(code: string, lang?: string): string[] {
-  // Validate language before highlighting to avoid stderr spam from cli-highlight
   const validLang = lang && supportsLanguage(lang) ? lang : undefined;
-  // Skip highlighting when no valid language is specified. cli-highlight's
-  // auto-detection is unreliable and can misidentify prose as AppleScript,
-  // LiveCodeServer, etc., coloring random English words as keywords.
   if (!validLang) {
     return code.split("\n").map((line) => interactiveAgentTheme.fg("mdCodeBlock", line));
   }
@@ -502,5 +413,5 @@ const EXTENSION_LANGUAGES: Record<string, string> = Object.fromEntries(
 
 export function getLanguageFromPath(filePath: string): string | undefined {
   const ext = filePath.split(".").pop()?.toLowerCase();
-  return ext ? EXTENSION_LANGUAGES[ext] : undefined;
+  return ext && Object.hasOwn(EXTENSION_LANGUAGES, ext) ? EXTENSION_LANGUAGES[ext] : undefined;
 }

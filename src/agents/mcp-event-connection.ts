@@ -8,11 +8,9 @@ import {
   applyMcpConnectionOverride,
   resolveRequesterScopedMcpConnections,
 } from "./mcp-connection-resolver.js";
-import { mcpEnterpriseIdpIdentity } from "./mcp-enterprise.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
-/** Native-selected credential route. Kept privately for exact, bounded unsubscribe cleanup. */
 export type McpEventConnectionSelector = {
   serverName: string;
   server: BundleMcpServerConfig;
@@ -22,14 +20,13 @@ export type McpEventConnectionSelector = {
   requesterResolver: boolean;
 };
 
-/** Adapter only: credential state, refresh, and revocation remain with their existing owners. */
 export async function prepareMcpEventCredentialConnection(
   selector: McpEventConnectionSelector,
   assertCallerCurrent: () => void,
 ) {
   let authority: McpConnectionAuthority | undefined;
   let disposed = false;
-  let kind: "configured" | "resolver" | "oauth" | "enterprise" | "auth-profile" = "configured";
+  let kind: "configured" | "resolver" | "oauth" | "auth-profile" = "configured";
   const assertActive = () => {
     if (disposed) {
       throw new McpConnectionAuthorityError("retired");
@@ -60,7 +57,6 @@ export async function prepareMcpEventCredentialConnection(
           retainAuthority: true,
         })
       ).get(selector.serverName);
-      // Take cleanup ownership before checking a caller that may have retired during resolution.
       authority = resolved?.authority;
       assertCurrent();
       if (!resolved || !authority) {
@@ -97,20 +93,12 @@ export async function prepareMcpEventCredentialConnection(
         const identity =
           transport.oauth?.identity === "per-requester" && selector.requesterScope
             ? requesterMcpOAuthIdentity(selector.serverName, transport.url, selector.requesterScope)
-            : operatorMcpOAuthIdentity(selector.serverName, transport.url);
+            : operatorMcpOAuthIdentity(selector.serverName, transport.url, selector.cfg);
         authority = await captureMcpOAuthAuthorization({
           identity,
           assertCurrent: assertCallerCurrent,
         });
         kind = "oauth";
-      } else if (transport.auth === "enterprise" && transport.enterprise) {
-        const { captureMcpOAuthAuthorization } = await import("./mcp-oauth-authorization.js");
-        assertActive();
-        authority = await captureMcpOAuthAuthorization({
-          identity: mcpEnterpriseIdpIdentity(transport.enterprise),
-          assertCurrent: assertCallerCurrent,
-        });
-        kind = "enterprise";
       }
     }
     assertCurrent();

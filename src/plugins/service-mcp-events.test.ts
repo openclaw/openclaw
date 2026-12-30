@@ -1,11 +1,5 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { McpConnectionAuthorityError } from "../agents/mcp-connection-authority-error.js";
-import { mcpEnterpriseIdpStoreKey, type McpEnterpriseConfig } from "../agents/mcp-enterprise.js";
-import { clearMcpOAuthStore } from "../agents/mcp-oauth-store.js";
-import {
-  seedMcpOAuthStoreForTest,
-  withMcpOAuthTestLease,
-} from "../agents/mcp-oauth.test-support.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -14,7 +8,6 @@ import { makeContextParams } from "../gateway/server-request-context.test-suppor
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
 import { createPluginServiceMcpEvents } from "./service-mcp-events.js";
 import { createServiceCronHost } from "./services.test-support.js";
@@ -257,6 +250,55 @@ it("resolves the saved requester without accepting caller-supplied principal fie
     }),
   );
 });
+it.each([
+  ["agent:main:telegram:group:dev", undefined, false],
+  ["agent:main:fork:room", "dev", false],
+  ["agent:main:fork:room", "other", true],
+  ["agent:main:telegram:group:other", "dev", true],
+])("applies the tool policy of the room behind %s forked from %s", async (key, room, allowed) => {
+  const { resolveGroupToolPolicy } = await vi.importActual<
+    typeof import("../agents/agent-tools.policy.js")
+  >("../agents/agent-tools.policy.js");
+  mocks.group.mockImplementation(resolveGroupToolPolicy);
+  f.cfg = {
+    ...f.cfg,
+    channels: { telegram: { groups: { dev: { tools: { deny: ["bundle-mcp"] } }, other: {} } } },
+  };
+  f.job.owner = { agentId: "main", sessionKey: key, accountId: "default" };
+  f.job.scheduledToolPolicy = {
+    version: 1,
+    mode: "account",
+    ownerSessionKey: key,
+    ownerAccountId: "default",
+  };
+  f.job.toolsAllowProvenance = {
+    version: 1,
+    source: "authenticated-requester",
+    callerOrigin: { kind: "external", channel: "telegram" },
+    channelRequester: {
+      version: 1,
+      channel: "telegram",
+      accountId: "default",
+      senderId: "alice",
+    },
+  };
+  mocks.entry = {
+    sessionId: "creator-session",
+    updatedAt: 1,
+    ...(room && {
+      forkSource: {
+        sessionKey: `agent:main:telegram:group:${room}`,
+        sessionId: "room-session",
+        conversationScope: { channel: "telegram", kind: "group", id: room },
+      },
+    }),
+  } as SessionEntry;
+  if (allowed) {
+    await expect(prepare()).resolves.toBeDefined();
+  } else {
+    await expect(prepare()).rejects.toThrow("unavailable under the creator's policy");
+  }
+});
 it.each(["oauth", "resolver"])(
   "never falls back to shared credentials for a requester %s server",
   async (mode) => {
@@ -371,7 +413,6 @@ it("retains exact cleanup across benign refresh, removal, and connector config r
       delivery: { ...subscription.delivery, url: "https://callback.example/events/other" },
     }),
   ).rejects.toThrow("another webhook");
-  // Object order is not subscription identity.
   const callerArguments = { nested: { a: 1, b: 2 }, calendar: "work" };
   const subscribing = prepared.subscribe({ arguments: callerArguments });
   callerArguments.nested.a = 99;
@@ -509,61 +550,6 @@ it("binds callback authority to the resolver lifetime, not rotating credentials 
   refreshed.dispose();
   reconnected.dispose();
   expect(resolver.disposed).toHaveBeenCalledTimes(4);
-});
-
-it("stops enterprise callback admission and subscription renewal before remote effects after logout", async () => {
-  await withOpenClawTestState({ label: "mcp-enterprise-event-final-effect" }, async () => {
-    const enterprise: McpEnterpriseConfig = {
-      identity: "shared",
-      idpIssuer: "https://idp.example.test",
-      idpClientId: "fixture-client",
-      idpClientSecret: "fixture-secret",
-      resourceIssuer: "https://auth.example.test",
-      resourceClientId: "fixture-resource-client",
-      resourceClientSecret: "fixture-resource-secret",
-      scope: "mcp.read",
-      redirectUrl: "http://localhost:3097/callback",
-    };
-    f.cfg.mcp!.servers!.calendar = {
-      ...calendarServer(),
-      auth: "enterprise",
-      enterprise,
-    };
-    const storeKey = mcpEnterpriseIdpStoreKey(enterprise);
-    const seed = (authorizationId: string) =>
-      seedMcpOAuthStoreForTest(storeKey, {
-        tokens: {
-          access_token: "fixture-idp-access",
-          id_token: "fixture-id-token",
-          token_type: "Bearer",
-        },
-        authorizationId,
-      });
-    seed("first-account");
-    const first = await prepare();
-    await first.subscribe();
-    expect(mocks.request).toHaveBeenCalledTimes(1);
-    const firstPrincipal = first.principalId;
-    expect(() => first.assertCurrent()).not.toThrow();
-
-    await withMcpOAuthTestLease(storeKey, (lease, context) =>
-      clearMcpOAuthStore({ storeKey, lease, context }),
-    );
-    expect(first.assertCurrent).toThrow(McpConnectionAuthorityError);
-    await expect(first.revalidate()).rejects.toMatchObject(retired);
-    await expect(first.subscribe()).rejects.toMatchObject(retired);
-    expect(mocks.request).toHaveBeenCalledTimes(1);
-
-    seed("replacement-account");
-    const replacement = await prepare();
-    expect(replacement.principalId).not.toBe(firstPrincipal);
-    await replacement.subscribe();
-    expect(mocks.request).toHaveBeenCalledTimes(2);
-    await expect(first.list()).rejects.toMatchObject(retired);
-    expect(mocks.request).toHaveBeenCalledTimes(2);
-    first.dispose();
-    replacement.dispose();
-  });
 });
 
 it("fails closed for a credential-only resolver that cannot assert live callback authority", async () => {

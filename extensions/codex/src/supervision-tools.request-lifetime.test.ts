@@ -1,9 +1,13 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as providerAuth from "openclaw/plugin-sdk/provider-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCodexAuthProfileSelection } from "./app-server/auth-profile-selection.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./app-server/config-runtime.js";
-import { createClientHarness } from "./app-server/test-support.js";
+import { testCodexAppServerBindingStore } from "./app-server/session-binding.test-helpers.js";
+import { createRequestClientHarness } from "./app-server/test-support.js";
+import { createCodexThreadsTool } from "./native-thread-tool.js";
+import { MAX_TRANSCRIPT_PAGE_BYTES } from "./session-catalog-parsing.js";
 import { createCodexSupervisionTools } from "./supervision-tools.js";
 
 const auth = createCodexAuthProfileSelection(providerAuth);
@@ -31,6 +35,16 @@ const writeConfig = (command = "codex-a", allowWriteControls = true) => ({
   },
 });
 
+function selectedProfile(
+  read: () => string | undefined,
+): Pick<ToolOptions, "resolveAuthProfileId" | "withAuthProfileIdAtEffect"> {
+  return {
+    resolveAuthProfileId: async () => "synthetic:account",
+    withAuthProfileIdAtEffect: async (_params, consume) =>
+      consume({ read: async () => read(), assertCurrent() {} }),
+  };
+}
+
 function createTool(
   name: string,
   getPluginConfig: ToolOptions["getPluginConfig"],
@@ -47,17 +61,14 @@ function createTool(
   }).find((candidate) => candidate.name === name)!;
 }
 
-const clients: Array<ReturnType<typeof createClientHarness>["client"]> = [];
+const clients: Array<ReturnType<typeof createRequestClientHarness>["client"]> = [];
 const threadResponse = (type = "idle", fields = {}) => ({
   thread: { id: "thread-1", status: { type }, ...fields },
 });
-function respondingClient(result: (method: string) => unknown) {
-  const harness = createClientHarness({
-    onWrite(line, send) {
-      const { id, method } = JSON.parse(line) as { id: number; method: string };
-      send({ id, result: result(method) });
-    },
-  });
+function respondingClient(result: (method: string, params: unknown) => unknown) {
+  const harness = createRequestClientHarness((method, id, params, send) =>
+    send({ id, result: result(method, params) }),
+  );
   clients.push(harness.client);
   return harness;
 }
@@ -69,34 +80,197 @@ describe("Codex supervision request lifetime", () => {
   });
   afterEach(() => clients.splice(0).forEach((client) => client.close()));
 
-  it("refuses a transcript when the selected account is revoked after the server response", async () => {
-    let selected: string | undefined = "synthetic:account";
-    const harness = respondingClient(() => {
-      selected = undefined;
-      return threadResponse("idle", { turns: [{ text: "private transcript" }] });
-    });
-    sharedClientMocks.getLeasedSharedCodexAppServerClient.mockResolvedValue(harness.client);
-    const tool = createTool("codex_session_read", readConfig, {
-      resolveAuthProfileId: async () => "synthetic:account",
-      withAuthProfileIdAtEffect: async (_params, consume) =>
-        consume({
-          read: async () => selected,
-          assertCurrent() {},
-        }),
-    });
-    await expect(tool.execute("read", sessionParams)).rejects.toThrow(
-      "endpoint local was removed or changed",
-    );
-  });
-
   it.each(
-    ["codex_session_read", "codex_sessions_list", "codex_endpoint_probe"].flatMap((toolName) =>
+    [false, true].flatMap((native) =>
+      [
+        "ok",
+        "revoke",
+        "late",
+        "changed",
+        "oversized",
+        "started",
+        "completed",
+        "replaced",
+        "first turn",
+        "first after cursor",
+        "unchanged after cursor",
+        ...(native ? [] : ["account"]),
+      ].map((timing) => ({
+        native,
+        timing,
+      })),
+    ),
+  )(
+    "uses one client for a paginated transcript and checks access between pages (native=$native, timing=$timing)",
+    async ({ native, timing }) => {
+      let config = readConfig();
+      const methods: string[] = [];
+      let itemPages = 0;
+      let metadataReads = 0;
+      const firstTurn = timing === "first turn" || timing === "first after cursor";
+      const continuation = timing === "first after cursor" || timing === "unchanged after cursor";
+      const confirmations: unknown[] = [];
+      const startedAt = performance.now();
+      const now = vi.spyOn(performance, "now").mockReturnValue(startedAt);
+      try {
+        const harness = respondingClient((method, params) => {
+          methods.push(method);
+          if (method === "thread/read") {
+            metadataReads++;
+            if (firstTurn) {
+              return threadResponse("idle", { historyMode: "paginated", updatedAt: 1, turns: [] });
+            }
+            const active = timing === "completed" || (timing === "started" && itemPages > 0);
+            return threadResponse(active ? "active" : "idle", {
+              historyMode: "paginated",
+              turns: [],
+            });
+          }
+          if (method === "thread/turns/list") {
+            if (firstTurn && metadataReads < 2) {
+              return { data: [] };
+            }
+            if (continuation && metadataReads === 2) {
+              confirmations.push(params);
+              if (confirmations.length === 1) {
+                return { data: [], nextCursor: "more-turns" };
+              }
+            }
+            if (timing === "revoke") {
+              config = {
+                ...config,
+                supervision: { ...config.supervision, allowRawTranscripts: false },
+              };
+            }
+            const running = timing === "started" || (timing === "completed" && !itemPages);
+            const id = timing === "replaced" && itemPages ? "turn-2" : "turn-1";
+            return {
+              data: [
+                {
+                  id,
+                  status: running ? "inProgress" : "completed",
+                  itemsView: "notLoaded",
+                  items: [],
+                },
+              ],
+            };
+          }
+          if (method === "thread/items/list") {
+            itemPages++;
+            if (timing === "oversized") {
+              const id = String(itemPages);
+              const item = {
+                id,
+                type: "agentMessage",
+                text: "é".repeat(MAX_TRANSCRIPT_PAGE_BYTES / 8),
+              };
+              return { data: [{ turnId: "turn-1", item }], nextCursor: itemPages < 5 ? id : null };
+            }
+            if (timing === "late") {
+              now.mockReturnValue(startedAt + 86_400_000);
+            }
+            if (timing === "changed") {
+              config = {
+                ...config,
+                supervision: { ...config.supervision, allowRawTranscripts: false },
+              };
+            }
+            return {
+              data: [
+                { turnId: "turn-1", item: { id: "message", type: "agentMessage", text: "Reply" } },
+              ],
+            };
+          }
+          throw new Error(`unexpected method ${method}`);
+        });
+        sharedClientMocks.getLeasedSharedCodexAppServerClient.mockResolvedValue(harness.client);
+        const tool = native
+          ? createCodexThreadsTool({
+              context: { config: {}, senderIsOwner: true },
+              bindingStore: testCodexAppServerBindingStore,
+              runtime: createPluginRuntimeMock(),
+              getPluginConfig: () => config,
+            })!
+          : createTool(
+              "codex_session_read",
+              () => config,
+              selectedProfile(() =>
+                timing === "account" && methods.includes("thread/turns/list")
+                  ? undefined
+                  : "synthetic:account",
+              ),
+            );
+        const result = tool.execute("read", {
+          ...sessionParams,
+          action: "read",
+          include_turns: true,
+        });
+        if (timing === "oversized") {
+          await expect(result.then(() => undefined)).rejects.toThrow(
+            /exceeds the safe response size/,
+          );
+          expect(itemPages).toBe(4);
+        } else if (
+          timing === "started" ||
+          timing === "completed" ||
+          timing === "replaced" ||
+          firstTurn
+        ) {
+          await expect(result).rejects.toThrow(/history changed.*retry/);
+        } else if (timing === "late") {
+          await expect(result).rejects.toThrow("thread/read timed out");
+          expect(methods).toEqual(["thread/read", "thread/turns/list", "thread/items/list"]);
+        } else if (timing === "account") {
+          await expect(result).rejects.toThrow("endpoint local was removed or changed");
+          expect(methods).toEqual(["thread/read", "thread/turns/list"]);
+        } else if (timing === "revoke" || timing === "changed") {
+          await expect(result).rejects.toThrow(
+            native
+              ? /native thread ownership changed/
+              : /Codex (?:supervision|session reads).*disabled/,
+          );
+          expect(methods).toEqual(
+            timing === "revoke"
+              ? ["thread/read", "thread/turns/list"]
+              : ["thread/read", "thread/turns/list", "thread/items/list"],
+          );
+        } else {
+          const response = {
+            thread: { turns: [{ id: "turn-1", items: [{ id: "message", text: "Reply" }] }] },
+          };
+          await expect(result).resolves.toMatchObject({
+            details: native ? response : { response },
+          });
+          expect(methods).toEqual([
+            "thread/read",
+            "thread/turns/list",
+            "thread/items/list",
+            "thread/read",
+            "thread/turns/list",
+            ...(continuation ? ["thread/turns/list"] : []),
+          ]);
+        }
+        if (continuation) {
+          expect(confirmations).toMatchObject([{ limit: 1 }, { limit: 1, cursor: "more-turns" }]);
+        }
+        expect(sharedClientMocks.getLeasedSharedCodexAppServerClient).toHaveBeenCalledOnce();
+        expect(sharedClientMocks.releaseLeasedSharedCodexAppServerClient).toHaveBeenCalledOnce();
+      } finally {
+        now.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    { toolName: "codex_session_read", timing: "account" },
+    ...["codex_session_read", "codex_sessions_list", "codex_endpoint_probe"].flatMap((toolName) =>
       ["response", "final-auth"].map((timing) => ({ toolName, timing })),
     ),
-  )("$toolName honors policy revocation at $timing", async ({ toolName, timing }) => {
+  ])("$toolName honors revocation at $timing", async ({ toolName, timing }) => {
     const privateText = "private transcript contents";
     const pluginConfig = readConfig();
     let responseReturned = false;
+    let selected: string | undefined = "synthetic:account";
     const revoke = () => {
       pluginConfig.supervision = {
         enabled: toolName !== "codex_endpoint_probe",
@@ -108,6 +282,8 @@ describe("Codex supervision request lifetime", () => {
         responseReturned = true;
         if (timing === "response") {
           revoke();
+        } else if (timing === "account") {
+          selected = undefined;
         }
       }
       return method === "thread/loaded/list"
@@ -119,33 +295,24 @@ describe("Codex supervision request lifetime", () => {
           });
     });
     sharedClientMocks.getLeasedSharedCodexAppServerClient.mockResolvedValue(harness.client);
-    const tool = createTool(toolName, () => pluginConfig, {
-      resolveAuthProfileId: async () => "synthetic:account",
-      withAuthProfileIdAtEffect: async (_params, consume) =>
-        consume({
-          read: async () => {
-            if (responseReturned && timing === "final-auth") {
-              revoke();
-            }
-            return "synthetic:account";
-          },
-          assertCurrent() {},
-        }),
-    });
-    const result = await Promise.resolve(tool.execute("read", sessionParams)).catch(
-      (error: unknown) => {
-        expect(error).toBeInstanceOf(Error);
-        expect(error).toHaveProperty(
-          "message",
-          expect.stringMatching(/Codex (?:supervision|session reads).*disabled/),
-        );
-      },
+    const tool = createTool(
+      toolName,
+      () => pluginConfig,
+      selectedProfile(() => {
+        if (responseReturned && timing === "final-auth") {
+          revoke();
+        }
+        return selected;
+      }),
     );
-    expect(result !== undefined && !pluginConfig.supervision.enabled).toBe(false);
-    expect(
-      JSON.stringify(result)?.includes(privateText) &&
-        !pluginConfig.supervision.allowRawTranscripts,
-    ).not.toBe(true);
+    const result = tool.execute("read", sessionParams);
+    if (timing === "account") {
+      await expect(result).rejects.toThrow("endpoint local was removed or changed");
+    } else if (toolName === "codex_sessions_list") {
+      expect(JSON.stringify(await result)).not.toContain(privateText);
+    } else {
+      await expect(result).rejects.toThrow(/Codex (?:supervision|session reads).*disabled/);
+    }
   });
 
   it.each([

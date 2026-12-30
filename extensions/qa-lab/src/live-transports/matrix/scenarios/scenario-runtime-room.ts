@@ -47,6 +47,7 @@ export {
   runToolProgressPreviewOptOutScenario,
   runToolProgressPreviewScenario,
 } from "./scenario-runtime-tool-progress.js";
+export { runToolProgressMediaCaptionScenario } from "./scenario-runtime-tool-progress-media.js";
 export async function runBlockStreamingScenario(context: MatrixQaScenarioContext) {
   const roomId = resolveMatrixQaScenarioRoomId(context, MATRIX_QA_BLOCK_ROOM_KEY);
   const { client, startSince } = await primeMatrixQaDriverScenarioClient(context);
@@ -196,13 +197,11 @@ export async function runMembershipLossScenario(context: MatrixQaScenarioContext
       ].join("\n"),
     } satisfies MatrixQaScenarioExecution;
   } catch (error) {
-    // A lost kick response can still mean the kick applied.
     if (!membershipRestored) {
       try {
         try {
           await sutClient.joinRoom(roomId);
         } catch {
-          // A kicked member needs an invite; an already joined member succeeds above.
           await driverClient.inviteUserToRoom({ roomId, userId: context.sutUserId });
           await sutClient.joinRoom(roomId);
         }
@@ -225,7 +224,6 @@ export async function runReactionThreadedScenario(context: MatrixQaScenarioConte
     label: "threaded reaction reply",
   });
   const reaction = await observeReactionScenario({
-    actorId: "driver",
     actorUserId: context.driverUserId,
     accessToken: context.driverAccessToken,
     baseUrl: context.baseUrl,

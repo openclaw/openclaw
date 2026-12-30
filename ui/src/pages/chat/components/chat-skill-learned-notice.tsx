@@ -1,18 +1,27 @@
 import type { SkillsWorkshopUndoResult } from "@openclaw/gateway-protocol";
-import { action, createOptimistic, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  action,
+  createMemo,
+  createOptimistic,
+  createSignal,
+  Errored,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import type { SkillWorkshopChangeNotice } from "../../../../../src/shared/skill-workshop-change-notice.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
-import { normalizeAgentId } from "../../../lib/sessions/session-key.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/chat/skill-learned-notice.css";
+import { normalizeAgentId } from "../../../lib/sessions/session-key.ts";
 
-type UndoState = "idle" | "done" | { error: string };
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
-/** One review's changes, with Workshop links and one whole-review Undo operation. */
 export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNotice }) {
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);
@@ -20,7 +29,11 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
     <openclaw-chat-skill-learned-notice>
       <Show when={props.notice} keyed>
         {(notice) => {
-          const [undo, setUndo] = createSignal<UndoState>("idle");
+          const [undoStatus, setUndoStatus] = createSignal<SkillsWorkshopUndoResult["status"]>();
+          const [attempt, setAttempt] = createSignal<{ result: Promise<void> }>();
+          const outcome = createMemo(() => attempt()?.result.then(() => null), {
+            loadingValue: undefined,
+          });
           const [pending, setPending] = createOptimistic(false);
           let inFlight = false;
           let disposed = false;
@@ -34,7 +47,7 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
               !context ||
               !client ||
               inFlight ||
-              undo() === "done" ||
+              undoStatus() ||
               !canCallGatewayMethod(snapshot, "skills.workshop.undo", "operator.admin")
             ) {
               return;
@@ -42,37 +55,39 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
             inFlight = true;
             setPending(true);
             try {
-              // "already-undone" also means the review's changes were successfully reverted.
-              yield client.request<SkillsWorkshopUndoResult>("skills.workshop.undo", {
-                agentId: notice.agentId,
-                runId: notice.runId,
-              });
-              if (!disposed) {
-                setUndo(context.gateway.snapshot.client === client ? "done" : "idle");
+              const result: SkillsWorkshopUndoResult = yield client.request(
+                "skills.workshop.undo",
+                {
+                  agentId: notice.agentId,
+                  runId: notice.runId,
+                },
+              );
+              if (!disposed && context.gateway.snapshot.client === client) {
+                setUndoStatus(result.status);
               }
             } catch (error) {
-              if (!disposed) {
-                setUndo(
-                  context.gateway.snapshot.client === client
-                    ? { error: formatUiError(error) }
-                    : "idle",
-                );
+              if (!disposed && context.gateway.snapshot.client === client) {
+                throw error;
               }
             } finally {
               inFlight = false;
             }
           });
+          const undo = () => {
+            if (inFlight) {
+              return;
+            }
+            const result = runUndo();
+            void result.catch(() => {});
+            setAttempt({ result });
+          };
           const openSkill = (agentId: string, name: string) => {
             context?.agentSelection.set(normalizeAgentId(agentId));
             context?.navigate("skill-workshop", { search: `?skill=${encodeURIComponent(name)}` });
           };
-          const error = () => {
-            const state = undo();
-            return !pending() && typeof state === "object" ? state.error : undefined;
-          };
           return (
             <div
-              class={["chat-skill-notice", { "chat-skill-notice--undone": undo() === "done" }]}
+              class={["chat-skill-notice", { "chat-skill-notice--undone": Boolean(undoStatus()) }]}
               role="group"
               aria-label={t("chat.skillLearned.label")}
             >
@@ -105,7 +120,7 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
                   }}
                 </For>
                 <Show
-                  when={undo() === "done"}
+                  when={undoStatus()}
                   fallback={
                     <Show
                       when={canCallGatewayMethod(
@@ -119,7 +134,7 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
                         class="chat-skill-notice__undo"
                         disabled={pending()}
                         aria-busy={pending() ? "true" : "false"}
-                        onClick={() => void runUndo()}
+                        onClick={undo}
                       >
                         <Show when={pending()} fallback={<Icon name="rotateCcw" />}>
                           <span class="btn__spinner" aria-hidden="true" />
@@ -131,16 +146,22 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
                 >
                   <span class="chat-skill-notice__done" role="status">
                     <Icon name="check" />
-                    {t("chat.skillLearned.undone")}
+                    {undoStatus() === "already-undone"
+                      ? t("chat.skillLearned.alreadyUndone")
+                      : t("chat.skillLearned.undone")}
                   </span>
                 </Show>
               </div>
-              <Show when={error()}>
-                {(message) => (
-                  <p class="chat-skill-notice__error" role="alert">
-                    {t("chat.skillLearned.undoError", { error: message() })}
-                  </p>
-                )}
+              <Show when={!pending()}>
+                <Errored
+                  fallback={(error) => (
+                    <p class="chat-skill-notice__error" role="alert">
+                      {t("chat.skillLearned.undoError", { error: formatUiError(error()) })}
+                    </p>
+                  )}
+                >
+                  {outcome()}
+                </Errored>
               </Show>
             </div>
           );

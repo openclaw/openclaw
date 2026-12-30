@@ -3,13 +3,13 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
-  BootstrapBudgetAnalysis,
   BootstrapInjectionStat,
   BootstrapPromptWarning,
   BootstrapPromptWarningMode,
   BootstrapTruncationCause,
 } from "./bootstrap-budget.types.js";
 import {
+  type BootstrapProfileBudget,
   resolveBootstrapMaxChars,
   resolveBootstrapTotalMaxChars,
   USER_BOOTSTRAP_MAX_CHARS,
@@ -25,7 +25,6 @@ const BOOTSTRAP_TRUNCATION_NOTICE = [
   "Treat Project Context as partial and read the relevant files directly if details seem missing.",
 ].join("\n");
 
-/** Builds the compact truncation notice mirrored into run metadata. */
 export function buildBootstrapPromptWarningNotice(warningLines?: string[]): string | undefined {
   return warningLines?.some((line) => line.trim().length > 0)
     ? BOOTSTRAP_TRUNCATION_NOTICE
@@ -42,7 +41,9 @@ function appendSeenSignature(signatures: string[], signature: string): string[] 
     : next.slice(-DEFAULT_BOOTSTRAP_PROMPT_WARNING_SIGNATURE_HISTORY_MAX);
 }
 
-function buildBootstrapTruncationSignature(analysis: BootstrapBudgetAnalysis): string | undefined {
+function buildBootstrapTruncationSignature(
+  analysis: ReturnType<typeof analyzeBootstrapBudget>,
+): string | undefined {
   if (!analysis.hasTruncation) {
     return undefined;
   }
@@ -92,19 +93,12 @@ function effectiveBootstrapFileLimit(name: string, bootstrapMaxChars: number): n
     : bootstrapMaxChars;
 }
 
-/**
- * USER.md carries a deliberate fixed cap: tuning bootstrapMaxChars can only
- * lower it, so per-file remediation must never suggest raising that setting
- * for it. The effective limit equals the fixed cap exactly when the cap (not
- * the configured limit) is the binding constraint.
- */
 export function isFixedUserCapFile(file: { name: string; effectiveFileLimit: number }): boolean {
   return (
     file.name.toLowerCase() === "user.md" && file.effectiveFileLimit === USER_BOOTSTRAP_MAX_CHARS
   );
 }
 
-/** Restores prompt-warning dedupe state from a previous bootstrap report. */
 export function resolveBootstrapWarningSignaturesSeen(report?: {
   bootstrapTruncation?: {
     warningMode?: BootstrapPromptWarningMode;
@@ -117,7 +111,6 @@ export function resolveBootstrapWarningSignaturesSeen(report?: {
   if (seenFromReport.length > 0) {
     return seenFromReport;
   }
-  // In off mode, signature metadata should not seed once-mode dedupe state.
   if (truncation?.warningMode === "off") {
     return [];
   }
@@ -125,14 +118,10 @@ export function resolveBootstrapWarningSignaturesSeen(report?: {
   return single ? [single] : [];
 }
 
-/**
- * Matches injected content by source path, because basenames can repeat even
- * when the total budget drops one of those files. Account before remapping
- * source paths into the prompt workspace.
- */
 export function buildBootstrapInjectionStats(params: {
   bootstrapFiles: WorkspaceBootstrapFile[];
   injectedFiles: EmbeddedContextFile[];
+  profileBudget?: BootstrapProfileBudget;
 }): BootstrapInjectionStat[] {
   const injectedByPath = new Map<string, string>();
   for (const file of params.injectedFiles) {
@@ -144,9 +133,6 @@ export function buildBootstrapInjectionStats(params: {
   return params.bootstrapFiles.map((file) => {
     const pathValue = normalizeOptionalString(file.path) ?? "";
     const normalizedPath = pathValue.replace(/\\/g, "/");
-    // Bootstrap hooks are extension-facing and may provide path/content only.
-    // Derive the display name before budget classification so those entries
-    // keep working and cannot crash the turn when filename-specific caps run.
     const name =
       normalizeOptionalString(file.name) ??
       (normalizedPath ? path.posix.basename(normalizedPath) : "bootstrap");
@@ -154,6 +140,7 @@ export function buildBootstrapInjectionStats(params: {
     const injected = pathValue ? injectedByPath.get(pathValue) : undefined;
     const injectedChars = injected?.length ?? 0;
     const truncated = !file.missing && injectedChars < rawChars;
+    const profileBudget = params.profileBudget?.limits.get(pathValue);
     return {
       name,
       path: pathValue || name,
@@ -162,16 +149,16 @@ export function buildBootstrapInjectionStats(params: {
       rawChars,
       injectedChars,
       truncated,
+      ...(profileBudget ? { profileBudget } : {}),
     };
   });
 }
 
-/** Classifies bootstrap truncation and near-limit pressure for prompt/report output. */
 export function analyzeBootstrapBudget(params: {
   files: BootstrapInjectionStat[];
   bootstrapMaxChars: number;
   bootstrapTotalMaxChars: number;
-}): BootstrapBudgetAnalysis {
+}) {
   const bootstrapMaxChars = normalizePositiveLimit(params.bootstrapMaxChars);
   const bootstrapTotalMaxChars = normalizePositiveLimit(params.bootstrapTotalMaxChars);
   const nearLimitRatio = DEFAULT_BOOTSTRAP_NEAR_LIMIT_RATIO;
@@ -179,13 +166,18 @@ export function analyzeBootstrapBudget(params: {
   let injectedChars = 0;
   let remainingTotalChars = bootstrapTotalMaxChars;
   const files = params.files.map((file) => {
-    const effectiveFileLimit = effectiveBootstrapFileLimit(file.name, bootstrapMaxChars);
-    const availableTotalChars = remainingTotalChars;
+    const effectiveFileLimit = Math.min(
+      effectiveBootstrapFileLimit(file.name, bootstrapMaxChars),
+      file.profileBudget?.maxChars ?? bootstrapMaxChars,
+    );
+    const availableTotalChars = Math.min(
+      remainingTotalChars,
+      file.profileBudget?.remainingChars ?? remainingTotalChars,
+    );
     remainingTotalChars = Math.max(0, remainingTotalChars - file.injectedChars);
     if (file.missing) {
       return { ...file, effectiveFileLimit, nearLimit: false, causes: [] };
     }
-    // Missing-file markers consume budget above but do not enter reported file totals.
     rawChars += file.rawChars;
     injectedChars += file.injectedChars;
     const perFileOverLimit = file.rawChars > effectiveFileLimit;
@@ -219,7 +211,6 @@ export function analyzeBootstrapBudget(params: {
   };
 }
 
-/** Builds the canonical bootstrap budget diagnosis after caller-owned routing. */
 export function buildBootstrapBudgetState(params: {
   config?: OpenClawConfig;
   agentId?: string | null;
@@ -256,9 +247,8 @@ export function buildBootstrapBudgetState(params: {
   };
 }
 
-/** Serializes truncation warning state for run reports and future dedupe. */
 export function buildBootstrapTruncationReportMeta(params: {
-  analysis: BootstrapBudgetAnalysis;
+  analysis: ReturnType<typeof analyzeBootstrapBudget>;
   warning: BootstrapPromptWarning;
 }): BootstrapTruncationReportMeta {
   return {

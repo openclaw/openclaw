@@ -6,6 +6,7 @@ import {
   asPositiveFiniteNumber,
   resolveIntegerOption,
 } from "@openclaw/normalization-core/number-coercion";
+import { copyOwnedBuffer, encodeOwnedBuffer } from "../shared/owned-buffer.js";
 import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 
 export type CommandOutputCaptureMode = "head" | "tail" | "discard";
@@ -26,7 +27,9 @@ export type CapturedOutputBuffers = {
   preservedLines: string[];
   decoder: StringDecoder;
   pendingLine: string;
+  utf8Decoder: TextDecoder | null;
 };
+export type CapturedBytes = Pick<CapturedOutputBuffers, "chunks" | "bytes" | "truncatedBytes">;
 
 const DEFAULT_COMMAND_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 export const MAX_PRESERVED_PENDING_LINE_BYTES = 8 * 1024;
@@ -39,6 +42,7 @@ export function createCapturedOutputBuffers(): CapturedOutputBuffers {
     preservedLines: [],
     decoder: new StringDecoder("utf8"),
     pendingLine: "",
+    utf8Decoder: process.platform === "win32" ? new TextDecoder("utf-8", { fatal: true }) : null,
   };
 }
 
@@ -68,29 +72,29 @@ export function shouldTerminateOnOutput(
 }
 
 export function appendCapturedOutput(
-  capture: CapturedOutputBuffers,
+  capture: CapturedBytes,
   chunk: Buffer | string,
   maxBytes: number,
   mode: CommandOutputCaptureMode,
 ): void {
-  const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
   if (mode === "discard") {
-    capture.truncatedBytes += buffer.byteLength;
+    capture.truncatedBytes += Buffer.byteLength(chunk);
     return;
   }
+  const buffer = Buffer.isBuffer(chunk) ? chunk : encodeOwnedBuffer(chunk);
   if (mode === "head") {
     const remaining = Math.max(0, maxBytes - capture.bytes);
     if (remaining > 0) {
-      const kept = buffer.subarray(0, remaining);
-      // A clipped prefix must not retain the discarded backing bytes.
-      capture.chunks.push(kept.byteLength < buffer.byteLength ? Buffer.from(kept) : kept);
+      const kept =
+        buffer.byteLength > remaining ? copyOwnedBuffer(buffer.subarray(0, remaining)) : buffer;
+      capture.chunks.push(kept);
       capture.bytes += kept.byteLength;
     }
     capture.truncatedBytes += Math.max(0, buffer.byteLength - remaining);
     return;
   }
   if (buffer.byteLength >= maxBytes) {
-    capture.chunks = [Buffer.from(buffer.subarray(buffer.byteLength - maxBytes))];
+    capture.chunks = [copyOwnedBuffer(buffer.subarray(buffer.byteLength - maxBytes))];
     capture.truncatedBytes += capture.bytes + buffer.byteLength - maxBytes;
     capture.bytes = maxBytes;
     return;
@@ -106,10 +110,18 @@ export function appendCapturedOutput(
       capture.bytes -= first.byteLength;
       capture.truncatedBytes += first.byteLength;
     } else {
-      capture.chunks[0] = Buffer.from(first.subarray(overflow));
+      capture.chunks[0] = copyOwnedBuffer(first.subarray(overflow));
       capture.bytes -= overflow;
       capture.truncatedBytes += overflow;
     }
+  }
+}
+
+export function trackUtf8Output(capture: CapturedOutputBuffers, chunk?: Buffer): void {
+  try {
+    capture.utf8Decoder?.decode(chunk, { stream: chunk !== undefined });
+  } catch {
+    capture.utf8Decoder = null;
   }
 }
 
@@ -117,9 +129,9 @@ function trimTruncatedUtf8Boundary(
   buffer: Buffer,
   mode: CommandOutputCaptureMode,
   truncatedBytes: number,
-  forceUtf8: boolean,
+  trim: boolean,
 ): Buffer {
-  if (truncatedBytes === 0 || buffer.length === 0 || (process.platform === "win32" && !forceUtf8)) {
+  if (truncatedBytes === 0 || buffer.length === 0 || !trim) {
     return buffer;
   }
   if (mode === "tail") {
@@ -129,8 +141,6 @@ function trimTruncatedUtf8Boundary(
     }
     return buffer.subarray(start);
   }
-  // A UTF-8 code point is at most four bytes. Keep the original buffer when
-  // no boundary yields a valid prefix, including malformed interior output.
   for (let removed = 0; removed <= 3 && removed <= buffer.length; removed += 1) {
     const end = buffer.length - removed;
     if (isUtf8(buffer.subarray(0, end))) {
@@ -145,8 +155,14 @@ export function finalizeCapturedOutput(
   mode: CommandOutputCaptureMode,
   forceUtf8 = false,
 ): Buffer {
+  trackUtf8Output(capture);
   const buffered = Buffer.concat(capture.chunks, capture.bytes);
-  const trimmed = trimTruncatedUtf8Boundary(buffered, mode, capture.truncatedBytes, forceUtf8);
+  const trimmed = trimTruncatedUtf8Boundary(
+    buffered,
+    mode,
+    capture.truncatedBytes,
+    process.platform !== "win32" || forceUtf8 || capture.utf8Decoder !== null,
+  );
   capture.truncatedBytes += buffered.byteLength - trimmed.byteLength;
   return trimmed;
 }
@@ -160,7 +176,6 @@ export function appendPreservedOutputLines(params: {
   maxPendingLineBytes: number;
 }): void {
   const { capture, maxPreservedOutputLines, preserveOutputLine } = params;
-  // The command's quota is fixed, so later text cannot reach a full preserved result.
   if (!preserveOutputLine || capture.preservedLines.length >= maxPreservedOutputLines) {
     return;
   }

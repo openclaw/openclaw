@@ -87,6 +87,10 @@ enum ExecHostRequestEvaluator {
             return deny("SYSTEM_RUN_DENIED: user denied", reason: "user-denied")
         }
 
+        if approvalDecision == .allowAlways, !context.policySnapshot.allowAlways {
+            return deny("SYSTEM_RUN_DENIED: allow-always is disabled by host policy", reason: "allow-always-disabled")
+        }
+
         if approvalSource == .autoReview, context.ask == .always {
             return deny("SYSTEM_RUN_DENIED: auto-review cannot bypass ask=always", reason: "ask=always")
         }

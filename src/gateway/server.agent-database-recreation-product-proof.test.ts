@@ -6,7 +6,6 @@ import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentsDeleteResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import {
   createApiKeyCredential,
@@ -18,6 +17,7 @@ import {
   closeAuthProfileReadPool,
 } from "../agents/auth-profiles/sqlite-read-pool.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
 import {
   loadSessionEntryReadOnly,
@@ -33,6 +33,7 @@ import type {
   ResourceFixtureReply,
 } from "../infra/worker-task-pool.resources.test-support.js";
 import { registerMemoryCapability } from "../plugins/memory-state.js";
+import { runPluginCleanup } from "../plugins/plugin-instance-scope.js";
 import { disposePluginRegistryInstances, requireActivePluginRegistry } from "../plugins/runtime.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
@@ -149,22 +150,22 @@ describe("agent database recreation product proof", () => {
             import.meta.url,
           ),
           maxWorkers: 1,
+          // The proof follows one worker, so idle or memory-pressure retirement must not replace it.
+          idleTimeoutMs: 0,
         });
-        const prepared = createDeferred();
-        const releaseRead = createDeferred();
+        const readGate = createEnteredGate();
         const input = { database: { agentId: AGENT_ID, path: databasePath } };
         const pendingRead = readers.run(async () => {
-          prepared.resolve();
-          await releaseRead.promise;
+          await readGate.hold();
           return input;
         }, {});
         try {
-          await prepared.promise;
+          await readGate.entered;
           await expect(
             client.request("agents.delete", { agentId: AGENT_ID, deleteFiles: false }),
           ).resolves.toMatchObject({ agentId: AGENT_ID, ok: true });
           expect((await fs.stat(databasePath, { bigint: true })).ino).toBe(originalIdentity.ino);
-          releaseRead.resolve();
+          readGate.release();
           const first = await pendingRead;
           expect(first.databaseFound).toBe(false);
           await readers.rotate();
@@ -226,7 +227,6 @@ describe("agent database recreation product proof", () => {
             sessionId: survivorSessionId,
             updatedAt: 1,
           });
-          // Recovery retains readers, but a live foreign writer must still block deletion.
           await closeOpenClawAgentDatabaseByPathAsync(survivorPath, AGENT_ID);
           const survivorIdentity = await fs.stat(survivorPath, { bigint: true });
           const survivorInput = {
@@ -245,7 +245,6 @@ describe("agent database recreation product proof", () => {
               JSON.parse(readAuthProfileJsonCellText(parentReader.db, "store", "agent") ?? "null");
             expect(readParentStore()).toEqual(survivorStore);
             expect(loadSessionEntryReadOnly(survivorSession)?.sessionId).toBe(survivorSessionId);
-            // Recovery must remove this historical registration without fencing its new owner.
             registerOpenClawAgentDatabase({ agentId: staleAgentId, path: survivorPath });
             expect(listOpenClawRegisteredAgentDatabases()).toEqual(
               expect.arrayContaining([
@@ -302,8 +301,7 @@ describe("agent database recreation product proof", () => {
             closeAuthProfileReadPool({ kind: "database", databasePath: survivorPath });
           }
         } finally {
-          releaseRead.resolve();
-          // The body observes read failures; cleanup must preserve an earlier failure.
+          readGate.release();
           await pendingRead.catch(() => {});
           await readers.close();
         }
@@ -362,8 +360,6 @@ describe("agent deletion product proof with a state dir outside home and the tem
     "moves the deleted agent's files to Trash through one real Gateway process",
     { timeout: 180_000 },
     async () => {
-      // Volume-backed deployments keep OPENCLAW_STATE_DIR outside HOME and os.tmpdir()
-      // (for example /data on Fly), which are fs-safe's default Trash roots.
       const realTmp = await fs.realpath(os.tmpdir());
       const tmpOverride = await fs.mkdtemp(path.join(realTmp, "openclaw-tmp-override-"));
       const stateDir = await fs.mkdtemp(path.join(realTmp, "openclaw-external-state-"));
@@ -423,12 +419,19 @@ describe("agent deletion product proof with a state dir outside home and the tem
               const memory = createMemory(async () => {
                 memoryCloses += 1;
               });
+              const closeMemory = vi.fn<
+                NonNullable<typeof memory.runtime.closeMemorySearchManager>
+              >(async (params) => {
+                await runPluginCleanup(memory.runtime, () =>
+                  memory.runtime.closeMemorySearchManager?.(params),
+                );
+              });
               const registry = requireActivePluginRegistry();
               const priorMemoryCapabilities = [...registry.memoryCapabilities];
-              registerMemoryCapability("memory-fixture", { runtime: memory.runtime });
+              registerMemoryCapability("memory-fixture", {
+                runtime: { ...memory.runtime, closeMemorySearchManager: closeMemory },
+              });
               const memoryClient = client;
-              // The real Memory fixture's watcher needs its public worker artifact,
-              // even though the generic Gateway fixture disables bundled plugins.
               const result = await withEnvAsync(
                 {
                   OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
@@ -456,13 +459,19 @@ describe("agent deletion product proof with a state dir outside home and the tem
                     ).resolves.toMatchObject({
                       ok: true,
                     });
-                    const deleted = await memoryClient.request<AgentsDeleteResult>(
-                      "agents.delete",
-                      {
+                    const deleted = await memoryClient
+                      .request<AgentsDeleteResult>("agents.delete", {
                         agentId: EXTERNAL_STATE_AGENT_ID,
                         deleteFiles: true,
-                      },
-                    );
+                      })
+                      .catch((error: unknown) => {
+                        const close = closeMemory.mock.settledResults.at(-1);
+                        console.error(
+                          `Agent deletion failed (memory close: ${close?.type ?? "not called"})`,
+                          close?.type === "rejected" ? close.value : error,
+                        );
+                        throw error;
+                      });
                     expect(memoryCloses).toBe(1);
                     expect(survivor.manager!.status().dbPath).toBe(
                       resolveOpenClawAgentSqlitePath({ agentId: "main" }),
@@ -470,15 +479,16 @@ describe("agent deletion product proof with a state dir outside home and the tem
                     return deleted;
                   } finally {
                     registry.memoryCapabilities = priorMemoryCapabilities;
-                    await memory.runtime.closeAllMemorySearchManagers?.();
-                    await disposePluginRegistryInstances(memory.registry);
+                    try {
+                      await memory.runtime.closeAllMemorySearchManagers?.();
+                    } finally {
+                      await disposePluginRegistryInstances(memory.registry);
+                    }
                   }
                 },
               );
               expect(readSqliteReaderDiagnosticsForPath(databasePath).connections).toEqual([]);
 
-              // Database files are removed by the database-owned deletion first; the
-              // workspace and session directories are what reach Trash here.
               expect(result).toMatchObject({
                 agentId: EXTERNAL_STATE_AGENT_ID,
                 ok: true,

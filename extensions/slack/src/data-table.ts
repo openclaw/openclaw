@@ -13,7 +13,6 @@ import { renderSlackRichText } from "./rich-text.js";
 
 const SLACK_DATA_TABLE_COLUMNS_MAX = 20;
 const SLACK_DATA_TABLE_ROWS_MAX = 100;
-// Slack applies the same 10k aggregate budget to one table and to all table cells in a message.
 export const SLACK_DATA_TABLE_AGGREGATE_CELL_CHARACTERS_MAX = 10_000;
 
 type SlackDataTableRawTextCell = {
@@ -34,10 +33,6 @@ type SlackDataTableBlock = Block & {
   caption: string;
   rows: SlackDataTableCell[][];
   row_header_column_index?: number;
-};
-
-type SlackDataTableBuildOptions = {
-  cellCharacterCountOffset?: number;
 };
 
 type ParsedSlackDataTable = {
@@ -135,7 +130,6 @@ function parseSlackDataTable(value: unknown): ParsedSlackDataTable | undefined {
   return { caption, headers, rows };
 }
 
-/** Count display characters in one structurally valid native table. */
 export function countSlackDataTableCellCharacters(value: SlackDataTableBlock): number;
 export function countSlackDataTableCellCharacters(value: unknown): number | undefined;
 export function countSlackDataTableCellCharacters(value: unknown): number | undefined {
@@ -175,7 +169,7 @@ export function countSlackDataTableBlocksCellCharacters(
 
 export function buildSlackDataTableBlock(
   block: MessagePresentationTableBlock,
-  options: SlackDataTableBuildOptions = {},
+  options: { cellCharacterCountOffset?: number } = {},
 ): SlackDataTableBlock | undefined {
   const cellCharacterCountOffset = options.cellCharacterCountOffset ?? 0;
   if (!Number.isSafeInteger(cellCharacterCountOffset) || cellCharacterCountOffset < 0) {
@@ -281,7 +275,6 @@ function escapeCompactFallbackCell(value: string): string {
     .replaceAll("\n", "\\n");
 }
 
-/** Render Slack's inbound `table` block as ordered, delimiter-safe TSV. */
 export function renderSlackTableFallbackText(
   value: unknown,
   mrkdwnSafe = false,
@@ -296,7 +289,6 @@ export function renderSlackTableFallbackText(
     .join("\n");
 }
 
-/** Render each native table cell once for bounded, formatting-disabled delivery. */
 export function renderSlackDataTableCompactPlainTextFallback(value: unknown): string | undefined {
   return renderSlackDataTable(value, (table) =>
     [

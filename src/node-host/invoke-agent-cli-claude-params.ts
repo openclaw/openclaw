@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import { decodeNodeInvokeParams } from "./invoke-payload.js";
@@ -10,9 +11,6 @@ const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const MIN_IDLE_TIMEOUT_MS = 1_000;
 const MAX_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
-// Mirror the Claude flags produced by extensions/anthropic/cli-shared.ts and
-// cli-backend.ts. Node execution intentionally excludes file/plugin/MCP/tool
-// flags so gateway-local paths can never escape onto the remote host.
 const BARE_ARGS = new Set([
   "-p",
   "--print",
@@ -43,11 +41,6 @@ const VALUE_ARGS = new Set([
   "--fallback-model",
   "--prompt-suggestions",
   "--max-budget-usd",
-  // Native tool policy projected from the gateway. --allowedTools stays
-  // rejected: Claude reads it as auto-approval, which must not bypass this
-  // node's own approval surface. The gateway always sends these as one
-  // comma-joined value (resolveClaudeCliToolAvailabilityArgs); a multi-token
-  // variadic form fails closed as an unsupported argument.
   "--tools",
   "--disallowedTools",
 ]);
@@ -56,6 +49,7 @@ const ENV_ALLOWLIST = new Set([
   "ANTHROPIC_API_KEY",
   "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
   "CLAUDE_CODE_DISABLE_1M_CONTEXT",
+  "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "FORCE_COLOR",
   "LANG",
@@ -64,7 +58,7 @@ const ENV_ALLOWLIST = new Set([
   "NO_COLOR",
   "TERM",
 ]);
-const CLEAR_ENV_ALLOWLIST = new Set([
+const CLAUDE_NODE_CLEAR_ENV = new Set([
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_API_KEY_OLD",
   "ANTHROPIC_API_TOKEN",
@@ -147,7 +141,6 @@ function optionalBoundedString(
   return value === undefined ? undefined : requireBoundedString(value, label, maxBytes);
 }
 
-/** Claude CLI session ids are bounded, non-option argv values. */
 export function validateClaudeSessionId(value: unknown): string {
   const sessionId = requireBoundedString(value, "threadId", MAX_ARG_BYTES).trim();
   if (!sessionId || sessionId.startsWith("-")) {
@@ -194,19 +187,13 @@ function validateTimeout(value: unknown, label: string, min: number, max: number
   return value;
 }
 
-/** Select framing before the command handler validates the complete narrow request. */
 export function requestsClaudeNodeSkillRuntime(raw?: string | null): boolean {
   if (!raw || Buffer.byteLength(raw, "utf8") > MAX_REQUEST_BYTES) {
     return false;
   }
-  try {
-    return asRecord(JSON.parse(raw))?.skillRuntime === true;
-  } catch {
-    return false;
-  }
+  return safeParseJsonRecord(raw)?.skillRuntime === true;
 }
 
-/** Resource bytes use the negotiated duplex, never argv or node filesystem paths. */
 export async function decodeClaudeCliNodeRunParams(raw?: string | null) {
   if (Buffer.byteLength(raw ?? "", "utf8") > MAX_REQUEST_BYTES) {
     throw new Error("INVALID_REQUEST: Claude CLI request is too large");
@@ -265,13 +252,13 @@ export async function decodeClaudeCliNodeRunParams(raw?: string | null) {
   }
   let clearEnv: string[] | undefined;
   if (value.clearEnv !== undefined) {
-    if (!Array.isArray(value.clearEnv) || value.clearEnv.length > CLEAR_ENV_ALLOWLIST.size) {
+    if (!Array.isArray(value.clearEnv) || value.clearEnv.length > CLAUDE_NODE_CLEAR_ENV.size) {
       throw new Error("INVALID_REQUEST: clearEnv must be a bounded array");
     }
     clearEnv = [];
     for (const candidate of value.clearEnv) {
       const key = requireBoundedString(candidate, "clearEnv entry", MAX_ARG_BYTES);
-      if (!CLEAR_ENV_ALLOWLIST.has(key)) {
+      if (!CLAUDE_NODE_CLEAR_ENV.has(key)) {
         throw new Error(`INVALID_REQUEST: clearEnv key is not allowed: ${key}`);
       }
       if (!clearEnv.includes(key)) {

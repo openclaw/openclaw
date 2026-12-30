@@ -22,7 +22,6 @@ it("creates current state without historical DDL and preserves its first write o
   let database;
   try {
     database = openOpenClawStateDatabase(options);
-    // Empty stores have nothing to retire or rebuild, including disposable legacy indexes.
     expect(sql.queries.filter((query) => /\bDROP\s+(?:TABLE|INDEX)\b/iu.test(query))).toEqual([]);
   } finally {
     sql.restore();
@@ -44,4 +43,13 @@ it("creates current state without historical DDL and preserves its first write o
   const reopened = openOpenClawStateDatabase(options);
   expect(hashSqliteSchema(requireNativeSqliteDatabase(reopened.db))).toBe(schema);
   expect(readConfigMachineState("fresh.retained", options)).toEqual({ value: "first write" });
+});
+
+it("keeps shared state scratch data in memory after opening and reopening", async () => {
+  const options = { env: { OPENCLAW_STATE_DIR: directories.make("state-scratch-") } };
+  const readScratchStorage = () =>
+    openOpenClawStateDatabase(options).db.prepare("PRAGMA temp_store").get();
+  expect(readScratchStorage()).toEqual({ temp_store: 2 });
+  await closeStateDatabaseForTest();
+  expect(readScratchStorage()).toEqual({ temp_store: 2 });
 });

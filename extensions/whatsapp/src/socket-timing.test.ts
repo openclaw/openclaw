@@ -1,4 +1,3 @@
-// Whatsapp tests cover socket timing plugin behavior.
 import type { AnyMessageContent, WAMessage } from "baileys";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,26 +10,13 @@ import {
   withWhatsAppSocketOperationTimeout,
 } from "./socket-timing.js";
 
-const effectGate = vi.hoisted(() => ({ prepare: undefined as (() => Promise<void>) | undefined }));
-vi.mock("openclaw/plugin-sdk/fetch-runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/fetch-runtime")>();
-  return {
-    ...actual,
-    captureEffectAuthority: () => {
-      const authority = actual.captureEffectAuthority();
-      const prepare = effectGate.prepare;
-      return prepare
-        ? {
-            ...authority,
-            initiate: async <T>(effect: () => T | Promise<T>) => {
-              await prepare();
-              return authority.initiate(effect);
-            },
-          }
-        : authority;
-    },
-  };
-});
+const effectGate = await vi.hoisted(async () =>
+  (
+    await import("../../test-support/effect-preparation.test-support.js")
+  ).createEffectPreparationGate(),
+);
+// mock-isolation: Share the export-preserving factory, but keep the preparation gate suite-local.
+vi.mock("openclaw/plugin-sdk/fetch-runtime", effectGate.mockRuntime);
 
 afterEach(() => {
   effectGate.prepare = undefined;
@@ -77,7 +63,6 @@ describe("withWhatsAppSocketOperationTimeout", () => {
 
   it("bounds a stalled readMessages socket operation with a typed timeout", async () => {
     vi.useFakeTimers();
-    // A WhatsApp read-receipt call that never resolves (socket stall).
     const stalled = new Promise<void>(() => {});
     const bounded = withWhatsAppSocketOperationTimeout(
       "readMessages",
@@ -94,7 +79,6 @@ describe("withWhatsAppSocketOperationTimeout", () => {
       deliveryState: "unknown",
     });
     expect(isWhatsAppSocketOperationTimeoutError(failure)).toBe(true);
-    // The bounding timer is cleared once the operation settles.
     expect(vi.getTimerCount()).toBe(0);
   });
 

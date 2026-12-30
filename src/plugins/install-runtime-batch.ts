@@ -11,11 +11,11 @@ import { parseInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import type { PluginRuntimeApplication } from "./lifecycle.js";
-import { inspectPluginGenerationSources } from "./plugin-generation-source-inspection.js";
+import { inspectPluginGenerationSourcesAsync } from "./plugin-generation-worker.js";
 import {
   hasPluginLifecycleLease,
-  withPluginLifecycleLease,
-  type PluginLifecycleLeaseContext,
+  withPluginLifecycleLeaseAsync,
+  type PluginMetadataLeaseContext,
 } from "./plugin-lifecycle-lease.js";
 import { readPluginMetadataStateRow } from "./plugin-metadata-state-worker.js";
 import { withPluginSourceCleanup } from "./source-cleanup.js";
@@ -62,7 +62,6 @@ function indexFromRow(value: string | undefined) {
   return index;
 }
 
-/** Owns ephemeral committed facts and cleanup across the CLI-to-Gateway lease gap. */
 export class PluginInstallRuntimeBatch {
   private readonly installs: Array<{
     commit?: PluginInstallRuntimeCommit;
@@ -110,7 +109,6 @@ export class PluginInstallRuntimeBatch {
           const assertUnclaimed = () => {
             assertOwned();
             const current = fs.lstatSync(sourcePath, { bigint: true, throwIfNoEntry: false });
-            // Cleanup can mutate or remove its own tree, but never adopt a replacement inode.
             if (
               current &&
               (!original || current.dev !== original.dev || current.ino !== original.ino)
@@ -141,17 +139,15 @@ export class PluginInstallRuntimeBatch {
     this.retained.add(pluginId);
   }
 
-  /** Called before the original batch lease exits, after its compensation has settled. */
-  async prepare(lease: PluginLifecycleLeaseContext): Promise<void> {
+  async prepare(lease: PluginMetadataLeaseContext): Promise<void> {
     const databasePath = lease.databasePath;
-    lease.assertOwned();
+    await lease.assertOwned();
     this.databasePath = databasePath;
     if (!this.hasCommitted && this.retained.size === 0) {
       return;
     }
-    // Settlement needs the final persisted row, even if this lease cached an earlier index.
     const row = await readPluginMetadataStateRow("installed-index", { path: databasePath });
-    lease.assertOwned();
+    await lease.assertOwned();
     const index = indexFromRow(row?.value_json);
     const current = index?.installRecords ?? {};
     const targets = new Map<string, PluginInstallBatchTarget>();
@@ -159,7 +155,7 @@ export class PluginInstallRuntimeBatch {
       if (!current[pluginId]) {
         throw new Error(`Resumable plugin ${pluginId} is no longer installed`);
       }
-      const source = inspectPluginGenerationSources(
+      const source = await inspectPluginGenerationSourcesAsync(
         (index?.plugins ?? [])
           .filter(
             (entry) =>
@@ -173,6 +169,7 @@ export class PluginInstallRuntimeBatch {
             entryFile: entry.source === entry.manifestPath ? entry.source : undefined,
           })),
       );
+      await lease.assertOwned();
       targets.set(pluginId, {
         pluginId,
         installHash: hashStableJson(current[pluginId]),
@@ -206,13 +203,13 @@ export class PluginInstallRuntimeBatch {
       if (!current[pluginId] || hashStableJson(current[pluginId]) !== installHash) {
         throw new Error(`Plugin ${pluginId} changed during batch settlement`);
       }
+      await lease.assertOwned();
       targets.set(pluginId, { pluginId, installHash, sourceDigests: commit.sourceDigests });
     }
-    lease.assertOwned();
+    await lease.assertOwned();
     this.targets = [...targets.values()].toSorted((a, b) => a.pluginId.localeCompare(b.pluginId));
   }
 
-  /** The caller must leave every batch lease before invoking the captured runtime client. */
   async finish(warn: (message: string) => void): Promise<PluginRuntimeApplication | undefined> {
     if (!this.databasePath || hasPluginLifecycleLease()) {
       throw new Error("Plugin batch was not prepared or its handoff already started");
@@ -227,13 +224,14 @@ export class PluginInstallRuntimeBatch {
       for (const warning of application.warnings ?? []) {
         warn(warning);
       }
-      await withPluginLifecycleLease(this.options, async (lease) => {
+      await withPluginLifecycleLeaseAsync(this.options, async (lease) => {
         const assertOwned = () => {
-          lease.assertOwned();
+          lease.assertCurrent();
           if (lease.databasePath !== this.databasePath) {
             throw new Error("Plugin cleanup belongs to a different state database");
           }
         };
+        await lease.assertOwned();
         assertOwned();
         const sourceCleanups = this.installs.flatMap(({ commit, cleanups }) =>
           commit && targets.some((target) => target.pluginId === commit.pluginId) ? cleanups : [],
@@ -244,12 +242,12 @@ export class PluginInstallRuntimeBatch {
         const row = await readPluginMetadataStateRow("installed-index", {
           path: lease.databasePath,
         });
+        await lease.assertOwned();
         assertOwned();
         const index = indexFromRow(row?.value_json);
         if (!index) {
           throw new Error("Plugin index disappeared before source cleanup");
         }
-        // Index producers share this lease; cleanups retire filesystem sources only.
         const records = index.installRecords;
         const assertCurrent = () => {
           assertOwned();
@@ -263,6 +261,7 @@ export class PluginInstallRuntimeBatch {
           }
         };
         for (const cleanup of sourceCleanups) {
+          await lease.assertOwned();
           assertCurrent();
           await cleanup(index, assertCurrent, warn);
           assertCurrent();

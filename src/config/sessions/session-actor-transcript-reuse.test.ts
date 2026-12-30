@@ -1,27 +1,34 @@
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { readActivitySummarySource } from "../../gateway/session-activity-summary-source.js";
 import { readActivitySummaryBatch } from "../../gateway/session-activity-summary-source.worker.js";
 import { readSessionTranscriptAccountingAsync } from "../../gateway/session-transcript-readers.js";
 import { capturePersistedModelPromptProjection } from "../../sessions/user-turn-transcript-updates.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.runtime.js";
-import type { SessionActivitySummaryBatchResult } from "./activity-summary-source.types.js";
+import { resolveSessionStorePathCore } from "./paths.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
+import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
 import { applySessionEntryLifecycleMutation } from "./session-accessor.sqlite-projection.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
-import type { SessionActorAuthority } from "./session-actor-contract.js";
+import type { SessionTranscriptTurnMessageAppend } from "./session-accessor.types.js";
+import type { SessionActor, SessionActorAuthority } from "./session-actor-contract.js";
 import { createSessionActorFactory } from "./session-actor-durable.js";
+import { retainSessionActorAccounting } from "./session-actor-replica.js";
+import { summaryFacts, transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
 import { recordSessionParticipantInWorker } from "./session-sharing-store.async.js";
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
-import { buildRestartRecoveryExpectedState } from "./session-transcript-turn-state.js";
-import { historyLane, targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
+import { historyLane, sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { messageEvent } from "./transcript-message.test-support.js";
 import { withOwnedSessionTranscriptWrites } from "./transcript-write-context.js";
 
 // mock-isolation: this transport proof does not schedule unrelated maintenance.
@@ -33,34 +40,165 @@ vi.mock("./session-history-eviction.js", () => ({ kickSessionHistoryDiskBudgetMa
 
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };
 
-function summaryFacts(source: SessionActivitySummaryBatchResult) {
-  if (!source) {
-    throw new Error("Expected an activity summary source");
-  }
-  return {
-    previous: source.previous,
-    watermark: source.watermark,
-    covered: source.covered,
-    omitted: source.omitted,
-    totalMessages: source.snapshot.totalMessages,
-    activeLeafEntryId: source.snapshot.activeLeafEntryId,
-    generation: source.snapshot.snapshot.generation,
-    events: source.page.events.map(({ event }) => event),
-    scannedMessages: source.page.scannedMessages,
-  };
+async function acquireActor(
+  fixture: ReturnType<typeof createSessionCompoundWorkerFixture>,
+  env: NodeJS.ProcessEnv,
+) {
+  const identity = readOpenClawAgentDatabaseIdentity(fixture.database);
+  assert(typeof identity.identity === "string", "Fixture requires durable storage");
+  const database = { agentId: "main", path: fixture.database.path, env };
+  const actor = await createSessionActorFactory(database).acquire(
+    {
+      sessionKey: fixture.scope.sessionKey,
+      database: {
+        kind: "file",
+        physicalIdentity: identity.identity,
+        birthtime: identity.birthtime,
+        nativeLocation: fixture.database.path,
+      },
+    },
+    { assertCurrent() {}, assertReadable() {} },
+  );
+  assert(!("kind" in actor), "Durable session must be actor-owned");
+  return { actor, database };
 }
 
-it("reuses durable summaries and accounting while refreshing transcript writes and resets", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+function appendMessage(
+  actor: SessionActor,
+  scope: { agentId: string; sessionKey: string; sessionId: string },
+  eventId: string,
+  message: SessionTranscriptTurnMessageAppend["message"],
+  now: number,
+  commandId = eventId,
+) {
+  return actor.appendToolResult(
+    transcriptTurnCommand(scope, commandId, [{ eventId, message, now }]),
+    authority,
+  );
+}
+
+function transcriptTurns(
+  actor: SessionActor,
+  scope: { agentId: string; storePath: string; sessionKey: string; sessionId: string },
+  limits: { maxBytes: number; maxEvents: number },
+) {
+  const append = async (id: string, role: "user" | "assistant", content: string) => {
+    const result = await appendMessage(actor, scope, id, { role, content }, 10);
+    assert(result.kind === "committed", "Expected a committed transcript append");
+    const anchor = result.receipt.transcript.appendedMessages.find(
+      (message) => message.messageId === id,
+    )?.anchor;
+    assert(anchor, "Expected the committed message anchor");
+    return anchor;
+  };
+  const admit = async (
+    id: string,
+    content: string,
+  ): Promise<UserTurnTranscriptAdmissionReceipt> => ({
+    ...(await append(id, "user", content)),
+    logicalTurnId: id,
+    role: "user",
+  });
+  const read = async (admission?: UserTurnTranscriptAdmissionReceipt) => {
+    const actual = await runWithSessionTranscriptReadFence(admission, () =>
+      prepareSessionTranscriptHydration(scope, limits).read(),
+    );
+    expect(actual.kind).toBe("bounded");
+    expect(actual.snapshot).toEqual(
+      runWithSessionTranscriptReadFence(admission, () =>
+        readSessionTranscriptBoundedActiveContextCore(scope, limits),
+      ),
+    );
+    return actual.snapshot;
+  };
+  return { append, admit, read };
+}
+
+it("carries the first exact history read across ordinary appends in a cold long chat", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     await captureRuntimeConfigAsyncReader()();
     const fixture = createSessionCompoundWorkerFixture();
     const scope = { ...fixture.scope, env };
-    const answer = {
-      type: "message",
-      id: "answer",
-      parentId: "initial-runtime",
-      message: { role: "assistant", content: "Original answer", usage: { input: 200, output: 7 } },
-    };
+    const events = Array.from({ length: 4096 }, (_, i) =>
+      messageEvent(`m-${i}`, i ? `m-${i - 1}` : null, { role: "user", content: "é" }),
+    );
+    runOpenClawAgentWriteTransaction(
+      (database) =>
+        appendTranscriptEventsInTransaction(database, scope, events, {
+          scheduleProjectionReconcile: false,
+        }),
+      { agentId: scope.agentId, path: fixture.database.path },
+    );
+    const { actor } = await acquireActor(fixture, env);
+    const reads = vi.spyOn(historyLane.pool, "run");
+    const account = () =>
+      readSessionTranscriptAccountingAsync(scope, { includeByteSize: true, includeUsage: false });
+    let eventCount = events.length;
+    let byteSize = events.reduce(
+      (sum, event) => sum + Buffer.byteLength(JSON.stringify(event)) + 1,
+      0,
+    );
+    try {
+      await actor.read(authority);
+      expect(await account()).toEqual({ eventCount: events.length, byteSize });
+      expect(reads).toHaveBeenCalledTimes(1);
+      await patchSessionEntryCore(scope, () => ({ label: "Renamed" }));
+      expect(actor.snapshot(authority)?.entry?.label).toBe("Renamed");
+      for (const id of ["next", "last"]) {
+        const outcome = await appendMessage(actor, scope, id, { role: "user", content: id }, 10);
+        assert(outcome.kind === "committed");
+        const appended = outcome.receipt.transcript.appendedEvents;
+        assert(appended?.length === 1);
+        byteSize += Buffer.byteLength(JSON.stringify(appended[0]!.event)) + 1;
+        eventCount++;
+        expect(await account()).toEqual({ eventCount, byteSize });
+      }
+      expect(reads).toHaveBeenCalledTimes(1);
+      const previous = actor.snapshot(authority)!.transcript;
+      assert(previous.contextStats);
+      const event = {
+        ...events[0]!,
+        message: { role: "user", content: "é", __openclaw: { steerTargetRunId: "new-run" } },
+      };
+      const expectedEventJson = JSON.stringify(events[0]);
+      await expect(
+        rewriteTranscriptEventRowsExact(scope, {
+          expectedGeneration: previous.version.generation,
+          rows: [{ seq: 0, expectedEventJson, event }],
+        }),
+      ).resolves.not.toBeNull();
+      await actor.read(authority);
+      const current = actor.snapshot(authority)!.transcript.version;
+      expect(current.rawSeq).toBe(previous.version.rawSeq);
+      expect(current.generation).toBe(previous.version.generation);
+      expect(current.updatedAt).not.toBe(previous.version.updatedAt);
+      retainSessionActorAccounting(
+        { ...scope, path: fixture.database.path },
+        {
+          sessionId: scope.sessionId,
+          version: previous.version,
+          stats: previous.contextStats,
+        },
+      );
+      byteSize += Buffer.byteLength(JSON.stringify(event)) - Buffer.byteLength(expectedEventJson);
+      expect(await account()).toEqual({ eventCount, byteSize });
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      reads.mockRestore();
+      await actor.release();
+    }
+  }));
+
+it("reuses durable summaries and accounting while refreshing transcript writes and resets", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    await captureRuntimeConfigAsyncReader()();
+    const fixture = createSessionCompoundWorkerFixture();
+    const scope = { ...fixture.scope, env };
+    const answer = messageEvent("answer", "initial-runtime", {
+      role: "assistant",
+      content: "Original answer",
+      usage: { input: 200, output: 7 },
+    });
     const events = [
       { type: "session", id: scope.sessionId, version: 3, cwd: "/synthetic" },
       {
@@ -70,12 +208,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
         customType: "model-snapshot",
         data: { provider: "synthetic", modelApi: "test-api", modelId: "first-model", timestamp: 1 },
       },
-      {
-        type: "message",
-        id: "question",
-        parentId: "initial-model",
-        message: { role: "user", content: "Original question" },
-      },
+      messageEvent("question", "initial-model", { role: "user", content: "Original question" }),
       {
         type: "custom_message",
         id: "initial-runtime",
@@ -88,34 +221,23 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
       answer,
     ];
     await replaceTranscriptEvents(scope, events);
-    const identity = readOpenClawAgentDatabaseIdentity(fixture.database);
-    if (typeof identity.identity !== "string") {
-      throw new Error("Fixture requires durable storage");
-    }
-    const database = { agentId: "main", path: fixture.database.path, env };
-    const actor = await createSessionActorFactory(database).acquire(
-      {
-        sessionKey: scope.sessionKey,
-        database: {
-          kind: "file",
-          physicalIdentity: identity.identity,
-          birthtime: identity.birthtime,
-          nativeLocation: fixture.database.path,
-        },
-      },
-      { assertCurrent() {}, assertReadable() {} },
-    );
-    if ("kind" in actor) {
-      throw new Error("Durable session must be actor-owned");
-    }
+    const { actor, database } = await acquireActor(fixture, env);
     const historyReads = vi.spyOn(historyLane.pool, "run");
-    const discoveryReads = vi.spyOn(targetDiscoveryLane.pool, "run");
+    const discoveryReads = vi.spyOn(sessionStoreLane.pool, "run");
+    const clearReads = () => {
+      historyReads.mockClear();
+      discoveryReads.mockClear();
+    };
+    const expectResident = () => {
+      expect(historyReads).not.toHaveBeenCalled();
+      expect(discoveryReads).not.toHaveBeenCalled();
+    };
     const accountingOptions = { includeByteSize: true, includeUsage: true, includeTurnTaint: true };
     const initialAccounting = {
       byteSize: events
-        .slice(1)
+        .filter((event) => event.type === "message" || event.type === "custom_message")
         .reduce((bytes, event) => bytes + Buffer.byteLength(JSON.stringify(event)) + 1, 0),
-      eventCount: 4,
+      eventCount: 3,
       turnTainted: false,
       usage: { promptTokens: 200, outputTokens: 7, trailingMessages: [] },
     };
@@ -140,44 +262,36 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             maxBytes: 1024 * 1024,
             maxEvents: 100,
           });
-          if (!hydration.readCohort) {
-            throw new Error("Expected bounded transcript cohort reader");
-          }
+          assert(hydration.readCohort, "Expected bounded transcript cohort reader");
           await hydration.readCohort(
             { sessionKey: scope.sessionKey, entryIds: ["question"] },
             (prepared) => {
-              if (prepared.kind !== "bounded") {
-                throw new Error("Expected bounded transcript hydration");
-              }
+              assert(prepared.kind === "bounded", "Expected bounded transcript hydration");
               expect(prepared.snapshot.events).toEqual(events);
               expect(prepared.transcript?.anchors.map((anchor) => anchor.entryId)).toEqual([
                 "question",
               ]);
             },
           );
-          historyReads.mockClear();
-          discoveryReads.mockClear();
+          clearReads();
           const seeded = await readSessionTranscriptAnchorsAsync(scope, {
             entryIds: ["question"],
           });
           expect(seeded.anchors.map((anchor) => anchor.entryId)).toEqual(["question"]);
-          expect(historyReads).not.toHaveBeenCalled();
-          expect(discoveryReads).not.toHaveBeenCalled();
+          expectResident();
           const uncovered = await readSessionTranscriptAnchorsAsync(scope, {
             entryIds: ["answer"],
           });
           expect(uncovered.anchors.map((anchor) => anchor.entryId)).toEqual(["answer"]);
           expect(historyReads).toHaveBeenCalled();
-          historyReads.mockClear();
-          discoveryReads.mockClear();
+          clearReads();
           const initial = await readActivitySummarySource({ scope, assertCurrent() {} });
           expect(summaryFacts(initial)).toEqual(summaryFacts(cold));
           expect(initial?.notes).toEqual(cold?.notes);
           expect(await readSessionTranscriptAccountingAsync(scope, accountingOptions)).toEqual(
             initialAccounting,
           );
-          expect(historyReads).not.toHaveBeenCalled();
-          expect(discoveryReads).not.toHaveBeenCalled();
+          expectResident();
           const previousSeq = actor.snapshot(authority)!.transcript.version.rawSeq!;
           const metadata = [
             {
@@ -216,46 +330,26 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             expect(appendedMetadata.kind).toBe("committed");
           }
           const userMessage = { role: "user" as const, content: "Next question", timestamp: 4 };
-          const appended = await actor.appendToolResult(
-            {
-              commandId: "next-turn",
-              phaseId: "turn",
-              turn: {
-                agentId: scope.agentId,
-                sessionKey: scope.sessionKey,
-                options: {
-                  expectedSessionId: scope.sessionId,
-                  sessionFile: "synthetic.jsonl",
-                  messages: [
-                    {
-                      eventId: "next-question",
-                      message: userMessage,
-                      now: 4,
-                    },
-                  ],
-                },
-              },
-            },
-            authority,
+          const appended = await appendMessage(
+            actor,
+            scope,
+            "next-question",
+            userMessage,
+            4,
+            "next-turn",
           );
           expect(appended.kind).toBe("committed");
-          if (appended.kind !== "committed") {
-            throw new Error("Expected a committed user append");
-          }
+          assert(appended.kind === "committed", "Expected a committed user append");
           const userAnchor = appended.receipt.transcript.appendedMessages.find(
             (message) => message.messageId === "next-question",
           )?.anchor;
-          if (!userAnchor) {
-            throw new Error("User append omitted its committed anchor");
-          }
-          historyReads.mockClear();
-          discoveryReads.mockClear();
+          assert(userAnchor, "User append omitted its committed anchor");
+          clearReads();
           expect(
             (await readSessionTranscriptAnchorsAsync(scope, { entryIds: ["next-question"] }))
               .anchors,
           ).toContainEqual(userAnchor);
-          expect(historyReads).not.toHaveBeenCalled();
-          expect(discoveryReads).not.toHaveBeenCalled();
+          expectResident();
           const accounting = await readSessionTranscriptAccountingAsync(scope, accountingOptions);
           expect(accounting.usage).toEqual({
             promptTokens: 200,
@@ -274,9 +368,9 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             await readSessionTranscriptAccountingAsync(scope, {
               ...accountingOptions,
               includeByteSize: false,
-              usageEventLimit: 0,
+              includeUsage: false,
             }),
-          ).toEqual({ usage: undefined, turnTainted: false });
+          ).toEqual({ turnTainted: false });
           expect(historyReads).not.toHaveBeenCalled();
           const committed = vi.fn();
           const captured = await capturePersistedModelPromptProjection({
@@ -285,6 +379,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             text: "Next question",
             assertCurrent() {},
             assertWritable() {},
+            externalDispatch: false,
             onCommitted: committed,
           });
           expect(committed).toHaveBeenCalledWith(
@@ -293,47 +388,29 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
               __openclaw: { modelPromptProjection: { version: 1, text: "Next question" } },
             }),
           );
-          historyReads.mockClear();
-          discoveryReads.mockClear();
+          clearReads();
           expect(
             (await readSessionTranscriptAnchorsAsync(scope, { entryIds: ["next-question"] }))
               .anchors,
           ).toContainEqual(userAnchor);
-          expect(historyReads).not.toHaveBeenCalled();
-          expect(discoveryReads).not.toHaveBeenCalled();
+          expectResident();
           expect(
             (
-              await actor.appendToolResult(
+              await appendMessage(
+                actor,
+                scope,
+                "next-answer",
                 {
-                  commandId: "next-answer",
-                  phaseId: "turn",
-                  turn: {
-                    agentId: scope.agentId,
-                    sessionKey: scope.sessionKey,
-                    options: {
-                      expectedSessionId: scope.sessionId,
-                      sessionFile: "synthetic.jsonl",
-                      messages: [
-                        {
-                          eventId: "next-answer",
-                          message: {
-                            role: "assistant",
-                            content: "Next answer",
-                            usage: { input: 500, output: 11 },
-                            __openclaw: { turnTainted: true },
-                          },
-                          now: 5,
-                        },
-                      ],
-                    },
-                  },
+                  role: "assistant",
+                  content: "Next answer",
+                  usage: { input: 500, output: 11 },
+                  __openclaw: { turnTainted: true },
                 },
-                authority,
+                5,
               )
             ).kind,
           ).toBe("committed");
-          historyReads.mockClear();
-          discoveryReads.mockClear();
+          clearReads();
           const anchors = await readSessionTranscriptAnchorsAsync(scope, {
             entryIds: ["next-question", "next-answer"],
             afterSeq: previousSeq,
@@ -347,10 +424,8 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             "next-question",
             "next-answer",
           ]);
-          expect(historyReads).not.toHaveBeenCalled();
-          expect(discoveryReads).not.toHaveBeenCalled();
-          historyReads.mockClear();
-          discoveryReads.mockClear();
+          expectResident();
+          clearReads();
           const summary = await readActivitySummarySource({ scope, assertCurrent() {} });
           expect(summaryFacts(summary)).toEqual(summaryFacts(readActivitySummaryBatch({ scope })));
           expect(summary?.snapshot.totalMessages).toBe(4);
@@ -376,12 +451,11 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             accountingOptions,
           );
           expect(completedAccounting).toMatchObject({
-            eventCount: 8,
+            eventCount: 6,
             turnTainted: true,
             usage: { promptTokens: 500, outputTokens: 11, trailingMessages: [] },
           });
-          expect(historyReads).not.toHaveBeenCalled();
-          expect(discoveryReads).not.toHaveBeenCalled();
+          expectResident();
           expect(
             await runWithSessionTranscriptReadFence(
               { ...userAnchor, logicalTurnId: "next-turn", role: "user" },
@@ -413,7 +487,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           ]);
           expect(historyReads).not.toHaveBeenCalled();
 
-          const expectedState = buildRestartRecoveryExpectedState(
+          const expectedState = buildSessionTranscriptTurnExpectedState(
             actor.snapshot(authority)!.entry!,
           );
           const recordAndAdopt = async (contributionCount: number) => {
@@ -525,45 +599,25 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
       discoveryReads.mockRestore();
       await actor.release();
     }
-  });
-});
+  }));
 
-it("slides durable context within its bounds and reloads only when an admission outlives resident coverage", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+it("slides durable context within its bounds and reloads only when an admission outlives resident coverage", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     const fixture = createSessionCompoundWorkerFixture();
     const scope = { ...fixture.scope, env };
     const limits = { maxBytes: 4096, maxEvents: 3 };
     const header = { type: "session", id: scope.sessionId, version: 3, cwd: "/synthetic" };
     const events = [
       header,
-      ...Array.from({ length: 5 }, (_, index) => ({
-        type: "message",
-        id: `old-${index}`,
-        parentId: index === 0 ? null : `old-${index - 1}`,
-        message: { role: index % 2 === 0 ? "assistant" : "user", content: `Old message ${index}` },
-      })),
+      ...Array.from({ length: 5 }, (_, index) =>
+        messageEvent(`old-${index}`, index === 0 ? null : `old-${index - 1}`, {
+          role: index % 2 === 0 ? "assistant" : "user",
+          content: `Old message ${index}`,
+        }),
+      ),
     ];
     await replaceTranscriptEvents(scope, events);
-    const identity = readOpenClawAgentDatabaseIdentity(fixture.database);
-    if (typeof identity.identity !== "string") {
-      throw new Error("Fixture requires durable storage");
-    }
-    const database = { agentId: "main", path: fixture.database.path, env };
-    const actor = await createSessionActorFactory(database).acquire(
-      {
-        sessionKey: scope.sessionKey,
-        database: {
-          kind: "file",
-          physicalIdentity: identity.identity,
-          birthtime: identity.birthtime,
-          nativeLocation: fixture.database.path,
-        },
-      },
-      { assertCurrent() {}, assertReadable() {} },
-    );
-    if ("kind" in actor) {
-      throw new Error("Durable session must be actor-owned");
-    }
+    const { actor, database } = await acquireActor(fixture, env);
     const historyReads = vi.spyOn(historyLane.pool, "run");
     try {
       await actor.read(authority);
@@ -574,56 +628,7 @@ it("slides durable context within its bounds and reloads only when an admission 
           withTranscriptWrite: async (write) => write(),
         },
         async () => {
-          const append = async (id: string, role: "user" | "assistant", content: string) => {
-            const result = await actor.appendToolResult(
-              {
-                commandId: id,
-                phaseId: "turn",
-                turn: {
-                  agentId: scope.agentId,
-                  sessionKey: scope.sessionKey,
-                  options: {
-                    expectedSessionId: scope.sessionId,
-                    sessionFile: "synthetic.jsonl",
-                    messages: [{ eventId: id, message: { role, content }, now: 10 }],
-                  },
-                },
-              },
-              authority,
-            );
-            if (result.kind !== "committed") {
-              throw new Error("Expected a committed transcript append");
-            }
-            const anchor = result.receipt.transcript.appendedMessages.find(
-              (message) => message.messageId === id,
-            )?.anchor;
-            if (!anchor) {
-              throw new Error("Expected the committed message anchor");
-            }
-            return anchor;
-          };
-          const admit = async (
-            id: string,
-            content: string,
-          ): Promise<UserTurnTranscriptAdmissionReceipt> => ({
-            ...(await append(id, "user", content)),
-            logicalTurnId: id,
-            role: "user",
-          });
-          const read = async (admission?: UserTurnTranscriptAdmissionReceipt) => {
-            const actual = await runWithSessionTranscriptReadFence(admission, () =>
-              prepareSessionTranscriptHydration(scope, limits).read(),
-            );
-            expect(actual.kind).toBe("bounded");
-            expect(actual.snapshot).toEqual(
-              runWithSessionTranscriptReadFence(admission, () =>
-                readSessionTranscriptBoundedActiveContextCore(scope, limits),
-              ),
-            );
-            return actual.snapshot;
-          };
-
-          // The cold fence excludes the input, but its total already includes that committed row.
+          const { append, admit, read } = transcriptTurns(actor, scope, limits);
           const first = await admit("first-input", "First input");
           historyReads.mockClear();
           const cold = await read(first);
@@ -642,6 +647,7 @@ it("slides durable context within its bounds and reloads only when an admission 
             text: "Second input",
             assertCurrent() {},
             assertWritable() {},
+            externalDispatch: false,
             onCommitted() {},
           });
           historyReads.mockClear();
@@ -681,7 +687,6 @@ it("slides durable context within its bounds and reloads only when an admission 
           });
           expect(historyReads).not.toHaveBeenCalled();
 
-          // An input larger than the read limit must not displace its pre-input history.
           const oversized = await admit("oversized-input", "x".repeat(8192));
           historyReads.mockClear();
           expect(await read(oversized)).toMatchObject({ events: current.events, totalEvents: 9 });
@@ -689,7 +694,6 @@ it("slides durable context within its bounds and reloads only when an admission 
           expect(historyReads).not.toHaveBeenCalled();
           await append("after-oversized", "assistant", "Visible reply after large input");
 
-          // A still larger input exceeds resident slack; its old fence needs canonical storage.
           const evicted = await admit("evicting-input", "y".repeat(600 * 1024));
           historyReads.mockClear();
           expect(await read()).toMatchObject({
@@ -710,5 +714,172 @@ it("slides durable context within its bounds and reloads only when an admission 
       historyReads.mockRestore();
       await actor.release();
     }
-  });
+  }));
+
+const custom = (id: string, parentId: string, customType: string, data: unknown) => ({
+  type: "custom",
+  id,
+  parentId,
+  customType,
+  data,
 });
+const summary = (type: "compaction" | "reset", id: string, parentId: string, kept: string) => ({
+  type,
+  id,
+  parentId,
+  firstKeptEntryId: kept,
+  timestamp: "2026-10-12T00:00:00.000Z",
+  ...(type === "compaction" && { summary: "Earlier work", tokensBefore: 100 }),
+});
+
+it.each([
+  { name: "compacted", entry: summary("compaction", "special", "old-5", "old-3") },
+  { name: "reset", entry: summary("reset", "special", "old-5", "old-4") },
+  {
+    name: "cache-marked",
+    entry: custom("special", "old-5", "openclaw.cache-ttl", {
+      timestamp: 5,
+      provider: "synthetic",
+      modelId: "first-model",
+    }),
+  },
+  {
+    name: "branched",
+    entry: {
+      type: "branch_summary",
+      id: "special",
+      parentId: "old-5",
+      fromId: "old-5",
+      summary: "Other branch",
+      timestamp: "2026-10-12T00:00:00.000Z",
+    },
+  },
+])("reads only new payloads of a $name history while its window slides", ({ entry }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const fixture = createSessionCompoundWorkerFixture();
+    const scope = { ...fixture.scope, env };
+    const limits = { maxBytes: 64 * 1024, maxEvents: 12 };
+    const old = Array.from({ length: 6 }, (_, index) =>
+      messageEvent(`old-${index}`, index === 0 ? "thinking" : `old-${index - 1}`, {
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: `Old message ${index}`,
+      }),
+    );
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3, cwd: "/synthetic" },
+      { type: "thinking_level_change", id: "thinking", parentId: null, thinkingLevel: "high" },
+      ...old,
+      entry,
+      messageEvent("after-0", "special", { role: "user", content: "After" }),
+      messageEvent("after-1", "after-0", { role: "assistant", content: "Answer" }),
+    ]);
+    const { actor, database } = await acquireActor(fixture, env);
+    const historyReads = vi.spyOn(historyLane.pool, "run");
+    const sentPayloads = async () => {
+      const replies = await Promise.all(historyReads.mock.results.map((result) => result.value));
+      historyReads.mockClear();
+      return [...JSON.stringify(replies).matchAll(/"content":"([^"]*)"/g)].map((match) => match[1]);
+    };
+    try {
+      await actor.read(authority);
+      await withOwnedSessionTranscriptWrites(
+        {
+          sessionTarget: scope,
+          sessionActor: { actor, database },
+          withTranscriptWrite: async (write) => write(),
+        },
+        async () => {
+          const { append, admit, read } = transcriptTurns(actor, scope, limits);
+          await read(await admit("turn-0", "Question 0"));
+          expect(await sentPayloads()).toContain("Answer");
+          for (let index = 1; index < 8; index++) {
+            await append(`reply-${index}`, "assistant", `Reply ${index}`);
+            const question = `Question ${index}`;
+            const admission = await admit(`turn-${index}`, question);
+            await capturePersistedModelPromptProjection({
+              admission,
+              message: { role: "user", content: question, timestamp: 10 },
+              text: question,
+              assertCurrent() {},
+              assertWritable() {},
+              externalDispatch: false,
+              onCommitted() {},
+            });
+            const fenced = await read(admission);
+            expect((await sentPayloads()).length).toBeLessThanOrEqual(2);
+            expect(fenced.events.at(-1)).toMatchObject({ id: `reply-${index}` });
+            await read();
+            historyReads.mockClear();
+          }
+          const rows = readTranscriptEventRows(fixture.database, scope.sessionId);
+          const target = rows.find((row) => JSON.parse(row.eventJson).id === "reply-7")!;
+          await rewriteTranscriptEventRowsExact(scope, {
+            expectedGeneration: (await read()).version.generation,
+            rows: [
+              {
+                seq: target.seq,
+                expectedEventJson: target.eventJson,
+                event: { ...JSON.parse(target.eventJson), marker: "changed elsewhere" },
+              },
+            ],
+          });
+          expect((await read()).events).toContainEqual(
+            expect.objectContaining({ id: "reply-7", marker: "changed elsewhere" }),
+          );
+        },
+      );
+    } finally {
+      historyReads.mockRestore();
+      await actor.release();
+    }
+  }),
+);
+
+it("rereads an admitted turn from resident context when the target names the session-store locator", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const fixture = createSessionCompoundWorkerFixture();
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main", env });
+    const scope = { ...fixture.scope, env, storePath };
+    const limits = { maxBytes: 1024 * 1024, maxEvents: 100 };
+    await replaceTranscriptEvents({ ...fixture.scope, env }, [
+      { type: "session", id: scope.sessionId, version: 3, cwd: "/synthetic" },
+      messageEvent("question", null, { role: "user", content: "Question" }),
+    ]);
+    const { actor, database } = await acquireActor(fixture, env);
+    const historyReads = vi.spyOn(historyLane.pool, "run");
+    try {
+      await actor.read(authority);
+      await withOwnedSessionTranscriptWrites(
+        {
+          sessionTarget: scope,
+          sessionActor: { actor, database },
+          withTranscriptWrite: async (write) => write(),
+        },
+        async () => {
+          const input = await appendMessage(
+            actor,
+            scope,
+            "input",
+            { role: "user", content: "Input" },
+            10,
+          );
+          assert(input.kind === "committed", "Expected a committed user append");
+          const anchor = input.receipt.transcript.appendedMessages[0]?.anchor;
+          assert(anchor, "User append omitted its committed anchor");
+          const admission = { ...anchor, logicalTurnId: "input", role: "user" as const };
+          const read = () =>
+            runWithSessionTranscriptReadFence(admission, () =>
+              prepareSessionTranscriptHydration(scope, limits).read(),
+            );
+          const cold = await read();
+          expect(historyReads).toHaveBeenCalled();
+          historyReads.mockClear();
+          expect((await read()).snapshot).toEqual(cold.snapshot);
+          expect(historyReads).not.toHaveBeenCalled();
+        },
+      );
+    } finally {
+      historyReads.mockRestore();
+      await actor.release();
+    }
+  }));

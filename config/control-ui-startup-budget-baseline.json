@@ -1,5 +1,5 @@
 {
-  "startupJsGzipBytes": 324900,
-  "reason": "Enterprise MCP auth config adds 338 B to measured startup JS; retain 100 B below the committed baseline cap.",
-  "updatedAt": "2026-10-20"
+  "startupJsGzipBytes": 92574,
+  "reason": "PR #215071: approved 1,013 B capability-first HTTP auth cost; matched base 91,727 B and candidate 92,740 B; existing growth allowance unchanged",
+  "updatedAt": "2026-12-07"
 }

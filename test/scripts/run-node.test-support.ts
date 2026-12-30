@@ -21,7 +21,6 @@ import {
 import { writeUpdateCompatibilityChunks } from "../../scripts/lib/update-compat-chunks.mts";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
 import { runNodeMain } from "./run-node-boundary.test-support.js";
-// These launcher fixtures have no service. Publication custody is covered at its owner.
 vi.mock("../../src/cli/update-cli/update-command-service-publication.js", () => ({
   withGatewayRuntimeArtifactPublication: async (
     _params: unknown,
@@ -34,7 +33,10 @@ import {
 } from "./update-compat-chunks.test-support.js";
 export const it = baseIt.extend<{ tmp: string }>({
   tmp: async ({ task: _task }, use) => {
-    await withTestDir({ prefix: "openclaw-run-node-" }, use);
+    await withTestDir({ prefix: "openclaw-run-node-" }, async (tmp) => {
+      await fs.mkdir(path.join(tmp, ".git"));
+      await use(tmp);
+    });
   },
 });
 
@@ -157,7 +159,6 @@ export function createFakeProcess() {
   }) as unknown as NodeJS.Process;
 }
 
-// Launcher plumbing tests do not need the real runtime artifact copier.
 export async function skipRuntimePostBuild(): Promise<void> {}
 
 export async function syncBundledPluginMetadata(params?: {
@@ -386,16 +387,12 @@ type RunNodeTestOptions = NonNullable<Parameters<typeof runNodeMain>[0]> & {
 };
 type RunNodeResult = Awaited<ReturnType<typeof runNodeMain>>;
 
-export async function runNodeCommand(
-  tmp: string,
-  options: RunNodeTestOptions,
-): Promise<RunNodeResult> {
+export async function runNodeCommand(tmp: string, options: RunNodeTestOptions) {
   const { env, ...overrides } = options;
   return await runNodeMain({
     cwd: tmp,
     args: ["status"],
     ...overrides,
-    // Each fixture selects its CLI runtime independently of the Vitest worker.
     env: {
       ...process.env,
       OPENCLAW_RUNNER_LOG: "0",
@@ -417,10 +414,7 @@ type RunCommandParams = {
   runRuntimePostBuild?: RunNodeTestOptions["runRuntimePostBuild"];
 };
 
-export async function runStatusCommand({
-  tmp,
-  ...options
-}: RunCommandParams): Promise<RunNodeResult> {
+export async function runStatusCommand({ tmp, ...options }: RunCommandParams) {
   return await runNodeCommand(tmp, options);
 }
 

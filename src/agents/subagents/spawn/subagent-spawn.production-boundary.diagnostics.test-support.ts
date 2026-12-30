@@ -7,11 +7,9 @@ import {
   isRpcSourceExecuting,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import type { AsyncWorkScope } from "../../../shared/async-work-scope.js";
-import { getPreparedModelRuntimeMocks } from "../../prepared-model-runtime.test-harness.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { resolveSubagentSessionStatus } from "../registry/subagent-session-metrics.js";
 
-/** Reads bounded lifecycle facts without exposing model input or workspace paths. */
 export function readBoundExecutionState(
   bound: {
     context: Pick<ReturnType<typeof createChatAbortContext>, "dedupe" | "logGateway">;
@@ -28,7 +26,6 @@ export function readBoundExecutionState(
   const collector = childRunId ? subagentRuns.get(childRunId) : undefined;
   const label = (value: unknown, allowed: readonly string[]) =>
     typeof value === "string" && allowed.includes(value) ? value : "unknown";
-  // Read bounded lifecycle facts before finally settles the synthetic model run.
   return {
     executionPending: bound.execution.hasPendingWork,
     receiptPresent: receipt !== undefined,
@@ -51,11 +48,9 @@ export function readBoundExecutionState(
       childRunId ? resolveSubagentSessionStatus(subagentRuns.get(childRunId)) : undefined,
       ["queued", "running", "done", "failed", "killed", "timeout"],
     ),
-    queuedLaunchPresent: collector?.queuedLaunch !== undefined,
     collectorCleanupPending: collector?.collectorLaunchCleanupPending === true,
     collectorKillPending: collector?.killIntent !== undefined,
     outcomeStatus: label(execution?.outcome?.status, ["ok", "error", "timeout"]),
     gatewayWarningCount: vi.mocked(context.logGateway.warn).mock.calls.length,
-    runtimeWarningCount: getPreparedModelRuntimeMocks().warn.mock.calls.length,
   };
 }

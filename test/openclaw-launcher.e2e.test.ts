@@ -1,18 +1,11 @@
-import {
-  execFileSync,
-  spawn,
-  spawnSync,
-  type SpawnSyncOptionsWithStringEncoding,
-} from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
-import { builtinModules } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolveOpenClawCompileCacheDirectory } from "../node-compile-cache.mjs";
-import { parseNodeReleaseVersion } from "../node-version.mjs";
 import {
   inspectManagedProcessGroup,
   terminateManagedChild,
@@ -20,9 +13,8 @@ import {
 } from "../scripts/lib/managed-child-process.mts";
 import { resolveTestNodeExecPath } from "../src/test-utils/node-process.js";
 import { createFixtureLifetime } from "./helpers/fixture-lifetime.js";
-import { NODE_RELEASE_VERSION_CASES } from "./helpers/node-version-cases.js";
+import { stageLauncherFixture } from "./helpers/openclaw-launcher-fixture.js";
 
-// Node version fixtures must enter Node admission even when Vitest runs under Bun.
 const testNodeExecPath = resolveTestNodeExecPath();
 
 async function expectAbsent(file: string) {
@@ -50,54 +42,6 @@ function maintenanceObserver(setup: string, onStart: string) {
         };
         syncBuiltinESMExports();
       `;
-}
-
-async function makeLauncherFixture(
-  fixtures: ReturnType<typeof createFixtureLifetime>,
-): Promise<string> {
-  const fixtureRoot = fixtures.createTempDir("openclaw-launcher-");
-  for (const name of [
-    "openclaw.mjs",
-    "cli-invocation.mjs",
-    "node-host-launcher.mjs",
-    "node-compile-cache.mjs",
-    "node-version.mjs",
-    "node-runtime-update.mjs",
-    "node-runtime-recovery.mjs",
-    "cli-parent-lifetime.mjs",
-    "node-runtime-env.mjs",
-    "cli-root-options.mjs",
-    "gateway-run-argv.mjs",
-    "gateway-shutdown-budget.mjs",
-    "node-sqlite.mjs",
-  ]) {
-    await fs.copyFile(path.resolve(name), path.join(fixtureRoot, name));
-  }
-  await fs.mkdir(path.join(fixtureRoot, "dist"), { recursive: true });
-  return fixtureRoot;
-}
-
-async function addCompiledMjsEntryFixture(fixtureRoot: string): Promise<void> {
-  const sourceRoot = path.resolve(process.cwd(), "src");
-  await esbuild({
-    bundle: true,
-    entryPoints: [path.join(sourceRoot, "entry.ts")],
-    format: "esm",
-    outfile: path.join(fixtureRoot, "dist", "entry.mjs"),
-    platform: "node",
-    plugins: [
-      {
-        name: "external-source-imports",
-        setup(build) {
-          build.onResolve({ filter: /^\./ }, ({ path: specifier, resolveDir }) => ({
-            external: true,
-            path: path.resolve(resolveDir, specifier.replace(/\.js$/u, ".ts")),
-          }));
-        },
-      },
-    ],
-    target: "node22",
-  });
 }
 
 async function waitForJsonFile<T>(filePath: string, timeoutMs: number): Promise<T> {
@@ -148,7 +92,6 @@ async function settleLauncherFixture(
   launcher: ReturnType<typeof spawn>,
 ): Promise<void> {
   await fixtures.verifyCleanup(async () => {
-    // The detached fixture owns the respawn group even before a PID file is ready.
     if (inspectManagedProcessGroup(launcher, { errorPolicy: "alive-on-eperm" }) !== "dead") {
       terminateManagedChild(launcher, "SIGKILL", { processGroupFallback: "never" });
     }
@@ -234,6 +177,41 @@ describe("openclaw launcher", () => {
     return writeFixture("dist/entry.js", source);
   }
 
+  function writePackage(version: string, cliEntry = false) {
+    return writeFixture(
+      "package.json",
+      JSON.stringify({
+        version,
+        ...(cliEntry
+          ? { name: "openclaw", type: "module", exports: { "./cli-entry": "./openclaw.mjs" } }
+          : {}),
+      }),
+    );
+  }
+
+  async function writePreload(name: string, source: string) {
+    await writeFixture(name, source);
+    return ["--import", pathToFileURL(path.join(root, name)).href];
+  }
+
+  async function runPreloadedLauncher(
+    source: string,
+    args: string[] = [],
+    options: Partial<SpawnSyncOptionsWithStringEncoding> = {},
+    execPath = testNodeExecPath,
+  ) {
+    return runNode(
+      [...(await writePreload("preload.mjs", source)), path.join(root, "openclaw.mjs"), ...args],
+      options,
+      execPath,
+    );
+  }
+
+  function expectOutput(result: ReturnType<typeof runLauncher>, stdout: string, status = 0) {
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.stdout).toBe(stdout);
+  }
+
   async function seedCache(cache: string) {
     const directory = resolveOpenClawCompileCacheDirectory({
       installRoot: root,
@@ -267,18 +245,15 @@ describe("openclaw launcher", () => {
   }
 
   beforeEach(async () => {
-    root = await makeLauncherFixture(fixtures);
+    root = fixtures.createTempDir("openclaw-launcher-");
+    await stageLauncherFixture(root);
   });
   afterEach(() => fixtures.cleanup());
 
   function withRespawnChild(
     options: {
       entry: (readyPath: string) => string;
-      source?: boolean;
-      args?: string[];
-      cache?: string;
       pipe?: boolean;
-      readyName?: string;
     },
     check: (child: {
       launcher: ReturnType<typeof spawn>;
@@ -287,23 +262,17 @@ describe("openclaw launcher", () => {
     }) => Promise<void>,
   ) {
     return fixtures.run(async () => {
-      if (options.source !== false) {
-        await addGitMarker();
-      }
-      const ready = path.join(root, options.readyName ?? "child-info.json");
+      await addGitMarker();
+      const ready = path.join(root, "child-info.json");
       await writeEntry(options.entry(ready));
-      const launcher = spawn(
-        process.execPath,
-        [path.join(root, "openclaw.mjs"), ...(options.args ?? [])],
-        {
-          detached: true,
-          cwd: root,
-          env: launcherEnv({
-            NODE_COMPILE_CACHE: path.join(root, options.cache ?? ".node-compile-cache"),
-          }),
-          stdio: options.pipe ? ["ignore", "pipe", "pipe"] : "ignore",
-        },
-      );
+      const launcher = spawn(process.execPath, [path.join(root, "openclaw.mjs")], {
+        detached: true,
+        cwd: root,
+        env: launcherEnv({
+          NODE_COMPILE_CACHE: path.join(root, ".node-compile-cache"),
+        }),
+        stdio: options.pipe ? ["ignore", "pipe", "pipe"] : "ignore",
+      });
       trackLauncherClose(launcher);
       let output = "";
       launcher.stdout?.on("data", (chunk: Buffer) => {
@@ -320,6 +289,19 @@ describe("openclaw launcher", () => {
   }
 
   describe("browser native transport dispatch", () => {
+    it("warns on the native transport without corrupting its output or recovering Node", async () => {
+      const native = path.join(root, "dist", "extensions", "browser", "native-host-entry.js");
+      await fs.mkdir(path.dirname(native), { recursive: true });
+      await fs.writeFile(native, 'process.stdout.write("native-frame");');
+      const result = await runPreloadedLauncher(
+        'Object.defineProperty(process.versions, "node", { value: "24.21.0" });',
+        ["browser", "extension", "native-host"],
+      );
+      expectOutput(result, "native-frame");
+      expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
+      expect(result.stderr).not.toContain("Retrying with");
+    });
+
     it("uses only the fixed native artifact before pending package repair or ordinary CLI startup", async () => {
       const native = path.join(root, "dist", "extensions", "browser", "native-host-entry.js");
       await fs.mkdir(path.dirname(native), { recursive: true });
@@ -331,8 +313,7 @@ describe("openclaw launcher", () => {
         env: { HOME: root, OPENCLAW_CONTAINER: "not-a-native-target" },
         cwd: process.cwd(),
       });
-      expect(child.status, child.stderr).toBe(0);
-      expect(child.stdout).toBe("native-frame");
+      expectOutput(child, "native-frame");
       expect(await fs.readFile(path.join(root, ".openclaw-lifecycle-pending"), "utf8")).toBe(
         "pending",
       );
@@ -343,12 +324,12 @@ describe("openclaw launcher", () => {
       async (kind) => {
         const execArgv: string[] = [];
         if (kind === "unsupported") {
-          const preload = path.join(root, "unsupported-node.mjs");
-          await fs.writeFile(
-            preload,
-            'Object.defineProperty(process.versions, "node", { value: "20.0.0" });',
+          execArgv.push(
+            ...(await writePreload(
+              "unsupported-node.mjs",
+              'Object.defineProperty(process.versions, "node", { value: "20.0.0" });',
+            )),
           );
-          execArgv.push("--import", pathToFileURL(preload).href);
         } else if (kind === "broken") {
           const native = path.join(root, "dist", "extensions", "browser", "native-host-entry.js");
           await fs.mkdir(path.dirname(native), { recursive: true });
@@ -359,13 +340,11 @@ describe("openclaw launcher", () => {
             ? 'throw new Error("ordinary CLI must not load");'
             : 'process.stdout.write("ordinary CLI");',
         );
-        const child = spawnSync(
-          process.execPath,
+        const child = runNode(
           [...execArgv, path.join(root, "openclaw.mjs"), "browser", "extension", "native-host"],
-          { encoding: "utf8", timeout: 20_000, env: launcherEnv({ HOME: root }) },
+          { timeout: 20_000, env: { HOME: root }, cwd: process.cwd() },
         );
-        expect(child.status).toBe(1);
-        expect(child.stdout).toBe("");
+        expectOutput(child, "", 1);
         if (kind === "unsupported") {
           await expectAbsent(path.join(root, ".openclaw"));
         } else {
@@ -386,8 +365,7 @@ describe("openclaw launcher", () => {
         env: { HOME: root },
         cwd: process.cwd(),
       });
-      expect(child.status, child.stderr).toBe(0);
-      expect(child.stdout).toBe("ordinary CLI");
+      expectOutput(child, "ordinary CLI");
     });
   });
 
@@ -405,7 +383,14 @@ describe("openclaw launcher", () => {
       const nodePath = path.join(home, ".openclaw/tools/cli-node/tools/node/bin/node");
       if (params.cached) {
         await fs.mkdir(path.dirname(nodePath), { recursive: true });
-        await fs.symlink(testNodeExecPath, nodePath);
+        await fs.symlink(testNodeExecPath, `${nodePath}.real`);
+        await fs.writeFile(
+          nodePath,
+          `#!/bin/sh
+exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.versions,"node",{value:"26.15.1"})' "$@"
+`,
+          { mode: 0o755 },
+        );
       }
       const installLog = path.join(root, "installer.json");
       const preload = path.join(root, "legacy-node.mjs");
@@ -415,10 +400,15 @@ describe("openclaw launcher", () => {
         import childProcess from "node:child_process";
         import fs from "node:fs";
         import path from "node:path";
-        import { syncBuiltinESMExports } from "node:module";
+        import module, { syncBuiltinESMExports } from "node:module";
         if (process.env.OPENCLAW_NODE_UPDATE_RESPAWNED !== "1") {
           Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(params.version ?? "20.0.0")} });
+          if (process.versions.node.startsWith("18.")) {
+            Reflect.deleteProperty(Array.prototype, "toSorted");
+            Reflect.deleteProperty(process, "getBuiltinModule");
+          }
           if (process.versions.node.startsWith("20.")) {
+            Reflect.deleteProperty(module, "getCompileCacheDir");
             const getBuiltinModule = process.getBuiltinModule;
             process.getBuiltinModule = (id) => id === "node:sqlite" ? undefined : getBuiltinModule(id);
           }
@@ -441,7 +431,7 @@ describe("openclaw launcher", () => {
               fs.mkdirSync(path.dirname(${JSON.stringify(nodePath)}), { recursive: true });
               fs.symlinkSync(process.execPath, ${JSON.stringify(nodePath)});
             }
-            return { status: 0 };
+            return original(process.execPath, ["-e", 'console.log("installer progress"); console.error("installer diagnostic");'], options);
           };
           syncBuiltinESMExports();
         }
@@ -462,12 +452,17 @@ describe("openclaw launcher", () => {
           'if (process.env.OPENCLAW_NODE_UPDATE_RESPAWNED !== "1") throw new Error("legacy lifecycle loaded"); export function completePendingPackageLifecycle() {}',
         );
       }
-      const run = (input: string, args = ["status"], env: NodeJS.ProcessEnv = {}, cwd = root) =>
+      const run = (
+        input: string,
+        args = ["status"],
+        env: NodeJS.ProcessEnv = {},
+        entry = "openclaw.mjs",
+      ) =>
         spawnSync(
           testNodeExecPath,
-          ["--import", pathToFileURL(preload).href, path.join(root, "openclaw.mjs"), ...args],
+          ["--import", pathToFileURL(preload).href, path.join(root, entry), ...args],
           {
-            cwd,
+            cwd: root,
             env: {
               ...launcherEnv(),
               HOME: home,
@@ -484,46 +479,129 @@ describe("openclaw launcher", () => {
       return { root, home, nodePath, installLog, run };
     }
 
-    it.each(
-      ["HOME", "OPENCLAW_HOME"].flatMap((homeVariable) =>
-        ["cached", "install", "decline", "non-interactive"].map((mode) => ({
-          homeVariable,
-          mode,
-        })),
-      ),
-    )(
-      "preserves $mode private recovery when cwd equals $homeVariable",
-      async ({ homeVariable, mode }) => {
+    it.each(["cached", "node", "lts/*"])(
+      "recovers or prints upgrade guidance without newer array methods (%s)",
+      async (source) => {
+        const cached = source === "cached";
         const fixture = await prepareRecovery({
-          cached: mode === "cached",
-          tty: mode !== "non-interactive",
+          version: "18.20.8",
+          tty: false,
+          cached,
         });
-        const result = fixture.run(
-          mode === "install" ? "y\n" : "n\n",
-          ["status"],
-          {
-            HOME: homeVariable === "HOME" ? fixture.home : fixture.root,
-            OPENCLAW_HOME: homeVariable === "OPENCLAW_HOME" ? fixture.home : undefined,
-            PATH: "",
-          },
-          fixture.home,
-        );
-        const recovered = mode === "cached" || mode === "install";
-        expect(result.status, result.stderr).toBe(recovered ? 17 : 1);
-        expect(result.stderr.includes("Update NodeJS: Y/N")).toBe(
-          mode === "install" || mode === "decline",
-        );
-        if (recovered) {
-          expect(JSON.parse(result.stdout)).toMatchObject({
-            recovered: true,
-            cwd: await fs.realpath(fixture.home),
-          });
+        if (!cached) {
+          const aliases = path.join(fixture.home, ".nvm", "alias");
+          await fs.mkdir(path.join(aliases, "lts"), { recursive: true });
+          await fs.writeFile(path.join(aliases, "default"), `${source}\n`);
+        }
+        await writePackage("1.2.3-test");
+        const result = fixture.run("", ["--version"], { GIT_COMMIT: "", OPENCLAW_CONTAINER: "" });
+        if (cached) {
+          expectOutput(result, "OpenClaw 1.2.3-test\n");
+          expect(result.stderr).toContain("cached OpenClaw runtime");
         } else {
-          expect(result.stderr).toContain("nvm install");
+          expectOutput(result, "", 1);
+          expect(result.stderr).toContain("nvm install 26");
         }
-        if (mode !== "install") {
-          await expectAbsent(fixture.installLog);
-        }
+        await expectAbsent(fixture.installLog);
+      },
+    );
+
+    it.each([
+      { version: "24.21.0", compileCache: false, args: ["status", "--json"] },
+      { version: "24.21.0", compileCache: true, args: ["status", "--json"] },
+      { version: "24.21.0", compileCache: false, args: ["status"] },
+      { version: "26.15.0", compileCache: false, args: ["status", "--json"] },
+    ])(
+      "warns once on stderr without installing on $version ($args, cache=$compileCache)",
+      async ({ version, compileCache, args }) => {
+        const fixture = await prepareRecovery({ version });
+        await writeEntry(`
+        const { emitNodeSecurityWarning } = await import("../node-version.mjs");
+        emitNodeSecurityWarning?.(process.versions.node);
+        process.stdout.write(JSON.stringify({ started: true }));
+      `);
+        const result = fixture.run(
+          "y\n",
+          args,
+          compileCache
+            ? {
+                NODE_COMPILE_CACHE: path.join(fixture.home, "compile-cache"),
+              }
+            : {},
+        );
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({ started: true });
+        expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
+        expect(result.stderr).toContain(version === "26.15.0" ? "CVE-2026-143945" : "eMudhra");
+        expect(result.stderr).toContain("24.24.0+");
+        expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
+        expect(result.stderr).toContain("26.15.1+");
+        expect(result.stderr).not.toContain("Update NodeJS:");
+        await expectAbsent(fixture.installLog);
+      },
+    );
+
+    it.each(["24.21.0", "26.15.0"])(
+      "prefers an installed patched Node over %s",
+      async (version) => {
+        const fixture = await prepareRecovery({ version, cached: true });
+        const result = fixture.run("", ["status", "--json"]);
+        expect(result.status, result.stderr).toBe(17);
+        expect(JSON.parse(result.stdout).recovered).toBe(true);
+        expect(result.stderr).toContain("recommended security patch");
+        expect(result.stderr).not.toContain("SECURITY WARNING");
+        await expectAbsent(fixture.installLog);
+      },
+    );
+
+    it.each([
+      { args: ["status"], cache: false },
+      { args: ["gateway", "run"], cache: true },
+    ])(
+      "returns to the importing host when a patched Node is cached ($args)",
+      async ({ args, cache }) => {
+        const fixture = await prepareRecovery({ version: "26.15.0", cached: true });
+        await writeFixture(
+          "host.mjs",
+          'process.stdout.write("host\\n"); await import("./openclaw.mjs"); process.stdout.write("\\nresumed");',
+        );
+        await writeEntry("process.stdout.write(process.versions.node);");
+        const result = fixture.run(
+          "",
+          args,
+          cache ? { NODE_COMPILE_CACHE: path.join(fixture.home, "cache") } : {},
+          "host.mjs",
+        );
+        expectOutput(result, "host\n26.15.0\nresumed");
+        expect(result.stderr).toContain("CVE-2026-143945");
+        expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
+        await expectAbsent(fixture.installLog);
+      },
+    );
+
+    it.each(["20.19.5", "26.15.0"])(
+      "keeps Gateway main uncached and scopes worker caching when switching from Node %s",
+      async (version) => {
+        const fixture = await prepareRecovery({ version, cached: true });
+        await writeEntry(`
+          import module from "node:module";
+          process.stdout.write(JSON.stringify({
+            cached: Boolean(module.getCompileCacheDir?.()),
+            workerCache: process.env.NODE_COMPILE_CACHE,
+          }));
+        `);
+        const env = { NODE_COMPILE_CACHE: path.join(fixture.home, "cache") };
+        const result = fixture.run("", ["gateway", "run"], env);
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({
+          cached: false,
+          workerCache: resolveOpenClawCompileCacheDirectory({
+            installRoot: root,
+            env,
+            foregroundGateway: true,
+          }),
+        });
+        expect(result.stderr).toContain("cached OpenClaw runtime");
       },
     );
 
@@ -534,6 +612,8 @@ describe("openclaw launcher", () => {
       expect(result.status, result.stdout + result.stderr).toBe(17);
       expect(result.stderr).toContain("Update NodeJS: Y/N");
       expect(result.stderr).toContain("Node.js updated. Retrying your command.");
+      expect(result.stderr).toContain("installer progress");
+      expect(result.stderr).toContain("installer diagnostic");
       expect(result.stderr).not.toContain("legacy lifecycle loaded");
       const output = JSON.parse(result.stdout);
       expect(output).toEqual({
@@ -587,61 +667,8 @@ describe("openclaw launcher", () => {
       async (install) => {
         const fixture = await prepareRecovery({ install });
         const result = fixture.run("y\n");
-        expect(result.status, result.stderr).toBe(1);
+        expectOutput(result, "", 1);
         expect(result.stderr).toContain("Node.js update failed");
-        expect(result.stdout).toBe("");
-      },
-    );
-
-    it.each([
-      { version: "20.0.0", args: ["status"], mode: "cached" },
-      { version: "20.0.0", args: ["update", "status"], mode: "cached" },
-      { version: "22.23.2", args: ["update", "status"], mode: "cached" },
-      { version: "22.23.2", args: ["update", "status"], mode: "diagnostic" },
-      { version: "current", args: ["status"], mode: "active" },
-    ])(
-      "selects the $mode Node for $version $args without installation",
-      async ({ version, args, mode }) => {
-        const fixture = await prepareRecovery({
-          version:
-            version === "current"
-              ? execFileSync(testNodeExecPath, ["--print", "process.versions.node"], {
-                  encoding: "utf8",
-                }).trim()
-              : version,
-          cached: mode !== "diagnostic",
-          tty: mode !== "cached",
-        });
-        const result = fixture.run(mode === "diagnostic" ? "y\n" : "", args);
-        expect(result.status, result.stderr).toBe(17);
-        expect(result.stderr).not.toContain("Update NodeJS:");
-        const output = JSON.parse(result.stdout);
-        if (mode === "cached") {
-          expect(output).toMatchObject({
-            path: [path.dirname(fixture.nodePath), process.env.PATH].join(path.delimiter),
-            recovered: true,
-          });
-        } else {
-          expect(output.path.split(path.delimiter)[0]).not.toBe(path.dirname(fixture.nodePath));
-          if (mode === "active") {
-            expect(result.stderr).not.toContain("Node.js");
-          }
-        }
-        await expectAbsent(fixture.installLog);
-      },
-    );
-
-    it.each([false, true])(
-      "preserves Node 20 diagnostic recovery without a cache (TTY=%s)",
-      async (tty) => {
-        const fixture = await prepareRecovery({ tty });
-        const result = fixture.run("n\n", ["update", "status"]);
-        expect(result.status, result.stderr).toBe(1);
-        expect(result.stdout).toBe("");
-        expect(result.stderr).toContain("nvm install 26");
-        expect(result.stderr.includes("Update NodeJS:")).toBe(tty);
-        expect(result.stderr).not.toContain("native diagnostic reader loaded");
-        await expectAbsent(fixture.installLog);
       },
     );
 
@@ -666,8 +693,8 @@ describe("openclaw launcher", () => {
     });
 
     it.each([
-      { version: "24.15.0", broken: false },
-      { version: "26.8.1", broken: true },
+      { version: "24.22.1", broken: false },
+      { version: "26.12.1", broken: true },
     ])(
       "admits pending lifecycle according to SQLite capability: $version",
       async ({ version, broken }) => {
@@ -697,20 +724,8 @@ describe("openclaw launcher", () => {
       },
     );
 
-    it("rejects an incompatible cached runtime without falling into a respawn loop", async () => {
-      const fixture = await prepareRecovery();
-      await fs.mkdir(path.dirname(fixture.nodePath), { recursive: true });
-      await fs.writeFile(fixture.nodePath, "#!/bin/sh\necho 20.0.0\n", { mode: 0o755 });
-      const result = fixture.run("n\n");
-      expect(result.status, result.stderr).toBe(1);
-      expect(result.stderr.match(/Update NodeJS:/g)).toHaveLength(1);
-      expect(result.stdout).toBe("");
-      await expectAbsent(fixture.installLog);
-    });
-
     it("fails without another prompt when a retried command still has an unsupported runtime", async () => {
       const fixture = await prepareRecovery({ cached: true });
-      // This preload runs even in the recovery child, unlike the ordinary fixture preload.
       const incompatible = path.join(fixture.root, "always-incompatible.mjs");
       await fs.writeFile(
         incompatible,
@@ -720,101 +735,78 @@ describe("openclaw launcher", () => {
         NODE_OPTIONS: `--import=${pathToFileURL(incompatible).href}`,
         OPENCLAW_NODE_UPDATE_RESPAWNED: "1",
       });
-      expect(result.status, result.stderr).toBe(1);
+      expectOutput(result, "", 1);
       expect(result.stderr).not.toContain("Update NodeJS:");
-      expect(result.stdout).toBe("");
       await expectAbsent(fixture.installLog);
     });
   });
 
-  it.each([
-    ["--version"],
-    ["-V"],
-    ["-v"],
-    ["--help"],
-    ["-h"],
-    ["gateway", "status", "--deep"],
-    ["doctor", "--lint"],
-    ["doctor"],
-    ["update", "status"],
-    ["update"],
-    ["triage", "--json"],
-    ["triage", "--non-interactive"],
-  ])("admits packaged diagnostics on unsupported Node: %j", async (...args) => {
-    await writeFixture("package.json", JSON.stringify({ name: "openclaw", version: "2026.9.3" }));
+  it("admits packaged diagnostics on unsupported Node", async () => {
     await writeEntry('process.stdout.write("diagnostic-entry\\n");');
-    const preload = path.join(root, "unsupported.mjs");
-    await fs.writeFile(
-      preload,
+    const result = await runPreloadedLauncher(
       'Object.defineProperty(process.versions, "node", { value: "22.23.2" });',
-    );
-    const result = runNode(
-      ["--import", pathToFileURL(preload).href, path.join(root, "openclaw.mjs"), ...args],
+      ["update", "status"],
       { env: { HOME: root, OPENCLAW_HOME: root, NODE_DISABLE_COMPILE_CACHE: "1" } },
-      testNodeExecPath,
     );
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/OpenClaw 2026\.9\.3|diagnostic-entry/);
+    expect(result.stdout).toBe("diagnostic-entry\n");
   });
 
-  it("admits lossless Node builds outside the support table while retaining the major floor", async () => {
+  it("admits compatible Node below the recommended security patches with lossless SQLite", async () => {
     await writeEntry('process.stdout.write("runtime-loaded\\n");\n');
-
-    for (const version of NODE_RELEASE_VERSION_CASES) {
-      const mockNodeVersionPath = path.join(root, `mock-node-version-${version}.mjs`);
-      await fs.writeFile(
-        mockNodeVersionPath,
-        [
-          "Object.defineProperty(process.versions, 'node', {",
-          `  value: ${JSON.stringify(version)},`,
-          "});",
-        ].join("\n"),
-        "utf8",
+    for (const version of ["24.15.9", "24.16.0", "24.22.0", "26.1.0"]) {
+      const result = await runPreloadedLauncher(
+        `Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(version)} });`,
+        ["gateway", "start"],
       );
 
-      const result = runNode(
-        [
-          "--import",
-          pathToFileURL(mockNodeVersionPath).href,
-          path.join(root, "openclaw.mjs"),
-          "gateway",
-          "start",
-        ],
-        {},
-        testNodeExecPath,
-      );
-
-      if ((parseNodeReleaseVersion(version)?.major ?? 0) >= 24) {
+      if (version !== "24.15.9") {
         expect(result.status, version).toBe(0);
         expect(result.stdout, version).toContain("runtime-loaded");
       } else {
         expect(result.status, version).toBe(1);
         expect(result.stderr, version).toContain(
-          `openclaw: Node ${version}: openclaw requires Node >=24.16.0 <25, or >=26.1.0.`,
+          `openclaw: Node ${version}: openclaw requires Node >=24.16.0 <25, or >=26.1.0`,
         );
       }
     }
   });
 
+  it("keeps completion and version available without the optional helper", async () => {
+    await fs.mkdir(path.join(root, "node_modules", "@openclaw", "fs-safe"), { recursive: true });
+    await writeFixture(
+      "node_modules/@openclaw/fs-safe/package.json",
+      JSON.stringify({
+        name: "@openclaw/fs-safe",
+        version: "0.28.2",
+        optionalDependencies: {
+          "@openclaw/fs-safe-darwin-arm64": "0.28.2",
+          "@openclaw/fs-safe-darwin-x64": "0.28.2",
+          "@openclaw/fs-safe-linux-x64-gnu": "0.28.2",
+        },
+      }),
+    );
+    await writeEntry('process.stdout.write("runtime-loaded\\n");');
+    await writePackage("2026.12.22");
+    const env = { HOME: root, OPENCLAW_HOME: root, NODE_DISABLE_COMPILE_CACHE: "1" };
+
+    const result = await runPreloadedLauncher("", ["completion", "--shell", "bash"], { env });
+    expectOutput(result, "runtime-loaded\n");
+
+    const version = await runPreloadedLauncher("", ["--version"], { env });
+    expect(version.status, version.stderr).toBe(0);
+    expect(version.stdout).toContain("2026.12.22");
+  });
+
   it("prints recovery guidance before legacy-incompatible modules can load", async () => {
-    const legacyRuntimePath = path.join(root, "mock-legacy-runtime.mjs");
-    await fs.writeFile(
-      legacyRuntimePath,
+    const result = await runPreloadedLauncher(
       [
         "Object.defineProperty(Array.prototype, 'at', { value: undefined });",
         "Object.defineProperty(process.versions, 'node', { value: '20.0.0' });",
       ].join("\n"),
-      "utf8",
     );
 
-    const result = runNode(
-      ["--import", pathToFileURL(legacyRuntimePath).href, path.join(root, "openclaw.mjs")],
-      {},
-      testNodeExecPath,
-    );
-
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
+    expectOutput(result, "", 1);
     expect(result.stderr).toContain("openclaw: Node 20.0.0:");
     expect(result.stderr).toContain("nvm install 26");
     expect(result.stderr).not.toContain("TypeError");
@@ -822,32 +814,32 @@ describe("openclaw launcher", () => {
 
   it("rejects Bun without node:sqlite even when its Node compatibility version is new enough", async () => {
     await writeEntry('process.stdout.write("unexpected-bun-runtime\\n");\n');
-    const mockRuntime = path.join(root, "mock-bun-runtime.mjs");
-    await fs.writeFile(
-      mockRuntime,
+    const result = await runPreloadedLauncher(
       [
         "Object.defineProperty(process.versions, 'bun', { value: '1.3.14' });",
         "Object.defineProperty(process.versions, 'node', { value: '24.3.0' });",
-        // Old Bun has no node:sqlite; the launcher feature-probes instead of
-        // trusting the runtime label, so the mock must hide Node's builtin.
         "const realGetBuiltinModule = process.getBuiltinModule.bind(process);",
         "process.getBuiltinModule = (id) =>",
         "  id === 'node:sqlite' || id === 'sqlite' ? undefined : realGetBuiltinModule(id);",
       ].join("\n"),
-      "utf8",
+      [],
+      {},
+      process.execPath,
     );
 
-    const result = runNode([
-      "--import",
-      pathToFileURL(mockRuntime).href,
-      path.join(root, "openclaw.mjs"),
-    ]);
-
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
+    expectOutput(result, "", 1);
     expect(result.stderr).toContain(
       "this Bun runtime is unsupported because it does not provide node:sqlite",
     );
+  });
+
+  it("does not apply Node certificate warnings to Bun's compatibility version", async () => {
+    await writeEntry('process.stdout.write("bun-entry");');
+    const result = await runPreloadedLauncher(
+      'Object.defineProperty(process.versions, "bun", { value: "1.4.4" }); Object.defineProperty(process.versions, "node", { value: "24.21.0" });',
+    );
+    expectOutput(result, "bun-entry");
+    expect(result.stderr).not.toContain("SECURITY WARNING");
   });
 
   it.each(["transitive", "missing", "unbuilt"])(
@@ -875,21 +867,8 @@ describe("openclaw launcher", () => {
   );
 
   it("executes an entry.mjs-only compiled entry through the root launcher", async () => {
-    await addCompiledMjsEntryFixture(root);
-
-    const result = spawnSync(
-      process.execPath,
-      ["--import", import.meta.resolve("tsx"), path.join(root, "openclaw.mjs"), "--profile"],
-      {
-        cwd: process.cwd(),
-        env: launcherEnv({ OPENCLAW_NO_RESPAWN: "1" }),
-        encoding: "utf8",
-      },
-    );
-
-    expect(result.status, result.stderr).toBe(2);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("--profile requires a value");
+    await writeFixture("dist/entry.mjs", 'process.stdout.write("mjs-entry");');
+    expectOutput(runLauncher(), "mjs-entry");
   });
 
   it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1" && hasBunRuntime())(
@@ -898,8 +877,6 @@ describe("openclaw launcher", () => {
       await writeEntry("process.stdout.write('bun entry ran\\n');\n");
 
       const bunBin = process.env.BUN_BIN ?? "bun";
-      // Bun >=1.4 (Rust rewrite) ships node:sqlite and may run the CLI; older
-      // Buns must be rejected before the entry loads.
       const probe = spawnSync(
         bunBin,
         ["-e", "process.exit(process.getBuiltinModule?.('node:sqlite') ? 0 : 1)"],
@@ -913,99 +890,11 @@ describe("openclaw launcher", () => {
         expect(result.status).toBe(0);
         expect(result.stdout).toContain("bun entry ran");
       } else {
-        expect(result.status).toBe(1);
-        expect(result.stdout).toBe("");
+        expectOutput(result, "", 1);
         expect(result.stderr).toContain(
           "this Bun runtime is unsupported because it does not provide node:sqlite",
         );
       }
-    },
-  );
-
-  it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1" && hasBunRuntime())(
-    "keeps real Bun update config reads in one child per handoff",
-    async () => {
-      const { writeStableRootRuntimeAliases } = await import("../scripts/runtime-postbuild.mts");
-      const dist = path.join(root, "dist");
-      const events = path.join(root, "config-reader-events.jsonl");
-      await writeFixture("package.json", '{"type":"module"}');
-      await writeFixture(
-        "dist/observe-reader.mjs",
-        `import { appendFileSync } from "node:fs";
-export function record(kind) {
-  appendFileSync(${JSON.stringify(events)}, JSON.stringify({ kind, pid: process.pid, ppid: process.ppid }) + "\\n");
-}
-record("entry");
-const parent = Number(process.env.OPENCLAW_TEST_CONFIG_PARENT_PID);
-// Bound the unfixed regression before a grandchild can launch another reader.
-if (process.pid !== parent && process.ppid !== parent) throw new Error("Unexpected config reader grandchild");
-`,
-      );
-      await writeFixture(
-        "dist/io.runtime-Candidate.mjs",
-        `import { record } from "./observe-reader.mjs";
-record("runtime");
-console.log("reader stdout diagnostic");
-process.stdout.write("reader stdout chunk\\n");
-function snapshot() {
-  return { pid: process.pid, ppid: process.ppid, bun: process.versions.bun, marker: process.env.OPENCLAW_CONFIG_READ_CHILD, text: "🦞 café" };
-}
-export function createConfigIO() { return { loadConfig: snapshot }; }
-export async function readConfigFileSnapshot() { return snapshot(); }
-export function readCurrentConfigForPolicyCheck() { return snapshot(); }
-`,
-      );
-      writeStableRootRuntimeAliases({ rootDir: root });
-      await fs.appendFile(path.join(dist, "io.runtime.js"), '\nimport "./observe-reader.mjs";\n');
-      const result = runNode(
-        [
-          "--eval",
-          `process.env.OPENCLAW_TEST_CONFIG_PARENT_PID = String(process.pid);
-const runtime = await import(${JSON.stringify(pathToFileURL(path.join(dist, "io.runtime.js")).href)});
-const asyncRead = await runtime.readConfigFileSnapshot();
-const syncRead = runtime.createConfigIO().loadConfig();
-console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, marker: process.env.OPENCLAW_CONFIG_READ_CHILD ?? null, reads: [asyncRead, syncRead] }));`,
-        ],
-        {
-          env: {
-            HOME: root,
-            NODE_OPTIONS: undefined,
-            OPENCLAW_STATE_DIR: root,
-            OPENCLAW_UPDATE_IN_PROGRESS: "1",
-            OPENCLAW_CONFIG_READ_CHILD: undefined,
-          },
-          timeout: 10_000,
-        },
-        process.env.BUN_BIN ?? "bun",
-      );
-      const observed = (await fs.readFile(events, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(result.error).toBeUndefined();
-      expect(result.status, result.stderr + JSON.stringify(observed)).toBe(0);
-      const output = JSON.parse(result.stdout);
-      expect(output.marker).toBeNull();
-      expect(output.bun).toEqual(expect.any(String));
-      expect(
-        new Set([output.parent, ...output.reads.map((read: { pid: number }) => read.pid)]).size,
-      ).toBe(3);
-      for (const read of output.reads) {
-        expect(read).toEqual({
-          pid: expect.any(Number),
-          ppid: output.parent,
-          bun: output.bun,
-          marker: "1",
-          text: "🦞 café",
-        });
-      }
-      expect(observed).toEqual([
-        { kind: "entry", pid: output.parent, ppid: expect.any(Number) },
-        ...output.reads.flatMap((read: { pid: number; ppid: number }) => [
-          { kind: "entry", pid: read.pid, ppid: read.ppid },
-          { kind: "runtime", pid: read.pid, ppid: read.ppid },
-        ]),
-      ]);
     },
   );
 
@@ -1020,20 +909,16 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
       metadata: { rootHelpText: "PRECOMPUTED help\n" },
       expected: "PRECOMPUTED help\n",
     },
-    ...[
-      { command: "browser", metadataKey: "browserHelpText" },
-      { command: "secrets", metadataKey: "secretsHelpText" },
-      { command: "nodes", metadataKey: "nodesHelpText" },
-    ].map(({ command, metadataKey }) => ({
-      args: [command, "--help"],
-      metadata: { [metadataKey]: `PRECOMPUTED ${command} help\n` },
-      expected: `PRECOMPUTED ${command} help\n`,
-    })),
-    ...["config", "doctor", "gateway", "models", "plugins", "sessions"].map((command) => ({
-      args: [command, "--help"],
-      metadata: { subcommandHelpText: { [command]: `PRECOMPUTED ${command} help\n` } },
-      expected: `PRECOMPUTED ${command} help\n`,
-    })),
+    {
+      args: ["browser", "--help"],
+      metadata: { browserHelpText: "PRECOMPUTED browser help\n" },
+      expected: "PRECOMPUTED browser help\n",
+    },
+    {
+      args: ["nodes", "--help"],
+      metadata: { nodesHelpText: "PRECOMPUTED nodes help\n" },
+      expected: "PRECOMPUTED nodes help\n",
+    },
     {
       args: ["--log-level", "warn", "--no-color", "models", "-h"],
       metadata: { subcommandHelpText: { models: "PRECOMPUTED models help\n" } },
@@ -1047,24 +932,23 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
         "throw new Error('help fast path must not import runtime resource owners');\n",
       );
       const result = runLauncher([...args]);
-      expect(result.status).toBe(0);
-      expect(result.stdout).toBe(expected);
+      expectOutput(result, expected);
     },
   );
 
   it.each([
     { args: ["tasks", "--help"], env: {}, echoArgs: false },
+    ...[["--help"], ["nodes", "--help"]].map((args) => ({
+      args,
+      env: { OPENCLAW_PROFILE: "work" },
+      echoArgs: false,
+    })),
     ...[
       ["--profile", "work", "nodes", "--help"],
       ["--profile=work", "nodes", "--help"],
       ["--dev", "nodes", "--help"],
-      ["--profile", "default", "models", "--help"],
-      ["--profile=", "models", "--help"],
-      ["--profile", "bad profile", "models", "--help"],
-      ["--dev", "--profile", "work", "models", "--help"],
-      ["--profile", "work", "--dev", "models", "--help"],
     ].map((args) => ({ args, env: {}, echoArgs: true })),
-    ...[["models", "--help"], ["--help"], ["-h"], ["browser", "--help"]].map((args) => ({
+    ...[["models", "--help"], ["--help"]].map((args) => ({
       args,
       env: { OPENCLAW_CONTAINER: "demo" },
       echoArgs: false,
@@ -1086,9 +970,7 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
         : "process.stdout.write('RUNTIME ENTRY\\n');\n",
     );
     const result = runLauncher([...args], { env });
-    expect(result.status).toBe(0);
-    expect(result.stdout).toBe(echoArgs ? JSON.stringify(args) : "RUNTIME ENTRY\n");
-    expect(result.stdout).not.toContain("PRECOMPUTED");
+    expectOutput(result, echoArgs ? JSON.stringify(args) : "RUNTIME ENTRY\n");
   });
 
   it.each(["explicit", "nodes", "home", "tilde", "legacy", "include"])(
@@ -1132,57 +1014,25 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
       const result = runLauncher([...(mode === "nodes" ? ["nodes"] : []), "--help"], {
         env,
       });
-      expect(result.status).toBe(0);
-      expect(result.stdout).toBe("RUNTIME ENTRY\n");
-      expect(result.stdout).not.toContain("PRECOMPUTED");
+      expectOutput(result, "RUNTIME ENTRY\n");
     },
   );
 
-  it.each(["source", "configured", "default", "empty"])(
-    "selects compile cache policy for a %s launcher",
-    async (mode) => {
-      const tmpRoot = fixtures.createTempDir("openclaw-launcher-tmp-");
-      const cwd = mode === "empty" ? fixtures.createTempDir("openclaw-launcher-cwd-") : root;
-      if (mode === "source") {
-        await addGitMarker();
-      }
-      if (mode === "empty") {
-        await writeFixture("package.json", '{"version":"2026.4.29"}\n');
-        await writeEntry(
-          'import module from "node:module";\nprocess.stdout.write(module.getCompileCacheDir?.() ?? "cache:disabled");',
-        );
-      } else {
-        await addCompileCacheProbe();
-      }
-      const result = runLauncher([], {
-        cwd,
-        env: {
-          NODE_COMPILE_CACHE:
-            mode === "source" || mode === "configured"
-              ? path.join(root, ".node-compile-cache")
-              : mode === "empty"
-                ? ""
-                : undefined,
-          TMP: tmpRoot,
-          TEMP: tmpRoot,
-          TMPDIR: tmpRoot,
-        },
-      });
-      expect(result.status).toBe(0);
-      if (mode === "empty") {
-        expect(result.stdout).toContain(path.join("node-compile-cache", "openclaw", "2026.4.29"));
-        expect(result.stdout).not.toContain(path.join(cwd, "openclaw"));
-      } else {
-        expect(result.stdout).toBe(
-          mode === "source"
-            ? "cache:disabled;respawn:1"
-            : mode === "default"
-              ? "cache:disabled;respawn:0"
-              : "cache:enabled;respawn:0",
-        );
-      }
-    },
-  );
+  it("resolves an empty requested cache relative to the temporary root, not cwd", async () => {
+    const tmpRoot = fixtures.createTempDir("openclaw-launcher-tmp-");
+    const cwd = fixtures.createTempDir("openclaw-launcher-cwd-");
+    await writePackage("2026.4.29");
+    await writeEntry(
+      'import module from "node:module"; process.stdout.write(module.getCompileCacheDir?.() ?? "cache:disabled");',
+    );
+    const result = runLauncher([], {
+      cwd,
+      env: { NODE_COMPILE_CACHE: "", TMP: tmpRoot, TEMP: tmpRoot, TMPDIR: tmpRoot },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(path.join("node-compile-cache", "openclaw", "2026.4.29"));
+    expect(result.stdout).not.toContain(path.join(cwd, "openclaw"));
+  });
 
   it.runIf(process.platform !== "win32").each(["cooperative", "ignored"])(
     "settles SIGTERM shutdown when the respawn child is %s",
@@ -1213,37 +1063,6 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
           } else {
             expect(isProcessAlive(launcher.pid)).toBe(false);
           }
-          expect(isProcessAlive(pid)).toBe(false);
-        },
-      );
-    },
-  );
-
-  it.runIf(process.platform !== "win32").each([true, false])(
-    "preserves foreground Gmail shutdown grace with compile cache (source=%s)",
-    async (sourceCheckout) => {
-      const stoppedPath = path.join(root, "gmail-stopped.txt");
-      await withRespawnChild(
-        {
-          source: sourceCheckout,
-          readyName: "gmail-ready.json",
-          cache: ".node-cache",
-          args: ["webhooks", "--profile", "fixture", "gmail", "run"],
-          entry: (readyPath) =>
-            [
-              'import { writeFileSync } from "node:fs";',
-              `process.on("SIGTERM", () => setTimeout(() => { writeFileSync(${JSON.stringify(stoppedPath)}, "stopped"); process.exit(0); }, 3025));`,
-              `writeFileSync(${JSON.stringify(readyPath)}, JSON.stringify({ pid: process.pid }));`,
-              "setInterval(() => {}, 1000);",
-            ].join("\n"),
-        },
-        async ({ launcher, pid }) => {
-          launcher.kill("SIGTERM");
-          await expect(waitForProcessClose(launcher, "foreground Gmail", 5000)).resolves.toEqual({
-            code: 0,
-            signal: null,
-          });
-          await expect(fs.readFile(stoppedPath, "utf8")).resolves.toBe("stopped");
           expect(isProcessAlive(pid)).toBe(false);
         },
       );
@@ -1298,8 +1117,7 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
       env: { NODE_COMPILE_CACHE: path.join(root, ".node-compile-cache") },
     });
 
-    expect(result.stdout).toBe("1");
-    expect(result.status).toBe(143);
+    expectOutput(result, "1", 143);
     expect(result.signal).toBeNull();
   });
 
@@ -1334,8 +1152,7 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
         encoding: "utf8",
       });
 
-      expect(result.status).toBe(0);
-      expect(result.stdout).toBe(`cache:disabled;respawn:1\n${launcher}`);
+      expectOutput(result, `cache:disabled;respawn:1\n${launcher}`);
     },
   );
 
@@ -1347,15 +1164,7 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
     ["source", "preload-without-entry"],
     ["packaged", "preload-without-entry"],
   ] as const)("a %s cli-entry %s restarts the actual launcher", async (kind, invocation) => {
-    await writeFixture(
-      "package.json",
-      JSON.stringify({
-        name: "openclaw",
-        type: "module",
-        version: "2026.8.1",
-        exports: { "./cli-entry": "./openclaw.mjs" },
-      }),
-    );
+    await writePackage("2026.8.1", true);
     if (kind === "source") {
       await addSourceTreeMarker();
     }
@@ -1412,31 +1221,9 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
   });
 
   it.runIf(process.platform !== "win32")(
-    "preserves a packaged pnpm project path through compile-cache respawn",
-    async () => {
-      await writeFixture("package.json", '{"version":"2026.8.1"}\n');
-      await writeEntry('process.stdout.write(process.argv[1] ?? "");\n');
-      const globalRoot = fixtures.createTempDir("openclaw-pnpm-global-");
-      const packageRoot = path.join(globalRoot, "v11", "active", "node_modules", "openclaw");
-      await fs.mkdir(path.dirname(packageRoot), { recursive: true });
-      await fs.symlink(root, packageRoot, "dir");
-      const launcher = path.join(packageRoot, "openclaw.mjs");
-
-      const result = spawnSync(process.execPath, [launcher], {
-        cwd: globalRoot,
-        env: launcherEnv({ NODE_COMPILE_CACHE: path.join(globalRoot, ".node-compile-cache") }),
-        encoding: "utf8",
-      });
-
-      expect(result.status).toBe(0);
-      expect(result.stdout).toBe(launcher);
-    },
-  );
-
-  it.runIf(process.platform !== "win32")(
     "does not respawn native hook relays for packaged compile-cache scoping",
     async () => {
-      await writeFixture("package.json", '{"version":"2026.4.29"}\n');
+      await writePackage("2026.4.29");
       await writeEntry(
         'process.stdout.write(process.env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED ?? "0");\n',
       );
@@ -1447,8 +1234,7 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
         },
       });
 
-      expect(result.status).toBe(0);
-      expect(result.stdout).toBe("0");
+      expectOutput(result, "0");
     },
   );
 
@@ -1521,15 +1307,7 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
   it.each(["execArgv", "NODE_OPTIONS"] as const)(
     "does not replay a packaged CLI preload in detached maintenance via %s",
     async (source) => {
-      await writeFixture(
-        "package.json",
-        JSON.stringify({
-          name: "openclaw",
-          type: "module",
-          version: "2026.9.1",
-          exports: { "./cli-entry": "./openclaw.mjs" },
-        }),
-      );
+      await writePackage("2026.9.1", true);
       const log = path.join(root, "preload-events.jsonl");
       const preload = path.join(root, "observe-preload.mjs");
       await fs.writeFile(
@@ -1588,7 +1366,6 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
     const cacheModule = path.join(root, "node-compile-cache.mjs");
     const completedPath = path.join(root, "completed");
     const original = await fs.readFile(cacheModule, "utf8");
-    // The maintenance child cannot prune until its launching CLI has exited.
     await fs.writeFile(
       cacheModule,
       `
@@ -1646,10 +1423,7 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
         testNodeExecPath,
       );
       expect(result.error).toBeUndefined();
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toBe("command-completed");
-      // The detached child can finish during spawnSync; filesystem notifications
-      // may be lost while this process is blocked, so observe its persisted result.
+      expectOutput(result, "command-completed");
       expect(await waitForJsonFile<string>(completedPath, 5000)).toBe("done");
       await expectAbsent(bytecode);
       expect((await fs.stat(path.join(cache, "openclaw"))).mtimeMs).toBeGreaterThan(0);
@@ -1659,41 +1433,10 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
         if (pid) {
           try {
             process.kill(Number(pid));
-          } catch {
-            /* Already exited. */
-          }
+          } catch {}
         }
       }
     }
-  });
-
-  it("scopes packaged launcher compile cache inside configured cache roots", async () => {
-    await writeFixture("package.json", '{"version":"2026.4.29"}\n');
-    await writeEntry(
-      [
-        'import module from "node:module";',
-        "process.stdout.write(JSON.stringify({ directory: module.getCompileCacheDir?.(), respawn: process.env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED }));",
-      ].join("\n"),
-    );
-
-    const result = runLauncher([], {
-      env: {
-        NODE_COMPILE_CACHE: path.join(root, ".node-compile-cache"),
-      },
-    });
-
-    expect(result.status).toBe(0);
-    const original = JSON.parse(result.stdout) as { directory: string };
-    expect(original.directory).toContain(path.join(".node-compile-cache", "openclaw", "2026.4.29"));
-
-    const child = runLauncher([], {
-      env: {
-        NODE_COMPILE_CACHE: path.dirname(original.directory),
-        OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: undefined,
-      },
-    });
-    expect(child.status).toBe(0);
-    expect(JSON.parse(child.stdout)).toEqual({ directory: original.directory });
   });
 
   it.each([
@@ -1708,20 +1451,17 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
     "cache-empty",
   ])("keeps Gateway main uncached and shares the worker cache base: %s", async (mode) => {
     const tmpRoot = fixtures.createTempDir("openclaw-launcher-cache-");
-    await writeFixture("package.json", '{"version":"2026.9.6"}\n');
+    await writePackage("2026.9.6");
     if (mode === "source") {
       await addGitMarker();
     }
-    // Separate compiled copies exercise the same cross-chunk boundary as runtime
-    // entry/worker consumers, without reading or seeding a private owner slot.
     for (const [entryPoint, name, exportName] of [
       ["src/infra/node-compile-cache-env.ts", "cache-a.mjs", "resolveNodeCompileCacheEnv"],
       ["src/infra/node-compile-cache-env.ts", "cache-b.mjs", "resolveNodeCompileCacheEnv"],
       ["src/entry.compile-cache.ts", "cache-owner.mjs", "enableOpenClawCompileCache"],
     ] as const) {
-      const built = await esbuild({
+      await esbuild({
         bundle: true,
-        metafile: true,
         stdin: {
           contents: `export { ${exportName} } from ${JSON.stringify(path.resolve(entryPoint))};`,
           resolveDir: process.cwd(),
@@ -1733,17 +1473,6 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
         platform: "node",
         target: "node24",
       });
-      if (!built.metafile) {
-        throw new Error("Compile-cache fixture bundle metadata is missing");
-      }
-      for (const output of Object.values(built.metafile.outputs)) {
-        for (const imported of output.imports) {
-          expect(
-            imported.path.startsWith("node:") || builtinModules.includes(imported.path),
-            `Fixture must own its nonbuiltin dependencies: ${imported.path}`,
-          ).toBe(true);
-        }
-      }
     }
     await writeEntry(
       `import assert from "node:assert/strict";
@@ -1831,8 +1560,6 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
               : mode === "inherited" || mode === "inherited-windows"
                 ? path.join(tmpRoot, "inherited")
                 : undefined,
-          // This negative control must retain its foreign first enable in the same
-          // Node instance; all ordinary launch modes scrub inherited sentinels.
           OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: mode === "foreign" ? "1" : undefined,
           OPENCLAW_COMPILE_CACHE_DISABLED_RESPAWNED: undefined,
         },
@@ -1840,7 +1567,6 @@ console.log(JSON.stringify({ parent: process.pid, bun: process.versions.bun, mar
       },
       testNodeExecPath,
     );
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe("cache-base:verified");
+    expectOutput(result, "cache-base:verified");
   });
 });

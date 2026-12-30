@@ -2,11 +2,14 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { subtitleForRoute, titleForRoute, type NavigationRouteId } from "../../app-navigation.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { HubTabs } from "./hub-tabs.tsx";
 import { LearnMoreLink } from "./settings-ui.tsx";
 
-export type HubPageHeaderTabs<T extends NavigationRouteId> = {
+registerRouteSubtitlesEnglish();
+
+type HubPageHeaderTabs<T extends NavigationRouteId> = {
   id: string;
   items: readonly { value: T; label: JSX.Element }[];
   ariaLabel: string;
@@ -15,15 +18,12 @@ export type HubPageHeaderTabs<T extends NavigationRouteId> = {
   onSelect: (tab: T) => void;
 };
 
-/** Shared header for built-in pages: route title, subtitle, docs link, optional route tabs and actions. */
-export type HubPageHeaderProps<T extends NavigationRouteId> = {
+type HubPageHeaderProps<T extends NavigationRouteId> = {
   active: T;
-  /** Replaces the route title or subtitle when page state changes the heading, such as a filter. */
   title?: JSX.Element;
   subtitle?: JSX.Element;
   docsUrl?: string;
   tabs?: HubPageHeaderTabs<T>;
-  /** Span the full content column for pages whose body is not width-capped. */
   wide?: boolean;
   class?: string;
   actions?: JSX.Element;

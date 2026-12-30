@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import * as tar from "tar";
+import { gunzipSync, zstdCompressSync } from "node:zlib";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
 import type { WorkerSshEndpoint } from "../../plugins/types.js";
@@ -66,6 +67,15 @@ function tagged(action: "current" | "install" | "receipt", payload: string): str
   return `${OUTPUT_TAG}\t${action}\t${payload}\n`;
 }
 
+function installResponses() {
+  return [
+    result({ stdout: tagged("install", REMOTE_TARBALL) }),
+    result(),
+    result({ stdout: tagged("receipt", RECEIPT_JSON) }),
+    result(),
+  ];
+}
+
 function commandPort(argv: string[]): number {
   const portFlag = argv[0] === "scp" ? "-P" : "-p";
   return Number(argv[argv.indexOf(portFlag) + 1]);
@@ -98,6 +108,14 @@ async function rejectBeforeSsh(request: Partial<WorkerBootstrapRequest>, error: 
   expect(runner.calls).toHaveLength(0);
 }
 
+const withFallback = { ssh: { ...SSH, fallbackPorts: [22] } };
+const commandNames = (runner: ReturnType<typeof fakeRunner>) =>
+  runner.calls.map(({ argv }) => argv[0]);
+const commandPorts = (runner: ReturnType<typeof fakeRunner>) =>
+  runner.calls.map(({ argv }) => commandPort(argv));
+const missingFile = (file: string) =>
+  expect(fs.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+
 async function prepareBundle(root: string, protocolFeatures: string[] = []) {
   const packageRoot = path.join(root, "package");
   await fs.mkdir(path.join(packageRoot, "dist", "worker"), { recursive: true });
@@ -122,7 +140,6 @@ function runBootstrapScript(
   options: Parameters<WorkerBootstrapCommandRunner>[1],
   baseEnv: typeof options.baseEnv = {},
 ) {
-  // Execute the exact shell command sent to SSH, with only the remote environment substituted.
   return runCommandWithTimeout(["sh", "-c", argv.at(-1)!], {
     ...options,
     baseEnv: { ...options.baseEnv, HOME: remoteHome, ...baseEnv },
@@ -172,19 +189,7 @@ describe("bootstrapWorker", () => {
       },
     );
 
-    await expect(
-      bootstrapWorker(
-        {
-          ssh: SSH,
-          artifact: BUNDLE,
-        },
-        { resolveIdentity, runCommand: runner.runCommand },
-      ),
-    ).resolves.toEqual({
-      bundleHash: BUNDLE_HASH,
-      openclawVersion: VERSION,
-      protocolFeatures: ["admission-v1"],
-    });
+    await expect(bootstrapWith(runner)).resolves.toEqual(RECEIPT);
 
     expect(runner.calls).toHaveLength(1);
     expect(runner.calls[0]?.argv[0]).toBe("ssh");
@@ -273,7 +278,7 @@ describe("bootstrapWorker", () => {
 
     await expect(bootstrapWith(runner)).resolves.toEqual(RECEIPT);
     const [preflight, transfer, install] = runner.calls;
-    expect(runner.calls.map((call) => call.argv[0])).toEqual(["ssh", "scp", "ssh", "ssh"]);
+    expect(commandNames(runner)).toEqual(["ssh", "scp", "ssh", "ssh"]);
     expect(preflight?.argv).toContain("StrictHostKeyChecking=yes");
     expect(runner.calls.flatMap((call) => call.argv)).not.toContain("StrictHostKeyChecking=no");
     expect(transfer?.argv).toEqual(
@@ -298,12 +303,7 @@ describe("bootstrapWorker", () => {
     "%s transfer timeout while other phases keep the base timeout",
     async (_name, tarballBytes, transferTimeoutMs) => {
       const baseTimeoutMs = 600_000;
-      const runner = fakeRunner([
-        result({ stdout: tagged("install", REMOTE_TARBALL) }),
-        result(),
-        result({ stdout: tagged("receipt", RECEIPT_JSON) }),
-        result(),
-      ]);
+      const runner = fakeRunner(installResponses());
 
       await expect(
         bootstrapWith(
@@ -352,70 +352,27 @@ describe("bootstrapWorker", () => {
     expect(runner.calls).toHaveLength(2);
   });
 
-  it("selects an authenticated fallback before transfer and install", async () => {
-    const runner = fakeRunner([
-      result({ code: 255, stderr: "primary transport unavailable" }),
-      result({ stdout: tagged("install", REMOTE_TARBALL) }),
-      result(),
-      result({ stdout: tagged("receipt", RECEIPT_JSON) }),
-      result(),
-    ]);
-
-    await expect(
-      bootstrapWorker(
-        { ssh: { ...SSH, fallbackPorts: [22] }, artifact: BUNDLE },
-        { resolveIdentity, runCommand: runner.runCommand },
-      ),
-    ).resolves.toEqual(JSON.parse(RECEIPT_JSON));
-
-    expect(runner.calls.map((call) => call.argv[0])).toEqual(["ssh", "ssh", "scp", "ssh", "ssh"]);
-    expect(runner.calls.map((call) => commandPort(call.argv))).toEqual([2222, 22, 22, 22, 22]);
-    expect(new Set(runner.calls.map((call) => call.argv[call.argv.indexOf("-i") + 1]))).toEqual(
+  it.each([
+    ["preflight", 0, ["ssh", "ssh", "scp", "ssh", "ssh"], [2222, 22, 22, 22, 22]],
+    ["transfer", 1, ["ssh", "scp", "scp", "ssh", "ssh"], [2222, 2222, 22, 22, 22]],
+    ["install", 2, ["ssh", "scp", "ssh", "ssh", "ssh"], [2222, 2222, 2222, 22, 22]],
+  ] as const)("retries %s on an authenticated fallback", async (_phase, index, commands, ports) => {
+    const responses = installResponses();
+    responses.splice(index, 0, result({ code: 255, stderr: "primary transport unavailable" }));
+    const runner = fakeRunner(responses);
+    await expect(bootstrapWith(runner, withFallback)).resolves.toEqual(RECEIPT);
+    expect(commandNames(runner)).toEqual(commands);
+    expect(commandPorts(runner)).toEqual(ports);
+    expect(new Set(runner.calls.map(({ argv }) => argv[argv.indexOf("-i") + 1]))).toEqual(
       new Set(["/keys/worker"]),
     );
     expect(
       new Set(
-        runner.calls.map((call) =>
-          call.argv.find((value) => value.startsWith("UserKnownHostsFile=")),
+        runner.calls.map(({ argv }) =>
+          argv.find((value) => value.startsWith("UserKnownHostsFile=")),
         ),
       ).size,
     ).toBe(1);
-  });
-
-  it.each([
-    {
-      phase: "transfer",
-      commands: ["ssh", "scp", "scp", "ssh", "ssh"],
-      ports: [2222, 2222, 22, 22, 22],
-    },
-    {
-      phase: "install",
-      commands: ["ssh", "scp", "ssh", "ssh", "ssh"],
-      ports: [2222, 2222, 2222, 22, 22],
-    },
-  ])("retries $phase when the selected port changes", async ({ phase, commands, ports }) => {
-    const responses = [
-      result({ stdout: tagged("install", REMOTE_TARBALL) }),
-      result(),
-      result({ stdout: tagged("receipt", RECEIPT_JSON) }),
-      result(),
-    ];
-    responses.splice(
-      phase === "transfer" ? 1 : 2,
-      0,
-      result({ code: 255, stderr: "primary transport unavailable" }),
-    );
-    const runner = fakeRunner(responses);
-
-    await expect(
-      bootstrapWorker(
-        { ssh: { ...SSH, fallbackPorts: [22] }, artifact: BUNDLE },
-        { resolveIdentity, runCommand: runner.runCommand },
-      ),
-    ).resolves.toEqual(JSON.parse(RECEIPT_JSON));
-
-    expect(runner.calls.map((call) => call.argv[0])).toEqual(commands);
-    expect(runner.calls.map((call) => commandPort(call.argv))).toEqual(ports);
   });
 
   it.each([
@@ -423,7 +380,7 @@ describe("bootstrapWorker", () => {
     [
       45,
       "OPENCLAW_WORKER_NODE_UNSUPPORTED: v24.14.1\n",
-      "Node 24.16.0+ or 26.1.0+ with WAL-reset-safe SQLite",
+      "Node >=24.16.0 <25, or >=26.1.0 with WAL-reset-safe SQLite",
     ],
   ] as const)(
     "reports provider setup guidance for Node.js failure %s",
@@ -497,7 +454,7 @@ describe("bootstrapWorker", () => {
     if (process.platform !== "win32") {
       expect(identityMode).toBe(0o600);
     }
-    await expect(fs.stat(identityPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await missingFile(identityPath);
   });
 
   it("rejects a stale remote receipt instead of synthesizing the expected fields", async () => {
@@ -521,11 +478,11 @@ describe("bootstrapWorker", () => {
         result(),
       ]);
 
-      await expect(bootstrapWith(runner, { ssh: { ...SSH, fallbackPorts: [22] } })).rejects.toThrow(
+      await expect(bootstrapWith(runner, withFallback)).rejects.toThrow(
         `Worker bootstrap ${phase} failed`,
       );
 
-      expect(runner.calls.map((call) => call.argv[0])).toEqual(["ssh", "scp", "ssh", "ssh"]);
+      expect(commandNames(runner)).toEqual(["ssh", "scp", "ssh", "ssh"]);
       const phaseCalls = runner.calls.filter((call) =>
         transferFailure
           ? call.argv[0] === "scp"
@@ -553,12 +510,9 @@ describe("bootstrapWorker", () => {
     const prefix = "e".repeat(511);
     const runner = fakeRunner([result({ code: 1, stderr: `${prefix}😀 tail` }), result()]);
 
-    await expect(
-      bootstrapWorker(
-        { ssh: SSH, artifact: BUNDLE },
-        { resolveIdentity, runCommand: runner.runCommand },
-      ),
-    ).rejects.toThrow(`Worker bootstrap preflight failed (exit 1): ${prefix}`);
+    await expect(bootstrapWith(runner)).rejects.toThrow(
+      `Worker bootstrap preflight failed (exit 1): ${prefix}`,
+    );
   });
   it.skipIf(process.platform === "win32")(
     "reuses and finally cleans the operation upload across ambiguous candidate attempts",
@@ -577,7 +531,6 @@ describe("bootstrapWorker", () => {
         await fs.writeFile(path.join(staleStaging, "partial"), "abandoned install");
         const staleLock = path.join(bootstrapRoot, ".locks", artifact.bundleHash);
         await fs.mkdir(path.dirname(staleLock), { recursive: true });
-        // A reused live PID must not keep a crashed install locked forever.
         await fs.symlink(`${process.pid}:1`, staleLock);
         let remoteTarball = "";
         let transfers = 0;
@@ -636,7 +589,7 @@ describe("bootstrapWorker", () => {
           bootstrapWith({ runCommand }, request);
         await expect(run()).rejects.toThrow("Worker bootstrap preflight failed (exit 255)");
         expect(preflightPaths).toHaveLength(2);
-        await expect(fs.stat(preflightPaths[0]!)).rejects.toMatchObject({ code: "ENOENT" });
+        await missingFile(preflightPaths[0]!);
 
         syntheticPreflightFailures = 1;
         await expect(run()).resolves.toEqual(JSON.parse(receiptJson));
@@ -647,7 +600,7 @@ describe("bootstrapWorker", () => {
         await fs.mkdir(path.dirname(tamperedDependency), { recursive: true });
         await fs.writeFile(tamperedDependency, "export const trusted = false;\n");
         await expect(run()).resolves.toEqual(JSON.parse(receiptJson));
-        await expect(fs.stat(tamperedDependency)).rejects.toMatchObject({ code: "ENOENT" });
+        await missingFile(tamperedDependency);
 
         const operationUpload = preflightPaths[0]!;
         const staleUpload = path.join(
@@ -670,11 +623,9 @@ describe("bootstrapWorker", () => {
         );
         expect(installAttempts).toBe(3);
         expect(uploadSurvivedAmbiguousInstall).toBe(true);
-        await expect(fs.stat(remoteTarball)).rejects.toMatchObject({ code: "ENOENT" });
-        await expect(fs.stat(operationUpload)).rejects.toMatchObject({ code: "ENOENT" });
-        await expect(fs.stat(staleUpload)).rejects.toMatchObject({ code: "ENOENT" });
-        await expect(fs.stat(staleStaging)).rejects.toMatchObject({ code: "ENOENT" });
-        await expect(fs.lstat(staleLock)).rejects.toMatchObject({ code: "ENOENT" });
+        for (const file of [remoteTarball, operationUpload, staleUpload, staleStaging, staleLock]) {
+          await missingFile(file);
+        }
         await expect(
           fs.readFile(path.join(installRoot, "bootstrap-receipt.json"), "utf8"),
         ).resolves.toBe(`${receiptJson}\n`);
@@ -707,9 +658,9 @@ describe("bootstrapWorker", () => {
       }),
   );
 
-  it.skipIf(process.platform === "win32")(
-    "installs, reuses, and repairs split worker artifacts from an integrity-pinned npm archive",
-    () =>
+  it.skipIf(process.platform === "win32").each(["gz", "zst"])(
+    "installs, reuses, and repairs split worker artifacts from an integrity-pinned npm archive (%s)",
+    (format) =>
       withTestDir({ prefix: "openclaw-worker-bootstrap-npm-artifact-" }, async (root) => {
         const packageRoot = path.join(root, "package");
         const remoteHome = path.join(root, "remote-home");
@@ -717,9 +668,10 @@ describe("bootstrapWorker", () => {
         const bundle = await prepareBundle(root);
         const packagedWorkerRoot = path.join(packageRoot, "dist/worker-artifacts");
         await fs.mkdir(packagedWorkerRoot);
-        await fs.copyFile(
-          bundle.tarballPath,
-          path.join(packagedWorkerRoot, `${bundle.bundleHash}.tar.gz`),
+        const gzip = await fs.readFile(bundle.tarballPath);
+        await fs.writeFile(
+          path.join(packagedWorkerRoot, `${bundle.bundleHash}.tar.${format}`),
+          format === "gz" ? gzip : zstdCompressSync(gunzipSync(gzip)),
         );
         await fs.rm(path.join(packageRoot, "dist/worker"), { recursive: true });
         const packageArchive = path.join(root, "package.tgz");

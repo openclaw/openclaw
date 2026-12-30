@@ -6,9 +6,10 @@ import {
 } from "openclaw/plugin-sdk/channel-entry-contract";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText } from "openclaw/plugin-sdk/reply-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, aroundEach, beforeEach, expect, it, vi } from "vitest";
+import { waitForEffectPreparation } from "../../test-support/effect-preparation.test-support.js";
 import type { ChannelPlugin, OpenClawConfig, PluginRuntime, ReplyPayload } from "../api.js";
 import { linePlugin } from "../channel-plugin-api.js";
 import lineEntry from "../index.js";
@@ -17,26 +18,13 @@ import { getLineRuntime, setLineRuntime } from "./runtime.js";
 
 const mediaPreparation = vi.hoisted(() => vi.fn<() => void | Promise<void>>());
 
-const effectGate = vi.hoisted(() => ({ prepare: undefined as (() => Promise<void>) | undefined }));
-vi.mock("openclaw/plugin-sdk/fetch-runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/fetch-runtime")>();
-  return {
-    ...actual,
-    captureEffectAuthority: () => {
-      const authority = actual.captureEffectAuthority();
-      const prepare = effectGate.prepare;
-      return prepare
-        ? {
-            ...authority,
-            initiate: async <T>(effect: () => T | Promise<T>) => {
-              await prepare();
-              return authority.initiate(effect);
-            },
-          }
-        : authority;
-    },
-  };
-});
+const effectGate = await vi.hoisted(async () =>
+  (
+    await import("../../test-support/effect-preparation.test-support.js")
+  ).createEffectPreparationGate(),
+);
+// mock-isolation: Share the export-preserving factory, but keep the preparation gate suite-local.
+vi.mock("openclaw/plugin-sdk/fetch-runtime", effectGate.mockRuntime);
 
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
@@ -51,7 +39,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   };
 });
 
-// Keep real entry registration without asking Jiti to rebuild the unrelated monitor graph.
 const entryLoadOptions: BundledEntryModuleLoadOptions = {
   createLoaderForTest: (() => (specifier: string) => {
     if (/[\\/]channel-plugin-api\.[jt]s$/u.test(specifier)) {
@@ -134,12 +121,11 @@ beforeEach(() => {
   const runtime = {
     channel: {
       text: {
-        chunkMarkdownText(text: string, limit: number) {
-          const chunks = chunkMarkdownText(text, limit);
+        chunkText(text: string, limit: number) {
+          const chunks = chunkText(text, limit);
           onPrepared?.();
           return chunks;
         },
-        resolveTextChunkLimit: () => 5000,
       },
     },
   } as unknown as PluginRuntime;
@@ -207,6 +193,8 @@ it.each([...mediaRoutes, "message-text"] as const)(
       messageId: "sent-1",
       receipt: { primaryPlatformMessageId: "sent-1" },
     });
+    expect(result).not.toHaveProperty("receipt.threadId");
+    expect(result).not.toHaveProperty("receipt.parts.0.threadId");
     expect(requests.length).toBeGreaterThan(0);
     expect(startedWhileActive.every(Boolean)).toBe(true);
     expect(requests.every((request) => request.to === to)).toBe(true);
@@ -236,15 +224,7 @@ it.each([false, true])(
       (error: unknown) => ({ error }),
     );
     try {
-      await Promise.race([
-        preparing.promise,
-        dispatched.promise.then(() => {
-          throw new Error("dispatched before preparation");
-        }),
-        sending.then(() => {
-          throw new Error("settled before preparation");
-        }),
-      ]);
+      await waitForEffectPreparation(preparing.promise, dispatched.promise, sending);
       expect(startedWhileActive).toEqual([]);
       if (retired) {
         retire();
@@ -321,6 +301,74 @@ it.each([400, 503])(
     expect(startedWhileActive).toEqual([true]);
   },
 );
+
+it.each([false, true])(
+  "checks authority before recovering only the standalone caption (retired=%s)",
+  async (retired) => {
+    recordLineQuoteToken({
+      accountId: "default",
+      chatId: to,
+      messageId: "image-source",
+      quoteToken: "image-quote",
+    });
+    onRequest = () => {
+      if (requests.length === 1) {
+        if (retired) {
+          retire();
+        }
+        return 400;
+      }
+      return 200;
+    };
+    const sending = send("outbound-media", { text: "Caption", replyToId: "image-source" });
+    if (retired) {
+      await expect(sending).rejects.toThrow("LINE handoff retired");
+    } else {
+      await expect(sending).rejects.toMatchObject({
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult: { messageIds: ["sent-1"], receipt: { platformMessageIds: ["sent-1"] } },
+      });
+    }
+    const caption = { type: "text", text: "Caption" };
+    expect(requests.map((request) => request.messages)).toEqual([
+      [
+        { type: "image", originalContentUrl: mediaUrl, previewImageUrl: mediaUrl },
+        { ...caption, quoteToken: "image-quote" },
+      ],
+      ...(retired ? [] : [[caption]]),
+    ]);
+    expect(startedWhileActive).toEqual(retired ? [true] : [true, true]);
+  },
+);
+
+it("does not retry unquoted or recover text when an ambiguous mixed push later returns 400", async () => {
+  recordLineQuoteToken({
+    accountId: "default",
+    chatId: to,
+    messageId: "mixed-source",
+    quoteToken: "mixed-quote",
+  });
+  onRequest = () => (requests.length === 1 ? 503 : 400);
+  const sendPayload = expectDefined(plugin.outbound?.sendPayload, "payload send");
+  await expect(
+    sendPayload({
+      cfg,
+      to,
+      text: "Caption",
+      replyToId: "mixed-source",
+      payload: {
+        text: "Caption",
+        channelData: { line: { flexMessage: { altText: "Card", contents: { type: "bubble" } } } },
+      },
+      assertDirectAdapterHandoff,
+    }),
+  ).rejects.toMatchObject({ status: 400 });
+  const batch = [
+    expect.objectContaining({ type: "flex" }),
+    { type: "text", text: "Caption", quoteToken: "mixed-quote" },
+  ];
+  expect(requests.map((request) => request.messages)).toEqual([batch, batch]);
+});
 
 it("stops later payload batches and retains the accepted batch observation", async () => {
   const accepted: string[] = [];

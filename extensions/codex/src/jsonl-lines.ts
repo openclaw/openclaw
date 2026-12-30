@@ -24,11 +24,17 @@ export async function visitJsonlLines(
       return { ok: true, lineCount: 0 };
     }
     let lineCount = 0;
-    for (const line of content.split(/\r?\n/u)) {
+    let start = 0;
+    let end = content.indexOf("\n");
+    while (end !== -1) {
+      const lineEnd = end > start && content.charCodeAt(end - 1) === 13 ? end - 1 : end;
+      visitor(content.slice(start, lineEnd));
       lineCount += 1;
-      visitor(line);
+      start = end + 1;
+      end = content.indexOf("\n", start);
     }
-    return { ok: true, lineCount };
+    visitor(content.slice(start));
+    return { ok: true, lineCount: lineCount + 1 };
   }
 
   let handle: Awaited<ReturnType<typeof fs.open>>;

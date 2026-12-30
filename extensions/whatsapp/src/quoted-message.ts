@@ -10,9 +10,8 @@ import {
   type MediaPlaceholderTextFact,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { jidToE164 } from "./targets-runtime.js";
-
-// Outbound callers only have a message ID; retain the sender and preview needed for quotes.
 
 type QuotedMeta = {
   participant?: string;
@@ -29,7 +28,6 @@ export type WhatsAppQuotedMessageKey = {
   remoteJid: string;
   fromMe: boolean;
   participant?: string;
-  /** Target JID against which quote lookup proved the cached conversation equivalent. */
   lookupTargetJid?: string;
   messageText?: string;
   media?: MediaPlaceholderTextFact;
@@ -37,7 +35,18 @@ export type WhatsAppQuotedMessageKey = {
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_ENTRIES = 500;
-const cache = new Map<string, CacheEntry>();
+const cacheStore = createPluginRuntimeStore<Map<string, CacheEntry>>(
+  "WhatsApp quote cache not initialized",
+);
+
+function getCache(): Map<string, CacheEntry> {
+  let cache = cacheStore.tryGetRuntime();
+  if (!cache) {
+    cache = new Map();
+    cacheStore.setRuntime(cache);
+  }
+  return cache;
+}
 
 function makeCacheKey(accountId: string, remoteJid: string, messageId: string): string {
   return `${accountId}:${remoteJid}:${messageId}`;
@@ -52,6 +61,7 @@ export function cacheInboundMessageMeta(
   if (!accountId || !messageId || !remoteJid) {
     return;
   }
+  const cache = getCache();
   pruneMapToMaxSize(cache, MAX_ENTRIES - 1);
   cache.set(makeCacheKey(accountId, remoteJid, messageId), { meta, ts: Date.now() });
 }
@@ -64,7 +74,24 @@ export function lookupInboundMessageMeta(
   return readCachedMessageMeta(makeCacheKey(accountId, remoteJid, messageId));
 }
 
+export function cacheInboundMessageEdit(
+  accountId: string,
+  remoteJid: string,
+  messageId: string,
+  edit: { body: string; participant?: string } | null,
+): void {
+  if (!edit) {
+    getCache().delete(makeCacheKey(accountId, remoteJid, messageId));
+    return;
+  }
+  cacheInboundMessageMeta(accountId, remoteJid, messageId, {
+    ...lookupInboundMessageMeta(accountId, remoteJid, messageId),
+    ...edit,
+  });
+}
+
 function readCachedMessageMeta(cacheKey: string): QuotedMeta | undefined {
+  const cache = getCache();
   const entry = cache.get(cacheKey);
   if (!entry) {
     return undefined;
@@ -139,7 +166,7 @@ export function lookupInboundMessageMetaForTarget(
   const prefix = `${accountId}:`;
   const suffix = `:${messageId}`;
   let matched: QuotedMetaLookup | undefined;
-  for (const cacheKey of cache.keys()) {
+  for (const cacheKey of getCache().keys()) {
     if (!cacheKey.startsWith(prefix) || !cacheKey.endsWith(suffix)) {
       continue;
     }
@@ -160,37 +187,6 @@ export function lookupInboundMessageMetaForTarget(
   return matched;
 }
 
-function resolveQuotedRemoteJid(params: {
-  destinationJid: string | undefined;
-  lookupTargetJid: string | undefined;
-  quotedRemoteJid: string;
-  requestedJid: string | undefined;
-}): string {
-  const destinationJid = params.destinationJid?.trim();
-  const requestedJid = params.requestedJid?.trim();
-  const lookupTargetJid = params.lookupTargetJid?.trim();
-  if (!destinationJid || !requestedJid) {
-    return params.quotedRemoteJid;
-  }
-
-  // Reconcile only a quote tied to this requested conversation. Other JIDs can
-  // intentionally represent status, group, or cross-conversation replies.
-  if (
-    params.quotedRemoteJid !== requestedJid &&
-    (!lookupTargetJid || lookupTargetJid !== requestedJid)
-  ) {
-    return params.quotedRemoteJid;
-  }
-
-  const destinationIsPn = isPnUser(destinationJid) || isHostedPnUser(destinationJid);
-  const destinationIsLid = isLidUser(destinationJid) || isHostedLidUser(destinationJid);
-  const quotedIsPn = isPnUser(params.quotedRemoteJid) || isHostedPnUser(params.quotedRemoteJid);
-  const quotedIsLid = isLidUser(params.quotedRemoteJid) || isHostedLidUser(params.quotedRemoteJid);
-  return (destinationIsPn && quotedIsLid) || (destinationIsLid && quotedIsPn)
-    ? destinationJid
-    : params.quotedRemoteJid;
-}
-
 export function buildQuotedMessageOptions(params: {
   messageId?: string | null;
   remoteJid?: string | null;
@@ -199,7 +195,6 @@ export function buildQuotedMessageOptions(params: {
   destinationJid?: string;
   requestedJid?: string;
   lookupTargetJid?: string;
-  /** Original message text — shown in the quote preview bubble. */
   messageText?: string;
   media?: MediaPlaceholderTextFact;
 }): MiscMessageGenerationOptions | undefined {
@@ -211,16 +206,26 @@ export function buildQuotedMessageOptions(params: {
   ]
     .filter(Boolean)
     .join("\n");
-  // Baileys needs quote content; a cache miss uses the ordinary unquoted send.
   if (!id || !quotedRemoteJid || !previewText) {
     return undefined;
   }
-  const remoteJid = resolveQuotedRemoteJid({
-    destinationJid: params.destinationJid,
-    lookupTargetJid: params.lookupTargetJid,
-    quotedRemoteJid,
-    requestedJid: params.requestedJid,
-  });
+  let remoteJid = quotedRemoteJid;
+  const destinationJid = params.destinationJid?.trim();
+  const requestedJid = params.requestedJid?.trim();
+  const lookupTargetJid = params.lookupTargetJid?.trim();
+  if (
+    destinationJid &&
+    requestedJid &&
+    (quotedRemoteJid === requestedJid || lookupTargetJid === requestedJid)
+  ) {
+    const destinationIsPn = isPnUser(destinationJid) || isHostedPnUser(destinationJid);
+    const destinationIsLid = isLidUser(destinationJid) || isHostedLidUser(destinationJid);
+    const quotedIsPn = isPnUser(quotedRemoteJid) || isHostedPnUser(quotedRemoteJid);
+    const quotedIsLid = isLidUser(quotedRemoteJid) || isHostedLidUser(quotedRemoteJid);
+    if ((destinationIsPn && quotedIsLid) || (destinationIsLid && quotedIsPn)) {
+      remoteJid = destinationJid;
+    }
+  }
   return {
     quoted: {
       key: {

@@ -1,5 +1,3 @@
-// Reference model, not a runtime controller: one ReplyOperation, V2 steering and
-// its finishing writer. Mailbox custody excludes durable replay and command stop.
 export type PilotInput = Readonly<{ id: string; authority: string }>;
 export type PilotCustody = "offered" | "accepted" | "indeterminate" | "rejected" | "failed";
 export type PilotEvent =
@@ -55,7 +53,6 @@ export function stepPilot(
     case "finish":
       return state.phase === "running" ? update({ phase: "finishing" }) : unchanged;
     case "stop":
-      // Command-level queues, children and hooks have a separate cancellation owner.
       return state.phase === "preparing" || state.phase === "running"
         ? update({ phase: "terminal", cancelled: true }, [{ type: "cancel" }])
         : unchanged;
@@ -81,7 +78,6 @@ export function stepPilot(
       if (state.inputs[event.input.id]) {
         return unchanged;
       }
-      // Compaction does not close V2 injection; actual attempt settlement does.
       const targetAvailable =
         state.slot &&
         (state.phase === "running" || state.phase === "finishing") &&
@@ -104,11 +100,10 @@ export function stepPilot(
         return unchanged;
       }
       const current =
-        state.live &&
         state.slot &&
         (state.phase === "running" || state.phase === "finishing") &&
         entry.generation === state.generation;
-      const custody = current ? event.outcome : "failed";
+      const custody = !state.live ? "failed" : current ? event.outcome : "rejected";
       return update({ inputs: { ...state.inputs, [event.id]: { ...entry, custody } } });
     }
   }
@@ -153,7 +148,6 @@ export type PilotParentInput = Readonly<{
   owedAt: number;
 }>;
 
-/** Durable completion identities rebuild once; user inputs remain process-local FIFO entries. */
 export function modelParentMailbox(inputs: readonly PilotParentInput[]): PilotParentInput[] {
   const owed = new Set<string>();
   return inputs.filter((input) => {
@@ -168,10 +162,9 @@ export function modelParentMailbox(inputs: readonly PilotParentInput[]): PilotPa
   });
 }
 
-export function pilotRandom(seed: number): (bound: number) => number {
+function pilotRandom(seed: number): (bound: number) => number {
   let value = (seed ^ 0x9e3779b9) >>> 0;
   return (bound) => {
-    // Mix all bits; low-bit LCG sampling otherwise alternates binary choices.
     value ^= value << 13;
     value ^= value >>> 17;
     value ^= value << 5;
@@ -200,7 +193,6 @@ export function generatePilotSequence(seed: number, length = 48): PilotEvent[] {
     if (!state.slot) {
       choices.push({ type: state.writer ? "delivery-settled" : "replace" });
     } else if (state.phase === "terminal") {
-      // Retained cancelled owners await completion, not repeated no-op stops.
       choices.push({ type: "complete" });
     } else {
       if (state.phase === "preparing") {
@@ -226,7 +218,6 @@ export function generatePilotSequence(seed: number, length = 48): PilotEvent[] {
           authority: random(3) ? "alice-policy" : "bob-policy",
         },
       };
-      // Exercise receipt races often enough instead of mostly terminal no-ops.
       choices.push(offer, offer, offer);
     }
     const event = choices[random(choices.length)];
@@ -246,4 +237,83 @@ export function generatePilotSequence(seed: number, length = 48): PilotEvent[] {
     add({ type: "delivery-settled" });
   }
   return events;
+}
+
+type DurablePilotInput = Readonly<{ id: string; recoverable: boolean }>;
+export type DurablePilotEvent =
+  | { type: "append"; input: DurablePilotInput }
+  | { type: "claim" | "adopt" | "resend"; id: string }
+  | { type: "crash" }
+  | { type: "replay"; dispatchAvailable: boolean };
+type DurablePilotCustody = "queued" | "consumed" | "restart-unrecoverable";
+export type DurablePilotState = Readonly<
+  Record<string, { recoverable: boolean; custody: DurablePilotCustody }>
+>;
+
+export function stepDurablePilot(
+  state: DurablePilotState,
+  event: DurablePilotEvent,
+): DurablePilotState {
+  switch (event.type) {
+    case "append":
+      return {
+        ...state,
+        [event.input.id]: { recoverable: event.input.recoverable, custody: "queued" },
+      };
+    case "adopt":
+      return { ...state, [event.id]: { ...state[event.id]!, custody: "consumed" } };
+    case "replay": {
+      let blocked = false;
+      return Object.fromEntries(
+        Object.entries(state).map(([id, input]) => {
+          if (input.custody !== "queued" || blocked) {
+            return [id, input];
+          }
+          if (input.recoverable && !event.dispatchAvailable) {
+            blocked = true;
+            return [id, input];
+          }
+          return [
+            id,
+            {
+              ...input,
+              custody: input.recoverable ? "consumed" : "restart-unrecoverable",
+            },
+          ];
+        }),
+      );
+    }
+    default:
+      return state;
+  }
+}
+
+export function generateDurablePilotSequence(seed: number): DurablePilotEvent[] {
+  const random = pilotRandom(seed);
+  const inputs = Array.from({ length: 4 }, (_, index) => ({
+    id: `durable-${seed}-${index}`,
+    recoverable: index !== 3,
+  }));
+  for (let index = inputs.length - 1; index > 0; index--) {
+    const other = random(index + 1);
+    [inputs[index], inputs[other]] = [inputs[other]!, inputs[index]!];
+  }
+  const committed = inputs.find((input) => input.recoverable)!;
+  const claimed = inputs.find((input) => input.recoverable && input !== committed)!;
+  const resends: DurablePilotEvent[] = inputs
+    .filter((input) => input.recoverable)
+    .map(({ id }) => ({ type: "resend", id }));
+  return [
+    ...inputs.map((input): DurablePilotEvent => ({ type: "append", input })),
+    { type: "claim", id: committed.id },
+    { type: "adopt", id: committed.id },
+    { type: "claim", id: claimed.id },
+    { type: "crash" },
+    { type: "replay", dispatchAvailable: false },
+    { type: "replay", dispatchAvailable: true },
+    ...resends,
+    { type: "crash" },
+    { type: "replay", dispatchAvailable: true },
+    ...resends,
+  ];
 }

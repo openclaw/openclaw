@@ -4,6 +4,7 @@ import type {
   SessionEntryCurrentCheck,
   SessionEntriesCurrentCheck,
 } from "../../../config/sessions/session-entry-current.types.js";
+import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import {
   capturePluginStateNativeBindingFacts,
   type PluginStatePinnedEntry,
@@ -17,7 +18,6 @@ import { warnPluginSdkDeprecation } from "../../../plugins/sdk-deprecation.js";
 import { sleep } from "../../../utils/sleep.js";
 import type { NativeSessionBindingAuthority } from "./binding-authority.js";
 
-/** Legacy adapter for released native binding stores. */
 export function createNativeSessionBindingLeases<TRecord extends NativeSessionBindingRecord>(
   state: NativeSessionBindingStateStore<TRecord>,
   options: NativeSessionBindingLeaseConfig<TRecord>,
@@ -51,7 +51,6 @@ export function createNativeSessionBindingLeases<TRecord extends NativeSessionBi
   };
 }
 
-/** Worker-owned mutations publish the facts used by synchronous native effect guards. */
 export function createNativeSessionBindingLeasesV2<TRecord extends NativeSessionBindingRecord>(
   state: Pick<NativeSessionBindingStateStoreV2<TRecord>, "withCurrent" | "assertLeaseCurrent">,
   options: NativeSessionBindingLeaseConfig<TRecord>,
@@ -86,8 +85,6 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
     }
   };
 
-  // Prepare data outside SQLite; the worker compares the complete observed row
-  // and carries this action's authority through transaction and commit admission.
   const update = async (
     key: string,
     prepare: (raw: TRecord | undefined) => {
@@ -128,8 +125,6 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
     let observed = await store.observe(key);
     while (true) {
       const prepared = prepare(observed.value);
-      // Expiry during the worker wait is best effort; a replacement still changes
-      // the compared row, and current caller authority gates the commit.
       const outcome = await store.compareAndApply(
         key,
         observed.comparison,
@@ -142,8 +137,6 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
               ...(prepared.ttlMs === undefined ? {} : { ttlMs: prepared.ttlMs }),
             },
       );
-      // A thrown or uncertain write is never replayed. Only comparison refusal
-      // proves that this prepared mutation did not execute.
       if (outcome.status !== "conflict") {
         return prepared.next !== undefined;
       }
@@ -213,6 +206,7 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
       if (leaseLost) {
         const failure = options.errors.lostLease(key);
         if (owner) {
+          materializeErrorStack(failure);
           owner.failure = failure;
         }
         throw failure;
@@ -269,6 +263,7 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
         owner.phase = "settling";
       },
       block(error, custody) {
+        materializeErrorStack(error);
         owner.phase = "unknown";
         owner.failure = error;
         unresolved.set(key, { error, custody });
@@ -276,7 +271,6 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
     };
     let renewal: Promise<void> | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
-    // Admission can write a token and then fail while releasing its reader.
     try {
       const acquired = await transact(
         key,
@@ -304,8 +298,6 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
       assertLeaseCurrent(key, owner);
       const nested = new Map(owned);
       nested.set(key, owner);
-      // Exact-token renewal keeps bounded native requests serialized while a
-      // replaced owner remains fenced, even when the request outlives one lease.
       heartbeat = setInterval(() => {
         if (!renewal && owner.phase === "held") {
           renewal = renew(key, owner).finally(() => {
@@ -328,8 +320,6 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
       if (!unknown) {
         owner.phase = "closed";
       }
-      // A queued renewal must settle before release reads its final row. Its
-      // admission guard also refuses after deletion or owner closure.
       try {
         await renewal;
         if (!unknown) {
@@ -346,7 +336,6 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
               };
             });
           } catch (error) {
-            // Crashed or unauthorized owners leave their bounded lease to expire.
             options.onReleaseFailure?.(key, error);
           }
         }
@@ -395,10 +384,12 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
       );
       if (!stored && owner.phase === "held") {
         owner.failure = options.errors.lostLease(key);
+        materializeErrorStack(owner.failure);
       }
     } catch (error) {
       if (owner.phase === "held") {
         owner.failure = options.errors.lostLease(key, error);
+        materializeErrorStack(owner.failure);
       }
     }
   };
@@ -418,8 +409,6 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
         throw owner.failure ?? error;
       }
     };
-    // Host retirement can stop renewal before ownership expires. Cleanup must
-    // prove the retained lease itself without requiring the retired host run.
     return assertCurrent;
   };
 
@@ -431,6 +420,7 @@ export function createNativeSessionBindingLeasesV2<TRecord extends NativeSession
     owner: (key: string) => context.getStore()?.get(key),
     assertSettled,
     block(key: string, error: Error, custody: unknown) {
+      materializeErrorStack(error);
       unresolved.set(key, { error, custody });
     },
   };
@@ -468,7 +458,6 @@ export type NativeSessionBindingStateStoreV2<TRecord extends NativeSessionBindin
 export type NativeSessionBindingLeaseOptions<TRecord extends NativeSessionBindingRecord> = {
   assertCurrent?: () => void;
   authority?: NativeSessionBindingAuthority;
-  /** Undefined refuses acquisition without changing the current row. */
   prepareLease: (
     current: TRecord | undefined,
     lease: NativeSessionBindingLease,

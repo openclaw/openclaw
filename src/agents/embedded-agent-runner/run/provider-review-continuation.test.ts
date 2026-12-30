@@ -11,10 +11,12 @@ import {
 } from "../../../../packages/ai/src/providers/openai-chatgpt-responses.js";
 import { createTransportAwareStreamFnForModel } from "../../../../packages/ai/src/transports/provider-transport-stream.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { Context, Model } from "../../../llm/types.js";
 import { issueProviderReviewAcknowledgment } from "../../../sessions/provider-review.js";
 import type { StreamFn } from "../../runtime/index.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { wrapStreamFnWithProviderReviewContinuation } from "./provider-review-continuation.js";
 
 const store = vi.hoisted(() => ({
@@ -41,18 +43,15 @@ vi.mock("../../../config/sessions/provider-review-store.js", () => ({
     return store.entry;
   },
 }));
-const model = {
+const model = makeProviderModelFixture<"openai-chatgpt-responses">({
   id: "test-model",
   name: "Test",
   provider: "openai",
   api: "openai-chatgpt-responses",
   baseUrl: "https://chatgpt.com/backend-api",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 128000,
   maxTokens: 1000,
-} satisfies Model<"openai-chatgpt-responses">;
+}) satisfies Model<"openai-chatgpt-responses">;
 const context: Context = {
   systemPrompt: "Keep existing permissions.",
   messages: [
@@ -175,7 +174,6 @@ async function fixture(
   const requests: Record<string, unknown>[] = [];
   const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
     const request = new Request(url, init);
-    // Byte buffers also carry plain SDK JSON; the HTTP header owns decompression.
     const raw =
       request.headers.get("content-encoding") === "zstd"
         ? zstdDecompressSync(new Uint8Array(await request.arrayBuffer())).toString()
@@ -354,14 +352,7 @@ describe("explicit direct Responses continuation", () => {
         ...context,
         messages: [
           ...context.messages,
-          {
-            role: "toolResult",
-            toolCallId: "tool-1",
-            toolName: "read",
-            content: [{ type: "text", text: "tool result" }],
-            isError: false,
-            timestamp: 3,
-          },
+          makeTextToolResult("tool-1", "read", "tool result", false, 3),
         ],
       };
       await (await f.stream(model, later, f.options)).result();

@@ -1,20 +1,14 @@
-/**
- * Dependency-light doctor migration helpers for plugin doctor contracts.
- *
- * Doctor contract enumeration cold-loads plugin `doctor-contract-api` closures, so
- * this subpath must stay off heavy runtime graphs (state DB, plugin state stores,
- * uninstall flows). Those stay on focused repair and plugin-state-store subpaths;
- * the deprecated `runtime-doctor` package facade re-exports only this light module.
- */
 import fs from "node:fs/promises";
 import { asObjectRecord } from "../config/channel-compat-normalization.js";
 import type { CompatMutationResult } from "../config/channel-compat-normalization.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { decodeUtf8Input, Utf8InputError } from "../infra/utf8-input.js";
 import type { OpenKeyedStoreOptions } from "../plugin-state/plugin-state-store.js";
 import type { PluginDoctorStateMigration } from "../plugins/doctor-contract-module.js";
 import { archiveLegacyStateSource } from "../plugins/doctor-state-migration-fs.js";
 
+export { decodeUtf8Input, Utf8InputError };
 export { mergeMissing } from "../config/merge-missing.js";
 export { collectProviderDangerousNameMatchingScopes } from "../config/dangerous-name-matching.js";
 export { defineChannelAliasMigration } from "../config/channel-alias-migration.js";
@@ -54,6 +48,8 @@ export type {
   PluginStateKeyedStore,
 } from "../plugin-state/plugin-state-store.js";
 export type {
+  PluginDoctorRecoveryCliContext,
+  PluginDoctorRecoveryCliRegistrar,
   PluginDoctorCronChange,
   PluginDoctorCronInventory,
   PluginDoctorCronJob,
@@ -86,7 +82,6 @@ type KeyMoveChangeContext = {
   mappedValue: unknown;
 };
 
-/** Collects a channel's root config and object-shaped account overrides in config order. */
 export function collectChannelAccountScopes(params: {
   cfg: OpenClawConfig;
   channelId: string;
@@ -185,7 +180,6 @@ function deleteKeyMovePath(
   return next;
 }
 
-/** Defines an immutable legacy-key move across fixed or `*`-mapped object paths. */
 export function defineKeyMoveMigration(params: {
   scope?: readonly string[];
   from: readonly string[];
@@ -304,11 +298,6 @@ export function defineKeyMoveMigration(params: {
   };
 }
 
-/**
- * Defines the repair for channel config parked under `plugins.entries.<id>.config`.
- * Channel plugins read `channels.<channelId>` only, but retired rich plugin-entry
- * schemas let config UIs park values in the unread plugin-entry location.
- */
 export function defineStrayPluginEntryConfigMigration(params: {
   pluginId: string;
   channelId: string;
@@ -340,10 +329,6 @@ export function defineStrayPluginEntryConfigMigration(params: {
         return Boolean(record && Object.keys(record).length > 0);
       },
     },
-    // Existing channel keys stay authoritative, and the move only commits when
-    // the merged record validates, so a doctor fix can never turn a valid
-    // channels.<id> invalid — unmergeable values stay in place and keep
-    // surfacing through the legacy rule message.
     normalizeConfig: ({ cfg }) => {
       const stray = readStrayEntryConfig(cfg);
       if (!stray) {
@@ -367,8 +352,6 @@ export function defineStrayPluginEntryConfigMigration(params: {
       }
       const channels = asObjectRecord(next.channels) ?? {};
       channels[channelId] = merged;
-      // Doctor migrations operate on the raw parsed config; the merged channel
-      // record was just validated by validateMergedChannelConfig.
       // SAFETY: widening past ChannelsConfig only reattaches the same runtime shape.
       (next as Record<string, unknown>).channels = channels;
       const entry = asObjectRecord(
@@ -393,7 +376,6 @@ export function defineStrayPluginEntryConfigMigration(params: {
   };
 }
 
-/** Defines a single-file legacy JSON import into one keyed plugin-state namespace. */
 export function defineLegacyJsonStateMigration<TSource>(params: {
   id: string;
   label: string;
@@ -415,14 +397,20 @@ export function defineLegacyJsonStateMigration<TSource>(params: {
   };
   toRows: (source: TSource) => readonly { key: string; value: unknown }[];
 }): PluginDoctorStateMigration {
-  const readSource = async (filePath: string): Promise<TSource | null> => {
+  const readSource = async (
+    filePath: string,
+  ): Promise<{ source: TSource | null; warning?: string }> => {
     try {
-      return params.parse(JSON.parse(await fs.readFile(filePath, "utf8")) as unknown);
+      const raw = decodeUtf8Input(await fs.readFile(filePath), `Legacy state ${filePath}`);
+      return { source: params.parse(JSON.parse(raw) as unknown) };
     } catch (error) {
+      if (error instanceof Utf8InputError) {
+        return { source: null, warning: `${error.message} Left legacy source in place.` };
+      }
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
       }
-      return null;
+      return { source: null };
     }
   };
   const describe = (source: TSource, filePath: string) =>
@@ -433,9 +421,9 @@ export function defineLegacyJsonStateMigration<TSource>(params: {
     label: params.label,
     async detectLegacyState({ stateDir }) {
       const filePath = params.resolvePath(stateDir);
-      const source = await readSource(filePath);
+      const { source, warning } = await readSource(filePath);
       if (!source) {
-        return null;
+        return warning ? { preview: [warning] } : null;
       }
       const rows = params.toRows(source);
       if (rows.length === 0) {
@@ -448,7 +436,10 @@ export function defineLegacyJsonStateMigration<TSource>(params: {
       const changes: string[] = [];
       const warnings: string[] = [];
       const filePath = params.resolvePath(stateDir);
-      const source = await readSource(filePath);
+      const { source, warning } = await readSource(filePath);
+      if (warning) {
+        return { changes, warnings: [warning], warningDisposition: "recoverable" };
+      }
       if (!source) {
         return { changes, warnings };
       }
@@ -479,8 +470,6 @@ export function defineLegacyJsonStateMigration<TSource>(params: {
           imported++;
         }
       }
-      // Successful inserts can evict earlier rows. Verify source and existing keys
-      // before reporting completion or removing the source from future doctor runs.
       const retainedKeys = new Set((await store.entries()).map((entry) => entry.key));
       const expectedKeys = new Set([...existingKeys, ...rows.map((row) => row.key)]);
       const missing = [...expectedKeys].filter((key) => !retainedKeys.has(key)).length;

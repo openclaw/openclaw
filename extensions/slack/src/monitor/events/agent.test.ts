@@ -23,11 +23,11 @@ import {
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSlackListenerWriteClient } from "../../client.js";
 import { appendSlackStream, markSlackStreamsStopped, startSlackStream } from "../../streaming.js";
+import { registerSlackWorkspaceEvents } from "../events.js";
 import * as sessionEventRouting from "../message-handler/prepare-routing.js";
 import { deliverSlackSlashReplies } from "../replies.js";
 import { getSlackSessionRuns, registerSlackSessionRun } from "../session-run-targets.js";
 import { getSlackSlashMocks, resetSlackSlashMocks } from "../slash.test-harness.js";
-import { registerSlackAgentEvents } from "./agent.js";
 import { createSlackSystemEventTestHarness } from "./system-event-test-harness.js";
 
 const { prepareSessionEntryPatch } = vi.hoisted(() => ({
@@ -111,7 +111,7 @@ function createSessionEventHarness(channelType: "im" | "channel" | "mpim" = "im"
   });
   Object.assign(harness.ctx.app, { client });
   setRuntimeConfigSnapshot(harness.ctx.cfg);
-  registerSlackAgentEvents({ ctx: harness.ctx });
+  registerSlackWorkspaceEvents({ ctx: harness.ctx });
   return {
     ...harness,
     storePath,
@@ -152,7 +152,30 @@ function createSessionEventHarness(channelType: "im" | "channel" | "mpim" = "im"
   };
 }
 
-describe("registerSlackAgentEvents", () => {
+function expectSessionOwner(type: string, sessionKey: string, last = false) {
+  const mock =
+    type === "agent_session_stopped" ? slashMocks.dispatchMock : prepareSessionEntryPatch;
+  const expected = expect.objectContaining(
+    type === "agent_session_stopped"
+      ? { ctx: expect.objectContaining({ CommandTargetSessionKey: sessionKey }) }
+      : { sessionKey },
+  );
+  if (last) {
+    expect(mock).toHaveBeenLastCalledWith(expected);
+  } else {
+    expect(mock).toHaveBeenCalledWith(expected);
+  }
+}
+
+function expectNoSessionMutation(harness: ReturnType<typeof createSessionEventHarness>) {
+  expect(slashMocks.dispatchMock).not.toHaveBeenCalled();
+  expect(prepareSessionEntryPatch).not.toHaveBeenCalled();
+  expect(harness.recordSlackSessionTitle).not.toHaveBeenCalled();
+  expect(markSlackStreamsStopped).not.toHaveBeenCalled();
+  expect(harness.setSlackSessionStatus).not.toHaveBeenCalled();
+}
+
+describe("Slack agent lifecycle events", () => {
   beforeEach(() => {
     tempDir = sessionDirs.make();
     vi.clearAllMocks();
@@ -175,7 +198,7 @@ describe("registerSlackAgentEvents", () => {
       if (dropped) {
         harness.ctx.shouldDropMismatchedSlackEvent = () => true;
       }
-      registerSlackAgentEvents({ ctx: harness.ctx, trackEvent });
+      registerSlackWorkspaceEvents({ ctx: harness.ctx, trackEvent });
 
       await harness.getHandler("app_context_changed")?.({
         event: { type: "app_context_changed", user: "U123", context: { entities: [] } },
@@ -314,7 +337,6 @@ describe("registerSlackAgentEvents", () => {
       );
       expect(session.stopped).toBe(false);
       expect(markSlackStreamsStopped).not.toHaveBeenCalled();
-      // A server-side halt must surface to normal fallback delivery, not discard the tail.
       await expect(
         appendSlackStream({ session, text: "Remaining reply", chunks: [] }),
       ).rejects.toBe(appendError);
@@ -336,30 +358,9 @@ describe("registerSlackAgentEvents", () => {
         ok: true,
         messages: [{ metadata: { event_type: "assistant_thread_context", event_payload: {} } }],
       });
-      await harness.getHandler(type)?.({
-        event: {
-          type,
-          channel: "D123",
-          thread_ts: "1712345678.000001",
-          user: "U123",
-          event_ts: "1712345679.000001",
-          title: "Assistant session",
-          streaming_message_ts: [],
-        },
-        body: {},
-      });
+      await harness.emit(type, { title: "Assistant session" });
       const sessionKey = "agent:main:main:thread:1712345678.000001";
-      if (type === "agent_session_stopped") {
-        expect(slashMocks.dispatchMock).toHaveBeenCalledWith(
-          expect.objectContaining({
-            ctx: expect.objectContaining({ CommandTargetSessionKey: sessionKey }),
-          }),
-        );
-      } else {
-        expect(prepareSessionEntryPatch).toHaveBeenCalledWith(
-          expect.objectContaining({ sessionKey }),
-        );
-      }
+      expectSessionOwner(type, sessionKey);
     },
   );
 
@@ -402,17 +403,7 @@ describe("registerSlackAgentEvents", () => {
           });
         }
         await harness.getHandler(type)?.({ event, body: {} });
-        if (type === "agent_session_stopped") {
-          expect(slashMocks.dispatchMock).toHaveBeenLastCalledWith(
-            expect.objectContaining({
-              ctx: expect.objectContaining({ CommandTargetSessionKey: sessionKey }),
-            }),
-          );
-        } else {
-          expect(prepareSessionEntryPatch).toHaveBeenLastCalledWith(
-            expect.objectContaining({ sessionKey }),
-          );
-        }
+        expectSessionOwner(type, sessionKey, true);
       }
       expect(harness.ctx.runtime.error).not.toHaveBeenCalled();
     },
@@ -429,7 +420,6 @@ describe("registerSlackAgentEvents", () => {
       await harness.recordSession({ sessionKey: "agent:main:main", peerId: "U123" });
       harness.ctx.isSlackAgentView = async () => !assistant;
       if (assistant) {
-        // Slack excludes a message equal to oldest unless the request is inclusive.
         harness.readThread.mockImplementation(async ({ oldest, inclusive }) => ({
           ok: true,
           messages:
@@ -444,11 +434,7 @@ describe("registerSlackAgentEvents", () => {
         }));
       }
       await harness.emit(type, { title: "Assistant title must not rename the ordinary DM" });
-      expect(slashMocks.dispatchMock).not.toHaveBeenCalled();
-      expect(prepareSessionEntryPatch).not.toHaveBeenCalled();
-      expect(harness.recordSlackSessionTitle).not.toHaveBeenCalled();
-      expect(markSlackStreamsStopped).not.toHaveBeenCalled();
-      expect(harness.setSlackSessionStatus).not.toHaveBeenCalled();
+      expectNoSessionMutation(harness);
       if (type === "agent_session_stopped") {
         expect(harness.postEphemeral).toHaveBeenCalledWith(
           expect.objectContaining({ text: "Sorry, something went wrong handling that command." }),
@@ -469,7 +455,6 @@ describe("registerSlackAgentEvents", () => {
     await harness.recordSession({ sessionKey, peerId: "G123", threadId: threadTs, updatedAt });
     let hostQueries: string[] | undefined;
     prepareSessionEntryPatch.mockImplementationOnce(async (params) => {
-      // Routing captured its real source; only the competing row changes before the writer.
       await harness.recordSession({
         sessionKey: competitor,
         peerId: "G123",
@@ -782,7 +767,10 @@ describe("registerSlackAgentEvents", () => {
       expect(harness.postMessage).not.toHaveBeenCalled();
       const index = keys.indexOf(params.ctx.CommandTargetSessionKey);
       expect(index).toBeGreaterThanOrEqual(0);
+      const current = params.replyOptions.isCommandTargetCurrent;
+      current.onTargetStopped?.();
       releases[index]?.();
+      current.sessionSource();
       await params.dispatcherOptions.deliver({ text: "Stopped." }, { kind: "final" });
       return { counts: { final: 1, tool: 0, block: 0 } };
     });
@@ -818,17 +806,7 @@ describe("registerSlackAgentEvents", () => {
         client: harness.ctx.app.client,
       });
       const sessionKey = "agent:main:main:account:default:team:t_other";
-      if (type === "agent_session_stopped") {
-        expect(slashMocks.dispatchMock).toHaveBeenCalledWith(
-          expect.objectContaining({
-            ctx: expect.objectContaining({ CommandTargetSessionKey: sessionKey }),
-          }),
-        );
-      } else {
-        expect(prepareSessionEntryPatch).toHaveBeenCalledWith(
-          expect.objectContaining({ sessionKey }),
-        );
-      }
+      expectSessionOwner(type, sessionKey);
     },
   );
 
@@ -840,11 +818,7 @@ describe("registerSlackAgentEvents", () => {
 
       await harness.getHandler(type)?.({ event: { type }, body: {} });
 
-      expect(slashMocks.dispatchMock).not.toHaveBeenCalled();
-      expect(markSlackStreamsStopped).not.toHaveBeenCalled();
-      expect(prepareSessionEntryPatch).not.toHaveBeenCalled();
-      expect(harness.recordSlackSessionTitle).not.toHaveBeenCalled();
-      expect(harness.setSlackSessionStatus).not.toHaveBeenCalled();
+      expectNoSessionMutation(harness);
     },
   );
 });

@@ -1,7 +1,6 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-// Onboard auth tests cover provider auth setup, credential persistence, and auth-profile state.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -9,9 +8,13 @@ import {
   readAuthProfilesForAgent,
   setupAuthTestEnv,
 } from "../../test/helpers/auth-wizard.js";
-import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
+import {
+  ensureAuthProfileStore,
+  ensureAuthProfileStoreAsync,
+} from "../agents/auth-profiles/store-runtime.js";
 import type { OAuthCredentials } from "../llm/utils/oauth/types.js";
 import {
+  upsertApiKeyProfile,
   upsertApiKeyProfileAsync,
   writeOAuthCredentials,
 } from "../plugins/provider-auth-helpers.js";
@@ -90,7 +93,6 @@ describe("writeOAuthCredentials", () => {
     const discovery = vi.spyOn(fsSync, "readdirSync").mockImplementation((...args) => {
       const entries = readdir(...args);
       if (args[0] === path.join(stateDir, "agents")) {
-        // The shared owner must precede siblings even when the filesystem lists it last.
         entries.sort(
           (left, right) =>
             Number(left.name.toString() === "kid") - Number(right.name.toString() === "kid"),
@@ -177,6 +179,30 @@ describe("upsertApiKeyProfile secret refs", () => {
     const parsed = await readEffectiveAuthProfiles(agentDir);
     expectFields(parsed.profiles[profileId], { type: "api_key", ...expected });
   }
+
+  it("persists the deprecated synchronous API-key write before returning", async () => {
+    const env = await setupAuthTestEnv("openclaw-onboard-auth-sync-");
+    lifecycle.track(env);
+    const profileId = upsertApiKeyProfile({
+      provider: "openai",
+      input: "synthetic-sync-key",
+      agentDir: env.agentDir,
+      profileId: "openai:sync",
+      metadata: { label: "sync" },
+    });
+    expect(profileId).toBe("openai:sync");
+    expectFields(
+      ensureAuthProfileStore(env.agentDir, { readOnly: true, syncExternalCli: false }).profiles[
+        profileId
+      ],
+      {
+        type: "api_key",
+        provider: "openai",
+        key: "synthetic-sync-key",
+        metadata: { label: "sync" },
+      },
+    );
+  });
 
   it("handles plaintext, ref mode, and inline env-ref provider keys", async () => {
     const env = await setupAuthTestEnv("openclaw-onboard-auth-credentials-");

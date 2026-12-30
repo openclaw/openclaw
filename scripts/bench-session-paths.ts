@@ -1,20 +1,18 @@
-// Run: pnpm test:sessions:paths:bench
 import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { normalizeAgentId } from "../src/routing/session-key.js";
 import { resolveOpenClawAgentSqlitePath } from "../src/state/openclaw-agent-db.paths.js";
-import { resolveOpenClawStateSqliteDir } from "../src/state/openclaw-state-db.paths.js";
+import { resolveOpenClawStateSqlitePath } from "../src/state/openclaw-state-db.paths.js";
 
 type Options = Parameters<typeof resolveOpenClawAgentSqlitePath>[0];
 
-// Pre-cache implementation, kept here to compare identical work in one process.
 function baseline(options: Options): string {
   const agentId = normalizeAgentId(options.agentId);
   return path.resolve(
     options.path ??
       path.join(
-        path.dirname(resolveOpenClawStateSqliteDir(options.env ?? process.env)),
+        path.dirname(path.dirname(resolveOpenClawStateSqlitePath(options.env ?? process.env))),
         "agents",
         agentId,
         "agent",
@@ -48,7 +46,6 @@ for (const agents of [1, 8, 512]) {
   const before: number[] = [];
   const after: number[] = [];
   for (let sample = 0; sample < 7; sample++) {
-    // Alternate order so thermal/load drift does not always favor one side.
     if (sample % 2 === 0) {
       before.push(measure(baseline, rows));
       after.push(measure(resolveOpenClawAgentSqlitePath, rows));

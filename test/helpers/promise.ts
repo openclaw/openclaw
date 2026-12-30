@@ -2,7 +2,12 @@ import type { StoreWriterQueue } from "../../src/shared/store-writer-queue.js";
 
 export { createDeferredCore as createDeferred } from "../../src/shared/deferred.js";
 
-/** Waits for active drains to settle while rejecting still-pending test writes. */
+export function nextEventLoopTurn(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
 export async function drainStoreWriterQueuesForTest(
   queues: Map<string, StoreWriterQueue>,
   message: string,
@@ -26,12 +31,6 @@ export async function drainStoreWriterQueuesForTest(
   }
 }
 
-/**
- * Resolves with `gate` unless the operation expected to reach it settles first, which
- * fails with `message` (an early rejection keeps its own error). There is deliberately no
- * timer: a gate that is never reached fails at the Vitest test timeout, so healthy work
- * slowed by a loaded runner cannot lose a race against a wall-clock deadline.
- */
 export function awaitGateBeforeSettlement<T>(
   gate: PromiseLike<T>,
   operation: PromiseLike<unknown>,
@@ -45,11 +44,6 @@ export function awaitGateBeforeSettlement<T>(
   ]);
 }
 
-/**
- * Settles with `work`, or rejects with the abort reason once Vitest aborts the test context
- * `signal` (timeout or cancellation). Vitest does not unwind a suspended test body when it
- * times out, so awaits guarded by `finally` cleanup use this to let that cleanup still run.
- */
 export function withinTest<T>(work: PromiseLike<T>, signal: AbortSignal): Promise<Awaited<T>> {
   let onAbort = (): void => {};
   const aborted = new Promise<never>((_resolve, reject) => {

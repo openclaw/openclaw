@@ -1,11 +1,13 @@
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import path from "node:path";
-import { getEnvironmentData, setEnvironmentData, Worker } from "node:worker_threads";
+import { getEnvironmentData, setEnvironmentData, type Worker } from "node:worker_threads";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { quarantineAgentDeletionJournal } from "../commands/doctor-agent-deletion-journal-quarantine.js";
+import { backupDoctorPostgresMigration } from "../commands/doctor-postgres-migration.js";
 import { prepareDoctorDatabaseMigrations } from "../commands/doctor-schema-migrations.js";
 import {
   commitDaemonRuntimePin,
@@ -16,55 +18,65 @@ import {
 } from "../daemon/runtime-pin-state.js";
 import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { createWorkerEnvironmentStore } from "../gateway/worker-environments/store.js";
+import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
-import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import {
+  conformanceWorkerResult,
+  createConformanceWorker,
+} from "../infra/database-engine/conformance.test-support.js";
 import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
-import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import {
+  postgresIndexOrderingMigration,
+  withLegacyPostgresIndexOrdering,
+} from "../infra/database-engine/postgres-index-ordering.js";
+import {
+  generateStoredDeviceIdentity,
+  storedDeviceIdentityToRow,
+} from "../infra/device-identity-material.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import {
-  resolveRuntimeWorkerThreadExecArgv,
-  resolveRuntimeWorkerUrl,
-} from "../infra/runtime-worker-url.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   captureSqliteDatabaseAdmissions,
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
+import * as readOnlyWorker from "../infra/sqlite-readonly-worker.js";
 import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { migrateDaemonRuntimePins } from "../infra/state-migrations.daemon-runtime-pins.js";
+import { createUpdateDoctorDatabaseWriteCapture } from "../infra/update-doctor-result.js";
 import { createUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
-import { readActiveOpenClawAgentDatabaseLeasesReadOnly } from "./openclaw-agent-db-lease.js";
+import { stateNativeProcessEntrypoints } from "./native-process-runtime.test-support.js";
 import { repairOpenClawAgentDatabasePaths } from "./openclaw-agent-db-path-repair.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
-import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
+import { stateEngineSchema } from "./openclaw-state-db-engine.js";
 import {
   executeExistingOpenClawStateRead,
-  withArtifactPreservingStateReads,
   withExistingOpenClawStateDatabaseReadOnly,
   withOpenClawStateDatabaseReadSnapshot,
 } from "./openclaw-state-db-readonly.js";
 import {
-  ensureAgentDatabaseLeaseSchema,
   ensureGitHubPublicationSchema,
   ensurePersonalGitHubPublicationSchema,
   ensureRepositoryGitHubPublicationSchema,
   ensureAgentDeletionJournalPhaseSchema,
 } from "./openclaw-state-db-schema-additive.js";
 import { withLegacyPublicationDraft } from "./openclaw-state-db-schema-v28-publication.js";
+import { TEMPLATE_STATE_TABLE_RENAMES } from "./openclaw-state-db-schema-v36-template-names.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   closeOpenClawStateDatabaseByPathAsync,
-  detectOpenClawStateDatabaseSchemaMigrations,
   openOpenClawStateDatabase,
-  prepareOpenClawStateDatabaseSchema,
   repairOpenClawStateDatabaseIndexesForDoctor,
-  repairOpenClawStateDatabaseReadabilityForDoctor,
   runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
+import {
+  cleanupPostgresStateFixture,
+  installPostgresStateFixture,
+  readPostgresStateFixtureArtifacts as readStateArtifacts,
+} from "./openclaw-state-db.postgres-fixture.test-support.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "./openclaw-state-worker-store.js";
 import { statePostgresRuntime } from "./postgres-schema.generated/runtime.js";
@@ -74,6 +86,13 @@ const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.
 const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type Result = { namespace: string; admissionId: string; catalogReads: number; threadId: number };
+const legacyIndexOrderingSql = withLegacyPostgresIndexOrdering(
+  postgresIndexOrderingMigration(
+    [statePostgresRuntime.eagerSql, ...statePostgresRuntime.fragments.map(({ sql }) => sql)].join(
+      "\n",
+    ),
+  ),
+);
 const legacyWriteIndexesSql = `
   DROP INDEX idx_state_leases_owner;
   ${statePostgresRuntime.preWriteIndexesV27Sql.state_leases}
@@ -81,8 +100,6 @@ const legacyWriteIndexesSql = `
   ${statePostgresRuntime.preWriteIndexesV27Sql.acp_replay_events}
 `;
 
-// Dropping a column leaves an attnum hole; rebuild only these empty fixture tables
-// so the predecessor and migrated catalogs retain their real column positions.
 async function restorePublicationSchemaV27(client: pg.Client) {
   for (const table of [
     "github_publication_requests",
@@ -100,6 +117,74 @@ async function restorePublicationSchemaV27(client: pg.Client) {
     await client.query(`DROP TABLE ${table}; ${withLegacyPublicationDraft(fragment.sql)}`);
   }
 }
+async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion: number) {
+  const source = expectDefined(
+    stateEngineSchema.postgresMigrations?.find((step) => step.version === previousVersion + 1)
+      ?.fromSchema,
+    "Registered historical shared-state schema",
+  );
+  const eager = expectDefined(source.postgres, "Historical PostgreSQL DDL");
+  for (const name of ["idx_state_leases_expiry", "idx_meeting_transcript_sessions_id"]) {
+    const index = expectDefined(
+      eager.match(new RegExp('CREATE INDEX "' + name + '" [^;]+;', "u"))?.[0],
+      name,
+    );
+    await client.query(index);
+  }
+  for (const table of [
+    "operator_approvals",
+    "worker_environments",
+    "worker_workspace_pending_results",
+    "worker_session_placements",
+    "workspace_setup_state",
+  ]) {
+    expect((await client.query(`SELECT count(*)::int AS n FROM "${table}"`)).rows).toEqual([
+      { n: 0 },
+    ]);
+    const declaration = expectDefined(
+      eager.match(new RegExp(`CREATE TABLE "${table}" \\([\\s\\S]*?\\n\\);`))?.[0],
+      `Historical declaration for ${table}`,
+    );
+    const references = await client.query<{ source: string; definition: string }>(
+      `SELECT conrelid::regclass::text AS source, pg_get_constraintdef(oid) AS definition
+       FROM pg_constraint WHERE contype = 'f' AND confrelid = $1::regclass`,
+      [table],
+    );
+    const dependents = eager.match(
+      new RegExp(
+        `CREATE (?:UNIQUE )?INDEX [^;]+ ON "${table}"[^;]*;|ALTER TABLE "${table}" ADD FOREIGN KEY[^;]*;`,
+        "gu",
+      ),
+    );
+    await client.query(
+      `DROP TABLE "${table}" CASCADE; ${declaration} ${dependents?.join("\n") ?? ""}
+       ${references.rows.map((ref) => `ALTER TABLE ${ref.source} ADD ${ref.definition};`).join("\n")}`,
+    );
+  }
+  for (const [previous, current] of TEMPLATE_STATE_TABLE_RENAMES) {
+    const declaration = expectDefined(
+      eager.match(new RegExp(`CREATE TABLE "${previous}" \\([\\s\\S]*?\\n\\);`))?.[0],
+      `Historical declaration for ${previous}`,
+    );
+    expect((await client.query(`SELECT count(*)::int AS n FROM "${current}"`)).rows).toEqual([
+      { n: 0 },
+    ]);
+    await client.query(`DROP TABLE "${current}"; ${declaration}`);
+  }
+  const present = await client.query(
+    "SELECT to_regclass('agent_provenance') IS NOT NULL AS present",
+  );
+  if (present.rows[0].present) {
+    const fragment = expectDefined(
+      source.postgresFragments?.find((item) => item.tables.includes("agent_provenance")),
+      "Historical optional provenance DDL",
+    );
+    expect((await client.query("SELECT count(*)::int AS n FROM agent_provenance")).rows).toEqual([
+      { n: 0 },
+    ]);
+    await client.query(`DROP TABLE agent_provenance; ${fragment.sql}`);
+  }
+}
 const legacyPublicationInsert = `INSERT INTO github_publication_requests
   (request_id, idempotency_key, request_digest, session_id, session_key, agent_id,
     worktree_id, repository_fingerprint, identity_source, identity_account_id,
@@ -111,18 +196,16 @@ const legacyPublicationInsert = `INSERT INTO github_publication_requests
 
 describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
   it.each(["shared-state", "update-bookkeeping"] as const)(
-    "reopens its worker after backend loss without replaying the failed write (%s)",
+    "reconnects its idle retained backend before the first resumed write (%s)",
     async (writer) => {
       const directory = tempDirs.make("state-worker-reconnect-postgres-");
       const pathname = path.join(directory, "state.sqlite");
       const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
-      const applicationName = path.basename(directory);
+      const label = path.basename(directory);
+      const applicationName = `${label}:state:${process.pid}`;
       const workerConnection = new URL(connection!);
-      workerConnection.searchParams.set("application_name", applicationName);
-      installDatabaseEngineSelection({
-        effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
-        postgres: { connection: workerConnection.href, schemaPrefix: "state_worker_reconnect" },
-      });
+      workerConnection.searchParams.set("application_name", label);
+      installPostgresStateFixture(workerConnection.href, "state_worker_reconnect");
       const client = new pg.Client({ connectionString: connection });
       await client.connect();
       let namespace: string | undefined;
@@ -153,13 +236,16 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         await closeOpenClawStateDatabaseAsync();
         let prior: Awaited<ReturnType<typeof backends>> = [];
         if (writer === "update-bookkeeping") {
+          await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(options), {
+            type: "machineState.write",
+            input: { key: "reconnect.primary", value: "retained" },
+          });
           const created = await createUpdateRunAsync({ runId, trigger: "cli" }, options);
           expect(created.runId).toBe(runId);
           prior = await backends();
         }
         await write("before");
         const active = await backends();
-        // The updater can reuse an idle backend left by run creation.
         const victims = active.filter(
           (row) =>
             !prior.some(
@@ -171,7 +257,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         );
         expect(victims).toHaveLength(1);
         const primary = active.filter((row) => row.pid !== victims[0]!.pid);
-        // The updater uses a separate retained writer; leave the primary healthy and unqueried.
         if (writer === "update-bookkeeping") {
           expect(primary.length).toBeGreaterThan(0);
           expect(primary.every((row) => row.state === "idle")).toBe(true);
@@ -184,7 +269,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         expect(
           (await backends()).filter((row) => primary.some((kept) => kept.pid === row.pid)),
         ).toEqual(primary);
-        await expect(write("interrupted")).rejects.toSatisfy(hasSqliteWorkerOutcomeUnknown);
+        await write("resumed");
         const read = async () => {
           if (writer === "shared-state") {
             const result = await client.query(
@@ -202,23 +287,156 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
           );
           return steps.find((step) => step.step === "reconnect.fixture")?.detail;
         };
-        expect(await read()).toBe("before");
+        expect(await read()).toBe("resumed");
         await write("recovered");
         expect(await read()).toBe("recovered");
       } finally {
         await closeOpenClawStateDatabaseAsync();
-        retireSqliteDatabaseAdmissionForPath(pathname);
-        resetDatabaseEngineSelectionForTest();
-        try {
-          if (namespace) {
-            await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
-          }
-        } finally {
-          await client.end();
-        }
+        await cleanupPostgresStateFixture(client, pathname, namespace);
       }
     },
   );
+
+  it("keeps a guest hold across worker store reopen and settles its receipt once", async () => {
+    const directory = tempDirs.make("guest-ticket-postgres-");
+    const pathname = path.join(directory, "state.sqlite");
+    const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
+    const client = new pg.Client({ connectionString: connection });
+    await client.connect();
+    installPostgresStateFixture(connection!, "guest_ticket");
+    let namespace: string | undefined;
+    let store: Awaited<ReturnType<typeof createWorkerEnvironmentStore>> | undefined;
+    try {
+      const database = withEngineStoreAdmission(() => openOpenClawStateDatabase(options));
+      namespace = expectDefined(
+        getPostgresPhysicalFacts(database.db),
+        "PostgreSQL fixture",
+      ).namespace;
+      let nowMs = 1_000;
+      const openStore = () => createWorkerEnvironmentStore({ database, now: () => nowMs });
+      store = await openStore();
+      const job = {
+        operationId: "1000:held",
+        principalId: "guest",
+        chatDigest: "a".repeat(64),
+        intentDigest: "b".repeat(64),
+      };
+      const limits = { slots: 1, queueSeconds: 60, leaseSeconds: 30, dailySeconds: 30 };
+      const admit = () => {};
+      const ticketTable = async () =>
+        (
+          await client.query("SELECT to_regclass($1) AS name", [
+            namespace + ".worker_guest_tickets",
+          ])
+        ).rows[0].name;
+      expect(await ticketTable()).toBeNull();
+      expect(await store.readGuestTicket(job)).toBeUndefined();
+      expect(await ticketTable()).toBeNull();
+      await store.guestTicket({ kind: "submit", job, queueSeconds: limits.queueSeconds }, admit);
+      await store.guestTicket({ kind: "grant", operationId: job.operationId, limits }, admit);
+      await store.close();
+      store = await openStore();
+      expect((await store.sweepGuestTickets(undefined, admit)).active).toMatchObject([
+        { operationId: job.operationId, heldSeconds: 30, outcome: null },
+      ]);
+      const stop = { kind: "cancel", job } as const;
+      const [requested] = await store.guestTicket(stop, admit);
+      expect(requested).toMatchObject({
+        changed: true,
+        stopRequested: true,
+        heldSeconds: 30,
+        outcome: null,
+      });
+      const [replayed] = await store.guestTicket(stop, admit);
+      expect(replayed).not.toHaveProperty("changed");
+      expect(replayed).toMatchObject({ stopRequested: true, heldSeconds: 30, outcome: null });
+      const receipt = {
+        operationId: job.operationId,
+        receiptId: "done",
+        outcome: "destroyed",
+        chargedSeconds: 12,
+      } as const;
+      const [settled] = await store.guestTicket({ kind: "settle", receipt }, admit);
+      expect(settled).toMatchObject({ changed: true, heldSeconds: 0, chargedSeconds: 12 });
+      const [settledReplay] = await store.guestTicket({ kind: "settle", receipt }, admit);
+      expect(settledReplay).not.toHaveProperty("changed");
+      expect(
+        (
+          await client.query(
+            `SELECT operation_id, held_seconds::int, charged_seconds::int, receipt_id FROM "${namespace}".worker_guest_tickets`,
+          )
+        ).rows,
+      ).toEqual([
+        { operation_id: job.operationId, held_seconds: 0, charged_seconds: 12, receipt_id: "done" },
+      ]);
+      const waiting = Array.from({ length: 130 }, (_, index) => ({
+        ...job,
+        operationId: "1000:wait-" + index,
+        principalId: "waiter-" + index,
+      }));
+      for (const waiter of waiting) {
+        await store.guestTicket({ kind: "submit", job: waiter, queueSeconds: 60 }, admit);
+      }
+      const first = await store.sweepGuestTickets(undefined, admit);
+      const second = await store.sweepGuestTickets(first.nextBefore, admit);
+      expect(first.nextBefore).toBeDefined();
+      expect(second.nextBefore).toBeUndefined();
+      const ids = (tickets: readonly { operationId: string }[]) =>
+        tickets.map((t) => t.operationId);
+      expect(ids(first.head)).toEqual(ids(waiting.slice(0, 64)));
+      expect(ids(await store.guestTicket({ kind: "head" }, admit))).toEqual(ids(first.head));
+      expect(ids(second.head)).toEqual(ids(first.head));
+      expect(ids([...first.backlog, ...second.backlog])).toEqual(
+        ids(waiting.slice(64).toReversed()),
+      );
+      nowMs = 60_000;
+      const follower = { ...job, operationId: "60000:later", principalId: "later" };
+      const submit = (request: typeof job) =>
+        store!.guestTicket({ kind: "submit", job: request, queueSeconds: 60 }, admit);
+      await submit(follower);
+      nowMs = 61_000;
+      const storedRows = async () =>
+        (
+          await client.query(
+            `SELECT xmin::text, * FROM "${namespace}".worker_guest_tickets ORDER BY sequence`,
+          )
+        ).rows;
+      const beforeStatus = await storedRows();
+      expect(await store.readGuestTicket(waiting[0]!)).toMatchObject({
+        outcome: null,
+        heldSeconds: 0,
+      });
+      expect(await store.readGuestTicket({ ...job, principalId: "other" })).toBeUndefined();
+      expect(await storedRows()).toEqual(beforeStatus);
+      const [replay] = await submit(follower);
+      expect(replay).toMatchObject({ outcome: null, grantedAtMs: null });
+      expect(replay).not.toHaveProperty("changed");
+      await expect(submit({ ...follower, operationId: "61000:other" })).rejects.toThrow(
+        /outstanding/,
+      );
+      const expiredCount = async () =>
+        (
+          await client.query(
+            `SELECT count(*)::int AS n FROM "${namespace}".worker_guest_tickets WHERE outcome = 'expired'`,
+          )
+        ).rows[0].n;
+      expect(await expiredCount()).toBe(0);
+      const [expired] = await submit(waiting[0]!);
+      expect(expired).toMatchObject({ outcome: "expired", changed: true, chargedSeconds: 0 });
+      expect((await submit(waiting[0]!))[0]).not.toHaveProperty("changed");
+      const [replacement] = await submit({ ...waiting[1]!, operationId: "61000:replacement" });
+      expect(replacement).toMatchObject({ outcome: null, changed: true });
+      expect((await submit(waiting[1]!))[0]).toMatchObject({
+        outcome: "expired",
+        chargedSeconds: 0,
+      });
+      expect(await expiredCount()).toBe(2);
+    } finally {
+      await store?.close();
+      await closeOpenClawStateDatabaseAsync();
+      await cleanupPostgresStateFixture(client, pathname, namespace);
+    }
+  });
 
   it("prunes worker history with bounded UTF-8 ordering and placement protection", async () => {
     const directory = tempDirs.make("state-worker-retention-postgres-");
@@ -226,10 +444,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
     const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
     const client = new pg.Client({ connectionString: connection });
     await client.connect();
-    installDatabaseEngineSelection({
-      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
-      postgres: { connection: connection!, schemaPrefix: "state_worker_retention" },
-    });
+    installPostgresStateFixture(connection!, "state_worker_retention");
     let namespace: string | undefined;
     const referencedId = "worker-000-reference";
     const laterId = "worker-\u{10000}";
@@ -275,15 +490,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       ).toEqual([{ environment_id: referencedId }]);
     } finally {
       await closeOpenClawStateDatabaseAsync();
-      retireSqliteDatabaseAdmissionForPath(pathname);
-      resetDatabaseEngineSelectionForTest();
-      try {
-        if (namespace) {
-          await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
-        }
-      } finally {
-        await client.end();
-      }
+      await cleanupPostgresStateFixture(client, pathname, namespace);
     }
   });
 
@@ -292,10 +499,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
     const env = { ...process.env, OPENCLAW_STATE_DIR: directory };
     const pathname = resolveOpenClawStateSqlitePath(env);
     const options = { path: pathname, env };
-    installDatabaseEngineSelection({
-      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
-      postgres: { connection: connection!, schemaPrefix: "state_composite_snapshot" },
-    });
+    installPostgresStateFixture(connection!, "state_composite_snapshot");
     const writer = new pg.Client({ connectionString: connection });
     await writer.connect();
     let namespace: string | undefined;
@@ -316,16 +520,10 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
             "before",
             1,
           );
-          return getPostgresPhysicalFacts(db)?.namespace;
+          return expectDefined(getPostgresPhysicalFacts(db), "PostgreSQL fixture").namespace;
         }, options),
       );
-      expect(namespace).toBeDefined();
-      const anchor = fs.readFileSync(pathname);
-      const credentialPath = path.join(directory, "client", "credentials.sqlite");
-      expect(fs.readdirSync(directory).toSorted()).toEqual(["client", "state"]);
-      expect(fs.readdirSync(path.dirname(pathname)).toSorted()).toEqual(["openclaw.sqlite"]);
-      expect(fs.readdirSync(path.dirname(credentialPath))).toEqual(["credentials.sqlite"]);
-      const credentialBytes = fs.readFileSync(credentialPath);
+      const artifacts = readStateArtifacts(directory, pathname);
       await withOpenClawStateDatabaseReadSnapshot(async () => {
         expect(await read()).toBe("before");
         await writer.query(
@@ -350,22 +548,10 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         expect(await read(true)).toBe("after");
       }, options);
       expect(await read()).toBe("after");
-      expect(fs.readFileSync(pathname)).toEqual(anchor);
-      expect(fs.readFileSync(credentialPath)).toEqual(credentialBytes);
-      expect(fs.readdirSync(directory).toSorted()).toEqual(["client", "state"]);
-      expect(fs.readdirSync(path.dirname(pathname)).toSorted()).toEqual(["openclaw.sqlite"]);
-      expect(fs.readdirSync(path.dirname(credentialPath))).toEqual(["credentials.sqlite"]);
+      expect(readStateArtifacts(directory, pathname)).toEqual(artifacts);
     } finally {
       await closeOpenClawStateDatabaseAsync();
-      retireSqliteDatabaseAdmissionForPath(pathname);
-      resetDatabaseEngineSelectionForTest();
-      try {
-        if (namespace) {
-          await writer.query(`DROP SCHEMA "${namespace}" CASCADE`);
-        }
-      } finally {
-        await writer.end();
-      }
+      await cleanupPostgresStateFixture(writer, pathname, namespace);
     }
   });
 
@@ -373,10 +559,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
     const directory = tempDirs.make("state-anchor-reader-postgres-");
     const pathname = path.join(directory, "state.sqlite");
     const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
-    installDatabaseEngineSelection({
-      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
-      postgres: { connection: connection!, schemaPrefix: "state_anchor_reader" },
-    });
+    installPostgresStateFixture(connection!, "state_anchor_reader");
     const client = new pg.Client({ connectionString: connection });
     await client.connect();
     let namespace: string | undefined;
@@ -401,15 +584,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       }
     } finally {
       await closeOpenClawStateDatabaseByPathAsync(pathname);
-      retireSqliteDatabaseAdmissionForPath(pathname);
-      resetDatabaseEngineSelectionForTest();
-      try {
-        if (namespace) {
-          await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
-        }
-      } finally {
-        await client.end();
-      }
+      await cleanupPostgresStateFixture(client, pathname, namespace);
     }
   });
 
@@ -422,10 +597,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
     const sentinel = path.join(directory, "(multiple).sqlite");
     const client = new pg.Client({ connectionString: connection });
     await client.connect();
-    installDatabaseEngineSelection({
-      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
-      postgres: { connection: connection!, schemaPrefix: "state_doctor_conformance" },
-    });
+    installPostgresStateFixture(connection!, "state_doctor_conformance");
     let namespace: string | undefined;
     const inspectJournal = () => {
       let inspection: ReturnType<typeof quarantineAgentDeletionJournal> | undefined;
@@ -486,113 +658,19 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       expect(fs.existsSync(path.join(directory, "agents"))).toBe(false);
     } finally {
       await closeOpenClawStateDatabaseAsync();
-      retireSqliteDatabaseAdmissionForPath(pathname);
-      resetDatabaseEngineSelectionForTest();
-      try {
-        if (namespace) {
-          await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
-        }
-      } finally {
-        await client.end();
-      }
+      await cleanupPostgresStateFixture(client, pathname, namespace);
     }
   });
 
-  it("reads warm and cold discovery state without copying or changing the PostgreSQL anchor", async () => {
-    const directory = tempDirs.make("state-discovery-postgres-");
-    const env = { ...process.env, OPENCLAW_STATE_DIR: directory };
-    const pathname = resolveOpenClawStateSqlitePath(env);
-    const options = { path: pathname, env };
-    const client = new pg.Client({ connectionString: connection });
-    await client.connect();
-    installDatabaseEngineSelection({
-      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
-      postgres: { connection: connection!, schemaPrefix: "state_discovery_conformance" },
-    });
-    let namespace: string | undefined;
-    const stateKey = "discovery.fixture";
-    const valueJson = JSON.stringify({ source: "PostgreSQL" });
-    try {
-      namespace = withEngineStoreAdmission(() =>
-        runOpenClawStateWriteTransaction(({ db }) => {
-          ensureAgentDatabaseLeaseSchema(db);
-          db.prepare(
-            "INSERT INTO agent_database_leases (lease_id, agent_id, path, owner_pid, owner_start_time, opened_at) VALUES (?, ?, ?, ?, NULL, ?)",
-          ).run("diagnostic-lease", "main", path.join(directory, "agent.sqlite"), process.pid, 1);
-          db.prepare(
-            "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
-          ).run(stateKey, valueJson, 1);
-          return getPostgresPhysicalFacts(db)?.namespace;
-        }, options),
-      );
-      expect(namespace).toBeDefined();
-      const anchorBytes = fs.readFileSync(pathname);
-      const credentialPath = path.join(directory, "client", "credentials.sqlite");
-      expect(fs.readdirSync(directory).toSorted()).toEqual(["client", "state"]);
-      expect(fs.readdirSync(path.dirname(pathname)).toSorted()).toEqual(["openclaw.sqlite"]);
-      expect(fs.readdirSync(path.dirname(credentialPath))).toEqual(["credentials.sqlite"]);
-      const credentialBytes = fs.readFileSync(credentialPath);
-      let prepared: Promise<{ changes: string[]; warnings: string[] }> | undefined;
-      withEngineStoreAdmission(() => {
-        prepared = prepareOpenClawStateDatabaseSchema(options, "doctor-preparation");
-        expect(repairOpenClawStateDatabaseIndexesForDoctor(options)).toEqual({
-          changes: [],
-          warnings: [],
-        });
-        expect(repairOpenClawStateDatabaseReadabilityForDoctor(options)).toEqual({
-          changes: [],
-          warnings: [],
-        });
-      });
-      expect(await prepared).toEqual({ changes: [], warnings: [] });
-      for (const source of ["warm", "cold"]) {
-        if (source === "cold") {
-          await closeOpenClawStateDatabaseAsync();
-        }
-        withEngineStoreAdmission(() => {
-          expect(detectOpenClawStateDatabaseSchemaMigrations(options)).toEqual([]);
-          expect(
-            readActiveOpenClawAgentDatabaseLeasesReadOnly(
-              options,
-              openDoctorStateSchemaReadAdmission,
-            ).map((row) => row.lease_id),
-          ).toEqual(["diagnostic-lease"]);
-        });
-        const reply = await withArtifactPreservingStateReads(() =>
-          withOpenClawStateDatabaseReadSnapshot(
-            () =>
-              executeExistingOpenClawStateRead(options, { type: "tui.lastSession.read", stateKey }),
-            options,
-          ),
-        );
-        expect(reply?.row).toEqual({ value_json: valueJson, updated_at_ms: 1 });
-        expect(fs.readFileSync(pathname)).toEqual(anchorBytes);
-        expect(fs.readFileSync(credentialPath)).toEqual(credentialBytes);
-        expect(fs.readdirSync(directory).toSorted()).toEqual(["client", "state"]);
-        expect(fs.readdirSync(path.dirname(pathname)).toSorted()).toEqual(["openclaw.sqlite"]);
-        expect(fs.readdirSync(path.dirname(credentialPath))).toEqual(["credentials.sqlite"]);
-      }
-      using anchor = openNodeSqliteDatabase(pathname, { readOnly: true });
-      expect(
-        anchor.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all(),
-      ).toEqual([{ name: "openclaw_engine_anchor" }]);
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      retireSqliteDatabaseAdmissionForPath(pathname);
-      resetDatabaseEngineSelectionForTest();
-      try {
-        if (namespace) {
-          await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
-        }
-      } finally {
-        await client.end();
-      }
-    }
-  });
-
-  it.each([25, 26, 27, 28])(
-    "migrates version %i while preserving heads, leases, lazy fragments and publication intent",
-    async (previousVersion) => {
+  it.each([
+    { previousVersion: 25, mode: "declared migration" },
+    { previousVersion: 26, mode: "declared migration" },
+    { previousVersion: 27, mode: "declared migration" },
+    { previousVersion: 28, mode: "declared migration" },
+    { previousVersion: 28, mode: "cold Doctor" },
+  ])(
+    "migrates version $previousVersion through $mode while preserving heads, leases, lazy fragments and publication intent",
+    async ({ previousVersion, mode }) => {
       const directory = tempDirs.make("state-layout-postgres-");
       const pathname = path.join(directory, "state", "openclaw.sqlite");
       const env = {
@@ -607,10 +685,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       const options = { path: pathname, env };
       const client = new pg.Client({ connectionString: connection });
       await client.connect();
-      installDatabaseEngineSelection({
-        effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
-        postgres: { connection: connection!, schemaPrefix: "state_layout_conformance" },
-      });
+      installPostgresStateFixture(connection!, "state_layout_conformance");
       let namespace: string | undefined;
       try {
         const facts = withEngineStoreAdmission(() =>
@@ -649,14 +724,15 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         );
         closeOpenClawStateDatabaseForTest();
         retireSqliteDatabaseAdmissionForPath(pathname);
-        // Restore the actual historical catalog before relabeling metadata.
         await client.query(`BEGIN; SET LOCAL search_path TO "${namespace}";`);
+        await restoreEmptyPredecessorTables(client, previousVersion);
         if (previousVersion < 28) {
           await restorePublicationSchemaV27(client);
         }
         await client.query(legacyPublicationInsert);
         await client.query(`
         ${statePostgresRuntime.clientCredentialSource.sql}
+        ${legacyIndexOrderingSql}
         ${previousVersion < 27 ? legacyWriteIndexesSql : ""}
         UPDATE schema_meta SET schema_version = ${previousVersion};
         UPDATE config_machine_state SET value_json = '${previousVersion}'
@@ -667,6 +743,26 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         const retainedPublication = await client.query(
           `SELECT * FROM "${namespace}".github_publication_requests WHERE request_id = 'retained-publication'`,
         );
+        const credential =
+          mode === "cold Doctor"
+            ? storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity(12), 19)
+            : undefined;
+        const credentialPath = path.join(directory, "client", "credentials.sqlite");
+        if (credential) {
+          await client.query(
+            `INSERT INTO "${namespace}".device_identities VALUES ($1,$2,$3,$4,$5,$6)`,
+            [
+              credential.identity_key,
+              credential.device_id,
+              credential.public_key_pem,
+              credential.private_key_pem,
+              credential.created_at_ms,
+              credential.updated_at_ms,
+            ],
+          );
+          fs.renameSync(credentialPath, `${credentialPath}.before-cutover`);
+          expect(fs.existsSync(credentialPath)).toBe(false);
+        }
         const lock = await acquireGatewayLock({
           env,
           allowInTests: true,
@@ -674,9 +770,38 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
           timeoutMs: 0,
         });
         expect(lock).not.toBeNull();
+        const synchronous = vi.spyOn(readOnlyWorker, "runSqliteReadOnlyWorkerSync");
         try {
-          const migration = await lock!.run(() =>
-            prepareDoctorDatabaseMigrations({
+          const migration = await lock!.run(async () => {
+            if (mode === "cold Doctor") {
+              const backup = await backupDoctorPostgresMigration(
+                pathname,
+                { connection: connection!, schemaPrefix: "state_layout_conformance" },
+                { assertAdmission: () => lock!.assertCurrent() },
+              );
+              const capture = expectDefined(
+                createUpdateDoctorDatabaseWriteCapture(
+                  {
+                    [pathname]: expectDefined(backup.generation, "Preserved PostgreSQL generation"),
+                  },
+                  {
+                    env,
+                    signal: new AbortController().signal,
+                    assertCurrent: () => lock!.assertCurrent(),
+                    warn: vi.fn(),
+                  },
+                ),
+                "Cold Doctor migration capture",
+              );
+              await capture.admit();
+              const result = await capture.run(() =>
+                repairOpenClawStateDatabaseIndexesForDoctor(options),
+              );
+              await capture.settle();
+              expect(capture.receipt?.unchanged).toBe(true);
+              return result;
+            }
+            return prepareDoctorDatabaseMigrations({
               env,
               databasePaths: [pathname],
               pendingDatabasePaths: [pathname],
@@ -688,10 +813,25 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
                   supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
                 },
               ],
-            }),
-          );
+            });
+          });
           expect(migration.warnings).toEqual([]);
+          expect(synchronous).not.toHaveBeenCalled();
+          if (credential) {
+            using local = openClientCredentialCustody(env, { migration: true });
+            expect(local?.database.prepare("SELECT * FROM device_identities").all()).toEqual([
+              credential,
+            ]);
+            expect(
+              (
+                await client.query("SELECT to_regclass($1) AS present", [
+                  `${namespace}.device_identities`,
+                ])
+              ).rows,
+            ).toEqual([{ present: null }]);
+          }
         } finally {
+          synchronous.mockRestore();
           await lock!.release();
         }
         withEngineStoreAdmission(() => {
@@ -771,15 +911,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         });
       } finally {
         closeOpenClawStateDatabaseForTest();
-        retireSqliteDatabaseAdmissionForPath(pathname);
-        resetDatabaseEngineSelectionForTest();
-        try {
-          if (namespace) {
-            await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
-          }
-        } finally {
-          await client.end();
-        }
+        await cleanupPostgresStateFixture(client, pathname, namespace);
       }
     },
   );
@@ -800,44 +932,26 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
     const run = async (mode: "bootstrap" | "restart" | "migrate") => {
       const anchor = openNodeSqliteDatabase(pathname);
       admitSqliteSchema(anchor);
-      const url = resolveRuntimeWorkerUrl({
-        currentModuleUrl: import.meta.url,
-        sourceWorkerName: "openclaw-state-db.postgres.test-support",
-        distWorkerPath: "state/openclaw-state-db.postgres.test-support.js",
-      });
+      const url = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.postgresStateDatabase);
       const previous = getEnvironmentData("openclaw.test.state.connection");
       let worker: Worker;
       try {
         setEnvironmentData("openclaw.test.state.connection", connection);
-        worker = new Worker(url, {
-          execArgv: resolveRuntimeWorkerThreadExecArgv(url),
-          workerData: {
+        worker = createConformanceWorker(
+          url,
+          {
             path: pathname,
             env,
             mode,
             admissions: captureSqliteDatabaseAdmissions(undefined, { location: pathname }),
           },
-        });
+          { connection: connection! },
+        );
       } finally {
         setEnvironmentData("openclaw.test.state.connection", previous);
       }
       try {
-        return await new Promise<Result>((resolve, reject) => {
-          let result: Result | { error: string } | undefined;
-          worker.on("message", (message: Result | { error: string }) => {
-            result = message;
-          });
-          worker.once("error", reject);
-          worker.once("exit", (code) => {
-            if (code !== 0 || !result) {
-              reject(new Error(`State worker exited ${code} without a result`));
-            } else if ("error" in result) {
-              reject(new Error(result.error));
-            } else {
-              resolve(result);
-            }
-          });
-        });
+        return await conformanceWorkerResult<Result>(worker, "State");
       } finally {
         await worker.terminate();
         anchor.close();
@@ -853,9 +967,11 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       expect(cold.threadId).not.toBe(0);
       await client.query(`SET search_path = "${namespace}"`);
       await client.query("BEGIN");
+      await restoreEmptyPredecessorTables(client, 24);
       await restorePublicationSchemaV27(client);
       await client.query(`
         ${statePostgresRuntime.clientCredentialSource.sql}
+        ${legacyIndexOrderingSql}
         ${legacyWriteIndexesSql}
         UPDATE openclaw_schema_meta
           SET version = 24, fingerprint = NULL, ddl_hash = NULL, server_major = NULL
@@ -921,10 +1037,7 @@ describe.skipIf(!connection)("PostgreSQL local runtime pins", () => {
   beforeAll(async () => {
     await client.connect();
     env = { ...process.env, OPENCLAW_STATE_DIR: directories.make("pin-postgres-") };
-    installDatabaseEngineSelection({
-      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
-      postgres: { connection: connection!, schemaPrefix: "pin_conformance" },
-    });
+    installPostgresStateFixture(connection!, "pin_conformance");
     namespace = withEngineStoreAdmission(() =>
       runOpenClawStateWriteTransaction(
         ({ db }) => {
@@ -968,7 +1081,6 @@ describe.skipIf(!connection)("PostgreSQL local runtime pins", () => {
     };
     observation.subscribe(observe);
     try {
-      // Prove capture observes the selected shared-state owner before pin operations.
       withEngineStoreAdmission(() =>
         runOpenClawStateWriteTransaction(
           ({ db }) =>
@@ -1005,7 +1117,6 @@ describe.skipIf(!connection)("PostgreSQL local runtime pins", () => {
         const expected = readDaemonRuntimePinForInstall(scope, command, true);
         commitDaemonRuntimePin(scope, { expected, pin }, command);
       });
-      // The native CLI projection deliberately skips config/engine startup.
       resetDatabaseEngineSelectionForTest();
       const status = readDaemonRuntimePin(scope, command);
       expect(status).toMatchObject({ stored: true, pin, definition: expect.any(String) });

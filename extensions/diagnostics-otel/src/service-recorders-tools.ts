@@ -10,15 +10,20 @@ import type {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import { assignOptionalNumberAttrs } from "./service-attributes.js";
+import { assignOptionalNumberAttrs, isOtelIdentityDetailKey } from "./service-attributes.js";
+import type { DiagnosticHandlers } from "./service-events.js";
 import {
   assignOtelToolContentAttributes,
   assignOtelToolIdentityAttributes,
 } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
-import type { TelemetryExporterDiagnosticEvent } from "./service-types.js";
+import { recordDatabaseRequest } from "./service-recorders-operations.js";
+import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 
-export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime) {
+export function createToolAndSystemRecorders(
+  runtime: DiagnosticsRecorderRuntime,
+  dispatchSpans: RpcDispatchSpans,
+) {
   const toolExecutionBaseAttrs = (
     evt: Extract<
       DiagnosticEventPayload,
@@ -40,11 +45,55 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
   const toolTimestampMs = (evt: { sourceTimestampMs?: number; ts: number }) =>
     evt.sourceTimestampMs ?? evt.ts;
 
+  function recordToolExecutionFinished(
+    evt: Extract<
+      DiagnosticEventPayload,
+      { type: "tool.execution.completed" | "tool.execution.error" }
+    >,
+    metadata: DiagnosticEventMetadata,
+    { toolContent }: DiagnosticEventPrivateData,
+  ) {
+    const attrs = toolExecutionBaseAttrs(evt);
+    if (evt.type === "tool.execution.error") {
+      attrs["openclaw.errorCategory"] = normalizeDiagnosticValue(evt.errorCategory, "other");
+    }
+    runtime.toolExecutionDurationHistogram.record(evt.durationMs, attrs);
+    if (!runtime.tracesEnabled) {
+      return;
+    }
+    const spanAttrs: Record<string, string | number | boolean> = {
+      ...attrs,
+      ...runtime.paramsSummaryAttrs(evt.paramsSummary),
+    };
+    runtime.addRunAttrs(spanAttrs, evt);
+    assignOtelToolIdentityAttributes(spanAttrs, evt);
+    if (evt.type === "tool.execution.error" && evt.errorCode) {
+      spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
+    }
+    assignOtelToolContentAttributes(spanAttrs, toolContent, runtime.captureContent);
+    const tracked = runtime.takeTrackedTrustedSpan(evt, metadata);
+    const span =
+      tracked ??
+      runtime.spanWithDuration("openclaw.tool.execution", spanAttrs, evt.durationMs, {
+        parentContext: runtime.activeTrustedParentContext(evt, metadata),
+        endTimeMs: toolTimestampMs(evt),
+      });
+    runtime.setSpanAttrs(span, spanAttrs);
+    if (evt.type === "tool.execution.error") {
+      span.setStatus({
+        code: SpanStatusCode.ERROR,
+        message: redactSensitiveText(evt.errorCategory),
+      });
+    }
+    runtime.completeTrackedLifecycleSpan(
+      tracked && evt.toolSource === "mcp" ? runtime.trustedTraceContext(evt, metadata) : undefined,
+      span,
+      toolTimestampMs(evt),
+    );
+  }
+
   return {
-    recordGcDuration(
-      evt: Extract<DiagnosticEventPayload, { type: "diagnostic.gc" }>,
-      metadata: DiagnosticEventMetadata,
-    ) {
+    "diagnostic.gc"(evt, metadata) {
       if (!metadata.trusted && !isInternalDiagnosticEventMetadata(metadata)) {
         return;
       }
@@ -58,21 +107,14 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         ROOT_CONTEXT,
       );
     },
-    recordGatewayEventLoopSample(
-      evt: Extract<DiagnosticEventPayload, { type: "gateway.event_loop.sample" }>,
-      metadata: DiagnosticEventMetadata,
-    ) {
+    "gateway.event_loop.sample"(evt, metadata) {
       if (!metadata.trusted && !isInternalDiagnosticEventMetadata(metadata)) {
         return;
       }
-      // Process-wide windows must not inherit the reader's trace through an external SDK.
       runtime.gatewayEventLoopDelayMaxHistogram.record(evt.delayMaxMs, undefined, ROOT_CONTEXT);
       runtime.gatewayEventLoopObservedCounter.add(evt.intervalMs, undefined, ROOT_CONTEXT);
     },
-    recordSkillUsed(
-      evt: Extract<DiagnosticEventPayload, { type: "skill.used" }>,
-      metadata: DiagnosticEventMetadata,
-    ) {
+    "skill.used"(evt, metadata) {
       if (!metadata.trusted) {
         return;
       }
@@ -89,7 +131,10 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
       if (!runtime.tracesEnabled) {
         return;
       }
-      const spanAttrs: Record<string, string | number | boolean> = { ...attrs };
+      const spanAttrs: Record<string, string | number | boolean> = {
+        ...attrs,
+        ...(evt.skillFingerprint ? { "openclaw.skill.fingerprint": evt.skillFingerprint } : {}),
+      };
       runtime.addRunAttrs(spanAttrs, evt);
       const span = runtime.spanWithDuration("openclaw.skill.used", spanAttrs, 0, {
         parentContext: runtime.activeTrustedParentContext(evt, metadata),
@@ -98,10 +143,7 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
       runtime.setSpanAttrs(span, spanAttrs);
       span.end(evt.ts);
     },
-    recordToolExecutionStarted(
-      evt: Extract<DiagnosticEventPayload, { type: "tool.execution.started" }>,
-      metadata: DiagnosticEventMetadata,
-    ) {
+    "tool.execution.started"(evt, metadata) {
       if (!runtime.tracesEnabled || !metadata.trusted) {
         return;
       }
@@ -112,6 +154,7 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         ...toolExecutionBaseAttrs(evt),
         ...runtime.paramsSummaryAttrs(evt.paramsSummary),
       };
+      runtime.addRunAttrs(spanAttrs, evt);
       assignOtelToolIdentityAttributes(spanAttrs, evt);
       runtime.trackInternalOrTrustedSpan(
         evt,
@@ -122,51 +165,7 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         }),
       );
     },
-    recordToolExecutionFinished(
-      evt: Extract<
-        DiagnosticEventPayload,
-        { type: "tool.execution.completed" | "tool.execution.error" }
-      >,
-      metadata: DiagnosticEventMetadata,
-      toolContent?: DiagnosticEventPrivateData["toolContent"],
-    ) {
-      const attrs = toolExecutionBaseAttrs(evt);
-      if (evt.type === "tool.execution.error") {
-        attrs["openclaw.errorCategory"] = normalizeDiagnosticValue(evt.errorCategory, "other");
-      }
-      runtime.toolExecutionDurationHistogram.record(evt.durationMs, attrs);
-      if (!runtime.tracesEnabled) {
-        return;
-      }
-      const spanAttrs: Record<string, string | number | boolean> = {
-        ...attrs,
-        ...runtime.paramsSummaryAttrs(evt.paramsSummary),
-      };
-      runtime.addRunAttrs(spanAttrs, evt);
-      assignOtelToolIdentityAttributes(spanAttrs, evt);
-      if (evt.type === "tool.execution.error" && evt.errorCode) {
-        spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
-      }
-      assignOtelToolContentAttributes(spanAttrs, toolContent, runtime.captureContent);
-      const span =
-        runtime.takeTrackedTrustedSpan(evt, metadata) ??
-        runtime.spanWithDuration("openclaw.tool.execution", spanAttrs, evt.durationMs, {
-          parentContext: runtime.activeTrustedParentContext(evt, metadata),
-          endTimeMs: toolTimestampMs(evt),
-        });
-      runtime.setSpanAttrs(span, spanAttrs);
-      if (evt.type === "tool.execution.error") {
-        span.setStatus({
-          code: SpanStatusCode.ERROR,
-          message: redactSensitiveText(evt.errorCategory),
-        });
-      }
-      span.end(toolTimestampMs(evt));
-    },
-    recordToolExecutionBlocked(
-      evt: Extract<DiagnosticEventPayload, { type: "tool.execution.blocked" }>,
-      metadata: DiagnosticEventMetadata,
-    ) {
+    "tool.execution.blocked"(evt, metadata) {
       runtime.toolExecutionBlockedCounter.add(1, {
         ...toolExecutionBaseAttrs(evt),
         "openclaw.deniedReason": normalizeDiagnosticValue(evt.deniedReason, "other"),
@@ -191,7 +190,7 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
       runtime.setSpanAttrs(span, spanAttrs);
       span.end(toolTimestampMs(evt));
     },
-    recordPayloadLarge(evt: Extract<DiagnosticEventPayload, { type: "payload.large" }>) {
+    "payload.large"(evt) {
       const attrs = {
         "openclaw.payload.action": evt.action,
         "openclaw.payload.surface": normalizeDiagnosticValue(evt.surface, "unknown"),
@@ -205,10 +204,7 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         runtime.payloadLargeBytesHistogram.record(bytes, attrs);
       }
     },
-    recordExecProcessCompleted(
-      evt: Extract<DiagnosticEventPayload, { type: "exec.process.completed" }>,
-      metadata: DiagnosticEventMetadata,
-    ) {
+    "exec.process.completed"(evt, metadata) {
       const attrs: Record<string, string | number> = {
         "openclaw.exec.target": evt.target,
         "openclaw.exec.mode": evt.mode,
@@ -236,13 +232,8 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         spanAttrs["openclaw.exec.timed_out"] = evt.timedOut;
       }
 
-      // Exec events carry the innermost ambient scope rather than a child context, so
-      // the parent is looked up by the event's own span id first. For the openclaw
-      // harness that scope is the harness run (no run scope is opened -
-      // shouldEmitAgentRunDiagnostics is false there), so the parent is
-      // openclaw.harness.run; other harnesses open a run scope and parent to openclaw.run.
       const span = runtime.spanWithDuration("openclaw.exec", spanAttrs, evt.durationMs, {
-        parentContext: runtime.exportedInternalOrTrustedContext(evt, metadata),
+        parentContext: runtime.exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT),
         endTimeMs: evt.ts,
       });
       if (evt.outcome === "failed") {
@@ -253,12 +244,10 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
       }
       span.end(evt.ts);
     },
-    recordHeartbeat(evt: Extract<DiagnosticEventPayload, { type: "diagnostic.heartbeat" }>) {
+    "diagnostic.heartbeat"(evt) {
       runtime.queueDepthHistogram.record(evt.queued, { "openclaw.channel": "heartbeat" });
     },
-    recordLivenessWarning(
-      evt: Extract<DiagnosticEventPayload, { type: "diagnostic.liveness.warning" }>,
-    ) {
+    "diagnostic.liveness.warning"(evt) {
       const reason = evt.reasons.join(":");
       const attrs = {
         "openclaw.liveness.reason": normalizeDiagnosticValue(reason, "unknown"),
@@ -303,11 +292,11 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
       });
       span.end(evt.ts);
     },
-    recordDiagnosticPhaseCompleted(
-      evt: Extract<DiagnosticEventPayload, { type: "diagnostic.phase.completed" }>,
-      metadata: DiagnosticEventMetadata,
-    ) {
-      if (!runtime.tracesEnabled) {
+    "diagnostic.phase.completed"(evt, metadata, { postgres, retainPostgres }) {
+      if (
+        !runtime.tracesEnabled ||
+        (typeof evt.details?.intervals === "number" && evt.details.intervalsTruncated !== true)
+      ) {
         return;
       }
       const spanAttrs: Record<string, string | number> = {
@@ -319,30 +308,83 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         cpu_total_ms: evt.cpuTotalMs,
         cpu_core_ratio: evt.cpuCoreRatio,
       });
-      for (const [key, value] of Object.entries(evt.details ?? {})) {
+      const { root, linkTraceId, linkSpanId, ...details } = evt.details ?? {};
+      for (const [key, value] of Object.entries(details)) {
+        if (!runtime.captureContent && isOtelIdentityDetailKey(key)) {
+          continue;
+        }
         spanAttrs[`openclaw.phase.detail.${key}`] =
           typeof value === "boolean" ? String(value) : value;
       }
+      const endTimeMs = evt.endedAt ?? evt.ts;
+      const traceContext = metadata.trusted
+        ? runtime.internalOrTrustedTraceContext(evt, metadata)
+        : undefined;
+      if (
+        metadata.trusted &&
+        postgres &&
+        (evt.name === "session.history.read" || evt.name === "state.read") &&
+        evt.durationMs !== undefined
+      ) {
+        const { durationMs } = evt;
+        dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
+          recordDatabaseRequest(
+            runtime,
+            {
+              "openclaw.sqlite.kind": "read",
+              "openclaw.sqlite.request_class":
+                evt.name === "state.read" ? "state-read" : "history-page",
+            },
+            durationMs,
+            endTimeMs,
+            batch,
+          ),
+        );
+      }
+      if (traceContext && root === true) {
+        const span = runtime.spanWithDuration(
+          "openclaw.diagnostic.phase",
+          spanAttrs,
+          evt.durationMs,
+          { endTimeMs, parentContext: ROOT_CONTEXT },
+        );
+        runtime.completeTrackedLifecycleSpan(traceContext, span, endTimeMs);
+        return;
+      }
+      const linkedContext =
+        metadata.trusted && typeof linkTraceId === "string" && typeof linkSpanId === "string"
+          ? runtime.exportedSpanContextForDiagnosticTraceContext({
+              traceId: linkTraceId,
+              spanId: linkSpanId,
+            })
+          : undefined;
+      // Phases measured after acknowledgement belong to the run, never the request's dispatch.
+      // Known gap: a steer settlement with no run context of its own exports as a root span
+      // (or under a supplied upstream parent).
+      const stage = evt.details?.stage;
+      const postAck = stage === "startup" || stage === "steer" || stage === "queued";
       const span = runtime.spanWithDuration(
         "openclaw.diagnostic.phase",
         spanAttrs,
         evt.durationMs,
         {
-          endTimeMs: evt.ts,
+          endTimeMs,
+          ...(linkedContext ? { links: [{ context: linkedContext }] } : {}),
           ...(metadata.trusted
             ? {
                 parentContext:
-                  runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
+                  (postAck
+                    ? undefined
+                    : dispatchSpans.parentContext(
+                        runtime.internalOrTrustedTraceContext(evt, metadata),
+                      )) ?? runtime.resolvedParentContext(evt, metadata),
               }
             : {}),
         },
       );
-      span.end(evt.ts);
+      span.end(endTimeMs);
     },
-    recordTelemetryExporter(
-      evt: TelemetryExporterDiagnosticEvent,
-      metadata: DiagnosticEventMetadata,
-    ) {
+    "telemetry.exporter"(evt, metadata) {
       if (!metadata.trusted) {
         return;
       }
@@ -356,5 +398,7 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
           : {}),
       });
     },
-  };
+    "tool.execution.completed": recordToolExecutionFinished,
+    "tool.execution.error": recordToolExecutionFinished,
+  } satisfies DiagnosticHandlers;
 }

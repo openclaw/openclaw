@@ -33,9 +33,7 @@ export type ClientVoiceSessionRecord = SchemaContract<
   closedAt?: number;
   effects: ClientVoiceToolEffect[];
   digestDeliveredAt?: number;
-  /** Declared at create when the client speaks the transcript protocol (sent sessionKey). */
   transcriptCapable?: boolean;
-  /** Set once a finalized user utterance persisted; records observed transcript capability. */
   hasUserTranscript?: boolean;
 };
 
@@ -87,7 +85,6 @@ const clientVoiceSessionRecordSchema = z.looseObject({
           })
         : [],
     ),
-  /** Bounded hashes of transcript entries that must succeed before close can commit. */
   transcriptFailureKeys: z
     .unknown()
     .optional()
@@ -143,43 +140,6 @@ export function readVoiceSessionRecordInTransaction(
     .prepare(compiled.sql)
     .get(...bind());
   return parseStoredVoiceSessionRecord(row?.value_json);
-}
-
-type VoiceSessionFacts = Readonly<
-  Pick<
-    ClientVoiceSessionRecord,
-    "agentId" | "sessionKey" | "origin" | "status" | "transcriptCapable" | "hasUserTranscript"
-  >
->;
-/** Synchronous tool policy reads the current record without a separate freshness probe. */
-function readVoiceSessionFacts(
-  agentId: string,
-  voiceSessionId: string,
-  options?: Pick<OpenClawAgentDatabaseOptions, "env" | "path">,
-): VoiceSessionFacts | undefined {
-  const record = readVoiceSessionRecord(agentId, voiceSessionId, options);
-  return (
-    record && {
-      agentId: record.agentId,
-      sessionKey: record.sessionKey,
-      origin: record.origin,
-      status: record.status,
-      transcriptCapable: record.transcriptCapable,
-      hasUserTranscript: record.hasUserTranscript,
-    }
-  );
-}
-
-export function readOwnedVoiceSessionFacts(
-  params: ClientVoiceRunBinding,
-  options?: Pick<OpenClawAgentDatabaseOptions, "env" | "path">,
-): VoiceSessionFacts {
-  const record = readVoiceSessionFacts(params.agentId, params.voiceSessionId, options);
-  if (!record) {
-    throw new Error("voice session not found");
-  }
-  assertVoiceSessionOwnership(record, params);
-  return record;
 }
 
 export type VoiceSessionLookup =

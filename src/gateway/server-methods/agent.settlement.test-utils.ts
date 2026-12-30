@@ -1,11 +1,10 @@
-// Register these cases from their original describes in the shared agent.test.ts graph.
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import { MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import type { AgentWaitResult } from "../../agents/run-wait.types.js";
 import { readSubagentRunAnnounceResult } from "../../agents/subagents/announce/subagent-announce-output.js";
 import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
@@ -18,46 +17,37 @@ import {
   resetSubagentRegistryForTests,
   settleRequesterAfterSessionSpawns,
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
-import {
-  resetGatewaySuspendCoordinatorForLifecycleRestart,
-  resumeGatewaySuspend,
-} from "../../infra/gateway-suspend-coordinator.js";
-import {
-  getActiveGatewayRootWorkCount,
-  resetGatewayWorkAdmission,
-} from "../../process/gateway-work-admission.js";
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
-import { observeCronContinuationLifetime } from "./agent.cron-continuation-lifetime.test-support.js";
+import { dispatchAgentRunFromGateway } from "../agent-turn/agent-run-dispatch.js";
+import { createAgentTurnIo } from "../agent-turn/io.js";
+import { sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   observeAgentSubagentCleanup,
   withPluginSubagentTestState,
 } from "./agent.spawned-child.test-support.js";
 import {
   backendGatewayClient,
-  cronContinuationGatewayClient,
-  cronMediaCompletionEvent,
   expectRecordFields,
   getAgentTestMocks,
   invokeAgent,
-  invokeGatewaySuspendPrepare,
+  mainAgentParams,
   makeContext,
   primeMainAgentRun,
-  setupCronContinuationReleaseFixture,
   useTestStateDir,
   waitForAgentCommandCallAfter,
   waitForAssertion,
 } from "./agent.test-harness.js";
-import type { AgentCommandCall } from "./agent.test-harness.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 
 const mocks = getAgentTestMocks();
@@ -85,11 +75,7 @@ export function registerSuccessfulAgentSettlementCase() {
         const commandCallCount = mocks.agentCommand.mock.calls.length;
 
         const respond = await invokeAgent(
-          {
-            message: "background cli task",
-            sessionKey: "agent:main:main",
-            idempotencyKey: "gateway-agent-run",
-          },
+          sessionParams("background cli task", "agent:main:main", "gateway-agent-run"),
           { reqId: "gateway-agent-run", context },
         );
         expect(respond.mock.calls).toContainEqual([
@@ -112,147 +98,83 @@ export function registerSuccessfulAgentSettlementCase() {
   });
 }
 
-export function registerCronContinuationRecoveryCase() {
-  it("recovers a continuation release after reporting a durable write failure", async () => {
-    await withTestDir({ prefix: "openclaw-agent-continuation-release-" }, async (root) => {
-      useTestStateDir(root);
-      mocks.userTurnStorePath = path.join(root, "agents", "main", "sessions", "sessions.json");
-      const executionWork = new AsyncWorkScope();
-      const context = makeContext();
-      vi.useFakeTimers();
-      resetGatewaySuspendCoordinatorForLifecycleRestart();
-      resetGatewayWorkAdmission();
-      try {
-        await using continuation = observeCronContinuationLifetime(executionWork, async () => {
-          try {
-            await executionWork.runWhenIdle(() => flushPendingSessionsChangedEvents(context));
-          } finally {
-            await executionWork.drain();
-          }
-        });
-        await continuation.work.track(async () => {
-          mocks.agentCommand.mockClear();
-          const { sessionKey, store } = setupCronContinuationReleaseFixture();
-          let releaseAttempts = 0;
-          mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-            if (
-              expectDefined(store[sessionKey], "store[sessionKey] test invariant")
-                .cronRunContinuation?.phase === "continuing"
-            ) {
-              releaseAttempts += 1;
-              if (releaseAttempts <= 3) {
-                throw new Error("disk unavailable");
-              }
-            }
-            return await updater(store);
-          });
-          mocks.agentCommand.mockResolvedValue({ payloads: [{ text: "continued" }], meta: {} });
-          const request = {
-            message: "media completion",
-            sessionKey,
-            internalEvents: [cronMediaCompletionEvent()],
-            idempotencyKey: "cron-media-release-fails",
-          };
-
-          const respond = await invokeAgent(request, {
-            reqId: "cron-media-release-fails",
-            client: cronContinuationGatewayClient(),
-            context,
-            flushDispatch: false,
-          });
-          await vi.advanceTimersByTimeAsync(10);
-
-          expect(releaseAttempts).toBe(3);
-          expect(
-            expectDefined(store[sessionKey], "store[sessionKey] test invariant")
-              .cronRunContinuation,
-          ).toMatchObject({
-            phase: "continuing",
-            ownerRunId: "cron-media-release-fails",
-          });
-          expect(respond).toHaveBeenLastCalledWith(
-            false,
-            expect.objectContaining({
-              status: "error",
-              summary: "failed to persist cron continuation settlement",
-            }),
-            expect.objectContaining({ code: ErrorCodes.UNAVAILABLE }),
-            expect.objectContaining({ runId: "cron-media-release-fails" }),
-          );
-          const busyPrepare = await invokeGatewaySuspendPrepare(
-            context,
-            "cron-media-release-backoff",
-          );
-          expect(busyPrepare).toHaveBeenCalledWith(
-            true,
-            expect.objectContaining({
-              status: "busy",
-              reason: "active-work",
-              blockers: expect.arrayContaining([expect.objectContaining({ kind: "root-request" })]),
-            }),
-          );
-
-          await vi.advanceTimersByTimeAsync(250);
-
-          expect(releaseAttempts).toBe(4);
-          expect(
-            expectDefined(store[sessionKey], "store[sessionKey] test invariant")
-              .cronRunContinuation,
-          ).toEqual({
-            lifecycleRevision: "revision-1",
-            phase: "ready",
-            basePersisted: true,
-          });
-          await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-          const readyPrepare = await invokeGatewaySuspendPrepare(
-            context,
-            "cron-media-release-recovered",
-          );
-          const readyPayload = readyPrepare.mock.calls.at(-1)?.[1] as
-            | { status?: string; suspensionId?: string }
-            | undefined;
-          try {
-            expect(readyPayload).toMatchObject({ status: "ready" });
-          } catch (error) {
-            console.error(
-              "Gateway continuation fixture",
-              JSON.stringify(
-                {
-                  warnings: vi.mocked(context.logGateway.warn).mock.calls,
-                  suspension: readyPayload,
-                },
-                null,
-                2,
-              ),
-            );
-            throw error;
-          }
-          expect(resumeGatewaySuspend(readyPayload?.suspensionId ?? "missing")).toMatchObject({
-            ok: true,
-            status: "running",
-          });
-          const retryRespond = await invokeAgent(request, {
-            reqId: "cron-media-release-retry",
-            client: cronContinuationGatewayClient(),
-            context,
-          });
-          expect(retryRespond).toHaveBeenCalledWith(
-            true,
-            expect.objectContaining({ status: "ok", summary: "completed" }),
-            undefined,
-            { cached: true },
-          );
-          expect(mocks.agentCommand).toHaveBeenCalledOnce();
-        });
-      } finally {
-        try {
-          await cleanupSessionStateForTest({ stateDir: root });
-        } finally {
-          resetGatewaySuspendCoordinatorForLifecycleRestart();
-          resetGatewayWorkAdmission();
-          vi.useRealTimers();
-        }
-      }
+export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string) {
+  it.each([
+    {
+      name: "resolved failure",
+      timeout: false,
+      recordedError: undefined,
+      expectedError: "Provider rejected this request.",
+      expectedWaitError: "failed",
+    },
+    {
+      name: "resolved timeout",
+      timeout: true,
+      recordedError: undefined,
+      expectedError: "Request timed out before a response was generated.",
+      expectedWaitError: "aborted",
+    },
+    {
+      name: "producer lifecycle guidance",
+      timeout: false,
+      recordedError: "Reconnect the selected provider, then try again.",
+      expectedError: "Reconnect the selected provider, then try again.",
+      expectedWaitError: "failed",
+    },
+    {
+      name: "missing reply after a tool action",
+      timeout: false,
+      recordedError: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+      expectedError: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+      expectedWaitError: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+    },
+  ])("retains the $name diagnostic on the terminal outcome", async (scenario) => {
+    useTestStateDir(makeStateDir());
+    primeMainAgentRun();
+    const runId = `task-diagnostic-${scenario.name}`;
+    mocks.agentCommand.mockResolvedValueOnce(
+      recordAgentRunTerminalOutcome(
+        {
+          payloads: [],
+          meta: {
+            durationMs: 1,
+            error: {
+              kind: "incomplete_turn",
+              message: scenario.recordedError ? "Agent run failed" : scenario.expectedError,
+            },
+            ...(scenario.timeout
+              ? { timeoutPhase: "provider", providerStarted: true }
+              : { stopReason: "error" }),
+          },
+        },
+        "failed",
+        scenario.recordedError,
+      ),
+    );
+    const onSettled = vi.fn(() => true);
+    await dispatchAgentRunFromGateway({
+      admittedRunEntry: undefined,
+      ingressOpts: {
+        message: "Run this request.",
+        sessionKey: "agent:main:main",
+        allowModelOverride: false,
+      },
+      runId,
+      dedupeKeys: [`agent:${runId}`],
+      abortController: new AbortController(),
+      cleanupAbortController: vi.fn(),
+      io: createAgentTurnIo(vi.fn()),
+      context: makeContext(),
+      onSettled,
+    });
+    expect(onSettled).toHaveBeenCalledWith(
+      expect.objectContaining({
+        terminalOutcome: expect.objectContaining({ error: scenario.expectedError }),
+      }),
+    );
+    await expect(waitForAgentJob({ runId, source: "agent", timeoutMs: 0 })).resolves.toMatchObject({
+      status: scenario.timeout ? "timeout" : "error",
+      error: scenario.expectedWaitError,
     });
   });
 }
@@ -262,7 +184,7 @@ export function registerCompactionSessionSettlementCase() {
     primeMainAgentRun();
     const context = makeContext();
     let trackedSessionId: string | undefined;
-    mocks.agentCommand.mockImplementation(async (call: AgentCommandCall) => {
+    mocks.agentCommand.mockImplementation(async (call) => {
       const onSessionIdChanged = call.onSessionIdChanged;
       if (typeof onSessionIdChanged !== "function") {
         throw new Error("expected session id change callback");
@@ -276,18 +198,10 @@ export function registerCompactionSessionSettlementCase() {
       };
     });
 
-    await invokeAgent(
-      {
-        message: "rotate session",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "agent-session-rotation",
-      },
-      {
-        reqId: "agent-session-rotation",
-        context,
-      },
-    );
+    await invokeAgent(mainAgentParams("rotate session", "agent-session-rotation"), {
+      reqId: "agent-session-rotation",
+      context,
+    });
 
     expect(trackedSessionId).toBe("rotated-session-id");
     expect(await waitForAgentJob({ runId: "agent-session-rotation", timeoutMs: 0 })).toMatchObject({
@@ -352,8 +266,6 @@ export function registerYieldedRequesterSettlementCase(
           if (params.requesterSessionKey !== childSessionKey) {
             return false;
           }
-          // The transport crosses the real agent admission boundary before the
-          // predecessor's lifecycle end is delivered, as in the production race.
           await invokeAgent(
             {
               message: "The worker finished; verify and return its result.",
@@ -370,7 +282,6 @@ export function registerYieldedRequesterSettlementCase(
               reqId: nextRunId,
               client: backendGatewayClient(),
               respond: wakeRespond,
-              // This wake awaits SQLite; keep the outer lifecycle wait on real timers.
               flushDispatch: false,
             },
           );

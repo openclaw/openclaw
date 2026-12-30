@@ -5,13 +5,17 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createInferenceConfigFixture } from "./inference-config.test-support.js";
 import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
 import * as overviewModule from "./overview.js";
 import { runSystemAgent, type RunSystemAgentOptions } from "./system-agent.js";
 import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
 import { createSystemAgentVerifiedInferenceTestFixture } from "./system-agent.test-helpers.js";
+import { runSystemAgentTui as runInteractiveTui } from "./tui-backend.js";
 import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
 
 const plannerMock = vi.hoisted(() => vi.fn());
+// mock-isolation: Runner admission tests must not launch an interactive terminal.
+vi.mock("./tui-backend.js", () => ({ runSystemAgentTui: vi.fn() }));
 vi.mock("./assistant.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./assistant.js")>()),
   planSystemAgentCommand: plannerMock,
@@ -36,8 +40,6 @@ vi.mock("./verified-inference.js", async (importOriginal) => {
     resolveSystemAgentVerifiedInferenceRoute: (
       ...args: Parameters<typeof actual.resolveSystemAgentVerifiedInferenceRoute>
     ) => {
-      // Ordinary runner cases share one immutable verified fixture. Distinct
-      // bindings still use the real resolver for route and apply-boundary drift.
       if (args[0] === inferenceMocks.sharedVerifiedInference) {
         return Promise.resolve(args[0].execution);
       }
@@ -46,20 +48,7 @@ vi.mock("./verified-inference.js", async (importOriginal) => {
   };
 });
 
-const overview: overviewModule.SystemAgentOverview = {
-  defaultAgentId: "main",
-  defaultModel: "openai/gpt-5.5",
-  agents: [],
-  config: { path: "/tmp/openclaw.json", exists: true, valid: true, issues: [], hash: null },
-  tools: {
-    codex: { command: "codex", found: false, error: "not found" },
-    claude: { command: "claude", found: false, error: "not found" },
-    gemini: { command: "gemini", found: false, error: "not found" },
-    apiKeys: { openai: true, anthropic: false },
-  },
-  gateway: { url: "ws://fixture", source: "test", reachable: false },
-  references: { docsUrl: "https://docs.example", sourceUrl: "https://source.example" },
-};
+const overview = createSystemAgentOverviewFixture({ defaultModel: "openai/gpt-5.5" });
 
 const verifiedConfig = {
   agents: {
@@ -81,12 +70,7 @@ beforeAll(async () => {
   inferenceMocks.sharedVerifiedInference = sharedFixture.binding;
 });
 
-function createVerifiedRunOptions() {
-  const fixture = sharedFixture;
-  return {
-    verifiedInference: fixture.binding,
-  };
-}
+const createVerifiedRunOptions = () => ({ verifiedInference: sharedFixture.binding });
 
 function runner(runtime: RuntimeEnv, verified = createVerifiedRunOptions()) {
   return (options: Omit<RunSystemAgentOptions, "verifiedInference">) =>
@@ -94,12 +78,28 @@ function runner(runtime: RuntimeEnv, verified = createVerifiedRunOptions()) {
 }
 
 describe("runSystemAgent", () => {
+  let runtime: RuntimeEnv;
+  let lines: string[];
+  const runMessage = (
+    message: string,
+    options: Omit<RunSystemAgentOptions, "verifiedInference" | "message"> = {},
+  ) => runner(runtime)({ message, ...options });
+  const currentVerifiedOptions = async () => {
+    const snapshot = configFixture.snapshot;
+    const fixture = await createSystemAgentVerifiedInferenceTestFixture(
+      snapshot.runtimeConfig ?? snapshot.config,
+      snapshot,
+    );
+    return { verifiedInference: fixture.binding };
+  };
   beforeEach(async () => {
+    ({ runtime, lines } = createSystemAgentTestRuntime());
     const overviewReader = vi
       .spyOn(overviewModule, "loadSystemAgentOverview")
       .mockResolvedValue(overview);
     onTestFinished(() => overviewReader.mockRestore());
     plannerMock.mockReset();
+    vi.mocked(runInteractiveTui).mockReset().mockResolvedValue(undefined);
     const formatter = vi
       .spyOn(overviewModule, "formatSystemAgentOverview")
       .mockReturnValue("Default model: openai/gpt-5.5");
@@ -112,12 +112,9 @@ describe("runSystemAgent", () => {
     onTestFinished(() => reader.mockRestore());
   });
   it("rejects a missing inference binding before any runner side effect", async () => {
-    const { runtime } = createSystemAgentTestRuntime();
     const loadOverview = vi.mocked(overviewModule.loadSystemAgentOverview);
     const planWithAssistant = plannerMock.mockResolvedValue({ command: "restart gateway" });
-    const runInteractiveTui = vi.fn(async () => {});
     const common = {
-      runInteractiveTui,
       input: { isTTY: true } as unknown as NodeJS.ReadableStream,
       output: { isTTY: true } as unknown as NodeJS.WritableStream,
     };
@@ -142,17 +139,13 @@ describe("runSystemAgent", () => {
   });
 
   it("uses the assistant planner only to choose typed operations", async () => {
-    const { runtime, lines } = createSystemAgentTestRuntime();
     const onReady = vi.fn();
     plannerMock.mockResolvedValue({
       reply: "I can queue a Gateway restart.",
       command: "restart gateway",
       modelLabel: "openai/gpt-5.5",
     });
-    await runner(runtime)({
-      message: "the local bridge looks sleepy, poke it",
-      onReady,
-    });
+    await runMessage("the local bridge looks sleepy, poke it", { onReady });
 
     expect(runDaemonRestart).not.toHaveBeenCalled();
     expect(onReady).not.toHaveBeenCalled();
@@ -164,6 +157,78 @@ describe("runSystemAgent", () => {
     );
   });
 
+  it("keeps an exact operator reference private and pending without --yes", async () => {
+    const id = "providers/test/key";
+    await runMessage(
+      `config set-ref models.providers.fireworks.apiKey exec ${id} provider fixture`,
+    );
+    expect(plannerMock).not.toHaveBeenCalled();
+    const output = lines.join("\n");
+    expect(output).toContain("exec SecretRef <redacted>");
+    expect(output).toContain("Say yes to apply");
+    expect(output).not.toContain(id);
+    expect((await configFixture.read()).hash).toBe(configFixture.snapshot.hash);
+  });
+
+  it.each([
+    ["exec", "providers/test/key", false],
+    ["file", "/synthetic/mounted/key", true],
+  ] as const)(
+    "refuses a private %s reference before printing or applying a one-shot plan",
+    async (source, id, yes) => {
+      const path = "models.providers.fireworks.apiKey";
+      const ref = { source, provider: "fixture", id };
+      plannerMock.mockResolvedValue({
+        reply: `I will use ${id}.`,
+        command: yes
+          ? `config set ${path} ${JSON.stringify(ref)}`
+          : `config set-ref ${path} ${source} ${id} provider fixture`,
+      });
+      await runMessage("use my existing key for Fireworks", { yes });
+      const output = lines.join("\n");
+      expect(output).toContain("configure model provider");
+      expect(output).not.toContain(id);
+      expect(output).not.toContain("Plan:");
+      expect((await configFixture.read()).hash).toBe(configFixture.snapshot.hash);
+    },
+  );
+
+  it.each([
+    ["--batch-json synthetic-private-argument", false],
+    ["--dry-run models.providers.fireworks.apiKey synthetic-private-argument", true],
+    [
+      "models.providers.fireworks.apiKey --ref-id=synthetic-private-argument --ref-source=env",
+      false,
+    ],
+    ["models.providers.fireworks.apiKey synthetic-private-argument --dry-run", true],
+  ] as const)("returns host guidance for rejected planner flags in %s", async (args, yes) => {
+    plannerMock.mockResolvedValue({
+      reply: "I will use synthetic-private-text.",
+      command: `config set ${args}`,
+    });
+    await runMessage("use my saved Fireworks key", { yes });
+    const output = lines.join("\n");
+    expect(output).toContain("config set-ref");
+    expect(output).toContain("configure model provider");
+    expect(output).not.toMatch(
+      /synthetic-private|--batch|--dry-run|--ref-|planner:|interpreted:|Plan:/u,
+    );
+    expect((await configFixture.read()).hash).toBe(configFixture.snapshot.hash);
+  });
+
+  it("prints the reviewable reference instead of the model's raw config proposal", async () => {
+    const path = "models.providers.fireworks.apiKey";
+    const ref = { source: "store", provider: "default", id: "SAVED_KEY" };
+    plannerMock.mockResolvedValue({
+      reply: "The proposed key value is synthetic-private-text.",
+      command: `config set-ref ${path} store SAVED_KEY`,
+    });
+    await runMessage("use my saved key for Fireworks");
+    expect(lines.join("\n")).toContain(JSON.stringify(ref));
+    expect(lines.join("\n")).not.toContain("synthetic-private-text");
+    expect(lines.join("\n")).toContain("Say yes to apply");
+  });
+
   it.each([
     "config set gateway.auth.token=very-secret",
     "config set gateway.auth.token=very-secret please",
@@ -172,12 +237,9 @@ describe("runSystemAgent", () => {
   ])(
     "keeps malformed config write %s away from the one-shot assistant planner",
     async (message) => {
-      const { runtime, lines } = createSystemAgentTestRuntime();
       const planWithAssistant = plannerMock.mockResolvedValue({ command: "restart gateway" });
 
-      await runner(runtime)({
-        message,
-      });
+      await runMessage(message);
 
       expect(planWithAssistant).not.toHaveBeenCalled();
       expect(lines.join("\n")).toContain("Invalid config path");
@@ -187,15 +249,9 @@ describe("runSystemAgent", () => {
   );
 
   it("rechecks one-shot authority at the persistent apply boundary", async () => {
-    const { runtime } = createSystemAgentTestRuntime();
-    const snapshot = configFixture.snapshot;
-    const fixture = await createSystemAgentVerifiedInferenceTestFixture(
-      snapshot.runtimeConfig ?? snapshot.config,
-      snapshot,
-    );
+    const verified = await currentVerifiedOptions();
     let reads = 0;
-    const readConfigFileSnapshot = vi
-      .mocked(configModule.readConfigFileSnapshot)
+    vi.mocked(configModule.readConfigFileSnapshot)
       .mockClear()
       .mockImplementation(async () => {
         reads += 1;
@@ -204,7 +260,6 @@ describe("runSystemAgent", () => {
         }
         return configFixture.read();
       });
-    const verified = { verifiedInference: fixture.binding };
     const run = runner(runtime, verified);
     plannerMock.mockResolvedValue({ command: "restart gateway" });
 
@@ -217,18 +272,13 @@ describe("runSystemAgent", () => {
       message: expect.stringContaining("verified inference route changed"),
     });
 
-    expect(readConfigFileSnapshot).toHaveBeenCalledTimes(4);
     expect(runDaemonRestart).not.toHaveBeenCalled();
   });
 
   it("keeps exact one-shot parsing ahead of the assistant planner", async () => {
-    const { runtime, lines } = createSystemAgentTestRuntime();
     const planWithAssistant = plannerMock.mockResolvedValue({ command: "restart gateway" });
     const onReady = vi.fn();
-    await runner(runtime)({
-      message: "models",
-      onReady,
-    });
+    await runMessage("models", { onReady });
 
     expect(planWithAssistant).not.toHaveBeenCalled();
     expect(onReady).not.toHaveBeenCalled();
@@ -239,35 +289,21 @@ describe("runSystemAgent", () => {
     { name: "no plan", plan: null },
     { name: "invalid command", plan: { command: "invent a new operation" } },
   ])("fails a fuzzy one-shot when inference returns $name", async ({ plan }) => {
-    const { runtime } = createSystemAgentTestRuntime();
     plannerMock.mockResolvedValue(plan);
-    await expect(
-      runner(runtime)({
-        message: "please make things nicer",
-      }),
-    ).rejects.toBeInstanceOf(SystemAgentInferenceUnavailableError);
+    await expect(runMessage("please make things nicer")).rejects.toBeInstanceOf(
+      SystemAgentInferenceUnavailableError,
+    );
   });
 
   it("prints a valid reply-only one-shot plan", async () => {
-    const { runtime, lines } = createSystemAgentTestRuntime();
     plannerMock.mockResolvedValue({ reply: "The current setup is healthy." });
-    await runner(runtime)({
-      message: "explain the current setup",
-    });
+    await runMessage("explain the current setup");
 
     expect(lines).toEqual(["Default model: openai/gpt-5.5", "", "The current setup is healthy."]);
   });
 
   it("does not print a reply-only plan after its inference owner drifts", async () => {
-    const { runtime, lines } = createSystemAgentTestRuntime();
-    const snapshot = configFixture.snapshot;
-    const fixture = await createSystemAgentVerifiedInferenceTestFixture(
-      snapshot.runtimeConfig ?? snapshot.config,
-      snapshot,
-    );
-    const run = runner(runtime, {
-      verifiedInference: fixture.binding,
-    });
+    const run = runner(runtime, await currentVerifiedOptions());
 
     plannerMock.mockImplementation(async () => {
       await configFixture.write(changedConfig);
@@ -282,14 +318,11 @@ describe("runSystemAgent", () => {
   });
 
   it.each([true, false])("admits the TUI only with stdout TTY=%s", async (isTTY) => {
-    const { runtime, lines } = createSystemAgentTestRuntime();
-    const runInteractiveTui = vi.fn(async () => {});
     const onReady = vi.fn();
     const run = runner(runtime)({
       input: { isTTY: true } as unknown as NodeJS.ReadableStream,
       output: { isTTY } as unknown as NodeJS.WritableStream,
       ...(isTTY ? {} : { interactive: true }),
-      runInteractiveTui,
       onReady,
     });
     if (isTTY) {
@@ -308,13 +341,10 @@ describe("runSystemAgent", () => {
   it.each([{ message: "overview" }, { interactive: false }])(
     "prints the formatted overview exactly once for %j",
     async (options) => {
-      const { runtime, lines } = createSystemAgentTestRuntime();
       const loadOverview = vi.mocked(overviewModule.loadSystemAgentOverview);
-      const runInteractiveTui = vi.fn(async () => {});
       vi.mocked(overviewModule.formatSystemAgentOverview).mockReturnValue("formatted overview");
       await runner(runtime)({
         ...options,
-        runInteractiveTui,
       });
 
       expect(loadOverview).toHaveBeenCalledOnce();

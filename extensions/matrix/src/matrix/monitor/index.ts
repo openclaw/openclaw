@@ -21,6 +21,7 @@ import {
   resolveThreadBindingIdleTimeoutMsForChannel,
   resolveThreadBindingMaxAgeMsForChannel,
 } from "openclaw/plugin-sdk/thread-bindings-runtime";
+import { registerMatrixRoomToolPolicyProjection } from "../../channel-policy-state.js";
 import { getMatrixRuntime } from "../../runtime.js";
 import type {
   CoreConfig,
@@ -42,6 +43,7 @@ import { isMatrixStartupAbortError } from "../startup-abort.js";
 import {
   isMatrixDisconnectedSyncState,
   isMatrixReadySyncState,
+  isMatrixTerminalSyncState,
   type MatrixSyncState,
 } from "../sync-state.js";
 import { createMatrixThreadBindingManager } from "../thread-bindings.js";
@@ -56,7 +58,6 @@ import { createMatrixRoomInfoResolver } from "./room-info.js";
 import { resolveMatrixRoomConfig } from "./rooms.js";
 import { runMatrixStartupMaintenance } from "./startup.js";
 import { createMatrixMonitorStatusController } from "./status.js";
-import { createMatrixMonitorSyncLifecycle } from "./sync-lifecycle.js";
 import { createMatrixMonitorTaskRunner, getMatrixMonitorTaskSignal } from "./task-runner.js";
 
 type MonitorMatrixOpts = {
@@ -86,21 +87,31 @@ function resolveMatrixPreviewToolProgressEnabled(streaming: MatrixStreamingInput
     return false;
   }
   if (mode === "progress") {
-    // Progress drafts are quiet unless the operator opts into the tool log.
     return streaming?.progress?.toolProgress ?? streaming?.preview?.toolProgress ?? false;
   }
   return streaming?.preview?.toolProgress ?? true;
 }
 
+function formatSyncLifecycleError(state: MatrixSyncState, error?: unknown): Error {
+  if (error instanceof Error) {
+    return error;
+  }
+  const message = typeof error === "string" && error.trim() ? error.trim() : undefined;
+  if (state === "STOPPED") {
+    return new Error(message ?? "Matrix sync stopped unexpectedly");
+  }
+  return new Error(message ?? `Matrix sync entered ${state} unexpectedly`);
+}
+
 const DEFAULT_MEDIA_MAX_MB = 20;
 
 export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promise<void> {
-  // Fast-cancel callers should not pay the full Matrix startup/import cost.
   if (opts.abortSignal?.aborted) {
     return;
   }
   const core = getMatrixRuntime();
-  let cfg = core.config.current() as CoreConfig;
+  const accountPolicyCfg = core.config.current() as CoreConfig;
+  let cfg = accountPolicyCfg;
   if (cfg.channels?.["matrix"]?.enabled === false) {
     return;
   }
@@ -200,6 +211,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     baseUrl: auth.homeserver,
     statusSink: opts.setStatus,
   });
+  let disposeToolPolicyProjection = () => {};
   let cleanedUp = false;
   let cleanupPromise: Promise<void> | null = null;
   let client: MatrixClient | null = null;
@@ -214,13 +226,17 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
   let disposeMonitorEvents = () => {};
   let disposeSyncIngress = () => {};
   let ingress: ReturnType<typeof createMatrixIngressMonitor> | undefined;
-  let syncLifecycle: ReturnType<typeof createMatrixMonitorSyncLifecycle> | null = null;
+  let fatalError: Error | null = null;
+  let resolveFatalWait: (() => void) | null = null;
+  let rejectFatalWait: ((error: Error) => void) | null = null;
+  const isStopping = () => cleanedUp || monitorLifecycleSignal?.aborted === true;
   let monitorSetupClosed = false;
   const cleanup = (mode: "persist" | "stop" = "persist"): Promise<void> => {
     if (cleanupPromise) {
       return cleanupPromise;
     }
     cleanedUp = true;
+    disposeToolPolicyProjection();
     cleanupPromise = (async () => {
       try {
         await clientLease?.release({
@@ -291,9 +307,48 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       healthySyncSinceMs = undefined;
     }
   };
+  const settleFatal = (error: Error) => {
+    if (fatalError) {
+      return;
+    }
+    fatalError = error;
+    rejectFatalWait?.(error);
+    resolveFatalWait = null;
+    rejectFatalWait = null;
+  };
+
+  const onSyncLifecycleState = (
+    state: MatrixSyncState,
+    _prevState: string | null,
+    error?: unknown,
+  ) => {
+    if (isMatrixTerminalSyncState(state) && !isStopping()) {
+      const fatalErrorLocal = formatSyncLifecycleError(state, error);
+      statusController.noteUnexpectedError(fatalErrorLocal);
+      settleFatal(fatalErrorLocal);
+      return;
+    }
+    if (fatalError) {
+      return;
+    }
+    if (isStopping() && !isMatrixTerminalSyncState(state)) {
+      return;
+    }
+    statusController.noteSyncState(state, error);
+  };
+
+  const onUnexpectedSyncError = (error: Error) => {
+    if (isStopping()) {
+      return;
+    }
+    statusController.noteUnexpectedError(error);
+    settleFatal(error);
+  };
+
   const monitorRetirement = {
     closeTaskAdmission: () => {
       monitorSetupClosed = true;
+      disposeToolPolicyProjection();
       monitorTaskRunner.close();
     },
     detachListeners: () => {
@@ -301,7 +356,11 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       disposeMonitorEvents();
       disposeSyncIngress();
       client?.off("sync.state", onSyncState);
-      syncLifecycle?.dispose();
+      resolveFatalWait?.();
+      resolveFatalWait = null;
+      rejectFatalWait = null;
+      client?.off("sync.state", onSyncLifecycleState);
+      client?.off("sync.unexpected_error", onUnexpectedSyncError);
     },
     waitForTasks: async () => {
       await ingress?.stop();
@@ -314,7 +373,6 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     clientLease = await acquireSharedMatrixClient({
       cfg,
       auth: authWithLimit,
-      startClient: false,
       accountId: auth.accountId,
       abortSignal: opts.abortSignal,
       role: "monitor",
@@ -324,13 +382,18 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       ? AbortSignal.any([opts.abortSignal, clientLease.abortSignal])
       : clientLease.abortSignal;
     clientLease.registerMonitorRetirement(monitorRetirement);
-    syncLifecycle = createMatrixMonitorSyncLifecycle({
-      client,
-      statusController,
-      isStopping: () => cleanedUp || monitorLifecycleSignal?.aborted === true,
-    });
+    if (!monitorSetupClosed && !monitorLifecycleSignal.aborted) {
+      disposeToolPolicyProjection = registerMatrixRoomToolPolicyProjection({
+        cfg: accountPolicyCfg,
+        accountId: effectiveAccountId,
+        source: accountConfig,
+        rooms: roomsConfig,
+      });
+    }
+    client.on("sync.state", onSyncLifecycleState);
+    client.on("sync.unexpected_error", onUnexpectedSyncError);
     client.on("sync.state", onSyncState);
-    const { getRoomInfo, getMemberDisplayName, invalidateMemberDisplayName } =
+    const { getRoomInfo, getMemberDisplayName, invalidateMemberDisplayName, invalidateRoomName } =
       createMatrixRoomInfoResolver(client);
     const isExplicitlyConfiguredRoom = async (roomId: string): Promise<boolean> => {
       const roomInfoForConfig = needsRoomAliasesForConfig
@@ -458,6 +521,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       needsRoomAliasesForConfig,
       getRoomInfo,
       invalidateMemberDisplayName,
+      invalidateRoomName,
       logVerboseMessage,
       warnedEncryptedRooms,
       warnedCryptoMissingRooms,
@@ -471,14 +535,13 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       accountId: effectiveAccountId,
       client,
       startupMs,
+      shouldAwaitDecryption: handleRoomMessage.shouldAwaitDecryption,
       dispatch: (roomId, event, lifecycle) =>
         monitorTaskRunner.runTask(() => handleRoomMessage(roomId, event, lifecycle)),
       onError: (error) => logger.warn("matrix ingress failed", { error: String(error) }),
     });
     disposeSyncIngress = await client.bindSyncIngress(ingress.admitSync);
 
-    // Register Matrix thread bindings before the client starts syncing so threaded
-    // commands during startup never observe Matrix as "unavailable".
     logVerboseMessage("matrix: starting client");
     await clientLease.start(monitorLifecycleSignal);
     if (monitorSetupClosed) {
@@ -535,6 +598,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       await cleanup("stop");
       return;
     }
+    statusController.markStartupComplete();
 
     await Promise.race([
       waitUntilAbort(monitorLifecycleSignal, async () => {
@@ -547,7 +611,14 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
           });
         }
       }),
-      syncLifecycle.waitForFatalStop(),
+      new Promise<void>((resolve, reject) => {
+        if (fatalError) {
+          reject(fatalError);
+        } else {
+          resolveFatalWait = resolve;
+          rejectFatalWait = reject;
+        }
+      }),
     ]);
     await cleanup();
   } catch (err) {

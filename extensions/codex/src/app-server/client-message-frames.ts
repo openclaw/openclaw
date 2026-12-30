@@ -2,6 +2,14 @@ import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration
 import type { RpcRequest, RpcResponse } from "./protocol.js";
 import type { CodexAppServerTransport } from "./transport.js";
 
+export function encodeCodexFrame(message: RpcRequest | RpcResponse) {
+  return (
+    JSON.stringify(message, (_key, value) =>
+      typeof value === "string" ? value.replace(UNPAIRED_SURROGATE_RE, "") : value,
+    ) ?? "null"
+  );
+}
+
 export function createCodexAppServerMessageWriter(options: {
   getTransport: () => CodexAppServerTransport;
   isClosed: () => boolean;
@@ -18,12 +26,7 @@ export function createCodexAppServerMessageWriter(options: {
     const child = options.getTransport();
     const id = "id" in message ? message.id : undefined;
     const method = "method" in message ? message.method : undefined;
-    const frame =
-      JSON.stringify(message, (_key, value) =>
-        typeof value === "string" ? value.replace(UNPAIRED_SURROGATE_RE, "") : value,
-      ) ?? "null";
-    // Reject locally before declaring a possible write. Images count toward the
-    // transport frame limit even though Codex's text-input limit excludes them.
+    const frame = encodeCodexFrame(message);
     if (child.maxFrameBytes && Buffer.byteLength(frame) > child.maxFrameBytes) {
       throw new Error(
         "Codex request exceeds the transport frame limit; reduce attached images or context.",
@@ -45,7 +48,6 @@ export function createCodexAppServerMessageWriter(options: {
 const UNPAIRED_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-/** One byte reader owns framing and stops at an asynchronous page decode. */
 export function listenCodexAppServerLines(
   input: NodeJS.ReadableStream,
   onLine: (line: Buffer) => void | Promise<void>,
@@ -66,9 +68,11 @@ export function listenCodexAppServerLines(
     input.pause();
   };
   const deliver = (tail: Buffer): boolean => {
-    const line = fragments.length
-      ? Buffer.concat([...fragments, tail], length + tail.length)
-      : tail;
+    let line = tail;
+    if (fragments.length) {
+      fragments.push(tail);
+      line = Buffer.concat(fragments, length + tail.length);
+    }
     fragments.length = 0;
     length = 0;
     const completion = onLine(line);
@@ -105,7 +109,6 @@ export function listenCodexAppServerLines(
             return;
           }
           if (!deliver(chunk.subarray(start, end))) {
-            // Retain this chunk only while an asynchronous decode pauses delivery.
             remainder = closed ? undefined : chunk.subarray(end + 1);
             return;
           }

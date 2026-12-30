@@ -11,7 +11,7 @@ export type SessionRowAttention =
       icon: NonNullable<SessionAgentStatus["attention"]>;
       sourceSessionKey: string;
     }
-  | { kind: "error"; reason: string; sourceSessionKey: string; childLabel?: string };
+  | { kind: "error"; reason: string; sourceSessionKey: string };
 
 export function activeSessionAgentStatus(
   row: Pick<GatewaySessionRow, "agentStatus">,
@@ -21,7 +21,6 @@ export function activeSessionAgentStatus(
   return status && status.expiresAt > now && status.note.trim() ? status : undefined;
 }
 
-/** The same recorded attention feeds sidebar summaries and the owning conversation. */
 export function sessionRowAttention(
   row: Partial<GatewaySessionRow> & { key: string },
   now = Date.now(),
@@ -35,6 +34,7 @@ export function sessionRowAttention(
   }
   const failureAt = row.endedAt ?? row.updatedAt ?? 0;
   if (
+    row.suppressErrorNotice ||
     (row.status !== "failed" && row.status !== "timeout") ||
     (row.lastReadAt != null && failureAt <= row.lastReadAt)
   ) {

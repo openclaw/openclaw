@@ -1,4 +1,3 @@
-// Testbox env hydration tests keep custom helper profiles self-contained.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";

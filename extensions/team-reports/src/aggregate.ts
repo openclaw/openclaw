@@ -40,7 +40,6 @@ function emptyGithub(): GithubCounts {
 }
 
 function increment(counts: Record<string, number>, key: string, value = 1): void {
-  // Channel names come from external data and can collide with Object.prototype keys.
   Object.defineProperty(counts, key, {
     value: (Object.hasOwn(counts, key) ? (counts[key] ?? 0) : 0) + value,
     enumerable: true,
@@ -340,7 +339,6 @@ export function aggregateDays(options: {
   const unmatched = new Map<string, number>();
   const included = new Set<string>();
   let scope: string | undefined;
-  // The store streams one accepted row per day in chronological order.
   for (const day of options.days) {
     if (
       included.has(day.period.key) ||
@@ -443,7 +441,6 @@ function boundMemberEvidence(report: ReportDocument, member: PersonReport): void
 }
 
 export function boundReportDocument(input: ReportDocument): ReportDocument {
-  // Only the report's evidence containers are changed; item facts and metadata are borrowed.
   const report = {
     ...input,
     members: input.members.map((member) => ({
@@ -459,7 +456,6 @@ export function boundReportDocument(input: ReportDocument): ReportDocument {
   if (size <= MAX_REPORT_BYTES) {
     return report;
   }
-  // Update the flag's byte cost without serializing all evidence again.
   size += report.truncated === undefined ? ',"truncated":true'.length : report.truncated ? 0 : -1;
   report.truncated = true;
   const evidence = report.members
@@ -478,13 +474,12 @@ export function boundReportDocument(input: ReportDocument): ReportDocument {
     if (size <= MAX_REPORT_BYTES) {
       break;
     }
-    // Every list is newest-first, so the oldest evidence can be removed without recounting activity.
     const removed = entry.list.pop();
     if (removed) {
       size -= Buffer.byteLength(JSON.stringify(removed)) + (entry.list.length ? 1 : 0);
     }
   }
-  if (Buffer.byteLength(JSON.stringify(report)) > MAX_REPORT_BYTES) {
+  if (size > MAX_REPORT_BYTES) {
     throw new Error(
       "Team report metadata exceeds the 2 MiB limit after removing all item evidence; reduce the configured roster or organization scope",
     );

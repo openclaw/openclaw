@@ -42,11 +42,9 @@ function cancellationFixture(
   const entry = child("releaseChecks", "303");
   const plan = executionPlanArtifact({ children: [entry] });
   if (options.borrowed) {
-    plan.evidenceReuse = { ...plan.evidenceReuse, requested: true };
     for (const planned of plan.children) {
       planned.source = "reused";
     }
-    plan.evidenceReuse.requested = false;
     plan.sha256 = releaseExecutionPlanSha256(plan);
   }
   const runs = new Map<string, Record<string, unknown>>([
@@ -119,7 +117,6 @@ function cancellationFixture(
   return { client, evidenceClient, retained, runs, sent, jobs, sealer, upload, logs, producer };
 }
 
-// Protect the operator boundary: complete owned tree, fresh attempts, no borrowed-run mutation.
 describe("FRV cancellation tree", () => {
   let fixture: ReturnType<typeof cancellationFixture>;
   beforeEach(() => {

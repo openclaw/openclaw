@@ -9,15 +9,23 @@ import {
   type ThemeColorMode,
   type ThemeDescriptor,
 } from "../../../packages/gateway-protocol/src/theme.ts";
-import type { ImportedCustomTheme } from "./custom-theme.ts";
+import { CONTROL_UI_BOOT_COLORS } from "../../../src/shared/control-ui-theme-boot.js";
+import { formatUiError } from "../lib/format-error.ts";
+import { ThemeValidationError, type ImportedCustomTheme } from "./custom-theme.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import { settingsKeyForGateway } from "./settings.ts";
 import { normalizeThemePalette } from "./theme-palette.ts";
 import type { ThemeName } from "./theme.ts";
 
 export type ThemeCatalogSnapshot = {
   themes: readonly ThemeDescriptor[];
-  error: string | null;
+  palettes?: ReadonlyMap<string, CatalogTheme["palette"]>;
+  error: Error | string | null;
   unavailableId?: string;
+  read?: {
+    scope: object;
+    result: Promise<ThemeCatalogSnapshot | undefined>;
+  };
 };
 
 export type CatalogTheme = {
@@ -26,8 +34,11 @@ export type CatalogTheme = {
   palette: Pick<ImportedCustomTheme, "light" | "dark">;
 };
 
-/** Connection-scoped projection; profile preferences remain the selection owner. */
-export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => void) {
+export function createThemeCatalog(
+  gateway: ApplicationGateway,
+  onChange: () => void,
+  onRead?: () => void,
+) {
   let snapshot: ThemeCatalogSnapshot = { themes: [], error: null };
   let ownerScope = gateway.connection.gatewayUrl;
   let ownerClient = gateway.snapshot.client;
@@ -35,8 +46,33 @@ export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => 
   let ownerConnected = gateway.snapshot.phase === "connected";
   let disposed = false;
   const definitions = new Map<string, CatalogTheme>();
-  const definitionErrors = new Map<string, string>();
+  const definitionErrors = new Map<string, Error | string>();
   const requested = new Set<string>();
+  let readScope = {};
+  let retired = Promise.withResolvers<void>();
+  let catalogRead: Promise<void> | undefined;
+  const definitionReads = new Map<ThemeName, Promise<void>>();
+  const reads = new Map<ThemeName, NonNullable<ThemeCatalogSnapshot["read"]>>();
+  const retireReads = () => {
+    retired.resolve();
+    retired = Promise.withResolvers<void>();
+    readScope = {};
+    catalogRead = undefined;
+    definitionReads.clear();
+    reads.clear();
+  };
+  const readSnapshot = (theme: ThemeName): ThemeCatalogSnapshot => {
+    const error =
+      snapshot.error ??
+      definitionErrors.get(theme) ??
+      definitionErrors.values().next().value ??
+      null;
+    return {
+      ...snapshot,
+      error,
+      palettes: new Map(Array.from(definitions, ([id, value]) => [id, value.palette])),
+    };
+  };
 
   const remainsCurrent = (client: ApplicationGateway["snapshot"]["client"], profile?: string) =>
     !disposed &&
@@ -60,41 +96,56 @@ export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => 
         },
       });
       requested.add(result.theme.id);
+      reads.clear();
     }
   };
 
-  const refresh = async () => {
+  const refresh = () => {
     const client = gateway.snapshot.client;
     if (disposed || gateway.snapshot.phase !== "connected" || !client) {
-      return;
+      return undefined;
     }
     ownerClient = client;
     ownerProfile = gateway.snapshot.selfUser?.id;
     const profile = ownerProfile;
     requested.clear();
     definitionErrors.clear();
-    try {
-      const result = await client.request<ThemesListResult>("themes.list", {});
-      if (!remainsCurrent(client, profile)) {
-        return;
-      }
-      const available = new Set<string>(result.themes.map((theme) => theme.id));
-      for (const entries of [definitions, definitionErrors]) {
-        for (const id of entries.keys()) {
-          if (!available.has(id)) {
-            entries.delete(id);
+    definitionReads.clear();
+    const operation = (async () => {
+      try {
+        const result = await client.request<ThemesListResult>("themes.list", {});
+        if (!remainsCurrent(client, profile)) {
+          return;
+        }
+        const available = new Set<string>(result.themes.map((theme) => theme.id));
+        for (const entries of [definitions, definitionErrors]) {
+          for (const id of entries.keys()) {
+            if (!available.has(id)) {
+              entries.delete(id);
+            }
           }
         }
-      }
-      rememberDefinition(result);
-      snapshot = { themes: result.themes, error: null, unavailableId: result.current.requestedId };
-      onChange();
-    } catch (error) {
-      if (remainsCurrent(client, profile)) {
-        snapshot = { ...snapshot, error: error instanceof Error ? error.message : String(error) };
+        rememberDefinition(result);
+        snapshot = {
+          themes: result.themes,
+          error: null,
+          unavailableId: result.current.requestedId,
+        };
         onChange();
+      } catch (error) {
+        if (remainsCurrent(client, profile)) {
+          snapshot = {
+            ...snapshot,
+            error: error instanceof ThemeValidationError ? error : formatUiError(error),
+          };
+          onChange();
+        }
       }
-    }
+    })();
+    catalogRead = operation;
+    reads.clear();
+    onRead?.();
+    return operation;
   };
 
   const ensureDefinition = (id: ThemeName) => {
@@ -111,7 +162,7 @@ export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => 
     }
     requested.add(id);
     const profile = gateway.snapshot.selfUser?.id;
-    void client.request<ThemesGetResult>("themes.get", { id }).then(
+    const operation = client.request<ThemesGetResult>("themes.get", { id }).then(
       (result) => {
         if (!remainsCurrent(client, profile)) {
           return;
@@ -121,11 +172,18 @@ export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => 
       },
       (error: unknown) => {
         if (remainsCurrent(client, profile)) {
-          definitionErrors.set(id, error instanceof Error ? error.message : String(error));
+          definitionErrors.set(
+            id,
+            error instanceof ThemeValidationError ? error : formatUiError(error),
+          );
+          reads.clear();
           onChange();
         }
       },
     );
+    definitionReads.set(id, operation);
+    reads.delete(id);
+    onRead?.();
   };
 
   const clear = () => {
@@ -135,11 +193,13 @@ export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => 
     snapshot = { themes: [], error: null };
     onChange();
   };
-  // Retire profile-scoped catalog data immediately when connection ownership changes.
   const stopGateway = gateway.subscribe(() => {
     const connected = gateway.snapshot.phase === "connected";
     const scopeChanged = gateway.connection.gatewayUrl !== ownerScope;
     if (!connected) {
+      if (ownerConnected || scopeChanged) {
+        retireReads();
+      }
       ownerConnected = false;
       if (scopeChanged) {
         ownerScope = gateway.connection.gatewayUrl;
@@ -155,6 +215,7 @@ export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => 
       gateway.snapshot.client !== ownerClient ||
       gateway.snapshot.selfUser?.id !== ownerProfile
     ) {
+      retireReads();
       const profileChanged = gateway.snapshot.selfUser?.id !== ownerProfile;
       ownerConnected = true;
       ownerScope = gateway.connection.gatewayUrl;
@@ -175,7 +236,6 @@ export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => 
     }
   });
 
-  // The application creates this cache before assigning it to its theme owner.
   if (ownerConnected) {
     queueMicrotask(() => {
       if (!disposed) {
@@ -185,9 +245,60 @@ export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => 
   }
 
   return {
+    select(id: ThemeName) {
+      if (gateway.connection.gatewayUrl !== ownerScope) {
+        return null;
+      }
+      const theme = this.theme(id);
+      if (!id.includes("/")) {
+        return theme;
+      }
+      const unavailable =
+        !snapshot.error &&
+        snapshot.themes.length > 0 &&
+        !snapshot.themes.some((entry) => entry.id === id);
+      try {
+        const key = settingsKeyForGateway(ownerScope) + ":palette";
+        const profileId = id.startsWith("user/") ? ownerProfile : undefined;
+        if (theme && (!id.startsWith("user/") || profileId)) {
+          localStorage.setItem(
+            key,
+            JSON.stringify({ theme: id, profileId, fixedMode: theme.mode, ...theme.palette }, [
+              "theme",
+              "profileId",
+              "fixedMode",
+              "light",
+              "dark",
+              ...CONTROL_UI_BOOT_COLORS,
+            ]),
+          );
+        } else if (unavailable && JSON.parse(localStorage.getItem(key) ?? "null")?.theme === id) {
+          localStorage.removeItem(key);
+        }
+      } catch {}
+      return unavailable ? null : theme;
+    },
     snapshot(theme: ThemeName): ThemeCatalogSnapshot {
-      const error = snapshot.error ?? definitionErrors.get(theme) ?? null;
-      return error === snapshot.error ? snapshot : { ...snapshot, error };
+      for (const entry of snapshot.themes) {
+        ensureDefinition(entry.id);
+      }
+      const value = readSnapshot(theme);
+      if (!catalogRead && !definitionReads.has(theme)) {
+        return value;
+      }
+      let read = reads.get(theme);
+      if (!read) {
+        const scope = readScope;
+        read = {
+          scope,
+          result: Promise.race([
+            Promise.all([catalogRead, definitionReads.get(theme)]),
+            retired.promise,
+          ]).then(() => (!disposed && scope === readScope ? readSnapshot(theme) : undefined)),
+        };
+        reads.set(theme, read);
+      }
+      return { ...value, read };
     },
     theme(id: ThemeName) {
       ensureDefinition(id);
@@ -196,6 +307,7 @@ export function createThemeCatalog(gateway: ApplicationGateway, onChange: () => 
     refresh,
     dispose() {
       disposed = true;
+      retireReads();
       stopGateway();
       stopEvents();
       definitions.clear();

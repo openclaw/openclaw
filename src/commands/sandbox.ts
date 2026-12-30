@@ -1,4 +1,5 @@
-import { confirm as clackConfirm } from "@clack/prompts";
+import type { Key } from "node:readline";
+import { confirm as clackConfirm, isCancel } from "@clack/prompts";
 import {
   listSandboxBrowsers,
   listSandboxContainers,
@@ -6,32 +7,34 @@ import {
   removeSandboxContainer,
   type SandboxContainerInfo,
 } from "../agents/sandbox/manage.js";
+import { createSandboxScopeMatcher, removeSandboxRuntimes } from "../agents/sandbox/recreate.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 
-type SandboxListOptions = {
-  browser: boolean;
-  json: boolean;
-};
-
-type SandboxRecreateOptions = {
-  all: boolean;
-  session?: string;
-  agent?: string;
-  browser: boolean;
-  force: boolean;
-};
+function displayStatus(container: SandboxContainerInfo, runtime: RuntimeEnv): void {
+  const status =
+    container.running === null
+      ? "unknown (Docker not found)"
+      : container.running
+        ? "🟢 running"
+        : "⚫ stopped";
+  const match = container.imageMatch === null ? "" : container.imageMatch ? " ✓" : " ⚠️  mismatch";
+  runtime.log(`    Status:  ${status}`);
+  runtime.log(`    ${container.configLabelKind ?? "Image"}:   ${container.image}${match}`);
+}
 
 function displayUsage(container: SandboxContainerInfo, runtime: RuntimeEnv): void {
-  runtime.log(
-    `    Age:     ${formatDurationCompact(Date.now() - container.createdAtMs, { spaced: true }) ?? "0s"}`,
-  );
-  runtime.log(
-    `    Idle:    ${formatDurationCompact(Date.now() - container.lastUsedAtMs, { spaced: true }) ?? "0s"}`,
-  );
+  const now = Date.now();
+  const elapsed = (timestamp: number) =>
+    Number.isFinite(timestamp) && timestamp > 0
+      ? (formatDurationCompact(now - timestamp, { spaced: true }) ?? "0s")
+      : "unknown";
+  runtime.log(`    Age:     ${elapsed(container.createdAtMs)}`);
+  runtime.log(`    Idle:    ${elapsed(container.lastUsedAtMs)}`);
   runtime.log(`    Session: ${container.sessionKey}`);
   runtime.log("");
 }
@@ -40,12 +43,82 @@ function formatRecreateRuntimeLabel(container: SandboxContainerInfo): string {
   return `${container.runtimeLabel ?? container.containerName} [${container.backendId ?? "docker"}]`;
 }
 
+async function confirmRecreate(): Promise<boolean | symbol | undefined> {
+  const input = process.stdin;
+  if (input.readableEnded || input.destroyed) {
+    return undefined;
+  }
+  if (!input.isTTY) {
+    const chunks: Buffer[] = [];
+    try {
+      for await (const chunk of input.iterator({ destroyOnReturn: false })) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const end = bytes.findIndex((byte) => byte === 0x03 || byte === 0x0a || byte === 0x0d);
+        if (end < 0) {
+          chunks.push(bytes);
+          continue;
+        }
+        if (bytes[end] === 0x03) {
+          return false;
+        }
+        chunks.push(bytes.subarray(0, end));
+        break;
+      }
+    } catch (error) {
+      if (hasErrnoCode(error, "ERR_STREAM_PREMATURE_CLOSE")) {
+        return undefined;
+      }
+      throw error;
+    } finally {
+      input.pause();
+      input.unref?.();
+    }
+    const answer = Buffer.concat(chunks).toString("utf8").trim().toLowerCase();
+    if (answer === "y" || answer === "yes") {
+      return true;
+    }
+    if (answer === "n" || answer === "no") {
+      return false;
+    }
+    return undefined;
+  }
+
+  const eof = new AbortController();
+  let pendingEof: NodeJS.Immediate | undefined;
+  const inputClosed = () => {
+    pendingEof ??= setImmediate(() => eof.abort());
+  };
+  const onKeypress = (text: string | undefined, key: Key | undefined) => {
+    if (text === "\u0004" || (key?.ctrl === true && key.name === "d")) {
+      eof.abort();
+    }
+  };
+  input.once("end", inputClosed);
+  input.once("close", inputClosed);
+  input.on("keypress", onKeypress);
+  try {
+    const answer = await clackConfirm({
+      message: "This will stop and remove these containers. Continue?",
+      initialValue: false,
+      input,
+      signal: eof.signal,
+    });
+    return isCancel(answer) && eof.signal.aborted ? undefined : answer;
+  } finally {
+    clearImmediate(pendingEof);
+    input.off("end", inputClosed);
+    input.off("close", inputClosed);
+    input.off("keypress", onKeypress);
+  }
+}
+
 export async function sandboxListCommand(
-  opts: SandboxListOptions,
+  opts: {
+    browser: boolean;
+    json: boolean;
+  },
   runtime: RuntimeEnv,
 ): Promise<void> {
-  // A failing backend/registry probe must surface, not render as an empty
-  // list that reads as "no sandboxes".
   const containers = opts.browser ? [] : await listSandboxContainers();
   const browsers = opts.browser ? await listSandboxBrowsers() : [];
 
@@ -61,8 +134,7 @@ export async function sandboxListCommand(
       runtime.log("\n🌐 Sandbox Browser Containers:\n");
       for (const browser of browsers) {
         runtime.log(`  ${browser.containerName}`);
-        runtime.log(`    Status:  ${browser.running ? "🟢 running" : "⚫ stopped"}`);
-        runtime.log(`    Image:   ${browser.image} ${browser.imageMatch ? "✓" : "⚠️  mismatch"}`);
+        displayStatus(browser, runtime);
         runtime.log(`    CDP:     ${browser.cdpPort}`);
         if (browser.noVncPort) {
           runtime.log(`    noVNC:   ${browser.noVncPort}`);
@@ -76,10 +148,7 @@ export async function sandboxListCommand(
     runtime.log("\n📦 Sandbox Runtimes:\n");
     for (const container of containers) {
       runtime.log(`  ${container.runtimeLabel ?? container.containerName}`);
-      runtime.log(`    Status:  ${container.running ? "🟢 running" : "⚫ stopped"}`);
-      runtime.log(
-        `    ${container.configLabelKind ?? "Image"}:   ${container.image} ${container.imageMatch ? "✓" : "⚠️  mismatch"}`,
-      );
+      displayStatus(container, runtime);
       runtime.log(`    Backend: ${container.backendId ?? "docker"}`);
       displayUsage(container, runtime);
     }
@@ -87,8 +156,11 @@ export async function sandboxListCommand(
 
   const entries = opts.browser ? browsers : containers;
   const runningCount = entries.filter((entry) => entry.running).length;
-  const mismatchCount = entries.filter((entry) => !entry.imageMatch).length;
-  runtime.log(`Total: ${entries.length} (${runningCount} running)`);
+  const unknownCount = entries.filter((entry) => entry.running === null).length;
+  const mismatchCount = entries.filter((entry) => entry.imageMatch === false).length;
+  runtime.log(
+    `Total: ${entries.length} (${runningCount} running${unknownCount ? `, ${unknownCount} unknown` : ""})`,
+  );
   if (mismatchCount > 0) {
     runtime.log(`\n⚠️  ${mismatchCount} runtime(s) with config mismatch detected.`);
     const command = formatCliCommand(
@@ -99,7 +171,13 @@ export async function sandboxListCommand(
 }
 
 export async function sandboxRecreateCommand(
-  opts: SandboxRecreateOptions,
+  opts: {
+    all: boolean;
+    session?: string;
+    agent?: string;
+    browser: boolean;
+    force: boolean;
+  },
   runtime: RuntimeEnv,
 ): Promise<void> {
   if (!opts.all && !opts.session && !opts.agent) {
@@ -121,78 +199,86 @@ export async function sandboxRecreateCommand(
     params: {},
     target: selected.session ?? selected.agent ?? "all sandbox runtimes",
     onForeignOwner: "refuse",
-    runLocal: ({ assertCurrent }) => recreateOwnedSandboxes(selected, runtime, assertCurrent),
-  });
-}
-
-async function recreateOwnedSandboxes(
-  opts: SandboxRecreateOptions,
-  runtime: RuntimeEnv,
-  assertCurrent: () => void,
-): Promise<void> {
-  const agentPrefix = `agent:${opts.agent}`;
-  const matches = opts.session
-    ? (item: Pick<SandboxContainerInfo, "sessionKey">) => item.sessionKey === opts.session
-    : opts.agent
-      ? (item: Pick<SandboxContainerInfo, "sessionKey">) =>
-          item.sessionKey === agentPrefix || item.sessionKey.startsWith(`${agentPrefix}:`)
-      : undefined;
-  const containers = opts.browser
-    ? await listSandboxBrowsers(matches)
-    : await listSandboxContainers(matches);
-  assertCurrent();
-
-  if (containers.length === 0) {
-    runtime.log(
-      `No sandbox runtimes found matching the criteria. Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect active runtimes.`,
-    );
-    return;
-  }
-
-  runtime.log("\nSandbox runtimes to be recreated:\n");
-  runtime.log(opts.browser ? "\n🌐 Browser Containers:" : "📦 Sandbox Runtimes:");
-  for (const container of containers) {
-    const label = opts.browser ? container.containerName : formatRecreateRuntimeLabel(container);
-    runtime.log(`  - ${label} (${container.running ? "running" : "stopped"})`);
-  }
-  runtime.log(`\nTotal: ${containers.length} runtime(s)`);
-
-  if (
-    !opts.force &&
-    (await clackConfirm({
-      message: "This will stop and remove these containers. Continue?",
-      initialValue: false,
-    })) !== true
-  ) {
-    runtime.log("Cancelled.");
-    return;
-  }
-
-  assertCurrent();
-  runtime.log("\nRemoving sandbox runtimes...\n");
-
-  let successCount = 0;
-  const remove = opts.browser ? removeSandboxBrowserContainer : removeSandboxContainer;
-  for (const { containerName } of containers) {
-    try {
+    onlineAlternative: selected.browser
+      ? undefined
+      : "The running Gateway can recreate Docker sandboxes: https://docs.openclaw.ai/cli/sandbox#recreate-while-the-gateway-runs.",
+    runLocal: async ({ assertCurrent }) => {
+      const matches = createSandboxScopeMatcher({
+        sessionKey: selected.session,
+        agent: selected.agent,
+      });
+      const selection = { matches, requireLiveStatus: true };
+      const containers = selected.browser
+        ? await listSandboxBrowsers(selection)
+        : await listSandboxContainers(selection);
       assertCurrent();
-      await remove(containerName);
-      runtime.log(`✓ Removed ${containerName}`);
-      successCount++;
-    } catch (err) {
-      runtime.error(`Failed to remove ${containerName}: ${formatErrorMessage(err)}.`);
-    }
-  }
 
-  const failCount = containers.length - successCount;
-  runtime.log(`\nDone: ${successCount} removed, ${failCount} failed`);
-  if (successCount > 0) {
-    runtime.log("\nRuntimes will be automatically recreated when the agent is next used.");
-  }
-  if (failCount > 0) {
-    runtime.error(
-      `Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect what remains.`,
-    );
-    runtime.exit(1);
-  }
+      if (containers.length === 0) {
+        runtime.log(
+          `No sandbox runtimes found matching the criteria. Run ${formatCliCommand(`openclaw sandbox list${selected.browser ? " --browser" : ""}`)} to inspect active runtimes.`,
+        );
+        return;
+      }
+
+      runtime.log("\nSandbox runtimes to be recreated:\n");
+      runtime.log(selected.browser ? "\n🌐 Browser Containers:" : "📦 Sandbox Runtimes:");
+      for (const container of containers) {
+        const label = selected.browser
+          ? container.containerName
+          : formatRecreateRuntimeLabel(container);
+        runtime.log(`  - ${label} (${container.running ? "running" : "stopped"})`);
+      }
+      runtime.log(`\nTotal: ${containers.length} runtime(s)`);
+
+      if (!selected.force) {
+        const answer = await confirmRecreate();
+        if (answer === undefined) {
+          runtime.error(
+            `Sandbox recreate needs a confirmation answer. Run ${formatCliCommand(`openclaw sandbox list${selected.browser ? " --browser" : ""}`)} to inspect active runtimes, then confirm in a terminal or add --force to remove them non-interactively.`,
+          );
+          process.exitCode = 1;
+          return;
+        }
+        if (answer !== true) {
+          runtime.log("Cancelled.");
+          return;
+        }
+      }
+
+      assertCurrent();
+      runtime.log("\nRemoving sandbox runtimes...\n");
+
+      let successCount = 0;
+      const remove = selected.browser ? removeSandboxBrowserContainer : removeSandboxContainer;
+      await removeSandboxRuntimes<{ containerName: string }>(
+        containers,
+        async ({ containerName }) => {
+          assertCurrent();
+          await remove(containerName);
+        },
+        ({ containerName }, failure) => {
+          if (failure) {
+            runtime.error(
+              `Failed to remove ${containerName}: ${formatErrorMessage(failure.error)}.`,
+            );
+            return;
+          }
+          runtime.log(`✓ Removed ${containerName}`);
+          successCount++;
+        },
+      );
+
+      const failCount = containers.length - successCount;
+      runtime.log(`\nDone: ${successCount} removed, ${failCount} failed`);
+      if (successCount > 0) {
+        runtime.log("\nRuntimes will be automatically recreated when the agent is next used.");
+      }
+      if (failCount > 0) {
+        runtime.error(
+          `Run ${formatCliCommand(`openclaw sandbox list${selected.browser ? " --browser" : ""}`)} to inspect what remains.`,
+        );
+        runtime.exit(1);
+      }
+    },
+  });
 }

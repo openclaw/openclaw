@@ -1,4 +1,10 @@
+import { observesStreamedReasoning } from "@openclaw/ai/internal/openai-completions-compat";
 import { normalizeResolvedPricing } from "@openclaw/llm-core";
+import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as readModelParams } from "@openclaw/normalization-core/record-coerce";
@@ -8,7 +14,13 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
-import { materializeConfiguredProviderModelRows } from "../../config/model-provider-rows.js";
+import {
+  authoredModelThinking,
+  hasDefaultedReasoning,
+  materializeConfiguredProviderModelRows,
+  projectModelThinkingDefaults,
+} from "../../config/model-provider-rows.js";
+import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Api, Model } from "../../llm/types.js";
@@ -18,18 +30,22 @@ import {
   resolveProviderModelRoutes,
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
+import { configuredModelKey } from "../configured-provider-model.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import {
-  modelTransportRoutesMatch,
-  resolveCatalogOwnedModelCompat,
-} from "../model-compat-catalog.js";
-import { modelKey, normalizeStaticProviderModelId } from "../model-ref-shared.js";
-import { findNormalizedProviderValue, normalizeProviderId } from "../model-selection.js";
+import { mergeConfiguredRequestThinking } from "../model-catalog-metadata.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
+import {
+  hasDeclaredModelReasoningEfforts,
+  projectCatalogThinkingFields,
+  resolveCatalogOwnedModelCompat,
+} from "../model-thinking-compat.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
+import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
   attachModelProviderRequestRouteFacts,
@@ -50,7 +66,6 @@ import type { ProviderRuntimeHooks } from "./model.provider-hooks.js";
 import { resolveProviderTransport } from "./model.provider-transport.js";
 import type { ManifestModelCatalogProviderAliasMetadata } from "./model.static-catalog.js";
 
-/** A native transport change needs support from its model or provider route owner. */
 function hasConfiguredModelRouteSupport(params: {
   provider: string;
   modelId: string;
@@ -65,8 +80,6 @@ function hasConfiguredModelRouteSupport(params: {
     return true;
   }
   const endpoint = resolveProviderEndpoint(params.route.baseUrl, params.providerMetadataOwners);
-  // Vercel AI Gateway is classified only for app attribution; routing catalog models through it
-  // remains an operator-owned proxy route like any custom baseUrl.
   if (["custom", "local", "vercel-ai-gateway"].includes(endpoint.endpointClass)) {
     return true;
   }
@@ -77,8 +90,6 @@ function hasConfiguredModelRouteSupport(params: {
     return true;
   }
   const aliasTransport = params.manifestAlias.transport;
-  // A manifest alias explicitly lends its source catalog to its declared transport;
-  // aliases such as Azure leave the deployment endpoint to operator config.
   if (
     aliasTransport &&
     (!aliasTransport.api || aliasTransport.api === params.route.api) &&
@@ -160,10 +171,13 @@ export function resolveConfiguredProviderDefaultApi(params: {
 export function findInlineModelMatch(params: {
   providers: Record<string, InlineProviderConfig>;
   preparedModels?: readonly InlineModelEntry[];
+  useListing?: boolean;
   provider: string;
   modelId: string;
 }) {
-  const inlineModels = params.preparedModels ?? buildInlineProviderModels(params.providers);
+  const inlineModels =
+    params.preparedModels ??
+    buildInlineProviderModels(params.providers, { useListing: params.useListing });
   const normalizedProvider = normalizeProviderId(params.provider);
   const providers = new Set([
     params.provider,
@@ -185,7 +199,6 @@ export function findInlineModelMatch(params: {
     }
     return undefined;
   };
-  // Raw matches choose the provider before declared equivalents are considered.
   const rawMatch = find(providers);
   return find(
     rawMatch ? [rawMatch.provider] : providers,
@@ -198,40 +211,9 @@ export function resolveConfiguredProviderConfig(
   provider: string,
 ): InlineProviderConfig | undefined {
   const configuredProviders = cfg?.models?.providers;
-  return (
-    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider)
-  );
-}
-
-/** Merge authored rates after discovery; runtime defaults must not become price pins. */
-function mergeConfiguredModelCost(params: {
-  provider: string;
-  cfg?: OpenClawConfig;
-  configuredModel?: NonNullable<InlineProviderConfig["models"]>[number];
-  catalogCost?: Model["cost"];
-  providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
-}): Model["cost"] {
-  let authoredCost = params.configuredModel?.cost;
-  if (params.cfg && params.configuredModel) {
-    const source = projectConfigOntoRuntimeSourceSnapshot(params.cfg);
-    if (source !== params.cfg) {
-      // Source aliases resolve once; the selected runtime ID already names its row.
-      const modelId = params.configuredModel.id.trim();
-      const sourceModel = materializeConfiguredProviderModelRows(
-        { models: resolveConfiguredProviderConfig(source, params.provider)?.models ?? [] },
-        (id) =>
-          normalizeConfiguredProviderCatalogModelId(
-            params.provider,
-            id,
-            params.providerMetadataOwners?.modelIdNormalizationPolicies,
-          ),
-      ).models.find((model) => model.id === modelId);
-      if (sourceModel) {
-        authoredCost = sourceModel.cost;
-      }
-    }
-  }
-  return normalizeResolvedPricing(mergeModelCost(params.catalogCost, authoredCost) ?? {});
+  const selected =
+    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider);
+  return selected && projectOmlxModelDefaults(provider, selected, cfg?.models?.mode !== "replace");
 }
 
 export function mergeCatalogInlineModel(
@@ -252,9 +234,15 @@ export function mergeCatalogInlineModel(
     readModelParams(catalogModel.params),
     readModelParams(inlineModel.params),
   );
+  const sameRoute = modelTransportRoutesMatch(catalogModel, inlineModel);
+  const { thinkingLevelMap, ...catalogFields } = catalogModel;
   return {
-    ...catalogModel,
+    ...catalogFields,
+    ...(sameRoute && thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...inlineModel,
+    ...(normalizeProviderId(inlineModel.provider) === "omlx" && inlineModel.input === undefined
+      ? { input: sameRoute ? catalogModel.input : ["text"] }
+      : {}),
     api: inlineModel.api ?? catalogModel.api,
     baseUrl:
       normalizeOptionalString(inlineModel.baseUrl) ?? normalizeOptionalString(catalogModel.baseUrl),
@@ -262,10 +250,7 @@ export function mergeCatalogInlineModel(
     contextWindow: inlineModel.contextWindow ?? catalogModel.contextWindow,
     contextTokens: inlineModel.contextTokens ?? catalogModel.contextTokens,
     parameterCount:
-      inlineModel.parameterCount ??
-      (modelTransportRoutesMatch(catalogModel, inlineModel)
-        ? catalogModel.parameterCount
-        : undefined),
+      inlineModel.parameterCount ?? (sameRoute ? catalogModel.parameterCount : undefined),
     compat,
     ...(mediaInput ? { mediaInput } : {}),
     ...(params ? { params } : {}),
@@ -277,48 +262,6 @@ function mergeModelParams(
 ): Record<string, unknown> | undefined {
   const merged = Object.assign({}, ...entries);
   return Object.keys(merged).length > 0 ? merged : undefined;
-}
-
-function findConfiguredAgentModelParams(params: {
-  cfg?: OpenClawConfig;
-  provider: string;
-  modelId: string;
-}): Record<string, unknown> | undefined {
-  const configuredModels = params.cfg?.agents?.defaults?.models;
-  if (!configuredModels) {
-    return undefined;
-  }
-  const directKeys = [
-    modelKey(params.provider, params.modelId),
-    `${params.provider}/${params.modelId}`,
-  ];
-  for (const key of directKeys) {
-    const direct = readModelParams(configuredModels[key]?.params);
-    if (direct) {
-      return direct;
-    }
-  }
-
-  const normalizedProvider = normalizeProviderId(params.provider);
-  const normalizedModelId = normalizeStaticProviderModelId(normalizedProvider, params.modelId)
-    .trim()
-    .toLowerCase();
-  for (const [rawKey, entry] of Object.entries(configuredModels)) {
-    const slashIndex = rawKey.indexOf("/");
-    if (slashIndex <= 0) {
-      continue;
-    }
-    const candidateProvider = rawKey.slice(0, slashIndex);
-    const candidateModelId = rawKey.slice(slashIndex + 1);
-    if (
-      normalizeProviderId(candidateProvider) === normalizedProvider &&
-      normalizeStaticProviderModelId(normalizedProvider, candidateModelId).trim().toLowerCase() ===
-        normalizedModelId
-    ) {
-      return readModelParams(entry.params);
-    }
-  }
-  return undefined;
 }
 
 function clampModelMaxTokensToContextWindow(
@@ -344,7 +287,7 @@ export function applyConfiguredProviderOverrides(params: {
   runtimeHooks?: ProviderRuntimeHooks;
   preferDiscoveredModelMetadata?: boolean;
   preferDiscoveredTransport?: boolean;
-  /** Original catalog donor before an inline model overlays its transport. */
+  inlineRegistryModel?: ProviderRuntimeModel;
   staticCatalogModel?: ProviderRuntimeModel;
   getStaticCatalogModel?: () => ProviderRuntimeModel | undefined;
   workspaceDir?: string;
@@ -365,7 +308,44 @@ export function applyConfiguredProviderOverrides(params: {
   const requestTimeoutMs = finiteSecondsToTimerSafeMilliseconds(providerConfig?.timeoutSeconds, {
     floorSeconds: true,
   });
-  const defaultModelParams = findConfiguredAgentModelParams(params);
+  const defaultModelParams = (() => {
+    const configuredModels = params.cfg?.agents?.defaults?.models;
+    if (!configuredModels) {
+      return undefined;
+    }
+    const directKeys = [
+      configuredModelKey(params.cfg, params.provider, params.modelId),
+      `${params.provider}/${params.modelId}`,
+    ];
+    for (const key of directKeys) {
+      const direct = readModelParams(configuredModels[key]?.params);
+      if (direct) {
+        return direct;
+      }
+    }
+
+    const normalizedProvider = normalizeProviderId(params.provider);
+    const normalizedModelId = normalizeStaticProviderModelId(normalizedProvider, params.modelId)
+      .trim()
+      .toLowerCase();
+    for (const [rawKey, entry] of Object.entries(configuredModels)) {
+      const slashIndex = rawKey.indexOf("/");
+      if (slashIndex <= 0) {
+        continue;
+      }
+      const candidateProvider = rawKey.slice(0, slashIndex);
+      const candidateModelId = rawKey.slice(slashIndex + 1);
+      if (
+        normalizeProviderId(candidateProvider) === normalizedProvider &&
+        normalizeStaticProviderModelId(normalizedProvider, candidateModelId)
+          .trim()
+          .toLowerCase() === normalizedModelId
+      ) {
+        return readModelParams(entry.params);
+      }
+    }
+    return undefined;
+  })();
   const discoveredHeaders = sanitizeModelHeaders(discoveredModel?.headers);
   const requestParams = {
     provider: params.provider,
@@ -416,7 +396,6 @@ export function applyConfiguredProviderOverrides(params: {
           }
         : {}),
       ...(resolvedParams ? { params: resolvedParams } : {}),
-      // Discovered models originate from models.json and may contain persistence markers.
       headers: requestConfig.headers,
     };
   }
@@ -434,14 +413,34 @@ export function applyConfiguredProviderOverrides(params: {
   if (!discoveredModel && !configuredModel && !providerConfig.baseUrl?.trim()) {
     return undefined;
   }
+  const selectedCatalogModel = params.inlineRegistryModel ?? params.staticCatalogModel;
   const configuredStaticCatalogModel =
-    configuredModel || !discoveredModel
-      ? (params.staticCatalogModel ?? params.getStaticCatalogModel?.())
+    configuredModel || !discoveredModel || discoveredModel.maxTokensSource === "configured"
+      ? (selectedCatalogModel ?? params.getStaticCatalogModel?.())
       : undefined;
   const metadataOverrideModel =
     params.preferDiscoveredModelMetadata && configuredModel?.metadataSource === "models-add"
       ? undefined
       : configuredModel;
+  let authoredModel = metadataOverrideModel;
+  if (params.cfg && metadataOverrideModel) {
+    const authoredSource = projectConfigOntoRuntimeSourceSnapshot(params.cfg);
+    if (authoredSource !== params.cfg) {
+      const authoredModelId = metadataOverrideModel.id.trim();
+      authoredModel =
+        materializeConfiguredProviderModelRows(
+          {
+            models: resolveConfiguredProviderConfig(authoredSource, params.provider)?.models ?? [],
+          },
+          (id) =>
+            normalizeConfiguredProviderCatalogModelId(
+              params.provider,
+              id,
+              params.providerMetadataOwners?.modelIdNormalizationPolicies,
+            ),
+        ).models.find((model) => model.id === authoredModelId) ?? metadataOverrideModel;
+    }
+  }
   const metadataModel =
     metadataOverrideModel ?? (!discoveredModel ? configuredStaticCatalogModel : undefined);
   const providerHeaders = sanitizeModelHeaders(providerConfig.headers);
@@ -505,8 +504,6 @@ export function applyConfiguredProviderOverrides(params: {
     ...params,
     providerConfig,
   });
-  // A retained alias owns transport identity and always takes the second branch
-  // below. Discovery-first ordering is therefore alias-free by construction.
   const preferDiscoveredTransport = params.preferDiscoveredTransport && !manifestAliasTransport;
   const transportSources = preferDiscoveredTransport
     ? [discoveredModel, metadataOverrideModel, providerConfig, configuredStaticCatalogModel]
@@ -545,13 +542,15 @@ export function applyConfiguredProviderOverrides(params: {
     (!discoveredModel
       ? (configuredStaticCatalogModel?.contextWindow ?? DEFAULT_CONTEXT_TOKENS)
       : undefined);
-  // An authored native window replaces its provenance; a prompt cap does not.
-  const { contextWindowSource: _syntheticContextWindowSource, ...discoveredWithoutSizeSource } =
-    discoveredModel ?? {};
-  const discoveredSizing =
-    metadataOverrideModel?.contextWindow !== undefined
-      ? discoveredWithoutSizeSource
-      : discoveredModel;
+  const {
+    contextWindowSource,
+    thinkingLevelMap: _discoveredMap,
+    ...discoveredSizing
+  } = discoveredModel ?? {};
+  const matchingDiscovery =
+    discoveredModel && modelTransportRoutesMatch(discoveredModel, resolvedTransport)
+      ? discoveredModel
+      : undefined;
   const configuredMaxTokens = metadataOverrideModel?.maxTokens ?? providerConfig.maxTokens;
   const resolvedMaxTokens =
     configuredMaxTokens ??
@@ -561,15 +560,16 @@ export function applyConfiguredProviderOverrides(params: {
     resolvedMaxTokens,
     contextWindow,
   );
-  let catalogModel = params.staticCatalogModel ?? discoveredModel ?? configuredStaticCatalogModel;
+  let catalogModel =
+    selectedCatalogModel ??
+    (discoveredModel?.maxTokensSource === "configured"
+      ? configuredStaticCatalogModel
+      : discoveredModel) ??
+    configuredStaticCatalogModel;
   let hasCatalogOwnedModel = discoveredModel
     ? configuredStaticCatalogModel !== undefined || discoveredModel.maxTokensSource !== "configured"
     : configuredStaticCatalogModel !== undefined;
-  if (
-    discoveredModel &&
-    !params.staticCatalogModel &&
-    !modelTransportRoutesMatch(discoveredModel, resolvedTransport)
-  ) {
+  if (discoveredModel && !selectedCatalogModel && !matchingDiscovery) {
     const staticCatalogModel = configuredStaticCatalogModel ?? params.getStaticCatalogModel?.();
     if (staticCatalogModel && modelTransportRoutesMatch(staticCatalogModel, resolvedTransport)) {
       catalogModel = staticCatalogModel;
@@ -580,16 +580,58 @@ export function applyConfiguredProviderOverrides(params: {
     api: catalogModel?.api ?? configuredStaticCatalogModel?.api,
     baseUrl: catalogModel?.baseUrl ?? configuredStaticCatalogModel?.baseUrl,
   };
-  const configuredCatalogCompat =
-    configuredStaticCatalogModel &&
-    modelTransportRoutesMatch(configuredStaticCatalogModel, catalogRoute)
-      ? configuredStaticCatalogModel.compat
+  const matchingCatalog =
+    catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
+      ? catalogModel
       : undefined;
-  const catalogCompat =
-    configuredCatalogCompat && catalogModel?.compat
-      ? { ...configuredCatalogCompat, ...catalogModel.compat }
-      : (catalogModel?.compat ?? configuredCatalogCompat);
-  const resolvedCompat = resolveCatalogOwnedModelCompat({
+  const base = !selectedCatalogModel && matchingDiscovery ? matchingDiscovery : matchingCatalog;
+  const inheritEfforts =
+    base &&
+    matchingCatalog &&
+    configuredModel?.metadataSource !== "models-add" &&
+    !hasDeclaredModelReasoningEfforts(base) &&
+    !ownsThinkingProfile(base.compat) &&
+    base.compat?.thinkingFormat === undefined;
+  const fallback = inheritEfforts
+    ? (params.staticCatalogModel ?? configuredStaticCatalogModel)
+    : configuredStaticCatalogModel;
+  const matchingStaticCatalog =
+    fallback && modelTransportRoutesMatch(fallback, catalogRoute) ? fallback : undefined;
+  const configuredCatalogCompat =
+    params.inlineRegistryModel && inheritEfforts
+      ? projectCatalogThinkingFields(matchingStaticCatalog?.compat, "request")
+      : matchingStaticCatalog?.compat;
+  const listed =
+    matchingCatalog && base && configuredModel?.metadataSource !== "models-add"
+      ? base
+      : catalogModel;
+  const listedCompat =
+    listed === catalogModel
+      ? catalogModel?.compat
+      : projectCatalogThinkingFields(listed?.compat, "request");
+  let catalogCompat =
+    configuredCatalogCompat && listedCompat
+      ? { ...configuredCatalogCompat, ...listedCompat }
+      : (listedCompat ?? configuredCatalogCompat);
+  if (
+    listed?.thinkingLevelMap &&
+    configuredCatalogCompat?.reasoningEffortMap &&
+    !listedCompat?.reasoningEffortMap
+  ) {
+    catalogCompat = mergeConfiguredRequestThinking(
+      { id: listed.id, provider: params.provider, ...catalogRoute },
+      listed,
+      catalogCompat,
+    ).compat;
+  }
+  const thinkingOverride =
+    authoredModel &&
+    (matchingCatalog || matchingDiscovery) &&
+    authoredModel.metadataSource !== "models-add"
+      ? authoredModelThinking(authoredModel)
+      : metadataOverrideModel &&
+        projectModelThinkingDefaults(metadataOverrideModel, params.provider, resolvedTransport);
+  let resolvedCompat = resolveCatalogOwnedModelCompat({
     ...(hasCatalogOwnedModel
       ? {
           catalogRoute,
@@ -597,8 +639,34 @@ export function applyConfiguredProviderOverrides(params: {
       : {}),
     catalogCompat,
     configuredRoute: resolvedTransport,
-    configuredCompat: metadataOverrideModel?.compat,
+    configuredCompat: thinkingOverride?.compat,
   });
+  let thinkingLevelMap = (discoveredModel ? matchingDiscovery : configuredModel)?.thinkingLevelMap;
+  if (configuredModel?.metadataSource !== "models-add") {
+    thinkingLevelMap = (inheritEfforts ? matchingStaticCatalog : base)?.thinkingLevelMap;
+    if (thinkingOverride) {
+      ({ thinkingLevelMap, compat: resolvedCompat } = mergeConfiguredRequestThinking(
+        {
+          id: discoveredModel?.id ?? modelId,
+          provider: params.provider,
+          api: resolvedTransport.api,
+          baseUrl: resolvedTransport.baseUrl,
+          thinkingLevelMap,
+          compat: matchingCatalog ? catalogCompat : base?.compat,
+        },
+        thinkingOverride,
+        resolvedCompat,
+        Boolean(
+          params.inlineRegistryModel &&
+          matchingCatalog &&
+          params.staticCatalogModel &&
+          hasDeclaredModelReasoningEfforts({ compat: thinkingOverride.compat }) &&
+          ownsThinkingProfile(params.staticCatalogModel.compat) &&
+          modelTransportRoutesMatch(params.staticCatalogModel, resolvedTransport),
+        ),
+      ));
+    }
+  }
   const resolvedReasoning = resolveMergedConfiguredModelReasoning({
     provider: params.provider,
     compat: resolvedCompat,
@@ -636,26 +704,29 @@ export function applyConfiguredProviderOverrides(params: {
           api: requestConfig.api ?? "openai-responses",
           baseUrl: requestConfig.baseUrl ?? discoveredModel?.baseUrl,
           reasoning: resolvedReasoning,
+          ...(!resolvedReasoning &&
+          (hasDefaultedReasoning(configuredModel) || observesStreamedReasoning(discoveredModel))
+            ? { reasoningSource: "default" }
+            : {}),
           input: normalizedInput,
-          cost: mergeConfiguredModelCost({
-            ...params,
-            configuredModel: metadataOverrideModel,
-            catalogCost: discoveredModel?.cost ?? configuredStaticCatalogModel?.cost,
-          }),
+          cost: normalizeResolvedPricing(
+            mergeModelCost(
+              discoveredModel?.cost ?? configuredStaticCatalogModel?.cost,
+              authoredModel?.cost,
+            ) ?? {},
+          ),
           contextWindow,
+          ...(contextWindowSource && metadataOverrideModel?.contextWindow === undefined
+            ? { contextWindowSource }
+            : {}),
           contextTokens:
             metadataOverrideModel?.contextTokens ??
             discoveredModel?.contextTokens ??
             (!discoveredModel ? configuredStaticCatalogModel?.contextTokens : undefined),
           parameterCount:
             metadataOverrideModel?.parameterCount ??
-            (discoveredModel && modelTransportRoutesMatch(discoveredModel, resolvedTransport)
-              ? discoveredModel.parameterCount
-              : undefined) ??
-            (catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
-              ? catalogModel.parameterCount
-              : undefined),
-          // An unknown wire cap stays omitted; the context window is not an output limit.
+            matchingDiscovery?.parameterCount ??
+            matchingCatalog?.parameterCount,
           ...(normalizedResolvedMaxTokens !== undefined
             ? {
                 maxTokens: normalizedResolvedMaxTokens,
@@ -671,9 +742,7 @@ export function applyConfiguredProviderOverrides(params: {
           ...(providerConfig.authHeader !== undefined
             ? { authHeader: providerConfig.authHeader }
             : {}),
-          ...(!discoveredModel && configuredModel?.thinkingLevelMap !== undefined
-            ? { thinkingLevelMap: configuredModel.thinkingLevelMap }
-            : {}),
+          ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
           compat: resolvedCompat,
           mediaInput: mergeModelMediaInput(
             mergeModelMediaInput(
@@ -685,7 +754,7 @@ export function applyConfiguredProviderOverrides(params: {
         } as Model, // SAFETY: Runtime models allow an omitted unknown output cap.
         providerRequest,
       ),
-      providerConfig.localService,
+      configuredLocalService(providerConfig),
     ),
     params.providerMetadataOwners,
   );

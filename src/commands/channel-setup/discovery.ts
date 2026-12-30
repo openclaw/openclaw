@@ -22,17 +22,14 @@ function resolveWorkspaceDir(cfg: OpenClawConfig, workspaceDir?: string): string
   return workspaceDir ?? resolveAgentWorkspaceDir(cfg, resolveDefaultAgentId(cfg));
 }
 
-/** Return true when a trusted catalog channel is already installed through plugin manifests. */
 export function isCatalogChannelInstalled(params: {
   cfg: OpenClawConfig;
   entry: ChannelPluginCatalogEntry;
   workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
 }): boolean {
   return listManifestInstalledChannelIds(params).has(params.entry.id as ChannelChoice);
 }
 
-/** Merge configured channels and installable catalog channels into setup display buckets. */
 export function resolveChannelSetupEntries(params: {
   cfg: OpenClawConfig;
   installedPlugins: ChannelPlugin[];
@@ -46,8 +43,6 @@ export function resolveChannelSetupEntries(params: {
     env: params.env,
   });
   const installedPluginIds = new Set(params.installedPlugins.map((plugin) => plugin.id));
-  // Discovery keeps workspace-only install candidates visible, while the
-  // installed bucket must still reflect what setup can safely auto-load.
   const installedCatalogEntriesSource = listTrustedChannelPluginCatalogEntries({
     cfg: params.cfg,
     workspaceDir,

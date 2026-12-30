@@ -1,16 +1,13 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as config from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import * as lifecycle from "../sessions/session-controller.lifecycle.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createGatewayWorkerPlacementReclaimBarriers } from "./server-worker-placement-reclaim.js";
-import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
-import { resolveCanonicalSessionEntryFromStoreKeys } from "./session-utils-store.js";
+import { sessionRuntime } from "./server-worker-placement-reclaim.test-support.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => closeOpenClawAgentDatabasesForTest());
+const tempDirs = useAgentDatabaseDirectories();
 afterEach(config.clearRuntimeConfigSnapshot);
 
 it.each([
@@ -41,15 +38,8 @@ it.each([
         waitForTurnClaimRelease: vi.fn(),
       },
       loadSessionRuntime: async () => ({
-        managedWorktrees: {
-          findLiveByOwner: async () => workspace,
-        },
-        resolveGatewaySessionStoreTargetInWorker: (params) =>
-          resolveGatewaySessionStoreTargetInWorker({
-            ...params,
-            cfg: { ...params.cfg, session: { ...params.cfg.session, store: scope } },
-          }),
-        resolveCanonicalSessionEntryFromStoreKeys,
+        ...sessionRuntime(scope),
+        managedWorktrees: { findLiveByOwner: async () => workspace },
       }),
       cancelSessionWork: cancel,
       revokeSessionAuthority: vi.fn(),

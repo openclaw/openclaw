@@ -1,3 +1,5 @@
+@import "./wizard-sign-in.css";
+
 .wizard-step__form {
   display: grid;
   gap: 12px;
@@ -39,11 +41,6 @@
   letter-spacing: 0.15em;
 }
 
-.wizard-step__options {
-  display: grid;
-  gap: 8px;
-}
-
 .wizard-step__option {
   display: flex;
   align-items: flex-start;
@@ -78,10 +75,27 @@
   opacity: 0.55;
 }
 
-.wizard-step__option small {
+.wizard-step__option small,
+.wizard-step__choices small {
   display: block;
   margin-top: 2px;
+}
+
+.wizard-step__option small {
   color: var(--muted);
+}
+
+.wizard-step__choices {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  max-width: 520px;
+}
+
+.wizard-step__choices .btn {
+  min-height: 40px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .wizard-step__actions:not(openclaw-modal-actions) {
@@ -106,27 +120,11 @@
   background: var(--bg);
 }
 
-.wizard-step__waiting {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  min-height: 24px;
-}
-
 .wizard-step__spinner {
   width: 18px;
   height: 18px;
   flex: 0 0 18px;
-  border: 2px solid color-mix(in srgb, var(--accent) 24%, transparent);
-  border-top-color: var(--accent);
+  color: var(--accent);
   border-radius: 50%;
   animation: btn-spinner-spin 800ms linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wizard-step__spinner {
-    animation: none;
-    border-color: var(--accent);
-  }
 }

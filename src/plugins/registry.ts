@@ -1,14 +1,22 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasInvalidLifecycleStartTimestamp } from "../infra/agent-event-lifecycle.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import {
+  describeRootFileOpenFailure,
+  readFileDescriptorBoundedSync,
+} from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import { resolveUserPath } from "../utils.js";
 import { buildPluginApi, createUnavailableRuntime } from "./api-builder.js";
 import { instrumentPluginInstanceApi } from "./api-facades.js";
 import { resolveCapabilityProviderRegistration } from "./capability-catalog.js";
+import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
 import { resolvePromptInjectionAllowed } from "./hook-policy-decisions.js";
 import {
   clearPluginRunContext,
@@ -20,9 +28,11 @@ import {
   unschedulePluginSessionTurnsByTag,
 } from "./host-hook-scheduled-turns.js";
 import { isPluginJsonValue } from "./host-hooks.js";
+import { openPluginRootFileSync } from "./path-safety.js";
 import { getPluginCache, retirePluginCacheInstance } from "./plugin-cache.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { PluginInstance } from "./plugin-instance.js";
+import { createPluginMetricsApi } from "./plugin-metrics.js";
 import { getPluginRuntimeEntrySource } from "./plugin-runtime-artifact-binding.js";
 import { projectPluginContributions } from "./registry-contributions.js";
 import { getPluginRegistryInspectionResources } from "./registry-inspection-resources.js";
@@ -42,6 +52,9 @@ import type {
   PluginRecord as RegistryPluginRecord,
   PluginRegistryParams,
 } from "./registry-types.js";
+import { resolvePluginPath } from "./resolve-plugin-path.js";
+import { validateJsonSchemaValue } from "./schema-validator.js";
+import type { PluginSubagentProfile, RegisteredSubagentProfile } from "./subagent-profile.types.js";
 import type { OpenClawPluginApi, PluginRegistrationMode } from "./types.js";
 
 export type {
@@ -60,7 +73,8 @@ type BoundRegistrars = {
     : never;
 };
 
-// Registration exposes these async operations without loading session storage or delivery.
+const MAX_INSTRUCTIONS_BYTES = 256 * 1024;
+
 const loadAttachments = createLazyRuntimeModule(() => import("./host-hook-attachments.js"));
 const loadHookState = createLazyRuntimeModule(() => import("./host-hook-state.js"));
 const loadSteering = createLazyRuntimeModule(() => import("./host-hook-steering.js"));
@@ -68,6 +82,7 @@ const loadSteering = createLazyRuntimeModule(() => import("./host-hook-steering.
 const HOST_OWNED_AGENT_EVENT_STREAMS = new Set<string>([
   "lifecycle",
   "tool",
+  "exec_audit",
   "assistant",
   "error",
   "item",
@@ -80,24 +95,12 @@ const HOST_OWNED_AGENT_EVENT_STREAMS = new Set<string>([
   "model",
 ]);
 
-function resolvePluginPath(input: string, rootDir: string | undefined): string {
-  const trimmed = input.trim();
-  if (!trimmed || path.isAbsolute(trimmed) || trimmed.startsWith("~")) {
-    return resolveUserPath(input);
-  }
-  return rootDir ? path.resolve(rootDir, trimmed) : resolveUserPath(input);
-}
-
 function clonePluginRecord(record: RegistryPluginRecord): RegistryPluginRecord {
   return Object.fromEntries(
     Object.entries(record).map(([key, value]) => [key, Array.isArray(value) ? [...value] : value]),
   ) as RegistryPluginRecord;
 }
 
-/**
- * Compose the registry state, domain registrars, scoped runtime, and plugin API.
- * Domain modules own validation and mutation; this function owns lifecycle wiring only.
- */
 export function createPluginRegistry(registryOptions: PluginRegistryParams) {
   const state = createPluginRegistryState(registryOptions);
   const cache = getPluginCache();
@@ -119,12 +122,103 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
     registrationRecordSnapshots.set(record, clonePluginRecord(record));
     const registrationMode = params.registrationMode ?? "full";
     const registrationCapabilities = resolvePluginRegistrationCapabilities(registrationMode);
+    const registerSubagentProfile = (input: PluginSubagentProfile): void => {
+      const fail = (message: string): never => {
+        throw new Error(`Subagent profile: ${message}`);
+      };
+      if (
+        !isRecord(input) ||
+        Object.keys(input).some(
+          (key) =>
+            !["id", "description", "instructionsFile", "outputSchema", "tools"].includes(key),
+        )
+      ) {
+        fail("only id, description, instructionsFile, outputSchema and tools are supported");
+      }
+      const { id, description, instructionsFile, outputSchema, tools } = input;
+      if (typeof id !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/u.test(id)) {
+        fail("id must be a plugin-local lowercase identifier");
+      }
+      if (!record.contracts?.subagentProfiles?.includes(id)) {
+        fail(`declare contracts.subagentProfiles for ${id}`);
+      }
+      if (typeof description !== "string" || !description.trim()) {
+        fail("description is required");
+      }
+      if (
+        state.registry.subagentProfiles.some(
+          (profile) => profile.pluginId === record.id && profile.id === id,
+        )
+      ) {
+        fail(`already registered: ${id}`);
+      }
+      const rootDir = record.rootDir;
+      if (
+        !rootDir ||
+        typeof instructionsFile !== "string" ||
+        !instructionsFile.trim() ||
+        path.isAbsolute(instructionsFile) ||
+        path.win32.isAbsolute(instructionsFile) ||
+        instructionsFile.split(/[\\/]/u).includes("..")
+      ) {
+        return fail("instructionsFile must stay inside the plugin package");
+      }
+      if (
+        tools !== undefined &&
+        (!isRecord(tools) ||
+          Object.keys(tools).some((key) => key !== "deny") ||
+          !Array.isArray(tools.deny) ||
+          tools.deny.some((tool) => typeof tool !== "string" || !tool.trim()))
+      ) {
+        fail("tools accepts only a deny array of nonempty tool policy names");
+      }
+      let schema: Record<string, unknown> | undefined;
+      if (outputSchema !== undefined) {
+        if (!isRecord(outputSchema) || !isPluginJsonValue(outputSchema)) {
+          return fail("outputSchema must be a bounded JSON Schema object");
+        }
+        schema = structuredClone(outputSchema);
+        validateJsonSchemaValue({ schema: structuredClone(outputSchema), value: {}, cache: false });
+      }
+      const filePath = path.resolve(rootDir, instructionsFile);
+      const opened = openPluginRootFileSync({
+        rootPath: rootDir,
+        filePath,
+        rejectHardlinks: true,
+        maxBytes: MAX_INSTRUCTIONS_BYTES,
+      });
+      if (!opened.ok) {
+        return fail(
+          describeRootFileOpenFailure({
+            failure: opened,
+            subject: "instructions file",
+            boundaryLabel: "plugin package",
+            filePath,
+          }),
+        );
+      }
+      let bytes: Buffer;
+      try {
+        bytes = readFileDescriptorBoundedSync(opened.fd, MAX_INSTRUCTIONS_BYTES);
+      } finally {
+        fs.closeSync(opened.fd);
+      }
+      const profile: RegisteredSubagentProfile = {
+        pluginId: record.id,
+        id,
+        description,
+        instructionsFile,
+        instructionsSha256: createHash("sha256").update(bytes).digest("hex"),
+        instructions: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+        deny: [...new Set(tools?.deny ?? [])],
+        ...(schema ? { outputSchema: schema } : {}),
+      };
+      state.registry.subagentProfiles.push(freezeJsonSnapshot(profile));
+    };
     const shouldCommitWorkflowSideEffect = () =>
       capturePluginLifecycleAuthority(getPluginRecordRegistry(registry, record), record, {
         registration: true,
       })?.() === true;
-    // Run-local scratch state bridges admitted hooks and services without
-    // granting a scoped registration process-global workflow side effects.
     const shouldAccessRunContext = () =>
       capturePluginLifecycleAuthority(getPluginRecordRegistry(registry, record), record, {
         registration: true,
@@ -148,6 +242,9 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
           ),
         );
       };
+    const instance =
+      getPluginInstance(record) ??
+      new PluginInstance(record.id, { record, registry: state.registry });
     const api = buildPluginApi({
       id: record.id,
       name: record.name,
@@ -171,6 +268,26 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
       },
       resolvePath: (input: string) =>
         resolvePluginPath(input, registrationMode === "cli-metadata" ? undefined : record.rootDir),
+      ...(registrationCapabilities.capabilityHandlers && record.contracts?.subagentProfiles?.length
+        ? {
+            registerSubagentProfile,
+          }
+        : {}),
+      ...(registrationMode === "full" &&
+      registryParams.activateGlobalSideEffects !== false &&
+      normalizePluginsConfig(params.config.plugins).entries[normalizePluginId(record.id)]
+        ?.allowMetrics === true
+        ? {
+            metrics: createPluginMetricsApi(record.id, registryParams.logger, {
+              onDispose: (dispose) => instance.lifecycle.onDispose(dispose),
+              captureAuthority: () =>
+                capturePluginLifecycleAuthority(getPluginRecordRegistry(registry, record), record, {
+                  registration: true,
+                }),
+              isPublished: () => isPluginRecordActive(registry, record),
+            }),
+          }
+        : {}),
       handlers: {
         ...(registrationCapabilities.capabilityHandlers
           ? {
@@ -189,16 +306,30 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
               onConversationBindingResolved: bound.registerConversationBindingResolvedHandler,
               registerContextEngine: (id, factory) =>
                 bound.registerContextEngine(id, factory, registrationMode),
-              registerAgentToolResultMiddleware: (handler, options) => {
-                bound.registerAgentToolResultMiddleware(handler, options, params.hookPolicy);
-              },
-              enqueueNextTurnInjection: async (injection) => {
-                if (params.hookPolicy?.allowPromptInjection === false) {
+              registerTool: (tool, options) => {
+                if (options?.promptGuidance && !resolvePromptInjectionAllowed(params.hookPolicy)) {
                   pushDiagnostic({
                     level: "warn",
                     pluginId: record.id,
                     source: record.source,
-                    message: `next-turn injection blocked by plugins.entries.${record.id}.hooks.allowPromptInjection=false`,
+                    message: `tool promptGuidance blocked by plugins.entries.${record.id}.hooks.allowPromptModification=false`,
+                  });
+                  const { promptGuidance: _blocked, ...rest } = options;
+                  bound.registerTool(tool, rest);
+                  return;
+                }
+                bound.registerTool(tool, options);
+              },
+              registerAgentToolResultMiddleware: (handler, options) => {
+                bound.registerAgentToolResultMiddleware(handler, options, params.hookPolicy);
+              },
+              enqueueNextTurnInjection: async (injection) => {
+                if (params.hookPolicy?.allowPromptModification === false) {
+                  pushDiagnostic({
+                    level: "warn",
+                    pluginId: record.id,
+                    source: record.source,
+                    message: `next-turn injection blocked by plugins.entries.${record.id}.hooks.allowPromptModification=false`,
                   });
                   return {
                     enqueued: false,
@@ -225,7 +356,7 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
                 if (!resolvePromptInjectionAllowed(params.hookPolicy)) {
                   return {
                     steered: false,
-                    reason: `blocked by plugins.entries.${record.id}.hooks.allowPromptInjection=false`,
+                    reason: `blocked by plugins.entries.${record.id}.hooks.allowPromptModification=false`,
                   };
                 }
                 if (registryParams.activateGlobalSideEffects === false) {
@@ -389,28 +520,26 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
               registerSessionCatalog: bound.registerSessionCatalog,
             }
           : {}),
-        // Allow setup-only/setup-runtime paths to surface parse-time CLI metadata
-        // without opting into the wider full-registration surface.
-        registerCli: bound.registerCli,
-        ...(registrationMode === "cli-metadata"
-          ? {}
+        ...(registrationCapabilities.memoryBackend
+          ? { registerMemoryCapability: bound.registerMemoryCapability }
           : {
-              registerChannel: (registration) =>
-                registerChannel(
-                  registration,
-                  registrationMode,
-                  registrationCapabilities.runtimeChannel
-                    ? () => resolveRegisteredChannelRuntime(record)
-                    : undefined,
-                ),
+              registerCli: bound.registerCli,
+              ...(registrationMode === "cli-metadata"
+                ? {}
+                : {
+                    registerChannel: (registration) =>
+                      registerChannel(
+                        registration,
+                        registrationMode,
+                        registrationCapabilities.runtimeChannel
+                          ? () => resolveRegisteredChannelRuntime(record)
+                          : undefined,
+                      ),
+                  }),
             }),
       },
     });
-    return instrumentPluginInstanceApi(
-      api,
-      getPluginInstance(record) ??
-        new PluginInstance(record.id, { record, registry: state.registry }),
-    );
+    return instrumentPluginInstanceApi(api, instance);
   };
 
   const rollbackPluginGlobalSideEffects = (pluginId: string, record: RegistryPluginRecord) => {
@@ -422,7 +551,6 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
       Object.assign(record, recordSnapshot);
       registrationRecordSnapshots.delete(record);
     }
-    // Failed evaluation can own resources before the record is published.
     const instance = getPluginInstance(record);
     const inspection = getPluginRegistryInspectionResources(state.registry);
     const retire =
@@ -430,7 +558,6 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
         ? () => retirePluginCacheInstance(instance, cache)
         : undefined;
     if (inspection) {
-      // Invalid async registration may still use this inspection's sibling resources.
       inspection.rollback(pluginId, retire, instance);
     } else if (retire) {
       void retire().catch((error: unknown) => {

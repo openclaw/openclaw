@@ -48,7 +48,6 @@ function hasNativeExecApprovalCapability(channel?: string): boolean {
 export function resolveExecApprovalInitiatingSurfaceStateAsync(params: {
   channel?: string | null;
   accountId?: string | null;
-  cfg?: OpenClawConfig;
 }): Promise<ExecApprovalInitiatingSurfaceState> {
   return resolveApprovalInitiatingSurfaceStateAsync({ ...params, approvalKind: "exec" });
 }
@@ -75,7 +74,6 @@ export async function resolveApprovalInitiatingSurfaceStateAsync(params: {
   ) {
     return { kind: "disabled", channel, channelLabel, accountId };
   }
-  // Prefer worker-owned exec availability; config-only plugins can keep their sync hook.
   const execHook =
     capability?.getExecInitiatingSurfaceStateAsync ?? capability?.getExecInitiatingSurfaceState;
   const state =

@@ -9,7 +9,7 @@ import {
   NODE_DIAGNOSTIC_REPORT_GRACE_MS as REPORT_GRACE_MS,
   shouldEnableNodeDiagnosticReports,
 } from "../../scripts/lib/node-diagnostic-report.mts";
-import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-process-env.mts";
+import { resolveNodeCompilerArgs } from "../../scripts/lib/vitest-node-args.mts";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "../../test/vitest/vitest.timeouts.js";
@@ -50,7 +50,6 @@ async function releaseCliProcessChild(child: ChildProcessWithoutNullStreams): Pr
     await stopChildProcess(child, CLEANUP_TIMEOUT_MS, { force: true }).catch((error: unknown) => {
       failures.push(String(error));
     });
-    // Local destruction cannot prove an inherited writer released its output.
     if (failures.length === 0) {
       failures.push(...(await ended).filter((error) => error !== undefined));
     }
@@ -89,10 +88,8 @@ async function releaseCliProcessChild(child: ChildProcessWithoutNullStreams): Pr
   return failures;
 }
 
-// A deadlock guard, not a startup SLO: leave time for diagnostics and SIGKILL before Vitest expires.
-export const CLI_PROCESS_DEADLOCK_GUARD_MS = DEFAULT_VITEST_TEST_TIMEOUT_MS - 20_000;
+const CLI_PROCESS_DEADLOCK_GUARD_MS = DEFAULT_VITEST_TEST_TIMEOUT_MS - 20_000;
 
-/** A sequential test stops at its first timed-out child, so reserve one diagnostic drain and cleanup. */
 export function getCliProcessTestTimeout(
   childTimeoutMs: number,
   ...additionalChildTimeoutsMs: number[]
@@ -129,7 +126,6 @@ export function formatCliProcessFailure(params: {
   )}\n--- child stdout (tail) ---\n${formatOutputTail(params.stdout)}`;
 }
 
-/** Observe a marker without taking ownership of the shared stderr pipe. */
 export function waitForCliProcessStderrMarker(
   child: ChildProcessWithoutNullStreams,
   marker: string,
@@ -175,21 +171,20 @@ export function waitForCliProcessStderrMarker(
 export async function runCliProcessChild(params: {
   nodeArgs: string[];
   nodeExecutable?: string;
-  /** Preserve the launch policy of fixtures migrated from direct child_process calls. */
   nodeArgsPolicy?: "vitest" | "caller";
   env: NodeJS.ProcessEnv;
   cwd?: string;
   input?: string;
   interact?: (child: ChildProcessWithoutNullStreams) => Promise<void> | void;
   onStdout?: (stdout: string) => void;
-  /** Concurrent callers bind diagnostic cleanup to their own test context. */
   onTestFinished?: TestContext["onTestFinished"];
   timeoutMs?: number;
   maxBuffer?: number;
 }): Promise<CliProcessChildResult> {
   const timeoutMs = params.timeoutMs ?? CLI_PROCESS_DEADLOCK_GUARD_MS;
   const executable = params.nodeExecutable ?? process.execPath;
-  const reports = shouldEnableNodeDiagnosticReports() ? createFixtureLifetime() : undefined;
+  const runtime = process.versions.bun && params.nodeExecutable === undefined ? "bun" : "node";
+  const reports = shouldEnableNodeDiagnosticReports(runtime) ? createFixtureLifetime() : undefined;
   let unjoinedWork = false;
   if (reports) {
     (params.onTestFinished ?? onTestFinished)(async () => {
@@ -199,12 +194,11 @@ export async function runCliProcessChild(params: {
     });
   }
   const reportDir = reports?.createTempDir("openclaw-cli-report-");
-  // CLI children use the test runner's V8 policy without inheriting its preloads.
   const nodeArgs =
-    process.versions.bun && params.nodeExecutable === undefined
+    runtime === "bun"
       ? params.nodeArgs
       : [
-          ...(params.nodeArgsPolicy === "caller" ? [] : resolveVitestNodeArgs(params.env)),
+          ...(params.nodeArgsPolicy === "caller" ? [] : resolveNodeCompilerArgs(params.env)),
           ...(reportDir
             ? [
                 "--require",
@@ -255,8 +249,6 @@ export async function runCliProcessChild(params: {
     });
   }
 
-  // Wait for stream EOF alongside exit: a respawning entrypoint hands its pipes
-  // to a detached grandchild, and only EOF proves the command's output is complete.
   const closed = Promise.all([
     once(child, "exit"),
     once(child.stdout, "end"),
@@ -290,13 +282,11 @@ export async function runCliProcessChild(params: {
     },
   );
   const guard = setTimeout(() => {
-    // The deadline is final: even an exit during diagnostic grace remains a failure.
     timedOut = true;
     const reason = `CLI process did not exit before the ${timeoutMs}ms deadlock guard (exitCode=${child.exitCode} signalCode=${child.signalCode})`;
     void captureCliProcessTree(child.pid).then(async (tree) => {
       let diagnosticRequest = "unavailable: preload not ready or runtime unsupported";
       let report = Promise.resolve("Node diagnostic report unavailable: signal was not requested.");
-      // An unhandled SIGQUIT would terminate Node before we could inspect it.
       if (
         reportDir &&
         output.stderr.includes(`[cli-process-diagnostics] ready pid=${child.pid}\n`)
@@ -305,7 +295,6 @@ export async function runCliProcessChild(params: {
         try {
           if (child.kill("SIGQUIT")) {
             diagnosticRequest = `SIGQUIT requested; report grace<=${REPORT_GRACE_MS}ms`;
-            // Preserve the child's JS diagnostic and trailing pipe output grace.
             report = collectNodeDiagnosticReport(
               path.join(reportDir, "diagnostic.json"),
               DIAGNOSTIC_GRACE_MS,

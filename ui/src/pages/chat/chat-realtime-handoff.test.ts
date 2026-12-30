@@ -3,10 +3,11 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
-import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
-  attachChatRealtimeActions,
+  attachChatRealtimePageActions,
   createInitialChatRealtimeState,
   stopChatRealtimeTalk,
   type ChatRealtimeState,
@@ -43,7 +44,6 @@ function fixture() {
     transcript: createDeferred(),
     close: createDeferred(),
     closeStarted: createDeferred(),
-    replacementStarted: createDeferred(),
     replacementActive: createDeferred(),
     transportStopped: createDeferred(),
   };
@@ -63,9 +63,6 @@ function fixture() {
     }
     if (method === "talk.client.create") {
       snapshots.push([...saved]);
-      if (snapshots.length === 2) {
-        gates.replacementStarted.resolve();
-      }
       return {
         transport: "webrtc",
         voiceSessionId: `voice-${snapshots.length}`,
@@ -92,13 +89,28 @@ function fixture() {
       return () => listeners.delete(listener);
     },
   } as unknown as GatewayBrowserClient;
-  const state = {
+  const realtimeState = {
     client,
     connected: true,
     sessionKey: "main",
+    chatMessages: [],
     ...createInitialChatRealtimeState(),
   } as unknown as ChatRealtimeState;
-  attachChatRealtimeActions(state);
+  const state: Parameters<typeof attachChatRealtimePageActions>[0] = {
+    ...realtimeState,
+    toolStreamById: new Map(),
+    toolStreamOrder: [],
+    chatToolMessages: [],
+    chatStreamSegments: [],
+  };
+  attachChatRealtimePageActions(
+    state,
+    () => true,
+    async () => {
+      throw new Error("Unexpected split Talk send in realtime fixture");
+    },
+    () => resolveSpeechTextLimit(undefined),
+  );
   const reader = new GatewaySpeechPlayback();
   const calls = new Set<RealtimeTalkSession>();
   let reading: Promise<void> | undefined;
@@ -138,17 +150,15 @@ function fixture() {
     },
     changeVoice: () => {
       for (const listener of listeners) {
-        listener({
-          type: "event",
-          event: "talk.voice.change",
-          payload: {
+        listener(
+          gatewayEventFrame("talk.voice.change", {
             sessionKey: "main",
             voiceSessionId: "voice-1",
             voice: "alloy",
             changeId: "change-1",
             phase: "requested",
-          },
-        });
+          }),
+        );
       }
     },
   };
@@ -172,26 +182,6 @@ describe("browser voice handoff history", () => {
       vi.unstubAllGlobals();
     }
   });
-
-  it.each([false, true])(
-    "Read aloud stops active realtime Talk before synthesis settles (replacement: %s)",
-    async (replacement) => {
-      f.transcript.resolve();
-      f.close.resolve();
-      await f.start();
-      if (replacement) {
-        f.changeVoice();
-        await f.replacementActive.promise;
-      }
-      const call = expectDefined(f.current().realtimeTalkSession, "active realtime call");
-      f.calls.add(call);
-      expect(call.getTransport()).toBe("webrtc");
-      const stopsBeforeReading = transports.stop.mock.calls.length;
-      f.read();
-      expect(transports.stop).toHaveBeenCalledTimes(stopsBeforeReading + 1);
-      expect(f.current()).toMatchObject({ realtimeTalkSession: null, realtimeTalkActive: false });
-    },
-  );
 
   it.each(["stop", "idle", "error"] as const)(
     "%s releases the realtime call's playback registration",
@@ -234,7 +224,7 @@ describe("browser voice handoff history", () => {
   });
 
   it.each(["none", "transcript", "provider-close"])(
-    "drains finalized speech before replacement and honors Stop during %s",
+    "drains finalized speech before replacement and honors Stop during %s, then Read aloud",
     async (stopDuring) => {
       const original = await f.start();
       expectDefined(transports.contexts[0], "initial realtime transport").callbacks.onTranscript?.({
@@ -262,7 +252,7 @@ describe("browser voice handoff history", () => {
       f.close.resolve();
       await original.stop();
       if (stopDuring === "none") {
-        await f.replacementStarted.promise;
+        await f.replacementActive.promise;
       }
       expect(f.snapshots).toEqual(
         stopDuring === "none"
@@ -272,6 +262,13 @@ describe("browser voice handoff history", () => {
       expect(
         f.request.mock.calls.some(([method]) => method === "chat.abort" || method === "agent.wait"),
       ).toBe(false);
+      if (stopDuring === "none") {
+        f.calls.add(expectDefined(f.current().realtimeTalkSession, "replacement realtime call"));
+        const stopsBeforeReading = transports.stop.mock.calls.length;
+        f.read();
+        expect(transports.stop).toHaveBeenCalledTimes(stopsBeforeReading + 1);
+        expect(f.current()).toMatchObject({ realtimeTalkSession: null, realtimeTalkActive: false });
+      }
     },
   );
 });

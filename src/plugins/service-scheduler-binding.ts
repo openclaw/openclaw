@@ -23,7 +23,6 @@ export function withPluginServiceScheduler<T>(
   return withPluginServiceSchedulerBinding(() => scheduler, run);
 }
 
-/** Published factories borrow their caller's admitted lifetime; no process owner is inferred. */
 export function resolvePluginServiceScheduler(
   scheduler?: PluginServiceSchedulerV1,
 ): PluginServiceSchedulerV1 {

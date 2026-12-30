@@ -1,6 +1,9 @@
 {
   "id": "meta",
   "categories": ["models"],
+  "homepage": "https://dev.meta.ai/",
+  "privacyPolicyUrl": "https://www.facebook.com/privacy/policy/",
+  "termsOfServiceUrl": "https://dev.meta.ai/legal/terms-of-service",
   "activation": {
     "onStartup": false
   },
@@ -8,6 +11,9 @@
   "providers": [
     "meta"
   ],
+  "providerNames": {
+    "meta": "Meta"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "meta-native",
@@ -32,6 +38,7 @@
         "baseUrl": "https://api.meta.ai/v1",
         "api": "openai-responses",
         "defaultModel": "muse-spark-1.3",
+        "family": "meta",
         "models": [
           {
             "id": "muse-wonder-1.0",

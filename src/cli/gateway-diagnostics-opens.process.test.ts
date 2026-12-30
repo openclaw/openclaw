@@ -7,7 +7,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
-import { writeCliPluginFixture, writeFixtureJson } from "./cli-fixtures.test-support.js";
+import { writeCliPluginFixture } from "./cli-fixtures.test-support.js";
 import {
   prepareGatewayCliFixture,
   runIsolatedGatewayCli,
@@ -21,7 +21,6 @@ import {
 async function prepareMessageReadPlugin(root: string): Promise<string> {
   const bundledDir = path.join(root, "extensions");
   const pluginDir = path.join(bundledDir, "discord");
-  // Exercise discovery and Gateway routing without requiring built plugin SDK artifacts.
   await writeCliPluginFixture(
     pluginDir,
     "@openclaw/discord",
@@ -65,22 +64,20 @@ it.each([
   const token = message ? "synthetic-message-gateway-token" : undefined;
   const gateway = await startCliReadGateway(token);
   const port = Number(new URL(gateway.url).port);
-  const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
-    mode: "local",
-    port,
-    auth: token ? { mode: "token", token } : { mode: "none" },
-  });
-  const config = JSON.parse(await fs.readFile(configPath, "utf8"));
-  await writeFixtureJson(configPath, {
-    ...config,
-    ...(message
-      ? {
-          agents: { entries: { main: {} } },
-          channels: { discord: { enabled: true, token: "synthetic-discord-token" } },
-        }
-      : {}),
-    diagnostics: { flags: ["timeline"] },
-  });
+  const fixture = await prepareGatewayCliFixture(
+    root,
+    { mode: "local", port, auth: token ? { mode: "token", token } : { mode: "none" } },
+    {
+      ...(message
+        ? {
+            agents: { entries: { main: {} } },
+            channels: { discord: { enabled: true, token: "synthetic-discord-token" } },
+          }
+        : {}),
+      diagnostics: { flags: ["timeline"] },
+    },
+  );
+  const { stateDir, configPath } = fixture;
   const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
   const env = {
     ...process.env,
@@ -140,6 +137,8 @@ record({ kind: "preload" });
       : [
           ["cron list", { jobs: [] }],
           ["gateway call cron.status", { enabled: true }],
+          ["gateway call diagnostics.cpuProfile", { captured: "cpu" }],
+          ["gateway call diagnostics.heapSnapshot", { captured: "heap" }],
         ];
     for (const online of [true, false]) {
       if (!online) {
@@ -156,9 +155,7 @@ record({ kind: "preload" });
             "--json",
             ...(!online && args[0] !== "message" ? ["--timeout", "250"] : []),
           ],
-          root,
-          stateDir,
-          configPath,
+          ...fixture,
           env: {
             ...sqliteWorkerPreloadEnv(preloadPath),
             OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timelinePath,
@@ -172,7 +169,10 @@ record({ kind: "preload" });
               : {}),
           },
         });
-        expect(result, result.stderr).toMatchObject({ code: online ? 0 : 1, signal: null });
+        expect(result, `${command}: ${result.stderr}`).toMatchObject({
+          code: online ? 0 : 1,
+          signal: null,
+        });
         if (online) {
           expect(JSON.parse(result.stdout)).toMatchObject(expected);
         } else {
@@ -182,7 +182,7 @@ record({ kind: "preload" });
         const events = (await fs.readFile(opensPath, "utf8"))
           .trim()
           .split("\n")
-          .map((line) => JSON.parse(line) as { kind: string });
+          .map((line) => JSON.parse(line) as { kind: string; path?: string });
         expect(events).toContainEqual({ kind: "preload" });
         expect(
           events.filter((event) =>
@@ -191,7 +191,7 @@ record({ kind: "preload" });
               : event.kind !== "preload",
           ),
           `${online ? "online" : "offline"} ${command}`,
-        ).toEqual([]);
+        ).toEqual(message ? [] : [{ kind: "sqlite", path: ":memory:" }]);
       }
     }
   } finally {

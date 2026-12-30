@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { publishSessionTranscriptUpdateByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -6,36 +7,16 @@ import {
   readPublishedSessionIndex,
 } from "./manager-index.test-support.js";
 
-const activity = vi.hoisted(() => ({
-  listener: undefined as ((busy: boolean) => void) | undefined,
-}));
+const { activity } = await vi.hoisted(() => import("./agent-activity.test-support.js"));
 
-vi.mock("openclaw/plugin-sdk/memory-core-host-engine-foundation", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-engine-foundation")>();
-  return {
-    ...actual,
-    observeAgentRunActivity: (_agentId: string, listener: (busy: boolean) => void) => {
-      activity.listener = listener;
-      listener(false);
-      return () => {
-        activity.listener = undefined;
-      };
-    },
-  };
-});
-
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("memory session delta publication", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   const { createConfig, getFreshManager, seedSessionTranscript } = fixture;
 
   it("yields an interrupted pass and indexes every pending session after the next quiet period", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
@@ -95,7 +76,7 @@ describe("memory session delta publication", () => {
   });
 
   it("keeps the published index when a background rebuild is interrupted", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
@@ -141,15 +122,14 @@ describe("memory session delta publication", () => {
     expect(manager.status().dirty).toBe(false);
   });
 
-  it("settles ten queued turns incrementally with the same search results as a full reindex", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  it("matches a full reindex for ten turns and skips queued work after opt-out", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
     const sessionId = "growing-session";
     const sessionKey = `agent:main:chat:${sessionId}`;
     const sessionPath = `sessions/main/${sessionId}.jsonl`;
-    // Each long turn fills its own chunk, so appends leave earlier chunks unchanged.
     const turn = (index: number) => ({
       role: "user" as const,
       timestamp: Date.now(),
@@ -158,7 +138,8 @@ describe("memory session delta publication", () => {
     const cfg = createConfig({ sources: ["sessions"], sessionMemory: true, cacheEnabled: false });
     const manager = await getFreshManager(cfg);
     onTestFinished(() => manager.close());
-    await (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+    const idle = manager as unknown as { awaitManagerIdle(): Promise<void> };
+    await idle.awaitManagerIdle();
     await seedSessionTranscript({ sessionId, sessionKey, messages: [1, 2, 3, 4].map(turn) });
     await manager.sync({ reason: "initial", force: true });
     const database = Reflect.get(manager, "db") as DatabaseSync;
@@ -175,12 +156,11 @@ describe("memory session delta publication", () => {
     expect(readPublishedSessionIndex(database, sessionPath, "turnmarker14").search).toEqual([]);
     expect(fixture.provider.embeddedBatchTexts).toEqual([]);
     await vi.advanceTimersByTimeAsync(30_000);
-    await (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+    await idle.awaitManagerIdle();
 
     const after = readPublishedSessionIndex(database, sessionPath, "turnmarker14");
     expect(after.search).not.toEqual([]);
     const kept = before.filter((row) => after.chunks.some((next) => next.id === row.id));
-    // Only the trailing chunk may change; every earlier row stays untouched.
     expect(kept.length).toBeGreaterThanOrEqual(before.length - 1);
     expect(after.chunks).toEqual(expect.arrayContaining(kept));
     expect(readPublishedSessionIndex(database, sessionPath, "turnmarker1").search).toEqual(
@@ -207,5 +187,13 @@ describe("memory session delta publication", () => {
     expect(incrementalResults.length).toBeGreaterThan(0);
     await manager.sync({ reason: "full-comparison", force: true });
     expect(await search()).toEqual(incrementalResults);
+
+    fixture.provider.embeddedBatchTexts = [];
+    await seedSessionTranscript({ sessionId, sessionKey, messages: [turn(15)] });
+    await publishSessionTranscriptUpdateByIdentity({ agentId: "main", sessionId, sessionKey });
+    setRuntimeConfigSnapshot({ memory: { search: { rememberAcrossConversations: false } } });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await idle.awaitManagerIdle();
+    expect(fixture.provider.embeddedBatchTexts).toEqual([]);
   });
 });

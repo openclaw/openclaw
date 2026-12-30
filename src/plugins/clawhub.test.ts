@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import JSZip from "jszip";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -34,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   fetchArtifact: vi.fn(),
   fetchSecurity: vi.fn(),
   fetchVersion: vi.fn(),
+  listVersions: vi.fn(),
   download: vi.fn(),
   cleanup: vi.fn(),
   latestVersion: vi.fn(),
@@ -53,6 +55,7 @@ vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
   fetchClawHubPackageArtifact: mocks.fetchArtifact,
   fetchClawHubPackageSecurity: mocks.fetchSecurity,
   fetchClawHubPackageVersion: mocks.fetchVersion,
+  listClawHubPackageVersions: mocks.listVersions,
   resolveLatestVersionFromPackage: mocks.latestVersion,
 }));
 
@@ -68,9 +71,7 @@ vi.mock("../version.js", async (importOriginal) => ({
 
 // mock-isolation: Fixture installation results avoid writing host plugin state.
 vi.mock("./install.js", () => ({
-  PLUGIN_INSTALL_ERROR_CODE: {
-    PLUGIN_ID_MISMATCH: "plugin_id_mismatch",
-  },
+  PLUGIN_INSTALL_ERROR_CODE: { PLUGIN_ID_MISMATCH: "plugin_id_mismatch" },
   installPluginFromArchive: mocks.installArchive,
 }));
 
@@ -97,11 +98,7 @@ async function useRealInstaller(archivePath: string) {
   mocks.installArchive.mockImplementationOnce(installPluginFromArchive);
   return path.join(path.dirname(archivePath), "extensions");
 }
-const npmArtifact = {
-  kind: "npm-pack",
-  format: "tgz",
-  sha256: DEMO_CLAWPACK_SHA256,
-};
+const npmArtifact = { kind: "npm-pack", format: "tgz", sha256: DEMO_CLAWPACK_SHA256 };
 const npmProvenance = { npmIntegrity: "sha512-clawpack", npmShasum: "1".repeat(40) };
 const npmDownload = {
   archivePath: "/tmp/clawhub-demo/demo-2026.3.22.tgz",
@@ -112,6 +109,12 @@ const npmDownload = {
   ...npmProvenance,
 };
 const manifestFile = clawHubArchiveFile("openclaw.plugin.json", '{"id":"demo"}');
+const artifactPath = "/api/v1/packages/demo/versions/2026.3.22/artifact";
+const archiveEntryError = "ClawHub archive fallback verification rejected the downloaded archive: ";
+const inventoryError =
+  'ClawHub archive contents do not match files[] metadata for "demo@2026.3.22": ';
+const requestError = (status: number, body: string, requestPath = artifactPath) =>
+  new ClawHubRequestError({ path: requestPath, status, body });
 
 function expectUnused(...calls: ReturnType<typeof vi.fn>[]) {
   for (const call of calls) {
@@ -216,6 +219,49 @@ beforeEach(() => {
   );
 });
 
+it("restores missing dependencies without replacing the retained ClawHub plugin", async () => {
+  const entries = {
+    ...DEMO_PLUGIN_ARCHIVE_ENTRIES,
+    "package.json": JSON.stringify({
+      ...JSON.parse(DEMO_PLUGIN_ARCHIVE_ENTRIES["package.json"]),
+      dependencies: { helper: "file:./vendor" },
+    }),
+    "vendor/package.json": JSON.stringify({
+      name: "helper",
+      version: "1.0.0",
+      main: "package.json",
+    }),
+  };
+  const archive = await createClawHubArchive(entries);
+  mockVersion({ sha256hash: archive.integrity });
+  mockDownload(archive);
+  const extensionsDir = await useRealInstaller(archive.archivePath);
+  const installPath = path.join(extensionsDir, "demo");
+  await fs.mkdir(path.join(installPath, "vendor"), { recursive: true });
+  for (const [file, contents] of Object.entries(entries)) {
+    await fs.writeFile(path.join(installPath, file), contents);
+  }
+  const entryPath = path.join(installPath, "index.js");
+  const entry = await fs.stat(entryPath);
+  const result = await installDemo({
+    extensionsDir,
+    mode: "update",
+    retainInstalled: {
+      installPath,
+      record: {
+        source: "clawhub",
+        clawhubPackage: "demo",
+        version: "2026.3.22",
+        artifactKind: "legacy-zip",
+        integrity: archive.integrity,
+      },
+    },
+  });
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  expect(createRequire(entryPath)("helper")).toMatchObject({ name: "helper" });
+  expect((await fs.stat(entryPath)).ino).toBe(entry.ino);
+});
+
 it("does not publish a ClawHub plugin after authority closes during artifact review", async () => {
   const archive = await mockArchive({ entries: DEMO_PLUGIN_ARCHIVE_ENTRIES });
   const extensionsDir = await useRealInstaller(archive.archivePath);
@@ -239,9 +285,7 @@ it("does not publish a ClawHub plugin after authority closes during artifact rev
     ok: false,
     error: expect.stringContaining("plugin installation authority closed"),
   });
-  await expect(fs.stat(path.join(extensionsDir, "demo"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
+  await expect(fs.stat(path.join(extensionsDir, "demo"))).rejects.toMatchObject({ code: "ENOENT" });
   expect(mocks.cleanup).toHaveBeenCalledTimes(1);
 });
 
@@ -283,26 +327,31 @@ it.each<[Record<string, unknown>, string | undefined, string]>([
 
 it("passes custom-registry provenance and authority to consent", async () => {
   const baseUrl = "https://plugins.example.test";
+  const onPluginArtifactAccept = vi.fn();
   const onBeforePluginArtifactCommit = vi.fn();
+  const artifact = {
+    pluginId: "demo",
+    stagedArtifactDir: "/tmp/openclaw/plugins/demo",
+    mode: "install" as const,
+  };
   mocks.installArchive.mockImplementationOnce(
-    async (params: { onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler }) => {
-      await params.onBeforePluginArtifactCommit({
-        pluginId: "demo",
-        stagedArtifactDir: "/tmp/openclaw/plugins/demo",
-        mode: "install",
-      });
+    async (params: {
+      onPluginArtifactAccept: PluginInstallArtifactConsentHandler;
+      onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler;
+    }) => {
+      await params.onPluginArtifactAccept(artifact);
+      await params.onBeforePluginArtifactCommit(artifact);
       return { ok: true, pluginId: "demo", targetDir: "/tmp/openclaw/plugins/demo" };
     },
   );
   const result = await installDemo({
     baseUrl,
+    onPluginArtifactAccept,
     onBeforePluginArtifactCommit,
   });
   expect(result.ok).toBe(true);
-  expect(onBeforePluginArtifactCommit).toHaveBeenCalledWith({
-    pluginId: "demo",
-    stagedArtifactDir: "/tmp/openclaw/plugins/demo",
-    mode: "install",
+  const reviewed = {
+    ...artifact,
     sourceRecord: {
       source: "clawhub",
       spec: "clawhub:demo",
@@ -311,7 +360,9 @@ it("passes custom-registry provenance and authority to consent", async () => {
       clawhubChannel: "official",
       integrity: DEMO_ARCHIVE_INTEGRITY,
     },
-  });
+  };
+  expect(onPluginArtifactAccept).toHaveBeenCalledWith(reviewed);
+  expect(onBeforePluginArtifactCommit).toHaveBeenCalledWith(reviewed);
   expect(installCall().installPolicyRequest?.source).toEqual({
     kind: "clawhub",
     authority: "third-party",
@@ -499,13 +550,7 @@ it.each([
 );
 
 it("falls back to version metadata when the ClawHub artifact resolver route is missing", async () => {
-  mocks.fetchArtifact.mockRejectedValueOnce(
-    new ClawHubRequestError({
-      path: "/api/v1/packages/demo/versions/2026.3.22/artifact",
-      status: 404,
-      body: "Not Found",
-    }),
-  );
+  mocks.fetchArtifact.mockRejectedValueOnce(requestError(404, "Not Found"));
   mockVersion({
     artifact: {
       ...npmArtifact,
@@ -534,7 +579,7 @@ it("rejects ClawPack artifacts when the download digest does not match version m
   const mismatchedSha256 = "c".repeat(64);
   mockVersion({ artifact: npmArtifact });
   mockDownload({
-    archivePath: "/tmp/clawhub-demo/demo-2026.3.22.tgz",
+    archivePath: npmDownload.archivePath,
     integrity: `sha256-${Buffer.from(mismatchedSha256, "hex").toString("base64")}`,
     sha256Hex: mismatchedSha256,
     artifact: "clawpack",
@@ -573,13 +618,7 @@ it.each([
   ],
 ] as const)("maps artifact download %s/%s to %s", async (status, body, code, version, error) => {
   mockVersion({ artifact: npmArtifact });
-  mocks.download.mockRejectedValueOnce(
-    new ClawHubRequestError({
-      path: "/api/v1/packages/demo/versions/2026.3.22/artifact/download",
-      status,
-      body,
-    }),
-  );
+  mocks.download.mockRejectedValueOnce(requestError(status, body, `${artifactPath}/download`));
   const result = await installDemo({ baseUrl: "https://clawhub.ai" });
   expectInstallFailureFields(result, code, error);
   expect(expectInstallFailure(result).version).toBe(version);
@@ -640,6 +679,133 @@ it.each([
   }
 });
 
+const incompatibleApi = { pluginApiRange: ">=2026.12.15" };
+
+it.each<{
+  name: string;
+  options?: Partial<Parameters<typeof installPluginFromClawHub>[0]>;
+  requested?: string;
+  host?: string;
+  family?: string;
+  latest?: { pluginApiRange: string; minGatewayVersion?: string };
+  unreadable?: string;
+  withoutClawPack?: string;
+  downloadError?: string;
+  installs?: string;
+  scans?: number;
+}>([
+  { name: "installs the newest compatible stable release", installs: "2026.12.13" },
+  {
+    name: "skips a compatible release without a ClawPack",
+    withoutClawPack: "2026.12.13",
+    installs: "2026.12.12",
+  },
+  {
+    name: "reads partial versions in the latest range like the compatibility check",
+    host: "2026.11.30",
+    options: { acceptCodePluginUpdate: (version) => version >= "2026.11.28" },
+    latest: { pluginApiRange: ">2026.12 <=2026.12.31" },
+    installs: "2026.11.30",
+  },
+  { name: "stops when a candidate cannot be read", unreadable: "2026.12.14" },
+  { name: "stops when the candidate cannot be downloaded", downloadError: "Not Found" },
+  {
+    name: "needs a valid gateway version on latest",
+    latest: { ...incompatibleApi, minGatewayVersion: "not-semver" },
+    scans: 0,
+  },
+  {
+    name: "needs a valid plugin API range on latest",
+    latest: { pluginApiRange: ">=2026.12.15 || >=2027.1.1" },
+    scans: 0,
+  },
+  { name: "needs a known host version", host: "unknown", scans: 0 },
+  {
+    name: "respects an integrity pin",
+    options: { expectedIntegrity: DEMO_CLAWPACK_INTEGRITY },
+    scans: 0,
+  },
+  { name: "keeps an explicit version strict", requested: "2026.12.15", scans: 0 },
+  { name: "excludes bundles", family: "bundle-plugin", scans: 0 },
+  {
+    name: "excludes installs",
+    options: { mode: "install", acceptCodePluginUpdate: undefined },
+    scans: 0,
+  },
+  {
+    name: "excludes forced replacements",
+    options: { mode: "update", acceptCodePluginUpdate: undefined },
+    scans: 0,
+  },
+])("compatible update fallback $name", async (scenario) => {
+  const { requested, host = "2026.12.13", latest = incompatibleApi, installs } = scenario;
+  mocks.parseSpec.mockReturnValueOnce({ name: "demo", version: requested });
+  mocks.latestVersion.mockReturnValue("2026.12.15");
+  mockPackage({ family: scenario.family ?? "code-plugin", compatibility: latest });
+  mocks.hostVersion.mockReturnValue(host);
+  mocks.listVersions.mockImplementation(async ({ cursor }: { cursor?: string }) => ({
+    items: (cursor
+      ? ["2026.12.13", "2026.12.12", "2026.11.30"]
+      : ["2026.12.15", "2026.12.18-beta.1", "2026.12.14"]
+    ).map((version) => ({ version })),
+    nextCursor: cursor ? null : "page-2",
+  }));
+  mocks.fetchVersion.mockImplementation(async ({ version }: { version: string }) => {
+    if (version === scenario.unreadable) {
+      throw new Error("503 Service Unavailable");
+    }
+    return clawHubVersionMetadata({
+      version,
+      ...(version === scenario.withoutClawPack
+        ? { sha256hash: DEMO_ARCHIVE_SHA256 }
+        : { artifact: npmArtifact }),
+      compatibility:
+        version === "2026.12.15"
+          ? latest
+          : { pluginApiRange: `>=${version}`, minGatewayVersion: "2026.6.8" },
+    });
+  });
+  if (scenario.downloadError) {
+    mocks.download.mockRejectedValueOnce(
+      requestError(
+        404,
+        scenario.downloadError,
+        "/api/v1/packages/demo/versions/2026.12.13/artifact/download",
+      ),
+    );
+  } else {
+    mockDownload(npmDownload);
+  }
+  const logger = createLoggerSpies();
+  const result = await installDemo({
+    mode: "update",
+    acceptCodePluginUpdate: (version) => version >= "2026.12.12",
+    logger,
+    ...scenario.options,
+  });
+  if (installs) {
+    expectInstallSuccess(result);
+    expect(downloadCall()).toMatchObject({ version: installs, artifact: "clawpack" });
+    expect(logger.warn).toHaveBeenCalledWith(
+      `Resolved clawhub:demo to demo@2026.12.15, but that version is incompatible with this OpenClaw runtime (${host}); using newest compatible demo@${installs}.`,
+    );
+  } else {
+    expectInstallFailureFields(
+      result,
+      errors.INCOMPATIBLE_PLUGIN_API,
+      `Plugin "demo" requires plugin API ${latest.pluginApiRange}, but this OpenClaw runtime exposes ${host}. Upgrade OpenClaw or choose an explicit compatible plugin version.`,
+    );
+    if (scenario.unreadable) {
+      expect(logger.warn).toHaveBeenCalledWith(
+        `Could not inspect demo@${scenario.unreadable} while looking for a compatible plugin version: 503 Service Unavailable`,
+      );
+    }
+    expect(mocks.download).toHaveBeenCalledTimes(scenario.downloadError ? 1 : 0);
+    expectUnused(mocks.installArchive);
+  }
+  expect(mocks.listVersions).toHaveBeenCalledTimes(scenario.scans ?? 2);
+});
+
 it.each([
   ["beta API floor", "2026.5.27-beta.1", "2026.5.27", ">=2026.5.27", "2026.3.0"],
   ["prerelease minimum", "2026.8.1", "1.0.0-beta.3", ">=2026.7.2-beta.2", "2026.7.2-beta.2"],
@@ -655,6 +821,13 @@ it.each([
   expect(mocks.installArchive).toHaveBeenCalledTimes(1);
   expect(installCall().archivePath).toBe("/tmp/clawhub-demo/archive.zip");
   expect(mocks.cleanup).toHaveBeenCalledTimes(1);
+});
+
+it("labels the artifact download with the surface that started the install", async () => {
+  expectSuccessfulClawHubInstall(await installDemo({ clawhubInstallSource: "openclaw-chat" }));
+  expect(mocks.download).toHaveBeenCalledWith(
+    expect.objectContaining({ installSource: "openclaw-chat" }),
+  );
 });
 
 it("validates _meta.json against canonical package and resolved version metadata", async () => {
@@ -739,21 +912,11 @@ it("keeps extraction failures typed and prevents install work after a corrupt ZI
 });
 
 const collisionError = expect.stringContaining(
-  "ClawHub archive fallback verification rejected the downloaded archive: archive entries collide at output path",
+  `${archiveEntryError}archive entries collide at output path`,
 );
 it.each<[string, string[], number | undefined, unknown]>([
-  [
-    "symlink",
-    ["extra.txt"],
-    0o120777,
-    "ClawHub archive fallback verification rejected the downloaded archive: zip entry is a link: extra.txt",
-  ],
-  [
-    "other",
-    ["extra.txt"],
-    0o160644,
-    'ClawHub archive contents do not match files[] metadata for "demo@2026.3.22": unexpected file "extra.txt".',
-  ],
+  ["symlink", ["extra.txt"], 0o120777, `${archiveEntryError}zip entry is a link: extra.txt`],
+  ["other", ["extra.txt"], 0o160644, `${inventoryError}unexpected file "extra.txt".`],
   ["case collision", ["README.md", "readme.md"], undefined, collisionError],
   ["Unicode normalization collision", ["caf\u00e9.md", "cafe\u0301.md"], undefined, collisionError],
 ])("explains portable ZIP %s rejection before install work", async (_kind, names, mode, error) => {
@@ -787,10 +950,7 @@ it.each<[Record<string, string>, readonly ClawHubArchiveFile[], string]>([
   [{ "nested\\extra.txt": "unexpected" }, [manifestFile], 'unexpected file "nested/extra.txt".'],
 ])("rejects fallback inventory %j (%j): %s", async (entries, files, error) => {
   await mockArchive({ entries, files });
-  expectArchiveFailure(
-    await installDemo(),
-    `ClawHub archive contents do not match files[] metadata for "demo@2026.3.22": ${error}`,
-  );
+  expectArchiveFailure(await installDemo(), `${inventoryError}${error}`);
 });
 
 it.each([
@@ -811,7 +971,6 @@ it.each([
     if (limit === "per-file") {
       const archiveBytes = await fs.readFile(archivePath);
       const centralDirectoryOffset = archiveBytes.readUInt32LE(archiveBytes.length - 6);
-      // Keep _meta.json's size declarations consistent to reach admission without allocating 256 MiB.
       const oversizedBytes = 256 * 1024 * 1024 + 1;
       archiveBytes.writeUInt32LE(oversizedBytes, 22);
       archiveBytes.writeUInt32LE(oversizedBytes, centralDirectoryOffset + 24);
@@ -858,10 +1017,7 @@ it("rejects fallback verification when a file hash drifts from files[] metadata"
 });
 
 it("rejects archive path traversal before install work", async () => {
-  await mockArchive({
-    entries: { "../extra.txt": "unsafe" },
-    files: [manifestFile],
-  });
+  await mockArchive({ entries: { "../extra.txt": "unsafe" }, files: [manifestFile] });
   expectArchiveFailure(
     await installDemo(),
     expect.stringMatching(
@@ -905,6 +1061,9 @@ type RejectedInstall = {
   missing?: "package" | "version";
   version?: string;
   spec?: string;
+  name?: string;
+  env?: Record<string, string>;
+  platform?: NodeJS.Platform;
 };
 it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
   [
@@ -952,7 +1111,31 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
       metadata: { compatibility: undefined },
     },
   ],
-  [errors.PACKAGE_NOT_FOUND, "Package not found on ClawHub.", { missing: "package" }],
+  [
+    errors.PACKAGE_NOT_FOUND,
+    "Package not found on ClawHub: demo. Run `openclaw plugins search --help` to see how to search for the right plugin reference.",
+    { missing: "package" },
+  ],
+  [
+    errors.PACKAGE_NOT_FOUND,
+    "Package not found on ClawHub: o'brien-demo. Run `openclaw plugins search --help` to see how to search for the right plugin reference.",
+    { missing: "package", spec: "clawhub:o'brien-demo", name: "o'brien-demo" },
+  ],
+  [
+    errors.PACKAGE_NOT_FOUND,
+    "Package not found on ClawHub: demo. Run `openclaw --profile team plugins search --help` to see how to search for the right plugin reference.",
+    { missing: "package", env: { OPENCLAW_PROFILE: "team" } },
+  ],
+  [
+    errors.PACKAGE_NOT_FOUND,
+    "Package not found on ClawHub: o'brien-demo. Run `openclaw plugins search --help` to see how to search for the right plugin reference.",
+    {
+      missing: "package",
+      spec: "clawhub:o'brien-demo",
+      name: "o'brien-demo",
+      platform: "win32",
+    },
+  ],
   [
     errors.VERSION_NOT_FOUND,
     "Version not found on ClawHub: demo@9.9.9.",
@@ -960,7 +1143,22 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
   ],
 ])(
   "returns %s: %s",
-  async (code, error, { metadata, detail, host, missing, version, spec = "clawhub:demo" }) => {
+  async (
+    code,
+    error,
+    { metadata, detail, host, missing, version, spec = "clawhub:demo", name, env, platform },
+  ) => {
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    for (const [key, value] of Object.entries(env ?? {})) {
+      vi.stubEnv(key, value);
+    }
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    if (platform) {
+      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    }
     if (metadata) {
       mockVersion(metadata);
     }
@@ -969,6 +1167,9 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
     }
     if (host) {
       mocks.hostVersion.mockReturnValueOnce(host);
+    }
+    if (name) {
+      mocks.parseSpec.mockReturnValueOnce({ name });
     }
     if (version) {
       mocks.parseSpec.mockReturnValueOnce({ name: "demo", version });
@@ -987,3 +1188,60 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
     expectUnused(mocks.download, mocks.installArchive, mocks.cleanup);
   },
 );
+
+it.each([
+  { baseUrl: "https://clawhub.ai", blocked: false },
+  { baseUrl: "https://mirror.example.test", blocked: true },
+])("binds official archive hook bypass to the registry $baseUrl", async ({ baseUrl, blocked }) => {
+  mocks.parseSpec.mockReturnValueOnce({ name: "demo", version: "2026.3.22" });
+  const archive = await mockArchive({ entries: DEMO_PLUGIN_ARCHIVE_ENTRIES });
+  const extensionsDir = await useRealInstaller(archive.archivePath);
+  mockPackage({ verification: { tier: "source-linked", sourceRepo: "openclaw/openclaw" } });
+  const { createHookRunner } = await import("./hooks.js");
+  const { createMockPluginRegistry } = await import("./hooks.test-helpers.js");
+  const hookRunnerGlobal = await import("./hook-runner-global.js");
+  const rejectInstall = vi
+    .fn()
+    .mockReturnValue({ block: true, blockReason: "registry policy rejected fixture" });
+  const hookRunner = createHookRunner(
+    createMockPluginRegistry([
+      { pluginId: "registry-policy", hookName: "before_install", handler: rejectInstall },
+    ]),
+  );
+  const archiveApi = await import("../infra/archive.js");
+  vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(hookRunner);
+  const extraction = vi.spyOn(archiveApi, "extractArchive");
+  const artifactReview = vi.fn();
+  const result = await installPluginFromClawHub({
+    spec: "clawhub:demo@2026.3.22",
+    baseUrl,
+    config: {},
+    extensionsDir,
+    env: { OPENCLAW_COMPATIBILITY_HOST_VERSION: "2026.3.22" },
+    onInstallPolicyWarning: async () => ({ status: "approved" }),
+    onBeforePluginArtifactCommit: artifactReview,
+  });
+  expect(mocks.fetchDetail).toHaveBeenCalledWith(expect.objectContaining({ baseUrl }));
+  expect(mocks.download).toHaveBeenCalledWith(expect.objectContaining({ baseUrl }));
+  expect(extraction).toHaveBeenCalledOnce();
+  expect(mocks.cleanup).toHaveBeenCalledOnce();
+  if (blocked) {
+    expect(result).toMatchObject({
+      ok: false,
+      code: "security_scan_blocked",
+      error: expect.stringContaining("registry policy rejected fixture"),
+    });
+    expect(rejectInstall).toHaveBeenCalledOnce();
+    expect(artifactReview).not.toHaveBeenCalled();
+    await expect(fs.stat(path.join(extensionsDir, "demo"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  } else {
+    expect(result).toMatchObject({ ok: true, pluginId: "demo" });
+    expect(rejectInstall).not.toHaveBeenCalled();
+    expect(artifactReview).toHaveBeenCalledOnce();
+    expect(await fs.readFile(path.join(extensionsDir, "demo", "index.js"), "utf8")).toBe(
+      DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"],
+    );
+  }
+});

@@ -5,8 +5,9 @@ import { pathToFileURL } from "node:url";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../test/helpers/temp-dir.js";
-import { ExpectedCliError } from "./cli/failure-output.js";
+import { ExpectedCliError } from "./cli/expected-cli-error.js";
 import { runMainOrRootHelp } from "./entry.js";
+import { StartupMaintenanceRequiredError } from "./infra/startup-maintenance-required.js";
 import type { PluginRuntime } from "./plugin-sdk/runtime-store.js";
 import { buildPluginApi } from "./plugins/api-builder.js";
 import { instrumentPluginInstanceApi } from "./plugins/api-facades.js";
@@ -24,6 +25,7 @@ describe("entry run-main boundary", () => {
   });
   afterEach(async () => {
     vi.doUnmock("./cli/run-main.js");
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     process.exitCode = previousExitCode;
     await instance?.dispose();
@@ -54,6 +56,53 @@ describe("entry run-main boundary", () => {
         expect.stringContaining(startup ? "The CLI command failed" : "Could not start the CLI"),
       );
     }
+  });
+
+  const newer = new StartupMaintenanceRequiredError("newer-schema", "State schema is too new");
+  it.each([
+    { command: "run", error: newer, code: 78 },
+    { command: "run", error: new Error("Startup failed", { cause: newer }), code: 78 },
+    { command: "run", error: new Error(newer.message), code: 1 },
+    {
+      command: "run",
+      error: new StartupMaintenanceRequiredError("state-migrations", "Pending migration"),
+      code: 1,
+    },
+    { command: "status", error: newer, code: 1 },
+  ])("exits with $code for node $command on $error.message", async ({ command, error, code }) => {
+    vi.stubEnv("OPENCLAW_DEBUG", "0");
+    // mock-isolation: Exercise the exit boundary without starting a persistent node host.
+    vi.doMock("./cli/run-main.js", async () => ({
+      runCli: async () => {
+        throw error;
+      },
+    }));
+    await runMainOrRootHelp(["node", "openclaw", "--profile", "fixture", "node", command]);
+    expect(process.exitCode).toBe(code);
+    if (code === 78) {
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(newer.message));
+    }
+  });
+
+  it("shows a redacted connect startup failure with root options", async () => {
+    vi.stubEnv("OPENCLAW_DEBUG", "0");
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "");
+    const token = "sk-abcdefghijklmnopqrstuv";
+    // mock-isolation: Fail during CLI setup before the connect action can report its own error.
+    vi.doMock("./cli/run-main.js", async () => ({
+      runCli: async () => {
+        throw new Error(`Node startup failed. Authorization: Bearer ${token}`, {
+          cause: new Error("private nested diagnostic"),
+        });
+      },
+    }));
+    await runMainOrRootHelp(["node", "openclaw", "--profile", "fixture", "connect", "--ephemeral"]);
+    expect(process.exitCode).toBe(1);
+    const output = errorSpy.mock.calls.map(([line]) => String(line)).join("\n");
+    expect(output).toContain("[openclaw] The CLI command failed.");
+    expect(output).toContain("[openclaw] Reason: Node startup failed.");
+    expect(output).not.toContain(token);
+    expect(output).not.toMatch(/private nested diagnostic|Stack:/u);
   });
 
   it.each([false, true])("reports plugin action failures (JSON: %s)", async (json) => {

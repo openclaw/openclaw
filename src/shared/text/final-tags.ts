@@ -1,6 +1,7 @@
 import { skipWhitespace } from "../../../packages/tool-call-repair/src/grammar.js";
-import { findCodeRegions } from "./code-regions.js";
+import { findCodeRegions } from "./code-ranges.js";
 import { createTagNameProbe } from "./tag-name-probe.js";
+import { createConditionalTextProjector, type TextFilter } from "./text-projection.js";
 
 type FinalTagMatch = {
   index: number;
@@ -11,10 +12,6 @@ type FinalTagMatch = {
 
 export const FINAL_TAG_NAME = "final";
 const FINAL_TAG_CANDIDATE_RE = /<[^<>]*>/g;
-
-export function createFinalTagProbe() {
-  return createTagNameProbe([FINAL_TAG_NAME]);
-}
 
 function parseAttributeList(text: string): boolean {
   const attribute = /[^\s=/"'<>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?/y;
@@ -29,7 +26,6 @@ function parseAttributeList(text: string): boolean {
   return true;
 }
 
-/** Parses a candidate `<final>` tag while rejecting lookalike names and malformed attributes. */
 function parseFinalTag(text: string): Omit<FinalTagMatch, "index" | "text"> | null {
   let body = text.slice(1, -1).trimStart();
   let isClose = false;
@@ -60,7 +56,6 @@ function parseFinalTag(text: string): Omit<FinalTagMatch, "index" | "text"> | nu
   return { isClose: false, isSelfClosing };
 }
 
-/** Finds valid `<final>` control tags so callers can strip only actual model markers. */
 export function findFinalTagMatches(text: string): FinalTagMatch[] {
   const matches: FinalTagMatch[] = [];
   for (const match of text.matchAll(FINAL_TAG_CANDIDATE_RE)) {
@@ -70,7 +65,7 @@ export function findFinalTagMatches(text: string): FinalTagMatch[] {
       continue;
     }
     matches.push({
-      index: match.index ?? 0,
+      index: match.index,
       text: tagText,
       ...parsed,
     });
@@ -78,19 +73,24 @@ export function findFinalTagMatches(text: string): FinalTagMatch[] {
   return matches;
 }
 
-/** Removes final-answer markers outside Markdown code while preserving their enclosed answer. */
-export function stripFinalTags(text: string): string {
-  const matches = findFinalTagMatches(text);
+export function stripFinalTags(
+  text: string,
+  options?: {
+    contentStart: number;
+    codeRegions: () => ReturnType<typeof findCodeRegions>;
+  },
+): string {
+  const matches = findFinalTagMatches(text).filter(
+    (match) => match.index >= (options?.contentStart ?? 0),
+  );
   if (matches.length === 0) {
     return text;
   }
-  // Literal examples must survive the final delivery sanitizer, just as they do reasoning cleanup.
-  const codeRegions = findCodeRegions(text);
+  const codeRegions = options?.codeRegions() ?? findCodeRegions(text);
   let codeIndex = 0;
   let output = "";
   let lastIndex = 0;
   for (const match of matches) {
-    // Both lists are ordered; advance once rather than rescanning every code region per tag.
     let codeRegion = codeRegions[codeIndex];
     while (codeRegion && codeRegion.end <= match.index) {
       codeIndex += 1;
@@ -105,3 +105,27 @@ export function stripFinalTags(text: string): string {
   output += text.slice(lastIndex);
   return output;
 }
+
+export const finalTagTextFilter: TextFilter = {
+  transform: stripFinalTags,
+  create: () =>
+    createConditionalTextProjector(
+      stripFinalTags,
+      createTagNameProbe([FINAL_TAG_NAME]),
+      (text, boundary, context) => {
+        const pending =
+          text.lastIndexOf("<") > text.lastIndexOf(">") ? text.lastIndexOf("<") : Infinity;
+        const crossesBoundary = findFinalTagMatches(text).some(
+          (match) => match.index < boundary && match.index + match.text.length > boundary,
+        );
+        const safe = boundary > context.contentStart && pending >= boundary && !crossesBoundary;
+        return {
+          text: stripFinalTags(text, context),
+          retainStart: safe ? boundary : context.contentStart,
+          retainedOutputStart: safe
+            ? stripFinalTags(text.slice(0, boundary), context).length
+            : context.contentStart,
+        };
+      },
+    ),
+};

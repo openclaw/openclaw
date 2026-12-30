@@ -22,7 +22,7 @@ export function buildSlackAllowFromPrompt() {
       "- U12345678",
       "- @alice",
       t("wizard.slack.multipleEntries"),
-      t("wizard.channels.docs", { link: formatDocsLink("/slack", "slack") }),
+      t("wizard.channels.docs", { link: formatDocsLink("/channels/slack", "slack") }),
     ],
     message: t("wizard.slack.allowFromPrompt"),
     placeholder: "@alice, U12345678",
@@ -38,16 +38,15 @@ export function buildSlackAllowFromPrompt() {
   };
 }
 
-export function buildSlackManifest(botName = "OpenClaw") {
-  const safeName = botName.trim() || "OpenClaw";
+export function buildSlackManifest() {
   const manifest = {
     display_information: {
-      name: safeName,
-      description: `${safeName} connector for OpenClaw`,
+      name: "OpenClaw",
+      description: "OpenClaw app for OpenClaw",
     },
     features: {
       bot_user: {
-        display_name: safeName,
+        display_name: "OpenClaw",
         always_online: true,
       },
       app_home: {
@@ -56,7 +55,7 @@ export function buildSlackManifest(botName = "OpenClaw") {
         messages_tab_read_only_enabled: false,
       },
       agent_view: {
-        agent_description: `${safeName} connects Slack Agent View conversations to OpenClaw agents.`,
+        agent_description: "OpenClaw connects Slack Agent View conversations to OpenClaw agents.",
         suggested_prompts: DEFAULT_SLACK_SUGGESTED_PROMPTS,
       },
       slash_commands: [
@@ -73,7 +72,9 @@ export function buildSlackManifest(botName = "OpenClaw") {
           "app_mentions:read",
           "assistant:write",
           "channels:history",
+          "channels:manage",
           "channels:read",
+          "channels:write.invites",
           "chat:write",
           "commands",
           "emoji:read",
@@ -132,7 +133,7 @@ export function buildSlackSetupLines(): string[] {
     "5) Enable Event Subscriptions for message, App Home, and Agent View events",
     "6) App Home -> enable the Home tab, Messages tab for DMs, and Agent View",
     "Tip: Socket Mode can use SLACK_BOT_TOKEN + SLACK_APP_TOKEN in your env.",
-    `Docs: ${formatDocsLink("/slack", "slack")}`,
+    `Docs: ${formatDocsLink("/channels/slack", "slack")}`,
   ];
 }
 

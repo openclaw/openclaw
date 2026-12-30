@@ -1,13 +1,12 @@
 import type { RouteLocation, RouterState } from "@openclaw/uirouter";
 import type { AgentsListResult, SessionsListResult } from "../api/types.ts";
-import type { RouteId } from "../app-route-paths.ts";
+import { navigationUsesSessionRoster, type RouteId } from "../app-route-paths.ts";
 import type { AgentSelectionCapability } from "./agent-selection.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import type { RouteElements } from "./route-elements.ts";
 
 type ReadinessNavigationOptions = Partial<Pick<RouteLocation, "pathname" | "search" | "hash">>;
 
-// Keep automation's type graph independent of bootstrap and rendered route modules.
 type ReadinessRuntime = {
   readonly context: {
     readonly basePath: string;
@@ -48,7 +47,6 @@ export type ControlUiCommittedPresentation = {
   terminalActivationReady?: boolean;
 };
 
-/** The outlet owns retirement and whether its current destination has committed. */
 export interface ControlUiReadinessOutlet extends HTMLElement {
   readonly presentationSettled: boolean;
   settlePresentation(): Promise<boolean>;
@@ -56,13 +54,6 @@ export interface ControlUiReadinessOutlet extends HTMLElement {
   renderedElements?: RouteElements["renderedElements"];
 }
 
-/**
- * The browser automation contract is window.openclawControlUi. snapshot contains
- * admitted application facts; diagnostics returns data, never runtime handles.
- * data-openclaw-ready identifies the settled generation and is removed as soon
- * as its inputs change. Renderer adapters call invalidate before updating and
- * supply settlePresentation; consumers never await a renderer-specific promise.
- */
 export class ControlUiReadiness {
   private generation = 0;
   private committedGeneration = -1;
@@ -81,7 +72,25 @@ export class ControlUiReadiness {
 
   readonly hook = {
     snapshot: () => this.snapshot,
-    diagnostics: () => this.diagnostics(),
+    diagnostics: () => {
+      const context = this.runtime?.context;
+      const agents = context?.agents.state;
+      return {
+        agentSelection: context?.agentSelection.state ?? null,
+        gateway: {
+          assistantAgentId: context?.gateway.snapshot.assistantAgentId ?? null,
+          phase: context?.gateway.snapshot.phase ?? null,
+        },
+        roster: {
+          agentsError: agents?.agentsError ?? null,
+          agentsList: agents?.agentsList ?? null,
+          agentsLoading: agents?.agentsLoading ?? null,
+          connected: agents?.connected ?? null,
+        },
+        router: this.snapshot.route,
+        settlementError: this.settlementError,
+      };
+    },
     navigate: (routeId: RouteId, options?: ReadinessNavigationOptions) => {
       if (!this.runtime) {
         throw new Error("Control UI is disconnected");
@@ -242,7 +251,9 @@ export class ControlUiReadiness {
           this.presentation?.kind === "standalone" ||
           (this.presentation?.kind === "shell" &&
             routeReady &&
-            (!this.presentation.navigationVisible || rosterReady))),
+            (!this.presentation.navigationVisible ||
+              !navigationUsesSessionRoster(route?.matches[0]?.routeId) ||
+              rosterReady))),
       basePath: context?.basePath ?? "",
       sessionKey: this.presentation?.sessionKey ?? null,
       route: route
@@ -256,26 +267,6 @@ export class ControlUiReadiness {
       terminalActivationReady:
         this.committedGeneration === this.generation &&
         this.presentation?.terminalActivationReady === true,
-    };
-  }
-
-  private diagnostics() {
-    const context = this.runtime?.context;
-    const agents = context?.agents.state;
-    return {
-      agentSelection: context?.agentSelection.state ?? null,
-      gateway: {
-        assistantAgentId: context?.gateway.snapshot.assistantAgentId ?? null,
-        phase: context?.gateway.snapshot.phase ?? null,
-      },
-      roster: {
-        agentsError: agents?.agentsError ?? null,
-        agentsList: agents?.agentsList ?? null,
-        agentsLoading: agents?.agentsLoading ?? null,
-        connected: agents?.connected ?? null,
-      },
-      router: this.snapshot.route,
-      settlementError: this.settlementError,
     };
   }
 }

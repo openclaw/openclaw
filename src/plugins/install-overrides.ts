@@ -1,12 +1,9 @@
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { isRecord, resolveUserPath } from "../utils.js";
 
-/** Env var containing JSON plugin install override specs. */
 export const PLUGIN_INSTALL_OVERRIDES_ENV = "OPENCLAW_PLUGIN_INSTALL_OVERRIDES";
-/** Env var gate that must be enabled before install overrides are honored. */
 export const ALLOW_PLUGIN_INSTALL_OVERRIDES_ENV = "OPENCLAW_ALLOW_PLUGIN_INSTALL_OVERRIDES";
 
-/** Parsed plugin install override for tests and maintainer repair flows. */
 export type PluginInstallOverride =
   | {
       kind: "npm";
@@ -42,12 +39,10 @@ function parseOverrideSpec(raw: string): PluginInstallOverride | null {
   return null;
 }
 
-/** Resolves a gated plugin install override from environment configuration. */
 export function resolvePluginInstallOverride(params: {
   pluginId: string;
-  env?: NodeJS.ProcessEnv;
 }): PluginInstallOverride | null {
-  const env = params.env ?? process.env;
+  const env = process.env;
   if (!overrideAllowed(env)) {
     return null;
   }

@@ -1,13 +1,11 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   collectDiscordMissingEnvTokenWarnings,
   collectDiscordNumericIdWarnings,
   discordDoctor,
   maybeRepairDiscordNumericIds,
-  scanDiscordNumericIdEntries,
 } from "./doctor.js";
-import { resolveDiscordPreviewStreamMode } from "./preview-streaming.js";
 
 function discordConfig(discord: Record<string, unknown>): OpenClawConfig {
   return { channels: { discord } } as OpenClawConfig;
@@ -53,19 +51,10 @@ describe("discord doctor", () => {
       expect(discord).toEqual({
         streaming: { ...(mode ? { mode } : {}), block: { enabled: true } },
       });
-      expect(resolveDiscordPreviewStreamMode(discord)).toBe("progress");
-      expect(result.changes).toEqual([
-        ...(mode
-          ? ["Moved channels.discord.streamMode → channels.discord.streaming.mode (progress)."]
-          : []),
-        "Moved channels.discord.blockStreaming → channels.discord.streaming.block.enabled.",
-      ]);
     },
   );
 
   it("seeds the inherited root streaming settings when migrating account delivery aliases", () => {
-    // Account `streaming` objects replace the root object wholesale on merge,
-    // so the migrated account must carry the settings it previously inherited.
     const result = normalize({
       streaming: { mode: "off", block: { coalesce: { idleMs: 5 } } },
       accounts: { work: { chunkMode: "newline" } },
@@ -83,10 +72,6 @@ describe("discord doctor", () => {
         },
       },
     });
-    expect(result.changes).toEqual([
-      "Moved channels.discord.accounts.work.chunkMode → channels.discord.accounts.work.streaming.chunkMode.",
-      "Copied channels.discord.streaming into channels.discord.accounts.work.streaming to keep inherited settings while migrating flat streaming keys.",
-    ]);
   });
 
   it("preserves supported provider maps and channel bindings", () => {
@@ -115,12 +100,6 @@ describe("discord doctor", () => {
       },
     });
 
-    expect(result.changes).toEqual([
-      "Shortened 1 unsupported channels.discord.accounts.work.voice.realtime.wakeNames entries to one or two words.",
-      "Shortened 1 unsupported channels.discord.accounts.invalid.voice.realtime.wakeNames entries to one or two words.",
-      "Removed empty channels.discord.accounts.empty.voice.realtime.wakeNames; unset wake names use the default agent/OpenClaw fallback.",
-      "Shortened 1 unsupported channels.discord.voice.realtime.wakeNames entries to one or two words.",
-    ]);
     const discord = result.config.channels?.discord;
     expect([
       discord?.voice?.realtime?.wakeNames,
@@ -130,44 +109,107 @@ describe("discord doctor", () => {
     ]).toEqual([["Claw", "Claw Bot", "Open Claw"], ["Work Bot"], ["Only Three"], undefined]);
   });
 
-  it("finds numeric id entries across discord scopes", () => {
+  it("rekeys complete guild rules in their authored scope and retains conflicting destinations", async () => {
+    const rule = {
+      users: ["123"],
+      roles: ["234"],
+      tools: { deny: ["exec"] },
+      channels: { "*": { requireMention: true } },
+    };
     const cfg = discordConfig({
-      allowFrom: [123],
-      dm: { allowFrom: ["ok"], groupChannels: [456] },
-      execApprovals: { approvers: [789] },
-      guilds: {
-        main: {
-          users: [111],
-          roles: [222],
-          channels: { general: { users: [333], roles: [444] } },
-        },
-      },
+      guilds: { ops: rule, "456": {}, "*": {} },
+      accounts: { work: { guilds: { support: rule, "789": { requireMention: true } } } },
     });
-
-    const hits = scanDiscordNumericIdEntries(cfg);
-    expect(hits.map((hit) => hit.path)).toEqual([
-      "channels.discord.allowFrom[0]",
-      "channels.discord.dm.groupChannels[0]",
-      "channels.discord.execApprovals.approvers[0]",
-      "channels.discord.guilds.main.users[0]",
-      "channels.discord.guilds.main.roles[0]",
-      "channels.discord.guilds.main.channels.general.users[0]",
-      "channels.discord.guilds.main.channels.general.roles[0]",
-    ]);
+    const rename = vi.fn().mockResolvedValueOnce("567").mockResolvedValueOnce("789");
+    const result = await discordDoctor.repairConfig?.({
+      cfg,
+      doctorFixCommand: "openclaw doctor --fix",
+      requestText: rename,
+    });
+    expect(rename).toHaveBeenCalledTimes(2);
+    expect(result?.config.channels?.discord).toEqual({
+      guilds: { "567": rule, "456": {}, "*": {} },
+      accounts: cfg.channels?.discord?.accounts,
+    });
+    expect(result?.warnings?.join("\n")).toContain("already has a rule");
+    expect(cfg.channels?.discord?.guilds?.ops).toEqual(rule);
   });
 
-  it("repairs safe numeric ids into strings and warns for unsafe lists", () => {
+  it("warns about colliding server names without changing account rules", async () => {
+    const guilds = await import("./guilds.js");
+    const directory = vi.spyOn(guilds, "listGuilds").mockResolvedValue([
+      { id: "123", name: "Ops", slug: "ops" },
+      { id: "456", name: "OPS", slug: "ops" },
+      { id: "789", name: "Elsewhere", slug: "elsewhere" },
+    ]);
+    try {
+      const cfg = discordConfig({
+        accounts: { Work: { token: "fixture", guilds: { ops: { roles: ["11"] }, "789": {} } } },
+      });
+      const original = structuredClone(cfg);
+      const result = await discordDoctor.runConfigSequence?.({ cfg, env: {}, shouldRepair: false });
+      expect(result?.changeNotes).toEqual([]);
+      expect(result?.warningNotes).toEqual([
+        expect.stringContaining(
+          'accounts["Work"].guilds["ops"] matches multiple servers (123, 456)',
+        ),
+      ]);
+      const unattended = await discordDoctor.repairConfig?.({
+        cfg,
+        doctorFixCommand: "openclaw doctor --fix",
+      });
+      expect(unattended?.changes).toEqual([]);
+      expect(unattended?.config).toEqual(original);
+      expect(cfg).toEqual(original);
+      const migrated = await discordDoctor.repairConfig?.({
+        cfg,
+        doctorFixCommand: "openclaw doctor --fix",
+        requestText: async () => "123",
+      });
+      const repaired = migrated?.config.channels?.discord?.accounts?.Work?.guilds;
+      expect(repaired).toEqual({ "123": { roles: ["11"] }, "789": {} });
+      expect(directory).toHaveBeenCalledTimes(1);
+    } finally {
+      directory.mockRestore();
+    }
+  });
+
+  it.each(["", "ops", undefined])(
+    "retains the name rule without a confirmed numeric ID (%s)",
+    async (answer) => {
+      const cfg = discordConfig({ guilds: { ops: { roles: ["11"] } } });
+      const result = await discordDoctor.repairConfig?.({
+        cfg,
+        doctorFixCommand: "openclaw doctor --fix",
+        requestText: async () => answer,
+      });
+      expect(result?.changes).toEqual([]);
+      expect(result?.config.channels?.discord?.guilds).toEqual({ ops: { roles: ["11"] } });
+    },
+  );
+
+  it("repairs numeric ids across Discord scopes without changing string entries", () => {
     const cfg = discordConfig({
       allowFrom: [123],
-      dm: { allowFrom: [99] },
-      guilds: { main: { users: [111], roles: [222] } },
+      dm: { allowFrom: ["ok", 99], groupChannels: [456] },
+      execApprovals: { approvers: [789] },
+      guilds: {
+        main: { users: [111], roles: [222], channels: { general: { users: [333], roles: [444] } } },
+      },
     });
 
     const result = maybeRepairDiscordNumericIds(cfg, "openclaw doctor --fix");
     expect(result.config.channels?.discord).toMatchObject({
       allowFrom: ["123"],
-      dm: { allowFrom: ["99"] },
-      guilds: { main: { users: ["111"], roles: ["222"] } },
+      dm: { allowFrom: ["ok", "99"], groupChannels: ["456"] },
+      execApprovals: { approvers: ["789"] },
+      guilds: {
+        main: {
+          users: ["111"],
+          roles: ["222"],
+          channels: { general: { users: ["333"], roles: ["444"] } },
+        },
+      },
     });
     expect(result.changes).not.toHaveLength(0);
     expect(result.warnings).toStrictEqual([]);

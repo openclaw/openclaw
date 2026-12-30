@@ -13,15 +13,11 @@ function hasAuthenticatedControlUiIdentity(clients: GatewayClientRegistry): bool
       client.socket.readyState === WEBSOCKET_OPEN_READY_STATE &&
       client.internal?.authenticatedControlUi === true &&
       Boolean(client.authenticatedUserId || client.authenticatedUserProfile) &&
-      authorizeOperatorScopesForMethod(
-        "sessions.create",
-        Array.isArray(client.connect.scopes) ? client.connect.scopes : [],
-      ).allowed &&
+      authorizeOperatorScopesForMethod("sessions.create", client.connect.scopes ?? []).allowed &&
       isBrowserOperatorUiClient(client.connect.client),
   );
 }
 
-/** Bind live Control UI demand and cleanup before requests and reconciliation start. */
 export async function startWorkerHumanPresence(params: {
   clients: GatewayClientRegistry;
   service: Pick<WorkerEnvironmentService, "setHumanPresence">;
@@ -51,7 +47,6 @@ export async function startWorkerHumanPresence(params: {
     }
     for (const client of clients) {
       if (!invalidationSubscriptions.has(client)) {
-        // Source revocation precedes transport removal while a policy response is held.
         invalidationSubscriptions.set(client, onGatewayPolicyClientInvalidated(client, refresh));
       }
     }
@@ -68,6 +63,5 @@ export async function startWorkerHumanPresence(params: {
       invalidationSubscriptions.clear();
     },
   });
-  // Close a crash-left active marker before worker reconciliation starts.
   await service.setHumanPresence(present);
 }

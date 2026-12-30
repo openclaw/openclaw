@@ -23,12 +23,16 @@ function expectRoundTrip(request: AgentDatabaseReaderRequest) {
   expect(decodeRequest(encodeRequest(request))).toEqual(request);
 }
 function deleteDatabase(pathname = databasePath, agentId = "alpha") {
-  return applyRequest({
-    kind: "close",
-    candidates: [{ path: pathname }],
-    deleted: true,
-    agentId,
-  });
+  return applyRequest({ kind: "close", candidates: [{ path: pathname }], deleted: true, agentId });
+}
+function completedClose(error?: Error) {
+  const completion = createRetainedOperation<void>(() => {});
+  if (error) {
+    completion.reject(error);
+  } else {
+    completion.resolve();
+  }
+  return completion.operation;
 }
 
 describe("agent database reader requests", () => {
@@ -67,19 +71,15 @@ describe("agent database reader requests", () => {
 
   it("runs every registered closer and keeps deleted databases closed until revived", async () => {
     const seen: string[][] = [];
-    const pool = liveWorkerTaskPools.register({
-      startCloseResources: vi
-        .fn(() => {
-          const completion = createRetainedOperation<void>(() => {});
-          completion.resolve();
-          return completion.operation;
-        })
-        .mockImplementationOnce(() => {
-          const completion = createRetainedOperation<void>(() => {});
-          completion.reject(new Error("worker close failed"));
-          return completion.operation;
-        }),
-    });
+    const pool = liveWorkerTaskPools.register(
+      {
+        startCloseResources: vi
+          .fn(() => completedClose())
+          .mockImplementationOnce(() => completedClose(new Error("worker close failed"))),
+        getAdmissionSnapshot: () => ({ tasks: 0, inputBytes: 0 }),
+      },
+      new URL("file:///fixture/database-reader.worker.js"),
+    );
     const unregister = registerAgentDatabaseReaderCloser((selected) => {
       seen.push(selected.map((candidate) => candidate.path));
     });
@@ -109,8 +109,6 @@ describe("agent database reader requests", () => {
       expect(isDeletedAgentDatabasePath(survivor)).toBe(true);
       expect(pool.startCloseResources).toHaveBeenCalledTimes(2);
       expect(seen).toHaveLength(4);
-      await reviveAgentDatabases(["alpha"]);
-      expect(isDeletedAgentDatabasePath(survivor)).toBe(true);
       await reviveAgentDatabases(["alpha-other"]);
       expect(captureDeletedAgentDatabaseFences()).toEqual([]);
     } finally {

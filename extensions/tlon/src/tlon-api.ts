@@ -18,11 +18,9 @@ export type ClientConfig = {
 };
 
 type StorageConfiguration = {
-  buckets: string[];
   currentBucket: string;
   region: string;
   publicUrlBase: string;
-  presignedUrl: string;
   service: "presigned-url" | "credentials";
 };
 
@@ -32,21 +30,12 @@ type StorageCredentials = {
   secretAccessKey: string;
 };
 
-type UploadFileParams = {
-  blob: Blob;
-  fileName?: string;
-  contentType?: string;
-};
-
 const MEMEX_BASE_URL = "https://memex.tlon.network";
 
-/** Max bytes to read from the Memex upload JSON response. */
 const MEMEX_UPLOAD_RESPONSE_MAX_BYTES = 64 * 1024;
 
-/** Total deadline for the Memex upload URL lookup, including DNS and response reading. */
 const TLON_MEMEX_UPLOAD_URL_TIMEOUT_MS = 30_000;
 
-/** Total deadline for Memex and custom S3 PUTs, including DNS and the full upload. */
 const TLON_UPLOAD_TIMEOUT_MS = 300_000;
 
 async function releaseUploadResponse(
@@ -56,13 +45,10 @@ async function releaseUploadResponse(
     return;
   }
   try {
-    // Guard release closes the dispatcher, not an unread response stream. Settle terminal
-    // upload bodies first so a streaming response cannot delay dispatcher cleanup.
     if (!guarded.response.bodyUsed) {
       await guarded.response.body?.cancel();
     }
   } catch {
-    // Response cancellation is best-effort; dispatcher release must still run.
   } finally {
     await guarded.release();
   }
@@ -156,6 +142,15 @@ function sanitizeFileName(fileName: string): string {
   return fileName.split(/[/\\]/).pop() || fileName;
 }
 
+function buildCustomS3PublicUrl(publicUrlBase: string, fileKey: string): string {
+  const base = publicUrlBase.endsWith("/") ? publicUrlBase : `${publicUrlBase}/`;
+  const encodedKey = fileKey
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  return new URL(encodedKey, base).toString();
+}
+
 async function scryJson<T>(config: ClientConfig, cookie: string, path: string): Promise<T> {
   return (await scryUrbitPath(
     {
@@ -170,42 +165,12 @@ async function scryJson<T>(config: ClientConfig, cookie: string, path: string): 
   )) as T;
 }
 
-async function getStorageConfiguration(
-  config: ClientConfig,
-  cookie: string,
-): Promise<StorageConfiguration> {
-  const result = await scryJson<
-    { "storage-update"?: { configuration?: StorageConfiguration } } | StorageConfiguration
-  >(config, cookie, "/storage/configuration.json");
-
-  if ("storage-update" in result && result["storage-update"]?.configuration) {
-    return result["storage-update"].configuration;
-  }
-  if ("currentBucket" in result) {
-    return result;
-  }
-  throw new Error("Invalid storage configuration response");
-}
-
-async function getStorageCredentials(
-  config: ClientConfig,
-  cookie: string,
-): Promise<StorageCredentials | null> {
-  const result = await scryJson<
-    { "storage-update"?: { credentials?: StorageCredentials } } | StorageCredentials
-  >(config, cookie, "/storage/credentials.json");
-
-  if ("storage-update" in result) {
-    return result["storage-update"]?.credentials ?? null;
-  }
-  if (isStorageCredentials(result)) {
-    return result;
-  }
-  return null;
-}
-
 export async function uploadFile(
-  params: UploadFileParams,
+  params: {
+    blob: Blob;
+    fileName?: string;
+    contentType?: string;
+  },
   clientConfig: ClientConfig,
 ): Promise<{ url: string }> {
   const config: ClientConfig = {
@@ -220,9 +185,37 @@ export async function uploadFile(
     config.dangerouslyAllowPrivateNetwork,
   );
 
+  async function getStorageConfiguration(): Promise<StorageConfiguration> {
+    const result = await scryJson<
+      { "storage-update"?: { configuration?: StorageConfiguration } } | StorageConfiguration
+    >(config, cookie, "/storage/configuration.json");
+
+    if ("storage-update" in result && result["storage-update"]?.configuration) {
+      return result["storage-update"].configuration;
+    }
+    if ("currentBucket" in result) {
+      return result;
+    }
+    throw new Error("Invalid storage configuration response");
+  }
+
+  async function getStorageCredentials(): Promise<StorageCredentials | null> {
+    const result = await scryJson<
+      { "storage-update"?: { credentials?: StorageCredentials } } | StorageCredentials
+    >(config, cookie, "/storage/credentials.json");
+
+    if ("storage-update" in result) {
+      return result["storage-update"]?.credentials ?? null;
+    }
+    if (isStorageCredentials(result)) {
+      return result;
+    }
+    return null;
+  }
+
   const [storageConfig, credentials] = await Promise.all([
-    getStorageConfiguration(config, cookie),
-    getStorageCredentials(config, cookie),
+    getStorageConfiguration(),
+    getStorageCredentials(),
   ]);
 
   const contentType = params.contentType || params.blob.type || "application/octet-stream";
@@ -357,7 +350,7 @@ export async function uploadFile(
   await uploadBlob(signedUrl, signedUrl.includes("digitaloceanspaces.com") ? headers : undefined);
 
   const publicUrl = storageConfig.publicUrlBase
-    ? new URL(fileKey, storageConfig.publicUrlBase).toString()
+    ? buildCustomS3PublicUrl(storageConfig.publicUrlBase, fileKey)
     : expectDefined(signedUrl.split("?").at(0), "signed URL base segment");
 
   return { url: assertSafeUploadResultUrl(publicUrl, "Upload result URL") };

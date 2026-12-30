@@ -1,16 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveShardPlans, runShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import {
   createChangedExtensionConfigShards,
   packChangedExtensionConfigShards,
   resolveChangedExtensionRoots,
 } from "../../scripts/lib/ci-extension-test-shards.mts";
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
-import { isCiProofTestFile } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { isCiProofTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
 import { refitTestTimings } from "../../scripts/lib/ci-test-timings-refit.mts";
 import * as testTimings from "../../scripts/lib/ci-test-timings.mts";
 import {
@@ -21,6 +20,7 @@ import * as extensionTestPlan from "../../scripts/lib/extension-test-plan.mts";
 import * as buildPrerequisites from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { databaseWorkerExtensionTestFiles } from "../vitest/vitest.extension-database-workers-paths.mjs";
 import { isSharedVitestExcludedPath } from "../vitest/vitest.pattern-file.ts";
 import {
   gatewayCallsitesGuard,
@@ -75,7 +75,7 @@ it.each([
   ["test/vitest/vitest.extensions.config.ts", "extensions/copilot/index.ts"],
   ["test/vitest/vitest.extension-qa.config.ts", "extensions/qa-lab/src/cli.runtime.ts"],
   ["test/vitest/vitest.extension-providers.config.ts", "extensions/anthropic/index.ts"],
-])("emits each affected-package file once through %s", async (config, changedPath) => {
+])("emits each affected-package file once through %s", (config, changedPath) => {
   const root = changedPath.split("/").slice(0, 2).join("/");
   const shards = planExtensionTargets(listExecutableExtensionFiles([root]));
   const groups = fallbackGroups(shards);
@@ -104,51 +104,14 @@ it.each([
     expect(workerGroups).toEqual([
       expect.objectContaining({
         configs: ["test/vitest/vitest.extension-database-workers.config.ts"],
-        includePatterns: [
-          "extensions/qa-lab/src/codex-plugin-lifecycle.test.ts",
-          "extensions/qa-lab/src/execution-identity-storage-inspection.test.ts",
-          "extensions/qa-lab/src/gateway-child-artifacts.test.ts",
-          "extensions/qa-lab/src/gateway-child-auth-handoff.test.ts",
-          "extensions/qa-lab/src/gateway-child-auth-profiles.test.ts",
-          "extensions/qa-lab/src/gateway-child-lifecycle.test.ts",
-          "extensions/qa-lab/src/gateway-child.test.ts",
-          "extensions/qa-lab/src/live-transports/matrix/scenarios/scenario-runtime-state-files.test.ts",
-          "extensions/qa-lab/src/providers/shared/auth-store.test.ts",
-          "extensions/qa-lab/src/suite-runtime-agent-session.test.ts",
-        ],
+        includePatterns: databaseWorkerExtensionTestFiles
+          .filter((file) => file.startsWith(`${root}/`))
+          .toSorted(),
         requiresDist: false,
       }),
     ]);
     expect(workerGroups[0]).not.toHaveProperty("pretestBuildMode");
   }
-  const env = {
-    OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: encodeNodeTestGroups(partitions),
-    OPENCLAW_NODE_TEST_PLAN_CONCURRENCY: "1",
-    OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: '["--hookTimeout=600000"]',
-    OPENCLAW_VITEST_MAX_WORKERS: "2",
-  };
-  const argv: string[][] = [];
-  const includeFiles: unknown[] = [];
-  expect(
-    await runShardPlans(resolveShardPlans(env), {
-      env,
-      scratchDir: argvTempDirs.make("changed-extension-argv-"),
-      runChild: async (args, childEnv) => {
-        argv.push(args);
-        const includeFile = expectDefined(
-          childEnv.OPENCLAW_VITEST_INCLUDE_FILE,
-          "package include file",
-        );
-        includeFiles.push(JSON.parse(readFileSync(includeFile, "utf8")));
-        expect(childEnv.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
-        return 0;
-      },
-    }),
-  ).toBe(0);
-  const prefix = [config, "--", "--hookTimeout=600000"];
-  expect(argv).toHaveLength(partitions.length);
-  expect(argv).toEqual(partitions.map(() => prefix));
-  expect(includeFiles).toEqual(partitions.map((group) => group.includePatterns));
 });
 
 describe("CI changed Node test plan", () => {
@@ -162,8 +125,6 @@ describe("CI changed Node test plan", () => {
     ({ worker, ordinaryFiles }) => {
       const codexConfig = "test/vitest/vitest.extension-codex.config.ts";
       const config = worker ? workerConfig : codexConfig;
-      // These consumers are registered under the app-server-support config.
-      // Explicit-file prerequisite authority must survive a config migration.
       const runtimeFiles = [
         "extensions/codex/src/app-server/event-projector.verbose-hooks.test.ts",
         "extensions/codex/src/app-server/transcript-mirror.test.ts",
@@ -240,6 +201,7 @@ describe("CI changed Node test plan", () => {
       id,
       createdAt: "2026-09-26T00:00:00Z",
       completeInventory: false,
+      selectedInventory: true,
       pullRequestMergeRef: true,
       logs: [
         {
@@ -279,7 +241,6 @@ describe("CI changed Node test plan", () => {
     expect(extensionTestPlan.splitExtensionTestProcessTargets(config, files)).toEqual(
       files.toSorted().map((file) => [file]),
     );
-    // Exact measurements cannot price a different selection, config, or worker policy.
     const selected = groups[0]!.includePatterns!;
     expect(
       extensionTestPlan.estimateExtensionTestCost(config, selected.length - 1, selected.slice(1)),

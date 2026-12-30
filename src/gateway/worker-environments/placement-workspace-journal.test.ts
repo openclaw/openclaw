@@ -18,8 +18,10 @@ import {
   createWorkerSessionPlacementStore,
   type WorkerSessionPlacementStore,
 } from "./placement-store.js";
+import { journalOwner } from "./placement-suite.test-support.js";
 import { advancePlacementFixtureToActive } from "./placement-test-fixtures.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
+import { workspaceJournal } from "./workspace-manifest-fixtures.test-support.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile-recovery.js";
 import { createWorkspaceResultJournal } from "./workspace-result-settlement.js";
 
@@ -45,24 +47,16 @@ describe("worker placement workspace journal", () => {
       remoteWorkspaceDir: "/worker/workspace",
       seedEnvironment: "before-dispatch",
     });
-    const owner = {
-      sessionId: active.sessionId,
-      environmentId: active.environmentId,
-      ownerEpoch: active.activeOwnerEpoch,
-      placementGeneration: active.generation,
-    };
+    const owner = journalOwner(active);
     const basePack = Buffer.from("orphaned workspace base pack");
-    await store.beginWorkspaceReconciliation(owner, {
-      version: 1,
-      temporaryNonce: "c".repeat(32),
-      baseManifestRef: active.workspaceBaseManifestRef,
-      currentManifestRef: `sha256:${"d".repeat(64)}`,
-      baseEntries: [],
-      appliedEntries: [],
-      baseTree: "e".repeat(40),
-      basePackSha256: sha256(basePack),
-      basePack,
-    });
+    await store.beginWorkspaceReconciliation(
+      owner,
+      workspaceJournal(active.workspaceBaseManifestRef, `sha256:${"d".repeat(64)}`, {
+        temporaryNonce: "c".repeat(32),
+        baseTree: "e".repeat(40),
+        basePack,
+      }),
+    );
     const journal = await store.loadWorkspaceReconciliation(owner);
     assert(journal, "expected journal");
     return { active, owner, journal };
@@ -151,7 +145,6 @@ describe("worker placement workspace journal", () => {
   it("captures streamed journal bytes and owner before asynchronous admission", async () => {
     const { owner, journal } = await seedJournal();
     await store.abortWorkspaceReconciliation(owner);
-    // Cross the broker's message boundary while retaining the journal's existing pack contract.
     journal.basePack = new Uint8Array(33 * 1024 * 1024).fill(7);
     journal.basePackSha256 = sha256(journal.basePack);
     const { basePack: _basePack, ...expectedPlan } = journal;
@@ -300,7 +293,6 @@ describe("worker placement workspace journal", () => {
     ]);
     expect(store.validateTurnClaim(claim)).toBe(outcome !== "unknown");
     if (outcome === "unknown") {
-      // An uncertain receipt must be reloaded before the durable claim can authorize work.
       expect((await store.getAsync(claim.sessionId))?.turnClaim).toMatchObject(expectedClaim);
       expect(store.validateTurnClaim(claim)).toBe(true);
     }

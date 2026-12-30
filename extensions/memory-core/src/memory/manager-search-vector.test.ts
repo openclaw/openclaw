@@ -4,6 +4,8 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   decodeMemoryEmbedding,
+  ensureSqliteLibrarySelected,
+  openNodeSqliteDatabase,
   truncateUtf16Safe,
 } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import {
@@ -94,12 +96,29 @@ describe("searchVector sqlite-vec KNN", () => {
     return db;
   }
 
+  async function createVectorDb() {
+    ensureSqliteLibrarySelected();
+    const db = openNodeSqliteDatabase(":memory:", { allowExtension: true });
+    try {
+      const loaded = await loadSqliteVecExtension({ db });
+      expect(loaded.ok, loaded.error).toBe(true);
+      ensureMemoryIndexSchema({ db, cacheEnabled: false, ftsEnabled: false });
+      db.exec(`CREATE VIRTUAL TABLE memory_index_chunks_vec USING vec0(
+        id TEXT PRIMARY KEY, embedding FLOAT[2]
+      )`);
+      return db;
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+
   function insertFallbackChunk(
     db: DatabaseSync,
     id: string,
     vector: number[],
     model = "target-model",
-    source: "memory" | "sessions" = "memory",
+    source: "memory" | "sessions" | "invalid" = "memory",
   ) {
     db.prepare(`INSERT INTO memory_index_chunks
       (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
@@ -124,74 +143,158 @@ describe("searchVector sqlite-vec KNN", () => {
       `);
   }
 
+  function insertVectorChunk(
+    db: DatabaseSync,
+    id: string,
+    vector: [number, number] = [1, 0],
+    model = "target-model",
+    source: "memory" | "sessions" | "invalid" = "memory",
+  ) {
+    insertFallbackChunk(db, id, vector, model, source);
+    db.prepare("INSERT INTO memory_index_chunks_vec (id, embedding) VALUES (?, ?)").run(
+      id,
+      vectorToBlob(vector),
+    );
+  }
+
+  function observeVisits(db: DatabaseSync, chunks = false) {
+    const visits = { chunk: 0, vector: 0 };
+    for (const name of chunks ? (["chunk", "vector"] as const) : (["vector"] as const)) {
+      db.function(`visit_${name}`, { varargs: true }, () => ++visits[name]);
+    }
+    db.exec(`CREATE TEMP VIEW observed_vectors AS
+      SELECT id, embedding, distance, k FROM main.memory_index_chunks_vec WHERE visit_vector(id)`);
+    if (chunks) {
+      db.exec(`CREATE TEMP VIEW memory_index_chunks AS
+        SELECT * FROM main.memory_index_chunks WHERE visit_chunk(id)`);
+    }
+    return visits;
+  }
+
+  const queryKnn = (db: DatabaseSync, limit: number, vectorTable?: string) =>
+    runVectorKnnQuery(db, {
+      vectorTable,
+      providerModels: ["target-model"],
+      queryVec: [1, 0],
+      limit,
+      snippetMaxChars: 20,
+      sourceFilter: { sql: "", params: [] },
+    });
+
+  it("runs KNN before chunk lookup even when planner statistics favor chunks", async () => {
+    using db = await createVectorDb();
+    db.exec("BEGIN");
+    for (let index = 0; index < 100; index++) {
+      insertVectorChunk(db, `chunk-${index}`);
+    }
+    db.exec("COMMIT; ANALYZE");
+    db.exec(
+      "UPDATE sqlite_stat1 SET stat = '1 1' WHERE tbl = 'memory_index_chunks'; ANALYZE sqlite_schema",
+    );
+    const visits = observeVisits(db);
+    const result = await queryKnn(db, 5, "observed_vectors");
+    expect(result.fallbackScanRequired).toBe(false);
+    expect(result.rows).toHaveLength(5);
+    expect(visits.vector).toBe(40);
+  });
+
+  it("rejects an invalid native row before underfill counts", async () => {
+    using db = await createVectorDb();
+    insertVectorChunk(db, "invalid", [1, 0], "target-model", "invalid");
+    using prepare = vi.spyOn(db, "prepare");
+    await expect(queryKnn(db, 2)).rejects.toThrow(
+      "memory vector KNN query returned an invalid row",
+    );
+    expect(
+      prepare.mock.calls.filter(([statement]) => statement.startsWith("SELECT COUNT(*)")),
+    ).toHaveLength(0);
+  });
+
+  it("stops counting after fallback is decided without enumerating the remaining rows", async () => {
+    using db = await createVectorDb();
+    db.exec("BEGIN");
+    for (let index = 0; index < 6000; index++) {
+      insertVectorChunk(
+        db,
+        `chunk-${index}`,
+        index < 1000 ? [0, 1] : [1, 0],
+        index < 1000 ? "target-model" : "other",
+      );
+    }
+    db.exec("COMMIT");
+    const visits = observeVisits(db, true);
+    expect(await queryKnn(db, 2, "observed_vectors")).toEqual({
+      rows: [],
+      fallbackScanRequired: true,
+    });
+    expect(visits.chunk).toBeGreaterThan(0);
+    expect(visits.vector).toBeGreaterThan(0);
+    expect(visits.chunk).toBeLessThanOrEqual(4114);
+    expect(visits.vector).toBeLessThanOrEqual(8209);
+  });
+
   it.each([9_007_199_254_740_993n])(
     "scans the full signed rowid domain across sparse unsafe-integer batch boundaries from %s",
     async (firstHighRowid) => {
-      const db = createFallbackDb();
-      try {
-        // Four low identities put an unsafe odd rowid at the first batch boundary;
-        // the two starting values exercise both Number rounding directions.
-        const highRows = Array.from(
-          { length: 252 },
-          (_, index) => firstHighRowid + BigInt(index) * 2n,
-        );
-        const boundary = highRows.at(-1)!;
-        const rowids = [
-          -9_223_372_036_854_775_808n,
-          -9_007_199_254_740_993n,
-          -1n,
-          0n,
-          ...highRows,
-          boundary + 1n,
-          boundary + 2n,
-          boundary + 1_000_000n,
-          9_223_372_036_854_775_807n,
-        ];
-        const winnerIndex = 256;
-        const runnerUpIndex = rowids.length - 1;
-        const ids = rowids.map((_, index) => `row-${index}`);
-        const insert = db.prepare(`INSERT INTO memory_index_chunks
+      using db = createFallbackDb();
+      const highRows = Array.from(
+        { length: 252 },
+        (_, index) => firstHighRowid + BigInt(index) * 2n,
+      );
+      const boundary = highRows.at(-1)!;
+      const rowids = [
+        -9_223_372_036_854_775_808n,
+        -9_007_199_254_740_993n,
+        -1n,
+        0n,
+        ...highRows,
+        boundary + 1n,
+        boundary + 2n,
+        boundary + 1_000_000n,
+        9_223_372_036_854_775_807n,
+      ];
+      const winnerIndex = 256;
+      const runnerUpIndex = rowids.length - 1;
+      const ids = rowids.map((_, index) => `row-${index}`);
+      const insert = db.prepare(`INSERT INTO memory_index_chunks
           (chunk_rowid, id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
           VALUES (?, ?, 'memory/boundary.md', 'memory', 1, 2, 'hash', 'target-model', 'boundary body', ?, 1)`);
-        insert.setReadBigInts(true);
-        for (const [index, rowid] of rowids.entries()) {
-          const vector =
-            index === winnerIndex ? [1, 0] : index === runnerUpIndex ? [0.8, 0.6] : [0, 1];
-          insert.run(rowid, ids[index]!, encodeMemoryEmbedding(vector));
-        }
+      insert.setReadBigInts(true);
+      for (const [index, rowid] of rowids.entries()) {
+        const vector =
+          index === winnerIndex ? [1, 0] : index === runnerUpIndex ? [0.8, 0.6] : [0, 1];
+        insert.run(rowid, ids[index]!, encodeMemoryEmbedding(vector));
+      }
 
-        const scanned: string[] = [];
-        db.function("observe_embedding", (id, embedding) => {
-          scanned.push(String(id));
-          if (scanned.length > rowids.length) {
-            throw new Error("Fallback cursor repeated an already-scanned row");
-          }
-          return embedding;
-        });
-        db.exec(`
+      const scanned: string[] = [];
+      db.function("observe_embedding", (id, embedding) => {
+        scanned.push(String(id));
+        if (scanned.length > rowids.length) {
+          throw new Error("Fallback cursor repeated an already-scanned row");
+        }
+        return embedding;
+      });
+      db.exec(`
           ALTER TABLE memory_index_chunks RENAME TO observed_chunks;
           CREATE VIEW memory_index_chunks AS
             SELECT chunk_rowid AS rowid, id, path, source, start_line, end_line, model, text,
                    observe_embedding(id, embedding) AS embedding FROM observed_chunks;
         `);
 
-        const results = await search(db, { limit: rowids.length });
-        expect(scanned).toEqual(ids);
-        expect(results.map((result) => result.id)).toEqual([
-          ids[winnerIndex],
-          ids[runnerUpIndex],
-          ...ids.filter((_, index) => index !== winnerIndex && index !== runnerUpIndex),
-        ]);
-        expect(results[0]?.score).toBe(1);
-        expect(results[1]?.score).toBeCloseTo(0.8);
-        expect(
-          results.every(
-            (result) => typeof result.startLine === "number" && typeof result.endLine === "number",
-          ),
-        ).toBe(true);
-      } finally {
-        db.close();
-      }
+      const results = await search(db, { limit: rowids.length });
+      expect(scanned).toEqual(ids);
+      expect(results.map((result) => result.id)).toEqual([
+        ids[winnerIndex],
+        ids[runnerUpIndex],
+        ...ids.filter((_, index) => index !== winnerIndex && index !== runnerUpIndex),
+      ]);
+      expect(results[0]?.score).toBe(1);
+      expect(results[1]?.score).toBeCloseTo(0.8);
+      expect(
+        results.every(
+          (result) => typeof result.startLine === "number" && typeof result.endLine === "number",
+        ),
+      ).toBe(true);
     },
   );
 
@@ -253,9 +356,7 @@ describe("searchVector sqlite-vec KNN", () => {
     }
     blobs.push(encodeMemoryEmbedding(Array.from({ length: queryDims }, () => 0)));
     blobs.push(new Uint8Array([1, 2, 3]));
-    // Truncated by a stray byte: a whole coordinate is present but the blob is still invalid.
     blobs.push(new Uint8Array([...encodeMemoryEmbedding([0.5, 0.25]), 7]));
-    // Non-finite coordinates at the start, the end of the query prefix, and past it.
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       const vector = Array.from({ length: queryDims + 3 }, () => random());
       for (const position of [0, queryDims - 1, queryDims + 2]) {
@@ -265,7 +366,6 @@ describe("searchVector sqlite-vec KNN", () => {
       }
     }
     blobs.push(encodeMemoryEmbedding(Array.from({ length: queryDims }, () => 1e200)));
-    // Blobs that are views into a larger buffer, at aligned and unaligned offsets, and a Buffer.
     const whole = encodeMemoryEmbedding(Array.from({ length: queryDims }, () => random() - 0.5));
     for (const offset of [1, 3, 8]) {
       const backing = new Uint8Array(whole.length + offset + 5);
@@ -285,7 +385,6 @@ describe("searchVector sqlite-vec KNN", () => {
     const limit = 7;
     const queryVec = Array.from({ length: queryDims }, () => random() * 2 - 1);
     const rows: Array<{ id: string; blob: Uint8Array }> = [];
-    // Three full batches also exercise the final empty cursor read.
     const rowCount = 768;
     for (let index = 0; index < rowCount; index += 1) {
       const dims = index % 97 === 0 ? queryDims - 11 : index % 89 === 0 ? queryDims + 5 : queryDims;
@@ -311,15 +410,11 @@ describe("searchVector sqlite-vec KNN", () => {
     using sqrt = vi.spyOn(Math, "sqrt");
     const results = await search(db, { queryVec, limit });
     expect(results.map(({ id, score }) => ({ id, score }))).toEqual(expected);
-    // Allow one norm per stored vector and one per query prefix, without timing noise.
     expect(sqrt.mock.calls.length).toBeLessThanOrEqual(rowCount + queryDims);
   });
 
   it("picks up rows inserted during the inter-batch event-loop yield (rowid cursor)", async () => {
-    // Regression #81172: a synchronous scan cannot observe these scheduled inserts.
     using db = createFallbackDb();
-    // 257 baseline rows: first batch sees 256 (score 0 vs. query), second
-    // batch would have seen just 1 until our setImmediate insert lands.
     for (let i = 0; i < 257; i += 1) {
       insertFallbackChunk(db, `baseline-${i}`, [0, 1]);
     }
@@ -422,7 +517,6 @@ describe("searchVector sqlite-vec KNN", () => {
       insertFallbackChunk(db, id, [1, index / 10]);
       db.prepare("UPDATE memory_index_chunks SET text = ? WHERE id = ?").run(text, id);
     }
-    // Read stored text first: the SQLite binding normalizes unpaired surrogates.
     const stored = db.prepare("SELECT id, text FROM memory_index_chunks ORDER BY rowid").all();
     const expectSnippets = (results: Awaited<ReturnType<typeof search>>, limit: number) =>
       expect(results.map(({ id, snippet }) => ({ id, snippet }))).toEqual(
@@ -462,7 +556,6 @@ describe("searchVector sqlite-vec KNN", () => {
     for (const snippetMaxChars of snippetLimits) {
       await checkLimit(snippetMaxChars);
     }
-    // Allow encoding expansion without materializing complete chunk bodies.
     const totalSnippetLimit = snippetLimits.reduce((sum, limit) => sum + limit, 0);
     expect(fetchedBytes).toBeLessThanOrEqual(texts.length * totalSnippetLimit * 8);
     for (const snippetMaxChars of [
@@ -479,29 +572,8 @@ describe("searchVector sqlite-vec KNN", () => {
   });
 
   it("falls back when filters hide matches beyond sqlite-vec's KNN cap", async () => {
-    using db = new DatabaseSync(":memory:", { allowExtension: true });
-    const loaded = await loadSqliteVecExtension({ db });
-    expect(loaded.ok, loaded.error).toBe(true);
-    ensureMemoryIndexSchema({ db, cacheEnabled: false, ftsEnabled: false });
-    db.exec(`
-        CREATE VIRTUAL TABLE memory_index_chunks_vec USING vec0(
-          id TEXT PRIMARY KEY,
-          embedding FLOAT[2]
-        );
-      `);
-
-    const insertVector = db.prepare(
-      "INSERT INTO memory_index_chunks_vec (id, embedding) VALUES (?, ?)",
-    );
-    const addChunk = (
-      id: string,
-      vector: [number, number],
-      model = "target-model",
-      source: "memory" | "sessions" = "memory",
-    ) => {
-      insertFallbackChunk(db, id, vector, model, source);
-      insertVector.run(id, vectorToBlob(vector));
-    };
+    using db = await createVectorDb();
+    const addChunk = insertVectorChunk.bind(null, db);
 
     for (let i = 0; i < 20; i += 1) {
       addChunk(`other-${i}`, [1, 0], "other-model");

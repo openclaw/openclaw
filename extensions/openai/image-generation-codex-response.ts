@@ -1,5 +1,8 @@
 import { canonicalizeBase64 } from "openclaw/plugin-sdk/blob-runtime";
-import type { ImageGenerationResult } from "openclaw/plugin-sdk/image-generation";
+import {
+  sniffImageMimeType,
+  type ImageGenerationResult,
+} from "openclaw/plugin-sdk/image-generation";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -19,6 +22,7 @@ const contentSchema = z.object({
 const itemSchema = contentSchema.extend({
   result: z.string().nullish(),
   revised_prompt: z.string().nullish(),
+  quality: z.enum(["low", "medium", "high", "xhigh", "max"]).nullish().catch(undefined),
   status: z.string().nullish(),
   content: z.array(contentSchema).nullish(),
 });
@@ -60,8 +64,6 @@ function parseCodexImageGenerationEvents(body: string): OpenAICodexImageGenerati
     try {
       decoded = JSON.parse(data);
     } catch {
-      // Ignore non-JSON SSE payloads from intermediaries; failed HTTP statuses
-      // are handled before this parser runs.
       continue;
     }
     const event = eventSchema.safeParse(decoded);
@@ -80,8 +82,6 @@ function decodeCodexImagePayload(payload: string): Buffer {
   if (payload.length > MAX_CODEX_IMAGE_BASE64_CHARS) {
     throw new Error("OpenAI Codex image generation result exceeded size limit");
   }
-  // Rust's str::trim follows Unicode White_Space (including U+0085), while
-  // JavaScript's trim does not. Match Codex before enforcing canonical Base64.
   const trimmedPayload = payload.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
   const canonicalPayload = canonicalizeBase64(trimmedPayload);
   if (!canonicalPayload || canonicalPayload !== trimmedPayload) {
@@ -94,7 +94,6 @@ function extractCodexImageDiagnostic(
   completed: OpenAICodexImageGenerationItem[] | null | undefined,
   streamed: OpenAICodexImageGenerationItem[],
 ): string | undefined {
-  // Final diagnostic content wins; done events recover text omitted at completion.
   for (const output of [completed ?? [], streamed]) {
     let providerText: string | undefined;
     for (const entry of output) {
@@ -135,7 +134,7 @@ function extractCodexImageDiagnostic(
 
 export async function readCodexImageGenerationResponse(
   response: Response,
-  params: { model: string; mimeType: string; extension: string },
+  params: { model: string; mimeType: string },
 ): Promise<ImageGenerationResult> {
   const body = await readResponseWithLimit(response, MAX_CODEX_IMAGE_SSE_BYTES, {
     onOverflow: () => new Error("OpenAI Codex image generation response exceeded size limit"),
@@ -170,8 +169,6 @@ export async function readCodexImageGenerationResponse(
   const completedOutputItems = (completedResponse.output ?? []).filter(
     (entry) => entry.type === "image_generation_call",
   );
-  // The completed snapshot owns final provider state; done events only recover
-  // compatible streams that omit their image from the terminal output.
   const selectedOutputItems = (
     completedOutputItems.length > 0
       ? completedOutputItems
@@ -190,10 +187,13 @@ export async function readCodexImageGenerationResponse(
     if (typeof item.result !== "string" || item.result.length === 0) {
       continue;
     }
+    const buffer = decodeCodexImagePayload(item.result);
+    const output = sniffImageMimeType(buffer, params.mimeType);
     images.push({
-      buffer: decodeCodexImagePayload(item.result),
-      mimeType: params.mimeType,
-      fileName: `image-${index + 1}.${params.extension}`,
+      buffer,
+      mimeType: output.mimeType,
+      fileName: `image-${index + 1}.${output.extension}`,
+      ...(item.quality ? { metadata: { quality: item.quality } } : {}),
       ...(item.revised_prompt ? { revisedPrompt: item.revised_prompt } : {}),
     });
   }

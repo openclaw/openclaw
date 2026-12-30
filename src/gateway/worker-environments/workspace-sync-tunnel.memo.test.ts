@@ -20,8 +20,6 @@ describe("worker tunnel manager hash memo", () => {
       fs.mkdir(remoteHome, { recursive: true }),
     ]);
     await fs.writeFile(path.join(localPath, "artifact.txt"), "cross-turn content\n");
-    // Manifest captures end with the literal memo-v1 argument; the resolve and
-    // setup commands only carry it inside the embedded script source.
     const isMemoCapture = (argv: readonly string[]) =>
       argv[0] === "ssh" && (argv.at(-1)?.endsWith("'memo-v1'") ?? false);
     const captureEnvelopes: Array<{
@@ -32,6 +30,20 @@ describe("worker tunnel manager hash memo", () => {
         captureEnvelopes.push(JSON.parse(result.stdout));
       }
     });
+    const run = fake.runner.run.bind(fake.runner);
+    fake.runner.run = (argv, options) =>
+      run(
+        argv,
+        isMemoCapture(argv)
+          ? {
+              ...options,
+              baseEnv: {
+                ...options.baseEnv,
+                NODE_OPTIONS: `--import=data:text/javascript,Date.now=()=>${Date.now() + 60_000};`,
+              },
+            }
+          : options,
+      );
     const { handle } = await startConnectedTunnel(fake, "worker:memo-persist", 3);
 
     try {
@@ -64,7 +76,6 @@ describe("worker tunnel manager hash memo", () => {
       expect(first.changed).toBe(false);
       await verifyReconciledWorkspaceFinal(first, quiescence);
       const firstTurnCaptures = memoInputs().length;
-      // The placement's first reconciliation necessarily starts empty.
       expect(memoInputs()[0]).toEqual([]);
 
       const second = await handle.reconcileWorkspace({
@@ -79,8 +90,6 @@ describe("worker tunnel manager hash memo", () => {
       });
       expect(second.changed).toBe(false);
       await verifyReconciledWorkspaceFinal(second, quiescence);
-      // The second turn's first capture must reuse the prior turn's worker
-      // entries; a per-call memo would send an empty payload again.
       const secondTurnFirstInput = memoInputs()[firstTurnCaptures]!;
       expect(secondTurnFirstInput.length).toBeGreaterThan(0);
       expect(secondTurnFirstInput.every(([identity]) => identity.startsWith("worker:"))).toBe(true);

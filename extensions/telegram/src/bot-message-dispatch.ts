@@ -1,13 +1,26 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
-import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  formatMediaPlaceholderText,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   generateConversationLabel as generateTopicLabel,
+  hasReplyRestartResume,
   resolveChunkMode,
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
+import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import {
+  getSessionEntryAsync,
+  recordSessionMetaFromInbound,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
 import type { TelegramMessageContext } from "./bot-message-context.js";
 import { resolveDispatchTelegramContext } from "./bot-message-dispatch-context.js";
@@ -17,19 +30,19 @@ import {
   finalizePendingAnswerBlockDraft,
 } from "./bot-message-dispatch-delivery.js";
 import { cleanupDrafts, createDraftState } from "./bot-message-dispatch-draft.js";
-import { createProgressState, settleFailedFinalDelivery } from "./bot-message-dispatch-progress.js";
-import { createReplyState } from "./bot-message-dispatch-reply.js";
+import { createProgressState, settleTelegramReplyNotice } from "./bot-message-dispatch-progress.js";
+import { createReplyState, shouldReportTelegramError } from "./bot-message-dispatch-reply.js";
 import {
   createFreshTelegramSessionEntryLoader,
   resolveTelegramReasoningLevel,
 } from "./bot-message-dispatch-session.js";
-import { createTelegramDispatchStatus } from "./bot-message-dispatch-status.js";
 import { runTelegramDispatchTurn } from "./bot-message-dispatch-turn.js";
 import type {
   DispatchTelegramMessageParams,
   TelegramDispatchTurn,
   TelegramDispatchResult,
 } from "./bot-message-dispatch.types.js";
+import { isTelegramSharedCard } from "./bot/body-helpers.js";
 import { getTelegramTextParts, resolveTelegramReplyId } from "./bot/helpers.js";
 import {
   addTelegramNativeQuoteCandidate,
@@ -39,8 +52,14 @@ import {
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
+import {
+  peekTopicName,
+  resolveTelegramTopicNameCacheScope,
+  updateTopicName,
+} from "./topic-name-cache.js";
 
 const EMPTY_RESPONSE_FALLBACK = "No response generated. Please try again.";
+const dmTopicEdits = new KeyedAsyncQueue();
 const silentReplyDispatchLogger = createSubsystemLogger("telegram/silent-reply-dispatch");
 
 function includeStickerDescription(params: {
@@ -54,78 +73,6 @@ function includeStickerDescription(params: {
     return params.body;
   }
   return `${params.formattedDescription}\n${params.body}`;
-}
-
-function resolveTelegramQuoteContext(params: {
-  context: TelegramMessageContext;
-  replyToMode: DispatchTelegramMessageParams["replyToMode"];
-}) {
-  const { context, replyToMode } = params;
-  const rawReplyQuoteText =
-    context.ctxPayload.ReplyToIsQuote && typeof context.ctxPayload.ReplyToQuoteText === "string"
-      ? context.ctxPayload.ReplyToQuoteText
-      : undefined;
-  const replyQuoteText = context.ctxPayload.ReplyToIsQuote
-    ? rawReplyQuoteText?.trim()
-      ? rawReplyQuoteText
-      : context.ctxPayload.ReplyToBody?.trim() || undefined
-    : undefined;
-  const replyQuoteMessageId =
-    replyQuoteText && !context.ctxPayload.ReplyToIsExternal
-      ? resolveTelegramReplyId(context.ctxPayload.ReplyToId)
-      : undefined;
-  const replyQuotePosition =
-    typeof context.ctxPayload.ReplyToQuotePosition === "number"
-      ? context.ctxPayload.ReplyToQuotePosition
-      : undefined;
-  const replyQuoteEntities = Array.isArray(context.ctxPayload.ReplyToQuoteEntities)
-    ? context.ctxPayload.ReplyToQuoteEntities
-    : undefined;
-  const replyQuoteTargetsBotMessage = context.msg.reply_to_message?.from?.is_bot === true;
-  const replyQuoteByMessageId: TelegramNativeQuoteCandidateByMessageId = {};
-  if (replyToMode !== "off") {
-    if (replyQuoteText && replyQuoteMessageId != null) {
-      addTelegramNativeQuoteCandidate(replyQuoteByMessageId, replyQuoteMessageId, {
-        text: replyQuoteText,
-        ...(replyQuotePosition !== undefined ? { position: replyQuotePosition } : {}),
-        ...(replyQuoteEntities ? { entities: replyQuoteEntities } : {}),
-      });
-    }
-    addTelegramNativeQuoteCandidate(
-      replyQuoteByMessageId,
-      context.ctxPayload.MessageSid ?? context.msg.message_id,
-      buildTelegramNativeQuoteCandidate(getTelegramTextParts(context.msg)),
-    );
-    if (
-      !context.ctxPayload.ReplyToIsExternal &&
-      typeof context.ctxPayload.ReplyToQuoteSourceText === "string"
-    ) {
-      addTelegramNativeQuoteCandidate(
-        replyQuoteByMessageId,
-        context.ctxPayload.ReplyToId,
-        buildTelegramNativeQuoteCandidate({
-          text: context.ctxPayload.ReplyToQuoteSourceText,
-          entities: Array.isArray(context.ctxPayload.ReplyToQuoteSourceEntities)
-            ? context.ctxPayload.ReplyToQuoteSourceEntities
-            : undefined,
-        }),
-      );
-    }
-  }
-  const draftReplyToMessageId =
-    replyToMode !== "off" && typeof context.msg.message_id === "number"
-      ? replyQuoteTargetsBotMessage
-        ? context.msg.message_id
-        : (replyQuoteMessageId ?? context.msg.message_id)
-      : undefined;
-  return {
-    draftReplyToMessageId,
-    replyQuoteByMessageId,
-    replyQuoteEntities,
-    replyQuoteMessageId,
-    replyQuotePosition,
-    replyQuoteText,
-  };
 }
 
 async function prepareTelegramSticker(params: {
@@ -169,7 +116,6 @@ async function prepareTelegramSticker(params: {
       body: context.ctxPayload.Body,
       formattedDescription,
     });
-    // Reply finalization projects BodyForAgent from the canonical agent text.
     context.ctxPayload.agentText = includeStickerDescription({
       body: context.ctxPayload.agentText ?? context.ctxPayload.BodyForAgent,
       formattedDescription,
@@ -187,61 +133,6 @@ async function prepareTelegramSticker(params: {
     receivedFrom: context.ctxPayload.From,
   });
   logVerbose(`telegram: cached sticker description for ${sticker.fileUniqueId}`);
-}
-
-function scheduleDmTopicLabel(params: {
-  bot: DispatchTelegramMessageParams["bot"];
-  cfg: DispatchTelegramMessageParams["cfg"];
-  context: TelegramMessageContext;
-  isFirstTurnInSession: boolean;
-  telegramCfg: DispatchTelegramMessageParams["telegramCfg"];
-}) {
-  const { context } = params;
-  const isDmTopic =
-    !context.isGroup && context.threadSpec.scope === "dm" && context.threadSpec.id != null;
-  if (!isDmTopic || !params.isFirstTurnInSession) {
-    return;
-  }
-  const userMessage = truncateUtf16Safe(
-    context.ctxPayload.RawBody ?? context.ctxPayload.Body ?? "",
-    500,
-  );
-  if (!userMessage.trim()) {
-    return;
-  }
-  const directAutoTopicLabel =
-    context.groupConfig && "autoTopicLabel" in context.groupConfig
-      ? context.groupConfig.autoTopicLabel
-      : undefined;
-  const autoTopicConfig = resolveAutoTopicLabelConfig(
-    directAutoTopicLabel,
-    params.telegramCfg.autoTopicLabel,
-  );
-  if (!autoTopicConfig) {
-    return;
-  }
-  const topicThreadId = context.threadSpec.id!;
-  void (async () => {
-    try {
-      const label = await generateTopicLabel({
-        userMessage,
-        prompt: autoTopicConfig.prompt,
-        maxLength: 128,
-        cfg: params.cfg,
-        agentId: context.route.agentId,
-        agentDir: resolveAgentDir(params.cfg, context.route.agentId),
-      });
-      if (!label) {
-        logVerbose("auto-topic-label: LLM returned empty label");
-        return;
-      }
-      logVerbose(`auto-topic-label: generated label (len=${label.length})`);
-      await params.bot.api.editForumTopic(context.chatId, topicThreadId, { name: label });
-      logVerbose(`auto-topic-label: renamed topic ${context.chatId}/${topicThreadId}`);
-    } catch (err) {
-      logVerbose(`auto-topic-label: failed: ${String(err)}`);
-    }
-  })();
 }
 
 export const dispatchTelegramMessage = async (
@@ -262,7 +153,23 @@ export const dispatchTelegramMessage = async (
   const dispatchContext = await resolveDispatchTelegramContext({ context });
   const loadFreshSessionEntry = createFreshTelegramSessionEntryLoader({ cfg });
   const isRoomEvent = dispatchContext.ctxPayload.InboundEventKind === "room_event";
-  const status = createTelegramDispatchStatus({ context: dispatchContext });
+  const statusReactionController = isRoomEvent ? null : dispatchContext.statusReactionController;
+  const finalizeStatus = async (outcome: "done" | "error" | "cancelled") => {
+    if (!statusReactionController) {
+      return;
+    }
+    if (outcome === "done") {
+      await statusReactionController.setDone();
+    } else if (outcome === "error") {
+      await statusReactionController.setError();
+    }
+    await statusReactionController.restoreInitial();
+  };
+  const finalizeStatusInBackground = (outcome: "done" | "error" | "cancelled", label: string) => {
+    void finalizeStatus(outcome).catch((err: unknown) => {
+      logVerbose(`telegram: status reaction ${label} failed: ${String(err)}`);
+    });
+  };
   const richMessagesParams = {
     cfg,
     accountId: dispatchContext.route.accountId,
@@ -276,9 +183,66 @@ export const dispatchTelegramMessage = async (
     agentId: dispatchContext.route.agentId,
     loadFreshSessionEntry,
   });
-  const quote = resolveTelegramQuoteContext({ context: dispatchContext, replyToMode });
-  // Draft messages are provider-visible before final modifiers run. Suppress them when a hook
-  // can rewrite or cancel, or the original payload can flash before the normal delivery gate.
+  const rawReplyQuoteText =
+    dispatchContext.ctxPayload.ReplyToIsQuote &&
+    typeof dispatchContext.ctxPayload.ReplyToQuoteText === "string"
+      ? dispatchContext.ctxPayload.ReplyToQuoteText
+      : undefined;
+  const replyQuoteText = dispatchContext.ctxPayload.ReplyToIsQuote
+    ? rawReplyQuoteText?.trim()
+      ? rawReplyQuoteText
+      : dispatchContext.ctxPayload.ReplyToBody?.trim() || undefined
+    : undefined;
+  const replyQuoteMessageId =
+    replyQuoteText && !dispatchContext.ctxPayload.ReplyToIsExternal
+      ? resolveTelegramReplyId(dispatchContext.ctxPayload.ReplyToId)
+      : undefined;
+  const replyQuotePosition =
+    typeof dispatchContext.ctxPayload.ReplyToQuotePosition === "number"
+      ? dispatchContext.ctxPayload.ReplyToQuotePosition
+      : undefined;
+  const replyQuoteEntities = Array.isArray(dispatchContext.ctxPayload.ReplyToQuoteEntities)
+    ? dispatchContext.ctxPayload.ReplyToQuoteEntities
+    : undefined;
+  const replyQuoteTargetsBotMessage = dispatchContext.msg.reply_to_message?.from?.is_bot === true;
+  const replyQuoteByMessageId: TelegramNativeQuoteCandidateByMessageId = {};
+  if (replyToMode !== "off") {
+    if (replyQuoteText && replyQuoteMessageId != null) {
+      addTelegramNativeQuoteCandidate(replyQuoteByMessageId, replyQuoteMessageId, {
+        text: replyQuoteText,
+        ...(replyQuotePosition !== undefined ? { position: replyQuotePosition } : {}),
+        ...(replyQuoteEntities ? { entities: replyQuoteEntities } : {}),
+      });
+    }
+    addTelegramNativeQuoteCandidate(
+      replyQuoteByMessageId,
+      dispatchContext.ctxPayload.MessageSid ?? dispatchContext.msg.message_id,
+      isTelegramSharedCard(dispatchContext.msg)
+        ? undefined
+        : buildTelegramNativeQuoteCandidate(getTelegramTextParts(dispatchContext.msg)),
+    );
+    if (
+      !dispatchContext.ctxPayload.ReplyToIsExternal &&
+      typeof dispatchContext.ctxPayload.ReplyToQuoteSourceText === "string"
+    ) {
+      addTelegramNativeQuoteCandidate(
+        replyQuoteByMessageId,
+        dispatchContext.ctxPayload.ReplyToId,
+        buildTelegramNativeQuoteCandidate({
+          text: dispatchContext.ctxPayload.ReplyToQuoteSourceText,
+          entities: Array.isArray(dispatchContext.ctxPayload.ReplyToQuoteSourceEntities)
+            ? dispatchContext.ctxPayload.ReplyToQuoteSourceEntities
+            : undefined,
+        }),
+      );
+    }
+  }
+  const draftReplyToMessageId =
+    replyToMode !== "off" && typeof dispatchContext.msg.message_id === "number"
+      ? replyQuoteTargetsBotMessage
+        ? dispatchContext.msg.message_id
+        : (replyQuoteMessageId ?? dispatchContext.msg.message_id)
+      : undefined;
   const hookRunner = getGlobalHookRunner();
   const allowProviderPreview =
     !dispatchContext.ctxPayload.GroupThread &&
@@ -289,7 +253,12 @@ export const dispatchTelegramMessage = async (
   const isDispatchSuperseded = () => turnAdoptionLifecycle?.abortSignal?.aborted === true;
   const turnConfig = {
     ...dispatchParams,
-    ...quote,
+    draftReplyToMessageId,
+    replyQuoteByMessageId,
+    replyQuoteEntities,
+    replyQuoteMessageId,
+    replyQuotePosition,
+    replyQuoteText,
     allowProviderPreview,
     chunkMode: resolveChunkMode(cfg, "telegram", dispatchContext.route.accountId),
     context: dispatchContext,
@@ -299,12 +268,13 @@ export const dispatchTelegramMessage = async (
     mediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, dispatchContext.route.agentId),
     resolvedReasoningLevel,
     richMessages,
-    statusReactionController: status.controller,
+    statusReactionController,
     tableMode,
   };
   const draftState = createDraftState(turnConfig);
   const progressState = createProgressState(turnConfig, draftState, () => turn);
   const deliveryState = createDeliveryState({ ...turnConfig, lanes: draftState.lanes }, () => turn);
+  let restartResumeSaved = false;
   const turn: TelegramDispatchTurn = {
     ...turnConfig,
     ...draftState,
@@ -315,50 +285,126 @@ export const dispatchTelegramMessage = async (
     noVisibleReplyFallbackEligible: false,
     suppressSilentReplyFallback: false,
     hadErrorReplyFailureOrSkip: false,
+    onRestartResumeSaved: async (signal) => {
+      if (restartResumeSaved) {
+        return;
+      }
+      restartResumeSaved = true;
+      if (
+        isRoomEvent ||
+        turn.isSuperseded() ||
+        turn.sendPolicyDenied ||
+        turn.suppressSilentReplyFallback ||
+        turn.previewLifecycle.finalSuppressed ||
+        turn.finalHandoff !== undefined
+      ) {
+        return;
+      }
+      const visible =
+        turn.finalDeliveryError != null
+          ? turn.deliveryState.snapshot().failedNonSilent > 0
+          : !turn.finalDispatchClaimed &&
+            !turn.previewLifecycle.finalDelivered &&
+            resolveChannelMessageSourceReplyDeliveryMode({
+              cfg,
+              ctx: dispatchContext.ctxPayload,
+            }) === "automatic" &&
+            shouldReportTelegramError(turn, "restart resume");
+      if (!visible) {
+        return;
+      }
+      turn.progressCompositor.cancel();
+      await turn.draftEventQueue;
+      if (!signal?.aborted) {
+        await runAuthorizedTelegramRequest(signal && (() => signal.throwIfAborted()), () =>
+          settleTelegramReplyNotice(turn, true),
+        );
+      }
+    },
   };
 
-  let isFirstTurnInSession = false;
+  let topicSession:
+    | {
+        topicNameScope: string;
+        initialTopic: Awaited<ReturnType<typeof peekTopicName>>;
+        entry: Awaited<ReturnType<typeof getSessionEntryAsync>>;
+        prepared?: Parameters<typeof recordSessionMetaFromInbound>[0]["expectedOccurrence"];
+        sessionKey: string;
+      }
+    | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
     !dispatchContext.isGroup &&
     dispatchContext.threadSpec.scope === "dm" &&
     dispatchContext.threadSpec.id != null;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
-  if (isDmTopic) {
+  const autoTopicConfig =
+    isDmTopic &&
+    !dispatchContext.ctxPayload.CommandSource &&
+    resolveAutoTopicLabelConfig(
+      dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
+        ? dispatchContext.groupConfig.autoTopicLabel
+        : undefined,
+      telegramCfg.autoTopicLabel,
+    );
+  const captureTopicSession = async () => {
     try {
       const sessionKey = dispatchContext.ctxPayload.SessionKey;
       if (sessionKey) {
-        isFirstTurnInSession = !(
-          await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey)
-        ).entry?.systemSent;
+        const scope = resolveTelegramTopicNameCacheScope({
+          cfg,
+          accountId: dispatchContext.accountId,
+          direct: true,
+        });
+        const [entry, initialTopic] = await Promise.all([
+          getSessionEntryAsync({
+            storePath: context.turn.storePath,
+            sessionKey,
+            readConsistency: "latest",
+          }),
+          peekTopicName(dispatchContext.chatId, dispatchContext.threadSpec.id!, scope),
+        ]);
+        topicSession = { entry, initialTopic, topicNameScope: scope, sessionKey };
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
     } catch (err) {
       logVerbose(`auto-topic-label: session store error: ${String(err)}`);
     }
-  }
+  };
   loadFreshSessionEntry.clear();
-  // Media hydration and other pre-dispatch work can outlive the durable
-  // ingress watchdog. Never enter the reply pipeline after that owner has
-  // already fenced this attempt; the canonical spool row will retry it.
   if (isDispatchSuperseded()) {
-    status.finalizeInBackground("cancelled", "cancelled finalize");
+    finalizeStatusInBackground("cancelled", "cancelled finalize");
     return { kind: "completed" };
   }
-  if (status.controller && !isRoomEvent) {
-    void status.controller.setThinking();
+  if (statusReactionController && !isRoomEvent) {
+    void statusReactionController.setThinking();
   }
   try {
-    turnDispatched = await runTelegramDispatchTurn(turn);
+    turnDispatched = await runTelegramDispatchTurn(
+      turn,
+      autoTopicConfig
+        ? {
+            afterRecord: captureTopicSession,
+            onSessionPrepared: ({ sessionKey, sessionId, lifecycleRevision }) => {
+              if (topicSession && sessionKey === topicSession.sessionKey) {
+                topicSession.prepared = { sessionId, lifecycleRevision };
+              }
+            },
+          }
+        : undefined,
+    );
   } catch (err) {
-    turn.dispatchError = err;
     turn.previewLifecycle.observeFailure(
       isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined,
     );
-    runtime.error?.(danger(`telegram dispatch failed: ${String(err)}`));
+    if (turn.finalHandoff === "delivery-queue" && err === turn.finalDeliveryError) {
+      logVerbose(`telegram: final reply queued for recovery after flood refusal: ${String(err)}`);
+    } else {
+      turn.dispatchError = err;
+      runtime.error?.(danger(`telegram dispatch failed: ${String(err)}`));
+    }
   } finally {
-    // Stop producers before draining drafts, finalizing accepted text, and cleaning previews.
     turn.progressCompositor.cancel();
     await turn.draftEventQueue;
     try {
@@ -374,18 +420,38 @@ export const dispatchTelegramMessage = async (
   }
   const dispatchWasSuperseded = isDispatchSuperseded();
   if (turnDispatched === false) {
+    finalizeStatusInBackground("cancelled", "skipped finalize");
     return { kind: "completed" };
   }
   if (dispatchWasSuperseded) {
-    if (status.controller) {
-      status.finalizeInBackground("done", "finalize");
+    if (statusReactionController) {
+      finalizeStatusInBackground("done", "finalize");
     }
     return { kind: "completed" };
   }
 
+  const adoptionFailure = readReplyInputLane(turnAdoptionLifecycle)?.adoptionFailure;
+  if (adoptionFailure) {
+    finalizeStatusInBackground("cancelled", "input adoption");
+    return { kind: "failed-retryable", error: adoptionFailure.error };
+  }
+  const deliveryError = turn.dispatchError ?? turn.finalDeliveryError;
+  if (
+    restartResumeSaved ||
+    (deliveryError != null &&
+      (await hasReplyRestartResume(
+        deliveryError,
+        turn.restartResumeTarget,
+        turn.transcriptMirrorRunId,
+      )))
+  ) {
+    await turn.onRestartResumeSaved();
+    finalizeStatusInBackground("cancelled", "restart resume");
+    return { kind: "completed" };
+  }
   let deliverySummary = turn.deliveryState.snapshot();
   if (!turn.sendPolicyDenied && deliverySummary.failedNonSilent > 0) {
-    await settleFailedFinalDelivery(turn);
+    await settleTelegramReplyNotice(turn, false);
     deliverySummary = turn.deliveryState.snapshot();
   }
   let sentFallback = false;
@@ -398,7 +464,7 @@ export const dispatchTelegramMessage = async (
     (!suppressFailureFallback || turn.agentRunFailed) &&
     !turn.previewLifecycle.finalDelivered &&
     (terminalFailure ||
-      (!turn.progressContinuationAdopted &&
+      (turn.finalHandoff === undefined &&
         (deliverySummary.failedNonSilent > 0 ||
           (deliverySummary.skippedNonSilent > 0 && !turn.suppressSilentReplyFallback))));
   if (shouldSendFailureFallback) {
@@ -407,7 +473,7 @@ export const dispatchTelegramMessage = async (
       : EMPTY_RESPONSE_FALLBACK;
     const result = await deliverFallback(
       turn,
-      [{ text: fallbackText }],
+      { text: fallbackText },
       telegramCfg.silentErrorReplies === true &&
         Boolean(terminalFailure || turn.hadErrorReplyFailureOrSkip),
     );
@@ -422,9 +488,10 @@ export const dispatchTelegramMessage = async (
     !deliverySummary.delivered &&
     !turn.suppressSilentReplyFallback &&
     !turn.finalDispatchClaimed &&
+    turn.finalHandoff === undefined &&
     turn.noVisibleReplyFallbackEligible
   ) {
-    sentFallback = (await deliverFallback(turn, [{ text: EMPTY_RESPONSE_FALLBACK }], false))
+    sentFallback = (await deliverFallback(turn, { text: EMPTY_RESPONSE_FALLBACK }, false))
       .delivered;
     silentReplyDispatchLogger.debug("telegram recovered eligible turn without visible response", {
       hasSessionKey: Boolean(dispatchContext.ctxPayload.SessionKey),
@@ -441,13 +508,13 @@ export const dispatchTelegramMessage = async (
   const hasFinalResponse =
     intentionalNoResponse ||
     turn.previewLifecycle.finalDelivered ||
-    turn.progressContinuationAdopted ||
+    turn.finalHandoff !== undefined ||
     sentFallback;
   const hasVisibleResponse = deliverySummary.delivered || sentFallback;
   const deliveryFailureWithoutFinalResponse =
     !intentionalNoResponse &&
     !turn.previewLifecycle.finalDelivered &&
-    !turn.progressContinuationAdopted &&
+    turn.finalHandoff === undefined &&
     (turn.previewLifecycle.finalFailed ||
       deliverySummary.skippedNonSilent > 0 ||
       deliverySummary.failedNonSilent > 0);
@@ -459,8 +526,11 @@ export const dispatchTelegramMessage = async (
         )
       : null);
 
-  if (status.controller && !hasVisibleResponse && !intentionalNoResponse) {
-    status.finalizeInBackground("error", "error finalize");
+  if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {
+    finalizeStatusInBackground(
+      turn.deferredToActiveRun ? "cancelled" : "error",
+      turn.deferredToActiveRun ? "deferred finalize" : "error finalize",
+    );
   }
   const shouldReturnRetryableDispatchFailure =
     retryDispatchErrors &&
@@ -474,15 +544,126 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
-  scheduleDmTopicLabel({
-    bot,
-    cfg,
-    context: dispatchContext,
-    isFirstTurnInSession,
-    telegramCfg,
-  });
-  if (status.controller) {
-    status.finalizeInBackground(
+  const scheduleDmTopicLabel = () => {
+    if (!autoTopicConfig || !topicSession) {
+      return;
+    }
+    const { entry, initialTopic, topicNameScope, sessionKey, prepared } = topicSession;
+    const storePath = context.turn.storePath;
+    const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
+    const labelSource = RawBody?.trim() || BodyForAgent?.trim();
+    const userMessage = truncateUtf16Safe(
+      labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
+      500,
+    );
+    if (!userMessage.trim()) {
+      return;
+    }
+    const topicThreadId = dispatchContext.threadSpec.id!;
+    const topicNameBeforeLabel =
+      initialTopic?.name ?? dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
+    const eligible =
+      initialTopic?.nameIsImplicit ??
+      (!topicNameBeforeLabel || topicNameBeforeLabel === "New Thread");
+    if (!eligible || entry?.label?.trim()) {
+      return;
+    }
+    void runInDetachedAsyncContext(async () => {
+      try {
+        const label = await generateTopicLabel({
+          userMessage,
+          prompt: media?.length
+            ? autoTopicConfig.prompt
+            : `${autoTopicConfig.prompt} If the message is only a greeting or small talk with no topic or task, return exactly NO_TOPIC instead. A greeting with a task should be labeled by its task.`,
+          maxLength: 128,
+          cfg,
+          agentId: dispatchContext.route.agentId,
+          agentDir: resolveAgentDir(cfg, dispatchContext.route.agentId),
+        });
+        if (
+          !label ||
+          (!media?.length && /^(?:NO_TOPIC|(["'`]|\*\*?)NO_TOPIC\1)[.!?]?$/iu.test(label.trim()))
+        ) {
+          logVerbose("auto-topic-label: no topic to name");
+          return;
+        }
+        logVerbose(`auto-topic-label: generated label (len=${label.length})`);
+        const expectedOccurrence =
+          prepared ??
+          (entry && {
+            sessionId: entry.sessionId,
+            lifecycleRevision: entry.lifecycleRevision,
+          });
+        const isCurrentTopicSession = async () => {
+          const current = await getSessionEntryAsync({
+            storePath,
+            sessionKey,
+            readConsistency: "latest",
+            expectedOccurrence,
+          });
+          if (Boolean(expectedOccurrence) !== Boolean(current) || current?.label?.trim()) {
+            logVerbose("auto-topic-label: session changed, skipping rename");
+            return false;
+          }
+          return true;
+        };
+        const isTopicUnchanged = async () => {
+          const observed = await peekTopicName(
+            dispatchContext.chatId,
+            topicThreadId,
+            topicNameScope,
+          );
+          if (
+            observed &&
+            (observed.name !== topicNameBeforeLabel || observed.nameIsImplicit === false)
+          ) {
+            logVerbose("auto-topic-label: topic name changed, skipping rename");
+            return false;
+          }
+          return true;
+        };
+        const editKey = `${topicNameScope}:${dispatchContext.chatId}:${topicThreadId}`;
+        await dmTopicEdits.enqueue(editKey, async () => {
+          if (!(await isCurrentTopicSession()) || !(await isTopicUnchanged())) {
+            return;
+          }
+          if (label !== topicNameBeforeLabel) {
+            await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+            if (!(await isTopicUnchanged())) {
+              return;
+            }
+          }
+          await updateTopicName(
+            dispatchContext.chatId,
+            topicThreadId,
+            { name: label },
+            topicNameScope,
+          );
+          if (
+            !expectedOccurrence ||
+            !(await isCurrentTopicSession()) ||
+            (await peekTopicName(dispatchContext.chatId, topicThreadId, topicNameScope))?.name !==
+              label
+          ) {
+            return;
+          }
+          await recordSessionMetaFromInbound({
+            storePath,
+            sessionKey,
+            ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
+            createIfMissing: false,
+            expectedOccurrence,
+          });
+          logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);
+        });
+      } catch (err) {
+        logVerbose(`auto-topic-label: failed: ${String(err)}`);
+      }
+    });
+  };
+  scheduleDmTopicLabel();
+  if (statusReactionController) {
+    finalizeStatusInBackground(
       turn.agentRunFailed ||
         turn.dispatchError != null ||
         turn.previewLifecycle.finalFailed ||

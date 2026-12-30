@@ -3,7 +3,21 @@ import type { RuntimeConfigCapability } from "./runtime-config-capability.ts";
 
 export type ConfigMutationOwner = Pick<RuntimeConfigCapability, "runExternalMutation">;
 
-/** Serialize config writers while preserving structured Gateway failures for their callers. */
+type ConfigMutationRefusalReason = Extract<
+  Awaited<ReturnType<RuntimeConfigCapability["runExternalMutation"]>>,
+  { ok: false }
+>["reason"];
+
+export class ConfigMutationRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly reason: ConfigMutationRefusalReason,
+  ) {
+    super(message);
+    this.name = "ConfigMutationRefusedError";
+  }
+}
+
 export function createConfigMutationRunner(connectionError: string) {
   return async <T>(
     owner: ConfigMutationOwner,
@@ -24,7 +38,7 @@ export function createConfigMutationRunner(connectionError: string) {
       }
     }, options);
     if (!mutation.ok) {
-      throw taskError ?? new Error(mutation.error);
+      throw taskError ?? new ConfigMutationRefusedError(mutation.error, mutation.reason);
     }
     return {
       value: mutation.value,

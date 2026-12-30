@@ -1,11 +1,11 @@
 import { Show } from "solid-js";
 import type { SessionVisibility } from "../../../api/types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { registerSessionPeopleEnglish } from "../../../i18n/locales/en-session-people.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import "../../../styles/chat/sharing-mobile.css";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
-registerEnglishCatalog(registerSessionPeopleEnglish);
+registerEnglishCatalog(registerChatSessionEnglish);
 
 export type ChatSessionSharingOptionsProps = {
   visibility: SessionVisibility;
@@ -14,7 +14,6 @@ export type ChatSessionSharingOptionsProps = {
   onOpen: () => void;
 };
 
-// People owns placement and eligibility; its host owns the destination and focus.
 export function ChatSessionSharingOptions(props: ChatSessionSharingOptionsProps) {
   const value = () =>
     props.publicShare

@@ -1,4 +1,5 @@
-/** Auth override accepted from sanitized provider/model request config. */
+import type { ModelRequestHeaders } from "../llm/types.js";
+
 export type ProviderRequestAuthOverride =
   | {
       mode: "provider-default";
@@ -14,7 +15,6 @@ export type ProviderRequestAuthOverride =
       prefix?: string;
     };
 
-/** TLS override accepted from sanitized provider/model request config. */
 export type ProviderRequestTlsOverride = {
   ca?: string;
   cert?: string;
@@ -24,7 +24,6 @@ export type ProviderRequestTlsOverride = {
   insecureSkipVerify?: boolean;
 };
 
-/** Proxy override accepted from sanitized provider/model request config. */
 export type ProviderRequestProxyOverride =
   | {
       mode: "env-proxy";
@@ -37,7 +36,7 @@ export type ProviderRequestProxyOverride =
     };
 
 export type ProviderRequestTransportOverrides = {
-  headers?: Record<string, string>;
+  headers?: ModelRequestHeaders;
   auth?: ProviderRequestAuthOverride;
   proxy?: ProviderRequestProxyOverride;
   tls?: ProviderRequestTlsOverride;

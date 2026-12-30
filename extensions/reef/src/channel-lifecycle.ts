@@ -1,8 +1,8 @@
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
+import { isRetryableReefRelayFailure } from "./transport.js";
 
 const REEF_RECONCILE_INTERVAL_MS = 30_000;
 const CONTINUE_AFTER_RECONCILE_ERROR = () => true;
-const STOP_AFTER_RECONCILE_ERROR = () => false;
 
 async function runReconcileStep(params: {
   reconcile: (signal: AbortSignal) => Promise<void>;
@@ -23,36 +23,22 @@ async function runReconcileStep(params: {
   }
 }
 
-// One abort scope owns both account loops. On account exit, the inbox loop
-// must be torn down and awaited before startAccount settles: a leaked
-// loop keeps reconnecting as this handle, fights the replacement instance for
-// the single relay inbox socket, and drives the relay into rate limiting.
 export async function runReefChannelLifecycle(params: {
   scheduler: PluginServiceSchedulerV1;
   startInbox: (signal: AbortSignal) => Promise<void>;
   reconcile: (signal: AbortSignal) => Promise<void>;
   onReconcileError: (error: unknown) => void;
-  // Startup may continue only for errors the channel classifies as retryable.
-  // Periodic reconcile remains best-effort once the account is already active.
-  shouldContinueAfterStartupReconcileError?: (error: unknown) => boolean;
-  // Runs after the startup reconcile either refreshes peer keys or reports a
-  // classified retryable failure, before the inbox can dispatch a turn.
   onReady?: () => Promise<void>;
-  reconcileIntervalMs?: number;
 }): Promise<void> {
   if (params.scheduler.signal.aborted) {
     return;
   }
   const lifecycle = params.scheduler.scope();
-  const intervalMs = params.reconcileIntervalMs ?? REEF_RECONCILE_INTERVAL_MS;
-  // Declared outside the try so the finally can await it even when the startup
-  // steps below throw before the inbox is started.
   let inboxTask: Promise<void> | undefined;
   try {
     await runReconcileStep({
       ...params,
-      shouldContinueAfterError:
-        params.shouldContinueAfterStartupReconcileError ?? STOP_AFTER_RECONCILE_ERROR,
+      shouldContinueAfterError: isRetryableReefRelayFailure,
       signal: lifecycle.signal,
     });
     if (lifecycle.signal.aborted) {
@@ -64,8 +50,8 @@ export async function runReefChannelLifecycle(params: {
     }
     lifecycle.schedule({
       id: "reconcile",
-      delayMs: intervalMs,
-      everyMs: intervalMs,
+      delayMs: REEF_RECONCILE_INTERVAL_MS,
+      everyMs: REEF_RECONCILE_INTERVAL_MS,
       run: () =>
         runReconcileStep({
           ...params,
@@ -77,7 +63,6 @@ export async function runReefChannelLifecycle(params: {
     await inboxTask;
   } finally {
     lifecycle.beginClose();
-    // Neither branch may outlive the account, including a failed inbox drain.
     await Promise.allSettled([inboxTask, lifecycle.stop()]);
   }
 }

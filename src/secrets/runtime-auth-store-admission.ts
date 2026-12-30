@@ -8,7 +8,7 @@ import {
   resolveAuthProfileDatabasePath,
 } from "../agents/auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import { readAgentDatabaseReadAdmissionRefusal } from "../state/agent-database-admission.js";
 import { getOrLoadAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -34,19 +34,15 @@ export async function loadAdmittedAuthStores(params: {
       const status = getOrLoadAgentDeletionJournalStatus(statePath, agentId, () => undefined);
       return status === "pending" || status === "complete";
     };
-    // A concurrent roster write can still name an owner whose deletion already committed.
-    // Never reopen or publish its credentials while the deletion owner retires its readers.
     if (isDeleted()) {
       continue;
     }
-    const refusal = readAgentDatabaseAdmissionRefusal(agentId, {
+    const refusal = readAgentDatabaseReadAdmissionRefusal(agentId, {
       env: params.env,
     });
     if (
       refusal?.paths.some((pathname) => isSameOpenClawAgentDatabasePath(pathname, databasePath))
     ) {
-      // The admission owner keeps this store unavailable, including cached credentials.
-      // Pending preparation resolves its secrets before publishing successful admission.
       if (refusal.code === "agent-database-inspection-pending") {
         continue;
       }

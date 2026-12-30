@@ -10,7 +10,6 @@ const DIFF_READ_STAGES = [
   "git-wall",
   "encode",
 ] as const;
-type DiffReadStage = (typeof DIFF_READ_STAGES)[number];
 
 type DiffRevisionUnavailableReason =
   | "oversized"
@@ -42,7 +41,7 @@ export type DiffReadCacheMissReason =
   | "revision-changed-metadata";
 
 export type DiffReadTiming = {
-  durations: Partial<Record<DiffReadStage, number>>;
+  durations: Partial<Record<(typeof DIFF_READ_STAGES)[number], number>>;
   outcome?: "cache-hit" | "cache-miss";
   missReason?: DiffReadCacheMissReason;
   revisionUnavailableReason?: DiffRevisionUnavailableReason;
@@ -87,8 +86,6 @@ export function startDiffReadTiming(
   return {
     ...timing,
     [Symbol.dispose]() {
-      // Only completed local cache reads have a cache outcome. Remote and failed reads
-      // retain the normal RPC diagnostics instead of masquerading as cache misses.
       if (!this.outcome) {
         return;
       }
@@ -104,9 +101,7 @@ export function startDiffReadTiming(
             ...(this.missReason ? { missReason: this.missReason } : {}),
           },
         });
-      } catch {
-        // Telemetry cannot replace the response or original error.
-      }
+      } catch {}
     },
   };
 }

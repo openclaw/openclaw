@@ -4,6 +4,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import { createStaleWhileRevalidateCache } from "../infra/stale-while-revalidate-cache.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import {
+  createOAuthRefreshError,
+  createOAuthRefreshResponseError,
+} from "../shared/oauth-refresh-outcome.js";
 import { resolveConfiguredGitHubApiBaseUrl } from "./github-host.js";
 import { clearNativeGitHubTokenCache } from "./github-read-identity.js";
 import type { GitHubToolAccount } from "./github-tool-account.js";
@@ -13,7 +17,6 @@ const GITHUB_OAUTH_DEVICE_CODE_URL = "https://github.com/login/device/code";
 const GITHUB_OAUTH_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token";
 const GITHUB_OAUTH_VERIFICATION_URL = "https://github.com/login/device";
 
-// Request repository/workflow publication and the existing device-flow scopes.
 const GITHUB_OAUTH_SCOPE = "repo workflow read:org gist offline_access";
 const GITHUB_OAUTH_REQUEST_TIMEOUT_MS = 30_000;
 const GITHUB_OAUTH_RESPONSE_MAX_BYTES = 16 * 1024;
@@ -24,8 +27,6 @@ const GITHUB_OAUTH_SCOPE_MAX_LENGTH = 64;
 const GITHUB_OAUTH_MAX_DURATION_SECONDS = 366 * 24 * 60 * 60;
 const GITHUB_OAUTH_MAX_INTERVAL_SECONDS = 60 * 60;
 
-// Writes wait for expired verification. Display reads may reuse account facts while
-// the bounded probe refreshes; token rotation and profile retirement stay live.
 const GITHUB_CREDENTIAL_VERIFICATION_TTL_MS = 60_000;
 const GITHUB_CREDENTIAL_VERIFICATION_MAX_ENTRIES = 32;
 type GitHubCredentialVerificationResult =
@@ -46,14 +47,7 @@ type GitHubOAuthRequestOptions = {
   signal?: AbortSignal;
   timeoutMs?: number;
   apiBaseUrl?: string;
-};
-
-type GitHubOAuthDeviceAuthorization = {
-  deviceCode: string;
-  userCode: string;
-  verificationUri: typeof GITHUB_OAUTH_VERIFICATION_URL;
-  expiresInSeconds: number;
-  intervalSeconds: number;
+  assertCurrent?: () => void | Promise<void>;
 };
 
 export type GitHubOAuthTokenPair = {
@@ -80,24 +74,6 @@ const GITHUB_OAUTH_ERROR_CODES = [
 ] as const;
 type GitHubOAuthErrorCode = (typeof GITHUB_OAUTH_ERROR_CODES)[number];
 const GITHUB_OAUTH_ERROR_CODE_SET: ReadonlySet<string> = new Set(GITHUB_OAUTH_ERROR_CODES);
-
-type GitHubOAuthDevicePollResult =
-  | { status: "authorized"; tokens: GitHubOAuthTokenPair }
-  | { status: "authorization_pending" }
-  | { status: "slow_down"; intervalSeconds?: number }
-  | { status: "expired_token" }
-  | { status: "access_denied" }
-  | {
-      status: "error";
-      code: Exclude<
-        GitHubOAuthErrorCode,
-        "authorization_pending" | "slow_down" | "expired_token" | "access_denied"
-      >;
-    };
-
-type GitHubOAuthRefreshResult =
-  | { status: "refreshed"; tokens: GitHubOAuthTokenPair }
-  | { status: "error"; code: GitHubOAuthErrorCode };
 
 function githubOAuthProtocolError(surface: string): Error {
   return new Error(`GitHub OAuth ${surface} response was invalid`);
@@ -224,17 +200,44 @@ async function postGitHubOAuthForm(
   const timeoutMs = resolveTimerTimeoutMs(options.timeoutMs, GITHUB_OAUTH_REQUEST_TIMEOUT_MS, 1);
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
-  const response = await fetch(url, {
-    method: "POST",
-    redirect: "error",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: form,
-    signal,
-  });
-  return { response, body: await readGitHubResponse(response, surface, timeoutMs) };
+  let dispatched = false;
+  let received = false;
+  try {
+    await options.assertCurrent?.();
+    signal.throwIfAborted();
+    dispatched = true;
+    const response = await fetch(url, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: form,
+      signal,
+    });
+    received = true;
+    return { response, body: await readGitHubResponse(response, surface, timeoutMs) };
+  } catch (error) {
+    if (surface !== "token refresh") {
+      throw error;
+    }
+    throw createOAuthRefreshError(
+      "GitHub OAuth token refresh failed",
+      dispatched
+        ? {
+            version: 1,
+            phase: received ? "after-token-response" : "token-response",
+            outcome: "unknown",
+          }
+        : {
+            version: 1,
+            phase: "before-dispatch",
+            outcome: "not-attempted",
+            recovery: { kind: "later", evidence: "dispatch-not-started" },
+          },
+    );
+  }
 }
 
 async function readGitHubResponse(response: Response, surface: string, timeoutMs: number) {
@@ -248,7 +251,6 @@ async function readGitHubResponse(response: Response, surface: string, timeoutMs
   return parseJsonObject(bytes, surface);
 }
 
-/** Public credentials use their fixed issuer; other issuers require an explicit endpoint. */
 export async function verifyGitHubCredential(
   token: string,
   options: GitHubOAuthRequestOptions & { allowStale?: boolean } = {},
@@ -302,7 +304,6 @@ export async function verifyGitHubCredential(
       Object.freeze(result);
       return result;
     };
-    // Caller-owned deadlines cannot cancel another reader's shared verification.
     if (options.signal || options.timeoutMs !== undefined) {
       return await create();
     }
@@ -311,7 +312,6 @@ export async function verifyGitHubCredential(
     });
     return stale && value.status === "available" ? { ...value, stale: true } : value;
   } catch {
-    // Network errors, response bodies, and abort reasons can contain credentials.
     return { status: "unverified" };
   }
 }
@@ -324,13 +324,30 @@ async function exchangeGitHubOAuthToken(
   form: Record<string, string>,
   surface: string,
   options: GitHubOAuthRequestOptions,
-) {
+): Promise<
+  | { tokens: GitHubOAuthTokenPair; error?: never }
+  | {
+      error: { code: GitHubOAuthErrorCode; intervalSeconds?: number; failure?: Error };
+      tokens?: never;
+    }
+> {
   const { response, body } = await postGitHubOAuthForm(
     GITHUB_OAUTH_ACCESS_TOKEN_URL,
     new URLSearchParams({ client_id: GITHUB_OAUTH_CLIENT_ID, ...form }),
     surface,
     options,
   );
+  if (surface === "token refresh" && (!response.ok || body.error !== undefined)) {
+    const failure = createOAuthRefreshResponseError(
+      "GitHub OAuth token refresh",
+      response.status,
+      body,
+    );
+    if (body.access_token !== undefined || !isGitHubOAuthErrorCode(body.error)) {
+      throw failure;
+    }
+    return { error: { ...parseGitHubOAuthError(body, surface), failure } };
+  }
   if (body.error !== undefined && body.access_token !== undefined) {
     throw githubOAuthProtocolError(surface);
   }
@@ -340,12 +357,29 @@ async function exchangeGitHubOAuthToken(
   if (!response.ok) {
     throwGitHubOAuthHttpError(response, surface);
   }
-  return { tokens: parseGitHubOAuthTokenPair(body, surface) };
+  try {
+    return { tokens: parseGitHubOAuthTokenPair(body, surface) };
+  } catch (error) {
+    if (surface !== "token refresh") {
+      throw error;
+    }
+    throw createOAuthRefreshError("GitHub OAuth token refresh response was invalid", {
+      version: 1,
+      phase: "after-token-response",
+      outcome: "unknown",
+    });
+  }
 }
 
 export async function requestGitHubOAuthDeviceCode(
   options: GitHubOAuthRequestOptions = {},
-): Promise<GitHubOAuthDeviceAuthorization> {
+): Promise<{
+  deviceCode: string;
+  userCode: string;
+  verificationUri: typeof GITHUB_OAUTH_VERIFICATION_URL;
+  expiresInSeconds: number;
+  intervalSeconds: number;
+}> {
   const { response, body } = await postGitHubOAuthForm(
     GITHUB_OAUTH_DEVICE_CODE_URL,
     new URLSearchParams({
@@ -383,11 +417,22 @@ export async function requestGitHubOAuthDeviceCode(
   };
 }
 
-// Each call performs one poll. The lifecycle owner schedules the next attempt and
-// applies GitHub's cumulative slow_down floor using the returned interval.
 export async function pollGitHubOAuthDeviceToken(
   params: GitHubOAuthRequestOptions & { deviceCode: string },
-): Promise<GitHubOAuthDevicePollResult> {
+): Promise<
+  | { status: "authorized"; tokens: GitHubOAuthTokenPair }
+  | { status: "authorization_pending" }
+  | { status: "slow_down"; intervalSeconds?: number }
+  | { status: "expired_token" }
+  | { status: "access_denied" }
+  | {
+      status: "error";
+      code: Exclude<
+        GitHubOAuthErrorCode,
+        "authorization_pending" | "slow_down" | "expired_token" | "access_denied"
+      >;
+    }
+> {
   const deviceCode = readBoundedString(params.deviceCode, "device token");
   if (!/^[A-Za-z0-9_-]{40}$/u.test(deviceCode)) {
     throw githubOAuthProtocolError("device token");
@@ -421,10 +466,11 @@ export async function pollGitHubOAuthDeviceToken(
 
 export async function refreshGitHubOAuthToken(
   params: GitHubOAuthRequestOptions & { refreshToken: string },
-): Promise<GitHubOAuthRefreshResult> {
+): Promise<
+  | { status: "refreshed"; tokens: GitHubOAuthTokenPair }
+  | { status: "error"; code: GitHubOAuthErrorCode; failure?: Error }
+> {
   const refreshToken = readBoundedString(params.refreshToken, "token refresh");
-  // Device-flow refresh is a public-client exchange. Sending a bundled client
-  // secret would not make it confidential and is not required by GitHub.
   const result = await exchangeGitHubOAuthToken(
     {
       grant_type: "refresh_token",
@@ -434,7 +480,7 @@ export async function refreshGitHubOAuthToken(
     params,
   );
   if (result.error) {
-    return { status: "error", code: result.error.code };
+    return { status: "error", code: result.error.code, failure: result.error.failure };
   }
   return { status: "refreshed", tokens: result.tokens };
 }

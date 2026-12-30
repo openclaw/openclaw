@@ -1,5 +1,4 @@
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
-import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db.js";
 import {
   captureOpenClawStateReadWorkerContext,
   captureOpenClawStateWorkerContext,
@@ -13,16 +12,14 @@ import {
 } from "./secret-store-github-names.js";
 import { assertSecretStoreValueLength } from "./secret-store-value.js";
 
-/** Writes one hidden GitHub authorization record through its shared-state owner. */
 export async function writeHiddenGitHubSecretRecord(params: {
   name: string;
   value: string;
-  updatedBy?: string | null;
-  database?: OpenClawStateDatabaseOptions;
+  expectedValue?: string;
 }): Promise<void> {
   assertHiddenGitHubSecretRecordName(params.name);
   assertSecretStoreValueLength(params.value, "secret");
-  const context = captureOpenClawStateWorkerContext(params.database);
+  const context = captureOpenClawStateWorkerContext();
   await observeSecretStoreMutation(
     runOpenClawStateWorkerOperation(context, (scope) =>
       scope.execute({
@@ -30,7 +27,7 @@ export async function writeHiddenGitHubSecretRecord(params: {
         input: {
           name: params.name,
           value: params.value,
-          updatedBy: params.updatedBy,
+          expectedValue: params.expectedValue,
           now: Date.now(),
         },
       }),
@@ -41,13 +38,11 @@ export async function writeHiddenGitHubSecretRecord(params: {
   registerSecretValueForRedaction(params.value);
 }
 
-/** Reads one exact live hidden GitHub authorization record. */
 export async function readHiddenGitHubSecretRecord(params: {
   name: string;
-  database?: OpenClawStateDatabaseOptions;
 }): Promise<string | undefined> {
   assertHiddenGitHubSecretRecordName(params.name);
-  const context = captureOpenClawStateReadWorkerContext(params.database);
+  const context = captureOpenClawStateReadWorkerContext();
   const value = await runOpenClawStateWorkerOperation(
     context,
     (scope) =>
@@ -63,13 +58,13 @@ export async function readHiddenGitHubSecretRecord(params: {
   return value;
 }
 
-/** Lists each live hidden authorization record in one owner snapshot. */
 export async function listHiddenGitHubSecretRecords(params: {
-  prefix: HiddenGitHubStorePrefix;
-  database?: OpenClawStateDatabaseOptions;
+  prefix?: HiddenGitHubStorePrefix;
 }): Promise<Array<{ name: string; value: string }>> {
-  hiddenGitHubStoreKindFromPrefix(params.prefix);
-  const context = captureOpenClawStateReadWorkerContext(params.database);
+  if (params.prefix !== undefined) {
+    hiddenGitHubStoreKindFromPrefix(params.prefix);
+  }
+  const context = captureOpenClawStateReadWorkerContext();
   const rows =
     (await runOpenClawStateWorkerOperation(
       context,
@@ -86,13 +81,9 @@ export async function listHiddenGitHubSecretRecords(params: {
   return rows;
 }
 
-/** Hard-deletes one exact hidden GitHub authorization record. */
-export async function deleteHiddenGitHubSecretRecord(params: {
-  name: string;
-  database?: OpenClawStateDatabaseOptions;
-}): Promise<void> {
+export async function deleteHiddenGitHubSecretRecord(params: { name: string }): Promise<void> {
   assertHiddenGitHubSecretRecordName(params.name);
-  const context = captureOpenClawStateWorkerContext(params.database);
+  const context = captureOpenClawStateWorkerContext();
   await observeSecretStoreMutation(
     runOpenClawStateWorkerOperation(context, (scope) =>
       scope.execute({

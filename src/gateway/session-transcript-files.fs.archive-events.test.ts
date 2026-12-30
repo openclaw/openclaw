@@ -24,7 +24,6 @@ function archive(onArchiveError?: (err: unknown, sourcePath: string) => void) {
     sessionId,
     sessionFile,
     storePath: path.join(tmpDir, "store.json"),
-    agentId: "main",
     reason: "reset",
     onArchiveError,
   });
@@ -45,7 +44,6 @@ describe("archiveSessionTranscriptsDetailed failure surface", () => {
     renameSpy.mockRestore();
 
     expect(archived).toEqual([]);
-    expect(errors.length).toBeGreaterThan(0);
     expect(expectDefined(errors[0], "errors[0] test invariant").err).toBe(renameError);
     expect(fs.existsSync(sessionFile)).toBe(true);
   });
@@ -79,7 +77,6 @@ describe("archiveSessionTranscriptsDetailed failure surface", () => {
     }
 
     expect(archived).toEqual([]);
-    expect(errors.length).toBeGreaterThan(0);
     const error = expectDefined(errors[0], "errors[0] test invariant");
     expect(error.sourcePath).toBe(sessionFile);
     expect(error.code).toMatch(/^(EACCES|EPERM)$/);

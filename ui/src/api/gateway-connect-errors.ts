@@ -5,10 +5,12 @@ import {
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
   readConnectErrorDetailCode,
+  readGatewayOperatorAccessClose,
   shouldPauseGatewayReconnect,
   type ErrorShape,
   type GatewayProtocolCloseContext,
 } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isLoopbackHostname } from "../lib/gateway-locality.ts";
 import {
   BROWSER_WEBSOCKET_SECURITY_ERROR_CODE,
@@ -24,12 +26,13 @@ export type GatewayBrowserCloseInfo = {
 };
 
 export class GatewayRequestError extends GatewayProtocolRequestError {
-  constructor(error: ErrorShape) {
-    const details = enrichProtocolMismatchDetails(error.message, error.details);
+  constructor(error: Partial<ErrorShape>) {
+    const message = error.message ?? "request failed";
+    const details = enrichProtocolMismatchDetails(message, error.details);
     super({
       ...error,
       details,
-      message: formatConnectErrorMessage({ message: error.message, details }),
+      message: formatConnectErrorMessage({ message, details }),
     });
     this.name = "GatewayRequestError";
   }
@@ -54,33 +57,41 @@ export function isTrustedRetryEndpoint(url: string): boolean {
 
 export function resolveBrowserGatewayClose(
   context: GatewayProtocolCloseContext,
-  nativeAuthError: GatewayRequestError | null,
+  localConnectError: GatewayRequestError | null,
   pairingFailure: GatewayRequestError | null,
   pendingDeviceTokenRetry: boolean,
 ) {
-  if (nativeAuthError) {
+  if (localConnectError) {
     return {
-      retry: nativeAuthError.retryable,
+      retry: localConnectError.retryable,
       notify: true,
-      pendingError: nativeAuthError,
+      pendingError: localConnectError,
     };
   }
-  const error = pairingFailure ?? context.connectFailure?.error;
+  const accessDenial = readGatewayOperatorAccessClose(context.code, context.reason);
+  const error =
+    pairingFailure ??
+    (accessDenial ? new GatewayRequestError(accessDenial) : context.connectFailure?.error);
   const startupDelay = context.connectFailure?.reconnectDelayMs;
   if (startupDelay !== undefined) {
     return { retry: true, notify: true, reconnectDelayMs: startupDelay, pendingError: error };
   }
-  const connectError = error instanceof GatewayRequestError ? toGatewayErrorInfo(error) : undefined;
-  const connectErrorCode = resolveGatewayErrorDetailCode(connectError);
-  // This decision drives both scheduling and the store's reconnect rendering.
-  const retry =
-    connectErrorCode === ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH
-      ? pendingDeviceTokenRetry
-      : !shouldPauseGatewayReconnect({
-          details: connectError?.details,
-          protocolMismatchIsTerminal: true,
-        });
-  return { retry, notify: true, pendingError: error };
+  const connectError = error instanceof GatewayRequestError ? error : undefined;
+  const retry = !shouldPauseGatewayReconnect({
+    details: connectError?.details,
+    tokenMismatchIsTerminal: !pendingDeviceTokenRetry,
+    protocolMismatchIsTerminal: true,
+  });
+  return {
+    retry,
+    notify: true,
+    reconnectDelayMs:
+      context.reason === "inbound silence probe timeout" ||
+      context.reason === "gateway first reply timeout"
+        ? 0
+        : undefined,
+    pendingError: error,
+  };
 }
 
 export function notifyBrowserWebSocketError(
@@ -104,17 +115,28 @@ export function notifyBrowserWebSocketError(
 }
 
 function enrichProtocolMismatchDetails(message: string | undefined, details: unknown): unknown {
-  if (readConnectErrorDetailCode(details) === ConnectErrorDetailCodes.PROTOCOL_MISMATCH) {
+  if (readConnectErrorDetailCode(details)) {
     return details;
   }
-  if (!message?.toLowerCase().includes("protocol mismatch")) {
+  const range = asOptionalRecord(details);
+  const min = range?.minProtocol ?? range?.expectedProtocol;
+  const max = range?.maxProtocol ?? range?.expectedProtocol;
+  const excludesClient =
+    typeof min === "number" &&
+    Number.isInteger(min) &&
+    min > 0 &&
+    typeof max === "number" &&
+    Number.isInteger(max) &&
+    max >= min &&
+    (min > PROTOCOL_VERSION || max < MIN_CLIENT_PROTOCOL_VERSION);
+  if (!message?.toLowerCase().includes("protocol mismatch") && !excludesClient) {
     return details;
   }
   return {
+    ...range,
     code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH,
     clientMinProtocol: MIN_CLIENT_PROTOCOL_VERSION,
     clientMaxProtocol: PROTOCOL_VERSION,
-    ...(details && typeof details === "object" && !Array.isArray(details) ? details : {}),
   };
 }
 

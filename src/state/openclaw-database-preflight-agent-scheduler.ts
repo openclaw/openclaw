@@ -1,7 +1,7 @@
 import { availableParallelism } from "node:os";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   isSqliteInspectionDeadlineOwnedByCaller,
-  resolveSqliteInspectionSignal,
   withSqliteReadOnlyWorkerScope,
 } from "../infra/sqlite-readonly-worker.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -13,7 +13,6 @@ import type {
   OpenClawDatabaseSchemaPreflight,
 } from "./openclaw-database-preflight.types.js";
 
-// Slow disks keep their full inspection budget without holding the Gateway listener.
 const AGENT_DATABASE_STARTUP_WAIT_MS = 5_000;
 
 export async function preflightAgentDatabasesBounded<T>(
@@ -103,10 +102,10 @@ export async function preflightAgentDatabasesBounded<T>(
         return;
       }
 
-      const index = nextInspectionIndex;
-      if (index >= targets.length) {
+      if (nextInspectionIndex >= targets.length) {
         return;
       }
+      const index = nextInspectionIndex;
       nextInspectionIndex += 1;
 
       const target = targets[index];
@@ -184,8 +183,6 @@ export async function preflightAgentDatabasesBounded<T>(
     clearTimeout(timer);
   }
 
-  // Workers are fully joined before propagating failure or cancellation so
-  // every started database close and snapshot cleanup has completed.
   for (let index = 0; index < targets.length; index += 1) {
     if (failures.has(index) && (!deferred.has(index) || deferredRefusals.length === 0)) {
       throw failures.get(index);
@@ -193,7 +190,6 @@ export async function preflightAgentDatabasesBounded<T>(
   }
   inspectionSignal?.throwIfAborted();
 
-  // Preserve serial-result ordering even when inspections finish out of order.
   for (const [index, inspection] of inspections.entries()) {
     if (inspection === undefined || deferred.has(index)) {
       continue;

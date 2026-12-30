@@ -1,39 +1,40 @@
-/** Cumulative output-token usage for one active agent run. */
 type AgentRunUsage = {
   outputTokens: number;
+  totalTokens?: number;
   usageReport?: { state: "available" | "unavailable" };
-};
-
-type RecordAgentRunOutputTokensParams = {
-  runId: string;
-  lifecycleGeneration: string;
-  outputTokens: number;
-  usageReport?: AgentRunUsage["usageReport"];
-  emit: (usage: AgentRunUsage) => boolean;
 };
 
 const usageByRun = new Map<string, Map<string, AgentRunUsage>>();
 
-/** Adds one completed model call and emits the new generation-scoped total. */
-export function recordAgentRunOutputTokens(
-  params: RecordAgentRunOutputTokensParams,
-): AgentRunUsage | undefined {
-  const outputTokens = Math.floor(params.outputTokens);
-  if (
-    !Number.isFinite(outputTokens) ||
-    outputTokens < 0 ||
-    (outputTokens === 0 && !params.usageReport)
-  ) {
+function normalizeTokenCount(value: number | undefined): number | undefined {
+  const count = value === undefined ? undefined : Math.floor(value);
+  return count !== undefined && Number.isFinite(count) && count >= 0 ? count : undefined;
+}
+
+export function recordAgentRunOutputTokens(params: {
+  runId: string;
+  lifecycleGeneration: string;
+  outputTokens: number;
+  totalTokens?: number;
+  usageReport?: AgentRunUsage["usageReport"];
+  emit: (usage: AgentRunUsage) => boolean;
+}): AgentRunUsage | undefined {
+  const outputTokens = normalizeTokenCount(params.outputTokens);
+  const unavailable = params.usageReport?.state === "unavailable";
+  const totalTokens = unavailable ? undefined : normalizeTokenCount(params.totalTokens);
+  if (outputTokens === undefined || (outputTokens === 0 && !params.usageReport && !totalTokens)) {
     return undefined;
   }
   const usageByGeneration = usageByRun.get(params.runId) ?? new Map<string, AgentRunUsage>();
   const previous = usageByGeneration.get(params.lifecycleGeneration);
+  const accumulatedTotal =
+    totalTokens === undefined
+      ? previous?.totalTokens
+      : (previous?.totalTokens ?? 0) + Math.max(totalTokens, outputTokens);
   const usage: AgentRunUsage = {
-    outputTokens:
-      (previous?.outputTokens ?? 0) +
-      (params.usageReport?.state === "unavailable" ? 0 : outputTokens),
-    ...(previous?.usageReport?.state === "unavailable" ||
-    params.usageReport?.state === "unavailable"
+    outputTokens: (previous?.outputTokens ?? 0) + (unavailable ? 0 : outputTokens),
+    ...(accumulatedTotal === undefined ? {} : { totalTokens: accumulatedTotal }),
+    ...(previous?.usageReport?.state === "unavailable" || unavailable
       ? { usageReport: { state: "unavailable" } as const }
       : {}),
   };

@@ -55,17 +55,7 @@ function normalizeNostrTarget(target: string): string {
   try {
     return normalizePubkey(cleaned);
   } catch {
-    // Invalid prefixed tokens must stay distinct from "*" so formatting cannot widen access.
     return target.trim();
-  }
-}
-
-function inferNostrTargetChatType(target: string): "direct" | undefined {
-  try {
-    normalizePubkey(stripNostrTargetPrefix(target));
-    return "direct";
-  } catch {
-    return undefined;
   }
 }
 
@@ -161,7 +151,14 @@ export const nostrPlugin: ChannelPlugin<ResolvedNostrAccount> = createChatChanne
     messaging: {
       targetPrefixes: ["nostr"],
       normalizeTarget: normalizeNostrTarget,
-      inferTargetChatType: ({ to }) => inferNostrTargetChatType(to),
+      inferTargetChatType: ({ to }) => {
+        try {
+          normalizePubkey(stripNostrTargetPrefix(to));
+          return "direct";
+        } catch {
+          return undefined;
+        }
+      },
       targetResolver: {
         looksLikeId: (input, normalized) => {
           const trimmed = normalized?.trim() || stripNostrTargetPrefix(input);

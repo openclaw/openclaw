@@ -1,5 +1,5 @@
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
-import { decodeGatewayOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -14,10 +14,10 @@ import {
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { resolveAgentIdFromSessionKey } from "../../../routing/session-key.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
-import { intersectOperatorScopes } from "../../../shared/operator-scope-compat.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
+import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import {
   prepareTerminatedCollectorLaunch,
   prepareSwarmCollectorCompletion,
@@ -26,7 +26,7 @@ import {
 } from "../swarm/swarm-collector.js";
 import { bindSwarmRunReservation, ownsSwarmRunReservation } from "../swarm/swarm-scheduler.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
-import { bindSubagentExecRequestOwners } from "./subagent-exec-request-ownership.js";
+import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import {
   getCurrentSubagentRunOwner,
   subagentRuns,
@@ -48,6 +48,7 @@ import {
 } from "./subagent-registry-run-launch-record.js";
 import { SubagentRecoveryManager } from "./subagent-registry-run-recovery.js";
 import { prepareSubagentRegistrationRows } from "./subagent-registry-state.js";
+import { startRequesterWaitTyping } from "./subagent-registry-typing.js";
 import type {
   RegisterSubagentRunOptions,
   SubagentRegistrationScope,
@@ -61,6 +62,7 @@ import {
   isSubagentRunGenerationCandidate,
   nextSubagentRunGeneration,
 } from "./subagent-run-generation.js";
+import { isSubagentStartStopped } from "./subagent-stop-mark.js";
 
 export class SubagentLaunchManager extends SubagentRecoveryManager {
   private findRunByIdentity(runId: string): SubagentRunRecord | undefined {
@@ -220,45 +222,36 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
               settleFailedLaunch,
             }),
       );
-      authority = registerParams.collect
-        ? undefined
-        : await captureOperatorToolGatewayContinuationContext();
-      const operator = authority?.operatorAuthority;
-      let operatorRecoverySource: SubagentRunRecord["operatorRecoverySource"];
-      if (
-        operator?.recoverySnapshot &&
-        registerParams.completionRequesterSessionId &&
-        registerParams.requesterTurnRunId
-      ) {
-        try {
-          operatorRecoverySource = decodeGatewayOperatorRecoverySource({
-            version: 1,
-            agentId: requesterAgentId,
-            sessionKey: requesterSessionKey,
-            sessionId: registerParams.completionRequesterSessionId,
-            lifecycleRevision: registerParams.completionRequesterLifecycleRevision,
-            sourceRunId: registerParams.requesterTurnRunId,
-            snapshot: {
-              ...operator.recoverySnapshot,
-              scopes: intersectOperatorScopes(operator.recoverySnapshot.scopes, operator.scopes),
-            },
-          });
-        } catch {
-          // Oversized evidence must not block admission or become executable recovery authority.
-        }
-      }
+      authority = await captureOperatorToolGatewayContinuationContext(undefined, {
+        retainRequester: true,
+      });
       const assertCurrent = () => {
         options.assertCurrent?.();
         authority?.assertCurrent();
-        authority?.signal.throwIfAborted();
         registrationOwnership.assertCurrent();
         if (!isAgentEventLifecycleGenerationCurrent(lifecycleGeneration)) {
           throw new SubagentRegistryMutationRejectedError(
             "Subagent registration lifecycle changed",
           );
         }
+        if (
+          isSubagentStartStopped({
+            runId,
+            childSessionKey,
+            controllerSessionKey,
+            requesterSessionKey,
+            requesterAgentId,
+            requesterTurnRunId: registerParams.requesterTurnRunId?.trim() || undefined,
+            completionRequesterSessionId: registerParams.completionRequesterSessionId,
+            completionRequesterLifecycleRevision:
+              registerParams.completionRequesterLifecycleRevision,
+          })
+        ) {
+          throw new SubagentRegistryMutationRejectedError(
+            "Subagent was not started because its chat is being stopped",
+          );
+        }
       };
-      assertCurrent();
       preparedRows = await prepareSubagentRegistrationRows(
         childSessionKey,
         [
@@ -272,6 +265,9 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       );
       selected ??= preparedRows().get(runId);
       assertCurrent();
+      const requesterOperatorSource = captureOrdinaryOperatorRecoverySource(
+        authority?.operatorAuthority,
+      );
       const isGenerationCandidate = (row: SubagentRunRecord) =>
         isSubagentRunGenerationCandidate(row, childSessionKey, childAgentId);
       const runIds = new Set([
@@ -334,7 +330,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
                   )
                 : undefined,
           });
-          entry.operatorRecoverySource = operatorRecoverySource;
           entry.requesterStorePath =
             previous?.requesterStorePath ??
             resolvePhysicalSessionStorePath(
@@ -350,8 +345,8 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
               },
               cfg,
             );
-          if (registerParams.queued) {
-            entry.queuedLaunch = undefined;
+          if (requesterOperatorSource) {
+            entry.requesterOperatorSource = requesterOperatorSource;
           }
           const postimages = this.planSupersededKillReconciliations(rows, entry);
           postimages.set(runId, entry);
@@ -378,15 +373,24 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             );
             try {
               options.assertPublicationCurrent?.();
-              bindSubagentExecRequestOwners(entry, readExecRequestOwners(options), {
+              subagentRuns.bindExecRequestOwners(entry, readExecRequestOwners(options), {
                 controllerSessionKey,
                 controllerAgentId: resolveAgentIdFromSessionKey(
                   controllerSessionKey,
                   requesterAgentId,
                 ),
               });
-              if (authority) {
-                subagentRuns.bindCompletionAuthority(entry, authority);
+              if (authority && !registerParams.collect) {
+                subagentRuns.bindCompletionAuthority(
+                  entry,
+                  authority,
+                  options.requesterRunInstance ??
+                    getGatewayToolCallerIdentity()?.operationalRunInstance,
+                  options.requesterRunInstance
+                    ? { runId: options.requesterRunInstance.runId }
+                    : undefined,
+                  getGatewayToolCallerIdentity()?.sessionEventModel,
+                );
                 custodyTransferred = true;
               }
             } finally {
@@ -424,7 +428,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         await registerRequiredQueuedSubagent({
           context,
           entry: published,
-          queuedLaunch: registerParams.queuedLaunch,
           manager: this.options,
           activate,
           ...options,
@@ -437,14 +440,12 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         options.assertCurrent?.();
         options.assertPublicationCurrent?.();
         authority?.assertCurrent();
-        authority?.signal.throwIfAborted();
         const current = currentEntry();
         if (
           !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
           !current ||
           !ownsSession() ||
-          current.killIntent ||
-          current.killReconciliation ||
+          hasSubagentKill(current) ||
           getGatewayContextResolver(current) !== gatewayContextResolver ||
           (gatewayContextResolver &&
             (!gatewayContext || gatewayContextResolver() !== gatewayContext))
@@ -460,6 +461,10 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           current,
           this.options.resolveSubagentWaitTimeoutMs(cfg, registerParams.runTimeoutSeconds ?? 0),
         );
+        await startRequesterWaitTyping({
+          requesterSessionKey: current.requesterSessionKey,
+          requesterAgentId: current.requesterAgentId,
+        });
       }
     } catch (error) {
       if (!queuedScope) {
@@ -475,7 +480,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       if (!registerParams.queued && registered && !activated) {
         subagentRuns.retireCompletionAuthority(registered);
         if (registryCurrent() && currentEntry()) {
-          // A committed child still needs terminal observation after its caller retires.
           activate();
         }
       }
@@ -535,10 +539,10 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           typeof current.execution.startedAt === "number" &&
           current.swarmLaunchPending === true;
         const terminalBeforeAcceptance =
-          current.collectorCompletion !== undefined && current.queuedLaunch !== undefined;
+          current.collectorCompletion !== undefined && current.swarmLaunchPending === true;
         if (
-          current.killIntent ||
-          current.killReconciliation ||
+          hasSubagentKill(current) ||
+          isSubagentStartStopped(current) ||
           waitForPendingSubagentKillClaim(current, context.admission) ||
           (current.swarmLaunchPending === true &&
             typeof current.execution.endedAt === "number" &&
@@ -564,7 +568,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             status: "running",
             acceptedAt: Date.now(),
             lifecycleGeneration: acceptedLifecycleGeneration,
-            restartRecovery: undefined,
             suppressSessionEffects: undefined,
             startedAt,
           };
@@ -572,7 +575,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             typeof startedAt === "number" ? (entry.sessionStartedAt ?? startedAt) : undefined;
         }
         entry.swarmLaunchPending = false;
-        entry.queuedLaunch = undefined;
         bindSubagentRunRuntimeKey(entry, getSubagentRunRuntimeKey(current));
         const postimages = new Map<string, SubagentRunRecord | null>([[nextRunId, entry]]);
         if (selected.runId !== nextRunId) {
@@ -581,6 +583,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         return {
           value: { source: current, entry, terminalBeforeAcceptance },
           postimages,
+          removalReason: "run_rekeyed",
           ...(current.runId !== nextRunId ? { rekeys: new Map([[current.runId, nextRunId]]) } : {}),
         };
       },
@@ -616,7 +619,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
     if (!selected?.collect) {
       return false;
     }
-    // Usage preparation can outlive completion; retain the phase selected for this attempt.
     const wasQueued = typeof selected.execution.endedAt !== "number";
     const context = captureOpenClawStateWorkerContext();
     const prepared = await prepareSwarmCollectorCompletion(

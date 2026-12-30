@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createAgentRegistry, createFileSessionStore } from "acpx/runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import type { resolveAcpxPluginConfig } from "./config.js";
 import { AcpxRuntime } from "./runtime.js";
 
 export type RuntimeHandle = Awaited<ReturnType<AcpxRuntime["ensureSession"]>>;
@@ -13,6 +14,30 @@ export type OwnerRuntimeOptions = Partial<
   RuntimeOptions & { agent: string; args: string[]; script: string }
 >;
 type TurnInput = Parameters<AcpxRuntime["startTurn"]>[0];
+
+export async function prepareTestWrappers(
+  root: string,
+  pluginConfig: ReturnType<typeof resolveAcpxPluginConfig>,
+) {
+  const { vi } = await import("vitest");
+  const { prepareAcpxCodexAuthConfig } = await import("./codex-auth-bridge.js");
+  const codexHome = path.join(root, "empty-codex-home");
+  await fs.mkdir(codexHome);
+  vi.stubEnv("CODEX_HOME", codexHome);
+  return prepareAcpxCodexAuthConfig({ pluginConfig, stateDir: root });
+}
+
+export async function testProcessLeases(state: OpenClawTestState) {
+  const { createAcpxProcessLeaseStore, openAcpxProcessLeaseStateStore } =
+    await import("./process-lease.js");
+  const { createPluginStateKeyedStoreForTests } =
+    await import("openclaw/plugin-sdk/plugin-state-test-runtime");
+  return createAcpxProcessLeaseStore({
+    store: openAcpxProcessLeaseStateStore((options) =>
+      createPluginStateKeyedStoreForTests("acpx", { ...options, env: state.env }),
+    ),
+  });
+}
 
 export function createTestGate() {
   const entered = createDeferred<void>();
@@ -62,7 +87,7 @@ export async function withProcessRuntime(
   run: (fixture: {
     runtime: AcpxRuntime;
     state: OpenClawTestState;
-    store: ReturnType<typeof createFileSessionStore>;
+    store: RuntimeOptions["sessionStore"];
     directory: string;
     create: (overrides?: Partial<RuntimeOptions>) => AcpxRuntime;
   }) => Promise<void>,
@@ -114,7 +139,6 @@ export function ownerRuntimeOptions(
 
 export async function copyNodeExecutable(root: string, name: string) {
   const destination = path.join(root, process.platform === "win32" ? `${name}.exe` : name);
-  // Symlinks preserve executable-relative libraries (including Homebrew's libnode).
   await (process.platform === "win32" ? fs.copyFile : fs.symlink)(process.execPath, destination);
   return destination;
 }

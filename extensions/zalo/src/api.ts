@@ -1,8 +1,3 @@
-/**
- * Zalo Bot API client
- * @see https://bot.zaloplatforms.com/docs
- */
-
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -41,37 +36,10 @@ export type ZaloUpdate = Omit<z.infer<typeof webhookUpdateSchema>, "message"> & 
   message?: ZaloMessage;
 };
 
-type ZaloSendMessageParams = {
-  chat_id: string;
-  text: string;
-};
-
-type ZaloSendPhotoParams = {
-  chat_id: string;
-  photo: string;
-  caption?: string;
-};
-
-type ZaloSendChatActionParams = {
-  chat_id: string;
-  action: "typing" | "upload_photo";
-};
-
-type ZaloSetWebhookParams = {
-  url: string;
-  secret_token: string;
-};
-
 type ZaloWebhookInfo = {
   url?: string;
   updated_at?: number;
   has_custom_certificate?: boolean;
-};
-
-type ZaloGetUpdatesParams = {
-  signal?: AbortSignal;
-  /** Timeout in seconds (passed as string to API) */
-  timeout?: number;
 };
 
 export class ZaloApiError extends Error {
@@ -84,7 +52,6 @@ export class ZaloApiError extends Error {
     this.name = "ZaloApiError";
   }
 
-  /** True if this is a long-polling timeout (no updates available) */
   get isPollingTimeout(): boolean {
     return this.errorCode === 408;
   }
@@ -173,7 +140,10 @@ export async function getMe(
 
 export async function sendMessage(
   token: string,
-  params: ZaloSendMessageParams,
+  params: {
+    chat_id: string;
+    text: string;
+  },
   fetcher?: ZaloFetch,
   assertDirectAdapterHandoff?: () => void,
 ): Promise<ZaloApiResponse<ZaloMessage>> {
@@ -185,7 +155,11 @@ export async function sendMessage(
 
 export async function sendPhoto(
   token: string,
-  params: ZaloSendPhotoParams,
+  params: {
+    chat_id: string;
+    photo: string;
+    caption?: string;
+  },
   fetcher?: ZaloFetch,
   assertDirectAdapterHandoff?: () => void,
 ): Promise<ZaloApiResponse<ZaloMessage>> {
@@ -214,8 +188,6 @@ export async function sendPhoto(
       caption: params.caption === undefined ? undefined : truncateUtf16Safe(params.caption, 2000),
     },
     {
-      // Zalo receives a URL-only JSON body and may resolve that URL before replying.
-      // Wait through the hosted-media lifetime plus normal response-processing grace.
       timeoutMs: ZALO_SEND_PHOTO_REQUEST_TIMEOUT_MS,
       fetch: fetcher,
       assertDirectAdapterHandoff,
@@ -225,7 +197,10 @@ export async function sendPhoto(
 
 export async function sendChatAction(
   token: string,
-  params: ZaloSendChatActionParams,
+  params: {
+    chat_id: string;
+    action: "typing" | "upload_photo";
+  },
   fetcher?: ZaloFetch,
   timeoutMs?: number,
 ): Promise<ZaloApiResponse<boolean>> {
@@ -235,12 +210,12 @@ export async function sendChatAction(
   });
 }
 
-/**
- * Note: Zalo returns a single update per call, not an array like Telegram
- */
 export async function getUpdates(
   token: string,
-  params?: ZaloGetUpdatesParams,
+  params?: {
+    signal?: AbortSignal;
+    timeout?: number;
+  },
   fetcher?: ZaloFetch,
 ): Promise<ZaloApiResponse<ZaloUpdate>> {
   const pollTimeoutSec = params?.timeout ?? 30;
@@ -255,7 +230,10 @@ export async function getUpdates(
 
 export async function setWebhook(
   token: string,
-  params: ZaloSetWebhookParams,
+  params: {
+    url: string;
+    secret_token: string;
+  },
   fetcher?: ZaloFetch,
 ): Promise<ZaloApiResponse<ZaloWebhookInfo>> {
   return callZaloApi<ZaloWebhookInfo>("setWebhook", token, params, { fetch: fetcher });

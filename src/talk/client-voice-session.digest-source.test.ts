@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import * as sessionEvents from "../config/sessions/session-accessor.sqlite-events.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
@@ -25,8 +26,8 @@ import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.
 import { prepareClientVoiceSessionClose } from "./client-voice-session-lifecycle.js";
 import * as voiceSessionReads from "./client-voice-session-read.js";
 import { createClientVoiceSessionSource } from "./client-voice-session-source.js";
+import * as voiceWriters from "./client-voice-session-source.js";
 import { readVoiceSessionRecord } from "./client-voice-session-store.js";
-import * as voiceWriters from "./client-voice-session-write.js";
 import {
   completeRun,
   createCompletedMutationSession,
@@ -44,7 +45,6 @@ import {
 } from "./client-voice-session.js";
 import { clientVoiceSessionTesting } from "./client-voice-session.test-support.js";
 
-// Install digest mocks before the persistence graph loads.
 const { useClientVoiceDigestHarness } = await vi.hoisted(
   () => import("./client-voice-session.digest-harness.test-support.js"),
 );
@@ -187,6 +187,7 @@ it.each(["current", "runtime-entry", "worker-preparation"] as const)(
     await seedSession("agent:main:main");
     const coldTarget = { agentId: "cold-prepared", sessionKey: "agent:cold-prepared:main" };
     const writer = voiceWriters.captureClientVoiceSessionWriter(coldTarget);
+    await writer.prepare();
     const controller = new AbortController();
     const revoke = () => controller.abort(new Error("prepared requester revoked"));
     let bootstrap = false;
@@ -272,25 +273,23 @@ it.each(["concurrent", "implicit", "alias", "retargeted-alias"] as const)(
     await seedSession(target.sessionKey);
     await createVoiceSession({ voiceSessionId });
     const writerA = voiceWriters.captureClientVoiceSessionWriter(target);
+    await writerA.prepare();
     const sourceA = writerA.source;
     setTestEnvValue("OPENCLAW_STATE_DIR", otherState);
     await seedSession(target.sessionKey);
     await createVoiceSession({ voiceSessionId });
     const writerB = voiceWriters.captureClientVoiceSessionWriter(target);
+    await writerB.prepare();
     const sourceB = writerB.source;
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const writerGate = createEnteredGate();
     let blocker: Promise<void> | undefined;
     let pendingB: Promise<() => void> | undefined;
     let releaseA: (() => void) | undefined;
     let releaseB: (() => void) | undefined;
     try {
       if (mode === "concurrent") {
-        blocker = runOpenClawAgentWorkerWrite(sourceB.options, async () => {
-          entered.resolve();
-          await resume.promise;
-        });
-        await entered.promise;
+        blocker = runOpenClawAgentWorkerWrite(sourceB.options, writerGate.wait);
+        await writerGate.entered;
         pendingB = registerClientVoiceConsultRun({ ...binding, physicalSource: sourceB });
         void pendingB.catch(() => {});
       }
@@ -316,7 +315,7 @@ it.each(["concurrent", "implicit", "alias", "retargeted-alias"] as const)(
         await closeClientVoiceSession({ ...target, voiceSessionId, config: {} }, writerA);
         await settleDigestAttempts();
       }
-      resume.resolve();
+      writerGate.release();
       releaseB = await (pendingB ??
         registerClientVoiceConsultRun({
           ...binding,
@@ -341,7 +340,7 @@ it.each(["concurrent", "implicit", "alias", "retargeted-alias"] as const)(
         ),
       ).toEqual(staysOriginal ? [1, 0] : [0, 1]);
     } finally {
-      resume.resolve();
+      writerGate.release();
       await blocker;
       if (pendingB && !releaseB) {
         releaseB = await pendingB.catch(() => undefined);
@@ -411,7 +410,6 @@ it.for([false, true])(
     try {
       await closeVoice(voiceSessionId);
       await withinTest(sending.promise, signal);
-      // Context replacement while send is active must share its later committed delivery fact.
       await closeVoice(voiceSessionId);
       await displaceMetadata(savedPath, replacement);
       finishSend.resolve();
@@ -548,7 +546,6 @@ it("recovers current stale calls after shared storage retires a failed digest co
   const agentPath = resolveOpenClawAgentSqlitePath(target);
   const identity = readDatabasePathIdentitySync(agentPath);
 
-  // Retain the digest owner and agent file while replacing only shared-store admission.
   await closeOpenClawStateDatabaseAsync();
   openOpenClawStateDatabase();
   const stale = await createVoiceSession({ now: 1 });
@@ -597,7 +594,6 @@ it.each([
       expect(await recoverStale({ now: 6 * 60 * 60_000 + 2, warn })).toBe(0);
       expect(warn).toHaveBeenCalledOnce();
     } else {
-      // Transcript and voice confirmation commit together before publication.
       await expect(
         appendClientVoiceTranscript({
           ...target,

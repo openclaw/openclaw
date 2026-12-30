@@ -1,4 +1,3 @@
-// Preserve registry fixture setup before importing its consumers.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, it, vi } from "vitest";
@@ -35,7 +34,6 @@ it.each<IdentityCase>([
   ["matching expected; newer current", "original", "replacement", true, "original"],
   ["conflicting expected; matching current", "stale", "stale", false, "original"],
   ["fully legacy", undefined, "replacement", true, "original"],
-  // Another child's target is inapplicable; the worker-read current session decides.
   ["other child's target", "original", "original", true, "other", false, otherChild],
 ])(
   "checks legacy Stop identity: %s",
@@ -89,10 +87,9 @@ it.each<IdentityCase>([
           execution: { status: "terminal", suppressSessionEffects: true },
         });
       } else {
-        expect(result).toHaveProperty(
-          "error",
-          expect.stringContaining("incarnation is unresolved or changed"),
-        );
+        expect(result).toMatchObject({
+          error: expect.stringContaining("incarnation is unresolved or changed"),
+        });
         expect(getSubagentRunByRunId(runId)).toEqual(before);
       }
       expect(loadSessionEntry(scope)).toEqual(sessionBefore);

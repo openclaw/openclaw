@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
-import * as databaseRegistry from "../../state/openclaw-agent-db-registry.js";
+import * as databaseRegistry from "../../state/openclaw-agent-db-registry-listing.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { dedupeSessionStoreTargetsBySqliteTarget as dedupeTargets } from "./targets.js";
 
@@ -111,7 +111,6 @@ it(
     );
     using realpathNative = vi.spyOn(realpathSync, "native");
     expect(dedupeTargets([...targets, ...targets], { defaultAgentId: "agent-0" })).toEqual(targets);
-    // Parent lookup can use fs-safe's native backend; every identity starts here.
     const preparedPaths = realpathNative.mock.calls.flatMap(([pathname]) =>
       typeof pathname === "string" && databasePaths.has(pathname) ? [pathname] : [],
     );

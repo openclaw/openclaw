@@ -14,6 +14,7 @@ import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import {
   deliverFormattedTextWithAttachments,
   type OutboundReplyPayload,
+  resolveOutboundMediaUrls,
 } from "openclaw/plugin-sdk/reply-payload";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -40,16 +41,15 @@ import {
   type IrcIngressMonitor,
 } from "./irc-ingress.js";
 import { normalizeIrcAllowEntry } from "./normalize.js";
-import { sanitizeIrcAssistantText } from "./outbound-base.js";
+import { ircLink, sanitizeIrcAssistantText } from "./outbound-base.js";
 import { resolveIrcGroupMatch, resolveIrcGroupRequireMention } from "./policy.js";
 import { createIrcReconnectBackoff } from "./reconnect-backoff.js";
 import { getIrcRuntime } from "./runtime.js";
-import type { CoreConfig, IrcInboundMessage } from "./types.js";
+import type { CoreConfig } from "./types.js";
 
 const CHANNEL_ID = "irc" as const;
 type IrcGroupPolicy = "open" | "allowlist" | "disabled";
 
-// IRC nicknames permit punctuation, so ASCII word boundaries lose valid leading/trailing chars.
 const IRC_NICK_CHARACTER = String.raw`[A-Za-z0-9_\-\[\]\\\x60^{}|~]`;
 const IRC_RFC1459_CASE_EQUIVALENTS = new Map([
   ["[", "{"],
@@ -81,8 +81,6 @@ type IrcMonitorOptions = {
   runtime?: RuntimeEnv;
   abortSignal?: AbortSignal;
   statusSink?: (patch: Omit<ChannelAccountSnapshot, "accountId">) => void;
-  onMessage?: (message: IrcInboundMessage, client: IrcClient) => void | Promise<void>;
-  ingressQueue?: NonNullable<Parameters<typeof createIrcIngressMonitor>[0]["queue"]>;
 };
 
 export async function monitorIrcProvider(
@@ -125,7 +123,6 @@ export async function monitorIrcProvider(
   const ingress: IrcIngressMonitor = createIrcIngressMonitor({
     accountId: account.accountId,
     runtime,
-    ...(opts.ingressQueue ? { queue: opts.ingressQueue } : {}),
     dispatch: async (
       message,
       turnAdoptionLifecycle: IrcIngressLifecycle,
@@ -144,21 +141,16 @@ export async function monitorIrcProvider(
       ) {
         return { kind: "completed" };
       }
-      // IRC nicknames can change owners between connections. Channel replay is
-      // safe, but a stale DM recipient cannot be revalidated after reconnect.
       if (!message.isGroup && context.connectionEpoch !== activeConnectionEpoch) {
         logger.warn?.(
           `[${account.accountId}] dropping replayed IRC DM after the connection changed`,
         );
         return { kind: "completed" };
       }
-      if (opts.onMessage) {
-        await opts.onMessage(message, activeClient);
-        return { kind: "completed" };
-      }
       const deliverReply = async (target: string, payload: OutboundReplyPayload) => {
+        const mediaUrls = resolveOutboundMediaUrls(payload).map(ircLink);
         await deliverFormattedTextWithAttachments({
-          payload: { ...payload, text: sanitizeIrcAssistantText(payload.text ?? "") },
+          payload: { text: sanitizeIrcAssistantText(payload.text ?? ""), mediaUrls },
           send: async ({ text }) => {
             const replyClient = client;
             if (!replyClient || !replyClient.isReady() || stopped || abortSignal.aborted) {
@@ -241,14 +233,11 @@ export async function monitorIrcProvider(
       const requireMention = message.isGroup
         ? resolveIrcGroupRequireMention({ groups: account.config.groups, target: message.target })
         : false;
-      const routeGroupAllowFrom = normalizeStringEntries(
-        groupMatch.groupConfig?.allowFrom?.length
-          ? groupMatch.groupConfig.allowFrom
-          : groupMatch.wildcardConfig?.allowFrom,
-      );
+      const routeGroupAllowFrom =
+        groupMatch.groupConfig?.allowFrom ?? groupMatch.wildcardConfig?.allowFrom;
       const accessGroupPolicy: IrcGroupPolicy =
         groupPolicy === "open" &&
-        (hasEntries(account.config.groupAllowFrom) || hasEntries(routeGroupAllowFrom))
+        (hasEntries(account.config.groupAllowFrom) || routeGroupAllowFrom !== undefined)
           ? "allowlist"
           : groupPolicy;
       const channelTarget =
@@ -301,7 +290,7 @@ export async function monitorIrcProvider(
                   precedence: 10,
                   blockReason: "channel_disabled",
                 },
-                hasEntries(routeGroupAllowFrom) && {
+                routeGroupAllowFrom !== undefined && {
                   id: "irc:channel-sender",
                   precedence: 20,
                   senderPolicy: "replace",

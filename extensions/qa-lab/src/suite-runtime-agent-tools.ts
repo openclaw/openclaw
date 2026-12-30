@@ -93,19 +93,15 @@ async function callPluginToolsMcp(params: {
     env: transportEnv,
   });
   const stderrTail = createQaChildOutputTail(MCP_STDERR_TAIL_LIMIT);
-  const stderr = transport.stderr;
-  if (stderr && typeof stderr.on === "function") {
-    stderr.on("data", (chunk: unknown) => {
-      appendQaChildOutputTail(stderrTail, chunk);
-    });
-  }
+  transport.stderr?.on("data", (chunk: unknown) => {
+    appendQaChildOutputTail(stderrTail, chunk);
+  });
   const client = new Client(
     { name: "openclaw-qa-suite", version: "0.0.0" },
     { versionNegotiation: { mode: "legacy" } },
   );
   try {
     await client.connect(transport, { timeout: MCP_REQUEST_TIMEOUT_MS });
-    // Preserve V1's single-page catalog and its one-request timeout budget.
     const listed = await client.request(
       { method: "tools/list", params: {} },
       { timeout: MCP_REQUEST_TIMEOUT_MS },

@@ -19,7 +19,6 @@ type VoiceSession = {
   connId: string;
   sessionTarget: PreparedTalkSessionTarget;
   selection: Omit<TalkVoiceSelection, "voiceSessionId" | "sessionKey">;
-  /** Exact provider route; private model identifiers never leave this owner. */
   launch: { provider: string; model?: string };
   providerReady: boolean;
 };
@@ -88,9 +87,7 @@ function cancelChange(change: VoiceChange, error: Error) {
   change.completion.reject(error);
   try {
     change.send(event(change, "cancelled"));
-  } catch {
-    // A disconnected client cannot receive cancellation; the caller still gets the failure.
-  }
+  } catch {}
 }
 
 function assertChangeCurrent(change: VoiceChange, assertSource = change.assertCurrent) {
@@ -312,11 +309,10 @@ export function requestTalkVoiceChange(params: {
     completion,
     timer: setTimeout(() => {
       cancelChange(change, new Error("Voice change timed out before the replacement connected"));
-    }, TALK_VOICE_CHANGE_TIMEOUT_MS),
+    }, TALK_VOICE_CHANGE_TIMEOUT_MS).unref(),
     claimed: false,
     clientReady: false,
   };
-  change.timer.unref?.();
   changes.set(id, change);
   trackConnection(params.requesterConnId);
   try {
@@ -368,28 +364,6 @@ export function prepareTalkVoiceReplacement(params: {
       }),
     }),
   };
-}
-
-export function isTalkVoiceSessionReplacing(
-  voiceSessionId: string,
-  connId: string | undefined,
-  agentId: string,
-) {
-  const change = [...changes.values()].find(
-    ({ original }) =>
-      original.voiceSessionId === voiceSessionId &&
-      original.connId === connId &&
-      original.sessionTarget.agentId === agentId,
-  );
-  if (!change) {
-    return false;
-  }
-  try {
-    assertChangeCurrent(change);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export async function completeTalkVoiceChange(params: {

@@ -3,6 +3,7 @@ import {
   observeSqliteWorkerCommittedFacts,
   type SqliteWorkerAdmissionFactory,
 } from "../infra/sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "../infra/sqlite-worker-operation-settlement.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { createKeyedStateDomainPublication } from "../state/state-domain-publication.js";
 
@@ -16,7 +17,6 @@ export const sessionUpstreamPresencePublication = createKeyedStateDomainPublicat
     fact.kind === "absent" || (fact.kind === "postimage" && fact.value === true),
 });
 
-/** Read preparation subscribes first, so a late read cannot replace a newer committed fact. */
 export function observeSessionUpstreamPresence(
   context: OpenClawStateWorkerContext,
   sessionKey: string,
@@ -58,7 +58,6 @@ export function observeSessionUpstreamPresence(
   };
 }
 
-/** Piggyback presence facts on the owning write's existing commit receipt. */
 export function withSessionUpstreamPublication(
   createAdmission: SqliteWorkerAdmissionFactory,
   context: OpenClawStateWorkerContext,
@@ -77,14 +76,9 @@ export function withSessionUpstreamPublication(
         publication.committed(facts.upstreamPresence);
       }
     });
-    const finish = owner.admission.finish.bind(owner.admission);
-    owner.admission.finish = () => {
-      try {
-        finish();
-      } finally {
-        publication.finish(owner.admission.settlement?.kind === "completed", true);
-      }
-    };
+    observeSqliteWorkerAdmissionFinish(owner.admission, () => {
+      publication.finish(owner.admission.settlement?.kind === "completed", true);
+    });
     return owner;
   };
 }

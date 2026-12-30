@@ -10,7 +10,6 @@ import {
 } from "./manifest-command-aliases.js";
 import {
   isManifestPluginAvailableForControlPlane,
-  loadManifestMetadataRegistry,
   loadManifestMetadataSnapshot,
 } from "./manifest-contract-eligibility.js";
 import { hasManifestToolAvailability } from "./manifest-tool-availability.js";
@@ -22,7 +21,7 @@ export function resolveManifestCommandAliasOwner(params: {
   env?: NodeJS.ProcessEnv;
   registry?: PluginManifestCommandAliasRegistry;
 }): PluginManifestCommandAliasRecord | undefined {
-  const registry = params.registry ?? loadManifestMetadataRegistry(params).manifestRegistry;
+  const registry = params.registry ?? loadManifestMetadataSnapshot(params).manifestRegistry;
   return resolveManifestCommandAliasOwnerInRegistry({
     command: params.command,
     registry,
@@ -32,29 +31,17 @@ export function resolveManifestCommandAliasOwner(params: {
 export function resolveManifestCliCommandSurfaceOwner(params: {
   command: string | undefined;
   config?: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
-  registry?: PluginManifestCommandAliasRegistry;
 }): string | undefined {
   const normalizedCommand = normalizeOptionalLowercaseString(params.command);
   if (!normalizedCommand) {
     return undefined;
   }
-  if (params.registry) {
-    return resolveManifestCommandAliasOwnerInRegistry({
-      command: normalizedCommand,
-      registry: params.registry,
-    })?.pluginId;
-  }
   return resolveManifestActivationPluginIds({
     trigger: { kind: "command", command: normalizedCommand },
     config: params.config,
-    workspaceDir: params.workspaceDir,
-    env: params.env,
   })[0];
 }
 
-/** Applies control-plane availability unless the caller supplies its own registry selection. */
 export function resolveManifestToolOwner(params: {
   toolName: string | undefined;
   config?: OpenClawConfig;
@@ -91,7 +78,6 @@ export function resolveManifestToolOwner(params: {
       config: params.config,
     });
     if (!pluginAvailable) {
-      // Plugin is denied/disabled/uninstalled; do not attribute this tool to it.
       continue;
     }
     const toolAvailable = hasManifestToolAvailability({

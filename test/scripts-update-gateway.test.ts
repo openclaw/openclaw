@@ -10,8 +10,6 @@ import { resolveRuntimeWorkerUrl } from "../src/infra/runtime-worker-url.js";
 import { toolingMtsEntrypoints } from "./scripts/tooling-mts-runtime.test-support.mts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-// Share the invocation's compiled modules while retaining a real isolated process
-// per update. The artifact probe must borrow the adapter's same lock owner.
 const updateGatewayBuildUrl = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.updateGatewayBuild);
 const artifactPreflightUrl = resolveRuntimeWorkerUrl(
   toolingMtsEntrypoints.sourceUpdateArtifactPreflight,
@@ -89,8 +87,6 @@ describe("source updater lifecycle preflight", () => {
       path.join(repoRoot, "scripts/update-gateway.sh"),
       path.join(seed, "scripts/update-gateway.sh"),
     );
-    // Use the real lifecycle adapter; only the fixture transport and terminal
-    // Git/package-manager commands are controlled by this shell scenario.
     fs.writeFileSync(
       path.join(seed, "scripts/tsx.mjs"),
       `import ${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/tsx.mjs")).href)};
@@ -109,7 +105,12 @@ process.exitCode = await runUpdateGatewayBuild(...process.argv.slice(2));
     );
     fs.writeFileSync(
       path.join(seed, "package.json"),
-      JSON.stringify({ name: "openclaw", version: "2026.9.1", packageManager: "pnpm@12.4.0" }),
+      JSON.stringify({
+        name: "openclaw",
+        version: "2026.9.1",
+        packageManager: "pnpm@12.4.0",
+        openclaw: { updateAdmissionProtocol: 1 },
+      }),
     );
     fs.writeFileSync(
       path.join(seed, ".gitignore"),
@@ -133,7 +134,7 @@ const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const head = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim();
 fs.mkdirSync('dist/control-ui', {recursive:true});
-fs.writeFileSync('dist/entry.js', '// synthetic runtime\n');
+fs.writeFileSync('dist/entry.js', 'console.log(' + JSON.stringify(JSON.stringify({protocol:1, verdict:'admit', reasons:[], warnings:[], facts:{candidateVersion:'2026.9.1', installedVersion:'2026.9.1', checks:[]}})) + ');\n');
 fs.writeFileSync('dist/control-ui/index.html', 'ready');
 fs.writeFileSync('dist/build-info.json', JSON.stringify({commit:head,buildId:'fixture-'+head}));
 for (const name of ['.buildstamp','.runtime-postbuildstamp']) fs.writeFileSync(path.join('dist',name),JSON.stringify({head}));
@@ -229,7 +230,6 @@ fs.writeFileSync('dist/marker', process.argv[2] || 'new');
         path.join(scratch, "not-this-worktree", ".git") + "\n",
       );
     } else if (kind === "unregistered") {
-      // An independent nested Git repository is not this checkout's linked worktree.
       fs.unlinkSync(gitFile);
       git(nested, "init", "-q");
     }
@@ -341,7 +341,6 @@ await withDistArtifactOwnership(process.cwd(), async () => {
     commitFixture(seed, "published source driver");
     git(seed, "push", "-q", path.join(scratch, "origin.git"), "main");
     git(workdir, "pull", "--ff-only", "-q");
-    // The old shell is already running when its target replaces this file.
     fs.copyFileSync(
       path.join(repoRoot, "scripts/update-gateway.sh"),
       path.join(seed, "scripts/update-gateway.sh"),

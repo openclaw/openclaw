@@ -1,10 +1,7 @@
-// Transient user-turn transcript context carried through runtime queues.
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
-import { createMessageInjectionAuthority } from "../auto-reply/reply/message-injection-authority.js";
-import type {
-  PersistedUserTurnMessage,
-  UserTurnTranscriptRecorder,
-} from "./user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
+import { prepareUserTurnMessageCommit } from "./user-turn-transcript-admission.js";
+import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 const RUNTIME_USER_TURN_TRANSCRIPT_CONTEXT = Symbol.for(
   "openclaw.runtimeUserTurnTranscriptContext",
@@ -16,6 +13,11 @@ const RUNTIME_USER_TURN_TRANSCRIPT_RECORDER = Symbol.for(
 type RuntimeUserTurnTranscriptContext = {
   message: PersistedUserTurnMessage;
   recorder: UserTurnTranscriptRecorder;
+};
+
+type RuntimeUserTurnMessage = AgentMessage & {
+  [RUNTIME_USER_TURN_TRANSCRIPT_CONTEXT]?: RuntimeUserTurnTranscriptContext;
+  [RUNTIME_USER_TURN_TRANSCRIPT_RECORDER]?: UserTurnTranscriptRecorder;
 };
 
 export async function withCurrentUserTurnInput<T>(
@@ -57,7 +59,6 @@ export function bindUserTurnInput(
   };
 }
 
-/** Carries transcript-only fields with a queued runtime message without exposing them to the model. */
 export function attachRuntimeUserTurnTranscriptContext(
   runtimeMessage: PersistedUserTurnMessage,
   context: RuntimeUserTurnTranscriptContext,
@@ -69,20 +70,16 @@ export function attachRuntimeUserTurnTranscriptContext(
   return runtimeMessage;
 }
 
-/** Consumes the transient queued-turn context before the message is serialized. */
 export function takeRuntimeUserTurnTranscriptContext(
-  runtimeMessage: AgentMessage,
+  runtimeMessage: RuntimeUserTurnMessage,
 ): RuntimeUserTurnTranscriptContext | undefined {
-  const context = Reflect.get(runtimeMessage, RUNTIME_USER_TURN_TRANSCRIPT_CONTEXT) as
-    | RuntimeUserTurnTranscriptContext
-    | undefined;
+  const context = runtimeMessage[RUNTIME_USER_TURN_TRANSCRIPT_CONTEXT];
   if (context) {
     Reflect.deleteProperty(runtimeMessage, RUNTIME_USER_TURN_TRANSCRIPT_CONTEXT);
   }
   return context;
 }
 
-/** Keeps the queued recorder attached to the exact final message until persistence succeeds. */
 export function attachRuntimeUserTurnTranscriptRecorder(
   runtimeMessage: AgentMessage,
   recorder: UserTurnTranscriptRecorder,
@@ -95,29 +92,18 @@ export function attachRuntimeUserTurnTranscriptRecorder(
 }
 
 function readRuntimeUserTurnTranscriptRecorder(
-  runtimeMessage: AgentMessage,
+  runtimeMessage: RuntimeUserTurnMessage,
 ): UserTurnTranscriptRecorder | undefined {
-  return Reflect.get(runtimeMessage, RUNTIME_USER_TURN_TRANSCRIPT_RECORDER) as
-    | UserTurnTranscriptRecorder
-    | undefined;
+  return runtimeMessage[RUNTIME_USER_TURN_TRANSCRIPT_RECORDER];
 }
 
-/** A steered message retains its own live custody while another turn owns the runtime. */
 export function withRuntimeUserTurnTranscriptRecorder<T>(
   runtimeMessage: AgentMessage,
   append: (beforeFreshMessageCommit?: () => void) => T,
 ): T {
   const recorder = readRuntimeUserTurnTranscriptRecorder(runtimeMessage);
-  const assertCommit = recorder?.assertOriginalInputCommit;
-  // Capture before SessionManager canonicalizes the message and drops its symbols.
-  // Only the fresh SQL append invokes this assertion; replay keeps its recorded result.
-  const beforeFreshMessageCommit = assertCommit
-    ? createMessageInjectionAuthority(() => {
-        assertCommit();
-        return true;
-      })
-    : undefined;
-  const persist = () => append(beforeFreshMessageCommit);
+  const assertCurrent = prepareUserTurnMessageCommit(recorder, runtimeMessage);
+  const persist = () => append(assertCurrent);
   return recorder?.withPendingInput ? recorder.withPendingInput(persist) : persist();
 }
 
@@ -132,7 +118,7 @@ export async function withCurrentRuntimeUserTurnTranscriptRecorder<T>(
 }
 
 export function takeRuntimeUserTurnTranscriptRecorder(
-  runtimeMessage: AgentMessage,
+  runtimeMessage: RuntimeUserTurnMessage,
 ): UserTurnTranscriptRecorder | undefined {
   const recorder = readRuntimeUserTurnTranscriptRecorder(runtimeMessage);
   if (recorder) {

@@ -15,10 +15,16 @@ import {
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { upsertAuthProfile } from "../agents/auth-profiles.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../agents/failover/user-copy.js";
+import {
+  mockRouteResolverFactory,
+  platformRoute,
+  routeResolverFactory,
+} from "../agents/model-auth-availability.test-support.js";
+import { modelDefinition, providerEntry } from "../agents/model-auth.fixtures.test-support.js";
 import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
 import * as replyRun from "../auto-reply/reply/get-reply-run.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { clearConfigCache, getRuntimeConfig, readConfigFileSnapshot } from "../config/config.js";
+import { getRuntimeConfig, readConfigFileSnapshot, writeConfigFile } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
@@ -26,8 +32,8 @@ import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js"
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
+import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import {
-  agentDiscoveryMock,
   connectOk,
   createGatewaySuiteHarness,
   dispatchInboundMessageMock,
@@ -53,7 +59,6 @@ afterAll(async () => {
 afterEach(() => {
   gatewayReplyMock.mockReset();
   testState.sessionStorePath = undefined;
-  clearConfigCache();
 });
 
 it("reports an adopted pre-model failure as one visible failure over the Gateway WebSocket", async () => {
@@ -102,8 +107,7 @@ it("reports an adopted pre-model failure as one visible failure over the Gateway
       idempotencyKey: runId,
     };
     const accepted = await rpcReq(socket, "chat.send", request);
-    expect(accepted.ok).toBe(true);
-    expect(accepted.payload).toMatchObject({ runId, status: "started" });
+    expect(accepted).toMatchObject({ ok: true, payload: { runId, status: "started" } });
     const failed = await terminal;
     expect(failed.payload).toMatchObject({
       state: "error",
@@ -111,8 +115,7 @@ it("reports an adopted pre-model failure as one visible failure over the Gateway
     });
     expect(JSON.stringify(failed)).not.toContain(originalError.message);
     const replay = await rpcReq(socket, "chat.send", request);
-    expect(replay.ok).toBe(false);
-    expect(replay.payload).toMatchObject({ runId, status: "error" });
+    expect(replay).toMatchObject({ ok: false, payload: { runId, status: "error" } });
     expect(gatewayReplyMock).toHaveBeenCalledOnce();
     expect(terminalStates).toEqual(["error"]);
   } finally {
@@ -124,6 +127,7 @@ describe("chat.send quoted model profiles", () => {
   const sessionKey = "agent:main:main";
   const sessionId = "quoted-profile-session";
   const siblingKey = "agent:main:sibling";
+  const platform = { ...platformRoute, baseUrl: "https://openai.example.test/v1" };
   const priorSelection = {
     providerOverride: "openai",
     modelOverride: "current-model",
@@ -134,17 +138,20 @@ describe("chat.send quoted model profiles", () => {
   };
   const client: GatewayClient = {
     connId: "quoted-profile-ui",
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      role: "operator",
-      scopes: ["operator.read", "operator.write", "operator.admin"],
-      client: { id: "openclaw-control-ui", version: "test", platform: "test", mode: "webchat" },
-    },
+    connect: gatewayConnect(["operator.read", "operator.write", "operator.admin"]),
   };
   let context: GatewayRequestContext;
   let storePath: string;
   let runPreparedReply: MockInstance<typeof replyRun.runPreparedReply>;
+  const settle = () =>
+    captureSessionControllerSettlement({ scope: storePath, identities: [sessionKey, sessionId] });
+  function addProfile(profileId: string, provider = "openai") {
+    upsertAuthProfile({
+      agentDir: resolveAgentDir(getRuntimeConfig(), "main"),
+      profileId,
+      credential: { type: "api_key", provider, key: "synthetic-profile-key" },
+    });
+  }
 
   beforeEach(async () => {
     runPreparedReply = vi.spyOn(replyRun, "runPreparedReply");
@@ -162,14 +169,25 @@ describe("chat.send quoted model profiles", () => {
         "sample/model name@20260101": {},
       },
     };
-    agentDiscoveryMock.enabled = true;
-    agentDiscoveryMock.models = [
-      { provider: "openai", id: "default-model", name: "Default model", reasoning: false },
-      { provider: "openai", id: "current-model", name: "Current model", reasoning: false },
-      { provider: "openai", id: "test-model", name: "Test model", reasoning: false },
-      { provider: "openai", id: "alias-model", name: "Alias model", reasoning: false },
-      { provider: "sample", id: "model name@20260101", name: "Versioned model", reasoning: false },
-    ];
+    const provider = (baseUrl: string, ids: string[]) =>
+      providerEntry(baseUrl, {
+        api: platform.api,
+        models: ids.map((id) => modelDefinition(id, { reasoning: false })),
+      });
+    await writeConfigFile({
+      ...getRuntimeConfig(),
+      models: {
+        providers: {
+          openai: provider(platform.baseUrl, [
+            "default-model",
+            "current-model",
+            "test-model",
+            "alias-model",
+          ]),
+          sample: provider("https://sample.example.test/v1", ["model name@20260101"]),
+        },
+      },
+    });
     await writeSessionStore({
       entries: {
         main: { sessionId, updatedAt: Date.now(), ...priorSelection },
@@ -180,32 +198,24 @@ describe("chat.send quoted model profiles", () => {
         },
       },
     });
-    upsertAuthProfile({
-      agentDir: resolveAgentDir(getRuntimeConfig(), "main"),
-      profileId: "openai:before",
-      credential: { type: "api_key", provider: "openai", key: "synthetic-before-key" },
-    });
+    addProfile("openai:before");
     await prepareGatewayReplyRuntimeForTest({ force: true });
     context = createDirectChatContext({ getRuntimeConfig });
     gatewayReplyMock.mockImplementation((ctx, options, config) =>
       getReplyFromConfig(ctx, options, withFullRuntimeReplyConfig(config ?? getRuntimeConfig())),
     );
     dispatchInboundMessageMock.mockReset();
-    // Directive parsing, profile resolution, and session writes stay on the real chat path.
     runPreparedReply.mockResolvedValue({ text: "Model received the message." });
   });
 
   afterEach(async () => {
-    await captureSessionControllerSettlement({
-      scope: storePath,
-      identities: [sessionKey, sessionId],
-    });
+    await settle();
     testState.agentConfig = undefined;
     runPreparedReply.mockRestore();
-    Object.assign(agentDiscoveryMock, { enabled: false, models: [] });
   });
 
   async function sendChat(message: string) {
+    const configBefore = await readConfigFileSnapshot();
     const respond = vi.fn<RespondFn>();
     const requestId = randomUUID();
     await handleGatewayRequest({
@@ -222,17 +232,9 @@ describe("chat.send quoted model profiles", () => {
     });
     expect(respond.mock.calls[0]?.[0]).toBe(true);
     expect(respond.mock.calls[0]?.[1]).toMatchObject({ status: "started" });
-    await captureSessionControllerSettlement({
-      scope: storePath,
-      identities: [sessionKey, sessionId],
-    });
+    await settle();
     expect(context.logGateway.error).not.toHaveBeenCalled();
     expect(rpcSourceTesting.size).toBe(0);
-  }
-
-  async function expectUnchangedModelScope(
-    configBefore: Awaited<ReturnType<typeof readConfigFileSnapshot>>,
-  ) {
     expect(loadSessionEntry({ sessionKey: siblingKey, storePath })).toMatchObject(priorSelection);
     expect(getRuntimeConfig().agents?.defaults?.model).toEqual({ primary: "openai/default-model" });
     expect((await readConfigFileSnapshot()).raw).toBe(configBefore.raw);
@@ -254,12 +256,10 @@ describe("chat.send quoted model profiles", () => {
   ])(
     "persists the exact model and profile only in this session: %s",
     async (command, profile, provider, model) => {
-      upsertAuthProfile({
-        agentDir: resolveAgentDir(getRuntimeConfig(), "main"),
-        profileId: profile,
-        credential: { type: "api_key", provider, key: "synthetic-selected-key" },
-      });
-      const configBefore = await readConfigFileSnapshot();
+      addProfile(profile, provider);
+      if (provider === "openai") {
+        mockRouteResolverFactory(routeResolverFactory({ kind: "routes", routes: [platform] }));
+      }
       await sendChat(command);
       expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject({
         sessionId,
@@ -268,7 +268,6 @@ describe("chat.send quoted model profiles", () => {
         authProfileOverride: profile,
         authProfileOverrideSource: "user",
       });
-      await expectUnchangedModelScope(configBefore);
       expect(runPreparedReply).not.toHaveBeenCalled();
     },
   );
@@ -277,25 +276,35 @@ describe("chat.send quoted model profiles", () => {
     String.raw`openai/test@"work\N"`,
     'openai/test@"unfinished',
     String.raw`"sample/model\N"@"work"`,
+    String.raw`"sample/model\q"@"work"`,
   ])(
-    "preserves malformed quoted input without selecting its trailing alias: %s",
+    "rejects malformed accounts without running the task or selecting a trailing alias: %s",
     async (reference) => {
-      const command = `/model ${reference} -s /opus -g`;
-      const configBefore = await readConfigFileSnapshot();
-      await sendChat(command);
-      expect(runPreparedReply).toHaveBeenCalledOnce();
-      expect(runPreparedReply.mock.calls[0]?.[0]).toMatchObject({
-        provider: "openai",
-        model: "current-model",
-        sessionCtx: { agentText: command, BodyForAgent: command },
-        directives: { hasModelDirective: false, cleaned: command },
+      await sendChat(`/model ${reference} -s /opus -g summarize this`);
+      const reply = await gatewayReplyMock.mock.results.at(-1)?.value;
+      expect(reply).toMatchObject({
+        isError: true,
+        text: expect.stringContaining("complete account ID"),
       });
-      const directives = runPreparedReply.mock.calls[0]?.[0].directives;
-      expect(directives?.rawModelDirective).toBeUndefined();
-      expect(directives?.rawModelProfile).toBeUndefined();
-      expect(directives?.modelScope).toBeUndefined();
+      expect(runPreparedReply).not.toHaveBeenCalled();
       expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject(priorSelection);
-      await expectUnchangedModelScope(configBefore);
     },
   );
+
+  it("preserves an unrecognized quoted model without selecting its trailing alias", async () => {
+    const command = String.raw`/model "sample/model\q" -s /opus -g`;
+    await sendChat(command);
+    expect(runPreparedReply).toHaveBeenCalledOnce();
+    expect(runPreparedReply.mock.calls[0]?.[0]).toMatchObject({
+      provider: "openai",
+      model: "current-model",
+      sessionCtx: { agentText: command, BodyForAgent: command },
+      directives: { hasModelDirective: false, cleaned: command },
+    });
+    const directives = runPreparedReply.mock.calls[0]?.[0].directives;
+    expect(directives?.rawModelDirective).toBeUndefined();
+    expect(directives?.rawModelProfile).toBeUndefined();
+    expect(directives?.modelScope).toBeUndefined();
+    expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject(priorSelection);
+  });
 });

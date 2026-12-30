@@ -4,8 +4,7 @@ import { expect, it, vi } from "vitest";
 import { createOpenRouterSystemCacheWrapper } from "../../llm/providers/stream-wrappers/proxy.js";
 import type { Model, SimpleStreamOptions } from "../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
-import { makeEmptyPluginMetadataOwners } from "../../plugins/current-plugin-metadata.test-support.js";
-import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { makeEmptyPluginMetadataOwners } from "../../plugins/plugin-metadata-empty.test-support.js";
 import {
   attachModelProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
@@ -49,6 +48,55 @@ function prepareAgent(
   );
   return { agent, preparedModel };
 }
+
+it("uses config selection at standalone transport intake without reviving a deferred profile", () => {
+  const cfg = { agents: { defaults: { modelProfile: "unknown/missing" } } };
+  const providerRuntimeHandle: ProviderRuntimePluginHandle = {
+    provider: modelDefaults.provider,
+    modelId: "fixture-model",
+    config: cfg,
+    plugin: { ...pluginDefaults },
+  };
+  const params = {
+    cfg,
+    provider: modelDefaults.provider,
+    modelId: "fixture-model",
+    providerRuntimeHandle,
+  };
+  expect(() => resolvePreparedExtraParams(params)).toThrow("Unknown profile: unknown/missing");
+  expect(() => resolvePreparedExtraParams({ ...params, modelProfile: undefined })).not.toThrow();
+});
+
+it.each([" backing-model ", "", "   ", undefined])(
+  "classifies a named model with its selected backing %j independently of request params",
+  (canonicalModelId) => {
+    const { provider } = modelDefaults;
+    const modelId = "named-model";
+    const ref = `${provider}/${modelId}`;
+    const configured = { canonicalModelId: "configured-model" };
+    const cfg = { agents: { defaults: { models: { [ref]: { params: configured } } } } };
+    const classify = vi.fn<NonNullable<ProviderPlugin["resolveModelProfileClasses"]>>();
+    const model = attachModelProviderRuntimePluginHandle(
+      {
+        ...makeProviderModelFixture({ ...modelDefaults, id: "wire-deployment" }),
+        ...(canonicalModelId === undefined ? {} : { params: { canonicalModelId } }),
+      },
+      {
+        provider,
+        modelId,
+        config: cfg,
+        plugin: { ...pluginDefaults, resolveModelProfileClasses: classify },
+      },
+    );
+    const params = { cfg, provider, modelId, model };
+    expect(resolvePreparedExtraParams({ ...params, modelProfile: undefined })).toEqual(configured);
+    expect(classify).not.toHaveBeenCalled();
+    expect(resolvePreparedExtraParams(params)).toEqual(configured);
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(classify.mock.calls[0]?.[0].modelId).toBe(modelId);
+    expect(classify.mock.calls[0]?.[0].catalogCanonicalModelId).toBe(canonicalModelId);
+  },
+);
 
 it("keeps shared MiMo request and output policy when a provider decorates the stream", async () => {
   const model = makeProviderModelFixture({
@@ -160,19 +208,12 @@ it("uses each prepared owner for params and stream wrapping with shared config",
     });
     await agent.streamFn(model, { messages: [] });
   }
-  expect(base).toHaveBeenCalledTimes(3);
   expect(base.mock.calls.map((args) => [args[2]?.temperature, args[2]?.headers])).toEqual([
     [0.1, { owner: "first", preparedBy: "first" }],
     [0.1, { owner: "replacement", preparedBy: "replacement" }],
     [0.7, { owner: "updated", preparedBy: "updated" }],
   ]);
 });
-
-const providerMetadataOwners: PluginMetadataSnapshotOwnerMaps = {
-  ...makeEmptyPluginMetadataOwners(),
-  providerEndpoints: [],
-  providerRequests: new Map([["openrouter", { family: "openrouter" }]]),
-};
 
 type StreamPayload = { messages: Array<{ role: string; content: unknown }> };
 
@@ -205,7 +246,11 @@ it.each<[SimpleStreamOptions, StreamPayload["messages"], StreamPayload["messages
       id: "anthropic/claude-opus-4-6",
       baseUrl: "",
     }),
-    providerMetadataOwners,
+    {
+      ...makeEmptyPluginMetadataOwners(),
+      providerEndpoints: [],
+      providerRequests: new Map([["openrouter", { family: "openrouter" }]]),
+    },
   );
   void streamFn(model, { messages: [] }, options);
   expect(payload.messages).toEqual(expected);

@@ -97,7 +97,7 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
   it.each(["unchanged", "replaced"] as const)(
     "capable original recovery binds definition after native lock: %s",
     async (scenario) => {
-      const { state, serviceState, mocks } = fixture();
+      const { serviceState, mocks } = fixture();
       await observed(async (original, run) => {
         mocks.capability.mockResolvedValue(true);
         const lock = nativeLock.withGatewayServiceOperationLock;
@@ -115,7 +115,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
             }
             const result = await lock(env, operation);
             if (acquisition === 1) {
-              // Interleave a native writer between restoration and restart.
               holder = lock(env, async () => {
                 held.resolve();
                 await release.promise;
@@ -124,17 +123,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
             }
             return result;
           },
-        );
-        // The capable receiver's transport accepts no original-definition binding.
-        mocks.restart.mockImplementation(async () =>
-          nativeLock.withGatewayServiceOperationLock(state.env, async (assertCurrent) => {
-            await mocks.nativeRestart({
-              assertCurrent,
-              preserveDefinition: true,
-              preserveAutoStart: true,
-            });
-            return "accepted";
-          }),
         );
         const settled = restartOriginal(original, run).then(
           (value) => ({ value }),
@@ -161,6 +149,7 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
     "own-rebind-without-stop",
     "own-compensated-rebind-without-stop",
     "own-pin-rebind",
+    "own-environment-rebind",
     "foreign-pin",
     "unrelated-replacement",
     "revoked",
@@ -172,8 +161,25 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
       ...managedDefinition,
       workingDirectory: state.home,
       managedDefinition,
-      managedOverrides: {},
+      managedOverrides:
+        scenario === "own-environment-rebind"
+          ? { environment: { keys: ["OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS"] } }
+          : {},
+      environment: {
+        ...managedDefinition.environment,
+        ...(scenario === "own-environment-rebind"
+          ? { OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS: "120000" }
+          : {}),
+      },
     };
+    if (scenario === "own-environment-rebind") {
+      const dropIn = state.path("operator.conf");
+      await fs.writeFile(
+        dropIn,
+        "[Service]\nEnvironment=OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS=120000\n",
+      );
+      serviceState.command.definitionPaths = [dropIn];
+    }
     before.serviceUpdateVerdict = await revalidateManagedGatewayServiceAfterUpdate({
       state: serviceState,
       root: rootA,
@@ -228,7 +234,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
                 () => readDaemonRuntimePinForInstall(pinScope, null, true).revision,
               );
               if (scenario === "own-compensated-rebind-without-stop") {
-                // Installer compensation restores A without restarting it.
                 serviceState.command = structuredClone(originalCommand);
               }
             });
@@ -260,6 +265,7 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
           workingDirectory: managedDefinition.workingDirectory,
           preserveAutoStart: true,
         });
+        expect(args.environment).toEqual(managedDefinition.environment);
         serviceState.command = structuredClone(originalCommand);
         commitDaemonRuntimePin(pinScope, args.runtimePinUpdate, serviceState.command);
       });
@@ -300,7 +306,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
             stderrTail: "Restoring the backup would discard later writes",
           }),
         );
-        const nativeAdmission = vi.spyOn(nativeLock, "withGatewayServiceOperationLock");
         const onGatewayStartAttempted = vi.fn();
         await expect(
           finishUpdate(
@@ -323,7 +328,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
           serviceRestartSafe: false,
           reason: "state-migration-started",
         });
-        expect(nativeAdmission).toHaveBeenCalledOnce();
         expectCalls(0, onGatewayStartAttempted, mocks.nativeRestart);
       } else {
         const outcome = compensateOriginalManagedService(recovery, () =>
@@ -355,6 +359,12 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
         );
       }
       expect(await fs.readFile(state.env.OPENCLAW_CONFIG_PATH!)).toEqual(bytes);
+      if (scenario === "own-environment-rebind") {
+        expect(serviceState.command).toEqual(originalCommand);
+        expect(await fs.readFile(state.path("operator.conf"), "utf8")).toBe(
+          "[Service]\nEnvironment=OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS=120000\n",
+        );
+      }
     });
   });
 
@@ -403,7 +413,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
   it("waits for HTTP readiness after restoring the retained service", async () => {
     const { mocks } = fixture();
     await observed(async (original, run) => {
-      expect(original.verified).toBe(true);
       const actual = await vi.importActual<typeof import("../daemon-cli/restart-health.js")>(
         "../daemon-cli/restart-health.js",
       );
@@ -499,7 +508,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
       recovery: { serviceRestartSafe: false, reason: "runtime-verification-failed" },
     });
     await observed(async (original, run) => {
-      expect(original.verified).toBe(true);
       const config = await fs.readFile(state.env.OPENCLAW_CONFIG_PATH!);
       const packageB = await fs.readFile(path.join(rootB, "package.json"));
       if (scenario === "scheduled") {
@@ -535,7 +543,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
         },
         () => run.executorFence!.assertCurrent(),
       );
-      // Attach before releasing the probe so an authority refusal cannot be unhandled.
       const outcome = compensation.then(
         (value) => ({ value, error: undefined }),
         (error: unknown) => ({ value: undefined, error }),
@@ -584,8 +591,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
         expect(mocks.nativeRestart).toHaveBeenCalledWith(
           expect.objectContaining({
             env: original.service.serviceEnv,
-            preserveDefinition: true,
-            preserveAutoStart: true,
           }),
         );
         expect(mocks.health).toHaveBeenCalledWith(

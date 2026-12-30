@@ -3,6 +3,8 @@ import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target
 import { getRuntimeConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
@@ -89,11 +91,27 @@ export async function resolveWorkerSessionToolSource(params: {
   }
 }
 
+function sessionLink(entry: SessionEntry) {
+  const key = relationKey(entry.parentSessionKey) ?? relationKey(entry.spawnedBy);
+  return key
+    ? { sessionKey: key, sessionId: relationKey(entry.parentSessionId) }
+    : entry.$creatorSession;
+}
+
 export async function resolveWorkerSessionToolTarget(params: {
   source: WorkerSessionToolSource;
   requestedSessionKey: string;
 }): Promise<WorkerSessionToolTarget> {
-  const loaded = await readWorkerSessionToolEntry(params.requestedSessionKey);
+  const cfg = getRuntimeConfig();
+  const readRelatedEntry = (key: string) =>
+    readWorkerSessionToolEntry(
+      key,
+      !parseAgentSessionKey(key) &&
+        resolvePersistedSessionStoreOwnerForKey(cfg, key).kind === "none"
+        ? params.source.agentId
+        : undefined,
+    );
+  const loaded = await readRelatedEntry(params.requestedSessionKey);
   const entry = loaded.entry;
   const targetSessionId = entry?.sessionId;
   if (
@@ -105,11 +123,9 @@ export async function resolveWorkerSessionToolTarget(params: {
   ) {
     throw new Error("Worker sessions_send target is not an exact live session");
   }
-  const sourceParent =
-    relationKey(params.source.entry.parentSessionKey) ?? relationKey(params.source.entry.spawnedBy);
-  const sourceParentId = relationKey(params.source.entry.parentSessionId);
-  const targetParent = relationKey(entry.parentSessionKey) ?? relationKey(entry.spawnedBy);
-  const targetParentId = relationKey(entry.parentSessionId);
+  const { sessionKey: sourceParent, sessionId: sourceParentId } =
+    sessionLink(params.source.entry) ?? {};
+  const { sessionKey: targetParent, sessionId: targetParentId } = sessionLink(entry) ?? {};
   const parentToChild =
     targetParent === params.source.sessionKey && targetParentId === params.source.sessionId;
   const childToParent = sourceParent === loaded.canonicalKey && sourceParentId === targetSessionId;
@@ -121,7 +137,7 @@ export async function resolveWorkerSessionToolTarget(params: {
   );
   const parent =
     sharedParentIncarnation && sourceParent && sourceParentId
-      ? await readWorkerSessionToolEntry(sourceParent)
+      ? await readRelatedEntry(sourceParent)
       : undefined;
   const siblingToSibling = Boolean(
     parent &&
@@ -132,8 +148,6 @@ export async function resolveWorkerSessionToolTarget(params: {
   if (!parentToChild && !childToParent && !siblingToSibling) {
     throw new Error("Worker sessions_send target is outside the authorized session tree");
   }
-  // Session identity owns messaging authority. Target turn admission chooses
-  // its execution placement, including Gateway-local or reclaimed workers.
   return {
     agentId: loaded.agentId,
     sessionKey: loaded.canonicalKey,

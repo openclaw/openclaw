@@ -64,56 +64,70 @@ function controlledReads(held: string, options: { synthetic?: Set<string>; faile
   return { started, release, failedRead, observedReads, reader };
 }
 
-it.for(["filesystem", "microtask"] as const)(
-  "keeps the runner event loop responsive while verifying a completed generation (%s reads)",
-  async (completion, { signal }) => {
-    const directory = tempDirs.make("vitest-worker-verification-");
-    const names = Array.from({ length: 64 }, (_, i) => `${i}.js`);
-    const manifest = generation(directory, { inputs: names, outputs: names });
-    const files = new Set([
-      ...Object.keys(manifest.inputs),
-      ...Object.keys(manifest.outputs).map((name) => path.join(directory, "dist", name)),
-    ]);
-
-    const { started, release, observedReads, reader } = controlledReads(
-      path.join(directory, "0.js"),
-      {
-        synthetic: completion === "microtask" ? files : undefined,
-      },
+it.each(["file", "directory", "symlink"])(
+  "invalidates an absent optional input when a %s appears",
+  async (kind) => {
+    const directory = tempDirs.make("vitest-worker-optional-input-");
+    const filename = path.join(directory, "optional.json");
+    const manifest = generation(directory, {});
+    manifest.inputs[filename] = null;
+    await expect(verifyVitestWorkerArtifacts(directory, manifest)).resolves.toBeUndefined();
+    if (kind === "file") {
+      fs.writeFileSync(filename, source);
+    } else if (kind === "directory") {
+      fs.mkdirSync(filename);
+    } else {
+      const target = path.join(directory, "missing-target");
+      fs.symlinkSync(target, filename, process.platform === "win32" ? "junction" : "file");
+    }
+    await expect(verifyVitestWorkerArtifacts(directory, manifest)).rejects.toThrow(
+      "Source changed during compiled subprocess invocation",
     );
-    let completed = false;
-    // Supplying the manifest means the artifact reads themselves must yield.
-    let verification: Promise<void> | undefined;
-    try {
-      verification = Promise.resolve(verifyVitestWorkerArtifacts(directory, manifest)).then(() => {
-        completed = true;
-      });
-      if (completion === "filesystem") {
-        await withinTest(
-          awaitGateBeforeSettlement(started.promise, verification, "reads bypassed"),
-          signal,
-        );
-      }
-      await nextTurn();
-      expect(completed, "verification blocked the runner until every file was hashed").toBe(false);
-      if (completion === "microtask") {
-        expect(observedReads, "one slow input must not stall unrelated input reads").toHaveLength(
-          64,
-        );
-      }
-    } finally {
-      release.resolve();
-      try {
-        await verification;
-      } finally {
-        reader.mockRestore();
-      }
-    }
-    if (completion === "microtask") {
-      expect(observedReads.toSorted()).toEqual([...files].toSorted());
-    }
+    fs.rmSync(filename, { recursive: true, force: true });
+    await expect(verifyVitestWorkerArtifacts(directory, manifest)).resolves.toBeUndefined();
   },
 );
+
+it("does not accept missing output artifacts as optional inputs", async () => {
+  const directory = tempDirs.make("vitest-worker-required-output-");
+  const manifest = generation(directory, {});
+  Object.assign(manifest.outputs, { "missing.js": null });
+  await expect(verifyVitestWorkerArtifacts(directory, manifest)).rejects.toThrow(
+    "Compiled subprocess artifact changed",
+  );
+});
+
+it("keeps the runner event loop responsive while verifying a generation with microtask reads", async () => {
+  const directory = tempDirs.make("vitest-worker-verification-");
+  const names = Array.from({ length: 64 }, (_, i) => `${i}.js`);
+  const manifest = generation(directory, { inputs: names, outputs: names });
+  const files = new Set([
+    ...Object.keys(manifest.inputs),
+    ...Object.keys(manifest.outputs).map((name) => path.join(directory, "dist", name)),
+  ]);
+
+  const { release, observedReads, reader } = controlledReads(path.join(directory, "0.js"), {
+    synthetic: files,
+  });
+  let completed = false;
+  let verification: Promise<void> | undefined;
+  try {
+    verification = Promise.resolve(verifyVitestWorkerArtifacts(directory, manifest)).then(() => {
+      completed = true;
+    });
+    await nextTurn();
+    expect(completed, "verification blocked the runner until every file was hashed").toBe(false);
+    expect(observedReads, "one slow input must not stall unrelated input reads").toHaveLength(64);
+  } finally {
+    release.resolve();
+    try {
+      await verification;
+    } finally {
+      reader.mockRestore();
+    }
+  }
+  expect(observedReads.toSorted()).toEqual([...files].toSorted());
+});
 
 it.for([
   { group: "inputs", damage: "changed" },

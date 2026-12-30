@@ -33,7 +33,7 @@ export type TeamScaleLiveEvent = {
   sessionMutation?: TeamScaleSessionMutation;
 };
 
-export type TeamScaleSidebarListInventory = {
+type TeamScaleSidebarListInventory = {
   rows: GatewaySessionRow[];
   viewerProfileId: string;
   now: number;
@@ -60,7 +60,6 @@ function sessionEntryPair(row: GatewaySessionRow): SessionEntryPair {
   ];
 }
 
-/** Owns the synthetic Gateway's changing membership; production code packs its wire rows. */
 export function createTeamScaleSidebarListOwner(input: TeamScaleSidebarListInventory) {
   const admit = (row: GatewaySessionRow): TeamScaleSidebarRow =>
     Object.freeze({ ...row, updatedAt: row.updatedAt ?? null });
@@ -104,61 +103,31 @@ export function createTeamScaleSidebarListOwner(input: TeamScaleSidebarListInven
           : undefined;
       const eligible = [...rows.values()]
         .filter((row) => {
-          if (query.agentId && row.agentId !== query.agentId) {
-            return false;
-          }
-          if (query.ownerId && row.owner?.actor.id !== query.ownerId) {
-            return false;
-          }
-          if (
-            query.involvingMe === true &&
-            (row.hiddenFromInvolvingMe === true ||
-              (!ownedBy(row, input.viewerProfileId) &&
-                !row.participants?.some(({ identity }) => identity.id === input.viewerProfileId)))
-          ) {
-            return false;
-          }
-          if (query.archived !== "all" && (row.archived === true) !== (query.archived === true)) {
-            return false;
-          }
-          if (query.pinned !== undefined && (row.pinned === true) !== query.pinned) {
-            return false;
-          }
-          if (query.hasBoard !== undefined && (row.hasBoard === true) !== query.hasBoard) {
-            return false;
-          }
-          if (query.boardFace !== undefined && row.boardFace !== query.boardFace) {
-            return false;
-          }
-          if (query.excludeDock !== false && row.isDock === true) {
-            return false;
-          }
-          if (query.excludeSubagents && isSubagentSessionRow(row.key, row)) {
-            return false;
-          }
-          if (query.excludeCron && isCronSessionDisplayKey(row.key)) {
-            return false;
-          }
-          if (query.excludeSystem && isSystemCreatedSessionRow(row)) {
-            return false;
-          }
-          if (query.includeGlobal === false && row.kind === "global") {
-            return false;
-          }
-          if (query.includeUnknown === false && row.kind === "unknown") {
-            return false;
-          }
-          if (
-            typeof query.spawnedBy === "string" &&
-            !(row.childOwnerSessionKeys ?? [row.controlOwnerSessionKey ?? row.spawnedBy]).includes(
-              query.spawnedBy,
-            )
-          ) {
-            return false;
-          }
           return (
-            typeof query.search !== "string" ||
-            `${row.label} ${row.displayName}`.toLowerCase().includes(query.search.toLowerCase())
+            (!query.agentId || row.agentId === query.agentId) &&
+            (!query.ownerId || row.owner?.actor.id === query.ownerId) &&
+            (query.involvingMe !== true ||
+              (row.hiddenFromInvolvingMe !== true &&
+                (ownedBy(row, input.viewerProfileId) ||
+                  row.participants?.some(
+                    ({ identity }) => identity.id === input.viewerProfileId,
+                  )))) &&
+            (query.archived === "all" || (row.archived === true) === (query.archived === true)) &&
+            (query.pinned === undefined || (row.pinned === true) === query.pinned) &&
+            (query.hasBoard === undefined || (row.hasBoard === true) === query.hasBoard) &&
+            (query.boardFace === undefined || row.boardFace === query.boardFace) &&
+            (query.excludeDock === false || row.isDock !== true) &&
+            (!query.excludeSubagents || !isSubagentSessionRow(row.key, row)) &&
+            (!query.excludeCron || !isCronSessionDisplayKey(row.key)) &&
+            (!query.excludeSystem || !isSystemCreatedSessionRow(row)) &&
+            (query.includeGlobal !== false || row.kind !== "global") &&
+            (query.includeUnknown !== false || row.kind !== "unknown") &&
+            (typeof query.spawnedBy !== "string" ||
+              (row.childOwnerSessionKeys ?? [row.controlOwnerSessionKey ?? row.spawnedBy]).includes(
+                query.spawnedBy,
+              )) &&
+            (typeof query.search !== "string" ||
+              `${row.label} ${row.displayName}`.toLowerCase().includes(query.search.toLowerCase()))
           );
         })
         .toSorted((a, b) =>
@@ -302,6 +271,7 @@ export function prepareTeamScaleSessionOwnership(
         id: owner.id,
         identity: { type: "profile", id: owner.id },
         label: owner.name,
+        avatarUrl: owner.avatarUrl,
       },
     };
     row.hiddenFromInvolvingMe = false;
@@ -312,6 +282,27 @@ export function prepareTeamScaleSessionOwnership(
       ];
     }
   }
+}
+
+export function createTeamScaleSessionChanged(
+  row: GatewaySessionRow & { updatedAt: number; sessionId: string },
+  ts: number,
+  reason: string,
+  patch: Partial<typeof row>,
+) {
+  return {
+    sessionKey: row.key,
+    agentId: "main",
+    reason,
+    ts,
+    updatedAt: row.updatedAt,
+    sessionId: row.sessionId,
+    ...(patch.lastMessagePreview === undefined
+      ? {}
+      : { lastMessagePreview: patch.lastMessagePreview }),
+    session: { ...row, snapshotAt: ts, ...patch },
+    ancestorSessions: [],
+  };
 }
 
 export function createTeamScaleSessionEvents(
@@ -393,7 +384,6 @@ export function createTeamScaleSessionEvents(
         },
       };
     }
-    // References must preserve raw version 1 so a later wire delta still decodes.
     const atMs = durationMs + 125;
     const ts = now + atMs;
     const changed = {
@@ -431,7 +421,6 @@ export function createTeamScaleSessionEvents(
   return liveEvents;
 }
 
-/** Applies membership churn to the existing 125-frame, 20-second live stream. */
 export function prepareTeamScaleSidebarListChurn({
   sessions,
   people,
@@ -529,7 +518,6 @@ export function prepareTeamScaleSidebarListChurn({
         const parent = working.get(selectedSessionKey)!;
         ancestors = [{ ...parent, snapshotAt: ts, childSessions: [key] }];
       }
-      // A following run-start can supersede creation in the Gateway event coalescer.
       reason = "agent.run.started";
       sessionMutation = { upsert: [row, ...ancestors] };
     } else if (cycle === 0) {

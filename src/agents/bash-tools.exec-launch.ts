@@ -1,5 +1,5 @@
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
-import type { ExecToolDetails } from "./bash-tools.exec-types.js";
+import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
 
 export class ExecProcessPreflightError extends Error {
@@ -15,7 +15,6 @@ export class ExecProcessPreflightError extends Error {
   }
 }
 
-/** Retain launch custody separately from process lifetime and proven-no-initiation fallback. */
 export function createExecLaunchLifecycle(
   initialInitiation?: SpawnInitiation,
   initialRelease?: (reason?: "retry") => void,
@@ -30,12 +29,9 @@ export function createExecLaunchLifecycle(
     },
     release,
     async prepare(
-      assertSource: (() => void) | undefined,
       beforeSpawn: (() => Promise<AgentToolResult<ExecToolDetails> | undefined>) | undefined,
     ) {
-      assertSource?.();
       const denied = await beforeSpawn?.();
-      assertSource?.();
       if (denied) {
         throw new ExecProcessPreflightError(denied);
       }

@@ -6,11 +6,9 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { AgentDefaultsBaseSchema } from "../../../config/zod-schema.agent-defaults-base.js";
-import type {
-  DecisionEvaluation,
-  evaluateDecisionV2InRegistry,
-} from "../../../decisions/runtime.js";
-import type { DecisionAnswerV2, DecisionOutcomeV2 } from "../../../decisions/types-v2.js";
+import type { DecisionOutcomeV2 } from "../../../decisions/host-outcomes.js";
+import type { evaluateDecisionV2InRegistry } from "../../../decisions/runtime.js";
+import type { DecisionAnswerV2 } from "../../../decisions/types-v2.js";
 import type { AssistantMessage, UserMessage, ToolResultMessage } from "../../../llm/types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { makeAgentUserMessage } from "../../test-helpers/agent-message-fixtures.js";
@@ -26,7 +24,6 @@ vi.mock("../../../decisions/runtime.js", () => ({
   ) => ({
     outcome: await mocks.evaluate(...args),
   }),
-  completeDecisionEvaluation: (evaluation: DecisionEvaluation) => evaluation.outcome,
 }));
 vi.mock("../../../plugins/runtime/gateway-request-scope.js", () => ({
   getPluginRegistryForContext: () => null,
@@ -41,7 +38,7 @@ const config: OpenClawConfig = {
 };
 const answer = (): Extract<DecisionOutcomeV2, { status: "ok" }> => ({
   status: "ok",
-  provenance: { providerId: "fixture", rubricVersion: "9", runtimeGeneration: "test" },
+  provenance: { providerId: "fixture", rubricVersion: "10", runtimeGeneration: "test" },
   result: {
     model: "model",
     answers: {
@@ -111,10 +108,7 @@ async function expectProjection(
   promptBuildFields?: ReturnType<typeof hookFields>,
 ) {
   const input = { messages, userMessage, currentInputExcluded, promptBuildFields };
-  expect(await evaluate(input)).toEqual({
-    status: expected ? "proposed" : "skipped",
-    shouldPruneTools: Boolean(expected),
-  });
+  expect(await evaluate(input)).toBe(expected ? "text-only" : "skipped");
   expect(mocks.evaluate).toHaveBeenCalledTimes(expected ? 1 : 0);
   const state = mocks.evaluate.mock.calls[0]?.[0].state;
   if (expected) {
@@ -137,9 +131,7 @@ it("forwards one atomic Boolean batch, labeled hook fields, owner and 500ms budg
     assistant(String(index)),
   ]).flat();
   const signal = new AbortController().signal;
-  expect(await evaluate({ promptBuildFields, messages, signal })).toMatchObject({
-    shouldPruneTools: true,
-  });
+  expect(await evaluate({ promptBuildFields, messages, signal })).toBe("text-only");
   expect(mocks.evaluate).toHaveBeenCalledOnce();
   const [batch, options, registry, selectedConfig] = mocks.evaluate.mock.calls[0]!;
   expect(batch.state).toEqual({
@@ -154,26 +146,14 @@ it("forwards one atomic Boolean batch, labeled hook fields, owner and 500ms budg
       omittedContext: { olderConversation: true, toolPayloads: false },
     },
   });
-  expect(Object.keys(batch.questions)).toEqual([
-    "missing_request_context",
-    "next_response_needs_tools",
-  ]);
-  expect(options).toEqual({
+  expect(options).toMatchObject({
     agentId: "main",
-    purpose: "tool-prefilter.semantic-gate",
     priority: "optional",
-    rubricVersion: "9",
     timeoutMs: 500,
     signal,
   });
   expect(registry).toBeNull();
   expect(selectedConfig).toBe(config);
-  for (const question of Object.values(batch.questions)) {
-    expect(question.type).toBe("boolean");
-    for (const field of ["latestRequest", "recentConversation", "beforePromptBuild"]) {
-      expect(question.instructions).toContain(field);
-    }
-  }
 });
 
 it.each(["missing_request_context", "next_response_needs_tools"])(
@@ -184,14 +164,12 @@ it.each(["missing_request_context", "next_response_needs_tools"])(
       [{ type: "choice", choice: "no", probabilities: { no: 1 }, confidence: 1 }, false],
       [{ type: "boolean", probabilityTrue: 0.349 }, true],
       [{ type: "boolean", probabilityTrue: 0.35 }, false],
-      [{ type: "boolean", probabilityTrue: 0.9 }, false],
       [{ type: "boolean", probabilityTrue: 0.1, answer: false }, true],
       [{ type: "boolean", probabilityTrue: 0.1, answer: true }, false],
       [{ type: "boolean", probabilityTrue: 0.1, answer: null }, false],
       [{ type: "boolean", answer: false }, false],
-      [{ type: "error", code: "provider-error" }, false],
     ];
-    for (const [value, shouldPruneTools] of cases) {
+    for (const [value, textOnly] of cases) {
       const outcome = answer();
       const answers = { ...outcome.result.answers };
       if (value) {
@@ -200,15 +178,21 @@ it.each(["missing_request_context", "next_response_needs_tools"])(
         delete answers[id];
       }
       mocks.evaluate.mockResolvedValue({ ...outcome, result: { ...outcome.result, answers } });
-      expect((await evaluate()).shouldPruneTools).toBe(shouldPruneTools);
+      expect(await evaluate()).toBe(textOnly ? "text-only" : "retained");
     }
   },
 );
-it.each(["transport"] as const)("retains tools without retry on %s", async (reason) => {
-  mocks.evaluate.mockResolvedValue({ status: "unavailable", reason });
-  expect(await evaluate()).toMatchObject({
-    shouldPruneTools: false,
+it("retains tools without retry on transport failure", async () => {
+  mocks.evaluate.mockResolvedValue({ status: "unavailable", reason: "transport" });
+  expect(await evaluate()).toBe("unavailable");
+  expect(mocks.evaluate).toHaveBeenCalledOnce();
+});
+it("keeps tools when the configured chat profile cannot assess the request", async () => {
+  mocks.evaluate.mockImplementationOnce(async (...args) => {
+    expect(args[7]).toEqual({ onProfileRejection: "unavailable" });
+    return { status: "unavailable", reason: "unsupported-input" };
   });
+  expect(await evaluate()).toBe("unavailable");
   expect(mocks.evaluate).toHaveBeenCalledOnce();
 });
 it("propagates unexpected contract errors", async () => {
@@ -230,6 +214,24 @@ it("omits a large older exchange without disabling a complete recent one", async
     },
   );
 });
+
+it("keeps tools when the scan stops inside an earlier tool exchange", async () => {
+  const attempt = [
+    assistant("", { content: [toolCall("check", "exec")], stopReason: "toolUse" }),
+    toolResult("check", "exec"),
+  ];
+  await expectProjection(
+    [
+      user("Run the checks"),
+      ...Array.from({ length: 31 }, () => attempt).flat(),
+      assistant("Waiting for the device."),
+      ...exchange(user("Where did we pause?"), "The last check is still pending."),
+    ],
+    false,
+    "It's connected now.",
+  );
+});
+
 type ProjectionCase = {
   name: string;
   messages: AgentMessage[];
@@ -256,7 +258,6 @@ it.each`
   ${"excluded current input"}       | ${[]}                                                                                                   | ${"Explain"}                        | ${false}                                                                   | ${true}  | ${undefined}
   ${"assistant commentary media"}   | ${[user("Help"), assistant("", { content: [textBlock(imageReference, "commentary")] })]}                | ${"Explain"}                        | ${false}                                                                   | ${false} | ${undefined}
   ${"assistant final_answer media"} | ${[user("Help"), assistant("", { content: [textBlock(imageReference, "final_answer")] })]}              | ${"Explain"}                        | ${false}                                                                   | ${false} | ${undefined}
-  ${"projection overflow"}          | ${[]}                                                                                                   | ${"x".repeat(6_001)}                | ${false}                                                                   | ${false} | ${hookFields("")}
   ${"astral exact"}                 | ${[]}                                                                                                   | ${"🙂".repeat(3_000)}               | ${true}                                                                    | ${false} | ${hookFields("🙂".repeat(1_000))}
   ${"astral overflow"}              | ${[]}                                                                                                   | ${"🙂".repeat(3_000)}               | ${false}                                                                   | ${false} | ${hookFields("🙂".repeat(1_001))}
   ${"JSON expansion"}               | ${[]}                                                                                                   | ${"x".repeat(6_000)}                | ${true}                                                                    | ${false} | ${hookFields(String.fromCharCode(34).repeat(2_000))}

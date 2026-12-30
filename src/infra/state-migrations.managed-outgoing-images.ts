@@ -1,4 +1,3 @@
-// Doctor-only import for retired managed outgoing image metadata JSON files.
 import fs from "node:fs";
 import path from "node:path";
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
@@ -28,6 +27,7 @@ import {
   type LegacyMigrationSourceSnapshot as LegacySourceSnapshot,
 } from "./state-migrations.source-snapshot.js";
 import type { LegacyStateDetection, MigrationMessages } from "./state-migrations.types.js";
+import { decodeUtf8Input, Utf8InputError } from "./utf8-input.js";
 
 const LEGACY_RECORD_MAX_BYTES = 1024 * 1024;
 const DEFAULT_TRANSIENT_TTL_MS = 15 * 60 * 1000;
@@ -80,7 +80,6 @@ export function detectLegacyManagedOutgoingImages(params: {
     try {
       hasLegacy = fs.readdirSync(sourceDir).some(isLegacyManagedImageSourceName);
     } catch (error) {
-      // Let migration report an unreadable directory instead of declaring it empty.
       hasLegacy = !hasErrnoCode(error, "ENOENT");
     }
   }
@@ -130,7 +129,9 @@ function parseLegacyManagedImageRecord(params: {
   snapshot: LegacySourceSnapshot;
   stateDir: string;
 }): ParsedLegacyRecord {
-  const raw = JSON.parse(params.snapshot.raw) as unknown;
+  const raw = JSON.parse(
+    decodeUtf8Input(params.snapshot.buffer, "Legacy managed image record"),
+  ) as unknown;
   if (!isRecord(raw) || !isRecord(raw.original)) {
     throw new Error("legacy managed image record must be an object");
   }
@@ -236,11 +237,9 @@ function readManagedImageRow(db: EngineConnection, attachmentId: string) {
   );
 }
 
-/** Import, verify, and remove retired record JSON during explicit Doctor repair. */
 export function migrateLegacyManagedOutgoingImages(params: {
   detected: LegacyStateDetection["managedOutgoingImages"];
   stateDir: string;
-  nowMs?: number;
 }): MigrationMessages {
   const changes: string[] = [];
   const warnings: string[] = [];
@@ -267,10 +266,14 @@ export function migrateLegacyManagedOutgoingImages(params: {
       );
   } catch (error) {
     warnings.push(`Failed reading legacy managed outgoing image state: ${String(error)}`);
-    return { changes, warnings };
+    return {
+      changes,
+      warnings,
+      ...(error instanceof Utf8InputError ? { warningDisposition: "recoverable" as const } : {}),
+    };
   }
 
-  const nowMs = params.nowMs ?? Date.now();
+  const nowMs = Date.now();
   const discardedIds = new Set<string>();
   try {
     runOpenClawStateWriteTransaction(
@@ -305,7 +308,6 @@ export function migrateLegacyManagedOutgoingImages(params: {
     return { changes, warnings };
   }
 
-  // A failed cleanup leaves committed rows and the remaining JSON for an idempotent retry.
   for (const parsed of parsedRecords) {
     const sourcePath = parsed.snapshot.sourcePath;
     try {
@@ -338,9 +340,7 @@ export function migrateLegacyManagedOutgoingImages(params: {
   }
   try {
     fs.rmdirSync(params.detected.sourceDir);
-  } catch {
-    // Preserve unrelated files and concurrent additions.
-  }
+  } catch {}
 
   const importedCount = parsedRecords.length - discardedIds.size;
   if (importedCount > 0) {

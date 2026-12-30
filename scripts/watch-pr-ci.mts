@@ -7,11 +7,13 @@ import { execGhJson, workflowRunsApiArgs } from "./lib/plain-gh.mjs";
 import {
   createPrRollupReader,
   FAILURE_CONCLUSIONS,
+  isOptionalCancelledCheck,
   RollupPageSchema,
   type RollupCheck,
   type RollupPayload,
   type RollupPage,
 } from "./lib/watch-pr-ci-rollup.mts";
+import { createCiRunReader } from "./lib/watch-pr-ci-run.mts";
 import { createPrMetadataReader } from "./pr-lib/github.mjs";
 
 const USAGE =
@@ -34,11 +36,11 @@ const RunListItemSchema = z.object({
   check_suite_id: optionalNumber,
   event: optionalString,
   head_sha: optionalString,
-  // Do not discard malformed members: that could make an ambiguous association unique.
   pull_requests: optional(
     z.array(z.object({ number: z.number().int().positive(), head: z.object({ sha: z.string() }) })),
   ),
   conclusion: optionalNullable(z.string()),
+  status: optionalString,
 });
 const RunListSchema = z
   .object({ workflow_runs: validArray(RunListItemSchema) })
@@ -90,13 +92,12 @@ const AttemptJobsPageSchema = z.object({
 type RunListItem = z.infer<typeof RunListItemSchema>;
 type RunStatus = z.infer<typeof RunStatusSchema>;
 type JobIdentity = { runId: number; checkId: number };
-type PrRunReplacement = { workflowId: number; checkSuites: ReadonlyMap<number, number> };
+type PrRunReplacement = ReadonlyMap<number, { workflowId: number; checkSuiteId: number }>;
 const MAX_EVIDENCE_READS_PER_POLL = 32;
 const GH_READ_OPTIONS = {
   stdio: ["ignore", "pipe", "pipe"],
   timeout: 60_000,
 } satisfies Parameters<typeof execGhJson>[1];
-// Adapted from Node's MIT-licensed util.stripVTControlCharacters implementation.
 const ANSI_ESCAPE_SEQUENCE = new RegExp(
   "[\\u001B\\u009B][[\\]()#;?]*" +
     "(?:(?:(?:(?:;[-a-zA-Z\\d\\/#&.:=?%@~_]+)*" +
@@ -126,7 +127,7 @@ export function parseArgs(argv: string[]) {
         repo: { type: "string", default: "openclaw/openclaw" },
         after: { type: "string" },
         "attach-timeout": { type: "string", default: "900" },
-        timeout: { type: "string", default: "3600" },
+        timeout: { type: "string" },
         interval: { type: "string", default: "120" },
         completion: { type: "string", default: "rollup" },
         once: { type: "boolean", default: false },
@@ -151,7 +152,10 @@ export function parseArgs(argv: string[]) {
       ? {}
       : { after: positiveInteger(parsed.values.after, "--after") }),
     attachTimeout: positiveInteger(parsed.values["attach-timeout"], "--attach-timeout"),
-    timeout: positiveInteger(parsed.values.timeout, "--timeout"),
+    timeout:
+      parsed.values.timeout === undefined
+        ? undefined
+        : positiveInteger(parsed.values.timeout, "--timeout"),
     interval: positiveInteger(parsed.values.interval, "--interval"),
     completion,
     once: parsed.values.once,
@@ -175,11 +179,6 @@ const isAutoResponse = (check: RollupCheck) =>
     .replaceAll(/[^a-z0-9]+/gu, " ")
     .trim() === "auto response";
 
-// Run identity for supersession; undefined when any id is missing so ambiguous
-// nodes are never dropped (fails toward FAILING, never toward false GREEN).
-// These databaseIds are GraphQL Int fields, but GitHub serializes Actions-scale
-// 64-bit values in them (live-verified; no fullDatabaseId exists on these types).
-// If GitHub ever nulls them, filtering degrades to pre-supersession behavior.
 function checkRunIdentity(check: RollupCheck) {
   if (check.kind !== "CheckRun") {
     return undefined;
@@ -191,8 +190,6 @@ function checkRunIdentity(check: RollupCheck) {
   }
   return { runId, workflowId, event: check.checkSuite?.workflowRun?.event };
 }
-// Strict recency ordering for same-name checks: newest run wins; within one run
-// (rerun attempts reuse the run id) the newest check-run id wins.
 const newerJob = (a: JobIdentity, b: JobIdentity) =>
   a.runId !== b.runId ? a.runId > b.runId : a.checkId > b.checkId;
 
@@ -207,6 +204,7 @@ export function classifyRollup(
     0,
     (rollup?.contexts?.totalCount ?? rawNodes.length) - rawNodes.length,
   );
+  const relevantNodes = rawNodes.filter((check) => !isOptionalCancelledCheck(check));
   const isReconciledPlaceholder = (check: RollupCheck) =>
     check.databaseId !== undefined &&
     check.name !== undefined &&
@@ -215,7 +213,7 @@ export function classifyRollup(
     check.conclusion === null &&
     reconciledChecks.get(check.databaseId) === check.name;
   const bestByJob = new Map<string, JobIdentity & { reconciled: boolean }>();
-  for (const check of rawNodes) {
+  for (const check of relevantNodes) {
     const identity = checkRunIdentity(check);
     if (!identity) {
       continue;
@@ -232,26 +230,21 @@ export function classifyRollup(
   }
   let supersededCount = 0;
   let reconciledCount = 0;
-  // GitHub CLI deduplicates same-name checks within a workflow/event on the shared SHA.
-  // Unique jobs, including cancellations, need exact same-PR run/suite replacement proof.
-  const nodes = rawNodes.filter((check) => {
+  const nodes = relevantNodes.filter((check) => {
     const identity = checkRunIdentity(check);
     if (!identity) {
       return true;
     }
-    // A shared head can belong to different PR bases. Only event-bound run/suite
-    // evidence permits replacing an older graph before new job names appear.
-    const replacedSuite = replacement?.checkSuites.get(identity.runId);
+    const replaced = replacement?.get(identity.runId);
     if (
-      replacedSuite !== undefined &&
-      identity.workflowId === replacement?.workflowId &&
-      check.checkSuite?.databaseId === replacedSuite &&
+      replaced !== undefined &&
+      identity.workflowId === replaced.workflowId &&
+      check.checkSuite?.databaseId === replaced.checkSuiteId &&
       check.checkSuite?.workflowRun?.event === "pull_request"
     ) {
       supersededCount += 1;
       return false;
     }
-    // Proof covers the queued observation, not a later name or outcome of the same ID.
     if (isReconciledPlaceholder(check)) {
       reconciledCount += 1;
       supersededCount += 1;
@@ -259,8 +252,6 @@ export function classifyRollup(
     }
     if (check.name && typeof check.databaseId === "number") {
       const best = bestByJob.get(`${identity.workflowId}:${identity.event ?? ""}:${check.name}`);
-      // A removed placeholder cannot hide a verified sibling that changed in this
-      // attempt. Uncovered earlier attempts and newer runs retain normal supersession.
       const changedAlias = reconciledChecks.has(check.databaseId);
       if (
         best &&
@@ -323,8 +314,6 @@ export function classifyRollup(
         supersededCount,
       };
     }
-    // A refresh can invalidate every alias proof. Unknown outcomes still block,
-    // even when no placeholder was removed from this snapshot.
     const hasUnresolvedChecks = checks.some(
       (check) =>
         pendingEvidence.has(check) ||
@@ -336,8 +325,6 @@ export function classifyRollup(
     if (hasUnresolvedChecks) {
       return { verdict: "PENDING", pendingCount, failingNames: [], supersededCount };
     }
-    // GitHub's aggregate permanently counts superseded cancellations. With full visibility,
-    // an all-green newest-run set is green; main() also requires the attached run to succeed.
     return { verdict: "GREEN", pendingCount, failingNames: [], supersededCount };
   }
   return { verdict: "PENDING", pendingCount, failingNames: [], supersededCount };
@@ -359,13 +346,13 @@ function readPr(
   readMetadata: ReturnType<typeof createPrMetadataReader>,
   deadline?: number,
 ) {
-  // Repository resolution and metadata share one read budget, including diagnostics.
   const readDeadline = Date.now() + ghReadOptions(deadline).timeout;
-  return RollupPageSchema.parse(
-    readMetadata(pr, ["state", "mergeable", "headRefOid"], () => ghReadOptions(readDeadline)),
+  const metadata = readMetadata(pr, ["state", "mergeable", "headRefOid", "url"], () =>
+    ghReadOptions(readDeadline),
   );
+  return { ...RollupPageSchema.parse(metadata), url: metadata.url };
 }
-export const buildFindRunArgs = (repo: string, sha: string) =>
+const buildFindRunArgs = (repo: string, sha: string) =>
   workflowRunsApiArgs(repo, sha, "pull_request", 20);
 export const selectRunAfter = (runs: RunListItem[], after?: number) =>
   runs.find((run) => run.conclusion !== "skipped" && (after === undefined || run.id > after));
@@ -385,18 +372,12 @@ function findRun(repo: string, sha: string, after?: number, pr?: number) {
   }
   return { run, runs: new Map(runs.map((item) => [item.id, item])) };
 }
-const readRun = (repo: string, runId: number, deadline?: number, includeJobs = false) =>
+const readRun = (repo: string, runId: number, deadline?: number) =>
   RunStatusSchema.parse(
-    execGhJson(
-      `run view ${runId} --repo ${repo} --json status,conclusion${includeJobs ? ",jobs" : ""}`.split(
-        " ",
-      ),
-      {
-        ...ghReadOptions(deadline),
-        // Revalidate changing run status instead of reusing a cached snapshot.
-        env: { ...process.env, OCTOPOOL_FRESH: "1" },
-      },
-    ),
+    execGhJson(`run view ${runId} --repo ${repo} --json status,conclusion`.split(" "), {
+      ...ghReadOptions(deadline),
+      env: { ...process.env, OCTOPOOL_FRESH: "1" },
+    }),
   );
 
 function formatRunJobs(run: RunStatus) {
@@ -445,8 +426,6 @@ function readQueuedPlaceholderEvidence(
     return reconciled;
   }
   const runPath = `repos/${repo}/actions/runs/${attached.id}`;
-  // Request current evidence through the shared gh seam; the final run read must
-  // not deliberately reuse the snapshot from before job collection.
   const readEvidence = (endpoint: string) =>
     execGhJson(["api", endpoint, "-H", "Cache-Control: max-age=0"], ghReadOptions(deadline));
   const readCompletedRun = () => CompletedRunSchema.parse(readEvidence(runPath));
@@ -460,8 +439,6 @@ function readQueuedPlaceholderEvidence(
   }
   const jobs: z.infer<typeof AttemptJobSchema>[] = [];
   let totalCount: number | undefined;
-  // Attempt-specific pagination is bounded like the rollup; incomplete or duplicate
-  // pages cannot establish that no active/failed same-name sibling exists.
   for (let page = 1; page <= 10; page += 1) {
     const response = AttemptJobsPageSchema.parse(
       readEvidence(`${runPath}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`),
@@ -506,14 +483,10 @@ function readQueuedPlaceholderEvidence(
     ) {
       continue;
     }
-    // One request per alias can outlive a poll or exhaust API quota. Oversized
-    // groups stay pending; partial verification never proves supersession.
     if (aliases.length > remainingAliasReads) {
       console.log("WARN queued-alias evidence exceeds the per-poll request budget");
       continue;
     }
-    // The list can copy executed steps onto queued aliases, including ones absent
-    // from GraphQL. Prove the entire group unexecuted before dropping any visible ID.
     const unexecuted = aliases.every((alias) => {
       remainingAliasReads -= 1;
       const direct = AttemptJobSchema.parse(readEvidence(`repos/${repo}/actions/jobs/${alias.id}`));
@@ -526,14 +499,11 @@ function readQueuedPlaceholderEvidence(
       );
     });
     if (unexecuted) {
-      // The refreshed rollup can reveal an alias omitted from the first snapshot.
       for (const alias of aliases) {
         reconciled.set(alias.id, name);
       }
     }
   }
-  // Reruns reuse a run ID. Evidence from the completed attempt cannot authorize
-  // completion after a newer attempt starts while the job pages are being read.
   const current = readCompletedRun();
   if (JSON.stringify(current) !== JSON.stringify(run)) {
     return new Map<number, string>();
@@ -591,16 +561,25 @@ function readPrRollup(
     candidate.pull_requests?.length === 1 &&
     candidate.pull_requests[0]?.number === args.pr &&
     candidate.pull_requests[0]?.head.sha === args.headSha;
-  const checkSuites = new Map<number, number>();
+  const replacement = new Map<number, { workflowId: number; checkSuiteId: number }>();
   const pendingEvidence = new Set<RollupCheck>();
-  const replacement =
-    boundToPr(run) && run.workflow_id !== undefined && run.check_suite_id !== undefined
-      ? { workflowId: run.workflow_id, checkSuites }
-      : undefined;
+  const ciBound =
+    boundToPr(run) && run.workflow_id !== undefined && run.check_suite_id !== undefined;
+  const workflowRuns = new Map<number, RunListItem>();
+  const readWorkflowRun = (id: number, cache = workflowRuns) => {
+    let evidence = cache.get(id);
+    if (!evidence && reads.remaining > 0) {
+      reads.remaining -= 1;
+      evidence = RunListItemSchema.parse(
+        execGhJson(["api", `repos/${args.repo}/actions/runs/${id}`], ghReadOptions(deadline)),
+      );
+      cache.set(id, evidence);
+    }
+    return evidence;
+  };
   let nextPage = initial;
   while (true) {
     const pr = nextPage ?? readRollup(deadline).page;
-    // Any metadata work below requires a new observation on the next iteration.
     nextPage = undefined;
     const blocked = precheck(pr, args.headSha, true);
     if (blocked !== null) {
@@ -609,24 +588,69 @@ function readPrRollup(
     if (pr.statusCheckRollup?.state === "SUCCESS") {
       return { pr, result: classifyRollup(pr.statusCheckRollup, reconciled) };
     }
-    const knownRuns = runs.size;
-    // Pending evidence belongs only to these exact observations, never a later
-    // check state or a different workflow/event sharing its run ID.
+    replacement.clear();
+    const knownRuns = runs.size + workflowRuns.size;
     pendingEvidence.clear();
-    for (const check of pr.statusCheckRollup?.contexts?.nodes ?? []) {
+    const checks = (pr.statusCheckRollup?.contexts?.nodes ?? []).filter(
+      (check) => !isOptionalCancelledCheck(check),
+    );
+    for (const check of checks) {
       const identity = checkRunIdentity(check);
       if (
-        !replacement ||
+        identity &&
+        identity.workflowId !== run.workflow_id &&
+        identity.event === "pull_request" &&
+        check.conclusion === "CANCELLED" &&
+        check.checkSuite?.databaseId !== undefined
+      ) {
+        let successor: { runId: number; suiteId: number } | undefined;
+        for (const node of checks) {
+          const next = checkRunIdentity(node);
+          const suiteId = node.checkSuite?.databaseId;
+          if (
+            next?.workflowId === identity.workflowId &&
+            next.event === identity.event &&
+            next.runId > (successor?.runId ?? identity.runId) &&
+            suiteId !== undefined
+          ) {
+            successor = { runId: next.runId, suiteId };
+          }
+        }
+        if (successor) {
+          const nextId = successor.runId;
+          const next = readWorkflowRun(nextId);
+          const previous = readWorkflowRun(identity.runId, runs);
+          if (!next || !previous) {
+            pendingEvidence.add(check);
+          } else if (
+            next.id === nextId &&
+            next.workflow_id === identity.workflowId &&
+            next.check_suite_id === successor.suiteId &&
+            next.status === "completed" &&
+            next.conclusion === "success" &&
+            boundToPr(next) &&
+            previous.id === identity.runId &&
+            previous.workflow_id === identity.workflowId &&
+            previous.check_suite_id === check.checkSuite.databaseId &&
+            boundToPr(previous)
+          ) {
+            replacement.set(previous.id, {
+              workflowId: identity.workflowId,
+              checkSuiteId: previous.check_suite_id,
+            });
+          }
+        }
+      }
+      if (
+        !ciBound ||
         !identity ||
         identity.runId >= run.id ||
-        identity.workflowId !== replacement.workflowId ||
+        identity.workflowId !== run.workflow_id ||
         identity.event !== "pull_request" ||
         check.checkSuite?.databaseId === undefined
       ) {
         continue;
       }
-      // The attachment page is not history. Resolve only rollup-referenced IDs,
-      // caching even unbound results so repeated jobs/polls do not multiply reads.
       let previous = runs.get(identity.runId);
       if (!previous) {
         if (reads.remaining === 0) {
@@ -644,16 +668,17 @@ function readPrRollup(
       }
       if (
         previous.id === identity.runId &&
-        previous.workflow_id === replacement.workflowId &&
+        previous.workflow_id === run.workflow_id &&
         previous.check_suite_id !== undefined &&
         boundToPr(previous)
       ) {
-        checkSuites.set(previous.id, previous.check_suite_id);
+        replacement.set(previous.id, {
+          workflowId: previous.workflow_id,
+          checkSuiteId: previous.check_suite_id,
+        });
       }
     }
-    // Metadata reads can span a push or new checks. Reobserve before deciding;
-    // any newly referenced IDs are resolved within the same watcher deadline.
-    if (runs.size === knownRuns) {
+    if (runs.size + workflowRuns.size === knownRuns) {
       if (pendingEvidence.size > 0) {
         console.log(`STATUS evidence=PENDING deferred-checks=${pendingEvidence.size}`);
       }
@@ -677,10 +702,9 @@ export async function pollUntilDeadline<T>({
   now = Date.now,
   wait = sleep,
 }: {
-  deadline: number;
+  deadline: number | (() => number);
   interval: number;
   poll: () => T | undefined | Promise<T | undefined>;
-  // One-shot callers keep the deadline as the evidence-read budget, not a wait.
   once?: boolean;
   now?: () => number;
   wait?: (milliseconds: number) => Promise<void>;
@@ -690,7 +714,7 @@ export async function pollUntilDeadline<T>({
     if (result !== undefined || once) {
       return result;
     }
-    const remaining = deadline - now();
+    const remaining = (typeof deadline === "function" ? deadline() : deadline) - now();
     if (remaining <= 0) {
       return undefined;
     }
@@ -699,7 +723,6 @@ export async function pollUntilDeadline<T>({
 }
 function retry(phase: string, error: unknown) {
   const message = (error instanceof Error ? error.message : String(error)).replaceAll(/\s+/gu, " ");
-  // Revoked proxy credentials cannot recover while this process keeps polling.
   if (/\bProxy Authentication Required\b/iu.test(message)) {
     throw new Error(
       `PROXY-AUTH-FAILED phase=${phase} status=407 hint="Restart the watcher in an active run to obtain a new proxy grant."`,
@@ -731,6 +754,7 @@ function precheck(pr: RollupPage, sha: string, midWait = false) {
 async function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   const readMetadata = createPrMetadataReader(args.repo);
+  const readCiRun = createCiRunReader(args.repo, args.headSha, ghReadOptions);
   const readRollup = createPrRollupReader(
     args.pr,
     args.repo,
@@ -786,28 +810,35 @@ async function main(argv = process.argv.slice(2)) {
   const runId = attached.id;
   console.log(`ATTACHED run=${runId} url=https://github.com/${args.repo}/actions/runs/${runId}`);
 
-  const watchDeadline = Date.now() + args.timeout * 1000;
+  const windowMs = (args.timeout ?? Math.max(3600, args.interval + 60)) * 1000;
+  let watchDeadline = Date.now() + windowMs;
+  const pending = (checksPending: boolean, run?: RunStatus) => {
+    if (
+      args.timeout === undefined &&
+      !args.once &&
+      (checksPending || run?.status === "queued" || run?.status === "in_progress")
+    ) {
+      watchDeadline = Date.now() + windowMs;
+    }
+    return undefined;
+  };
   let lastState = "NONE";
   let lastPending: number | "unknown" = 0;
   let pendingLabel = "pending";
-  // Reuse the previous poll's request shape, never its check state.
   let detailedPoll = false;
   const watchResult = await pollUntilDeadline({
-    deadline: watchDeadline,
+    deadline: () => watchDeadline,
     interval: args.interval,
     once: args.once,
     poll: () => {
       try {
         if (args.completion === "ci-run") {
-          const blocked = precheck(
-            readPr(args.pr, readMetadata, watchDeadline),
-            args.headSha,
-            true,
-          );
+          const currentPr = readPr(args.pr, readMetadata, watchDeadline);
+          const blocked = precheck(currentPr, args.headSha, true);
           if (blocked !== null) {
             return blocked;
           }
-          const run = readRun(args.repo, runId, watchDeadline, true);
+          const run = RunStatusSchema.parse(readCiRun(runId, currentPr.url, watchDeadline));
           const result = classifyAttachedCiRun(run);
           const runStatus = run.status ?? "undefined";
           const runConclusion = run.conclusion ?? "pending";
@@ -818,7 +849,7 @@ async function main(argv = process.argv.slice(2)) {
           if (result.verdict === "GREEN") {
             return emit("GREEN", 0);
           }
-          return undefined;
+          return pending(false, run);
         }
         const initial = readRollup(watchDeadline, detailedPoll);
         const summary = initial.page;
@@ -846,7 +877,6 @@ async function main(argv = process.argv.slice(2)) {
               `STATUS rollup=${lastState === "SUCCESS" ? "green" : "pending"} github_rollup=${lastState} github_pending=${lastPending}`,
             );
             if (lastState === "SUCCESS" && run.status === "completed") {
-              // The run read can span a push or newly published checks on the same head.
               const current = readRollup(watchDeadline, false).page;
               const moved = precheck(current, args.headSha, true);
               if (moved !== null) {
@@ -858,7 +888,7 @@ async function main(argv = process.argv.slice(2)) {
                 return emit("GREEN", 0);
               }
             }
-            return undefined;
+            return pending(lastState === "PENDING", run);
           }
         }
         detailedPoll = true;
@@ -896,8 +926,6 @@ async function main(argv = process.argv.slice(2)) {
             watchDeadline,
           );
           if (reconciled.size > 0) {
-            // The evidence scan may span pushes or new checks. Reobserve the PR
-            // before applying proof, then retain the ordinary final CI-run check.
             observed = readPrRollup(args, attachment, watchDeadline, reads, readRollup, reconciled);
             if ("exitCode" in observed) {
               return observed.exitCode;
@@ -932,6 +960,7 @@ async function main(argv = process.argv.slice(2)) {
           }
           return emit("GREEN", 0);
         }
+        return pending(result.pendingCount > 0, run);
       } catch (error) {
         retry("watch", error);
       }

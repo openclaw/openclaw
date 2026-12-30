@@ -8,6 +8,7 @@ import type {
 import type { PairedDevice, PairedDeviceNodeSurface } from "../../infra/device-pairing.types.js";
 import type { collectNodeCatalogRuntimeState } from "../node-registry-private.js";
 import { NodeRegistry } from "../node-registry.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import type {
   WorkerEnvironmentServiceContract,
   WorkerEnvironmentServiceRecord,
@@ -64,6 +65,7 @@ export function nodeCatalogState(): ReturnType<typeof collectNodeCatalogRuntimeS
     issuesByNodeId: new Map(),
     workerSlotsByNodeId: new Map(),
     workerBundleByNodeId: new Map(),
+    requesterProcessStopByNodeId: new Map(),
   };
 }
 
@@ -87,7 +89,7 @@ export async function invokeEnvironment(
 ) {
   const respond = vi.fn();
   await environmentsHandlers[method]?.({
-    params,
+    ...gatewayHandlerRequest(method, params),
     respond,
     context,
     client,
@@ -149,6 +151,8 @@ export function workerRecord(overrides: Partial<TestWorkerRecord> = {}): TestWor
     profileId: "development",
     ownerEpoch: 1,
     leaseId: "lease-1",
+    resourceReceipt: null,
+    retention: null,
     sharedHost: false,
     sshEndpoint: {
       host: "worker.example.test",
@@ -172,6 +176,7 @@ export function workerRecord(overrides: Partial<TestWorkerRecord> = {}): TestWor
 
 export const workerService = (overrides: Partial<TestWorkerService> = {}) => ({
   getDedicatedNodeLeaseSignal: vi.fn(() => undefined),
+  ensureRetainedRunning: vi.fn(async () => {}),
   captureSessionAttachment: vi.fn(() => {
     throw new Error("No conversation attachment fixture");
   }),
@@ -192,22 +197,28 @@ export const workerService = (overrides: Partial<TestWorkerService> = {}) => ({
     throw new Error("No attached portal fixture");
   }),
   list: vi.fn(() => []),
+  listForDisplay() {
+    return { environments: this.list(), unreadable: [] };
+  },
   readPreparedPoolSummary: vi.fn(() => ({ maxTotal: 4, reservedEnvironmentIds: [] })),
   readReadyWorkerTarget: vi.fn(() => 1),
   get: vi.fn(() => undefined),
   inventoryVersion: vi.fn(() => 0),
   readMachineShape: () => undefined,
+  readStartStatus: () => undefined,
   machineShapeVersion: () => 0,
   supportsExecutionMode: vi.fn(() => false),
   listMachineOptions: vi.fn(async () => undefined),
   listOperatingSystems: vi.fn(async () => undefined),
   create: vi.fn(async () => workerRecord()),
+  createWithRequest: vi.fn(async () => workerRecord()),
   prepare: vi.fn(async () => ({
     environmentId: "worker-1",
     preparationKey: "project-key",
     reused: false,
   })),
   destroy: vi.fn(async () => workerRecord({ state: "destroyed" })),
+  reclaim: vi.fn(async () => workerRecord({ state: "destroyed" })),
   destroyUnattached: vi.fn(async () => workerRecord({ state: "destroyed" })),
   observeDesktop: vi.fn(async ({ control }) => ({
     transport: "rfb" as const,

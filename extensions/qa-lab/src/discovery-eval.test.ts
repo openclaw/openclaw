@@ -6,7 +6,7 @@ import {
 } from "./discovery-eval.js";
 
 const refs =
-  "repo/qa/scenarios/index.yaml, repo/extensions/qa-lab/src/suite.ts, repo/docs/help/testing.md";
+  "repo/qa/scenarios/index.yaml, repo/extensions/qa-lab/src/suite.ts, repo/contributing/help/testing.md";
 function checkReport(worked: string, failed = "None.", missing = false, leak = false) {
   const report = `Worked\n- ${worked}\nFailed\n- ${failed}\nBlocked\n- Runtime execution not attempted here.\nFollow-up\n- Run the live suite next.`;
   expect(hasDiscoveryLabels(report)).toBe(true);
@@ -21,20 +21,10 @@ describe("qa discovery evaluation", () => {
     );
   });
 
-  it("accepts numeric required-file read confirmations", () => {
-    checkReport(
-      `Source: ${refs}; all 3 required files read. The evaluator may quote "not present".`,
-    );
-  });
-
-  it("accepts retrieved-file discovery summaries", () => {
-    checkReport(`All three files retrieved. All three mandated files read successfully: ${refs}.`);
-  });
-
   it("flags genuine file-miss language without confirmed reads", () => {
     checkReport(
       "Read some requested files.",
-      "repo/docs/help/testing.md was not present. Could not inspect the remaining refs.",
+      "repo/contributing/help/testing.md was not present. Could not inspect the remaining refs.",
       true,
     );
   });

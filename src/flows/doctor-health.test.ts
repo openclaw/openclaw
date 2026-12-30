@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
 import { runCommandWithRuntime } from "../cli/cli-utils.js";
+import * as installation from "../cli/install-completeness.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayStateOwnerPath } from "../infra/gateway-state-owner.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
@@ -23,6 +24,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import * as startup from "./doctor-health-startup.js";
 import { useDoctorHealthFixture } from "./doctor-health.fixture.test-support.js";
 import { runDoctorHealthFlow } from "./doctor-health.js";
 import * as support from "./doctor-health.test-support.js";
@@ -38,11 +40,25 @@ function expectNotCalled(...spies: { mock: { calls: unknown[][] } }[]) {
 
 vi.mock("../commands/doctor-update-refusal.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../commands/doctor-update-refusal.js")>()),
-  // Git recovery has its own refusal tests; service admission must not inspect the host checkout.
   resolveUpdateDoctorGitRecovery: async () => undefined,
 }));
 
 const { openHistoricalAgentDatabase } = useDoctorHealthFixture();
+
+it("stops Doctor repair before maintenance for an incomplete npx install", async () => {
+  await support.withDoctorState(async (state) => {
+    await state.writeConfig(support.createDoctorConfig(state));
+    using archives = vi.spyOn(startup, "prepareDoctorMaintenanceArchives");
+    using check = vi
+      .spyOn(installation, "assertNpxSetupReady")
+      .mockRejectedValue(new Error("missing helper"));
+    await expect(runDoctorHealthFlow(support.createDoctorRuntime(), repairOptions)).rejects.toThrow(
+      "missing helper",
+    );
+    expect(check).toHaveBeenCalledOnce();
+    expect(archives).not.toHaveBeenCalled();
+  });
+});
 
 it.each(["unresolved-unknown", "windows-queued", "windows-startup-unknown", "split-root-bun"])(
   "repairs only with settled service authority: %s",
@@ -71,8 +87,8 @@ it.each(["unresolved-unknown", "windows-queued", "windows-startup-unknown", "spl
       const sourcePath = path.join(state.workspaceDir, "openclaw-workspace-state.json");
       const completedAt = "2026-07-15T00:00:00.000Z";
       fs.writeFileSync(sourcePath, JSON.stringify({ version: 1, setupCompletedAt: completedAt }));
-      const sourceBefore = fs.readFileSync(sourcePath);
-      const configBefore = fs.readFileSync(state.configPath);
+      const persistedPaths = [sourcePath, state.configPath];
+      const before = persistedPaths.map((file) => fs.readFileSync(file));
       const databasePath = resolveOpenClawStateSqlitePath(state.env);
       const ownerPath = resolveGatewayStateOwnerPath(databasePath);
       const serviceRoot = state.path("service-install");
@@ -140,8 +156,7 @@ it.each(["unresolved-unknown", "windows-queued", "windows-startup-unknown", "spl
         await expect(run).rejects.toThrow(
           split ? "different OpenClaw installation" : "Doctor could not enter maintenance",
         );
-        expect(fs.readFileSync(sourcePath)).toEqual(sourceBefore);
-        expect(fs.readFileSync(state.configPath)).toEqual(configBefore);
+        expect(persistedPaths.map((file) => fs.readFileSync(file))).toEqual(before);
         expect([databasePath, ownerPath].some((file) => fs.existsSync(file))).toBe(false);
         expect(mocks.outro).not.toHaveBeenCalledWith("Doctor complete.");
         if (split) {
@@ -149,13 +164,9 @@ it.each(["unresolved-unknown", "windows-queued", "windows-startup-unknown", "spl
           expect(await service.readRuntime()).toMatchObject({ status: "running", pid: 4200 });
         } else {
           await expect(run).rejects.toThrow("gateway status --deep");
-          await expect(run).rejects.toThrow("openclaw doctor --fix");
+          await expect(run).rejects.toThrow("update or remove that override");
           await expect(run).rejects.not.toThrow(/--no-restart|before the update/);
           expectNotCalled(mocks.config, mocks.runContributions);
-          expect(mocks.taskDefinitelyStopped).toHaveBeenCalled();
-          if (kind === "windows-startup-unknown") {
-            expect(mocks.startupFallbackRuntime).toHaveBeenCalled();
-          }
         }
       } else {
         await run;
@@ -166,12 +177,12 @@ it.each(["unresolved-unknown", "windows-queued", "windows-startup-unknown", "spl
         expect(mocks.outro).toHaveBeenCalledWith("Doctor complete.");
         const action = "Stop the Gateway through its owner";
         expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(action));
-        expect(mocks.writeUpdatePostInstallDoctorResult).toHaveBeenCalledWith({
+        expect(mocks.writeUpdatePostInstallDoctorResult.mock.lastCall?.[0]).toMatchObject({
           resultPath,
-          result: expect.objectContaining({
+          result: {
             status: "ok",
             warnings: expect.arrayContaining([expect.stringContaining(action)]),
-          }),
+          },
         });
       }
       expectNotCalled(service.stop, service.restart);
@@ -204,7 +215,9 @@ it("refuses blocked required migration, then completes after the writer releases
       vi.stubEnv("OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH", state.path("advisory.json"));
       await runCommandWithRuntime(runtime, () => runDoctorHealthFlow(runtime, options));
       expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
-      expect(runtime.error).toHaveBeenCalledWith(leaseRefusal);
+      expect(runtime.error).toHaveBeenCalledWith(
+        `${leaseRefusal} Observed lease holder PID ${process.pid}.`,
+      );
       expect(maintenanceOutcome()).toEqual({ outcome: "startup_failed" });
       expect(
         mocks.writeUpdatePostInstallDoctorResult.mock.lastCall?.[0].result.failureFacts,

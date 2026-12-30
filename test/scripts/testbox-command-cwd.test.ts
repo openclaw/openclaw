@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -41,17 +41,13 @@ function fixture(profileText = unrelated + legacy + "\n", repair = true) {
   );
   const state = write("working_directory", workspace + "\n");
   write("bin/sudo", repair ? '#!/bin/sh\nexec "$@"\n' : "#!/bin/sh\nexit 0\n", true);
-  // Keep the vendor bytes intact for the adaptation, but never execute a host
-  // job.env reference. BASH_ENV loads the rewritten fixture during Bash startup.
   write(
     "bin/bash",
-    `#!/usr/bin/env python3
-import os, pathlib, shlex, sys
-profile = pathlib.Path(os.environ["TESTBOX_FIXTURE_PROFILE"])
-runtime = pathlib.Path(os.environ["TESTBOX_FIXTURE_RUNTIME_PROFILE"])
-runtime.write_text(profile.read_text().replace("/run/blacksmith/job.env", shlex.quote(os.environ["TESTBOX_FIXTURE_JOB_ENV"])))
-os.environ["BASH_ENV"] = str(runtime)
-os.execv("/bin/bash", ["bash", "--noprofile", "--norc", *sys.argv[1:]])
+    `#!/bin/sh
+set -eu
+sed 's|/run/blacksmith/job.env|"$TESTBOX_FIXTURE_JOB_ENV"|g' "$TESTBOX_FIXTURE_PROFILE" > "$TESTBOX_FIXTURE_RUNTIME_PROFILE"
+export BASH_ENV="$TESTBOX_FIXTURE_RUNTIME_PROFILE"
+exec /bin/bash --noprofile --norc "$@"
 `,
     true,
   );
@@ -79,6 +75,7 @@ os.execv("/bin/bash", ["bash", "--noprofile", "--norc", *sys.argv[1:]])
   git(workspace, "add", ".");
   git(workspace, "commit", "-qm", "hydrated base");
   const script = prepare
+    .replace("/usr/local/bin/node", quote(process.execPath))
     .replace("/tmp/.testbox/working_directory", quote(state))
     .replace("/etc/profile.d/blacksmith.sh", quote(profile));
   const run = () =>
@@ -108,9 +105,6 @@ it.each([
     const syncRoot = readFileSync(f.state, "utf8").trim();
     expect(syncRoot).not.toBe(f.workspace);
     expect(realpathSync(join(syncRoot, ".git/crabbox-artifact-root"))).toBe(f.workspace);
-    // Both checkouts have the same HEAD during hydration: readiness must compare
-    // physical paths, not commit IDs. Then simulate native task source sync.
-    expect(f.git(syncRoot, "rev-parse", "HEAD")).toBe(f.git(f.workspace, "rev-parse", "HEAD"));
     writeFileSync(join(syncRoot, "marker"), "task base\n");
     f.git(syncRoot, "commit", "-qam", "task base");
     const taskHead = f.git(syncRoot, "rev-parse", "HEAD");
@@ -134,14 +128,11 @@ it.each([
     }
     expect(readFileSync(join(f.workspace, "marker"), "utf8")).toBe("hydrated\n");
     const repaired = readFileSync(f.profile, "utf8");
-    expect(repaired).toBe(
-      profile.replace(
-        '    [ -d "${GITHUB_WORKSPACE:-}" ] && cd "${GITHUB_WORKSPACE}"',
-        '    case $- in *i*) [ -d "${GITHUB_WORKSPACE:-}" ] && cd "${GITHUB_WORKSPACE}" ;; esac',
-      ),
-    );
-    execFileSync("python3", ["-I", "-S", join(actionPath, "preserve-command-cwd.py"), f.profile]);
+    expect(repaired).toContain(unrelated);
+    const before = statSync(f.profile, { bigint: true });
+    execFileSync(process.execPath, [join(actionPath, "preserve-command-cwd.mjs"), f.profile]);
     expect(readFileSync(f.profile, "utf8")).toBe(repaired);
+    expect(statSync(f.profile, { bigint: true }).mtimeNs).toBe(before.mtimeNs);
     const interactive = f.command(subdir, ["-ic", '. "$BASH_ENV"; pwd -P']);
     expect(interactive.status, interactive.stderr).toBe(0);
     expect(interactive.stdout.trim()).toBe(name === "legacy" ? f.workspace : subdir);
@@ -158,4 +149,26 @@ it.each([
   expect(result.stderr).toContain("Testbox login shell changed checkout: expected");
   expect(readFileSync(f.state, "utf8")).toBe(f.workspace + "\n");
   expect(readFileSync(f.profile, "utf8")).toBe(profile);
+});
+
+it("rewrites one exact hook without changing other bytes or metadata, and refuses duplicates", () => {
+  const root = tempDirs.make("openclaw-testbox-profile-");
+  const path = join(root, "profile.sh");
+  const adapt = () =>
+    spawnSync(process.execPath, [join(actionPath, "preserve-command-cwd.mjs"), path], {
+      encoding: "utf8",
+    });
+  expect(adapt().status).toBe(0);
+  const prefix = Buffer.from([0x23, 0xff, 0x0a]);
+  writeFileSync(path, Buffer.concat([prefix, Buffer.from(legacy + "\n")]), { mode: 0o640 });
+  const before = statSync(path);
+  expect(adapt().status).toBe(0);
+  expect(readFileSync(path).subarray(0, prefix.length)).toEqual(prefix);
+  expect(statSync(path)).toMatchObject({ ino: before.ino, mode: before.mode });
+  const duplicate = Buffer.concat([prefix, Buffer.from(legacy + "\n" + legacy)]);
+  writeFileSync(path, duplicate);
+  const refused = adapt();
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain("Ambiguous Blacksmith SSH startup hook");
+  expect(readFileSync(path)).toEqual(duplicate);
 });

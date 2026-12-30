@@ -3,14 +3,18 @@ import type { ImageLightboxItem } from "../../../components/image-lightbox.types
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Menu } from "../../../components/solid/menu.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { copyImageToClipboard, convertImageBlobToPng } from "../../../lib/image-clipboard.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { isAbsolutePath } from "../../new-session/path.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
+import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
-import { copyImageToClipboard, convertImageBlobToPng } from "./chat-image-actions.tsx";
+import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import type {
   AttachmentSidebarRuntime,
   FilePreviewSource,
@@ -19,7 +23,10 @@ import type {
 } from "./chat-sidebar-content-types.ts";
 import { DesktopFileNavigation, SidebarFile, FileAction } from "./chat-sidebar-file-view.tsx";
 
-/** The workspace owns identity and original downloads; this view operates on displayed pixels. */
+registerEnglishCatalog(registerChatComposerEnglish);
+
+registerEnglishCatalog(registerChatMediaEnglish);
+
 export function SidebarImage(props: {
   content: Extract<SidebarContent, { kind: "image" }>;
   controls: FileViewControls;
@@ -35,8 +42,6 @@ export function SidebarImage(props: {
   onSettled(() => () => {
     disposed = true;
   });
-  // Pinning a preview can re-derive its presentation object without changing
-  // the file or pixels. Async feedback follows that identity, not the wrapper.
   const isCurrentImage = (content: typeof props.content) =>
     !disposed &&
     props.content.src === content.src &&
@@ -86,16 +91,11 @@ export function SidebarImage(props: {
     props.controls.onSelectContent?.();
     setImageError(false);
     try {
-      // SVG URLs remain blocked by the native lightbox. Rasterize the displayed
-      // image instead of weakening that policy or opening active SVG documents.
       const src =
         content.mimeType === "image/svg+xml"
           ? await readBlobAsDataUrl(
               await convertImageBlobToPng(await (await fetch(content.src)).blob()),
-              {
-                readError: "Image could not be decoded",
-                invalidResultError: "Image could not be decoded",
-              },
+              "Image could not be decoded",
             )
           : content.src;
       if (isCurrentImage(content) && props.controls.active !== false) {
@@ -202,24 +202,11 @@ export function SidebarImage(props: {
                     return file().download(signal);
                   }}
                 />
-                <Show when={props.onViewSource}>
-                  {(source) => (
-                    <Menu
-                      id={`image-source-${id}`}
-                      label={t("chat.detailPanel.moreFileActions")}
-                      panelClass="sidebar-file-view__menu"
-                      trigger={<Icon name="moreHorizontal" />}
-                      triggerClass="session-panel-rail__button sidebar-file-view__action"
-                      items={[
-                        {
-                          id: "source",
-                          label: t("chat.detailPanel.viewSource"),
-                          icon: <Icon name="codeXml" />,
-                        },
-                      ]}
-                      onSelect={() => source()()}
-                    />
-                  )}
+                <Show when={props.onViewSource || props.controls.fileAttachment}>
+                  <FileSessionMenu
+                    attachment={props.controls.fileAttachment}
+                    onViewSource={props.onViewSource}
+                  />
                 </Show>
               </div>
             )}
@@ -289,33 +276,41 @@ export function SidebarFileFallback(props: {
               download={props.file.download}
               class="btn btn--sm sidebar-file-view__action session-panel-rail__button"
             />
+            <Show when={props.controls.fileAttachment}>
+              <FileSessionMenu attachment={props.controls.fileAttachment} />
+            </Show>
           </div>
         </div>
       </div>
       <div class="sidebar-file-view__workspace-body">
-        <PanelEmptyState
-          presentation="desktop"
-          icon={<Icon name="fileText" />}
-          heading={t("chat.attachments.previewUnavailable")}
-          description={t("chat.detailPanel.downloadToView")}
-          action={
-            <FileDownloadButton
-              scopeKey={props.file.artifactId ?? props.file.path}
-              download={props.file.download}
-              class="btn btn--sm"
-              showLabel
-            />
-          }
-        />
+        <FilePluginPreview
+          renderer={props.controls.filePreviewRenderer}
+          name={props.name}
+          source={props.file}
+          active={props.controls.active}
+        >
+          <PanelEmptyState
+            presentation="desktop"
+            icon={<Icon name="fileText" />}
+            heading={t("chat.attachments.previewUnavailable")}
+            description={t("chat.detailPanel.downloadToView")}
+            action={
+              <FileDownloadButton
+                scopeKey={props.file.artifactId ?? props.file.path}
+                download={props.file.download}
+                class="btn btn--sm"
+                showLabel
+              />
+            }
+          />
+        </FilePluginPreview>
       </div>
     </section>
   );
 }
 
-/** Desktop presentation adapter; the file owner retains editing and mobile source behavior. */
 export function SidebarSvgFile(props: {
   content: FileSidebarContent;
-  /** The editor owner publishes this buffer even when it retains the file object. */
   source: string;
   controls: FileViewControls;
   onOpenImage?: (item: ImageLightboxItem) => void;

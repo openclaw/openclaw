@@ -17,6 +17,8 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
+import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
 import type {
   DoctorSessionSqliteMode,
   DoctorSessionSqliteTargetReport,
@@ -46,7 +48,6 @@ export function migrationManifest(report: DoctorSessionSqliteReport) {
 }
 
 export function archivedSource(report: DoctorSessionSqliteReport, sourcePath: string) {
-  // The source has moved, but its directory still resolves temporary-root aliases.
   const canonicalSource = path.join(
     canonicalTestPath(path.dirname(sourcePath)),
     path.basename(sourcePath),
@@ -63,12 +64,11 @@ export function expectPresent(...files: string[]) {
   expect(files.map((file) => fs.existsSync(file))).toEqual(files.map(() => true));
 }
 
-export function expectIssue(report: DoctorSessionSqliteReport, shape: Record<string, unknown>) {
+export const expectIssue = (report: DoctorSessionSqliteReport, shape: Record<string, unknown>) =>
   containsObjects(
     report.targets.flatMap((target) => target.issues),
     shape,
   );
-}
 
 export function messageEvent(
   id: string,
@@ -79,17 +79,14 @@ export function messageEvent(
   return { type: "message", id, parentId, message: { role, content } };
 }
 
-export function writePrivateFile(file: string, contents: string | Uint8Array) {
+export const writePrivateFile = (file: string, contents: string | Uint8Array) =>
   fs.writeFileSync(file, contents, { mode: 0o600 });
-}
 
-export function writeJson(file: string, value: unknown, space?: number) {
+export const writeJson = (file: string, value: unknown, space?: number) =>
   writePrivateFile(file, JSON.stringify(value, null, space));
-}
 
-export function jsonl(...events: unknown[]) {
-  return events.map((event) => JSON.stringify(event)).join("\n") + "\n";
-}
+export const jsonl = (...events: unknown[]) =>
+  events.map((event) => JSON.stringify(event)).join("\n") + "\n";
 
 export function sessionScope(store: TestStore, agentId = "main") {
   return {
@@ -101,8 +98,20 @@ export function sessionScope(store: TestStore, agentId = "main") {
   };
 }
 
-export function runStoreDoctor(store: TestStore, mode: DoctorSessionSqliteMode) {
-  return runDoctorSessionSqlite({ env: store.env, store: store.storePath, mode });
+export const runStoreDoctor = (store: TestStore, mode: DoctorSessionSqliteMode) =>
+  runDoctorSessionSqlite({ env: store.env, store: store.storePath, mode, integrityCheck: "quick" });
+
+export async function retireRecovery(
+  store: Pick<TestStore, "env">,
+  confirm: Parameters<typeof retireSessionSqliteRecovery>[0]["confirm"] = async () => true,
+  preview?: Awaited<ReturnType<typeof inspectSessionSqliteRecovery>>,
+) {
+  return retireSessionSqliteRecovery({
+    env: store.env,
+    preview: preview ?? (await inspectSessionSqliteRecovery({ cfg: {}, env: store.env })),
+    readConfig: async () => ({}),
+    confirm,
+  });
 }
 
 export async function seedRetainedSource(
@@ -112,7 +121,7 @@ export async function seedRetainedSource(
 ) {
   const fixture = await seedDeferredPluginSessionSource(state, layout, pluginId);
   const { cfg, scope, storePath } = fixture;
-  const options = { cfg, env: state.env, allAgents: true };
+  const options = { cfg, env: state.env, allAgents: true, integrityCheck: "quick" as const };
   const receiptParams = (target: DoctorSessionSqliteTargetReport) => ({
     cfg,
     env: state.env,

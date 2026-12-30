@@ -1,9 +1,11 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   runSubagentStateWorkerOperation,
   useSubagentControlFixture,
 } from "./subagent-control.test-support.js";
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { finalizeInboundContext } from "../../../auto-reply/reply/inbound-context.js";
 import { enqueueFollowupRun, getFollowupQueueDepth } from "../../../auto-reply/reply/queue.js";
@@ -20,12 +22,21 @@ import {
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { sessionMutationHandlers } from "../../../gateway/server-methods/sessions-mutations.js";
 import { registerInternalHook, unregisterInternalHook } from "../../../hooks/internal-hooks.js";
+import {
+  captureExecRequestOwners,
+  withExecRequestTurn,
+} from "../../../infra/exec-request-context.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { isPidAlive } from "../../../shared/pid-alive.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
+import { withEnvAsync } from "../../../test-utils/env.js";
+import { getSession, listRunningSessions } from "../../bash-process-registry.js";
+import { createExecTool } from "../../bash-tools.exec-run.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { killAllControlledSubagentRuns, killSessionSubagentRuns } from "./subagent-control-kill.js";
+import * as killSession from "./subagent-control-session.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -122,16 +133,29 @@ function registerChild(
   });
 }
 
-it.each([false, true])(
-  "reset preserves a replacement child and retires only suppressed terminal work (suppressed=%s)",
-  async (suppressed) => {
+it.each([
+  { suppressed: false, pendingWake: true, nested: false },
+  { suppressed: true, pendingWake: true, nested: false },
+  { suppressed: false, pendingWake: false, nested: false },
+  { suppressed: false, pendingWake: false, nested: true },
+])(
+  "reset preserves a replacement child (suppressed=$suppressed, pendingWake=$pendingWake, nested=$nested)",
+  async ({ suppressed, pendingWake, nested }) => {
     const storePath = await writeSession(parentKey, "reset-parent", "reset-parent-revision");
     const { read, patch } = sessions(storePath);
+    if (nested) {
+      await writeSession(childKey("active-parent"), "active-parent");
+      await registerChild("active-parent", read(childKey("active-parent")), {
+        controllerSessionKey: parentKey,
+      });
+      await pauseRun("active-parent");
+    }
     const key = childKey("replaced");
     await writeSession(key, "original-child", "original-revision");
     await registerChild("original-run", read(key), {
       childSessionKey: key,
       controllerSessionKey: undefined,
+      requesterSessionKey: nested ? childKey("active-parent") : parentKey,
       task: "old retained assignment",
       expectsCompletionMessage: false,
     });
@@ -143,7 +167,11 @@ it.each([false, true])(
         suppressSessionEffects: suppressed ? true : undefined,
       };
       entry.completion = { required: false, capturedAt: 1_000, resultText: "stopped" };
-      entry.requesterSettleWake = { status: "pending", attemptCount: 0 };
+      if (pendingWake) {
+        entry.requesterSettleWake = { status: "pending", attemptCount: 0 };
+      } else {
+        delete entry.requesterSettleWake;
+      }
     });
     await patch(key, { sessionId: "replacement-child", lifecycleRevision: "replacement-revision" });
     const replacement = read(key);
@@ -157,15 +185,15 @@ it.each([false, true])(
     const respond = vi.fn();
     try {
       await resetRpc(respond);
-      expectResetResponse(respond, suppressed);
+      expectResetResponse(respond, suppressed || !pendingWake);
       const parent = read(parentKey);
-      if (suppressed) {
+      if (suppressed || !pendingWake) {
         expect(parent?.lifecycleRevision).not.toBe("reset-parent-revision");
         expect(subagentRuns.get("original-run")).toMatchObject({
           execution: {
             outcome: { status: "error", error: "original session incarnation changed" },
           },
-          suppressCompletionDelivery: true,
+          ...(suppressed ? { suppressCompletionDelivery: true } : {}),
         });
         expect(subagentRuns.get("original-run")?.requesterSettleWake).toBeUndefined();
       } else {
@@ -208,6 +236,120 @@ const pauseRun = (id: string) =>
   updateRun(id, (entry) => {
     expect(markSubagentRunPausedAfterYield({ entry })).toBe(true);
   });
+
+it("resets overlapping terminal cycles in linear work without missing the live child", async () => {
+  const storePath = await writeSession(parentKey, "scale-parent", "before-reset");
+  const { read } = sessions(storePath);
+  const live = "scale-live";
+  await writeSession(childKey(live), live);
+  await registerChild(live, read(childKey(live)), { queued: true });
+  const history = 2048;
+  let visits = 0;
+  let measuring = false;
+  let slice: Promise<number> | undefined;
+  for (let i = 0; i < history; i++) {
+    const runId = "history-" + i;
+    subagentRuns.set(runId, {
+      runId,
+      childSessionKey: childKey(runId),
+      requesterSessionKey: parentKey,
+      controllerSessionKey: childKey("history-" + (i % 64 === 0 ? i + 63 : i - 1)),
+      requesterAgentId: "main",
+      requesterDisplayKey: parentKey,
+      task: runId,
+      cleanup: "keep",
+      createdAt: 1,
+      cleanupCompletedAt: 2,
+      execution: {
+        status: "terminal",
+        get endedAt() {
+          visits++;
+          if (measuring && !slice) {
+            const start = performance.now();
+            slice = new Promise((resolve) => {
+              setImmediate(() => resolve(performance.now() - start));
+            });
+          }
+          return 2;
+        },
+      },
+    });
+  }
+  visits = 0;
+  measuring = true;
+  const start = performance.now();
+  expect((await resetChat()).resetTriggered).toBe(true);
+  const elapsed = performance.now() - start;
+  const sliceMs = await slice;
+  expect(displayStatus(live)).toBe("killed");
+  expect(read(parentKey)?.lifecycleRevision).not.toBe("before-reset");
+  expect(subagentRuns.get("history-0")?.killIntent).toBeUndefined();
+  console.info({ visits, sliceMs, elapsed });
+  expect.soft(visits).toBeGreaterThanOrEqual(history);
+  expect.soft(visits).toBeLessThanOrEqual(history * 4);
+  expect(sliceMs).toBeLessThan(250);
+}, 120_000);
+
+it("does not abort a new turn on the same child key during /reset", async () => {
+  const storePath = await writeSession(parentKey, "rotating-parent");
+  const id = "rotation-child";
+  const key = childKey(id);
+  await writeSession(key, "old-session", "old-revision");
+  await registerChild(id, sessions(storePath).read(key), { expectsCompletionMessage: false });
+  await updateRun(id, (row) => {
+    row.execution = { status: "terminal", endedAt: Date.now(), outcome: { status: "ok" } };
+  });
+  const identity = { runId: id, sessionKey: key, sessionId: "old-session", agentId: "main" };
+  const replacement = { ...identity, sessionId: "new-session" };
+  const finish = createDeferredCore();
+  let newer: Promise<void> | undefined;
+  let newSignal: AbortSignal | undefined;
+  const prepare = killSession.prepareSubagentKillSession;
+  using _ = vi
+    .spyOn(killSession, "prepareSubagentKillSession")
+    .mockImplementationOnce(async (...args) => {
+      newer = withExecRequestTurn({ identity: replacement }, async () => {
+        newSignal = captureExecRequestOwners(replacement)?.[0]?.signal;
+        await finish.promise;
+      });
+      return prepare(...args);
+    });
+  try {
+    await withExecRequestTurn({ identity }, async () => {
+      const oldSignal = captureExecRequestOwners(identity)?.[0]?.signal;
+      expect((await resetChat()).resetTriggered).toBe(true);
+      expect(oldSignal?.aborted).toBe(true);
+      expect(newSignal?.aborted).toBe(false);
+    });
+  } finally {
+    finish.resolve();
+    await newer;
+  }
+});
+
+it("RPC reset cancels live descendants beneath a completed child", async () => {
+  const storePath = await writeSession(parentKey, "parent", "before-reset");
+  const { read } = sessions(storePath);
+  for (const id of ["completed-parent", "live-descendant"]) {
+    await writeSession(childKey(id), id);
+    await registerChild(id, read(childKey(id)), {
+      controllerSessionKey: id === "completed-parent" ? parentKey : childKey("completed-parent"),
+      requesterSessionKey: id === "completed-parent" ? parentKey : childKey("completed-parent"),
+      expectsCompletionMessage: false,
+    });
+  }
+  await updateRun("completed-parent", (entry) => {
+    entry.execution = { status: "terminal", endedAt: 1_000, outcome: { status: "ok" } };
+    delete entry.requesterSettleWake;
+  });
+  await pauseRun("live-descendant");
+  const respond = vi.fn();
+  await resetRpc(respond);
+  expectResetResponse(respond, true);
+  expect(read(parentKey)?.lifecycleRevision).not.toBe("before-reset");
+  expect(displayStatus("live-descendant")).toBe("killed");
+  expect(subagentRuns.get("completed-parent")?.execution.outcome).toEqual({ status: "ok" });
+});
 
 it.each(
   (["chat", "rpc"] as const).flatMap((boundary) =>
@@ -301,8 +443,6 @@ it.each(
   },
 );
 
-// src/auto-reply/reply/session.test.ts owns parent identity rebind in
-// "reacquires a changed identity before an explicit reset".
 it.each(["chat", "rpc"] as const)(
   "%s reset drains parent then child admissions before committing the boundary",
   async (boundary) => {
@@ -340,8 +480,6 @@ it.each(["chat", "rpc"] as const)(
       parentAdmission.release();
       await childInterrupted.promise;
       expect(read(parentKey)?.lifecycleRevision).toBe("before-reset");
-      // A child finalizer writes through the same store lane before releasing.
-      // Running cleanup inside that lane would deadlock this real write.
       await patch(childKey("draining"), { displayName: "finalized before reset" });
       childAdmission.release();
       await reset;
@@ -442,8 +580,79 @@ it.each(["sessionId", "lifecycleRevision"] as const)(
       expect(read(parentKey)?.[field]).toBe("replacement");
       expect(getFollowupQueueDepth(parentKey)).toBe(1);
     } finally {
-      clearSessionQueues([parentKey]);
+      clearSessionQueues([parentKey], "reset");
       unregisterInternalHook("command:reset", replaceParent);
     }
   },
+);
+
+it.each(["chat", "rpc"] as const)(
+  "%s reset stops the session's background service and a survivor before committing",
+  async (boundary) => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const storePath = await writeSession(parentKey, "parent", "before-reset");
+    const { read } = sessions(storePath);
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "reset-exec-"));
+    const sleeper = `${JSON.stringify(process.execPath)} -e 'setTimeout(() => {}, 60000)'`;
+    const pids: number[] = [];
+    try {
+      await withEnvAsync(
+        {
+          OPENCLAW_SERVICE_MARKER: "reset-exec-test",
+          OPENCLAW_EXEC_SHELL_SNAPSHOT: "0",
+          SHELL: "/bin/sh",
+        },
+        async () => {
+          const exec = createExecTool({
+            host: "gateway",
+            mode: "full",
+            ask: "off",
+            allowBackground: true,
+            notifyOnExit: false,
+            scopeKey: parentKey,
+            cwd,
+          });
+          const service = await exec.execute("service", {
+            command: `echo PID=$$; exec ${sleeper}`,
+            background: true,
+          });
+          const { sessionId } = service.details as { sessionId: string };
+          for (
+            let attempt = 0;
+            attempt < 100 && !/PID=\d+/.test(getSession(sessionId)?.aggregated ?? "");
+            attempt += 1
+          ) {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 50);
+            });
+          }
+          pids.push(Number(/PID=(\d+)/.exec(getSession(sessionId)!.aggregated)![1]));
+          const left = await exec.execute("left", {
+            command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+          });
+          pids.push(
+            Number(/PID=(\d+)/.exec((left.details as { aggregated: string }).aggregated)![1]),
+          );
+        },
+      );
+      expect(pids.every(isPidAlive)).toBe(true);
+      const respond = vi.fn();
+      await (boundary === "chat" ? resetChat() : resetRpc(respond));
+      if (boundary === "rpc") {
+        expectResetResponse(respond, true);
+      }
+      expect(read(parentKey)?.lifecycleRevision).not.toBe("before-reset");
+      expect(pids.filter(isPidAlive)).toEqual([]);
+      expect(listRunningSessions().filter((session) => session.scopeKey === parentKey)).toEqual([]);
+    } finally {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    }
+  },
+  60_000,
 );

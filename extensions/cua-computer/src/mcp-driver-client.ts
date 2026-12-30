@@ -176,7 +176,6 @@ function createClient(binaryPath: string, socketPath: string, env: NodeJS.Proces
       delete proxyEnvironment[key];
     }
   }
-  // The normal Windows/Linux SDK route never loads the MCP runtime graph.
   return import("openclaw/plugin-sdk/agent-harness-runtime")
     .then(({ mcpStdioRuntime }) => mcpStdioRuntime.load())
     .then(({ createMcpStdioClient }) =>
@@ -343,12 +342,7 @@ class McpCuaDriverSession implements CuaDriverSession {
       return;
     }
     this.disposed = true;
-    let failure: unknown;
-    try {
-      await this.startPromise;
-    } catch (error) {
-      failure = error;
-    }
+    let failure: unknown = await this.startPromise?.catch((error: unknown) => error);
     try {
       const client = await this.client;
       if (client.isAvailable() && this.started) {
@@ -401,22 +395,17 @@ class McpCuaDriverSession implements CuaDriverSession {
     if (this.disposed) {
       throw driverUnavailable("cua-computer is stopping");
     }
-    if (!this.startPromise) {
-      const start = this.tool("start_session", {}, signal).then((result) => {
+    this.startPromise ??= this.tool("start_session", {}, signal)
+      .then((result) => {
         if (result.isError) {
           throw driverProtocolError(result.text || "CUA MCP start_session failed");
         }
         this.started = true;
-      });
-      this.startPromise = start;
-      try {
-        await start;
-      } catch (error) {
+      })
+      .catch((error: unknown) => {
         this.startPromise = undefined;
         throw error;
-      }
-      return;
-    }
+      });
     await this.startPromise;
   }
 }

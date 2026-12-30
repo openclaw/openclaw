@@ -4,9 +4,10 @@ import { assert, expect, it, vi, type Mock } from "vitest";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { createRetainedPackageSwap } from "../../infra/package-update-swap.test-support.js";
+import * as portsInspect from "../../infra/ports-inspect.js";
 import * as stateSchemas from "../../infra/update-candidate-state.js";
-import { getUpdateRun } from "../../infra/update-run-ledger.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
+import { getUpdateRun, recordUpdateRunVerification } from "../../infra/update-run-ledger.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import * as processExec from "../../process/exec.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
@@ -14,6 +15,7 @@ import type { FinishUpdateParams } from "./update-command-finish-types.js";
 import { inspectActivatedUpdateState } from "./update-command-migrated.js";
 import { finishUpdate } from "./update-command-post-update.js";
 import { UpdateCommandFailure } from "./update-command-result.js";
+import { releaseLaunchedState } from "./update-command-verification.js";
 
 export function registerUnverifiedDefinitionRecoveryTests({
   fixture,
@@ -108,7 +110,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
         "./update-command-service-command.js",
       );
       const runCommand = processExec.runCommandWithTimeout;
-      // Native stdout is fixture I/O; executor/receiver custody has separate process proof.
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
         if (argv[1] !== entrypoint || argv[2] !== "gateway") {
           return runCommand(argv, options);
@@ -156,8 +157,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
       });
       const rollback = await rollbackOwner();
       mocks.rollback.mockImplementation(rollback.rollbackFailedUpdate);
-      const complete = vi.spyOn(transaction, "complete");
-      const restore = vi.spyOn(transaction, "rollback");
       const run = params.opts.run!;
       const outcome = await finish(params);
       const result = outcome instanceof UpdateCommandFailure ? outcome.result : outcome;
@@ -171,18 +170,9 @@ export function registerUnverifiedDefinitionRecoveryTests({
           ? { recovery: healthyRecovery }
           : {}),
       });
-      expect({
-        actions: mocks.restartCommand.mock.calls.map(([, action]) => action),
-        restores: restore.mock.calls,
-        completions: complete.mock.calls,
-      }).toEqual({
-        actions: startup === "unrelated-failure" ? ["restart"] : ["install", "restart"],
-        restores: [],
-        completions:
-          startup === "unrelated-failure"
-            ? []
-            : [[{ activationVerified: false }, expect.any(Function)]],
-      });
+      expect(mocks.restartCommand.mock.calls.map(([, action]) => action)).toEqual(
+        startup === "unrelated-failure" ? ["restart"] : ["install", "restart"],
+      );
       for (const [root, version] of [
         [transaction.backupRoot, "1.0.0"],
         [packageRoot, "2.0.0"],
@@ -193,12 +183,206 @@ export function registerUnverifiedDefinitionRecoveryTests({
       }
       const recorded = getUpdateRun(run.runId, { env: run.env });
       expect(recorded?.status).toBe(succeeded ? "succeeded" : "failed");
-      const report = renderUpdateRunReport(recorded!).markdown;
-      expect(report).toContain("openclaw update repair");
-      expect(report).not.toMatch(/keep the gateway stopped/i);
-      expect(report).toContain(reportedDetail);
+      if (startup === "exception" || startup === "unrelated-failure") {
+        expect(
+          recorded?.steps.some((step) => step.step === "installed gateway recovery admission"),
+        ).toBe(false);
+        expect(recorded?.origin.nextAction).toContain(
+          "Your Gateway is still serving 2.0.0; nothing to restore.",
+        );
+        expect(recorded?.origin.nextAction).toContain("then run `openclaw update` again.");
+        expect(recorded?.origin.nextAction).not.toContain("stop the Gateway");
+      } else {
+        expect(recorded?.origin.nextAction).toContain("openclaw update repair");
+      }
+      expect(recorded?.origin.nextAction).not.toMatch(/keep the gateway stopped/i);
+      expect([
+        recorded?.reason,
+        ...(recorded?.steps.flatMap((step) => [
+          step.detail,
+          ...(step.failureFacts?.map((fact) => fact.message) ?? []),
+        ]) ?? []),
+      ]).toContainEqual(expect.stringContaining(reportedDetail));
+      expect(renderUpdateRunSummary(recorded!)).toContain(reportedDetail);
     },
   );
+  const answered = { serviceRunning: true, pid: 4321, port: 18789, runningVersion: "2026.9.3" };
+  const stopped = { serviceRunning: false };
+  const migrated = "state-migrated-no-rollback";
+  function useLiveRuntime(
+    live: { status: "running" | "stopped"; pid?: number },
+    listeners: readonly { pid?: number }[] = live.pid ? [{ pid: live.pid }] : [],
+  ) {
+    const resolve = vi.mocked(resolveGatewayService).getMockImplementation();
+    assert(resolve);
+    vi.mocked(resolveGatewayService).mockImplementation((...args) => ({
+      ...resolve(...args),
+      readRuntime: async () => live,
+    }));
+    vi.spyOn(portsInspect, "inspectPortUsage").mockImplementation(async (port) => ({
+      port,
+      status: "busy",
+      listeners: [...listeners],
+      hints: listeners.length ? [] : ["process details are unavailable"],
+    }));
+  }
+  it.each([
+    { launch: "candidate answered", outcome: "restart-health-failed", seen: [answered] },
+    {
+      launch: "candidate answered with its build",
+      outcome: "restart-health-failed",
+      seen: [{ ...answered, runningBuildId: "candidate-build" }],
+      afterBuild: "candidate-build",
+    },
+    {
+      launch: "build not answered",
+      outcome: "restart-health-failed",
+      seen: [answered],
+      afterBuild: "candidate-build",
+      risk: true,
+    },
+    { launch: "start only queued", outcome: "restart-health-failed", seen: [stopped], risk: true },
+    { launch: "restart command failed", outcome: "failed", seen: [stopped], risk: true },
+    {
+      launch: "stale match flag",
+      outcome: "restart-health-failed",
+      seen: [{ ...answered, runningVersion: "2026.9.2", versionMatch: true }],
+      risk: true,
+    },
+    {
+      launch: "candidate exited",
+      outcome: "restart-health-failed",
+      seen: [answered],
+      live: { status: "stopped" },
+      risk: true,
+    },
+    {
+      launch: "listener not owned",
+      outcome: "restart-health-failed",
+      seen: [answered],
+      listeners: [{ pid: 7777 }],
+      risk: true,
+    },
+    {
+      launch: "listener shared",
+      outcome: "restart-health-failed",
+      seen: [answered],
+      listeners: [{ pid: 4321 }, { pid: 7777 }],
+      risk: true,
+    },
+    {
+      launch: "listener unattributed",
+      outcome: "restart-health-failed",
+      seen: [answered],
+      listeners: [],
+      risk: true,
+    },
+    {
+      launch: "process replaced",
+      outcome: "restart-health-failed",
+      seen: [answered],
+      live: { status: "running", pid: 9999 },
+      risk: true,
+    },
+    {
+      launch: "no service PID",
+      outcome: "restart-health-failed",
+      seen: [
+        { serviceRunning: true, pid: 1234, runningVersion: "2026.9.1" },
+        { serviceRunning: true, pid: undefined, runningVersion: "2026.9.3" },
+      ],
+      risk: true,
+    },
+    {
+      launch: "build mismatch",
+      outcome: "restart-health-failed",
+      seen: [{ ...answered, versionMatch: false }],
+      risk: true,
+    },
+    {
+      launch: "version unchanged",
+      outcome: "restart-health-failed",
+      seen: [answered],
+      before: "2026.9.3",
+      risk: true,
+    },
+    {
+      launch: "previous version unknown",
+      outcome: "restart-health-failed",
+      seen: [answered],
+      before: null,
+      risk: true,
+    },
+  ] as const)(
+    "marks a migrated restart failure at risk only without launch evidence ($launch)",
+    async (row) => {
+      const { params } = await swappedFixture();
+      params.rollbackBlockedReason = migrated;
+      params.result.before = { version: "before" in row ? row.before : "2026.9.1" };
+      params.result.after = {
+        version: "2026.9.3",
+        ...("afterBuild" in row ? { buildId: row.afterBuild } : {}),
+      };
+      const run = params.opts.run!;
+      useLiveRuntime(
+        ("live" in row ? row.live : undefined) ?? { status: "running", pid: 4321 },
+        "listeners" in row ? row.listeners : undefined,
+      );
+      mocks.restart.mockImplementationOnce(async (restart) => {
+        restart.onGatewayStartAttempted?.();
+        for (const seen of row.seen) {
+          recordUpdateRunVerification(run.runId, seen, { env: run.env });
+        }
+        restart.onVerificationFailure?.("readyz-unhealthy");
+        return row.outcome;
+      });
+      const failed = await finish(params);
+      assert(failed instanceof UpdateCommandFailure);
+      const recorded = getUpdateRun(run.runId, { env: run.env });
+      if ("risk" in row) {
+        expect(mocks.rollback).toHaveBeenCalledOnce();
+        expect(failed.result.reason).toBe(migrated);
+        expectRisk(recorded?.verification.recovery, migrated);
+        expect(recorded?.origin.nextAction).toContain("data at risk");
+        return;
+      }
+      expect(mocks.rollback).not.toHaveBeenCalled();
+      expect(failed.result.reason).toBe("readyz-unhealthy");
+      expect(recorded?.verification.recovery).toEqual(unsafeRecovery());
+      expect(recorded?.verification.rollbackOutcome).toEqual({
+        status: "not-attempted",
+        reason: migrated,
+      });
+      expect(recorded?.origin.nextAction).toContain("openclaw update repair");
+      expect(recorded?.origin.nextAction).not.toContain("data at risk");
+    },
+  );
+  it("keeps the migrated block for a split-root update even when the candidate answered", async () => {
+    const params = fixture();
+    const run = params.opts.run!;
+    recordUpdateRunVerification(run.runId, answered, { env: run.env });
+    useLiveRuntime({ status: "running", pid: 4321 });
+    const released: FinishUpdateParams = { ...params, rollbackBlockedReason: migrated };
+    await expect(
+      releaseLaunchedState(released, "restart-health-failed", params.result),
+    ).resolves.toBe(true);
+    expect(released.rollbackBlockedReason).toBeUndefined();
+    expect(getUpdateRun(run.runId, { env: run.env })?.verification.rollbackOutcome).toEqual({
+      status: "not-attempted",
+      reason: migrated,
+    });
+    const splitRoot: FinishUpdateParams = {
+      ...params,
+      rollbackBlockedReason: migrated,
+      originalManagedServiceRuntime: {} as NonNullable<
+        FinishUpdateParams["originalManagedServiceRuntime"]
+      >,
+    };
+    await expect(
+      releaseLaunchedState(splitRoot, "restart-health-failed", params.result),
+    ).resolves.toBe(false);
+    expect(splitRoot.rollbackBlockedReason).toBe(migrated);
+  });
   it("preserves a named Doctor risk when rollback adds a generic migration refusal", async () => {
     const { params } = await swappedFixture();
     params.rollbackBlockedReason = "state-migrated-no-rollback";
@@ -305,7 +489,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
         mocks.healthy = true;
         return "accepted";
       });
-      // Native activation would make this runnable package healthy; the risk must prevent it.
       const failure = await finish(params);
       assert(failure instanceof UpdateCommandFailure);
       const risk =

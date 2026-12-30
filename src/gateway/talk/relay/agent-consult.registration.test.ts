@@ -1,11 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { copyFileSync, existsSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+  createTestCheckpoint,
+  createEnteredGate,
+} from "../../../agents/entered-gate.test-support.js";
+import * as workspace from "../../../agents/workspace.js";
 import * as operationAdmission from "../../../infra/sqlite-worker-operation-admission.js";
 import { trackSessionControllerSourceWork } from "../../../sessions/session-controller.mailbox.js";
 import {
@@ -13,7 +15,9 @@ import {
   registerRpcSource,
   requestRpcSourceCancellation,
   retireRpcSource,
+  updateRpcSourceSessionId,
 } from "../../../sessions/session-controller.rpc-sources.js";
+import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../../../state/openclaw-agent-write-admission.js";
@@ -21,18 +25,20 @@ import {
   captureClientVoiceSessionSettlement,
   prepareClientVoiceSessionClose,
 } from "../../../talk/client-voice-session-lifecycle.js";
+import type { ClientVoiceSessionWriter } from "../../../talk/client-voice-session-source.js";
 import { readVoiceSessionRecord } from "../../../talk/client-voice-session-store.js";
-import {
-  ensureClientVoiceAgentSessionEntry,
-  type ClientVoiceSessionWriter,
-} from "../../../talk/client-voice-session-write.js";
+import { ensureClientVoiceAgentSessionEntry } from "../../../talk/client-voice-session-write.js";
 import * as voiceSessions from "../../../talk/client-voice-session.js";
 import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
+import type { RealtimeVoiceBridgeCreateRequest } from "../../../talk/provider-contexts.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "../../test-helpers.rpc-source.js";
+import type { GatewayControlOwner } from "../client-agent-consult.types.js";
+import * as toolAuthority from "../client-tool-authority.js";
 import { useRelayFixtures } from "./fixture.test-support.js";
+import { createIdleRelayProvider, makeRelayTransport } from "./index.test-support.js";
 import {
   cancelTalkRealtimeRelayProviderToolCall,
   closeRelaySession,
@@ -94,6 +100,70 @@ const createRegistrationFixture = async () => {
   const chat = await createControllerSource(relay, target.runId, "registration-session");
   return { relay, target, chat };
 };
+
+it.for([
+  { phase: "workspace", owned: true },
+  { phase: "tool context", owned: true },
+  { phase: "tool context", owned: false },
+] as const)(
+  "settles native relay startup failure ($phase, owned=$owned)",
+  async ({ phase, owned }, { signal }) => {
+    let providerScope: ReturnType<typeof AsyncLocalStorage.snapshot> | undefined;
+    const createBridge = vi.fn((_request: RealtimeVoiceBridgeCreateRequest) => {
+      providerScope = AsyncLocalStorage.snapshot();
+      return makeRelayTransport();
+    });
+    const { relay } = await createRelay({
+      controlSource: "delegation",
+      provider: createIdleRelayProvider(createBridge),
+    });
+    const runner: GatewayControlOwner["runAgentConsult"] | undefined =
+      createBridge.mock.calls[0]?.[0].runAgentConsult;
+    if (!runner?.adoptCompletionClaims || !runner.claimFailureAppend || !providerScope) {
+      throw new Error("Expected the provider's lifecycle-bound relay consult");
+    }
+    if (owned) {
+      runner.adoptCompletionClaims();
+    }
+    const rpcBefore = [...rpcSourceTesting.entries()].map(([runId]) => runId);
+    let admittedRunIds: string[] = [];
+    const failure = new Error(`Synthetic relay ${phase} failure`);
+    const failPreparation = () => {
+      admittedRunIds = [...relay.activeAgentRuns.keys()];
+      throw failure;
+    };
+    const preparation =
+      phase === "workspace"
+        ? vi
+            .spyOn(workspace, "ensureAgentWorkspace")
+            .mockImplementationOnce(async () => failPreparation())
+        : vi
+            .spyOn(toolAuthority, "prepareTalkClientToolContext")
+            .mockImplementationOnce(failPreparation);
+    onTestFinished(() => {
+      preparation.mockRestore();
+      runner.claimFailureAppend?.();
+    });
+
+    await expect(
+      withinTest(
+        providerScope(() => runner({ prompt: "Prepare the delegated task" })),
+        signal,
+      ),
+    ).rejects.toBe(failure);
+    expect(preparation).toHaveBeenCalledOnce();
+    if (phase === "tool context") {
+      expect(admittedRunIds).toHaveLength(1);
+    }
+    const claims = owned ? [runner.claimFailureAppend(), runner.claimFailureAppend()] : [];
+    expectRegistrations(relay, 0, 0);
+    expect([...rpcSourceTesting.entries()].map(([runId]) => runId)).toEqual(rpcBefore);
+    for (const runId of admittedRunIds) {
+      expect(resolveBinding(runId)).toBeUndefined();
+    }
+    expect(claims).toEqual(owned ? [true, false] : []);
+  },
+);
 
 it.for(["release", "failure"] as const)(
   "preserves a newer registration with identical IDs after old %s",
@@ -164,23 +234,17 @@ it.for(["none", "live", "detached"] as const)(
   async (successor, { signal }) => {
     const { relay, target, chat } = await createRegistrationFixture();
     const callId = adoptRelayProviderToolCallId(relay, "publication-call")!;
-    const held = createDeferred();
-    const resume = createDeferred();
+    const heldGate = createEnteredGate();
     let activeChat = chat;
     let current: Awaited<ReturnType<typeof registerRun>> | undefined;
     const register = voiceSessions.registerClientVoiceConsultRun;
     const registering = vi
       .spyOn(voiceSessions, "registerClientVoiceConsultRun")
-      .mockImplementationOnce(
-        afterResult(register, async () => {
-          held.resolve();
-          await resume.promise;
-        }),
-      );
+      .mockImplementationOnce(afterResult(register, heldGate.wait));
     const pending = registerRun({ ...target, callId });
     const settled = pending.catch((error: unknown) => error);
     try {
-      await withinTest(held.promise, signal);
+      await withinTest(heldGate.entered, signal);
       await expect(
         registerRun({
           ...target,
@@ -202,7 +266,7 @@ it.for(["none", "live", "detached"] as const)(
         }
       }
       const binding = resolveBinding(target.runId);
-      resume.resolve();
+      heldGate.release();
       expect(await settled).toMatchObject({
         message: "Realtime relay run registration changed while waiting",
       });
@@ -218,7 +282,7 @@ it.for(["none", "live", "detached"] as const)(
         }
       }
     } finally {
-      resume.resolve();
+      heldGate.release();
       await settled;
       current?.release();
       await activeChat.cleanup();
@@ -227,42 +291,36 @@ it.for(["none", "live", "detached"] as const)(
   },
 );
 
-it.each(["call-1", "call-2"])("retains a shared run when %s clears first", async (first) => {
-  const { relay, target, chat } = await createRegistrationFixture();
-  const second = first === "call-1" ? "call-2" : "call-1";
-  try {
-    for (const callId of ["call-1", "call-2"]) {
-      adoptRelayProviderToolCallId(relay, callId);
-      await registerRun({ ...target, callId });
-    }
-    clearRelayAgentToolCall(relay, first);
-    expect(relay.activeAgentRuns.size).toBe(1);
-    expect(relay.activeAgentToolCalls.has(second)).toBe(true);
-    expect(resolveBinding(target.runId)).toBeDefined();
-    cancelTalkRealtimeRelayProviderToolCall(relay, second);
-    expect(chat.source.input.abortSignal.aborted).toBe(true);
-    expect(relay.activeAgentRuns.size).toBe(0);
-  } finally {
-    await chat.cleanup();
-  }
-});
-
-it.each(["standalone", "call"])(
-  "retains shared voice ownership when the %s registration releases first",
+it.each(["calls", "standalone", "call"] as const)(
+  "retains shared voice ownership when %s releases first",
   async (first) => {
     const { relay, target, chat } = await createRegistrationFixture();
-    const standalone = await registerRun(target);
-    const call = await registerRun({ ...target, callId: "shared-call" });
+    const firstCall =
+      first === "calls" ? adoptRelayProviderToolCallId(relay, "call-1")! : undefined;
+    const firstRegistration = await registerRun({ ...target, callId: firstCall });
+    const secondCall =
+      first === "calls" ? adoptRelayProviderToolCallId(relay, "call-2")! : "shared-call";
+    const secondRegistration = await registerRun({ ...target, callId: secondCall });
     try {
-      (first === "standalone" ? standalone : call).release();
+      if (first === "calls") {
+        clearRelayAgentToolCall(relay, firstCall!);
+      } else {
+        (first === "standalone" ? firstRegistration : secondRegistration).release();
+      }
       expect(relay.activeAgentRuns.size).toBe(1);
       expect(resolveBinding(target.runId)).toBeDefined();
-      (first === "standalone" ? call : standalone).release();
+      if (first === "calls") {
+        expect(relay.activeAgentToolCalls.has(secondCall)).toBe(true);
+        cancelTalkRealtimeRelayProviderToolCall(relay, secondCall);
+        expect(chat.source.input.abortSignal.aborted).toBe(true);
+      } else {
+        (first === "standalone" ? secondRegistration : firstRegistration).release();
+        expect(resolveBinding(target.runId)).toBeUndefined();
+      }
       expect(relay.activeAgentRuns.size).toBe(0);
-      expect(resolveBinding(target.runId)).toBeUndefined();
     } finally {
-      standalone.release();
-      call.release();
+      firstRegistration.release();
+      secondRegistration.release();
       await chat.cleanup();
     }
   },
@@ -274,24 +332,20 @@ it.for(["creation", "registration", "failure", "aborted", "cleanup"] as const)(
     const { relay, target, chat } = await createRegistrationFixture();
     const callId = adoptRelayProviderToolCallId(relay, "controller-call")!;
     const published = ["registration", "aborted", "cleanup"].includes(phase);
-    const held = createDeferred();
-    const resume = createDeferred();
-    const waitForReplacement = async () => {
-      held.resolve();
-      await resume.promise;
-    };
+    const heldGate = createEnteredGate();
+
     const create = voiceSessions.createOrResumeClientVoiceSession;
     const creating =
       phase === "creation"
         ? vi
             .spyOn(voiceSessions, "createOrResumeClientVoiceSession")
-            .mockImplementationOnce(afterResult(create, waitForReplacement))
+            .mockImplementationOnce(afterResult(create, heldGate.wait))
         : undefined;
     const register = voiceSessions.registerClientVoiceConsultRun;
     const registering = published
       ? vi
           .spyOn(voiceSessions, "registerClientVoiceConsultRun")
-          .mockImplementationOnce(afterResult(register, waitForReplacement))
+          .mockImplementationOnce(afterResult(register, heldGate.wait))
       : undefined;
     const pending = registerRun({
       ...target,
@@ -299,7 +353,7 @@ it.for(["creation", "registration", "failure", "aborted", "cleanup"] as const)(
       registerVoice:
         phase === "failure"
           ? async () => {
-              await waitForReplacement();
+              await heldGate.wait();
               throw new Error("registration refused");
             }
           : undefined,
@@ -309,11 +363,11 @@ it.for(["creation", "registration", "failure", "aborted", "cleanup"] as const)(
     const terminalWrite = createDeferred();
     let terminalCleanup: Promise<void> | undefined;
     try {
-      await withinTest(held.promise, signal);
+      await withinTest(heldGate.entered, signal);
       if (phase === "aborted" || phase === "cleanup") {
         const entry = chat.source;
         if (phase === "aborted") {
-          requestRpcSourceCancellation(chat.source);
+          requestRpcSourceCancellation(chat.source, undefined);
         } else {
           entry.adapter.projectSessionTerminalPending = true;
           trackSessionControllerSourceWork(entry.input, terminalWrite.promise);
@@ -324,7 +378,7 @@ it.for(["creation", "registration", "failure", "aborted", "cleanup"] as const)(
         await chat.cleanup();
         replacement = await createControllerSource(relay, target.runId, "replacement-chat");
       }
-      resume.resolve();
+      heldGate.release();
       const result = await settled;
       cancelTalkRealtimeRelayProviderToolCall(relay, "controller-call");
       if (replacement) {
@@ -348,7 +402,7 @@ it.for(["creation", "registration", "failure", "aborted", "cleanup"] as const)(
         expect(replacement.source.input.abortSignal.aborted).toBe(true);
       }
     } finally {
-      resume.resolve();
+      heldGate.release();
       await settled;
       await replacement?.cleanup();
       chat.source.adapter.projectSessionTerminalPending = false;
@@ -507,13 +561,9 @@ it.each([false, true])(
       env.restore();
       const persistence = prepareClientVoiceSessionClose();
       const acceptedClose = captureClientVoiceSessionSettlement();
-      const entered = createDeferred();
-      const resume = createDeferred();
-      const blocker = runOpenClawAgentWriteAdmission({ agentId: binding.agentId }, async () => {
-        entered.resolve();
-        await resume.promise;
-      });
-      await entered.promise;
+      const gate = createEnteredGate();
+      const blocker = runOpenClawAgentWriteAdmission({ agentId: binding.agentId }, gate.wait);
+      await gate.entered;
       const creating = coalesced ? ensureRelayVoiceSession(relay) : undefined;
       let release: (() => void) | undefined;
       const registered = registerRun({
@@ -531,7 +581,7 @@ it.each([false, true])(
       try {
         setTestEnvValue("OPENCLAW_STATE_DIR", successor);
         persistence.beginClose();
-        resume.resolve();
+        gate.release();
         expect(await registered).toBeUndefined();
         await creating;
         expect(
@@ -558,7 +608,7 @@ it.each([false, true])(
           status: "open",
         });
       } finally {
-        resume.resolve();
+        gate.release();
         await blocker;
         await registered;
         release?.();
@@ -582,19 +632,17 @@ it.for(["current", "caller", "relay", "controller"] as const)(
         ? await createControllerSource(relay, "run-1", "queued-chat")
         : undefined;
     let replacement: typeof chat;
-    const queued = createDeferred();
-    const entered = createDeferred();
-    const releaseQueue = createDeferred();
+    const queued = createTestCheckpoint();
+    const queueGate = createEnteredGate();
     let callerCurrent = true;
     let blocker: Promise<void> | undefined;
     let release: (() => void) | undefined;
     const registerVoice = vi.fn<NonNullable<Parameters<typeof registerRun>[0]["registerVoice"]>>(
       async (assertCurrent, physicalSource, onRegistered) => {
         blocker = runOpenClawAgentWriteAdmission({ agentId: "main" }, async () => {
-          entered.resolve();
-          await releaseQueue.promise;
+          await queueGate.hold();
         });
-        await entered.promise;
+        await queueGate.entered;
         const pending = voiceSessions.registerClientVoiceConsultRun({
           agentId: "main",
           sessionKey,
@@ -629,14 +677,7 @@ it.for(["current", "caller", "relay", "controller"] as const)(
       (error: unknown) => error,
     );
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          queued.promise,
-          settled,
-          "Relay completed before registration queued",
-        ),
-        signal,
-      );
+      await queued.waitBefore(settled, "Relay completed before registration queued", signal);
       if (revoked === "caller") {
         callerCurrent = false;
       } else if (revoked === "relay") {
@@ -645,7 +686,7 @@ it.for(["current", "caller", "relay", "controller"] as const)(
         await chat?.cleanup();
         replacement = await createControllerSource(relay, "run-1", "replacement-chat");
       }
-      releaseQueue.resolve();
+      queueGate.release();
       const error = await settled;
       await blocker;
       expect(registerVoice).toHaveBeenCalledOnce();
@@ -673,7 +714,7 @@ it.for(["current", "caller", "relay", "controller"] as const)(
         expect(replacement.source.input.abortSignal.aborted).toBe(false);
       }
     } finally {
-      releaseQueue.resolve();
+      queueGate.release();
       await settled;
       await blocker;
       release?.();
@@ -682,3 +723,22 @@ it.for(["current", "caller", "relay", "controller"] as const)(
     }
   },
 );
+
+it("keeps the real relay registration current only for its retained committed successor", async () => {
+  const { target, chat } = await createRegistrationFixture();
+  const registration = await registerRun(target);
+  try {
+    expect(registration.isCurrent()).toBe(true);
+    updateRpcSourceSessionId(chat.source, "committed-successor");
+    expect(registration.isCurrent("completion")).toBe(false);
+    registration.onSessionIdChanged?.("committed-successor");
+    expect(registration.isCurrent("completion")).toBe(true);
+    expect(() => registration.onSessionIdChanged?.("uncommitted-session")).toThrow();
+    expect(registration.isCurrent("completion")).toBe(true);
+    requestRpcSourceCancellation(chat.source, undefined);
+    expect(registration.isCurrent("completion")).toBe(false);
+  } finally {
+    registration.release();
+    await chat.cleanup();
+  }
+});

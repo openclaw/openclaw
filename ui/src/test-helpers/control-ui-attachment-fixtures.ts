@@ -1,4 +1,3 @@
-// Serialized into the mock Gateway's page realm; keep this builder free of module captures.
 export function createControlUiAttachmentFacts(attachments: unknown) {
   if (!Array.isArray(attachments)) {
     return [];
@@ -22,4 +21,12 @@ export function createControlUiAttachmentFacts(attachments: unknown) {
         ? Object.assign(fact, { origin: attachment.origin })
         : fact;
     });
+}
+
+export function mediaTicketPayload(mediaTicket: string, ttlMs = 5 * 60 * 1000) {
+  return {
+    available: true,
+    mediaTicket,
+    mediaTicketExpiresAt: new Date(Date.now() + ttlMs).toISOString(),
+  };
 }

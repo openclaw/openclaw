@@ -40,7 +40,12 @@ export function parseUserGitHubConnection(raw: string): UserGitHubConnection {
   if (!result.success) {
     throw new PersonalGitHubStateError();
   }
-  const record = result.data;
+  return registerUserGitHubConnectionSecrets(result.data);
+}
+
+export function registerUserGitHubConnectionSecrets(
+  record: UserGitHubConnection,
+): UserGitHubConnection {
   if (record.pending?.kind === "device") {
     registerSecretValueForRedaction(record.pending.deviceCode);
     if (record.pending.candidate) {
@@ -61,7 +66,6 @@ function registerTokens(tokens: UserGitHubTokenPair): void {
   registerSecretValueForRedaction(tokens.refreshToken);
 }
 
-/** Display fallback to a tombstone is never credential ownership. */
 export function resolvePersonalGitHubOwnerInDatabase(
   profile: string,
   db: EngineConnection,
@@ -165,8 +169,6 @@ function connectionProfiles(record: UserGitHubConnection | undefined): string[] 
   ];
 }
 
-// Only explicit replacement may repair corruption. A broken merge target must
-// count as disconnected state so it never adopts the source's credentials.
 function readConnectionForReplacement(db: EngineConnection, owner: string) {
   try {
     return readConnection(db, owner);
@@ -178,7 +180,6 @@ function readConnectionForReplacement(db: EngineConnection, owner: string) {
   }
 }
 
-/** Transfer only this live source, never credentials stranded on historical aliases. */
 export function mergeUserGitHubConnection(
   db: EngineConnection,
   source: string,

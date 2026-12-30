@@ -8,10 +8,8 @@ import { createApplyPatchTool } from "./apply-patch.js";
 import { applyPatch, createMemoryPatchSandbox } from "./apply-patch.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// The temp root's volume decides whether two spellings name one entry (APFS and NTFS by default).
 const caseInsensitiveTemp = existsSync(os.tmpdir().toUpperCase());
 
-// The tracker canonicalizes the system temp root before creating directories.
 let dir: string;
 beforeEach(() => {
   dir = tempDirs.make("openclaw-patch-preflight-");
@@ -44,36 +42,101 @@ async function expectFiles(root: string, files: Record<string, string>) {
   expect(Object.fromEntries(names.map((name, i) => [name, contents[i]]))).toEqual(files);
 }
 
-type FilePatchCase = {
-  name: string;
-  hunks: string;
-  files: Record<string, string>;
-  move?: string;
-};
-
 describe("applyPatch preflight", () => {
-  it.each([
-    {
-      name: "a delete before an update of a missing file",
-      input: patch("*** Delete File: important.txt", update("missing.txt", "old", "new")),
-      error: /Failed to read file to update .*missing\.txt/,
+  it.each([false, true])(
+    "keeps earlier files when a later delete is missing (workspaceOnly=%s)",
+    async (workspaceOnly) => {
+      await fs.writeFile(path.join(dir, "work.md"), "original\n");
+      const input = patch("*** Delete File: work.md", "*** Delete File: obsolete.md");
+      await expect(execute(dir, input, workspaceOnly)).rejects.toThrow(/ENOENT|not found/i);
+      await expectFiles(dir, { "work.md": "original\n" });
+      await fs.writeFile(path.join(dir, "obsolete.md"), "previous\n");
+      await execute(dir, input, workspaceOnly);
+      await expectFiles(dir, {});
     },
-    {
-      name: "an add and an update before a context mismatch",
-      input: patch(
+  );
+
+  it("keeps earlier files when a host file delete names a directory", async () => {
+    const file = path.join(dir, "work.md");
+    await fs.writeFile(file, "original\n");
+    await fs.mkdir(path.join(dir, "archive"));
+    const input = patch("*** Delete File: work.md", "*** Delete File: archive");
+    await expect(execute(dir, input, false)).rejects.toThrow(/directory/);
+    expect(await fs.readFile(file, "utf8")).toBe("original\n");
+  });
+
+  it.each([
+    ["*** Add File: final.md\n+conflict", /already exists/],
+    ["*** Delete File: draft.md", /ENOENT|not found/i],
+  ] as const)("keeps the move source when a later hunk conflicts: %s", async (last, error) => {
+    await fs.writeFile(path.join(dir, "draft.md"), "draft\n");
+    const move = "*** Update File: draft.md\n*** Move to: final.md\n@@\n-draft\n+final";
+    await expect(execute(dir, patch(move, last))).rejects.toThrow(error);
+    await expectFiles(dir, { "draft.md": "draft\n" });
+    await execute(dir, patch(move, "*** Add File: draft.md\n+new"));
+    await expectFiles(dir, { "draft.md": "new\n", "final.md": "final\n" });
+  });
+
+  it("can delete a file created earlier in the same patch", async () => {
+    await execute(dir, patch("*** Add File: draft.md\n+draft", "*** Delete File: draft.md"));
+    await expectFiles(dir, {});
+  });
+
+  it.each([
+    ["add", false],
+    ["move", false],
+    ["add", true],
+    ["move", true],
+  ] as const)(
+    "keeps earlier files when the %s destination is occupied (workspaceOnly=%s)",
+    async (operation, workspaceOnly) => {
+      const move = operation === "move";
+      const root = tempDirs.make("openclaw-patch-conflict-");
+      const initial: Record<string, string> = {
+        "old.md": "original\n",
+        "guide.md": "keep\n",
+        ...(move ? { "draft.md": "draft\n" } : {}),
+      };
+      for (const [name, contents] of Object.entries(initial)) {
+        await fs.writeFile(path.join(root, name), contents);
+      }
+      const input = patch(
+        "*** Delete File: old.md",
+        move
+          ? "*** Update File: draft.md\n*** Move to: guide.md\n@@\n-draft\n+final"
+          : "*** Add File: guide.md\n+final",
+      );
+      await expect(execute(root, input, workspaceOnly)).rejects.toThrow(
+        "Cannot create guide.md: the file already exists",
+      );
+      await expectFiles(root, initial);
+      await fs.rename(path.join(root, "guide.md"), path.join(root, "saved.md"));
+      await execute(root, input, workspaceOnly);
+      await expectFiles(root, { "saved.md": "keep\n", "guide.md": "final\n" });
+    },
+  );
+
+  it.each([
+    [
+      "missing file",
+      patch("*** Delete File: important.txt", update("missing.txt", "old", "new")),
+      /Failed to read file to update .*missing\.txt/,
+    ],
+    [
+      "context mismatch",
+      patch(
         "*** Add File: created.txt\n+created",
         update("important.txt", "irreplaceable", "rewritten"),
         update("important.txt", "not in the file", "changed"),
       ),
-      error: /Failed to find expected lines in .*important\.txt/,
-    },
-  ])("leaves the workspace unchanged when $name rejects", async ({ input, error }) => {
+      /Failed to find expected lines in .*important\.txt/,
+    ],
+  ] as const)("leaves the workspace unchanged on %s", async (_name, input, error) => {
     await fs.writeFile(path.join(dir, "important.txt"), "irreplaceable\n");
 
     await expect(applyPatch(input, { cwd: dir })).rejects.toThrow(error);
 
-    expect(await fs.readdir(dir)).toEqual(["important.txt"]);
-    expect(await fs.readFile(path.join(dir, "important.txt"), "utf8")).toBe("irreplaceable\n");
+    await expectFiles(dir, { "important.txt": "irreplaceable\n" });
   });
 
   it("updates files that earlier hunks in the same patch add or change", async () => {
@@ -119,7 +182,6 @@ describe("applyPatch preflight", () => {
     },
   );
 
-  // Linux link(2) hardlinks the symlink entry itself instead of the file it names.
   it.runIf(process.platform === "linux")(
     "updates the other name of a hardlinked symlink after deleting one name",
     async () => {
@@ -188,22 +250,22 @@ describe("applyPatch preflight", () => {
     await expect(fs.readFile(target, "utf8")).resolves.toBe("keep\n");
   });
 
-  it.runIf(process.platform !== "win32").each<FilePatchCase>([
-    {
-      name: "a replaced link apart from its old target",
-      hunks: [
+  it.runIf(process.platform !== "win32").each([
+    [
+      "replacement apart from old target",
+      [
         "*** Add File: link.txt\n+draft",
         update("target.txt", "keep", "kept"),
         update("link.txt", "draft", "final"),
       ].join("\n"),
-      files: { "link.txt": "final\n", "target.txt": "kept\n" },
-    },
-    {
-      name: "a move of the old target onto the link path",
-      hunks: "*** Update File: target.txt\n*** Move to: link.txt\n@@\n-keep\n+moved",
-      files: { "link.txt": "moved\n" },
-    },
-  ])("stages $name after deleting an in-workspace symlink", async ({ hunks, files }) => {
+      { "link.txt": "final\n", "target.txt": "kept\n" },
+    ],
+    [
+      "move of old target",
+      "*** Update File: target.txt\n*** Move to: link.txt\n@@\n-keep\n+moved",
+      { "link.txt": "moved\n" },
+    ],
+  ] as const)("stages %s after deleting a symlink", async (_name, hunks, files) => {
     const { link } = await symlink(dir);
     await execute(dir, patch("*** Delete File: link.txt", hunks));
 
@@ -211,49 +273,75 @@ describe("applyPatch preflight", () => {
     await expectFiles(dir, files);
   });
 
-  it.each<FilePatchCase>([
-    {
-      name: "re-creates a hardlinked path",
-      hunks: "*** Add File: alias.txt\n+new",
-      files: { "alias.txt": "new\n", "original.txt": "keep\n" },
-    },
-    {
-      name: "updates the other name of a hardlink",
-      hunks: update("original.txt", "keep", "changed"),
-      files: { "original.txt": "changed\n" },
-    },
-  ])("$name after the same patch deletes one name", async ({ hunks, files }) => {
+  it.each([
+    [
+      "re-creates path",
+      "*** Add File: alias.txt\n+new",
+      { "alias.txt": "new\n", "original.txt": "keep\n" },
+    ],
+    [
+      "updates other name",
+      update("original.txt", "keep", "changed"),
+      { "original.txt": "changed\n" },
+    ],
+  ] as const)("%s after deleting a hardlink name", async (_name, hunks, files) => {
     await hardlink(dir);
     await execute(dir, patch("*** Delete File: alias.txt", hunks));
     await expectFiles(dir, files);
   });
 
-  it.each<FilePatchCase>([
-    {
-      name: "updates the other name with contents written through the first",
-      hunks: update("alias.txt", "two", "three"),
-      files: { "alias.txt": "three\n", "original.txt": "three\n" },
-    },
-    {
-      name: "updates the other name after deleting the first",
-      hunks: "*** Delete File: original.txt\n*** Update File: alias.txt\n@@\n-two\n+three",
-      files: { "alias.txt": "three\n" },
-    },
-    {
-      name: "keeps the other name's contents when the first is moved away",
-      hunks: update("alias.txt", "one", "kept"),
-      move: "*** Move to: moved.txt\n",
-      files: { "alias.txt": "kept\n", "moved.txt": "two\n" },
-    },
-  ])("$name after an update through one name of a hardlink", async ({ hunks, move, files }) => {
+  it.each([
+    [
+      "updates other name",
+      update("alias.txt", "two", "three"),
+      "",
+      { "alias.txt": "three\n", "original.txt": "three\n" },
+    ],
+    [
+      "deletes first name",
+      "*** Delete File: original.txt\n*** Update File: alias.txt\n@@\n-two\n+three",
+      "",
+      { "alias.txt": "three\n" },
+    ],
+    [
+      "moves first name",
+      update("alias.txt", "one", "kept"),
+      "*** Move to: moved.txt\n",
+      { "alias.txt": "kept\n", "moved.txt": "two\n" },
+    ],
+  ] as const)("%s after updating a hardlink", async (_name, hunks, move, files) => {
     await hardlink(dir, "one\n");
-    await execute(
-      dir,
-      patch(`*** Update File: original.txt\n${move ?? ""}@@\n-one\n+two`, hunks),
-      false,
-    );
+    await execute(dir, patch(`*** Update File: original.txt\n${move}@@\n-one\n+two`, hunks), false);
     await expectFiles(dir, files);
   });
+
+  it("keeps the original file when two additions claim its replacement child", async () => {
+    await fs.writeFile(path.join(dir, "x"), "original\n");
+    const input = patch(
+      "*** Delete File: x",
+      "*** Add File: x/y.txt\n+one",
+      "*** Add File: x/y.txt\n+two",
+    );
+    await expect(execute(dir, input)).rejects.toThrow(/already exists/);
+    await expectFiles(dir, { x: "original\n" });
+  });
+
+  it.runIf(caseInsensitiveTemp)("can re-add a file deleted with different casing", async () => {
+    await execute(
+      dir,
+      patch("*** Add File: a.md\n+one", "*** Delete File: A.md", "*** Add File: a.md\n+two"),
+    );
+    await expectFiles(dir, { "a.md": "two\n" });
+  });
+
+  it.runIf(process.platform !== "win32" && caseInsensitiveTemp)(
+    "can replace a file with a directory spelled with different casing",
+    async () => {
+      await fs.writeFile(path.join(dir, "x"), "original\n");
+      await execute(dir, patch("*** Delete File: x", "*** Add File: X/y.txt\n+new"), false);
+      expect(await fs.readFile(path.join(dir, "X", "y.txt"), "utf8")).toBe("new\n");
+    },
+  );
 
   it("replaces a file with a directory that the same patch deletes first", async () => {
     await fs.writeFile(path.join(dir, "x"), "file\n", "utf8");
@@ -315,7 +403,9 @@ describe("applyPatch preflight", () => {
       await fs.writeFile(path.join(dir, "unrelated.txt"), "keep\n", "utf8");
       const input = patch("*** Delete File: unrelated.txt", update("link.txt", "keep", "changed"));
 
-      await expect(applyPatch(input, { cwd: dir })).rejects.toThrow(/sandbox root/);
+      await expect(applyPatch(input, { cwd: dir, workspaceOnly: true })).rejects.toThrow(
+        /sandbox root/,
+      );
 
       await expect(fs.readFile(path.join(dir, "unrelated.txt"), "utf8")).resolves.toBe("keep\n");
     },

@@ -13,17 +13,15 @@ import { normalizeClawRouterRootUrl } from "./base-url.js";
 
 const CLAWROUTER_USAGE_RESPONSE_MAX_BYTES = 1024 * 1024;
 
-type ClawRouterBudget = {
-  configured?: unknown;
-  ledger?: unknown;
-  windowKey?: unknown;
-  limitMicros?: unknown;
-  spentMicros?: unknown;
-  remainingMicros?: unknown;
-};
-
 type ClawRouterUsagePayload = {
-  budget?: ClawRouterBudget;
+  budget?: {
+    configured?: unknown;
+    ledger?: unknown;
+    windowKey?: unknown;
+    limitMicros?: unknown;
+    spentMicros?: unknown;
+    remainingMicros?: unknown;
+  };
   usage?: {
     summary?: {
       requestCount?: unknown;
@@ -90,9 +88,6 @@ export async function fetchClawRouterUsage(params: {
   timeoutMs: number;
   signal?: AbortSignal;
 }): Promise<ProviderUsageSnapshot> {
-  // Operator-configured baseUrl can redirect anywhere. The guard owns transport and
-  // rechecks every hop; env proxy mode preserves provider-usage proxy support while
-  // direct and NO_PROXY requests retain pinned DNS.
   const rootUrl = normalizeClawRouterRootUrl(params.baseUrl);
   const { response, release } = await fetchWithSsrFGuard(
     withTrustedEnvProxyGuardedFetchMode({
@@ -111,8 +106,6 @@ export async function fetchClawRouterUsage(params: {
   );
   try {
     if (!response.ok) {
-      // A capture clone can keep cancellation pending. Let finally release the
-      // owned request before waiting on that diagnostic reader.
       void response.body?.cancel().catch(() => undefined);
       throw new Error(`ClawRouter usage request failed (HTTP ${response.status})`);
     }

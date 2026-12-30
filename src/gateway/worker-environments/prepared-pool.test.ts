@@ -194,7 +194,9 @@ describe("prepared worker reserve lifecycle", () => {
     let admittedAtHasFirst = false;
     const admittedAt = new WeakMap<WorkerProviderPreparedIntent, number>();
     const reconcile = vi.fn<PoolOptions["reconcile"]>(async () => {});
+    const warn = vi.fn();
     const owner = pool({
+      warn,
       prepareIntent: async (_profileId, { projectPath }) => {
         if (admittedAtHasFirst) {
           generation += 1;
@@ -214,7 +216,8 @@ describe("prepared worker reserve lifecycle", () => {
       },
       reconcile,
     });
-    await expect(schedule(owner)).rejects.toThrow("preparation authority changed");
+    await expect(schedule(owner)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("preparation authority changed"));
     expect(reserves()).toEqual([]);
     expect(reconcile).not.toHaveBeenCalled();
   });
@@ -222,9 +225,7 @@ describe("prepared worker reserve lifecycle", () => {
   it("runs only two preparations concurrently and drains admitted work after shutdown", async () => {
     fixture.developmentProfile.readyWorkers = 3;
     await activeSource("source");
-    const entered = createDeferred();
-    const release = createDeferred();
-    fixture.releases.push(() => release.resolve());
+    const { entered, release } = fixture.gate();
     const reconcile = vi.fn(async (_record: WorkerEnvironmentRecord, signal: AbortSignal) => {
       if (reconcile.mock.calls.length === 2) {
         entered.resolve();
@@ -352,9 +353,7 @@ describe("prepared worker reserve lifecycle", () => {
   it("keeps actual service reserve cleanup outside the installed placement fence while stop drains it", async () => {
     const reserve = await seedReady("expired", { reserve: true });
     fixture.nowMs = 2_000;
-    const entered = createDeferred();
-    const release = createDeferred();
-    fixture.releases.push(() => release.resolve());
+    const { entered, release } = fixture.gate();
     fixture.provider.destroy = vi.fn(async () => {
       entered.resolve();
       await release.promise;

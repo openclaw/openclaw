@@ -1,7 +1,9 @@
-import { afterEach, beforeAll, beforeEach, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import { preserveDocumentStyle } from "../../test-helpers/preserve-document-style.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { waitForFast } from "../../test-helpers/wait-for.ts";
 import type { TerminalPanelToggleDetail } from "../panel-toggle-contract.ts";
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
 import {
@@ -12,20 +14,18 @@ import {
 } from "./terminal-panel.test-support.ts";
 import type { OpenClawTerminalPanel } from "./terminal-panel.ts";
 
-export function panelFixture(timers = false, afterUnmount = () => {}, autoCreate = true) {
+export function panelFixture() {
   const create: CreateGhosttyTerminalMock = vi.fn();
   const tag = defineTestTerminalPanelElement(create);
   const terminals: ReturnType<typeof createTerminalController>[] = [];
-  panelTestStorage(create, timers, afterUnmount);
+  panelTestStorage(create, true);
   beforeEach(() => {
     terminals.length = 0;
-    if (autoCreate) {
-      create.mockImplementation(async () => {
-        const terminal = createTerminalController();
-        terminals.push(terminal);
-        return terminal;
-      });
-    }
+    create.mockImplementation(async () => {
+      const terminal = createTerminalController();
+      terminals.push(terminal);
+      return terminal;
+    });
   });
   return {
     create,
@@ -45,12 +45,12 @@ export function queueCatalog(catalog: CatalogSessionKey, agentId = "ops") {
 export function panelTestStorage(
   create: CreateGhosttyTerminalMock,
   timers = false,
-  afterUnmount = () => {},
+  afterUnmount: () => void | Promise<void> = () => {},
+  beforeUnmount = () => {},
 ) {
-  beforeAll(async () => {
-    await import("@openclaw/libterminal/browser");
-  });
+  beforeAll(async () => void (await import("@openclaw/libterminal/browser")));
   beforeEach(async () => {
+    preserveDocumentStyle();
     if (timers) {
       vi.useFakeTimers();
     }
@@ -59,9 +59,10 @@ export function panelTestStorage(
     await i18n.setLocale("en");
   });
   afterEach(async () => {
+    beforeUnmount();
     document.body.replaceChildren();
     await Promise.resolve();
-    afterUnmount();
+    await afterUnmount();
     create.mockReset();
     vi.unstubAllGlobals();
     if (timers) {
@@ -72,6 +73,9 @@ export function panelTestStorage(
 
 export const panelButton = (panel: HTMLElement, selector = ".tabstrip-new") =>
   panel.querySelector<HTMLButtonElement>(selector);
+
+export const waitForPanelReady = (panel: HTMLElement) =>
+  waitForFast(() => expect(panelButton(panel)?.disabled).toBe(false));
 
 export function togglePanel(panel: OpenClawTerminalPanel, detail: TerminalPanelToggleDetail) {
   panel.handleToggleRequest(new CustomEvent("openclaw:terminal-toggle", { detail }));

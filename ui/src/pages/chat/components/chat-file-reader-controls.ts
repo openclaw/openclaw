@@ -20,6 +20,7 @@ export type FileReaderChromeProps = {
 };
 
 export type FileViewControls = {
+  fileAttachment?: import("./chat-file-session-attachment.ts").FileSessionAttachment;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
   presentation?: "desktop" | "mobile";
   back?: MobileFileBack;
@@ -27,6 +28,7 @@ export type FileViewControls = {
   workspace?: FileReaderWorkspace;
   onCloseSearch?: (reason: MobileFileFindCloseReason) => void;
   readingMode?: FileReadingMode;
+  filePreviewRenderer?: { key: string; signal: AbortSignal };
   imagePreview?: { content: string };
   markdown?: { content: string; options: MarkdownRenderOptions };
   onReadingModeChange?: (mode: FileReadingMode) => void;

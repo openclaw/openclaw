@@ -4,11 +4,11 @@ title: "OpenShell backend"
 read_when: "You are sandboxing tools in an OpenShell-managed remote environment."
 ---
 
-The OpenShell lifecycle built on the same SSH transport, and the difference between its mirror and remote workspace modes.
+Run sandboxed tools in an environment that OpenShell manages.
 
 ## OpenShell backend
 
-Use `backend: "openshell"` to sandbox tools in an OpenShell-managed remote environment. OpenShell reuses the same SSH transport and remote filesystem bridge as the generic SSH backend, and adds OpenShell lifecycle (`sandbox create/get/delete/ssh-config`) plus an optional `mirror` workspace sync mode.
+Enable the plugin and set `backend: "openshell"`:
 
 ```json5
 {
@@ -36,8 +36,11 @@ Use `backend: "openshell"` to sandbox tools in an OpenShell-managed remote envir
 }
 ```
 
-`mode: "mirror"` (default) keeps the local workspace as the source of truth: OpenClaw syncs local into the sandbox before `exec` and syncs back after. `mode: "remote"` seeds the remote workspace once from local, then runs `exec`/`read`/`write`/`edit`/`apply_patch` directly against the remote workspace without syncing back; local edits after the seed are invisible until you `openclaw sandbox recreate`. Under `scope: "agent"` or `scope: "shared"`, that remote workspace is shared at the same scope. Current limitations: sandbox browser isn't supported yet, and `sandbox.docker.binds` doesn't apply to this backend.
+| `mode`               | Current copy of the workspace | Behavior                                                                                                                                          |
+| -------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"mirror"` (default) | Local                         | OpenClaw copies the workspace into the sandbox before each command and back afterwards.                                                           |
+| `"remote"`           | Remote                        | OpenClaw copies the workspace once. Changes are not copied back, and later local edits are not visible until you run `openclaw sandbox recreate`. |
 
-`openclaw sandbox list`/`recreate`/prune all treat OpenShell runtimes the same as Docker runtimes; prune logic is backend-aware.
+The sandboxed browser and `sandbox.docker.binds` do not work with this backend.
 
-For the full prerequisites, configuration reference, workspace-mode comparison, and lifecycle details, see [OpenShell](/gateway/openshell).
+For requirements, all settings, and lifecycle, see [OpenShell](/gateway/openshell).

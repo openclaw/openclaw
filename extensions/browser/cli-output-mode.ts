@@ -1,4 +1,4 @@
-import { consumeRootOptionToken } from "openclaw/plugin-sdk/cli-argv";
+import { consumeRootOptionToken, isValueToken } from "openclaw/plugin-sdk/cli-argv";
 
 const BROWSER_BOOLEAN_OPTIONS = new Set(["--json", "--expect-final"]);
 const BROWSER_VALUE_OPTIONS = new Set([
@@ -8,10 +8,6 @@ const BROWSER_VALUE_OPTIONS = new Set([
   "--timeout",
   "--gateway-url",
 ]);
-
-function isValueToken(arg: string | undefined): boolean {
-  return Boolean(arg && arg !== "--" && (!arg.startsWith("-") || /^-\d+(?:\.\d+)?$/.test(arg)));
-}
 
 function consumeOption(args: readonly string[], index: number): number {
   const arg = args[index];
@@ -69,7 +65,6 @@ export function resolveBrowserLazySubcommand(argv: readonly string[]): string | 
   return resolveBrowserCommandPath(argv)[0] ?? null;
 }
 
-/** Browser inspection commands with JSON as their default presentation own machine stdout. */
 export function isBrowserMachineOutput(params: { argv: readonly string[] }): boolean {
   const path = resolveBrowserCommandPath(params.argv);
   return (

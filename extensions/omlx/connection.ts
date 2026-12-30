@@ -4,6 +4,7 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { OMLX_DEFAULT_BASE_URL, OMLX_PROVIDER_ID } from "./defaults.js";
 
@@ -100,13 +101,11 @@ export async function resolveOmlxHeaders(
             value: (await resolve(auth.value, "models.providers.omlx.request.auth.value")) ?? "",
           }
         : auth;
-  // Replaced request auth still suppresses lower-priority Authorization headers.
   const authHeaderNames = new Set<string>();
   if (auth && auth.mode !== "provider-default") {
     authHeaderNames.add("authorization");
     authHeaderNames.add(authHeaderName);
   }
-  // Resolve only effective headers so obsolete secrets cannot block an override.
   const requestHeaders = await resolveHeaders(
     configured?.request?.headers,
     "models.providers.omlx.request.headers",
@@ -131,7 +130,7 @@ export async function resolveOmlxHeaders(
       }),
     }) ?? {};
   return {
-    headers,
+    headers: omitNullRequestHeaders(headers) ?? {},
     hasHeaderAuth:
       (auth !== undefined && auth.mode !== "provider-default") ||
       Object.keys(headers).some((name) => name.toLowerCase() === "authorization"),

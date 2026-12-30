@@ -11,29 +11,24 @@ import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/se
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { closeAllMemorySearchManagers, getMemorySearchManager } from "./memory/index.js";
+import * as memorySources from "./memory/manager-source-state.js";
 import { postgresProductScope } from "./postgres-product.test-support.js";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "./test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "./test-helpers.js";
 import { createMemorySearchTool, testing } from "./tools.js";
 
 const observer = await vi.hoisted(async () => {
   const { createMemoryObservationHarness } = await import("./memory/watcher-test-support.js");
   return createMemoryObservationHarness();
 });
-// Keep controlled invalidations in-process; native worker transport has separate coverage.
 vi.mock("./memory/local-file-watcher.js", async (original) => ({
   ...(await original<typeof import("./memory/local-file-watcher.js")>()),
   LocalMemoryFileWatcher: (await import("./memory/file-watcher.js")).MemoryFileWatcher,
 }));
-// File contents and indexing are real; the fixture delivers invalidations without OS timing.
 vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => ({
   ...(await original<typeof import("openclaw/plugin-sdk/file-access-runtime")>()),
   watch: observer.watch,
 }));
 
-// The external embedding service returns fixed, independent cosine fixtures.
 vi.mock("./memory/embeddings.js", async (original) => ({
   ...(await original<typeof import("./memory/embeddings.js")>()),
   resolveEmbeddingProviderIndexIdentity: () => ({
@@ -79,7 +74,7 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
       label: "memory-search-product-pg",
       layout: "state-only",
     });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await database.connect();
     for (const id of ["main", "other", "semantic", "trigram"]) {
       await fs.mkdir(path.join(workspace(id), "memory"), { recursive: true });
@@ -119,7 +114,7 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
   afterAll(async () => {
     await run(async () => {
       await closeAllMemorySearchManagers();
-      resetMemoryCoreDreamingStateForTests();
+      resetMemoryCoreStateForTests();
       await state.cleanup();
     });
     await database.close();
@@ -167,14 +162,28 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
 
   const search = (
     query: string,
-    options: { agentId?: string; corpus?: "memory" | "sessions"; maxResults?: number } = {},
+    options: {
+      agentId?: string;
+      agentSessionKey?: string;
+      visibility?: "agent" | "self";
+      corpus?: "memory" | "sessions";
+      maxResults?: number;
+    } = {},
   ) =>
     run(async () => {
       testing.resetMemorySearchToolCooldowns();
       const tool = createMemorySearchTool({
-        config,
+        config: options.visibility
+          ? {
+              ...config,
+              tools: {
+                ...config.tools,
+                sessions: { ...config.tools?.sessions, visibility: options.visibility },
+              },
+            }
+          : config,
         agentId: options.agentId ?? "main",
-        agentSessionKey: `agent:${options.agentId ?? "main"}:main`,
+        agentSessionKey: options.agentSessionKey ?? `agent:${options.agentId ?? "main"}:main`,
         runInBackgroundContext: run,
       });
       assert(tool, "Expected public memory_search tool");
@@ -205,8 +214,11 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
       });
     });
 
-  const paths = async (query: string, options?: Parameters<typeof search>[1]) =>
-    (await search(query, options)).results.map((hit) => hit.path);
+  const paths = async (query: string, options?: Parameters<typeof search>[1]) => {
+    const result = await search(query, options);
+    expect(result).not.toMatchObject({ unavailable: true });
+    return result.results.map((hit) => hit.path);
+  };
   const semantic = async (corpus: "memory" | "sessions" = "memory") =>
     (await search("semantic-only", { agentId: "semantic", corpus, maxResults: 1 })).results;
 
@@ -235,8 +247,6 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
     await write("other", "agent-decoy.md", "sourcefilter sourcefilter sourcefilter gemstone");
     await transcript("main", "source-decoy", "sourcefilter sourcefilter sourcefilter gemstone");
     const manager = await sync();
-    // A broad sync can join an in-flight memory-only watch pass. Explicitly queue
-    // this transcript instead of depending on the background session debounce.
     await run(() =>
       manager.sync!({
         reason: "cli",
@@ -253,6 +263,41 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
     ]);
   });
 
+  it("filters a higher-ranked denied transcript before the public one-result limit", async () => {
+    await transcript("main", "visibility-allowed", `visibilitymarker ${"filler ".repeat(30)}`);
+    await transcript("main", "visibility-denied", "visibilitymarker ".repeat(10));
+    const manager = await sync();
+    await run(() =>
+      manager.sync!({
+        reason: "cli",
+        sessions: ["visibility-allowed", "visibility-denied"].map((sessionId) => ({
+          agentId: "main",
+          sessionId,
+        })),
+      }),
+    );
+    const requester = {
+      corpus: "sessions" as const,
+      agentSessionKey: "agent:main:telegram:direct:visibility-allowed",
+    };
+    const broad = await search("visibilitymarker", { ...requester, maxResults: 2 });
+    expect(broad.unavailable).not.toBe(true);
+    expect(broad.results.map((hit) => hit.path)).toEqual([
+      "sessions/main/visibility-denied.jsonl",
+      "sessions/main/visibility-allowed.jsonl",
+    ]);
+    expect(broad.results[0]!.score).toBeGreaterThan(broad.results[1]!.score);
+    const restricted = await search("visibilitymarker", {
+      ...requester,
+      visibility: "self",
+      maxResults: 1,
+    });
+    expect(restricted.unavailable).not.toBe(true);
+    expect(restricted.results).toMatchObject([{ path: "sessions/main/visibility-allowed.jsonl" }]);
+    expect(restricted.results).toHaveLength(1);
+    expect(restricted.results[0]!.snippet).toContain("filler");
+  });
+
   it("publishes vector updates, rebuilds and deletions through scoped public retrieval", async () => {
     await write("semantic", "target.md", "launch plan");
     await write("semantic", "orthogonal.md", "unrelated material");
@@ -262,7 +307,6 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
       { path: "memory/target.md", score: expect.closeTo(0.56, 5) },
     ]);
     expect(await semantic("sessions")).toMatchObject([
-      // Session ranking applies age decay; exact cosine arithmetic has its own worker proof.
       { path: "sessions/semantic/nearest-decoy.jsonl", score: expect.closeTo(0.7, 3) },
     ]);
     await write("semantic", "target.md", "nearest-decoy replacement");
@@ -334,18 +378,72 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
   });
 
   it("caps the combined body and exact-path streams at 200 public results", async () => {
-    await write("main", "capmarker.md", "An exact filename result without a matching body.");
-    await write(
-      "main",
-      "cap-population.md",
-      Array.from(
-        { length: 205 },
-        (_, index) => `capmarker ${index} ${"padding ".repeat(192)}`,
-      ).join("\n"),
-    );
     await sync();
-    const result = await search("capmarker", { maxResults: 1_000_000 });
-    expect(result.results).toHaveLength(200);
-    expect(result.results[0]!.path).toBe("memory/capmarker.md");
+    await write("main", "before-cap.md", "An earlier indexing generation.");
+    const planned = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const replanned = Promise.withResolvers<void>();
+    const publish = Promise.withResolvers<void>();
+    const resolveEntries = memorySources.resolveMemorySourceFileEntries;
+    const planning = vi
+      .spyOn(memorySources, "resolveMemorySourceFileEntries")
+      .mockImplementationOnce(async (params) => {
+        const entries = await resolveEntries(params);
+        planned.resolve();
+        await resume.promise;
+        return entries;
+      })
+      .mockImplementationOnce(async (params) => {
+        const entries = await resolveEntries(params);
+        replanned.resolve();
+        await publish.promise;
+        return entries;
+      });
+    const active = sync();
+    void active.catch(() => undefined);
+    try {
+      await Promise.race([
+        planned.promise,
+        active.then(() => {
+          throw new Error("Expected the active sync to reach file planning");
+        }),
+      ]);
+      await write("main", "capmarker.md", "An exact filename result without a matching body.");
+      await write(
+        "main",
+        "cap-population.md",
+        Array.from(
+          { length: 205 },
+          (_, index) => `capmarker ${index} ${"padding ".repeat(192)}`,
+        ).join("\n"),
+      );
+      const joined = [sync(), sync()];
+      resume.resolve();
+      try {
+        expect(
+          await Promise.race([
+            replanned.promise.then(() => "planned"),
+            ...joined.map((pending) => pending.then(() => "completed")),
+          ]),
+        ).toBe("planned");
+      } finally {
+        publish.resolve();
+        await Promise.all(joined);
+      }
+      const result = await search("capmarker", { maxResults: 1_000_000 });
+      expect(
+        result.results,
+        JSON.stringify({ ...result, results: result.results.length }),
+      ).toHaveLength(200);
+      expect(result.results[0]!.path).toBe("memory/capmarker.md");
+    } finally {
+      resume.resolve();
+      publish.resolve();
+      try {
+        await active;
+      } finally {
+        planning.mockRestore();
+      }
+    }
   });
 });

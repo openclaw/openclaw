@@ -26,11 +26,6 @@ type SendIrcOptions = {
   onPlatformSendDispatch?: () => Promise<void>;
 };
 
-type SendIrcMessage = {
-  text: string;
-  replyTo?: string;
-};
-
 export type SendIrcResult = {
   messageId: string;
   target: string;
@@ -41,9 +36,10 @@ export async function sendIrcMessages(
   to: string,
   text: string,
   opts: SendIrcOptions,
-  planMessages: (preparedText: string) => readonly SendIrcMessage[] = (preparedText) => [
-    { text: preparedText, replyTo: opts.replyTo },
-  ],
+  planMessages: (preparedText: string) => readonly {
+    text: string;
+    replyTo?: string;
+  }[] = (preparedText) => [{ text: preparedText, replyTo: opts.replyTo }],
   onDeliveryResult?: (result: SendIrcResult) => Promise<void> | void,
 ): Promise<SendIrcResult[]> {
   const effect = captureEffectAuthority();
@@ -53,6 +49,9 @@ export async function sendIrcMessages(
     accountId: opts.accountId,
   });
 
+  if (!account.enabled) {
+    throw new Error(`IRC is disabled for account "${account.accountId}".`);
+  }
   if (!account.configured) {
     throw new Error(
       `IRC is not configured for account "${account.accountId}" (need host and nick in channels.irc).`,
@@ -71,8 +70,6 @@ export async function sendIrcMessages(
   if (!text) {
     return [];
   }
-  // Render the complete source before splitting: fragment parsing loses code,
-  // link, and table context and can turn a closing fence into an empty message.
   const prepared = stripMarkdown(convertMarkdownTables(text.trim(), tableMode));
   if (!prepared.trim()) {
     throw new Error("Message must be non-empty for IRC sends");

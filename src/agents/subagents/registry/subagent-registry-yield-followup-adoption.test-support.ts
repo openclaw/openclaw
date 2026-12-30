@@ -82,10 +82,11 @@ export function registerYieldFollowupAdoptionTests({
   };
 
   it.each(
-    ["complete", "yield during restart", "restart after pause"].flatMap((ending) =>
+    ["complete", "yield"].flatMap((ending) =>
       ["lifecycle", "wait"].map((first) => ({ ending, first })),
     ),
   )("settles $ending once with $first arriving first", async ({ ending, first }) => {
+    vi.setSystemTime(111);
     mocks.persistRegistryRows.mockImplementation(saveSubagentRegistryChangesToSqlite);
     const runId = "run-observation-order";
     const childSessionKey = "agent:main:subagent:child";
@@ -110,12 +111,11 @@ export function registerYieldFollowupAdoptionTests({
       });
     }
     const observe = async (source: string) => {
-      const yielded = paused && (source === "lifecycle" || ending === "yield during restart");
       const terminal = {
         startedAt: 111,
         endedAt: 222,
         ...(paused
-          ? { status: "error", aborted: true, stopReason: "restart", yielded }
+          ? { status: "ok", yielded: true }
           : {
               status: "ok",
               terminalReply: { disposition: "visible", text: "Synthetic final reply." },
@@ -138,9 +138,6 @@ export function registerYieldFollowupAdoptionTests({
       }
     };
     await observe(first);
-    if (paused && (first === "lifecycle" || ending === "yield during restart")) {
-      expect(findRequesterRun(runId)?.requesterSettleWake?.pauseNotice).toBeUndefined();
-    }
     await observe(first === "lifecycle" ? "wait" : "lifecycle");
 
     const run = findRequesterRun(runId);
@@ -162,6 +159,7 @@ export function registerYieldFollowupAdoptionTests({
   it.each([true, false])(
     "accepts late yield only without a kill owner (killed=%s)",
     async (killed) => {
+      vi.setSystemTime(111);
       mocks.persistRegistryRows.mockImplementation(saveSubagentRegistryChangesToSqlite);
       mockGatewayMethods(mocks.callGateway, { "agent.wait": { status: "pending" } });
       const runId = "run-late-yield";
@@ -177,6 +175,7 @@ export function registerYieldFollowupAdoptionTests({
       let killedCleanupAt: number | undefined;
       if (killed) {
         lifecycleHandler(endedEvent(runId));
+        vi.setSystemTime(222);
         expect(
           await getRegistry().markSubagentRunTerminated({
             runId,
@@ -206,11 +205,7 @@ export function registerYieldFollowupAdoptionTests({
         );
       }
       const event = endedEvent(runId, 333);
-      if (killed) {
-        lifecycleHandler(event);
-      } else {
-        await settleLifecycle(event);
-      }
+      await settleLifecycle(event);
       const run = findRequesterRun(runId);
       if (killed) {
         expectUnpausedKill(run, { cleanupCompletedAt: killedCleanupAt });
@@ -257,6 +252,7 @@ export function registerYieldFollowupAdoptionTests({
   };
 
   const arrangeYieldingChild = async () => {
+    vi.setSystemTime(111);
     mockGatewayMethods(mocks.callGateway, {
       "agent.wait": createDeferred<Record<string, unknown>>().promise,
     });
@@ -319,7 +315,6 @@ export function registerYieldFollowupAdoptionTests({
 
     expect(findRequesterRun(pausedId)).toBeUndefined();
     const adopted = requireRun(followupId);
-    // The original audience and frozen batch must survive adoption.
     expect(adopted).toMatchObject({
       requesterSessionKey: "agent:main:main",
       task: "the remote job finished",
@@ -384,6 +379,7 @@ export function registerYieldFollowupAdoptionTests({
     await registerFollowUp(followUpRequester);
 
     await settleLifecycle(endedEvent(pausedId));
+    await getRegistry().testing.sweepOnceForTests();
 
     expect(findRequesterRun(pausedId, requester)).toMatchObject({
       pauseReason: "sessions_yield",
@@ -395,5 +391,41 @@ export function registerYieldFollowupAdoptionTests({
       expectsCompletionMessage: true,
       execution: { status: "running" },
     });
+  });
+
+  it("quietly settles a message wait once its requester sends a separate follow-up", async () => {
+    await arrangeYieldingChild();
+    await settleLifecycle(endedEvent(pausedId));
+    await getRegistry().testing.sweepOnceForTests();
+    expect(requireRun(pausedId, requester).pauseReason).toBe("sessions_yield");
+    expect(requireRun(pausedId, requester).requesterSettleWake?.pauseNotice).toBeUndefined();
+    const pauseNoticeWakes = wakeRequester.mock.calls.length;
+
+    vi.setSystemTime(333);
+    await registerFollowUp(requester);
+    await getRegistry().testing.sweepOnceForTests();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await getRegistry().testing.sweepOnceForTests();
+
+    const settled = requireRun(pausedId, requester);
+    expect(settled).toMatchObject({
+      execution: { status: "terminal", endedAt: 222, outcome: { status: "ok" } },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      expectsCompletionMessage: false,
+      completion: { required: false },
+    });
+    expect(settled.pauseReason).toBeUndefined();
+    expect(settled.requesterSettleWake).toBeUndefined();
+    expect(settled.completion?.resultText).toBe(
+      "The requester answered this wait with a separate follow-up, which carries its result.",
+    );
+    expect(requireRun(followupId, requester)).toMatchObject({
+      expectsCompletionMessage: true,
+      execution: { status: "running" },
+    });
+    expect(wakeRequester).toHaveBeenCalledTimes(pauseNoticeWakes);
+    expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalledWith(
+      expect.objectContaining({ childRunId: pausedId }),
+    );
   });
 }

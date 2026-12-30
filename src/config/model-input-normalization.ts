@@ -1,4 +1,3 @@
-// Normalizes user-submitted model config at config mutation boundaries.
 import { AGENT_MODEL_CONFIG_KEYS } from "@openclaw/model-catalog-core/configured-model-refs";
 import {
   normalizeConfiguredProviderCatalogModelId,
@@ -21,7 +20,6 @@ type ModelIdNormalizationPolicySource =
   | ModelIdNormalizationPolicies
   | (() => ModelIdNormalizationPolicies);
 
-/** Preserve a string model when a path write enters its supported object form. */
 export function normalizeConfigModelSelectionParent(
   value: unknown,
   path: readonly string[],
@@ -118,11 +116,7 @@ function normalizeAgentModelScope(value: unknown): unknown {
     normalizeNestedModelField(subagents, "model", normalizeAgentModelSelectionForConfig),
   );
   next = normalizeNestedModelField(next, "compaction", (compaction) =>
-    normalizeNestedModelField(
-      normalizeNestedModelField(compaction, "model", normalizeStringModelRef),
-      "memoryFlush",
-      (memoryFlush) => normalizeNestedModelField(memoryFlush, "model", normalizeStringModelRef),
-    ),
+    normalizeNestedModelField(compaction, "model", normalizeStringModelRef),
   );
   return normalizeNestedModelField(next, "models", (models) =>
     isRecord(models) ? normalizeAgentModelMapForConfig(models) : models,
@@ -191,7 +185,6 @@ function normalizeProviderCatalogs(
         if (!trimmed) {
           return model;
         }
-        // Only catalog IDs consume manifest policies; agent refs use core rules.
         policies ??=
           typeof modelIdNormalizationPolicies === "function"
             ? modelIdNormalizationPolicies()
@@ -209,7 +202,6 @@ function normalizeProviderCatalogs(
   return providersChanged ? { ...models, providers } : models;
 }
 
-/** Canonicalize model refs submitted through a config mutation API before persistence. */
 export function normalizeSubmittedConfigModelRefs(
   cfg: OpenClawConfig,
   modelIdNormalizationPolicies?: ModelIdNormalizationPolicySource,
@@ -227,7 +219,5 @@ export function normalizeSubmittedConfigModelRefs(
   if (models !== cfg.models) {
     next = { ...next, models: models as OpenClawConfig["models"] };
   }
-  // tools.subagents owns only tool policy; model selection moved to
-  // agents.defaults/entries.*.subagents.model and the schema rejects the old key.
   return next;
 }

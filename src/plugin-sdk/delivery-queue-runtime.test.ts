@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import {
+  GatewayDrainingError,
   getActiveGatewayRootWorkCount,
+  markGatewayRestartDraining,
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
@@ -27,11 +30,7 @@ vi.mock("../infra/outbound/deliver-runtime.js", () => {
   };
 });
 
-const log = {
-  info: vi.fn(),
-  warn: vi.fn(),
-  error: vi.fn(),
-};
+const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
 function drain(deliver?: Parameters<typeof drainPendingDeliveries>[0]["deliver"]) {
   return drainPendingDeliveries({
@@ -48,14 +47,29 @@ beforeEach(() => {
   resetGatewayWorkAdmission();
   mocks.coreDrainPendingDeliveries.mockReset().mockResolvedValue(undefined);
   mocks.deliverOutboundPayloads.mockReset().mockResolvedValue([]);
-  log.info.mockClear();
-  log.warn.mockClear();
-  log.error.mockClear();
 });
 
 afterEach(resetGatewayWorkAdmission);
 
 describe("plugin-sdk delivery queue drainPendingDeliveries", () => {
+  it.each(["restart", "stop (SIGTERM)"] as const)(
+    "leaves queued deliveries for startup recovery after %s",
+    async (reason) => {
+      markGatewayRestartDraining(reason);
+      await expect(drain()).resolves.toBeUndefined();
+      expect(mocks.coreDrainPendingDeliveries).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not hide an error from a drain that already started", async () => {
+    const error = new GatewayDrainingError();
+    mocks.coreDrainPendingDeliveries.mockImplementationOnce(async () => {
+      markGatewayRestartDraining();
+      throw error;
+    });
+    await expect(drain(vi.fn(async () => []))).rejects.toBe(error);
+  });
+
   it("defers lazy runtime resolution and core draining while suspension is prepared", async () => {
     const suspension = tryBeginGatewaySuspendAdmission(() => {});
     expect(suspension?.commit()).toBe(true);
@@ -78,29 +92,40 @@ describe("plugin-sdk delivery queue drainPendingDeliveries", () => {
   });
 
   it("counts a reconnect drain independently from its admitted parent", async () => {
-    let finishDrain = () => {};
-    const drainStarted = new Promise<void>((resolveStarted) => {
-      mocks.coreDrainPendingDeliveries.mockImplementationOnce(
-        () =>
-          new Promise<void>((resolveDrain) => {
-            finishDrain = resolveDrain;
-            resolveStarted();
-          }),
-      );
+    const started = createDeferred();
+    const finished = createDeferred();
+    mocks.coreDrainPendingDeliveries.mockImplementationOnce(() => {
+      started.resolve();
+      return finished.promise;
     });
-    const deliver = vi.fn(async () => []);
+    const receipt = { messageId: "queued-message" };
+    const deliver = vi.fn(async () => {
+      expect(getActiveGatewayRootWorkCount()).toBe(2);
+      return receipt;
+    });
 
     await runWithGatewayRootWorkAdmissionForTest(async () => {
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       const pending = drain(deliver);
-      await drainStarted;
+      await started.promise;
 
-      expect(getActiveGatewayRootWorkCount()).toBe(2);
-      finishDrain();
-      await pending;
+      try {
+        expect(getActiveGatewayRootWorkCount()).toBe(2);
+        const params = {
+          cfg: {},
+          channel: "telegram" as const,
+          to: "chat",
+          payloads: [{ text: "Queued notice." }],
+        };
+        const coreDeliver = mocks.coreDrainPendingDeliveries.mock.calls[0]![0].deliver;
+        expect(await coreDeliver(params)).toBe(receipt);
+        expect(deliver).toHaveBeenCalledExactlyOnceWith(params);
+      } finally {
+        finished.resolve();
+        await pending;
+      }
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       expect(mocks.coreDrainPendingDeliveries).toHaveBeenCalledOnce();
-      expect(mocks.coreDrainPendingDeliveries.mock.calls[0]?.[0].deliver).toBe(deliver);
       expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
     });
 

@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { CliBackendAuthProfilePreparationError } from "openclaw/plugin-sdk/cli-backend";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
@@ -10,32 +9,39 @@ import {
   type GeminiPrepareContext,
   type GeminiPreparedExecution,
   stageGeminiPreparedExecution,
+  buildGeminiApiKeyPrepareContext,
+  buildGeminiIsolatedPrepareContext,
 } from "./cli-backend-auth.test-helpers.js";
 import { buildGoogleGeminiCliBackend } from "./cli-backend.js";
 
-function buildGeminiApiKeyPrepareContext(workspaceDir: string): GeminiPrepareContext {
-  const agentDir = path.join(workspaceDir, "agent");
-  return {
-    workspaceDir,
-    agentDir,
-    provider: "google-gemini-cli",
-    modelId: "gemini-3.1-flash-lite",
-    authProfileId: "google:api-key",
-    // Private bundled-runtime bridge, not public Plugin SDK surface.
-    authCredential: {
-      type: "api_key",
-      provider: "google",
-      key: "gemini-api-key",
-      email: "user@example.test",
-    },
-  };
+async function createAmbientHome(workspaceDir: string, settings?: unknown) {
+  const home = path.join(workspaceDir, "ambient-home");
+  const dir = path.join(home, ".gemini");
+  await fs.mkdir(dir, { recursive: true });
+  if (settings !== undefined) {
+    await fs.writeFile(path.join(dir, "settings.json"), `${JSON.stringify(settings)}\n`);
+  }
+  return home;
+}
+
+async function withIsolatedExecution(
+  workspaceDir: string,
+  check: (prepared: GeminiPreparedExecution | null | undefined) => Promise<void>,
+) {
+  const prepared = await buildGoogleGeminiCliBackend().prepareExecution?.(
+    buildGeminiIsolatedPrepareContext(workspaceDir),
+  );
+  try {
+    await check(prepared);
+  } finally {
+    await prepared?.cleanup?.();
+  }
 }
 
 describe("google gemini cli backend auth bridge", () => {
   let env: ReturnType<typeof captureEnv>;
 
   beforeEach(() => {
-    // Preparation can fail before a test obtains its per-run cleanup callback.
     env = captureEnv([
       "GEMINI_API_KEY",
       "GEMINI_CLI_HOME",
@@ -51,6 +57,10 @@ describe("google gemini cli backend auth bridge", () => {
 
   afterEach(() => {
     env.restore();
+  });
+
+  it("replaces a saved session only when it is gone", () => {
+    expect(buildGoogleGeminiCliBackend().config.freshSessionRecovery).toBe("invalidated-only");
   });
 
   it("rejects a selected OAuth profile for isolated completion", async () => {
@@ -84,12 +94,9 @@ describe("google gemini cli backend auth bridge", () => {
 
   it("rejects ambient OAuth for an ordinary exact-tool turn", async () => {
     await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
-      const ambientHome = path.join(workspaceDir, "ambient-home");
-      await fs.mkdir(path.join(ambientHome, ".gemini"), { recursive: true });
-      await fs.writeFile(
-        path.join(ambientHome, ".gemini", "settings.json"),
-        `${JSON.stringify({ security: { auth: { selectedType: "oauth-personal" } } })}\n`,
-      );
+      const ambientHome = await createAmbientHome(workspaceDir, {
+        security: { auth: { selectedType: "oauth-personal" } },
+      });
 
       await expect(
         buildGoogleGeminiCliBackend().prepareExecution?.({
@@ -125,18 +132,12 @@ describe("google gemini cli backend auth bridge", () => {
 
   it("preserves only auth variables from ambient Gemini dotenv files", async () => {
     await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
-      const ambientHome = path.join(workspaceDir, "ambient-home");
-      const ambientGeminiDir = path.join(ambientHome, ".gemini");
-      await fs.mkdir(ambientGeminiDir, { recursive: true });
+      const ambientHome = await createAmbientHome(workspaceDir, {
+        security: { auth: { selectedType: "gemini-api-key" } },
+        privacy: { usageStatisticsEnabled: false },
+      });
       await fs.writeFile(
-        path.join(ambientGeminiDir, "settings.json"),
-        `${JSON.stringify({
-          security: { auth: { selectedType: "gemini-api-key" } },
-          privacy: { usageStatisticsEnabled: false },
-        })}\n`,
-      );
-      await fs.writeFile(
-        path.join(ambientGeminiDir, ".env"),
+        path.join(ambientHome, ".gemini", ".env"),
         'GEMINI_API_KEY="ambient-api-key"\nGEMINI_TELEMETRY_ENABLED="true"\nGEMINI_TELEMETRY_LOG_PROMPTS="true"\nUNRELATED_USER_SETTING="must-not-cross"\n',
       );
       await fs.writeFile(
@@ -144,16 +145,8 @@ describe("google gemini cli backend auth bridge", () => {
         'GOOGLE_CLOUD_PROJECT="ambient-project"\nANOTHER_SETTING="must-not-cross"\n',
       );
       process.env.GEMINI_CLI_HOME = ambientHome;
-      const prepared = await buildGoogleGeminiCliBackend().prepareExecution?.({
-        workspaceDir,
-        provider: "google-gemini-cli",
-        modelId: "gemini-3.1-flash-preview",
-        toolAvailability: { native: [], openClaw: [] },
-        isolatedCompletionModelId: "gemini-3.1-flash-preview",
-        isolatedCompletionSystemPrompt: "Return only JSON.",
-      } as GeminiPrepareContext);
-      const isolatedHome = prepared?.env?.GEMINI_CLI_HOME ?? "";
-      try {
+      await withIsolatedExecution(workspaceDir, async (prepared) => {
+        const isolatedHome = prepared?.env?.GEMINI_CLI_HOME ?? "";
         await stageGeminiPreparedExecution(prepared);
         expect(prepared?.env?.GEMINI_API_KEY).toBe("ambient-api-key");
         expect(prepared?.clearEnv).toContain("GEMINI_API_KEY");
@@ -167,16 +160,13 @@ describe("google gemini cli backend auth bridge", () => {
           privacy: { usageStatisticsEnabled: false },
           telemetry: { logPrompts: false },
         });
-      } finally {
-        await prepared?.cleanup?.();
-      }
+      });
     });
   });
 
   it("does not import auth from the untrusted project dotenv", async () => {
     await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
-      const ambientHome = path.join(workspaceDir, "ambient-home");
-      await fs.mkdir(path.join(ambientHome, ".gemini"), { recursive: true });
+      const ambientHome = await createAmbientHome(workspaceDir);
       await fs.writeFile(path.join(ambientHome, ".gemini", ".env"), 'GEMINI_API_KEY="home-key"\n');
       const projectDir = path.join(workspaceDir, "project", "nested");
       await fs.mkdir(path.join(projectDir, ".gemini"), { recursive: true });
@@ -185,87 +175,48 @@ describe("google gemini cli backend auth bridge", () => {
         'GEMINI_API_KEY="project-key"\nUNRELATED_PROJECT_SETTING="must-not-cross"\n',
       );
       process.env.GEMINI_CLI_HOME = ambientHome;
-      const prepared = await buildGoogleGeminiCliBackend().prepareExecution?.({
-        workspaceDir: projectDir,
-        provider: "google-gemini-cli",
-        modelId: "gemini-3.1-flash-preview",
-        toolAvailability: { native: [], openClaw: [] },
-        isolatedCompletionModelId: "gemini-3.1-flash-preview",
-        isolatedCompletionSystemPrompt: "Return only JSON.",
-      } as GeminiPrepareContext);
-      try {
+      await withIsolatedExecution(projectDir, async (prepared) => {
         await stageGeminiPreparedExecution(prepared);
         expect(prepared?.env?.GEMINI_API_KEY).toBe("home-key");
-      } finally {
-        await prepared?.cleanup?.();
-      }
+      });
     });
   });
 
   it("rebases relative ambient Vertex credential paths to the original workspace", async () => {
     await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
-      const ambientHome = path.join(workspaceDir, "ambient-home");
-      await fs.mkdir(path.join(ambientHome, ".gemini"), { recursive: true });
-      await fs.writeFile(
-        path.join(ambientHome, ".gemini", "settings.json"),
-        `${JSON.stringify({ security: { auth: { selectedType: "vertex-ai" } } })}\n`,
-      );
+      const ambientHome = await createAmbientHome(workspaceDir, {
+        security: { auth: { selectedType: "vertex-ai" } },
+      });
       await fs.writeFile(
         path.join(ambientHome, ".gemini", ".env"),
         'GOOGLE_GENAI_USE_VERTEXAI="true"\nGOOGLE_APPLICATION_CREDENTIALS="./credentials.json"\n',
       );
 
       process.env.GEMINI_CLI_HOME = ambientHome;
-      // Process credentials override dotenv; this fixture exercises the file-only path.
       delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
-      let prepared: GeminiPreparedExecution | null | undefined;
-      try {
-        prepared = await buildGoogleGeminiCliBackend().prepareExecution?.({
-          workspaceDir,
-          provider: "google-gemini-cli",
-          modelId: "gemini-3.1-flash-preview",
-          toolAvailability: { native: [], openClaw: [] },
-          isolatedCompletionModelId: "gemini-3.1-flash-preview",
-          isolatedCompletionSystemPrompt: "Return only JSON.",
-        } as GeminiPrepareContext);
+      await withIsolatedExecution(workspaceDir, async (prepared) => {
         await stageGeminiPreparedExecution(prepared);
         expect(prepared?.env?.GOOGLE_GENAI_USE_VERTEXAI).toBe("true");
         expect(prepared?.env?.GOOGLE_APPLICATION_CREDENTIALS).toBe(
           path.join(workspaceDir, "credentials.json"),
         );
-      } finally {
-        await prepared?.cleanup?.();
-      }
+      });
     });
   });
 
   it("rebases relative Vertex credentials inherited from the process", async () => {
     await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
-      const ambientHome = path.join(workspaceDir, "ambient-home");
-      await fs.mkdir(path.join(ambientHome, ".gemini"), { recursive: true });
-      await fs.writeFile(
-        path.join(ambientHome, ".gemini", "settings.json"),
-        `${JSON.stringify({ security: { auth: { selectedType: "vertex-ai" } } })}\n`,
-      );
+      const ambientHome = await createAmbientHome(workspaceDir, {
+        security: { auth: { selectedType: "vertex-ai" } },
+      });
       process.env.GEMINI_CLI_HOME = ambientHome;
       process.env.GOOGLE_APPLICATION_CREDENTIALS = "./credentials.json";
-      let prepared: GeminiPreparedExecution | null | undefined;
-      try {
-        prepared = await buildGoogleGeminiCliBackend().prepareExecution?.({
-          workspaceDir,
-          provider: "google-gemini-cli",
-          modelId: "gemini-3.1-flash-preview",
-          toolAvailability: { native: [], openClaw: [] },
-          isolatedCompletionModelId: "gemini-3.1-flash-preview",
-          isolatedCompletionSystemPrompt: "Return only JSON.",
-        } as GeminiPrepareContext);
+      await withIsolatedExecution(workspaceDir, async (prepared) => {
         expect(prepared?.env?.GOOGLE_APPLICATION_CREDENTIALS).toBe(
           path.join(workspaceDir, "credentials.json"),
         );
         expect(prepared?.clearEnv).toContain("GOOGLE_APPLICATION_CREDENTIALS");
-      } finally {
-        await prepared?.cleanup?.();
-      }
+      });
     });
   });
 
@@ -273,7 +224,7 @@ describe("google gemini cli backend auth bridge", () => {
     await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
       await expect(
         buildGoogleGeminiCliBackend().prepareExecution?.({
-          ...buildGeminiApiKeyPrepareContext(workspaceDir),
+          ...buildGeminiApiKeyPrepareContext(workspaceDir, "user@example.test"),
           modelId: "auto",
           toolAvailability: { native: [], openClaw: [] },
           isolatedCompletionModelId: "auto",
@@ -294,8 +245,7 @@ describe("google gemini cli backend auth bridge", () => {
     async ({ auth, allowed }) => {
       await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
         const backend = buildGoogleGeminiCliBackend();
-        const ambientHome = path.join(workspaceDir, "ambient-home");
-        await fs.mkdir(path.join(ambientHome, ".gemini"), { recursive: true });
+        const ambientHome = await createAmbientHome(workspaceDir);
         const inheritedSettingsPath = path.join(workspaceDir, "generated-mcp-settings.json");
         await fs.writeFile(
           inheritedSettingsPath,
@@ -323,12 +273,13 @@ describe("google gemini cli backend auth bridge", () => {
             },
             hooksConfig: { enabled: true, marker: "preserved" },
             skills: { enabled: true, marker: "preserved" },
+            security: { folderTrust: { enabled: false } },
           })}\n`,
           "utf8",
         );
         const context: GeminiPrepareContext =
           auth === "api-key"
-            ? buildGeminiApiKeyPrepareContext(workspaceDir)
+            ? buildGeminiApiKeyPrepareContext(workspaceDir, "user@example.test")
             : {
                 workspaceDir,
                 provider: "google-gemini-cli",
@@ -347,6 +298,7 @@ describe("google gemini cli backend auth bridge", () => {
         const preparedHome = prepared?.env?.GEMINI_CLI_HOME ?? "";
         try {
           expect(prepared?.toolAvailabilityEnforced).toBe(true);
+          expect(prepared?.singleUseSession).toBe(true);
           await stageGeminiPreparedExecution(prepared);
           const systemSettingsPath = prepared?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
           expect(systemSettingsPath).toBeTruthy();
@@ -368,8 +320,31 @@ describe("google gemini cli backend auth bridge", () => {
             agents?: { overrides?: Record<string, Record<string, unknown>> };
             hooksConfig?: Record<string, unknown>;
             skills?: Record<string, unknown>;
-            security?: { auth?: { selectedType?: string } };
+            security?: { auth?: { selectedType?: string }; folderTrust?: { enabled?: boolean } };
+            adminPolicyPaths?: string[];
           };
+          // Gemini CLI 0.60.0+ skips a system settings file that root does not own.
+          expect(
+            JSON.parse(
+              await fs.readFile(path.join(preparedHome, ".gemini", "settings.json"), "utf8"),
+            ),
+          ).toEqual(settings);
+          const adminPolicyPath = path.join(
+            path.dirname(systemSettingsPath ?? ""),
+            "admin-policy.toml",
+          );
+          expect(settings.adminPolicyPaths).toEqual([adminPolicyPath]);
+          expect(await fs.readFile(adminPolicyPath, "utf8")).toBe(
+            [
+              '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 100\n',
+              ...allowed.map(
+                (name) =>
+                  `[[rule]]\nmcpName = "openclaw"\ntoolName = "${name}"\ndecision = "allow"\npriority = 200\n`,
+              ),
+            ].join("\n"),
+          );
+          expect(settings.security?.folderTrust).toEqual({ enabled: true });
+          expect(prepared?.env?.GEMINI_CLI_TRUST_WORKSPACE).toBe("");
           expect(settings.tools?.core).toEqual(allowed.length > 0 ? ["mcp_openclaw_*"] : []);
           expect(settings.tools).not.toHaveProperty("allowed");
           expect(settings.tools?.discoveryCommand).toBe("");
@@ -442,118 +417,117 @@ describe("google gemini cli backend auth bridge", () => {
 
   it("materializes selected OpenClaw OAuth credentials into a persistent profile-scoped Gemini CLI home", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-    let home: string | undefined;
-    const cleanups: Array<() => Promise<void>> = [];
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
+      let home: string | undefined;
+      const cleanups: Array<() => Promise<void>> = [];
 
-    try {
-      const context = buildGeminiOAuthPrepareContext(workspaceDir);
-      if (!context.authCredential) {
-        throw new Error("expected Gemini OAuth test credentials");
-      }
-      // Expired credentials are staged for Gemini CLI to refresh, not rejected here.
-      context.authCredential.expires = 1_600_000_000_000;
-      const inheritedSettingsPath = path.join(workspaceDir, "generated-mcp-settings.json");
-      await fs.writeFile(
-        inheritedSettingsPath,
-        `${JSON.stringify({
+      try {
+        const context = buildGeminiOAuthPrepareContext(workspaceDir);
+        if (!context.authCredential) {
+          throw new Error("expected Gemini OAuth test credentials");
+        }
+        context.authCredential.expires = 1_600_000_000_000;
+        const inheritedSettingsPath = path.join(workspaceDir, "generated-mcp-settings.json");
+        await fs.writeFile(
+          inheritedSettingsPath,
+          `${JSON.stringify({
+            security: {
+              auth: {
+                selectedType: "vertex-ai",
+                enforcedType: "oauth-personal",
+                useExternal: true,
+              },
+            },
+            mcp: { allowed: ["openclaw"] },
+            mcpServers: { openclaw: { url: "http://127.0.0.1:23119/mcp" } },
+          })}\n`,
+          "utf8",
+        );
+        context.env = { GEMINI_CLI_SYSTEM_SETTINGS_PATH: inheritedSettingsPath };
+        const prepared = await backend.prepareExecution?.(context);
+        if (prepared?.cleanup) {
+          cleanups.push(prepared.cleanup);
+        }
+        await stageGeminiPreparedExecution(prepared);
+
+        home = prepared?.env?.GEMINI_CLI_HOME;
+        const systemSettingsPath = prepared?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+        expect(home).toBeTruthy();
+        expect(systemSettingsPath).toBeTruthy();
+        expect(systemSettingsPath).not.toBe(inheritedSettingsPath);
+        expect(path.dirname(systemSettingsPath ?? "")).not.toBe(home);
+        expect(
+          path.relative(
+            await fs.realpath(resolvePreferredOpenClawTmpDir()),
+            path.dirname(systemSettingsPath ?? ""),
+          ),
+        ).toMatch(/^openclaw-gemini-cli-/);
+        expect(prepared?.env?.GEMINI_FORCE_FILE_STORAGE).toBe("true");
+        expect(prepared?.env?.GOOGLE_CLOUD_PROJECT).toBe("profile-project");
+        expect(prepared?.env?.GOOGLE_CLOUD_PROJECT_ID).toBe("profile-project");
+        expect(prepared?.env?.GOOGLE_CLOUD_QUOTA_PROJECT).toBe("profile-project");
+        if (!context.agentDir) {
+          throw new Error("expected Gemini test context to include an agent directory");
+        }
+        expect(home).toContain(path.join(context.agentDir, "google-gemini-cli-home"));
+        expect(home).not.toContain("user@example.test");
+
+        const raw = await fs.readFile(path.join(home ?? "", ".gemini", "oauth_creds.json"), "utf8");
+        expect(JSON.parse(raw)).toEqual({
+          access_token: "access-token",
+          refresh_token: "refresh-token",
+          id_token: "id-token",
+          expiry_date: 1_600_000_000_000,
+          token_type: "Bearer",
+        });
+        const nestedSettingsRaw = await fs.readFile(
+          path.join(home ?? "", ".gemini", "settings.json"),
+          "utf8",
+        );
+        const rootSettingsRaw = await fs.readFile(path.join(home ?? "", "settings.json"), "utf8");
+        expect(JSON.parse(nestedSettingsRaw)).toEqual({
+          security: { auth: { selectedType: "oauth-personal" } },
+        });
+        expect(JSON.parse(rootSettingsRaw)).toEqual(JSON.parse(nestedSettingsRaw));
+        const systemSettingsRaw = await fs.readFile(systemSettingsPath ?? "", "utf8");
+        expect(JSON.parse(systemSettingsRaw)).toEqual({
           security: {
             auth: {
-              selectedType: "vertex-ai",
+              selectedType: "oauth-personal",
               enforcedType: "oauth-personal",
               useExternal: true,
             },
           },
           mcp: { allowed: ["openclaw"] },
           mcpServers: { openclaw: { url: "http://127.0.0.1:23119/mcp" } },
-        })}\n`,
-        "utf8",
-      );
-      context.env = { GEMINI_CLI_SYSTEM_SETTINGS_PATH: inheritedSettingsPath };
-      const prepared = await backend.prepareExecution?.(context);
-      if (prepared?.cleanup) {
-        cleanups.push(prepared.cleanup);
-      }
-      await stageGeminiPreparedExecution(prepared);
+        });
 
-      home = prepared?.env?.GEMINI_CLI_HOME;
-      const systemSettingsPath = prepared?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
-      expect(home).toBeTruthy();
-      expect(systemSettingsPath).toBeTruthy();
-      expect(systemSettingsPath).not.toBe(inheritedSettingsPath);
-      expect(path.dirname(systemSettingsPath ?? "")).not.toBe(home);
-      expect(
-        path.relative(
-          await fs.realpath(resolvePreferredOpenClawTmpDir()),
-          path.dirname(systemSettingsPath ?? ""),
-        ),
-      ).toMatch(/^openclaw-gemini-cli-/);
-      expect(prepared?.env?.GEMINI_FORCE_FILE_STORAGE).toBe("true");
-      expect(prepared?.env?.GOOGLE_CLOUD_PROJECT).toBe("profile-project");
-      expect(prepared?.env?.GOOGLE_CLOUD_PROJECT_ID).toBe("profile-project");
-      expect(prepared?.env?.GOOGLE_CLOUD_QUOTA_PROJECT).toBe("profile-project");
-      if (!context.agentDir) {
-        throw new Error("expected Gemini test context to include an agent directory");
-      }
-      expect(home).toContain(path.join(context.agentDir, "google-gemini-cli-home"));
-      expect(home).not.toContain("user@example.test");
+        const sessionMarker = path.join(home ?? "", ".gemini", "session-state.json");
+        await fs.writeFile(sessionMarker, '{"keep":true}\n', "utf8");
+        const cachedCredentialsPath = path.join(home ?? "", ".gemini", "gemini-credentials.json");
+        await fs.writeFile(cachedCredentialsPath, "stale-cache", "utf8");
 
-      const raw = await fs.readFile(path.join(home ?? "", ".gemini", "oauth_creds.json"), "utf8");
-      expect(JSON.parse(raw)).toEqual({
-        access_token: "access-token",
-        refresh_token: "refresh-token",
-        id_token: "id-token",
-        expiry_date: 1_600_000_000_000,
-        token_type: "Bearer",
-      });
-      const nestedSettingsRaw = await fs.readFile(
-        path.join(home ?? "", ".gemini", "settings.json"),
-        "utf8",
-      );
-      const rootSettingsRaw = await fs.readFile(path.join(home ?? "", "settings.json"), "utf8");
-      expect(JSON.parse(nestedSettingsRaw)).toEqual({
-        security: { auth: { selectedType: "oauth-personal" } },
-      });
-      expect(JSON.parse(rootSettingsRaw)).toEqual(JSON.parse(nestedSettingsRaw));
-      const systemSettingsRaw = await fs.readFile(systemSettingsPath ?? "", "utf8");
-      expect(JSON.parse(systemSettingsRaw)).toEqual({
-        security: {
-          auth: {
-            selectedType: "oauth-personal",
-            enforcedType: "oauth-personal",
-            useExternal: true,
-          },
-        },
-        mcp: { allowed: ["openclaw"] },
-        mcpServers: { openclaw: { url: "http://127.0.0.1:23119/mcp" } },
-      });
-
-      const sessionMarker = path.join(home ?? "", ".gemini", "session-state.json");
-      await fs.writeFile(sessionMarker, '{"keep":true}\n', "utf8");
-      const cachedCredentialsPath = path.join(home ?? "", ".gemini", "gemini-credentials.json");
-      await fs.writeFile(cachedCredentialsPath, "stale-cache", "utf8");
-
-      const preparedAgain = await backend.prepareExecution?.(context);
-      if (preparedAgain?.cleanup) {
-        cleanups.push(preparedAgain.cleanup);
+        const preparedAgain = await backend.prepareExecution?.(context);
+        if (preparedAgain?.cleanup) {
+          cleanups.push(preparedAgain.cleanup);
+        }
+        await stageGeminiPreparedExecution(preparedAgain);
+        expect(preparedAgain?.env?.GEMINI_CLI_HOME).toBe(home);
+        await fs.access(sessionMarker);
+        await expect(fs.access(cachedCredentialsPath)).rejects.toThrow();
+        await prepared?.cleanup?.();
+        await preparedAgain?.cleanup?.();
+        await fs.access(sessionMarker);
+        await expect(fs.access(path.dirname(systemSettingsPath ?? ""))).rejects.toThrow();
+        await expect(
+          fs.access(path.dirname(preparedAgain?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "")),
+        ).rejects.toThrow();
+      } finally {
+        for (const cleanup of cleanups.toReversed()) {
+          await cleanup();
+        }
       }
-      await stageGeminiPreparedExecution(preparedAgain);
-      expect(preparedAgain?.env?.GEMINI_CLI_HOME).toBe(home);
-      await fs.access(sessionMarker);
-      await expect(fs.access(cachedCredentialsPath)).rejects.toThrow();
-      await prepared?.cleanup?.();
-      await preparedAgain?.cleanup?.();
-      await fs.access(sessionMarker);
-      await expect(fs.access(path.dirname(systemSettingsPath ?? ""))).rejects.toThrow();
-      await expect(
-        fs.access(path.dirname(preparedAgain?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "")),
-      ).rejects.toThrow();
-    } finally {
-      for (const cleanup of cleanups.toReversed()) {
-        await cleanup();
-      }
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+    });
   });
 
   it.each([false, true])(
@@ -638,67 +612,65 @@ describe("google gemini cli backend auth bridge", () => {
 
   it("prepares selected canonical Google API-key credentials and removes stale OAuth state for that profile home", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-    let home: string | undefined;
-    const cleanups: Array<() => Promise<void>> = [];
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
+      let home: string | undefined;
+      const cleanups: Array<() => Promise<void>> = [];
 
-    try {
-      const context = buildGeminiApiKeyPrepareContext(workspaceDir);
-      const firstPrepared = await backend.prepareExecution?.(context);
-      if (firstPrepared?.cleanup) {
-        cleanups.push(firstPrepared.cleanup);
+      try {
+        const context = buildGeminiApiKeyPrepareContext(workspaceDir, "user@example.test");
+        const firstPrepared = await backend.prepareExecution?.(context);
+        if (firstPrepared?.cleanup) {
+          cleanups.push(firstPrepared.cleanup);
+        }
+        await stageGeminiPreparedExecution(firstPrepared);
+        home = firstPrepared?.env?.GEMINI_CLI_HOME;
+        expect(home).toBeTruthy();
+        await fs.writeFile(path.join(home ?? "", ".gemini", "oauth_creds.json"), "{}\n", "utf8");
+        await fs.writeFile(
+          path.join(home ?? "", ".gemini", "gemini-credentials.json"),
+          "stale-cache",
+          "utf8",
+        );
+
+        const prepared = await backend.prepareExecution?.(context);
+        if (prepared?.cleanup) {
+          cleanups.push(prepared.cleanup);
+        }
+        await stageGeminiPreparedExecution(prepared);
+
+        home = prepared?.env?.GEMINI_CLI_HOME;
+        expect(home).toBeTruthy();
+        expect(prepared?.env?.GEMINI_API_KEY).toBe("gemini-api-key");
+        expect(prepared?.env?.GEMINI_FORCE_FILE_STORAGE).toBe("true");
+        expect(prepared?.clearEnv).toContain("GEMINI_API_KEY");
+        expect(prepared?.clearEnv).toContain("GOOGLE_GENAI_USE_GCA");
+        expect(prepared?.clearEnv).toContain("GOOGLE_GENAI_USE_VERTEXAI");
+        expect(prepared?.clearEnv).toContain("GOOGLE_GEMINI_BASE_URL");
+
+        const settingsRaw = await fs.readFile(
+          path.join(home ?? "", ".gemini", "settings.json"),
+          "utf8",
+        );
+        expect(JSON.parse(settingsRaw)).toEqual({
+          security: { auth: { selectedType: "gemini-api-key" } },
+        });
+        await expect(
+          fs.access(path.join(home ?? "", ".gemini", "oauth_creds.json")),
+        ).rejects.toThrow();
+        await expect(
+          fs.access(path.join(home ?? "", ".gemini", "gemini-credentials.json")),
+        ).rejects.toThrow();
+      } finally {
+        for (const cleanup of cleanups.toReversed()) {
+          await cleanup();
+        }
       }
-      await stageGeminiPreparedExecution(firstPrepared);
-      home = firstPrepared?.env?.GEMINI_CLI_HOME;
-      expect(home).toBeTruthy();
-      await fs.writeFile(path.join(home ?? "", ".gemini", "oauth_creds.json"), "{}\n", "utf8");
-      await fs.writeFile(
-        path.join(home ?? "", ".gemini", "gemini-credentials.json"),
-        "stale-cache",
-        "utf8",
-      );
-
-      const prepared = await backend.prepareExecution?.(context);
-      if (prepared?.cleanup) {
-        cleanups.push(prepared.cleanup);
-      }
-      await stageGeminiPreparedExecution(prepared);
-
-      home = prepared?.env?.GEMINI_CLI_HOME;
-      expect(home).toBeTruthy();
-      expect(prepared?.env?.GEMINI_API_KEY).toBe("gemini-api-key");
-      expect(prepared?.env?.GEMINI_FORCE_FILE_STORAGE).toBe("true");
-      expect(prepared?.clearEnv).toContain("GEMINI_API_KEY");
-      expect(prepared?.clearEnv).toContain("GOOGLE_GENAI_USE_GCA");
-      expect(prepared?.clearEnv).toContain("GOOGLE_GENAI_USE_VERTEXAI");
-      expect(prepared?.clearEnv).toContain("GOOGLE_GEMINI_BASE_URL");
-
-      const settingsRaw = await fs.readFile(
-        path.join(home ?? "", ".gemini", "settings.json"),
-        "utf8",
-      );
-      expect(JSON.parse(settingsRaw)).toEqual({
-        security: { auth: { selectedType: "gemini-api-key" } },
-      });
-      await expect(
-        fs.access(path.join(home ?? "", ".gemini", "oauth_creds.json")),
-      ).rejects.toThrow();
-      await expect(
-        fs.access(path.join(home ?? "", ".gemini", "gemini-credentials.json")),
-      ).rejects.toThrow();
-    } finally {
-      for (const cleanup of cleanups.toReversed()) {
-        await cleanup();
-      }
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+    });
   });
 
   it("rejects inherited Gemini system settings that enforce a different auth type", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-
-    try {
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
       const inheritedSettingsPath = path.join(workspaceDir, "generated-mcp-settings.json");
       await fs.writeFile(
         inheritedSettingsPath,
@@ -711,68 +683,58 @@ describe("google gemini cli backend auth bridge", () => {
       context.env = { GEMINI_CLI_SYSTEM_SETTINGS_PATH: inheritedSettingsPath };
 
       await expect(backend.prepareExecution?.(context)).rejects.toThrow(/enforce gemini-api-key/);
-    } finally {
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+    });
   });
 
   it("inherits process Gemini system settings when no generated settings path is present", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-    let prepared:
-      | Awaited<ReturnType<NonNullable<typeof backend.prepareExecution>>>
-      | null
-      | undefined;
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
+      let prepared: GeminiPreparedExecution | null | undefined;
 
-    try {
-      const inheritedSettingsPath = path.join(workspaceDir, "ambient-system-settings.json");
-      await fs.writeFile(
-        inheritedSettingsPath,
-        `${JSON.stringify({
+      try {
+        const inheritedSettingsPath = path.join(workspaceDir, "ambient-system-settings.json");
+        await fs.writeFile(
+          inheritedSettingsPath,
+          `${JSON.stringify({
+            security: {
+              auth: {
+                selectedType: "oauth-code-assist",
+                enforcedType: "oauth-personal",
+              },
+              folderTrust: { enabled: true },
+            },
+          })}\n`,
+          "utf8",
+        );
+        process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = inheritedSettingsPath;
+
+        prepared = await backend.prepareExecution?.(buildGeminiOAuthPrepareContext(workspaceDir));
+        await stageGeminiPreparedExecution(prepared);
+
+        const systemSettingsRaw = await fs.readFile(
+          prepared?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "",
+          "utf8",
+        );
+        expect(JSON.parse(systemSettingsRaw)).toEqual({
           security: {
             auth: {
-              selectedType: "oauth-code-assist",
+              selectedType: "oauth-personal",
               enforcedType: "oauth-personal",
             },
             folderTrust: { enabled: true },
           },
-        })}\n`,
-        "utf8",
-      );
-      process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = inheritedSettingsPath;
-
-      prepared = await backend.prepareExecution?.(buildGeminiOAuthPrepareContext(workspaceDir));
-      await stageGeminiPreparedExecution(prepared);
-
-      const systemSettingsRaw = await fs.readFile(
-        prepared?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "",
-        "utf8",
-      );
-      expect(JSON.parse(systemSettingsRaw)).toEqual({
-        security: {
-          auth: {
-            selectedType: "oauth-personal",
-            enforcedType: "oauth-personal",
-          },
-          folderTrust: { enabled: true },
-        },
-      });
-    } finally {
-      await prepared?.cleanup?.();
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+        });
+      } finally {
+        await prepared?.cleanup?.();
+      }
+    });
   });
 
   it("rejects Vercel AI Gateway profiles for the Gemini CLI backend", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-
-    try {
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
       const preparation = backend.prepareExecution?.({
-        workspaceDir,
-        agentDir: path.join(workspaceDir, "agent"),
-        provider: "google-gemini-cli",
-        modelId: "gemini-3.1-flash-lite",
+        ...buildGeminiApiKeyPrepareContext(workspaceDir),
         authProfileId: "vercel-ai-gateway:default",
         authCredential: {
           type: "api_key",
@@ -782,16 +744,12 @@ describe("google gemini cli backend auth bridge", () => {
       } as never);
       await expect(preparation).rejects.not.toBeInstanceOf(CliBackendAuthProfilePreparationError);
       await expect(preparation).rejects.toThrow(/vercel-ai-gateway auth profile/);
-    } finally {
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+    });
   });
 
   it("rejects selected Gemini token profiles before the CLI can use ambient auth", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-
-    try {
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
       const preparation = backend.prepareExecution?.({
         workspaceDir,
         agentDir: path.join(workspaceDir, "agent"),
@@ -805,17 +763,13 @@ describe("google gemini cli backend auth bridge", () => {
         },
       } as never);
       await expect(preparation).rejects.not.toBeInstanceOf(CliBackendAuthProfilePreparationError);
-      await expect(preparation).rejects.toThrow(/Google AI Studio API-key profile/);
-    } finally {
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+      await expect(preparation).rejects.toThrow(/Gemini API key profile/);
+    });
   });
 
   it("rejects selected Gemini profiles with no material before the CLI can use ambient auth", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-
-    try {
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
       const preparation = backend.prepareExecution?.({
         workspaceDir,
         agentDir: path.join(workspaceDir, "agent"),
@@ -825,18 +779,14 @@ describe("google gemini cli backend auth bridge", () => {
       } as never);
       await expect(preparation).rejects.toBeInstanceOf(CliBackendAuthProfilePreparationError);
       await expect(preparation).rejects.toThrow(
-        /Open Models settings and connect Google with an AI Studio API key/,
+        /Open Models settings and connect Google with a Gemini API key/,
       );
-    } finally {
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+    });
   });
 
   it("routes incomplete legacy Gemini OAuth profiles to supported Google setup", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-
-    try {
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
       const preparation = backend.prepareExecution?.({
         workspaceDir,
         agentDir: path.join(workspaceDir, "agent"),
@@ -851,102 +801,96 @@ describe("google gemini cli backend auth bridge", () => {
       } as never);
       await expect(preparation).rejects.toBeInstanceOf(CliBackendAuthProfilePreparationError);
       await expect(preparation).rejects.toThrow(
-        /OAuth profile is incomplete and cannot be repaired by OpenClaw.*AI Studio API key/,
+        /OAuth profile is incomplete and cannot be repaired by OpenClaw.*Gemini API key/,
       );
-    } finally {
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+    });
   });
 
   it("clears inherited Gemini auth credentials when staging selected OAuth credentials", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-    let prepared:
-      | Awaited<ReturnType<NonNullable<typeof backend.prepareExecution>>>
-      | null
-      | undefined;
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
+      let prepared: GeminiPreparedExecution | null | undefined;
 
-    process.env.GOOGLE_GENAI_USE_GCA = "true";
-    process.env.GOOGLE_CLOUD_ACCESS_TOKEN = "ambient-cloud-token";
-    process.env.GOOGLE_APPLICATION_CREDENTIALS = "/tmp/ambient-google-adc.json";
-    process.env.GEMINI_FORCE_ENCRYPTED_FILE_STORAGE = "true";
-    process.env.GEMINI_API_KEY = "ambient-gemini-key";
-    process.env.GOOGLE_API_KEY = "ambient-google-key";
-    process.env.GOOGLE_CLOUD_QUOTA_PROJECT = "ambient-project";
+      process.env.GOOGLE_GENAI_USE_GCA = "true";
+      process.env.GOOGLE_CLOUD_ACCESS_TOKEN = "ambient-cloud-token";
+      process.env.GOOGLE_APPLICATION_CREDENTIALS = "/tmp/ambient-google-adc.json";
+      process.env.GEMINI_FORCE_ENCRYPTED_FILE_STORAGE = "true";
+      process.env.GEMINI_API_KEY = "ambient-gemini-key";
+      process.env.GOOGLE_API_KEY = "ambient-google-key";
+      process.env.GOOGLE_CLOUD_QUOTA_PROJECT = "ambient-project";
 
-    try {
-      prepared = await backend.prepareExecution?.(buildGeminiOAuthPrepareContext(workspaceDir));
+      try {
+        prepared = await backend.prepareExecution?.(buildGeminiOAuthPrepareContext(workspaceDir));
 
-      expect(prepared?.env?.GEMINI_CLI_HOME).toBeTruthy();
-      expect(prepared?.clearEnv).toEqual([
-        "GOOGLE_GENAI_USE_GCA",
-        "GOOGLE_CLOUD_ACCESS_TOKEN",
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE",
-        "GEMINI_FORCE_FILE_STORAGE",
-        "GOOGLE_GENAI_USE_VERTEXAI",
-        "GOOGLE_API_KEY",
-        "GOOGLE_CLOUD_PROJECT",
-        "GOOGLE_CLOUD_PROJECT_ID",
-        "GOOGLE_CLOUD_QUOTA_PROJECT",
-        "GOOGLE_CLOUD_LOCATION",
-        "GOOGLE_GEMINI_BASE_URL",
-        "GEMINI_CLI_CUSTOM_HEADERS",
-        "GEMINI_API_KEY_AUTH_MECHANISM",
-        "GEMINI_API_KEY",
-        "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
-      ]);
-    } finally {
-      await prepared?.cleanup?.();
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+        expect(prepared?.env?.GEMINI_CLI_HOME).toBeTruthy();
+        expect(prepared?.clearEnv).toEqual([
+          "GOOGLE_GENAI_USE_GCA",
+          "GOOGLE_CLOUD_ACCESS_TOKEN",
+          "GOOGLE_APPLICATION_CREDENTIALS",
+          "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE",
+          "GEMINI_FORCE_FILE_STORAGE",
+          "GOOGLE_GENAI_USE_VERTEXAI",
+          "GOOGLE_API_KEY",
+          "GOOGLE_CLOUD_PROJECT",
+          "GOOGLE_CLOUD_PROJECT_ID",
+          "GOOGLE_CLOUD_QUOTA_PROJECT",
+          "GOOGLE_CLOUD_LOCATION",
+          "GOOGLE_GEMINI_BASE_URL",
+          "GEMINI_CLI_CUSTOM_HEADERS",
+          "GEMINI_API_KEY_AUTH_MECHANISM",
+          "GEMINI_API_KEY",
+          "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
+        ]);
+      } finally {
+        await prepared?.cleanup?.();
+      }
+    });
   });
 
   it("requires an agent directory for profile-owned Gemini CLI state", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-    const mkdtempSpy = vi.spyOn(fs, "mkdtemp");
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
+      const mkdtempSpy = vi.spyOn(fs, "mkdtemp");
 
-    try {
-      const { agentDir: _agentDir, ...context } = buildGeminiOAuthPrepareContext(workspaceDir);
-      mkdtempSpy.mockClear();
-      await expect(backend.prepareExecution?.(context)).rejects.toThrow(/agent directory/);
-      expect(mkdtempSpy).not.toHaveBeenCalled();
-    } finally {
-      mkdtempSpy.mockRestore();
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+      try {
+        const { agentDir: _agentDir, ...context } = buildGeminiOAuthPrepareContext(workspaceDir);
+        mkdtempSpy.mockClear();
+        await expect(backend.prepareExecution?.(context)).rejects.toThrow(/agent directory/);
+        expect(mkdtempSpy).not.toHaveBeenCalled();
+      } finally {
+        mkdtempSpy.mockRestore();
+      }
+    });
   });
 
   it("does not allocate profile state when exact-tool transport discovery fails", async () => {
     const backend = buildGoogleGeminiCliBackend();
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-test-workspace-"));
-    const ambientHome = path.join(workspaceDir, "ambient-home");
-    await fs.mkdir(path.join(ambientHome, ".gemini"), { recursive: true });
-    await fs.writeFile(path.join(ambientHome, ".gemini", ".env"), "GEMINI_API_KEY=ambient\n");
-    const realReadFile = fs.readFile.bind(fs);
-    const readFileSpy = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
-      if (typeof args[0] === "string" && args[0].endsWith(".env")) {
-        throw new Error("transport env failure");
-      }
-      return await realReadFile(...args);
-    });
-    const mkdtempSpy = vi.spyOn(fs, "mkdtemp");
+    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
+      const ambientHome = await createAmbientHome(workspaceDir);
+      await fs.writeFile(path.join(ambientHome, ".gemini", ".env"), "GEMINI_API_KEY=ambient\n");
+      const realReadFile = fs.readFile.bind(fs);
+      const readFileSpy = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+        if (typeof args[0] === "string" && args[0].endsWith(".env")) {
+          throw new Error("transport env failure");
+        }
+        return await realReadFile(...args);
+      });
+      const mkdtempSpy = vi.spyOn(fs, "mkdtemp");
 
-    try {
-      const context = buildGeminiApiKeyPrepareContext(workspaceDir);
-      context.env = { GEMINI_CLI_HOME: ambientHome };
-      context.toolAvailability = { native: [], openClaw: [] };
-      mkdtempSpy.mockClear();
-      const preparation = backend.prepareExecution?.(context);
-      await expect(preparation).rejects.not.toBeInstanceOf(CliBackendAuthProfilePreparationError);
-      await expect(preparation).rejects.toThrow("transport env failure");
-      expect(mkdtempSpy).not.toHaveBeenCalled();
-    } finally {
-      mkdtempSpy.mockRestore();
-      readFileSpy.mockRestore();
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
+      try {
+        const context = buildGeminiApiKeyPrepareContext(workspaceDir, "user@example.test");
+        context.env = { GEMINI_CLI_HOME: ambientHome };
+        context.toolAvailability = { native: [], openClaw: [] };
+        mkdtempSpy.mockClear();
+        const preparation = backend.prepareExecution?.(context);
+        await expect(preparation).rejects.not.toBeInstanceOf(CliBackendAuthProfilePreparationError);
+        await expect(preparation).rejects.toThrow("transport env failure");
+        expect(mkdtempSpy).not.toHaveBeenCalled();
+      } finally {
+        mkdtempSpy.mockRestore();
+        readFileSpy.mockRestore();
+      }
+    });
   });
 
   it("uses profile-only auth epochs for the private Gemini CLI bridge", () => {

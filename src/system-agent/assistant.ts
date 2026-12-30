@@ -8,13 +8,14 @@ import { SessionManager } from "../agents/sessions/session-manager.js";
 import { CommandLane } from "../process/lanes.js";
 import {
   SYSTEM_AGENT_ASSISTANT_SYSTEM_PROMPT,
+  SYSTEM_AGENT_ASSISTANT_LOCAL_TIMEOUT_MS,
+  SYSTEM_AGENT_ASSISTANT_TIMEOUT_MS,
   SYSTEM_AGENT_GREETING_SYSTEM_PROMPT,
   buildSystemAgentAssistantUserPrompt,
   buildSystemAgentGreetingUserPrompt,
   parseSystemAgentAssistantPlanText,
   type SystemAgentAssistantPlan,
 } from "./assistant-prompts.js";
-import { resolveSystemAgentAssistantTimeoutMs } from "./assistant-timeout.js";
 import type { SystemAgentGreetingFacts, SystemAgentGreetingPlan } from "./greeting.js";
 import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
 import { requireSystemAgentInferenceRoute } from "./inference-guard.js";
@@ -23,6 +24,7 @@ import {
   systemAgentTerminalFailureGuidance,
 } from "./inference-run-errors.js";
 import type { SystemAgentOverview } from "./overview.js";
+import { isLocalSystemAgentRoute } from "./route-locality.js";
 import {
   resolveSystemAgentExpectedAgentHarnessRuntimeArtifact,
   type SystemAgentVerifiedInferenceBinding,
@@ -45,7 +47,6 @@ const SYSTEM_AGENT_PLANNER_RESPONSE_SCHEMA = {
   additionalProperties: false,
 } as const;
 
-/** Plan only through the configured default agent's verified route. */
 export async function planSystemAgentCommand(params: {
   input: string;
   overview: SystemAgentOverview;
@@ -70,7 +71,6 @@ export async function planSystemAgentCommand(params: {
   return parsed && result ? { ...parsed, modelLabel: result.modelLabel } : null;
 }
 
-/** One tool-free, verified inference turn for the cached caretaker greeting. */
 export async function planSystemAgentGreetingWithConfiguredModel(params: {
   overview: SystemAgentOverview;
   facts: SystemAgentGreetingFacts;
@@ -106,15 +106,17 @@ async function runConfiguredSystemAgentText(params: {
   } catch (error) {
     throw new SystemAgentInferenceUnavailableError("planner", [error]);
   }
-  // Provider transport options can select a different runtime. Plugin-owned
-  // inference keeps its verified runtime and uses the JSON prompt/parser contract.
   const responseFormat = expectedAgentHarnessRuntimeArtifact ? undefined : params.responseFormat;
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-planner-"));
   let text: string | undefined;
   let preparedRunAdmission: ReturnType<typeof prepareSystemAgentRunAdmission> | undefined;
   try {
     const runId = `${params.runIdPrefix}-${randomUUID()}`;
-    const timeoutMs = params.timeoutMs ?? resolveSystemAgentAssistantTimeoutMs(route);
+    const timeoutMs =
+      params.timeoutMs ??
+      (isLocalSystemAgentRoute(route)
+        ? SYSTEM_AGENT_ASSISTANT_LOCAL_TIMEOUT_MS
+        : SYSTEM_AGENT_ASSISTANT_TIMEOUT_MS);
     preparedRunAdmission = prepareSystemAgentRunAdmission(
       route.runConfig,
       runId,
@@ -123,7 +125,6 @@ async function runConfiguredSystemAgentText(params: {
     );
     const shared = {
       sessionId: `${runId}-session`,
-      // OpenClaw is the planner surface, but the configured roster owner supplies runtime policy.
       agentId: route.agentId,
       trigger: "manual" as const,
       sessionFile: `in-memory:${runId}`,
@@ -144,6 +145,7 @@ async function runConfiguredSystemAgentText(params: {
       messageProvider: "openclaw",
       disableTools: true,
       disableTrajectory: true,
+      bootstrapContextMode: "lightweight" as const,
       ...(responseFormat ? { streamParams: { responseFormat } } : {}),
       ...(route.authProfileId ? { authProfileId: route.authProfileId } : {}),
     };
@@ -194,8 +196,6 @@ async function runConfiguredSystemAgentText(params: {
   if (!text) {
     return null;
   }
-  // Cleanup is the final suspension before callers can display model text, so
-  // authority must still match after cleanup completes.
   await requireSystemAgentInferenceRoute(params.verifiedInference, "planner");
   return { text, modelLabel: route.modelLabel };
 }

@@ -37,17 +37,20 @@ function chunks(parts: string[], beforeNext = () => {}) {
   );
 }
 
-async function runResponse(body: BodyInit, signal?: AbortSignal) {
+async function openResponse(body: BodyInit, signal?: AbortSignal) {
   configureAiTransportHost({
     ...getAiTransportHost(),
     buildModelFetch: () => async () =>
       new Response(body, { headers: { "content-type": "text/event-stream" } }),
   });
-  const stream = await createAnthropicMessagesTransportStreamFn()(anthropicModel, context, {
+  return createAnthropicMessagesTransportStreamFn()(anthropicModel, context, {
     apiKey: "test-key",
     signal,
   });
-  return stream.result();
+}
+
+async function runResponse(body: BodyInit, signal?: AbortSignal) {
+  return (await openResponse(body, signal)).result();
 }
 
 it.each([
@@ -92,4 +95,56 @@ it("consumes complete CR frames before requesting more input", async () => {
   } finally {
     unsubscribe();
   }
+});
+
+it("coalesces text before projecting the current Anthropic content block", async () => {
+  const text = (value: string) => ({
+    type: "content_block_delta",
+    index: 1,
+    delta: { type: "text_delta", text: value },
+  });
+  const stream = await openResponse(
+    chunks([
+      frame([...anthropicEvents.slice(0, 6), text(" a"), text(" b")]),
+      frame([text(" c"), ...anthropicEvents.slice(7)]),
+    ]),
+  );
+  const deltas: string[] = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      deltas.push(event.delta);
+    }
+  }
+  expect(deltas).toEqual(["Hello", " a b", " c"]);
+  expect((await stream.result()).content).toContainEqual({ type: "text", text: "Hello a b c" });
+});
+
+it("assembles a fragmented large frame once while enforcing the pending limit", async () => {
+  const padding = "x".repeat(1024 * 1024);
+  const wire = `: ${padding}\n\n${frame()}`;
+  const parts = wire.match(/.{1,1024}/gs) ?? [];
+  const join = Array.prototype.join;
+  let joinedChars = 0;
+  const spy = vi.spyOn(Array.prototype, "join").mockImplementation(function (
+    this: unknown[],
+    separator,
+  ) {
+    for (const part of this) {
+      if (typeof part === "string") {
+        joinedChars += part.length;
+      }
+    }
+    return join.call(this, separator);
+  });
+  let result;
+  try {
+    result = await runResponse(chunks(parts));
+  } finally {
+    spy.mockRestore();
+  }
+  expect(result.stopReason).toBe("stop");
+  expect(
+    result.content.filter((block) => block.type === "text").map((block) => block.text),
+  ).toEqual(["Hello world"]);
+  expect(joinedChars).toBeLessThan(wire.length * 4);
 });

@@ -11,6 +11,8 @@ export type SlackActionClientOpts = {
   accountId?: string;
   token?: string;
   teamId?: string;
+  omitTeamId?: boolean;
+  inviteUserId?: string;
   client?: WebClient;
   assertDirectAdapterHandoff?: () => void;
 };
@@ -29,11 +31,9 @@ export type SlackActionContext = Pick<
   requesterAccountId?: string;
   requesterSenderId?: string;
   mediaAccess?: ChannelMessageActionContext["mediaAccess"];
-  /** Allowed local media directories for file uploads. */
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
-  /** Host-owned currentness for request-bound Slack action clients. */
   assertDirectAdapterHandoff?: ChannelMessageActionContext["assertDirectAdapterHandoff"];
-  /** Slack-private ordered delivery plan prepared after presentation normalization. */
   preparedMessages?: readonly SlackReplyDeliveryMessage[];
+  preparedEditText?: string;
 };

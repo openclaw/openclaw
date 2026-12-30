@@ -21,7 +21,7 @@ const describeBrowserLayout = chromiumAvailable ? describe : describe.skip;
 let browser: Browser;
 let page: Page;
 
-const uiCss = ["base.css", "components.css", "layout.css"]
+const uiCss = ["base.css", "components.css", "layout.css", "settings.css"]
   .map((file) => readStyleSheet(`ui/src/styles/${file}`))
   .join("\n");
 async function footerGeometry(includeIdentity = false) {
@@ -108,7 +108,6 @@ describeBrowserLayout("sidebar footer layout", () => {
   it("lands both sidebar footers on one divider line", async () => {
     const { shell, footer, settings, settingsFooter } = await footerGeometry();
     expect(settingsFooter.height).toBeCloseTo(footer.height, 2);
-    // Measure from the shell edge: equal heights alone miss a displaced divider.
     expect(shell.bottom - footer.bottom).toBeCloseTo(0, 2);
     expect(settings.bottom - settingsFooter.top).toBeCloseTo(shell.bottom - footer.top, 2);
   });

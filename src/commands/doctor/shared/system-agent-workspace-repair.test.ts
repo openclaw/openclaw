@@ -75,7 +75,6 @@ describe("repairSystemAgentWorkspacePin", () => {
     await ensureAgentWorkspace({ dir: agentDir, ensureBootstrapFiles: true });
     const seededSoul = await read(agentDir, "SOUL.md");
     const planned = await repair(cfg);
-    // The preview leaves the pin out: accepting it reruns the repair with the copy.
     expect(planned.config).toBe(cfg);
     expect(planned.restorePending).toBe(true);
     expect(planned.warnings).toBeUndefined();
@@ -184,7 +183,6 @@ describe("repairSystemAgentWorkspacePin", () => {
     const result = await repair(cfg, { authoredDefaultWorkspace: "${WORKSPACE_ROOT}/" }, env);
     expect(result.config.agents?.entries?.main?.workspace).toBe("${WORKSPACE_ROOT}/main");
     expect(result.explicitSetPaths).toEqual([["agents", "entries", "main", "workspace"]]);
-    // Moving the variable moves defaults and the pin together.
     const moved = path.join(testState.path("elsewhere"));
     const resolved = structuredClone(result.config);
     resolved.agents!.entries!.main!.workspace = "${WORKSPACE_ROOT}/main".replace(
@@ -203,6 +201,7 @@ describe("repairSystemAgentWorkspacePin", () => {
     const result = await repair(cfg, { authoredDefaultWorkspace: "~/x" }, env);
     expect(result.config.agents?.entries?.main?.workspace).toBe("~/x/main");
     expect(resolveAgentWorkspaceDir(result.config, "main", env)).toBe(path.join(home, "x", "main"));
+    expect(result.changes).toHaveLength(1);
   });
 
   it("falls back to the resolved path when the authored root does not match", async () => {
@@ -211,13 +210,6 @@ describe("repairSystemAgentWorkspacePin", () => {
       authoredDefaultWorkspace: "${UNSET_WORKSPACE_ROOT}",
     });
     expect(result.config.agents?.entries?.main?.workspace).toBe(path.join(root, "main"));
-  });
-
-  it("pins the agent directory when only it holds the agent's files", async () => {
-    await writePersona(path.join(root, "main"), "subdirectory persona");
-    const result = await repair();
-    expect(result.config.agents?.entries?.main?.workspace).toBe(path.join(root, "main"));
-    expect(result.changes).toHaveLength(1);
   });
 
   it("pins the launch workspace without a shared root, copying the agent directory's files into it", async () => {

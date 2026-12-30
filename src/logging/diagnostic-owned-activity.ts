@@ -26,10 +26,10 @@ export function resolveCurrentDiagnosticOwner(
   return registration;
 }
 
-/** Retains a provider wait only while its logical run still owns this attempt. */
 export function beginDiagnosticRetryWait(params: {
   owner: DiagnosticEmbeddedRunOwner;
   deadlineAtMs: number;
+  rateLimitStopMessage?: string;
   signal: AbortSignal;
   assertCurrent: () => void;
 }): (completed?: boolean) => boolean {
@@ -40,6 +40,7 @@ export function beginDiagnosticRetryWait(params: {
   const ownedWait = params.owner.watchdogAttempt?.beginWait({
     kind: "retry",
     deadlineAtMs: params.deadlineAtMs,
+    rateLimitStopMessage: params.rateLimitStopMessage,
     isCurrent: () => {
       assertCurrent();
       return true;
@@ -90,17 +91,11 @@ export function beginDiagnosticRetryWait(params: {
 
 const FOREGROUND_AGENT_TOOL_NAMES = new Set(["Agent", "Task"]);
 
-/** Binds one backend attempt's quiet allowance to its exact live core owner. */
 export function beginDiagnosticBackendActivity(params: {
   owner: DiagnosticEmbeddedRunOwner;
   noOutputTimeoutMs: number;
   assertCurrent: () => void;
-}): {
-  observeOutput: (modelProgress: boolean) => boolean;
-  observeAttributedAgentProgress: (parentToolCallId: string) => boolean;
-  setOutstandingWork: (active: boolean) => void;
-  close: () => void;
-} {
+}) {
   const { owner, noOutputTimeoutMs, assertCurrent } = params;
   const attempt = owner.watchdogAttempt;
   let closed = false;
@@ -137,7 +132,7 @@ export function beginDiagnosticBackendActivity(params: {
     return current?.backendActivity === backendActivity ? current.activity : undefined;
   };
   return {
-    observeOutput: (modelProgress) => {
+    observeOutput: (modelProgress: boolean) => {
       if (closed || (attempt && !ownsAttempt())) {
         return false;
       }
@@ -160,7 +155,7 @@ export function beginDiagnosticBackendActivity(params: {
       touchSessionActivity(activity, "model_call:stream_progress", now);
       return true;
     },
-    observeAttributedAgentProgress: (parentToolCallId) => {
+    observeAttributedAgentProgress: (parentToolCallId: string) => {
       if (closed || (attempt && !ownsAttempt())) {
         return false;
       }
@@ -184,14 +179,13 @@ export function beginDiagnosticBackendActivity(params: {
       }
       return true;
     },
-    setOutstandingWork: (active) => {
+    setOutstandingWork: (active: boolean) => {
       if (closed || (attempt ? !ownsAttempt() : !currentActivity())) {
         return;
       }
       const allowanceMs = active
         ? Math.max(noOutputTimeoutMs, BLOCKED_TOOL_CALL_ABORT_FLOOR_MS)
         : noOutputTimeoutMs;
-      // Work-state changes preserve the last output's origin, not a new progress clock.
       backendActivity.deadlineAtMs += allowanceMs - quietAllowanceMs;
       quietAllowanceMs = allowanceMs;
       ownedWait?.updateDeadline(backendActivity.deadlineAtMs);
@@ -199,7 +193,6 @@ export function beginDiagnosticBackendActivity(params: {
     close: () => {
       closed = true;
       ownedWait?.close();
-      // Compare-release remains valid after abort and cannot retire a later attempt.
       const current = activeDiagnosticOwners.get(owner.generation);
       if (current?.owner === owner && current.backendActivity === backendActivity) {
         delete current.backendActivity;

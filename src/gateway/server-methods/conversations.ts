@@ -17,7 +17,7 @@ import {
 import { runGatewayConversationList } from "../conversation-list.js";
 import { runGatewayConversationSend } from "../conversation-send.js";
 import { runGatewayConversationTurn } from "../conversation-turn.js";
-import { ADMIN_SCOPE } from "../operator-scopes.js";
+import { readGatewayRequestAdmission } from "../operator-admission.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { formatForLog } from "../ws-log.js";
 import {
@@ -26,6 +26,7 @@ import {
   runGatewayInflightWork,
   type GatewayInflightResult,
 } from "./inflight.js";
+import { respondError } from "./response.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
@@ -43,13 +44,10 @@ async function handleConversationWrite(
     const parsed = parseAgentSessionKey(request.sourceSessionKey);
     if (parsed) {
       if (normalizeAgentId(parsed.agentId) !== normalizeAgentId(request.agentId)) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            `agent "${request.agentId}" does not match session key agent "${parsed.agentId}"`,
-          ),
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          `agent "${request.agentId}" does not match session key agent "${parsed.agentId}"`,
         );
         return;
       }
@@ -65,7 +63,6 @@ async function handleConversationWrite(
       }
     }
   }
-  // Gateway replay and durable delivery share the agent-scoped operation namespace.
   const operationKey = `conversations.${request.method}:${JSON.stringify([request.agentId, request.operationId])}`;
   const identityKey = `${operationKey}:identity`;
   const requestIdentity = sha256Hex(
@@ -83,17 +80,13 @@ async function handleConversationWrite(
     (completed && completed.requestIdentity !== requestIdentity) ||
     (prior && (!prior.ok || prior.requestIdentity !== requestIdentity))
   ) {
-    respond(
-      false,
-      undefined,
-      errorShape(
-        ErrorCodes.INVALID_REQUEST,
-        `conversation ${request.method} ${request.operationId} was already used with different input`,
-      ),
+    respondError(
+      respond,
+      ErrorCodes.INVALID_REQUEST,
+      `conversation ${request.method} ${request.operationId} was already used with different input`,
     );
     return;
   }
-  // The bounded, TTL-pruned dedupe store also retains in-flight identity claims.
   context.dedupe.set(
     identityKey,
     prior ? { ...prior, ts: Date.now() } : { ts: Date.now(), ok: true, requestIdentity },
@@ -116,7 +109,7 @@ async function handleConversationWrite(
         config,
         readCurrentConfig,
         agentId: request.agentId,
-        senderIsOwner: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
+        senderIsOwner: readGatewayRequestAdmission(client).grant.owner,
         ...(request.sourceSessionKey ? { sourceSessionKey: request.sourceSessionKey } : {}),
         conversationRef: request.conversationRef,
         message: request.message,
@@ -162,7 +155,6 @@ async function handleConversationWrite(
       releaseRequestIdentity &&
       context.dedupe.get(identityKey)?.requestIdentity === requestIdentity
     ) {
-      // Release conflicting speculative claims only after in-flight joins drain.
       context.dedupe.delete(identityKey);
     }
   }

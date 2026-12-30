@@ -9,7 +9,6 @@ import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runOutsideOperatorToolGatewayAuthority } from "./operator-tool-gateway-authority.js";
 
-/** Channel tasks outlive their caller's authority, work scope, lease, and generation. */
 export function runChannelAccountStartup<T>(start: () => T): T {
   return withoutGatewayToolCallerIdentity(() =>
     runOutsideOperatorToolGatewayAuthority(() =>
@@ -24,8 +23,7 @@ export function runChannelAccountStartup<T>(start: () => T): T {
 
 export function waitForChannelStartupHandoff(): Promise<void> {
   return new Promise((resolve) => {
-    const handle = setImmediate(resolve);
-    handle.unref?.();
+    setImmediate(resolve).unref();
   });
 }
 
@@ -39,7 +37,6 @@ export async function runChannelAccountMonitor<T>(
   if (instance && !instance.acceptingCalls) {
     throw new PluginInstanceUnavailableError(instance.pluginId);
   }
-  // Host-owned monitor custody drains after stop and cannot block replacement admission.
   const consumer = instance?.retainConsumer(undefined, undefined, "custody");
   try {
     return await (consumer ? consumer.run(start) : start());

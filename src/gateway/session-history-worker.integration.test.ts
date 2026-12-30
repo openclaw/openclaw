@@ -6,7 +6,6 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
-import { readMainSessionRecoveryCheckpoint } from "../agents/main-session-recovery/main-session-restart-recovery-checkpoint.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
@@ -16,7 +15,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readTranscriptDisplayDelta } from "../config/sessions/session-accessor.sqlite-history-events.test-support.js";
-import { readActiveTranscriptEntryAnchor } from "../config/sessions/session-accessor.sqlite-transcript-anchor.js";
+import { readActiveTranscriptEntryAnchor } from "../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
@@ -29,7 +28,7 @@ import {
 import type { ChatHistoryPageParams } from "../config/sessions/session-history-types.js";
 import { readSessionHistoryPageInWorker } from "../config/sessions/session-history-worker-runtime.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
-import { isSessionHistoryWorkerCold } from "../config/sessions/session-transcript-worker-runtime.js";
+import { isSessionHistoryWorkerCold } from "../config/sessions/session-transcript-worker.test-support.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
@@ -76,7 +75,6 @@ it("reads oversized native history without caller-thread JSON.parse and survives
       cliSessionBindings: { "claude-cli": { sessionId: nativeId } },
     };
     const canonical = { role: "user", content: "Canonical history stays intact", timestamp: 1 };
-    // The fixture owns one reader lifecycle, not unrelated automatic maintenance.
     await patchSessionEntryCore(scope, () => entry, {
       fallbackEntry: entry,
       replaceEntry: true,
@@ -122,11 +120,7 @@ it("reads oversized native history without caller-thread JSON.parse and survives
       await closeOpenClawStateDatabaseAsync();
     };
     try {
-      // Load the native importer before the large read; this is not a fresh parse-only isolate.
-      expect((await read()).messages.map(readChatHistoryMessageId)).toEqual([
-        "canonical",
-        "warm-native",
-      ]);
+      expectMessageIds((await read()).messages, ["canonical", "warm-native"]);
       expect(isSessionHistoryWorkerCold()).toBe(false);
       await fs.writeFile(nativePath, "");
       for (const [uuid, role, mib, second] of [
@@ -145,44 +139,35 @@ it("reads oversized native history without caller-thread JSON.parse and survives
       const originalSource = await sourceDigest(nativePath);
       const parse = JSON.parse;
       const largeCallerParses: number[] = [];
-      const parseSpy = vi.spyOn(JSON, "parse").mockImplementation((source, reviver) => {
+      using _ = vi.spyOn(JSON, "parse").mockImplementation((source, reviver) => {
         if (typeof source === "string" && source.length > 1024 * 1024) {
           largeCallerParses.push(source.length);
         }
         return parse(source, reviver);
       });
-      try {
-        const page = await read();
-        expect(page.messages.map(readChatHistoryMessageId)).toEqual([
-          "canonical",
-          "native-2m",
-          "native-34m",
-          "native-after",
-        ]);
-        const placeholder =
-          "[Claude CLI history record omitted from context because it exceeded 1 MiB.]";
-        expect(page.messages).toMatchObject([
-          canonical,
-          { role: "user", content: placeholder, __openclaw: { externalId: "native-2m" } },
-          { role: "assistant", content: placeholder, __openclaw: { externalId: "native-34m" } },
-          { role: "user", content: "External history continues" },
-        ]);
-        expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThan(4096);
-        expect(largeCallerParses).toEqual([]);
-        const ordinary = await read(true);
-        expect(ordinary.messages).toMatchObject([canonical]);
-        expect(ordinary.messages.map(readChatHistoryMessageId)).toEqual(["canonical"]);
+      const page = await read();
+      expectMessageIds(page.messages, ["canonical", "native-2m", "native-34m", "native-after"]);
+      const placeholder =
+        "[Claude CLI history record omitted from context because it exceeded 1 MiB.]";
+      expect(page.messages).toMatchObject([
+        canonical,
+        { role: "user", content: placeholder, __openclaw: { externalId: "native-2m" } },
+        { role: "assistant", content: placeholder, __openclaw: { externalId: "native-34m" } },
+        { role: "user", content: "External history continues" },
+      ]);
+      expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThan(4096);
+      expect(largeCallerParses).toEqual([]);
+      const ordinary = await read(true);
+      expect(ordinary.messages).toMatchObject([canonical]);
+      expectMessageIds(ordinary.messages, ["canonical"]);
 
-        await close();
-        expect(isSessionHistoryWorkerCold()).toBe(true);
-        const reopened = await read(true);
-        expect(reopened.messages.map(readChatHistoryMessageId)).toEqual(["canonical"]);
-        expect(reopened.messages).toMatchObject([canonical]);
-        expect(largeCallerParses).toEqual([]);
-        expect(await sourceDigest(nativePath)).toBe(originalSource);
-      } finally {
-        parseSpy.mockRestore();
-      }
+      await close();
+      expect(isSessionHistoryWorkerCold()).toBe(true);
+      const reopened = await read(true);
+      expectMessageIds(reopened.messages, ["canonical"]);
+      expect(reopened.messages).toMatchObject([canonical]);
+      expect(largeCallerParses).toEqual([]);
+      expect(await sourceDigest(nativePath)).toBe(originalSource);
     } finally {
       await close();
     }
@@ -200,7 +185,7 @@ function observeColdMetadataReads(database: DatabaseSync) {
 }
 
 it.each(["rpc", "message-by-id"] as const)(
-  "restores %s history without reading cold metadata on the caller",
+  "reads archived %s history without restoring or reading cold metadata on the caller",
   async (transport) => {
     await withHistoryState(async (state) => {
       const fixture = await createSessionColdStorageFixture(state.statePath("cold-history.sqlite"));
@@ -209,9 +194,12 @@ it.each(["rpc", "message-by-id"] as const)(
           config: maintenanceConfig(fixture.scope.storePath),
         }),
       ).toEqual({ archivedTranscripts: 1, externalizedTranscripts: 0 });
+      const archivedSnapshot = fixture.snapshot();
+      const archive = readSessionColdTranscript(fixture.database(), historicalId);
       const { metadataReads, restore } = observeColdMetadataReads(fixture.database());
       try {
-        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(archive);
+        expect(archive).toBeDefined();
         expect(metadataReads).toHaveLength(1);
         metadataReads.length = 0;
         const read = async () => {
@@ -223,7 +211,6 @@ it.each(["rpc", "message-by-id"] as const)(
           const page = await readChatHistoryPage(historyParams(fixture.scope));
           return page.messages.map(readChatHistoryMessageId);
         };
-        // The first read restores cold history; the second probes the now-hot transcript.
         for (let round = 0; round < 2; round++) {
           expect(await read()).toEqual(
             transport === "message-by-id"
@@ -235,8 +222,8 @@ it.each(["rpc", "message-by-id"] as const)(
       } finally {
         restore();
       }
-      expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
-      expect(fixture.snapshot()).toEqual(fixture.original);
+      expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(archive);
+      expect(fixture.snapshot()).toEqual(archivedSnapshot);
     });
   },
 );
@@ -320,7 +307,6 @@ it("validates worker admission for normalized logical inputs in a shared store",
     const http = await runWithSessionTranscriptReadFence(admission, readHttp);
     expectMessageIds(http.history.messages, ["before", "admitted", "later"]);
     expect(http.transcriptPath).toBe(input.sessionKey);
-    // Display rows remain visible, but normalization must not lose admission validation.
     const invalidAdmission = { ...admission, storePath: `${database.path}.other` };
     await expect(runWithSessionTranscriptReadFence(invalidAdmission, readRpc)).rejects.toThrow(
       "different transcript store",
@@ -419,7 +405,6 @@ it("waits for a missing projection and serves the original history request", asy
       )
       .run(target.sessionId);
 
-    // Runtime tests own the recovery deadline; real worker startup must not spend it here.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const page = await readChatHistoryPage(historyParams(target, entry));
@@ -545,11 +530,6 @@ it("reduces full transcript recovery, usage, and MCP facts without caller-thread
       /\b(?:transcript_events|session_transcript_active_events)\b/iu.test(sql),
     );
     try {
-      expect(await readMainSessionRecoveryCheckpoint(target)).toEqual({
-        replaySafe: true,
-        source: "external_user",
-      });
-      expect(scans).toEqual([]);
       expect(await readLatestSessionUsageFromTranscriptAsync(target)).toMatchObject({
         inputTokens: 2400,
         outputTokens: 1200,

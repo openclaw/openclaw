@@ -1,4 +1,8 @@
+import { mapErrorCauseChain } from "@openclaw/normalization-core/error-coercion";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { redactSensitiveText, stringifyNonErrorCause } from "../error-format.js";
+
+export const ACPX_STALE_HANDLE = "ACPX_STALE_HANDLE";
 
 export const ACP_ERROR_CODES = [
   "ACP_BACKEND_MISSING",
@@ -13,14 +17,9 @@ export const ACP_ERROR_CODES = [
 export type AcpRuntimeErrorCode = (typeof ACP_ERROR_CODES)[number];
 const ACP_ERROR_CODE_SET = new Set<AcpRuntimeErrorCode>(ACP_ERROR_CODES);
 
-/** Error type used at ACP runtime boundaries so callers can preserve structured failure codes. */
 export class AcpRuntimeError extends Error {
+  static readonly sessionChangedBeforeSend = "ACP_SESSION_CHANGED_BEFORE_SEND";
   readonly code: AcpRuntimeErrorCode;
-  /**
-   * Backend-specific structured failure code (e.g. acpx "SESSION_RESUME_REQUIRED"),
-   * preserved so recovery decisions key on the failure kind rather than parsing
-   * the human-readable message.
-   */
   readonly detailCode?: string;
   override readonly cause?: unknown;
 
@@ -59,11 +58,8 @@ function readAcpRequestErrorDetails(value: Error): string | undefined {
   if (typeof code !== "number") {
     return undefined;
   }
-  const data = (value as { data?: unknown }).data;
-  if (!data || typeof data !== "object") {
-    return undefined;
-  }
-  const details = (data as { details?: unknown }).details;
+  const data = asOptionalObjectRecord((value as { data?: unknown }).data);
+  const details = data?.details;
   if (details === undefined || details === null) {
     return undefined;
   }
@@ -71,20 +67,10 @@ function readAcpRequestErrorDetails(value: Error): string | undefined {
   return rendered.length > 0 ? rendered : undefined;
 }
 
-function messageWithAcpRequestErrorDetails(error: Error): string {
-  const details = readAcpRequestErrorDetails(error);
-  if (!details || error.message.includes(details)) {
-    return error.message;
-  }
-  return `${error.message}: ${details}`;
-}
-
-/** Recognizes local and cross-realm ACP runtime errors by their stable error code. */
 export function isAcpRuntimeError(value: unknown): value is AcpRuntimeError {
   return value instanceof AcpRuntimeError || getForeignAcpRuntimeError(value) !== null;
 }
 
-/** Converts arbitrary thrown values into ACP runtime errors with redacted request details. */
 export function toAcpRuntimeError(params: {
   error: unknown;
   fallbackCode: AcpRuntimeErrorCode;
@@ -99,42 +85,24 @@ export function toAcpRuntimeError(params: {
       cause: params.error,
     });
   }
-  return new AcpRuntimeError(
-    params.fallbackCode,
-    params.error instanceof Error
-      ? messageWithAcpRequestErrorDetails(params.error)
-      : params.fallbackMessage,
-    { cause: params.error },
-  );
+  if (params.error instanceof Error) {
+    const details = readAcpRequestErrorDetails(params.error);
+    return new AcpRuntimeError(
+      params.fallbackCode,
+      !details || params.error.message.includes(details)
+        ? params.error.message
+        : `${params.error.message}: ${details}`,
+      { cause: params.error },
+    );
+  }
+  return new AcpRuntimeError(params.fallbackCode, params.fallbackMessage, { cause: params.error });
 }
 
-/**
- * Render an error and its `.cause` chain as a single human-readable line for
- * logs, lifecycle events, and tool results. Format is
- * `Name [code]: message <- Name [code]: message <- ...`. Number codes also
- * appear, so JSON-RPC error codes like `-32603` survive into surfaces that
- * downstream consumers see (gateway logs, telegram replies, tool_result text).
- *
- * Depth is capped to defend against self-referential `.cause` cycles.
- */
 export function formatAcpErrorChain(error: unknown): string {
   if (!(error instanceof Error)) {
     return redactSensitiveText(String(error));
   }
-  const segments: string[] = [renderSingleError(error)];
-  let current: unknown = error.cause;
-  let depth = 0;
-  while (current !== undefined && current !== null && depth < 8) {
-    if (current instanceof Error) {
-      segments.push(renderSingleError(current));
-      current = current.cause;
-    } else {
-      segments.push(stringifyNonErrorCause(current));
-      current = undefined;
-    }
-    depth += 1;
-  }
-  return redactSensitiveText(segments.join(" <- "));
+  return redactSensitiveText(mapErrorCauseChain(error, renderSingleError).join(" <- "));
 }
 
 function renderSingleError(error: Error): string {
@@ -144,7 +112,6 @@ function renderSingleError(error: Error): string {
   return `${error.name}${codeSuffix}: ${error.message}`;
 }
 
-/** Wraps async runtime work and rethrows failures as ACP runtime errors. */
 export async function withAcpRuntimeErrorBoundary<T>(params: {
   run: () => Promise<T>;
   fallbackCode: AcpRuntimeErrorCode;

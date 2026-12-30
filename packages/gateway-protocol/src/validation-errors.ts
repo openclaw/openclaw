@@ -1,7 +1,6 @@
 import type { TypeBoxValidationError } from "@openclaw/normalization-core/json-schema";
 import { hasNonEmptyString, readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 
-/** Normalized validation error shape exposed by every protocol validator. */
 export type ValidationError = TypeBoxValidationError;
 
 export function checkProtocolJson(data: unknown, maxDepth: number): ValidationError | undefined {
@@ -59,7 +58,6 @@ function stringParams(value: unknown, fallback?: unknown): string[] {
   return values.length > 0 || fallback === undefined ? values : stringParams(fallback);
 }
 
-/** Convert validator errors into compact operator-facing failure text. */
 export function formatValidationErrors(errors: ValidationError[] | null | undefined) {
   if (!errors?.length) {
     return "unknown validation error";
@@ -71,28 +69,17 @@ export function formatValidationErrors(errors: ValidationError[] | null | undefi
     const keyword = typeof err?.keyword === "string" ? err.keyword : "";
     const instancePath = typeof err?.instancePath === "string" ? err.instancePath : "";
 
-    if (keyword === "additionalProperties") {
-      const additionalProperties = stringParams(
-        err?.params?.additionalProperty,
-        err?.params?.additionalProperties,
+    if (keyword === "additionalProperties" || keyword === "required") {
+      const additional = keyword === "additionalProperties";
+      const properties = stringParams(
+        additional ? err?.params?.additionalProperty : err?.params?.missingProperty,
+        additional ? err?.params?.additionalProperties : err?.params?.requiredProperties,
       );
-      if (additionalProperties.length > 0) {
-        const where = instancePath ? `at ${instancePath}` : "at root";
-        for (const property of additionalProperties) {
-          parts.push(`${where}: unexpected property '${property}'`);
-        }
-        continue;
-      }
-    }
-    if (keyword === "required") {
-      const missingProperties = stringParams(
-        err?.params?.missingProperty,
-        err?.params?.requiredProperties,
-      );
-      if (missingProperties.length > 0) {
-        const where = instancePath ? `at ${instancePath}: ` : "";
-        for (const property of missingProperties) {
-          parts.push(`${where}must have required property '${property}'`);
+      if (properties.length > 0) {
+        const where = instancePath ? `at ${instancePath}: ` : additional ? "at root: " : "";
+        const message = additional ? "unexpected property" : "must have required property";
+        for (const property of properties) {
+          parts.push(`${where}${message} '${property}'`);
         }
         continue;
       }
@@ -110,8 +97,6 @@ export function formatValidationErrors(errors: ValidationError[] | null | undefi
 
     const failingKeyword =
       typeof err?.params?.failingKeyword === "string" ? err.params.failingKeyword : "";
-    // TypeBox reports conditional required-property misses through if/then
-    // keywords, which otherwise hide the actionable missing-property context.
     const message =
       keyword === "then" || (keyword === "if" && failingKeyword === "then")
         ? "must have required conditional properties"

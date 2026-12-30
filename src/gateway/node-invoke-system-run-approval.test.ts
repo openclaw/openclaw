@@ -1,6 +1,3 @@
-/**
- * Node invoke system-run approval tests.
- */
 import { describe, expect, test, vi } from "vitest";
 import {
   buildSystemRunApprovalBinding,
@@ -338,6 +335,38 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
 
     expectRejectedForwardingResult(result, "APPROVAL_SOURCE_MISMATCH");
   });
+
+  test.each([
+    ["allow-always", 65_000, 65_000],
+    ["allow-once", 65_000, undefined],
+    ["allow-always", -1, undefined],
+    ["allow-always", "65000", undefined],
+  ] as const)(
+    "forwards a valid untimed companion reserve only for %s (%s)",
+    async (decision, reserve, expected) => {
+      const record = makeRecord(echoSafeCommand, echoSafeArgv);
+      record.decision = decision;
+      const result = await sanitizeSystemRunParamsForForwarding({
+        nodeId: "node-1",
+        client,
+        execApprovalManager: manager(record),
+        rawParams: {
+          ...approvedRunParams({ command: echoSafeArgv }),
+          timeoutMs: 0,
+          companionInvokeReserveMs: reserve,
+        },
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        params: { approvalDecision: decision, timeoutMs: 0 },
+      });
+      if (expected === undefined) {
+        expect(result).not.toHaveProperty("params.companionInvokeReserveMs");
+      } else {
+        expect(result).toHaveProperty("params.companionInvokeReserveMs", expected);
+      }
+    },
+  );
 
   test("rejects allow-always when delegated authority closes before forwarding", async () => {
     const record = makeRecord(echoSafeCommand, echoSafeArgv);

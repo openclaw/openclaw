@@ -1,10 +1,10 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as models from "../../test-utils/turn-model-selection-differential.js";
 import { buildTestCtx } from "./test-ctx.js";
 
@@ -14,7 +14,7 @@ vi.mock("../../agents/harness/selection-decision.js", () => ({
   resolveAgentHarnessDeliveryDefaults: (...args: unknown[]) => selectHarness(...args),
 }));
 const { resolveVisibleRepliesPolicy } = await import("./dispatch-from-config.harness-defaults.js");
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "turn-model-harness-");
 beforeEach(() => {
   resetPluginRuntimeStateForTest();
   setActivePluginRegistry(createSessionConversationTestRegistry());
@@ -25,7 +25,7 @@ afterEach(resetPluginRuntimeStateForTest);
 it.each([
   ...models.TURN_MODEL_DIFFERENTIAL_FIXTURES.filter(
     ({ name }) =>
-      name === "heartbeat or explicit turn override" ||
+      name === "explicit turn override" ||
       name === "parent persisted override versus channel" ||
       name === "explicit default rejects stale child and parent overrides",
   ).map((fixture) => ({ name: fixture.name, fixture })),
@@ -33,7 +33,7 @@ it.each([
 ])("pins observed $name behavior", async ({ fixture }) => {
   const agentId = fixture ? "main" : "worker";
   const sessionKey = `agent:${agentId}:telegram:group:selection`;
-  const storePath = path.join(tempDirs.make("turn-model-harness-"), "sessions.json");
+  const storePath = path.join(tempDirs.make(), "sessions.json");
   if (fixture?.parent) {
     replaceSessionEntrySync(
       { agentId: "main", storePath, sessionKey: fixture.parent.key },
@@ -57,14 +57,13 @@ it.each([
       } as unknown as OpenClawConfig);
   await resolveVisibleRepliesPolicy({
     cfg,
-    // Stored group context controls channel matching; direct delivery queries harness defaults.
     chatType: "direct",
     ctx: buildTestCtx({ SessionKey: sessionKey, ...fixture?.ctx }),
     entry: fixture?.child ?? { sessionId: "worker-session", updatedAt: Date.now() },
     sessionAgentId: agentId,
     sessionKey,
     turnModelOverride: fixture
-      ? fixture.heartbeat
+      ? fixture.turnModelOverride
         ? models.turnModelRefLabel(models.TURN_MODEL_OVERRIDE_REF)
         : undefined
       : "fast",

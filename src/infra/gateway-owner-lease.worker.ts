@@ -1,9 +1,9 @@
 import { sql } from "kysely";
 import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
 import { openDoctorStateSchemaReadAdmission } from "../state/openclaw-state-db-doctor-schema.js";
+import { stateEngineInput } from "../state/openclaw-state-db-engine-input.js";
 import {
   assertStateFileSnapshotAllowed,
-  stateEngineInput,
   stateEngineSchema,
 } from "../state/openclaw-state-db-engine.js";
 import { openTrackedStateDatabase } from "../state/openclaw-state-db-handle.js";
@@ -16,10 +16,13 @@ import { readEngineAnchor } from "./database-engine/open.js";
 import {
   decodeGatewayOwnerLease,
   gatewayOwnerKey,
+  GATEWAY_OWNER_LEASE_COLUMNS_SQL,
+  assertGatewayOwnerLeaseColumns,
   type GatewayOwnerLeaseRow,
 } from "./gateway-owner-lease.read.js";
 import type { GatewayOwnerLeaseIdentity } from "./gateway-owner-lease.types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import { runPostgresReadSnapshotSync } from "./postgres-sync/transaction.js";
 import {
   isPostgresSqlConnection,
   type EngineConnection,
@@ -33,7 +36,6 @@ type LeaseReadSource = Pick<
   "databasePath" | "location" | "expectedIdentity" | "snapshotRoot"
 >;
 
-/** Recovery reads only the stable lease contract, never the candidate's application schema. */
 function inspectPostgresGatewayOwnerLease(
   source: LeaseReadSource,
   input: NonNullable<ReturnType<typeof stateEngineInput>>,
@@ -81,62 +83,33 @@ function inspectPostgresGatewayOwnerLease(
         openSqlite: () => {},
       });
       db = connection;
-      return connection.runTransaction(
-        () => {
-          const metadata = connection
-            .prepare(
-              `SELECT version, store_id FROM ${quoteSqliteIdentifier(namespace)}.openclaw_schema_meta WHERE store = 'state' LIMIT 2`,
-            )
-            .all();
-          if (
-            metadata.length !== 1 ||
-            metadata[0]?.store_id !== storeId ||
-            typeof metadata[0]?.version !== "number" ||
-            !Number.isInteger(metadata[0].version) ||
-            metadata[0].version < 1
-          ) {
-            throw new Error(
-              "PostgreSQL state identity could not be verified for Gateway owner lease inspection",
-            );
-          }
-          const columns = connection
-            .prepare(
-              `SELECT a.attname AS name, pg_catalog.format_type(a.atttypid, a.atttypmod) AS type
-             FROM pg_catalog.pg_class c
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
-             WHERE n.nspname = ? AND c.relname = 'state_leases' AND c.relkind IN ('r', 'p')
-               AND a.attnum > 0 AND NOT a.attisdropped`,
-            )
-            .all(namespace);
-          const required = {
-            scope: "text",
-            lease_key: "text",
-            owner: "text",
-            expires_at: "bigint",
-            heartbeat_at: "bigint",
-            payload_json: "text",
-            created_at: "bigint",
-          };
-          if (
-            Object.entries(required).some(
-              ([name, type]) =>
-                !columns.some((column) => column.name === name && column.type === type),
-            )
-          ) {
-            throw new Error("PostgreSQL Gateway owner lease table is missing or incompatible");
-          }
-          onAdmitted();
-          return readGatewayOwnerLeaseRows(connection, namespace);
-        },
-        undefined,
-        true,
-      );
+      return runPostgresReadSnapshotSync(connection, () => {
+        const metadata = connection
+          .prepare(
+            `SELECT version, store_id FROM ${quoteSqliteIdentifier(namespace)}.openclaw_schema_meta WHERE store = 'state' LIMIT 2`,
+          )
+          .all();
+        if (
+          metadata.length !== 1 ||
+          metadata[0]?.store_id !== storeId ||
+          typeof metadata[0]?.version !== "number" ||
+          !Number.isInteger(metadata[0].version) ||
+          metadata[0].version < 1
+        ) {
+          throw new Error(
+            "PostgreSQL state identity could not be verified for Gateway owner lease inspection",
+          );
+        }
+        assertGatewayOwnerLeaseColumns(
+          connection.prepare(GATEWAY_OWNER_LEASE_COLUMNS_SQL).all(namespace),
+        );
+        onAdmitted();
+        return readGatewayOwnerLeaseRows(connection, namespace);
+      });
     },
   );
 }
 
-/** Lease inspection precedes runtime schema admission, including newer or quarantined state. */
 export function inspectGatewayOwnerLease(
   source: LeaseReadSource,
   onAdmitted: () => void,
@@ -184,7 +157,6 @@ function readGatewayOwnerLeaseRows(
   db: EngineConnection,
   namespace?: string,
 ): GatewayOwnerLeaseIdentity | undefined {
-  // SQLite custody cannot trust a damaged lookup index; PostgreSQL uses its admitted table.
   const stateDb = getNodeSqliteKysely<Pick<StateDatabase, "state_leases">>(db);
   const query = isPostgresSqlConnection(db)
     ? (namespace ? stateDb.withSchema(namespace) : stateDb)

@@ -4,7 +4,6 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
-  errorShape,
   validateExecApprovalsGetParams,
   validateExecApprovalsNodeGetParams,
   validateExecApprovalsNodeSnapshot,
@@ -16,6 +15,7 @@ import { commitNativeExecAuthorization } from "../../infra/exec-approvals-native
 import { readExecApprovalsSocket } from "../../infra/exec-approvals-socket.js";
 import {
   ensureExecApprovalsSnapshot,
+  getLegacyExecApprovalsAgentError,
   normalizeExecApprovals,
   readExecApprovalsSnapshotAsync,
   redactExecApprovals,
@@ -36,7 +36,7 @@ import {
   respondUnavailableOnNodeInvokeErrorWithProvenance,
   parseGatewayPayload,
 } from "./nodes.helpers.js";
-import { respondUnavailableOnThrow } from "./response.js";
+import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler, type Validator } from "./validation.js";
@@ -46,17 +46,12 @@ function requireApprovalsBaseHash(
   snapshot: ExecApprovalsSnapshot,
   respond: RespondFn,
 ): boolean {
-  // Approval allowlists are admin-editable state. Require the caller's last
-  // observed hash before writing so stale UI tabs cannot overwrite changes.
   const baseHash = resolveBaseHashParam(params);
   if (snapshot.exists && (!snapshot.hash || !baseHash)) {
-    respond(
-      false,
-      undefined,
-      errorShape(
-        ErrorCodes.INVALID_REQUEST,
-        `exec approvals base hash ${snapshot.hash ? "required" : "unavailable"}; re-run exec.approvals.get and retry`,
-      ),
+    respondError(
+      respond,
+      ErrorCodes.INVALID_REQUEST,
+      `exec approvals base hash ${snapshot.hash ? "required" : "unavailable"}; re-run exec.approvals.get and retry`,
     );
     return false;
   }
@@ -68,13 +63,10 @@ function requireApprovalsBaseHash(
 }
 
 function respondApprovalsChanged(respond: RespondFn): void {
-  respond(
-    false,
-    undefined,
-    errorShape(
-      ErrorCodes.INVALID_REQUEST,
-      "exec approvals changed since last load; re-run exec.approvals.get and retry",
-    ),
+  respondError(
+    respond,
+    ErrorCodes.INVALID_REQUEST,
+    "exec approvals changed since last load; re-run exec.approvals.get and retry",
   );
 }
 
@@ -121,7 +113,9 @@ function isMacAppNode(session: NodeSession | undefined): boolean {
   );
 }
 
-function execApprovalsNodeHandler<TParams extends { nodeId: string }>(definition: {
+function execApprovalsNodeHandler<
+  TParams extends { nodeId: string; file?: { agents?: unknown } },
+>(definition: {
   method: string;
   validate: Validator<TParams>;
   command: "system.execApprovals.get" | "system.execApprovals.set";
@@ -137,8 +131,15 @@ function execApprovalsNodeHandler<TParams extends { nodeId: string }>(definition
     async ({ params, context, respond }) => {
       const nodeId = params.nodeId.trim();
       if (!nodeId) {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "nodeId required"));
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "nodeId required");
         return;
+      }
+      if (params.file) {
+        const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+        if (legacyAgentError) {
+          respondError(respond, ErrorCodes.INVALID_REQUEST, legacyAgentError);
+          return;
+        }
       }
       const nodeSession = context.nodeRegistry.get(nodeId);
       if (nodeSession) {
@@ -151,14 +152,11 @@ function execApprovalsNodeHandler<TParams extends { nodeId: string }>(definition
           }),
         });
         if (!allowed.ok) {
-          respond(
-            false,
-            undefined,
-            errorShape(
-              ErrorCodes.INVALID_REQUEST,
-              `node command not allowed: ${definition.command} (${allowed.reason})`,
-              { details: { command: definition.command, reason: allowed.reason } },
-            ),
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            `node command not allowed: ${definition.command} (${allowed.reason})`,
+            { details: { command: definition.command, reason: allowed.reason } },
           );
           return;
         }
@@ -190,10 +188,10 @@ function execApprovalsNodeHandler<TParams extends { nodeId: string }>(definition
         }
         const payload = res.payloadJSON ? parseGatewayPayload(res.payloadJSON) : res.payload;
         if (definition.validatePayload && !definition.validatePayload(payload)) {
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.INVALID_REQUEST, "node returned invalid exec approvals payload"),
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            "node returned invalid exec approvals payload",
           );
           return;
         }
@@ -277,13 +275,16 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateExecApprovalsSetParams, "exec.approvals.set", respond)) {
       return;
     }
+    const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+    if (legacyAgentError) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, legacyAgentError);
+      return;
+    }
     const guard = captureExecApprovalsOwnerGuard(params.expectedOwnerId, options);
     if (guard === null) {
       return;
     }
     await respondUnavailableOnThrow(respond, async () => {
-      // Do not ensure/create state before checking freshness: a rejected stale
-      // save must not recreate a file that an operator deleted.
       guard.assertPreparationCurrent();
       const context = captureOpenClawStateWorkerContext();
       const snapshot = await readExecApprovalsSnapshotAsync(context);
@@ -301,8 +302,6 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
         context,
       );
       if (!nextSnapshot) {
-        // The locked CAS already proved this write lost a race. A later read can
-        // observe bytes restored to the old hash and must not suppress the reply.
         respondApprovalsChanged(respond);
         return;
       }
@@ -315,8 +314,6 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
     method: "exec.approvals.node.get",
     validate: validateExecApprovalsNodeGetParams,
     command: "system.execApprovals.get",
-    // New Mac nodes expand this response only when asked, so older Gateways
-    // continue receiving the strict legacy snapshot shape.
     commandParams: (_parsedParams, nodeSession) =>
       isMacAppNode(nodeSession) ? { includeResolvedDefaults: true } : {},
     validatePayload: validateExecApprovalsNodeSnapshot,
@@ -325,8 +322,6 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
     method: "exec.approvals.node.set",
     validate: validateExecApprovalsNodeSetParams,
     command: "system.execApprovals.set",
-    // Host-native nodes own a different policy model. Preserve that model at
-    // the node boundary instead of pretending it is an OpenClaw approvals file.
     commandParams: (parsedParams) =>
       "native" in parsedParams
         ? { ...parsedParams.native, baseHash: parsedParams.baseHash }

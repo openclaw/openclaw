@@ -6,7 +6,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { withWorktreeAllocationLease } from "../../src/agents/worktrees/allocation.js";
 import { estimateWorktreeGitBytes } from "../../src/agents/worktrees/capacity.js";
-import { addManagedWorktree } from "../../src/agents/worktrees/checkout.js";
 import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../../src/agents/worktrees/git.js";
 import {
   executeGitCommand,
@@ -15,6 +14,7 @@ import {
   normalizeGitPathForFilesystem,
   requireGitCommandOutput,
 } from "../../src/infra/git-exec.js";
+import { lstatIfExists } from "../../src/infra/path-existence.js";
 import { isDirectRunUrl } from "../lib/direct-run.mjs";
 import { formatProvisionError } from "./worktree-provision-error.mjs";
 
@@ -28,16 +28,33 @@ type ProvisionParams = {
 };
 type GitPolicyReader = (args: string[]) => ReturnType<typeof executeGitCommand>;
 
+function moveGitConfigToParameters(env: NodeJS.ProcessEnv): void {
+  const quote = (name: string) => {
+    const value = env[name];
+    if (value === undefined) {
+      throw new Error(`Missing ${name} for GIT_CONFIG_COUNT.`);
+    }
+    return `'${value.replaceAll("'", "'\\''")}'`;
+  };
+  const entries = Array.from(
+    { length: Number(env.GIT_CONFIG_COUNT ?? 0) },
+    (_, index) => `${quote(`GIT_CONFIG_KEY_${index}`)}=${quote(`GIT_CONFIG_VALUE_${index}`)}`,
+  );
+  delete env.GIT_CONFIG_COUNT;
+  env.GIT_CONFIG_PARAMETERS = [...entries, env.GIT_CONFIG_PARAMETERS].filter(Boolean).join(" ");
+}
+
 /** Preserve native PR hooks without enabling them in Gateway-owned Git. */
-async function needsNativeGit(git: GitPolicyReader, env: NodeJS.ProcessEnv): Promise<boolean> {
-  // Managed Git replaces GIT_CONFIG_COUNT, so keep those callers on native Git.
-  // GIT_CONFIG_PARAMETERS is preserved, including the supervisor's maintenance
-  // lifetime settings; effective hook/fsmonitor/include policy is checked below.
+async function needsNativeGit(
+  git: GitPolicyReader,
+  env: NodeJS.ProcessEnv,
+  commonDir: string,
+): Promise<boolean> {
   if (
     Object.entries(env).some(
       ([name, value]) =>
         value !== undefined &&
-        /^(GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)|GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES))$/i.test(
+        /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(
           name,
         ),
     )
@@ -49,9 +66,7 @@ async function needsNativeGit(git: GitPolicyReader, env: NodeJS.ProcessEnv): Pro
     // Conditions can change when Git switches from the source to the new branch/path.
     return true;
   }
-  const worktreeConfig = await git(["config", "--get-regexp", "^extensions\\.worktreeconfig$"]);
-  if (worktreeConfig.termination !== "exit" || worktreeConfig.code !== 1) {
-    // Source and destination can have different hook/fsmonitor settings.
+  if (await lstatIfExists(path.join(commonDir, "config.worktree"))) {
     return true;
   }
   const fsmonitor = await git(["config", "--type=bool", "--get", "core.fsmonitor"]);
@@ -137,7 +152,11 @@ async function preparePrStateSchema(
     preserveSourceArtifacts: false,
   });
   assertCurrent();
-  const migration = preflight.pendingMigrations?.find(({ kind }) => kind === "state");
+  // An unclassified store is never assumed current: guarded preparation re-inspects it
+  // instead of leaving a pending migration to the uncaptured lease open.
+  const migration =
+    preflight.pendingMigrations?.find(({ kind }) => kind === "state") ??
+    preflight.indeterminate.find(({ kind }) => kind === "state");
   // Missing/current stores keep ordinary allocation concurrency and admission.
   if (!migration) {
     return;
@@ -193,6 +212,7 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
   ) {
     throw new Error("Invalid native PR provisioning identity.");
   }
+  moveGitConfigToParameters(process.env);
   const env = { ...process.env };
   const root = await fs.realpath(params.root);
   const stateDir = path.join(root, ".local", "pr-state");
@@ -221,8 +241,11 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
       },
     );
     if (checked.status !== 0) {
+      // A failed check does not prove lock loss. Preserve process evidence for
+      // the existing redacted diagnostic formatter instead of guessing its cause.
       throw new Error(
-        "PR operation lock changed or is unreadable; retain provisioning state for recovery.",
+        `PR operation lock check failed (status=${checked.status}, signal=${checked.signal}); retain provisioning state for recovery.${checked.stderr?.trim() ? `\n${checked.stderr.trim()}` : ""}`,
+        { cause: checked.error },
       );
     }
   };
@@ -236,7 +259,12 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
     params.signal,
   );
   await withWorktreeAllocationLease(
-    { env: storageEnv, signal: params.signal, commitGuard: assertPrAuthority },
+    {
+      env: storageEnv,
+      signal: params.signal,
+      commitGuard: assertPrAuthority,
+      rollbackGuard: assertPrAuthority,
+    },
     async (guard) => {
       const assertCurrent = () => {
         guard.signal?.throwIfAborted();
@@ -250,7 +278,6 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
         killProcessTree: true,
       };
       const rawGit = async (args: string[], cwd = root) => {
-        assertCurrent();
         const result = await executeGitCommand(cwd, args, gitOptions);
         assertCurrent();
         return result;
@@ -294,7 +321,8 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
       const destination = path.join(resolvedWorktreeRoot, `pr-${params.pr}`);
       // Native PR tooling supports a symlinked parent. Keep that path on Git
       // rather than registering managed templates under an aliased namespace.
-      const native = resolvedWorktreeRoot !== worktreeRoot || (await needsNativeGit(rawGit, env));
+      const native =
+        resolvedWorktreeRoot !== worktreeRoot || (await needsNativeGit(rawGit, env, commonDir));
       const gitBytes = await estimateWorktreeGitBytes(root, params.seed, {
         signal: guard.signal,
         assertCurrent,
@@ -433,6 +461,7 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
       } else {
         // Native Git does not consume acceleration policy; keep config startup
         // out of that entry path, including hook and sparse-checkout fallbacks.
+        const { addManagedWorktree } = await import("../../src/agents/worktrees/checkout.js");
         const { createConfigIO } = await import("../../src/config/config.js");
         assertCurrent();
         const added = await addManagedWorktree({

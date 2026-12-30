@@ -29,7 +29,47 @@ const preferredModels = [
 describe("OpenAI dynamic model capabilities", () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it("resolves GPT-6.1 Terra for the OpenClaw runtime without prior discovery", () => {
+    const model = buildOpenAIProvider().resolveDynamicModel?.({
+      provider: "openai",
+      modelId: "gpt-6.1-terra",
+      agentRuntimeId: "openclaw",
+      modelRegistry: modelRegistry(),
+    });
+
+    expect(model).toMatchObject({
+      id: "gpt-6.1-terra",
+      api: "openai-responses",
+      input: ["text", "image"],
+      contextWindow: 1_050_000,
+      contextTokens: 272_000,
+      maxTokens: 128_000,
+      thinkingLevelMap: { off: "none", minimal: "low" },
+      compat: {
+        defaultThinkingLevel: "medium",
+        supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max"],
+        supportsTemperature: false,
+      },
+    });
+  });
+
   it.each([
+    {
+      id: "gpt-6.1-terra",
+      promptTokens: 272_000,
+      inputRate: 1,
+      output: 0.005,
+      cacheRead: 0.000025,
+      cacheWrite: 0.000625,
+    },
+    {
+      id: "gpt-6.1-terra",
+      promptTokens: 272_001,
+      inputRate: 2,
+      output: 0.0075,
+      cacheRead: 0.00005,
+      cacheWrite: 0.00125,
+    },
     {
       id: "gpt-6-astra",
       promptTokens: 272_000,
@@ -183,6 +223,49 @@ describe("OpenAI dynamic model capabilities", () => {
         codeMode: "preferred",
       },
     });
+  });
+
+  it("fills missing ChatGPT request defaults only on the subscription endpoint", () => {
+    const provider = buildOpenAIProvider();
+    const model = {
+      id: "gpt-6.2-astra",
+      name: "Astra",
+      provider: "openai",
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      reasoning: true,
+      input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 32_000,
+      maxTokens: 512,
+      maxTokensSource: "configured",
+      compat: { supportsDeveloperRole: false },
+    } satisfies ProviderRuntimeModel;
+    const alias = provider.resolveDynamicModel?.({
+      provider: model.provider,
+      modelId: model.id,
+      providerConfig: { api: model.api, baseUrl: "https://chatgpt.com/backend-api", models: [] },
+      modelRegistry: modelRegistry([model]),
+    });
+    expect(alias?.baseUrl).toBe(model.baseUrl);
+    const normalize = (row: ProviderRuntimeModel, mode: "merge" | "replace" = "merge") =>
+      provider.normalizeResolvedModel?.({
+        provider: row.provider,
+        modelId: row.id,
+        model: row,
+        config: { models: { mode } },
+      }) ?? row;
+    expect(normalize({ ...model, compat: undefined }, "replace").compat).toBeUndefined();
+    expect(normalize(model).compat).toEqual({
+      ...model.compat,
+      cachesInstructions: false,
+      codeMode: "preferred",
+    });
+    expect(
+      normalize({ ...model, baseUrl: "https://relay.example.test/backend-api/codex" }).compat,
+    ).toEqual(model.compat);
+    const override = { cachesInstructions: true, codeMode: "capable" } as const;
+    expect(normalize({ ...model, compat: override }).compat).toEqual(override);
   });
 
   it.each([128_000, 272_000, 700_000])(
@@ -410,7 +493,6 @@ describe("OpenAI dynamic model capabilities", () => {
     expect(model?.compat).toEqual(exact.compat);
   });
 
-  // The API-key listing hides these families; config defaults and session overrides still name them.
   it.each([
     ["gpt-4o", false],
     ["o3", true],

@@ -1,19 +1,64 @@
-import { For, createMemo, createSignal } from "solid-js";
+import { Errored, For, Loading, Show, createMemo, createSignal, latest } from "solid-js";
 import { SESSION_COMMUNICATION_MODES } from "../../../packages/gateway-protocol/src/session-communication.js";
-import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
+import { foldSearchCase } from "../../../src/shared/search-case.js";
+import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
+import { registerSessionPeopleEnglish } from "../i18n/locales/en-session-people.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { createIntersectionObserver } from "../lib/reactive/observers.ts";
+import { sessionOwnerInitials, type SessionOwnerOption } from "../lib/session-owner.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import type {
   SessionMenuActions,
   SessionManagementActionKind,
   SessionMenuActionsState as MenuState,
 } from "./session-menu-actions.ts";
+import { HeaderSearch } from "./solid/header-search.tsx";
 import { Icon } from "./solid/icon.tsx";
+import { MenuHeading } from "./solid/menu-heading.tsx";
 import type { MenuControls, MenuEntry } from "./solid/menu.tsx";
 import { SessionOwnerAvatar } from "./solid/session-owner-chip.tsx";
 
-registerSessionOrganizationEnglish();
+registerSessionMenuEnglish();
+registerSessionPeopleEnglish();
+
+function AssignmentAvatar(props: { owner: SessionOwnerOption }) {
+  let slot!: HTMLSpanElement;
+  const [nearby, setNearby] = createSignal(typeof IntersectionObserver === "undefined");
+  createIntersectionObserver(
+    () => (nearby() ? [] : [slot]),
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setNearby(true);
+      }
+    },
+    { scrollMargin: "64px 0px" },
+  );
+  return (
+    <span class="session-menu__avatar" aria-hidden="true" ref={(element) => (slot = element)}>
+      <Show
+        when={nearby()}
+        fallback={
+          <span
+            class="viewer-avatar viewer-avatar--session"
+            style={{ background: "var(--secondary)", color: "var(--secondary-foreground)" }}
+          >
+            {sessionOwnerInitials(props.owner)}
+          </span>
+        }
+      >
+        <SessionOwnerAvatar owner={props.owner} />
+      </Show>
+    </span>
+  );
+}
+
+function isSelfOwner(
+  owner: { type: string; id: string },
+  self: { type: string; id: string } | undefined | null,
+) {
+  return self != null && owner.type === self.type && owner.id === self.id;
+}
 
 export function useSessionMenuDetails(
   actions: SessionMenuActions,
@@ -67,17 +112,20 @@ export function useSessionMenuDetails(
     ) {
       options.push({ ...currentOwner, type: "human", id });
     }
-    const terms = query().trim().toLocaleLowerCase().split(/\s+/u);
+    const terms = foldSearchCase(query().trim().toLocaleLowerCase()).normalize("NFC").split(/\s+/u);
     return options.filter((owner) =>
       terms.every((term) =>
-        [
-          owner.label,
-          owner.id,
-          owner.type,
-          owner === state.self ? t("sessionsView.assignToMe") : "",
-        ]
-          .join(" ")
-          .toLocaleLowerCase()
+        foldSearchCase(
+          [
+            owner.label,
+            owner.id,
+            owner.type,
+            isSelfOwner(owner, state.self) ? t("sessionsView.assignToMe") : "",
+          ]
+            .join(" ")
+            .toLocaleLowerCase(),
+        )
+          .normalize("NFC")
           .includes(term),
       ),
     );
@@ -90,16 +138,12 @@ export function useSessionMenuDetails(
         class="people-menu__search"
         ref={nativeListener("click", (event) => event.stopPropagation())}
       >
-        <input
-          ref={controls?.ref()}
-          type="search"
-          data-search
-          data-form-control
-          autocomplete="off"
-          aria-label={t("sessionsView.searchPeople")}
-          placeholder={t("sessionsView.searchPeople")}
-          value={query()}
-          onInput={(event) => setQuery(event.currentTarget.value)}
+        <HeaderSearch
+          label={t("sessionsView.searchPeople")}
+          query={query()}
+          controlRef={() => controls?.ref()}
+          inputProps={{ "data-search": "", "data-form-control": "" }}
+          onQueryChange={setQuery}
         />
       </div>
     ),
@@ -112,8 +156,9 @@ export function useSessionMenuDetails(
       ...options.map((owner): MenuEntry => {
         const checked =
           owner.type === current?.type && owner.id === (current?.identity?.id ?? current?.id);
-        const label =
-          owner === ownerSnapshot().self ? t("sessionsView.assignToMe") : (owner.label ?? owner.id);
+        const label = isSelfOwner(owner, ownerSnapshot().self)
+          ? t("sessionsView.assignToMe")
+          : (owner.label ?? owner.id);
         return {
           id: `assign-owner:${owner.type}:${encodeURIComponent(owner.id)}`,
           label,
@@ -122,11 +167,7 @@ export function useSessionMenuDetails(
           checked,
           disabled: actions.actionDisabled("assign-owner") || checked,
           attributes: { title: readState().actionDisabledReasons["assign-owner"] },
-          icon: (
-            <span class="session-menu__avatar" aria-hidden="true">
-              <SessionOwnerAvatar owner={owner} />
-            </span>
-          ),
+          icon: <AssignmentAvatar owner={owner} />,
           content: <span class="session-menu__text">{label}</span>,
           details: checked ? (
             <span class="session-menu__check" aria-hidden="true">
@@ -135,7 +176,7 @@ export function useSessionMenuDetails(
           ) : undefined,
         };
       }),
-      ...(options.length === 0
+      ...(options.length === 0 && !ownerSnapshot().loading && !ownerSnapshot().error
         ? [
             {
               kind: "content" as const,
@@ -157,7 +198,11 @@ export function useSessionMenuDetails(
   const reason = () => readState().actionDisabledReasons["set-communication"];
   const communicationControls = (
     <div class="session-menu__communication">
-      <h3 class="session-menu__communication-heading">{t("sessionsView.communication.title")}</h3>
+      <MenuHeading
+        as="h3"
+        class="session-menu__communication-heading"
+        label={t("sessionsView.communication.title")}
+      />
       <For each={["send", "receive"] as const}>
         {(direction) => {
           const label = () =>
@@ -215,18 +260,7 @@ export function useSessionMenuDetails(
       </For>
     </div>
   );
-  const communicationStart: MenuEntry = {
-    kind: "content",
-    id: "communication-start",
-    content: <div class="session-menu__separator" role="separator" />,
-  };
-  const communicationEnd: MenuEntry = {
-    kind: "content",
-    id: "communication-end",
-    content: <div class="session-menu__separator" role="separator" />,
-  };
   const communication = (): MenuEntry[] => [
-    communicationStart,
     { kind: "content", id: "communication-controls", content: communicationControls },
     ...(policy()?.send !== undefined || policy()?.receive !== undefined
       ? [
@@ -240,8 +274,40 @@ export function useSessionMenuDetails(
           },
         ]
       : []),
-    communicationEnd,
   ];
-  const error = () => actions.advanced.error;
-  return { ownerStatus, ownerOptions, communication, error };
+  const ReadStatus = () => {
+    return <>{(latest(actions.advanced.read), null)}</>;
+  };
+  const readStatus: MenuEntry = {
+    id: "reload-settings",
+    get label() {
+      return t("common.retry");
+    },
+    render: (attributes) => (
+      <Show when={actions.advanced.readKey()} keyed>
+        <Errored
+          fallback={(error) => (
+            <>
+              <div class="session-menu__info" role="alert">
+                {formatUiError(error())}
+              </div>
+              <button
+                {...attributes}
+                class="oc-menu-item session-menu__item"
+                type="button"
+                value="reload-settings"
+              >
+                {t("common.retry")}
+              </button>
+            </>
+          )}
+        >
+          <Loading fallback={null} on={actions.advanced.readKey()}>
+            <ReadStatus />
+          </Loading>
+        </Errored>
+      </Show>
+    ),
+  };
+  return { ownerStatus, ownerOptions, communication, readStatus };
 }

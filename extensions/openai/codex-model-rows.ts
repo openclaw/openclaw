@@ -4,10 +4,10 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS,
   OPENAI_GPT_56_VARIANT_MODEL_IDS,
   resolveOpenAICodexReasoningEfforts,
 } from "./model-route-contract.js";
-import { OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS } from "./shared.js";
 
 const OPENAI_CODEX_GPT_56_CONTEXT_WINDOW = 372_000;
 
@@ -58,22 +58,27 @@ export function shouldIncludeCodexModelRow(row: unknown, readers: OpenAILiveMode
 export function resolveCodexModelInput(
   row: unknown,
   fallback: ModelDefinitionConfig | undefined,
+  audioDecision: boolean | undefined,
 ): ModelDefinitionConfig["input"] {
   const record = asOptionalRecord(row);
   const rawModalities =
     [record?.input_modalities, record?.inputModalities]
       .find(Array.isArray)
       ?.filter((entry): entry is string => typeof entry === "string") ?? [];
-  if (rawModalities.length === 0) {
-    return fallback?.input ?? ["text", "image"];
-  }
   const modalities = new Set(
     rawModalities.map((modality) => normalizeLowercaseStringOrEmpty(modality)),
   );
   const input = (["text", "image", "audio", "video"] as const).filter(
     (modality) => modalities.has(modality) || (modality === "image" && modalities.has("vision")),
   );
-  return input.length > 0 ? input : (fallback?.input ?? ["text", "image"]);
+  const base: ModelDefinitionConfig["input"] = input.length
+    ? input
+    : (fallback?.input ?? ["text", "image"]);
+  if (audioDecision === false && base.includes("audio")) {
+    const filtered = base.filter((modality) => modality !== "audio");
+    return filtered.length ? filtered : ["text"];
+  }
+  return audioDecision && !base.includes("audio") ? [...base, "audio"] : base;
 }
 
 export function normalizeOpenAICodexCatalogModel(

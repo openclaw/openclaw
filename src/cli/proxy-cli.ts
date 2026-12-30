@@ -1,8 +1,10 @@
 import { parseStrictInteger } from "@openclaw/normalization-core/number-coercion";
-import { InvalidArgumentError, type Command } from "commander";
+import { InvalidArgumentError, Option, type Command } from "commander";
+import { captureQueryPresetSchema } from "../proxy-capture/cli-contract.js";
 import type { CaptureQueryPreset } from "../proxy-capture/types.js";
 import { collectOption } from "./program/helpers.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 import { isProxyMachineOutput } from "./proxy-output-mode.js";
 
 function parseIntegerOption(value: string | undefined, flag: string): number {
@@ -34,6 +36,7 @@ export function registerProxyCli(program: Command) {
     .command("proxy")
     .description("Run the OpenClaw debug proxy and inspect captured traffic");
   setCommandJsonMode(proxy, "output", ({ argv }) => isProxyMachineOutput(argv));
+  applyParentDefaultHelpAction(proxy.helpCommand(true));
 
   proxy
     .command("start")
@@ -128,9 +131,10 @@ export function registerProxyCli(program: Command) {
   proxy
     .command("query")
     .description("Run a built-in query preset against captured traffic")
-    .requiredOption(
-      "--preset <name>",
-      "Query preset: double-sends, retry-storms, cache-busting, ws-duplicate-frames, missing-ack, error-bursts",
+    .addOption(
+      new Option("--preset <name>", "Query preset")
+        .choices(captureQueryPresetSchema.options)
+        .makeOptionMandatory(),
     )
     .option("--json", "Print machine-readable JSON")
     .option("--session <id>", "Restrict to a capture session id")
@@ -155,6 +159,7 @@ export function registerProxyCli(program: Command) {
   proxy
     .command("purge")
     .description("Delete all captured traffic metadata and blobs")
+    .option("--json", "Print machine-readable JSON")
     .action(async () => {
       const runtime = await import("./proxy-cli.runtime.js");
       await runtime.runDebugProxyPurgeCommand();

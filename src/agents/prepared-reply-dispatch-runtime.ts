@@ -3,16 +3,47 @@ import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-sig
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolvePublishedModelCatalogOwner } from "./prepared-model-catalog-owner.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
+import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
+import { markPreparedPluginGenerationConfigured } from "./prepared-model-runtime.plugin-generation.js";
 import type {
   PreparedModelRuntimeLease,
   PreparedModelRuntimeOwner,
+  PreparedModelRuntimePluginGeneration,
   PreparedModelRuntimeSnapshot,
   PreparedReplyDispatchRuntime,
 } from "./prepared-model-runtime.types.js";
 
 const EMPTY_REPLY_DISPATCH_PUBLICATION: readonly PreparedReplyDispatchRuntime[] = Object.freeze([]);
+
+export function projectReplyDispatchRuntime(
+  snapshot: PreparedModelRuntimeSnapshot,
+  pluginGeneration: PreparedModelRuntimePluginGeneration | undefined,
+  provenance: "configured" | "run" = "configured",
+): PreparedReplyDispatchRuntime {
+  const owner = resolvePublishedModelCatalogOwner(snapshot);
+  const inboundPluginRegistry =
+    provenance === "run"
+      ? (pluginGeneration?.inboundPluginRegistry ?? pluginGeneration?.pluginRegistry)
+      : pluginGeneration?.inboundPluginRegistry;
+  if (!pluginGeneration || !inboundPluginRegistry) {
+    throw new PreparedModelRuntimeOwnerNotPublishedError(
+      `prepared inbound plugin registry was not published for ${snapshot.agentDir}`,
+    );
+  }
+  return Object.freeze({
+    agentId: owner.agentId,
+    agentDir: owner.agentDir,
+    workspaceDir: owner.workspaceDir,
+    config: owner.config,
+    readPolicyConfig: getPreparedModelRuntimePolicyConfigReader(snapshot),
+    modelCatalog: owner.modelCatalog,
+    readFullModelCatalog: snapshot.readFullModelCatalog,
+    inboundPluginRegistry,
+    pluginGeneration,
+  });
+}
 
 function buildReplyDispatchPublication(
   owners: Iterable<PreparedModelRuntimeOwner>,
@@ -25,25 +56,7 @@ function buildReplyDispatchPublication(
           `prepared reply dispatch runtime owner was not published for ${runtimeOwner.input.agentId ?? runtimeOwner.input.agentDir}`,
         );
       }
-      const snapshot = runtimeOwner.snapshot;
-      const owner = resolvePublishedModelCatalogOwner(snapshot);
-      const pluginGeneration = runtimeOwner.pluginGeneration;
-      const inboundPluginRegistry = pluginGeneration?.inboundPluginRegistry;
-      if (!pluginGeneration || !inboundPluginRegistry) {
-        throw new PreparedModelRuntimeOwnerNotPublishedError(
-          `prepared inbound plugin registry was not published for ${snapshot.agentDir}`,
-        );
-      }
-      return Object.freeze({
-        agentId: owner.agentId,
-        agentDir: owner.agentDir,
-        workspaceDir: owner.workspaceDir,
-        config: owner.config,
-        modelCatalog: owner.modelCatalog,
-        readFullModelCatalog: snapshot.readFullModelCatalog,
-        inboundPluginRegistry,
-        pluginGeneration,
-      });
+      return projectReplyDispatchRuntime(runtimeOwner.snapshot, runtimeOwner.pluginGeneration);
     })
     .toSorted((left, right) => left.agentId.localeCompare(right.agentId));
   if (new Set(runtimes.map((runtime) => runtime.agentId)).size !== runtimes.length) {
@@ -58,7 +71,6 @@ type PreparedReplyDispatchLoadParams = {
   agentId: string;
   abortSignal?: AbortSignal;
   demand?: "interactive" | "scheduled";
-  /** Transfers the captured generation to a request preparing execution from these facts. */
   onRuntimeLease?: (lease: PreparedModelRuntimeLease) => void;
 };
 
@@ -74,7 +86,6 @@ type PreparedReplyDispatchPublicationHost = Readonly<{
   ensureReady: (params: PreparedReplyDispatchLoadParams) => Promise<void>;
 }>;
 
-/** Reads an immutable dispatch generation after the lifecycle's demand preparation. */
 export class PreparedReplyDispatchPublicationOwner {
   #publication = EMPTY_REPLY_DISPATCH_PUBLICATION;
   #changed = createDeferredCore();
@@ -174,6 +185,7 @@ export class PreparedReplyDispatchPublicationOwner {
           `prepared reply dispatch runtime owner was not published for ${agentId}`,
         );
       }
+      markPreparedPluginGenerationConfigured(runtime.pluginGeneration);
       if (onRuntimeLease) {
         if (
           !pendingOwner?.snapshot ||
@@ -184,13 +196,15 @@ export class PreparedReplyDispatchPublicationOwner {
             `prepared reply dispatch runtime owner was not published for ${agentId}`,
           );
         }
-        // Retain before the projection crosses an await: catalog adoption may retire
-        // its publication while the caller is still preparing the first run.
         const lease = this.host.retainOwner(pendingOwner, pendingOwner.snapshot);
         try {
           onRuntimeLease(lease);
           const catalog = readCapturedPreparedModelRuntimeCatalog(lease.snapshot);
-          return Object.freeze({ ...runtime, readFullModelCatalog: () => catalog });
+          return Object.freeze({
+            ...runtime,
+            modelCatalog: lease.snapshot.modelCatalog,
+            readFullModelCatalog: () => catalog,
+          });
         } catch (error) {
           await lease[Symbol.asyncDispose]();
           throw error;

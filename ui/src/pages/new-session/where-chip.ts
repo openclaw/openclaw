@@ -2,6 +2,7 @@ import type {
   WorkerMachineOption,
   WorkerOperatingSystem,
 } from "../../../../packages/gateway-protocol/src/schema/environments.ts";
+import { cloudProfileLabel } from "../../components/cloud-profile-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import {
@@ -26,23 +27,10 @@ import {
 
 registerNewSessionSetupEnglish();
 
-type WhereChipState = Readonly<{
-  kind: "local" | "device" | "auto-device" | "cloud" | "hosted";
-  label: string;
-  devices: readonly DevicePlacementOption[];
-  cloudProfiles: readonly DraftCloudProfile[];
-  cloudMachines: readonly WorkerMachineOption[];
-  selectedMachineId: string;
-  operatingSystems: readonly WorkerOperatingSystem[];
-  selectedOsId: string;
-  autoDeviceDisabledReason?: string;
-  hostedRuntimeId?: string;
-}>;
-
 export function draftWhereChipParams(
   place: DraftPlaceState,
   gateway: DraftGatewayState,
-  cloudProfiles = place.isAdmin() ? gateway.cloudProfiles : [],
+  cloudProfiles = gateway.cloudProfiles,
 ) {
   return {
     hostedEnvironment: place.hostedEnvironment
@@ -71,7 +59,18 @@ export function resolveWhereChip(params: {
   autoDevice?: boolean;
   devicePlacement?: DevicePlacementRequirement;
   deviceDisabledReason?: string;
-}): WhereChipState {
+}): Readonly<{
+  kind: "local" | "device" | "auto-device" | "cloud" | "hosted";
+  label: string;
+  devices: readonly DevicePlacementOption[];
+  cloudProfiles: readonly DraftCloudProfile[];
+  cloudMachines: readonly WorkerMachineOption[];
+  selectedMachineId: string;
+  operatingSystems: readonly WorkerOperatingSystem[];
+  selectedOsId: string;
+  autoDeviceDisabledReason?: string;
+  hostedRuntimeId?: string;
+}> {
   const devices = projectDevicePlacements(
     params.environments,
     params.devicePlacement,
@@ -113,7 +112,7 @@ export function resolveWhereChip(params: {
     return {
       ...common,
       kind: "cloud",
-      label: profile?.id ?? params.cloudProfileId,
+      label: profile ? cloudProfileLabel(profile) : params.cloudProfileId,
       operatingSystems,
       selectedOsId,
       cloudMachines,

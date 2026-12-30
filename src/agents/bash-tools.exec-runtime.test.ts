@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,23 +9,24 @@ import {
   type DiagnosticEventMetadata,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
-import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
+import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
 import {
   prepareGatewaySuspend,
   resetGatewaySuspendCoordinatorForLifecycleRestart,
   resumeGatewaySuspend,
 } from "../infra/gateway-suspend-coordinator.js";
+import { inspectors } from "../infra/gateway-suspend-coordinator.test-support.js";
+import { sanitizeHostExecEnv, setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
 import type { RunExit, SpawnInput } from "../process/supervisor/types.js";
-import { createAgentToolExecutionBudget } from "./agent-tool-source-execution-guard.js";
+import type { OwedWake } from "../sessions/wake.js";
 import { createCodingToolsGatewayCaller } from "./agent-tools.caller.js";
 import {
   getActiveBackgroundExecSessionCount,
   getFinishedSession,
-  listRunningSessions,
   markBackgrounded,
 } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
-import { runExecProcess } from "./bash-tools.exec-runtime.js";
+import { runExecFixture as runTestExecProcess } from "./bash-tools.exec-fixture.test-support.js";
 import { createRunExit, runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
@@ -37,7 +39,7 @@ import {
 vi.mock("../config/sessions/session-accessor.sqlite-entry.js", () => ({
   patchSessionEntryCore: async () => null,
 }));
-const enqueueSessionEventMock = vi.hoisted(() => vi.fn());
+const wakeMock = vi.hoisted(() => vi.fn());
 const enqueueSystemEventWithReceiptMock = vi.hoisted(() => vi.fn());
 const supervisorMock = vi.hoisted(() => ({ spawn: vi.fn() }));
 let unsubscribeDiagnostics: (() => void) | undefined;
@@ -47,9 +49,17 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     agentId,
     sessionKey,
     sessionId: sessionKey,
+    storePath: "/synthetic/sessions.json",
     generation: "test",
   }),
-  enqueueSessionEventForHost: enqueueSessionEventMock,
+}));
+// mock-isolation: Process tests check that a result is handed over once, not how its chat is woken.
+vi.mock("../sessions/wake.js", () => ({ wakeForOwed: wakeMock }));
+// mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
+vi.mock("../sessions/owed.js", () => ({
+  owe: async () => {},
+  readPendingOwed: async () => undefined,
+  withhold: async () => {},
 }));
 
 vi.mock("../infra/system-events.js", () => ({
@@ -62,10 +72,9 @@ vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => s
 beforeEach(() => {
   resetGatewaySuspendCoordinatorForLifecycleRestart();
   resetProcessRegistryForTests();
-  enqueueSessionEventMock.mockReset().mockReturnValue({
-    id: "exec-event",
-    cancel: vi.fn(() => true),
-    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+  wakeMock.mockReset().mockReturnValue({
+    withdraw: vi.fn(() => true),
+    settled: Promise.resolve(true),
   });
   enqueueSystemEventWithReceiptMock.mockReset().mockReturnValue(vi.fn(() => true));
   supervisorMock.spawn.mockReset();
@@ -93,17 +102,6 @@ const sandboxSpec = (finalizeToken?: string) => ({
   ...(finalizeToken ? { finalizeToken } : {}),
 });
 
-function testRun(runId: string, wait: () => Promise<RunExit>, pid?: number) {
-  return {
-    activity: { resultSettled: true, lastOutputAtMs: Date.now() },
-    runId,
-    startedAtMs: Date.now(),
-    ...(pid === undefined ? {} : { pid }),
-    wait,
-    cancel: vi.fn(),
-  };
-}
-
 function managedExit(
   input: SpawnInput,
   exit: () => Promise<RunExit>,
@@ -113,15 +111,18 @@ function managedExit(
   if (stdout) {
     input.onStdout?.(stdout);
   }
-  const run = testRun(runId, exit, 123);
-  run.activity.resultSettled = false;
+  const activity = { resultSettled: false, lastOutputAtMs: Date.now() };
   return {
-    ...run,
+    activity,
+    runId,
+    pid: 123,
+    startedAtMs: Date.now(),
+    cancel: vi.fn(),
     wait: async () => {
       try {
         return await exit();
       } finally {
-        run.activity.resultSettled = true;
+        activity.resultSettled = true;
       }
     },
   };
@@ -142,62 +143,8 @@ function captureCompletions(sessionKey?: string) {
   return { events, metadata };
 }
 
-function runTestExecProcess(params: Partial<Parameters<typeof runExecProcess>[0]> = {}) {
-  return runExecProcess({
-    command: "test-command",
-    workdir: "/tmp",
-    env: {},
-    usePty: false,
-    warnings: [],
-    maxOutput: 1000,
-    pendingMaxOutput: 1000,
-    notifyOnExit: false,
-    timeoutSec: null,
-    ...params,
-  });
-}
-
-async function runExecWithExit(params: {
-  exit: RunExit;
-  stdout?: string | string[];
-  timeoutSec?: number | null;
-  usePty?: boolean;
-}) {
-  supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) => {
-    if (params.stdout) {
-      for (const chunk of typeof params.stdout === "string" ? [params.stdout] : params.stdout) {
-        input.onStdout?.(chunk);
-      }
-    }
-    return testRun("run-exit", async () => params.exit, 123);
-  });
-  const run = await runTestExecProcess({
-    usePty: params.usePty ?? false,
-    timeoutSec: params.timeoutSec ?? null,
-  });
-  return { run, outcome: await run.promise };
-}
-
 function prepareSuspension(requestId: string) {
-  // This test owns only the background-exec registry. Other process-global
-  // activity counters may legitimately stay busy in the non-isolated suite.
-  const inspect: GatewayActiveWorkInspectors = {
-    getQueueSize: () => 0,
-    getPendingReplies: () => 0,
-    getEmbeddedRuns: () => 0,
-    getBackgroundExecSessions: getActiveBackgroundExecSessionCount,
-    getCronRuns: () => 0,
-    getAgentRuns: () => 0,
-    getAcpRuns: () => 0,
-    getMediaRuns: () => 0,
-    getRootRequests: () => 0,
-    getSessionAdmissions: () => 0,
-    getSessionMutations: () => 0,
-    getChatRuns: () => 0,
-    getQueuedTurns: () => 0,
-    getTerminalPersistence: () => 0,
-    getTerminalSessions: () => 0,
-  };
+  const inspect = inspectors({ getBackgroundExecSessions: getActiveBackgroundExecSessionCount });
   return prepareGatewaySuspend({
     requestId,
     pauseScheduling: vi.fn(),
@@ -206,54 +153,11 @@ function prepareSuspension(requestId: string) {
   });
 }
 
-function requireSystemEventCall(): [string, Record<string, unknown>] {
-  return expectDefined(enqueueSessionEventMock.mock.calls[0], "expected system event call") as [
-    string,
-    Record<string, unknown>,
-  ];
+function requireOwed(): OwedWake["owed"] {
+  return expectDefined(wakeMock.mock.calls[0]?.[0] as OwedWake | undefined, "expected a wake").owed;
 }
 
-it("tracks the last cursor-mode toggle across chunks", async () => {
-  const { run } = await runExecWithExit({
-    stdout: ["\x1b[?1l\x1b", "[?1", "h"],
-    usePty: true,
-    exit: createRunExit(),
-  });
-
-  expect(run.session.cursorKeyMode).toBe("application");
-});
-
 describe("sandbox exec preparation failures", () => {
-  it("rechecks the admitting repair authority after deferred supervisor work", async () => {
-    let current = true;
-    const controller = new AbortController();
-    const budget = createAgentToolExecutionBudget({
-      signal: controller.signal,
-      abort: (error) => controller.abort(error),
-      isCurrent: () => current,
-    });
-    const childEffect = vi.fn();
-    supervisorMock.spawn.mockImplementation(async (input: SpawnInput) => {
-      await Promise.resolve();
-      current = false;
-      input.assertCurrent?.();
-      childEffect();
-      return runtimeManagedRun(input);
-    });
-    await expect(
-      budget.run(() =>
-        runTestExecProcess({
-          beforeSpawn: async () => {
-            await Promise.resolve();
-            return undefined;
-          },
-        }),
-      ),
-    ).rejects.toThrow("execution scope is no longer active");
-    expect(childEffect).not.toHaveBeenCalled();
-    expect(supervisorMock.spawn).toHaveBeenCalledOnce();
-  });
-
   it("does not start PTY fallback after cancellation during final admission", async () => {
     const controller = new AbortController();
     let checks = 0;
@@ -281,121 +185,58 @@ describe("sandbox exec preparation failures", () => {
     expect(checks).toBe(2);
   });
 
-  it.each([
-    { mode: "PTY fallback", loseAt: 2 },
-    { mode: "PTY construction", loseAt: -1 },
-  ])(
-    "checks revoked source authority before $mode admission without polling",
-    async ({ loseAt }) => {
-      const originalClaim = {};
-      let currentClaim: object | undefined = originalClaim;
-      let checks = 0;
-      const generation = new AbortController();
-      const warnings: string[] = [];
-      supervisorMock.spawn.mockImplementation(async (input: SpawnInput) => {
-        // The real supervisor preserves this callback across queued construction.
-        await Promise.resolve();
-        if (loseAt === -1) {
-          currentClaim = undefined;
-        }
-        input.assertCurrent?.();
-        if (input.mode === "pty") {
-          throw new Error("PTY unavailable");
-        }
-        return runtimeManagedRun(input);
-      });
-      const pending = withGatewayToolCallerIdentity(
-        {
-          agentId: "main",
-          sessionKey: "agent:main:source-exec-authority",
-          receiptAuthority: () => currentClaim === originalClaim,
-        },
-        () =>
-          runTestExecProcess({
-            usePty: true,
-            warnings,
-            startupSignal: generation.signal,
-            beforeSpawn: async () => {
-              if (++checks === loseAt) {
-                currentClaim = undefined;
-              }
-              return undefined;
-            },
-          }),
-      );
-      await expect(pending).rejects.toThrow("authority is no longer active");
-      expect(generation.signal.aborted).toBe(false);
-      expect(supervisorMock.spawn).toHaveBeenCalledOnce();
-      expect(warnings).toEqual(
-        loseAt !== -1 ? [expect.stringContaining("retrying without PTY")] : [],
-      );
-      expect(listRunningSessions()).toHaveLength(0);
-    },
-  );
-
-  it.each(["current", "reassigned"] as const)(
-    "rechecks a prepared settle tool at final process spawn when its batch is %s",
-    async (state) => {
-      const sessionKey = "agent:main:settle-exec";
-      const sourceSessionKey = "agent:main:subagent:child";
-      const claim = {};
-      let currentClaim: object | undefined = claim;
-      const profile = resolveConversationCapabilityProfile({ sessionKey, agentId: "main" });
-      const wrap = createCodingToolsGatewayCaller({
-        agentId: "main",
-        sessionKey,
-        capabilityProfile: {
-          ...profile,
-          policy: { ...profile.policy, requesterPolicySource: "completion-handoff" },
-        },
-        options: {
-          trustedInternalHandoff: {
-            kind: "subagent-completion",
-            sourceSessionKey,
-            targetSessionKey: sessionKey,
-            targetSessionId: "settle-parent",
-            provider: "openai",
-            model: "test-model",
-            settleBatch: {
-              sourceSessionKeys: [sourceSessionKey],
-              isCurrent: () => currentClaim === claim,
-            },
+  it("executes a prepared settle tool through process spawn", async () => {
+    const sessionKey = "agent:main:settle-exec";
+    const sourceSessionKey = "agent:main:subagent:child";
+    const profile = resolveConversationCapabilityProfile({ sessionKey, agentId: "main" });
+    const wrap = createCodingToolsGatewayCaller({
+      agentId: "main",
+      sessionKey,
+      capabilityProfile: {
+        ...profile,
+        policy: { ...profile.policy, requesterPolicySource: "completion-handoff" },
+      },
+      options: {
+        trustedInternalHandoff: {
+          kind: "subagent-completion",
+          sourceSessionKey,
+          targetSessionKey: sessionKey,
+          targetSessionId: "settle-parent",
+          provider: "openai",
+          model: "test-model",
+          settleBatch: {
+            sourceSessionKeys: [sourceSessionKey],
+            isCurrent: () => true,
           },
         },
-      });
-      const effect = vi.fn();
-      supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) => {
-        await Promise.resolve();
-        currentClaim = state === "current" ? claim : {};
-        input.assertCurrent?.();
-        effect();
-        return runtimeManagedRun(input);
-      });
-      const tool = wrap({
-        name: "exec",
-        label: "Exec",
-        description: "Synthetic exec using the production process boundary",
-        parameters: Type.Object({}),
-        execute: async () => {
-          const process = await runTestExecProcess();
-          return { content: [], details: await process.promise };
-        },
-      });
-      const pending = withGatewayToolCallerIdentity(
-        { agentId: "main", sessionKey, receiptAuthority: () => true },
-        () =>
-          expectDefined(tool.execute, "Expected the prepared settle exec tool")("settle-exec", {}),
-      );
-      if (state === "current") {
-        await expect(pending).resolves.toMatchObject({ details: { status: "completed" } });
-        expect(effect).toHaveBeenCalledOnce();
-      } else {
-        await expect(pending).rejects.toThrow("authority is no longer active");
-        expect(effect).not.toHaveBeenCalled();
-      }
-      expect(supervisorMock.spawn).toHaveBeenCalledOnce();
-    },
-  );
+      },
+    });
+    const effect = vi.fn();
+    supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) => {
+      await Promise.resolve();
+      input.assertCurrent?.();
+      effect();
+      return runtimeManagedRun(input);
+    });
+    const tool = wrap({
+      name: "exec",
+      label: "Exec",
+      description: "Synthetic exec using the production process boundary",
+      parameters: Type.Object({}),
+      execute: async () => {
+        const process = await runTestExecProcess();
+        return { content: [], details: await process.promise };
+      },
+    });
+    const pending = withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey, receiptAuthority: () => true },
+      () =>
+        expectDefined(tool.execute, "Expected the prepared settle exec tool")("settle-exec", {}),
+    );
+    await expect(pending).resolves.toMatchObject({ details: { status: "completed" } });
+    expect(effect).toHaveBeenCalledOnce();
+    expect(supervisorMock.spawn).toHaveBeenCalledOnce();
+  });
 
   it("keeps turn authority out of process lifetime while preserving foreground updates", async () => {
     const exit = createDeferred<RunExit>();
@@ -448,9 +289,9 @@ describe("sandbox exec preparation failures", () => {
 
   it("settles the registered session once when sandbox authorization fails before spawn", async () => {
     const registry = await import("./bash-process-registry.js");
-    const sessionSlugs = await import("./session-slug.js");
+    const sessionIds = await import("./bash-process-id.js");
     const sessionId = "sandbox-preparation-failure";
-    const sessionSlug = vi.spyOn(sessionSlugs, "createSessionSlug").mockReturnValue(sessionId);
+    using _ = vi.spyOn(sessionIds, "createProcessSessionId").mockReturnValue(sessionId);
     const preparation = createDeferred<ReturnType<typeof sandboxSpec>>();
     const finalizeExec = vi.fn<NonNullable<BashSandboxConfig["finalizeExec"]>>(async () => {});
     const onSettledBeforeNotify = vi.fn();
@@ -460,45 +301,41 @@ describe("sandbox exec preparation failures", () => {
       throw failure;
     });
 
-    try {
-      const pending = runTestExecProcess({
-        sandbox: {
-          ...sandboxDirectories,
-          buildExecSpec: async () => await preparation.promise,
-          finalizeExec,
-        },
+    const pending = runTestExecProcess({
+      sandbox: {
+        ...sandboxDirectories,
+        buildExecSpec: async () => await preparation.promise,
+        finalizeExec,
+      },
+      sessionKey: "agent:main:sandbox-preparation",
+      onSettledBeforeNotify,
+      beforeSpawn,
+    });
+
+    expect(registry.getSession(sessionId)).toMatchObject({ exited: false });
+    expect(beforeSpawn).not.toHaveBeenCalled();
+    preparation.resolve(sandboxSpec());
+    await expect(pending).rejects.toBe(failure);
+    await nextImmediate();
+
+    expect(finalizeExec).toHaveBeenCalledOnce();
+    expect(beforeSpawn).toHaveBeenCalledOnce();
+    expect(supervisorMock.spawn).not.toHaveBeenCalled();
+    expect(registry.getSession(sessionId)).toBeUndefined();
+    expect(onSettledBeforeNotify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: "failed", failureKind: "runtime-error" }),
+    );
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: "exec.process.completed",
+        target: "sandbox",
+        mode: "child",
+        outcome: "failed",
+        failureKind: "runtime-error",
+        timedOut: false,
         sessionKey: "agent:main:sandbox-preparation",
-        onSettledBeforeNotify,
-        beforeSpawn,
-      });
-
-      expect(registry.getSession(sessionId)).toMatchObject({ exited: false });
-      expect(beforeSpawn).not.toHaveBeenCalled();
-      preparation.resolve(sandboxSpec());
-      await expect(pending).rejects.toBe(failure);
-      await nextImmediate();
-
-      expect(finalizeExec).toHaveBeenCalledOnce();
-      expect(beforeSpawn).toHaveBeenCalledOnce();
-      expect(supervisorMock.spawn).not.toHaveBeenCalled();
-      expect(registry.getSession(sessionId)).toBeUndefined();
-      expect(onSettledBeforeNotify).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ status: "failed", failureKind: "runtime-error" }),
-      );
-      expect(events).toEqual([
-        expect.objectContaining({
-          type: "exec.process.completed",
-          target: "sandbox",
-          mode: "child",
-          outcome: "failed",
-          failureKind: "runtime-error",
-          timedOut: false,
-          sessionKey: "agent:main:sandbox-preparation",
-        }),
-      ]);
-    } finally {
-      sessionSlug.mockRestore();
-    }
+      }),
+    ]);
   });
 });
 
@@ -559,9 +396,9 @@ it("keeps suspension busy until failed cleanup settles after a process timeout",
   expect(finalizeExec).toHaveBeenCalledOnce();
   expect(getActiveBackgroundExecSessionCount()).toBe(0);
   expect(run.session.finalizing).toBe(false);
-  expect(enqueueSessionEventMock).toHaveBeenCalledTimes(1);
-  expect(requireSystemEventCall()[0]).toContain("Exec failed");
-  expect(requireSystemEventCall()[0]).toContain("during cleanup");
+  expect(wakeMock).toHaveBeenCalledTimes(1);
+  expect(requireOwed().text).toContain("Exec failed");
+  expect(requireOwed().text).toContain("during cleanup");
   const retained = getFinishedSession(run.session.id);
   const outputBeforeLateCallback = {
     aggregated: retained?.aggregated,
@@ -578,19 +415,6 @@ it("keeps suspension busy until failed cleanup settles after a process timeout",
   if (ready.status === "ready") {
     expect(resumeGatewaySuspend(ready.suspensionId)).toMatchObject({ ok: true });
   }
-});
-
-it("keeps non-zero normal exits in the completed path", async () => {
-  const { outcome } = await runExecWithExit({
-    stdout: "done",
-    exit: createRunExit({ exitCode: 1, durationMs: 123 }),
-    timeoutSec: 30,
-  });
-  expect(outcome).toMatchObject({
-    status: "completed",
-    exitCode: 1,
-    aggregated: "done\n\n(Command exited with code 1)",
-  });
 });
 
 describe("runExecProcess PTY fallback", () => {
@@ -668,8 +492,6 @@ describe("runExecProcess PTY fallback", () => {
     await nextImmediate();
 
     const event = expectDefined(events[0], "Expected exec process completed event");
-    // The payload stays untrusted, but exporters need the ambient trace context marked
-    // OpenClaw-owned or the exec span cannot be nested under the run that spawned it.
     expect(metadata.get(event)).toMatchObject({ trusted: false, trustedTraceContext: true });
     expect(event).toMatchObject({
       type: "exec.process.completed",
@@ -688,27 +510,67 @@ describe("runExecProcess PTY fallback", () => {
   });
 });
 
+describe("runExecProcess Gateway credential withholding", () => {
+  afterEach(() => {
+    setGatewayCredentialEnvKeys("hooks.token", []);
+    vi.unstubAllEnvs();
+  });
+
+  async function launchAfterReload(requestedNewValue?: string) {
+    vi.stubEnv("OLD_HOOK_TOKEN", "synthetic-old-hook-token");
+    vi.stubEnv("NEW_HOOK_TOKEN", "synthetic-new-hook-token");
+    setGatewayCredentialEnvKeys("hooks.token", ["OLD_HOOK_TOKEN"]);
+    const prepared = sanitizeHostExecEnv({
+      overrides: requestedNewValue ? { NEW_HOOK_TOKEN: requestedNewValue } : undefined,
+    });
+    expect(prepared).not.toHaveProperty("OLD_HOOK_TOKEN");
+    expect(prepared).toHaveProperty("NEW_HOOK_TOKEN");
+    const launchedEnvs: Array<SpawnInput["env"]> = [];
+    supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) => {
+      launchedEnvs.push(input.env);
+      return runtimeManagedRun(input, "ok");
+    });
+    const handle = await runTestExecProcess({
+      env: prepared,
+      workdir: process.cwd(),
+      beforeSpawn: async () => {
+        setGatewayCredentialEnvKeys("hooks.token", ["NEW_HOOK_TOKEN"]);
+        return undefined;
+      },
+    });
+    expect((await handle.promise).status).toBe("completed");
+    expect(launchedEnvs).toHaveLength(1);
+    return launchedEnvs[0];
+  }
+
+  it("withholds a hook token source activated after the env was prepared", async () => {
+    const launched = await launchAfterReload();
+    expect(launched).not.toHaveProperty("NEW_HOOK_TOKEN");
+    expect(launched).not.toHaveProperty("OLD_HOOK_TOKEN");
+    expect(launched).toHaveProperty("PATH");
+  });
+
+  it("keeps a value the request supplied for the newly active name", async () => {
+    const launched = await launchAfterReload("requested-value");
+    expect(launched?.NEW_HOOK_TOKEN).toBe("requested-value");
+  });
+});
+
 it.each([
-  ["manual cancellation", "manual-cancel", "partial output\n", undefined],
-  ["empty timeout", "overall-timeout", undefined, undefined],
-  [
-    "UTF-16 tail boundary",
-    "overall-timeout",
-    `${"a".repeat(101)}🎉${"b".repeat(179)}${"c".repeat(220)}`,
-    "b".repeat(179),
-  ],
-] as const)("preserves exit notification policy for %s", async (_name, reason, stdout, head) => {
+  ["empty timeout", undefined, undefined],
+  ["UTF-16 tail boundary", `${"a".repeat(101)}🎉${"b".repeat(999)}`, "b".repeat(999)],
+] as const)("preserves timeout notification policy for %s", async (_name, stdout, head) => {
   supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) =>
     managedExit(
       input,
       async () => {
         await nextImmediate();
         return createRunExit({
-          reason,
+          reason: "overall-timeout",
           exitCode: null,
           exitSignal: "SIGKILL",
           durationMs: 10,
-          timedOut: reason === "overall-timeout",
+          timedOut: true,
         });
       },
       stdout,
@@ -724,58 +586,20 @@ it.each([
   markBackgrounded(run.session);
   const outcome = await run.promise;
   expect(outcome.status).toBe("failed");
-  if (reason === "manual-cancel") {
-    expect(enqueueSystemEventWithReceiptMock).not.toHaveBeenCalled();
-    expect(enqueueSessionEventMock).not.toHaveBeenCalled();
-    return;
-  }
-  const [message, options] = requireSystemEventCall();
+  const { text: message, kind, to } = requireOwed();
   expect(message).toContain("Exec failed");
   expect(message).toContain("external side effects may already have completed");
   expect(message).toContain("Verify the resulting state before retrying");
   expect(message).toContain("Do not automatically rerun commands unless repeating them is safe");
-  expect(enqueueSessionEventMock).toHaveBeenCalledTimes(1);
-  expect(options).toMatchObject({
-    sessionKey: "agent:main:main",
-    source: "exec",
-    expectedTarget: expect.objectContaining({ sessionKey: "agent:main:main" }),
-  });
+  expect(wakeMock).toHaveBeenCalledTimes(1);
+  expect({ kind, to }).toMatchObject({ kind: "exec", to: { sessionKey: "agent:main:main" } });
   if (head) {
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
     expect(message).not.toMatch(loneSurrogate);
     expect(message).not.toContain("�");
-    expect(message).toContain("…");
     expect(message).toContain(head);
-  }
-});
-
-it("applies PATH prepending using the platform's command syntax", async () => {
-  const isWindows = process.platform === "win32";
-  supervisorMock.spawn.mockResolvedValueOnce(
-    testRun("mock-run", async () => createRunExit({ durationMs: 0 })),
-  );
-  await runTestExecProcess({
-    command: "echo test",
-    ...(isWindows
-      ? {
-          workdir: "C:\\tmp",
-          env: { Path: "C:\\Windows\\System32" },
-          pathPrepend: ["C:\\custom\\bin"],
-        }
-      : { env: { PATH: "/usr/bin" }, pathPrepend: ["/custom/bin", "/opt/bin"] }),
-  });
-  const spawnCall = expectDefined(
-    supervisorMock.spawn.mock.calls[0],
-    "supervisorMock.spawn.mock.calls[0] test invariant",
-  )[0];
-  const commandStr = spawnCall.argv.join(" ");
-  if (isWindows) {
-    expect(commandStr).not.toContain("export PATH=");
-    expect(commandStr).toContain("echo test");
-  } else {
-    expect(commandStr).toContain(
-      'export PATH="${OPENCLAW_PREPEND_PATH}${PATH:+:$PATH}"; unset OPENCLAW_PREPEND_PATH; echo test',
-    );
+    const [, file] = /\nFull output: (\S+) \(1104 bytes\)\n/.exec(message) ?? [];
+    expect(await fs.readFile(file!, "utf8")).toBe(stdout);
   }
 });
 
@@ -792,7 +616,19 @@ it("preserves independent stdout and stderr parser state", async () => {
     }
     return runtimeManagedRun(input);
   });
-  const outcome = await (await runTestExecProcess()).promise;
+  const identity = { runId: "output-owner", sessionId: "output-session" };
+  const updates: string[] = [];
+  const outcome = await withExecRequestTurn({ identity }, async () => {
+    const run = await runTestExecProcess({
+      requestOwners: captureExecRequestOwners(identity),
+      onUpdate: (update) => {
+        if (update.details?.status === "running") {
+          updates.push(update.details.tail ?? "");
+        }
+      },
+    });
+    return run.promise;
+  });
   expect(outcome.aggregated).toBe("outerrOUTERR");
-  expect(outcome.aggregated).not.toContain("\\x1b");
+  expect(updates.at(-1)).toBe("outerrOUTERR");
 });

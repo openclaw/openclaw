@@ -9,22 +9,21 @@ import {
 import { passesManifestOwnerBasePolicy } from "./manifest-owner-policy.js";
 import { preparePluginModule } from "./plugin-module-loader-cache.js";
 import { getPluginSetupModuleLoader } from "./plugin-setup-module.js";
-import { resolvePluginRootPublicSurfacePath } from "./public-surface-runtime.js";
+import { resolvePluginRootPublicSurfaceLocation } from "./public-surface-runtime.js";
 import type {
   SuggestedWorkerProfile,
   WorkerProfileSuggestionDiscovery,
+  WorkerProfileSuggestionsDiscovery,
 } from "./worker-profile-suggestion.types.js";
 
 const log = createSubsystemLogger("plugins");
 
-/** Reads only declared setup surfaces; configured profiles remain the sole placement authority. */
-export async function resolveSuggestedWorkerProfile(params: {
+export async function resolveSuggestedWorkerProfiles(params: {
   config: OpenClawConfig;
   refresh?: boolean;
-}): Promise<SuggestedWorkerProfile | undefined> {
-  if (Object.keys(params.config.cloudWorkers?.profiles ?? {}).length > 0) {
-    return undefined;
-  }
+  id?: string;
+}): Promise<SuggestedWorkerProfile[]> {
+  const profiles = params.config.cloudWorkers?.profiles ?? {};
   const normalizedConfig = normalizePluginsConfig(params.config.plugins);
   const snapshot = loadManifestMetadataSnapshot({ config: params.config });
   const owners = listAvailableManifestContractPlugins({
@@ -32,50 +31,77 @@ export async function resolveSuggestedWorkerProfile(params: {
     config: params.config,
     contract: "workerProfileSuggestions",
   }).filter((plugin) => passesManifestOwnerBasePolicy({ plugin, normalizedConfig }));
+  const suggestions: SuggestedWorkerProfile[] = [];
   for (const owner of owners) {
     try {
-      const modulePath = resolvePluginRootPublicSurfacePath({
+      const location = resolvePluginRootPublicSurfaceLocation({
         pluginRoot: owner.rootDir,
         pluginId: owner.id,
         entrySource: owner.source,
         artifactBasename: "worker-profile-api.js",
       });
-      if (!modulePath) {
+      if (!location) {
         throw new Error("missing worker-profile-api discovery artifact");
       }
       const source = preparePluginModule({
-        modulePath,
-        boundaryRoot: owner.rootDir,
+        ...location,
         boundaryLabel: "plugin root",
         surfaceLabel: "worker profile discovery",
         origin: owner.origin,
         pluginId: owner.id,
         rejectHardlinks: shouldRejectHardlinkedPluginFiles(owner),
       }).modulePath;
-      const loader = getPluginSetupModuleLoader(owner, source, owner.rootDir);
+      const loader = getPluginSetupModuleLoader(owner, source, location.boundaryRoot);
       const discover = loader.initialize(() => {
         const module = loader(source);
-        if (
-          !module ||
-          typeof module !== "object" ||
-          !("discoverWorkerProfile" in module) ||
-          typeof module.discoverWorkerProfile !== "function"
-        ) {
-          throw new Error("worker-profile-api must export discoverWorkerProfile");
+        if (module && typeof module === "object") {
+          if (
+            "discoverWorkerProfiles" in module &&
+            typeof module.discoverWorkerProfiles === "function"
+          ) {
+            // SAFETY: Manifest admission owns the SDK contract; the named export was checked callable.
+            const discoverAll = module.discoverWorkerProfiles as WorkerProfileSuggestionsDiscovery;
+            return discoverAll;
+          }
+          if (
+            "discoverWorkerProfile" in module &&
+            typeof module.discoverWorkerProfile === "function"
+          ) {
+            // SAFETY: Manifest admission owns the SDK contract; the named export was checked callable.
+            const discoverOne = module.discoverWorkerProfile as WorkerProfileSuggestionDiscovery;
+            const discoverAll: WorkerProfileSuggestionsDiscovery = async (request) => {
+              if (Object.keys(request.profiles).length > 0) {
+                return [];
+              }
+              const suggestion = await discoverOne({ refresh: request.refresh });
+              return suggestion ? [suggestion] : [];
+            };
+            return discoverAll;
+          }
         }
-        // SAFETY: Manifest admission owns the SDK contract; the named export was checked callable.
-        return module.discoverWorkerProfile as WorkerProfileSuggestionDiscovery;
+        throw new Error(
+          "worker-profile-api must export discoverWorkerProfiles or discoverWorkerProfile",
+        );
       });
-      const suggestion = await discover({ refresh: params.refresh });
-      if (suggestion) {
+      const discovered = await discover({
+        refresh: params.refresh,
+        profiles,
+        ...(params.id ? { id: params.id } : {}),
+      });
+      for (const suggestion of discovered) {
         if (!owner.contracts?.workerProfileSuggestions?.includes(suggestion.profile.provider)) {
           throw new Error("suggested profile uses an undeclared worker provider");
         }
-        return suggestion;
+        if (
+          !Object.hasOwn(profiles, suggestion.id) &&
+          !suggestions.some((existing) => existing.id === suggestion.id)
+        ) {
+          suggestions.push(suggestion);
+        }
       }
     } catch (error) {
       log.warn(`Worker profile discovery unavailable for ${owner.id}: ${String(error)}`);
     }
   }
-  return undefined;
+  return suggestions;
 }

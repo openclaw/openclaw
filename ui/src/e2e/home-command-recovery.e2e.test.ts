@@ -9,7 +9,6 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
-import { openSidebarPages } from "./sidebar-customization.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Home command recovery across presentations",
@@ -50,13 +49,12 @@ suite.define(() => {
           "openclaw-assistant-panel .agent-chat__composer-combobox textarea",
         );
         if (handoff) {
-          const pages = await openSidebarPages(page);
-          await pages.getByRole("link", { name: "Agents", exact: true }).click();
-          await page.waitForURL((url) => url.pathname.endsWith("/agents"));
-          await page.getByRole("region", { name: "Agents", exact: true }).waitFor();
+          await page.evaluate(() => window.openclawControlUi?.navigate("sessions"));
+          await page.waitForURL((url) => url.pathname.endsWith("/sessions"));
+          await page.locator("openclaw-sessions-page").waitFor();
           await page.getByRole("button", { name: "Talk to your Home agent", exact: true }).click();
           await dockComposer.waitFor({ state: "visible" });
-          expect(new URL(page.url()).pathname).toBe("/agents");
+          expect(new URL(page.url()).pathname).toBe("/sessions");
           expect(await composer.isVisible()).toBe(false);
           await expect.poll(() => dockComposer.inputValue()).toBe("");
           if (newerDraft) {
@@ -69,10 +67,9 @@ suite.define(() => {
           message: "QA synthetic command rejection",
         });
         if (handoff) {
-          // The rail Home action toggles the dock; full-page navigation belongs to its header.
           await page
             .locator("openclaw-assistant-panel")
-            .getByRole("button", { name: "Open Home full page", exact: true })
+            .getByRole("link", { name: /^Open .+ chat$/ })
             .click();
           await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
           await composer.waitFor({ state: "visible" });

@@ -1,4 +1,5 @@
 import type { Message } from "grammy/types";
+import { resolveChannelGroupPolicy } from "openclaw/plugin-sdk/channel-policy";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTelegramDmAllow } from "./access-groups.js";
 import { mergeTelegramAccountConfig } from "./account-config.js";
@@ -6,18 +7,14 @@ import {
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
 } from "./bot/helpers.js";
-import { resolveTelegramEffectiveGroupPolicy } from "./group-access.js";
+import {
+  evaluateTelegramGroupBaseAccess,
+  evaluateTelegramGroupPolicyAccess,
+} from "./group-access.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
 
-type UpdateSenderFacts = {
-  senderId: string;
-  chatId: number;
-  isGroup: boolean;
-  message: Message;
-};
-
-function extractUpdateSenderFacts(update: unknown): UpdateSenderFacts | null {
+function extractUpdateSenderFacts(update: unknown) {
   if (!update || typeof update !== "object") {
     return null;
   }
@@ -56,7 +53,6 @@ function extractUpdateSenderFacts(update: unknown): UpdateSenderFacts | null {
   };
 }
 
-/** Ambient room_event-shaped updates (no user text body) stay supersedable. */
 export function isTelegramAmbientSpooledUpdate(update: unknown): boolean {
   if (!update || typeof update !== "object") {
     return false;
@@ -76,15 +72,9 @@ export function isTelegramAmbientSpooledUpdate(update: unknown): boolean {
 export type TelegramSupersedeAuthContext = {
   cfg: OpenClawConfig;
   accountId: string;
-  /** Bot username for @bot command targeting (from getMe / botInfo). */
   botUsername?: string;
 };
 
-/**
- * Whether the raw update's sender is command-authorized.
- * Reuses resolveTelegramGroupAllowFromContext — same group/topic allowFrom
- * overrides and access-group expansion as normal message ingress.
- */
 export async function isTelegramSpooledUpdateSenderAuthorized(
   update: unknown,
   auth: TelegramSupersedeAuthContext,
@@ -116,16 +106,39 @@ export async function isTelegramSpooledUpdateSenderAuthorized(
 
   const { resolvedThreadId, storeAllowFrom, groupAllowOverride, effectiveGroupAllow } =
     groupAllowContext;
+  const baseAccess = evaluateTelegramGroupBaseAccess({
+    groupConfig: groupAllowContext.groupConfig,
+    topicConfig: groupAllowContext.topicConfig,
+    hasGroupAllowOverride: groupAllowContext.hasGroupAllowOverride,
+    effectiveGroupAllow,
+    senderId: facts.senderId,
+    enforceAllowOverride: true,
+    requireSenderForAllowOverride: true,
+  });
+  if (!baseAccess.allowed) {
+    return false;
+  }
 
-  if (
-    facts.isGroup &&
-    resolveTelegramEffectiveGroupPolicy({
-      cfg: auth.cfg,
-      telegramCfg: accountCfg,
-      groupConfig: groupAllowContext.groupConfig,
-      topicConfig: groupAllowContext.topicConfig,
-    }) === "disabled"
-  ) {
+  const policyAccess = evaluateTelegramGroupPolicyAccess({
+    isGroup: facts.isGroup,
+    chatId: facts.chatId,
+    cfg: auth.cfg,
+    telegramCfg: accountCfg,
+    groupConfig: groupAllowContext.groupConfig,
+    topicConfig: groupAllowContext.topicConfig,
+    effectiveGroupAllow,
+    senderId: facts.senderId,
+    resolveGroupPolicy: (chatId, cfg) =>
+      resolveChannelGroupPolicy({
+        cfg,
+        channel: "telegram",
+        accountId: auth.accountId,
+        groupId: String(chatId),
+      }),
+    enforceAllowlistAuthorization: false,
+    allowEmptyAllowlistEntries: true,
+  });
+  if (!policyAccess.allowed) {
     return false;
   }
 

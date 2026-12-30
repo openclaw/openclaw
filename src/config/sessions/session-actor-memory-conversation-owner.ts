@@ -21,7 +21,6 @@ import {
 } from "./session-actor-memory-conversation.js";
 import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 
-/** The agent actor's catalogue outlives individual sessions, so it needs no synthetic session handle. */
 export function createSessionActorMemoryConversationOwner(options: {
   conversations(): SessionActorMemoryConversationOwner;
   installConversations(value: SessionActorMemoryConversationOwner): void;

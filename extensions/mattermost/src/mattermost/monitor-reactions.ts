@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMattermostMonitorInboundAccess } from "./monitor-auth.js";
-import { resolveMattermostReactionChannelId } from "./monitor-context.js";
 import { buildMattermostEventPlan } from "./monitor-event-plan.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
 import type { MattermostEventPayload } from "./monitor-websocket.js";
@@ -34,9 +33,10 @@ export function createMattermostReactionHandler(monitor: MattermostMonitorContex
 
     const action = payload.event === "reaction_removed" ? "removed" : "added";
     const senderName = normalizeOptionalString((await resolveUserInfo(userId))?.username) ?? userId;
-    const channelId = resolveMattermostReactionChannelId(payload);
+    const channelId =
+      normalizeOptionalString(payload.broadcast?.channel_id) ??
+      normalizeOptionalString(payload.data?.channel_id);
     if (!channelId) {
-      // Without a channel id we cannot verify DM/group policies — drop to be safe.
       monitor.logVerboseMessage(
         "mattermost: drop reaction (no channel_id in broadcast, cannot enforce policy)",
       );
@@ -46,9 +46,6 @@ export function createMattermostReactionHandler(monitor: MattermostMonitorContex
     const eventPlan = await buildMattermostEventPlan(monitor, {
       channelId,
       senderId: userId,
-      // A reaction payload only names the reacted post. Thread placement depends on that
-      // post's root, so reuse the same identity the message path passes. An unresolved
-      // post keeps the parent channel session instead of inventing a lane.
       ...(reactedPost
         ? {
             postId: reactedPost.id,

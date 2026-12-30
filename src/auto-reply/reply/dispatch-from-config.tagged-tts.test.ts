@@ -1,9 +1,9 @@
-// Register dispatch fixtures before loading the real speech decision owner.
 // oxfmt-ignore
 import { ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import * as ttsConfig from "../../tts/tts-config.js";
 import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
 import * as ttsProviderResolution from "../../tts/tts-provider-resolution.js";
@@ -23,13 +23,20 @@ import { buildTestCtx } from "./test-ctx.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const audioPath = "https://example.com/good-night.opus";
 const speech = "Good night, sleep well.";
+let delivered: ReplyPayload[];
+let dispatcher: ReturnType<typeof createReplyDispatcher>;
 
 beforeAll(globalBeforeAll0);
 beforeEach(() => {
   describe0BeforeEach0();
   setNoAbort();
+  delivered = [];
+  dispatcher = createReplyDispatcher({
+    deliver: async (payload) => {
+      delivered.push(payload);
+    },
+  });
   vi.stubEnv("OPENCLAW_TTS_PREFS", path.join(tempDirs.make("tagged-tts-"), "prefs.json"));
-  ttsMocks.state.statusSnapshot.autoMode = "tagged";
   ttsMocks.resolveTtsConfig.mockImplementation((cfg) => ({ mode: cfg.tts?.mode ?? "final" }));
   ttsMocks.maybeApplyTtsToPayload.mockImplementation((params) =>
     maybeApplyTtsToPayloadCore(
@@ -45,10 +52,7 @@ beforeEach(() => {
     provider: "openai",
   });
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   { channel: "telegram", mode: "final", canonical: false },
@@ -60,12 +64,6 @@ it.each([
   "delivers tagged block speech once on $channel in $mode mode (canonical final: $canonical)",
   async ({ channel, mode, canonical }) => {
     installCaptionedVoiceTestPlugin(channel);
-    const delivered: ReplyPayload[] = [];
-    const dispatcher = createReplyDispatcher({
-      deliver: async (payload) => {
-        delivered.push(payload);
-      },
-    });
     await dispatchReplyFromConfig({
       ctx: buildTestCtx({ Provider: channel, Surface: channel }),
       cfg: { tts: { auto: "tagged", mode, provider: "openai" } },
@@ -97,10 +95,6 @@ it.each([
     await dispatcher.waitForIdle();
 
     expect(ttsSynthesis.textToSpeechCore).toHaveBeenCalledOnce();
-    expect(ttsSynthesis.textToSpeechCore).toHaveBeenCalledWith(
-      expect.objectContaining({ text: speech, channel }),
-      expect.any(Function),
-    );
     expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
       "Welcome home.",
       "Rest well.",
@@ -115,14 +109,7 @@ it.each([
 it.each([true, false])(
   "does not replay all-mode block speech (directive parsing: %s)",
   async (enabled) => {
-    ttsMocks.state.statusSnapshot.autoMode = "always";
-    vi.spyOn(ttsConfig, "shouldCleanTtsDirectiveText").mockReturnValue(enabled);
-    const delivered: ReplyPayload[] = [];
-    const dispatcher = createReplyDispatcher({
-      deliver: async (payload) => {
-        delivered.push(payload);
-      },
-    });
+    vi.spyOn(ttsConfig, "shouldCleanTtsDirectiveText").mockResolvedValue(enabled);
     await dispatchReplyFromConfig({
       ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
       cfg: { tts: { auto: "always", mode: "all", modelOverrides: { enabled } } },

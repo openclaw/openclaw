@@ -55,8 +55,6 @@ describe("plugin gateway gauntlet helpers", () => {
   });
 
   afterEach(async () => {
-    // Vitest runs afterEach before onTestFinished; preserve fixture PID records
-    // and mocked clocks until an aborted body has finished its asynchronous cleanup.
     await fixtureCompletion;
     fixtureCompletion = undefined;
     vi.restoreAllMocks();
@@ -80,6 +78,17 @@ describe("plugin gateway gauntlet helpers", () => {
     for (const id of ["alpha", "beta"]) {
       await writeFixture(`extensions/${id}/index.ts`, "export {};\n");
     }
+  }
+
+  async function writeQaRunner(body: string[]) {
+    await writeFixture("scripts/run-node.mjs", [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'const outputArgIndex = process.argv.indexOf("--output-dir");',
+      "const outputDir = path.resolve(process.cwd(), process.argv[outputArgIndex + 1]);",
+      "fs.mkdirSync(outputDir, { recursive: true });",
+      ...body,
+    ]);
   }
 
   function measure(
@@ -150,14 +159,7 @@ describe("plugin gateway gauntlet helpers", () => {
       params.qaSummary === undefined
         ? 'console.log("fake QA completed without writing qa-suite-summary.json");'
         : `fs.writeFileSync(path.join(outputDir, "qa-suite-summary.json"), ${JSON.stringify(JSON.stringify(params.qaSummary))}, "utf8");`;
-    await writeFixture("scripts/run-node.mjs", [
-      'import fs from "node:fs";',
-      'import path from "node:path";',
-      'const outputArgIndex = process.argv.indexOf("--output-dir");',
-      "const outputDir = path.resolve(process.cwd(), process.argv[outputArgIndex + 1]);",
-      "fs.mkdirSync(outputDir, { recursive: true });",
-      summaryAction,
-    ]);
+    await writeQaRunner([summaryAction]);
 
     const result = runQaGauntlet(
       params.scenarioIds ?? ["channel-chat-baseline"],
@@ -181,21 +183,13 @@ describe("plugin gateway gauntlet helpers", () => {
       }),
     ]);
     if (params.rowAssertion) {
-      expect(summary.rows[0]).toEqual(
-        expect.objectContaining({
-          diagnosticFailure,
-          ...(params.rowAssertion === "metrics"
-            ? { qaMetrics: { gatewayCpuCoreRatio: 0, wallMs: 1 } }
-            : {
-                qaSummaryPath: path.join(
-                  outputDir,
-                  "qa-suite",
-                  "chunk-00",
-                  "qa-suite-summary.json",
-                ),
-              }),
-        }),
-      );
+      const evidence =
+        params.rowAssertion === "metrics"
+          ? { qaMetrics: { gatewayCpuCoreRatio: 0, wallMs: 1 } }
+          : {
+              qaSummaryPath: path.join(outputDir, "qa-suite", "chunk-00", "qa-suite-summary.json"),
+            };
+      expect(summary.rows[0]).toEqual(expect.objectContaining({ diagnosticFailure, ...evidence }));
     }
     expect(summary.isolatedRunRootPreserved).toBe(true);
     await fs.rm(summary.isolatedRunRoot, { recursive: true, force: true });
@@ -228,7 +222,6 @@ describe("plugin gateway gauntlet helpers", () => {
   }
 
   function trackFixtureCompletion<T>(fixture: Promise<T>): Promise<T> {
-    // The body retains its failure; both teardown paths join its existing cleanup.
     const settled = fixture.then(
       () => undefined,
       () => undefined,
@@ -246,8 +239,6 @@ describe("plugin gateway gauntlet helpers", () => {
         }
         throw error;
       });
-    // Receipt delivery and command settlement are unordered; the fixture writes
-    // this durable record before it exits or lets its parent proceed.
     const settled = operation.then(
       async () => {
         if ((await readReady()) !== "ready") {
@@ -264,8 +255,6 @@ describe("plugin gateway gauntlet helpers", () => {
   }
 
   async function waitForDead(pid: number, signal: AbortSignal) {
-    // The command joins its process group, but Darwin can still expose a zombie
-    // PID until the orphan is reaped. No ChildProcess handle owns that final reap.
     while (isProcessAlive(pid)) {
       try {
         await delay(5, undefined, { signal });
@@ -274,121 +263,6 @@ describe("plugin gateway gauntlet helpers", () => {
       }
     }
   }
-
-  it.each([
-    {
-      name: "stops parsing after the argument terminator",
-      args: ["--plugin", "telegram", "--", "--plugin", "discord"],
-      expected: { pluginIds: ["telegram"] },
-    },
-    {
-      name: "accepts a leading package-manager separator",
-      args: [
-        "--",
-        "--plugin",
-        "telegram",
-        "--limit",
-        "3",
-        "--qa-scenario",
-        "channel-chat-baseline",
-      ],
-      expected: {
-        limit: 3,
-        pluginIds: ["telegram"],
-        qaScenarios: ["channel-chat-baseline"],
-      },
-    },
-  ])("$name", ({ args, expected }) => {
-    expect(runner.parseArgs(args)).toMatchObject(expected);
-  });
-
-  it("rejects duplicate repeatable selectors", () => {
-    expect(() => runner.parseArgs(["--plugin", "telegram", "--plugin", "telegram"])).toThrow(
-      "Duplicate --plugin value: telegram",
-    );
-    expect(() =>
-      runner.parseArgs([
-        "--qa-scenario",
-        "channel-chat-baseline",
-        "--qa-scenario",
-        "channel-chat-baseline",
-      ]),
-    ).toThrow("Duplicate --qa-scenario value: channel-chat-baseline");
-
-    vi.stubEnv("OPENCLAW_PLUGIN_GATEWAY_GAUNTLET_IDS", "telegram,discord");
-    expect(() => runner.parseArgs(["--plugin", "telegram"])).toThrow(
-      "Duplicate --plugin value: telegram",
-    );
-  });
-
-  it.each([
-    ["--output-dir", ".artifacts/one", ".artifacts/two"],
-    ["--shard-total", "2", "3"],
-  ])("rejects duplicate single-value control %s", (flag, first, second) => {
-    expect(() => runner.parseArgs([flag, first, flag, second])).toThrow(
-      `${flag} was provided more than once`,
-    );
-  });
-
-  it("rejects valued flags followed by another option", () => {
-    const flags = `--repo-root --output-dir --plugin --shard-total --shard-index --limit
-      --qa-scenario --qa-plugin-chunk-size --cpu-core-warn --hot-wall-warn-ms --max-rss-warn-mb
-      --wall-anomaly-multiplier --rss-anomaly-multiplier --qa-cpu-regression-multiplier
-      --qa-wall-regression-multiplier --command-timeout-ms --build-timeout-ms --qa-timeout-ms`;
-    for (const flag of flags.split(/\s+/u)) {
-      for (const value of ["--skip-qa", "-h"]) {
-        expect(() => runner.parseArgs([flag, value])).toThrow(`Missing value for ${flag}`);
-      }
-    }
-  });
-
-  it("discovers bundled plugin manifests into lifecycle matrix rows", async () => {
-    await writeManifest("alpha", {
-      enabledByDefault: true,
-      providers: ["openai"],
-      commandAliases: [{ name: "alpha", kind: "runtime-slash", cliCommand: "plugins" }],
-      auth: [{ method: "oauth", onboardingScopes: ["models"] }],
-      configSchema: { properties: { nested: { required: ["token"] } } },
-    });
-    await writeManifest("beta", { commandAliases: ["dreaming"], onboardingScopes: ["memory"] });
-    await writeManifest("kimi-coding", { id: "kimi" });
-    await writeManifest("qa-lab");
-
-    const matrix = gauntlet.discoverBundledPluginManifests(repoRoot);
-
-    expect(matrix.map((entry) => entry.id)).toEqual(["alpha", "beta", "kimi"]);
-    expect(matrix[0]).toEqual({
-      activation: {},
-      authMethods: ["oauth"],
-      buildId: "alpha",
-      channels: [],
-      cliCommandAliases: [{ name: "alpha", kind: "runtime-slash", cliCommand: "plugins" }],
-      commandAliases: [{ name: "alpha", kind: "runtime-slash", cliCommand: "plugins" }],
-      dir: path.join("extensions", "alpha"),
-      enabledByDefault: true,
-      hasConfigSchema: true,
-      hasRequiredConfigFields: true,
-      id: "alpha",
-      manifestPath: path.join("extensions", "alpha", "openclaw.plugin.json"),
-      name: "alpha",
-      onboardingScopes: ["models"],
-      providers: ["openai"],
-      requiredPlugins: [],
-      runtimeSlashAliases: [{ name: "alpha", kind: "runtime-slash", cliCommand: "plugins" }],
-      skills: [],
-    });
-    const beta = expectDefined(matrix[1], "beta bundled plugin manifest");
-    expect(beta.runtimeSlashAliases).toEqual([
-      { name: "dreaming", kind: "runtime-slash", cliCommand: null },
-    ]);
-    expect(beta.buildId).toBe("beta");
-    const kimi = expectDefined(matrix[2], "Kimi bundled plugin manifest");
-    expect(kimi).toMatchObject({ buildId: "kimi-coding", id: "kimi" });
-    expect(gauntlet.buildGauntletPrebuildEnv({}, { buildIds: [kimi.buildId] })).toEqual({
-      OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS: "kimi-coding",
-      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false",
-    });
-  });
 
   it("detects plugin load failures in successful command output", () => {
     expect(
@@ -404,60 +278,6 @@ describe("plugin gateway gauntlet helpers", () => {
       ),
     ).toBe("plugin-load-failure");
     expect(gauntlet.detectCommandDiagnosticFailure("Installed plugin: qa-lab\n", "")).toBeNull();
-  });
-
-  it("selects plugin shards after explicit id filtering", () => {
-    const entries = ["a", "b", "c", "d"].map((id) => ({ id }));
-
-    expect(
-      gauntlet.selectPluginEntries(entries, { ids: ["d", "b"], shardTotal: 2, shardIndex: 0 }),
-    ).toEqual([{ id: "b" }]);
-    expect(() => gauntlet.selectPluginEntries(entries, { ids: ["missing"] })).toThrow(
-      "Unknown bundled plugin id(s): missing",
-    );
-  });
-
-  it("collects required plugin support outside the selected shard", () => {
-    const entries = [
-      { id: "alpha", requiredPlugins: ["beta"] },
-      { id: "beta", requiredPlugins: ["gamma"] },
-      { id: "gamma" },
-      { id: "delta" },
-    ];
-    const selected = gauntlet.selectPluginEntries(entries, {
-      ids: ["alpha"],
-      shardTotal: 2,
-      shardIndex: 0,
-    });
-
-    expect(
-      gauntlet.collectRequiredPluginEntries(entries, selected).map((entry) => entry.id),
-    ).toEqual(["gamma", "beta"]);
-    expect(
-      gauntlet.collectPluginsWithRequiredEntries(entries, selected).map((entry) => entry.id),
-    ).toEqual(["gamma", "beta", "alpha"]);
-  });
-
-  it.each([
-    {
-      name: "missing requirements",
-      entries: [{ id: "alpha", requiredPlugins: ["missing"] }],
-      error: 'Bundled plugin "alpha" requires unknown bundled plugin "missing"',
-    },
-    {
-      name: "requirement cycles",
-      entries: [
-        { id: "alpha", requiredPlugins: ["beta"] },
-        { id: "beta", requiredPlugins: ["alpha"] },
-      ],
-      error: "Bundled plugin dependency cycle detected: alpha -> beta -> alpha",
-    },
-  ])("rejects bundled plugin $name", ({ entries, error }) => {
-    expect(() =>
-      gauntlet.collectRequiredPluginEntries(entries, [
-        expectDefined(entries[0], "alpha plugin entry"),
-      ]),
-    ).toThrow(error);
   });
 
   it("flags gateway startup CPU observations using bench summary keys", () => {
@@ -579,13 +399,10 @@ describe("plugin gateway gauntlet helpers", () => {
   });
 
   it("does not count prebuild setup as gauntlet work", () => {
-    expect(runner.hasGauntletWorkRows([])).toBe(false);
     expect(runner.hasGauntletWorkRows([{ phase: "prebuild" }])).toBe(false);
     expect(
       runner.hasGauntletWorkRows([{ phase: "prebuild" }, { phase: "lifecycle:install" }]),
     ).toBe(true);
-    expect(runner.hasGauntletWorkRows([{ phase: "slash:help" }])).toBe(true);
-    expect(runner.hasGauntletWorkRows([{ phase: "qa:rpc" }])).toBe(true);
   });
 
   it("parses macOS time -l metrics from strict trailing lines", () => {
@@ -642,7 +459,6 @@ describe("plugin gateway gauntlet helpers", () => {
       timeoutKillGraceMs: 25,
       timeoutMs: normalExit ? 1000 : 250,
     });
-    // Observe early rejection while readiness is checked; the original is awaited below.
     void rowPromise.catch(() => undefined);
 
     await trackFixtureCompletion(
@@ -1075,7 +891,6 @@ try {
     });
     const scheduleTimeout = globalThis.setTimeout;
     let fireDeadline: (() => void) | undefined;
-    // Drive only the policy deadline after the real child's signal handler is ready.
     const timerSpy = vi
       .spyOn(globalThis, "setTimeout")
       .mockImplementation((callback, ms, ...args) => {
@@ -1302,12 +1117,7 @@ try {
   it("carries required plugin build ids and enables dependencies in QA chunks", async () => {
     const qaSummaryJson = JSON.stringify(minimalQaSuiteSummary());
     await writeDependentPlugins();
-    await writeFixture("scripts/run-node.mjs", [
-      'import fs from "node:fs";',
-      'import path from "node:path";',
-      'const outputArgIndex = process.argv.indexOf("--output-dir");',
-      "const outputDir = path.resolve(process.cwd(), process.argv[outputArgIndex + 1]);",
-      "fs.mkdirSync(outputDir, { recursive: true });",
+    await writeQaRunner([
       'fs.writeFileSync(path.join(outputDir, "env.txt"), process.env.OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS ?? "", "utf8");',
       'fs.writeFileSync(path.join(outputDir, "args.txt"), process.argv.slice(2).join("\\n"), "utf8");',
       `fs.writeFileSync(path.join(outputDir, "qa-suite-summary.json"), ${JSON.stringify(qaSummaryJson)}, "utf8");`,

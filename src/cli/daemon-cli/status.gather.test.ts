@@ -1,12 +1,10 @@
-// Daemon status gather tests cover service status collection from platform state.
 import { X509Certificate } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:https";
 import type { Socket } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../../test/helpers/tls-fixture.js";
@@ -25,9 +23,10 @@ import {
   sendMinimalGatewayConnectChallenge,
   sendMinimalGatewayResponse,
 } from "../../gateway/minimal-gateway.test-helpers.js";
-import * as gatewayBootLifecycle from "../../infra/gateway-boot-lifecycle.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
+import * as hostMemory from "../../infra/host-memory.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
-import type { GatewayRestartHandoff } from "../../infra/restart-handoff.js";
+import * as snapshots from "../../infra/sqlite-snapshot-source.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
@@ -41,24 +40,38 @@ import { registerGatewayCli } from "../gateway-cli/register.js";
 import { registerDaemonCli } from "./register.js";
 import type { GatewayRestartSnapshot } from "./restart-health.js";
 import { registerStatusConfigReadTests } from "./status.gather.config.test-support.js";
+import { registerStatusDashboardTargetTests } from "./status.gather.dashboard.test-support.js";
+import { registerStatusInstallRecordReadTests } from "./status.gather.install-records.test-support.js";
 import { gatherDaemonStatus } from "./status.gather.js";
+import { registerStatusLaunchdScanTests } from "./status.gather.launchd.test-support.js";
 import {
+  callArg,
   callGatewayStatusProbe,
   capturePrintedDaemonStatus,
   findExtraGatewayServices,
   findForeignLaunchdJobs,
   findStaleOpenClawUpdateLaunchdJobs,
   formatPortDiagnostics,
+  freePort,
   inspectGatewayTlsCertificate,
   inspectPortConnections,
   inspectPortUsage,
   inspectPortUsages,
+  originalReadGatewayLastShutdown,
+  probeInput,
+  readGatewayLastShutdownAsync,
+  readGatewayRecentCrashesAsync,
+  readGatewayRestartHandoffSync,
   readLastGatewayErrorLine,
   type GatewayStatusProbeOptions,
   type PortUsageInspectionOptions,
   type PortUsageTestSummary,
 } from "./status.gather.probes.test-support.js";
-import { registerServiceInspectionStatusTests } from "./status.gather.service-inspection.test-support.js";
+import {
+  createStatusCommand,
+  expectObservedGatewayExtras,
+  registerServiceInspectionStatusTests,
+} from "./status.gather.service-inspection.test-support.js";
 import { registerStatusTimeoutTests } from "./status.gather.timeout.test-support.js";
 
 const readFile = fs.readFile.bind(fs);
@@ -86,11 +99,6 @@ const fetchNpmPackageTargetStatus = vi.fn(
     nodeEngine: null,
   }),
 );
-const readGatewayRestartHandoffSync = vi.fn<
-  (_env?: NodeJS.ProcessEnv) => GatewayRestartHandoff | null
->(() => null);
-const originalReadGatewayLastShutdown = gatewayBootLifecycle.readGatewayLastShutdownAsync;
-const readGatewayLastShutdownAsync = vi.spyOn(gatewayBootLifecycle, "readGatewayLastShutdownAsync");
 const findSystemdGatewayInstallation = vi.fn<
   typeof import("../../daemon/systemd-scope.js").findSystemdGatewayInstallation
 >(async () => ({ kind: "none" }));
@@ -122,6 +130,19 @@ const daemonEnvironment = {
   OPENCLAW_STATE_DIR: "/tmp/openclaw-daemon",
   OPENCLAW_CONFIG_PATH: "/tmp/openclaw-daemon/openclaw.json",
 };
+function officialPlugin(pluginId = "whatsapp", resolvedVersion = "2026.5.4") {
+  return {
+    [pluginId]: { source: "npm", resolvedName: `@openclaw/${pluginId}`, resolvedVersion },
+  };
+}
+
+async function useRealSchemaPreflight(env: Record<string, string>) {
+  const actual = await vi.importActual<typeof import("../../state/openclaw-database-preflight.js")>(
+    "../../state/openclaw-database-preflight.js",
+  );
+  preflightOpenClawDatabaseSchemas.mockImplementation(actual.preflightOpenClawDatabaseSchemas);
+  serviceReadCommand.mockResolvedValueOnce(serviceCommand(env));
+}
 function serviceCommand(environment: Record<string, string> = daemonEnvironment) {
   return {
     programArguments: ["/bin/node", "cli", "gateway", "--port", "19001"],
@@ -134,8 +155,8 @@ const serviceReadCommand = vi.fn<
   ) => Promise<{ programArguments: string[]; environment?: Record<string, string> } | null>
 >(async () => serviceCommand());
 
-const resolveGatewayBindHost = vi.fn(
-  async (_bindMode?: string, _customBindHost?: string) => "0.0.0.0",
+const resolveGatewayBindHost = vi.fn(async (bindMode?: string, _customBindHost?: string) =>
+  bindMode === "loopback" ? "127.0.0.1" : "0.0.0.0",
 );
 const resolveAdvertisedControlUiLinks = vi.fn(async (_opts?: unknown) => ({
   httpUrl: "https://10.211.55.3:19001/",
@@ -161,18 +182,8 @@ const loadConfigCalls = vi.fn((configPath: string) => configPath);
 let daemonConfigWarnings: Array<{ path: string; message: string }> = [];
 let cliConfigWarnings: Array<{ path: string; message: string }> = [];
 let configIssues: Array<{ path: string; message: string }> = [];
-let daemonLoadedConfig: Record<string, unknown> = {
-  gateway: {
-    bind: "lan",
-    tls: { enabled: true },
-    auth: { token: "daemon-token" },
-  },
-};
-let cliLoadedConfig: Record<string, unknown> = {
-  gateway: {
-    bind: "loopback",
-  },
-};
+let daemonLoadedConfig: Record<string, unknown>;
+let cliLoadedConfig: Record<string, unknown>;
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -235,11 +246,13 @@ vi.mock("../../daemon/diagnostics.js", () => ({
   readLastGatewayErrorLine: (env: NodeJS.ProcessEnv) => readLastGatewayErrorLine(env),
 }));
 
-vi.mock("../../daemon/inspect.js", () => ({
+vi.mock("../../daemon/inspect.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/inspect.js")>()),
   findExtraGatewayServices: (env: unknown, opts?: unknown) => findExtraGatewayServices(env, opts),
 }));
 
-vi.mock("../../state/openclaw-database-preflight.js", () => ({
+vi.mock("../../state/openclaw-database-preflight.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/openclaw-database-preflight.js")>()),
   OpenClawDatabaseSchemaPreflightError,
   preflightOpenClawDatabaseSchemas: (
     options: Parameters<typeof preflightOpenClawDatabaseSchemas>[0],
@@ -266,7 +279,11 @@ vi.mock("../../daemon/restart-storm.js", () => ({
   readGatewayForcedRestartSummary: () => ({ count: 3, windowMs: 600_000 }),
 }));
 
-vi.mock("../../daemon/service-audit.js", () => ({
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
+vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (
+    await importOriginal<typeof import("../../daemon/service-audit.js")>()
+  ).reportableDefinitionError,
   auditGatewayServiceConfig: (opts: unknown) => auditGatewayServiceConfig(opts),
 }));
 
@@ -320,7 +337,8 @@ vi.mock("../../infra/ports-inspect.js", () => ({
   ) => inspectPortUsages(ports, options),
 }));
 
-vi.mock("../../infra/ports-format.js", () => ({
+vi.mock("../../infra/ports-format.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/ports-format.js")>()),
   formatPortDiagnostics: (usage: PortUsageTestSummary) => formatPortDiagnostics(usage),
 }));
 
@@ -368,20 +386,6 @@ vi.mock("./restart-health.js", () => ({
   inspectGatewayRestart: (opts: unknown) => inspectGatewayRestart(opts),
 }));
 
-function callArg(mock: { mock: { calls: unknown[][] } }, index = 0): unknown {
-  const call = mock.mock.calls[index];
-  if (!call) {
-    throw new Error(`Expected mock call ${index}`);
-  }
-  return call[0];
-}
-
-function probeInput() {
-  const input = callGatewayStatusProbe.mock.calls[0]?.[0];
-  assert(input, "expected status probe");
-  return input;
-}
-
 function gatherStatus(overrides: Partial<Parameters<typeof gatherDaemonStatus>[0]> = {}) {
   return gatherDaemonStatus({ rpc: {}, probe: true, deep: false, ...overrides });
 }
@@ -416,6 +420,14 @@ describe("gatherDaemonStatus", () => {
   let envSnapshot: ReturnType<typeof captureEnv>;
 
   beforeEach(() => {
+    vi.resetAllMocks();
+    const memory = vi
+      .spyOn(hostMemory, "readProcessMemoryLimitBytes")
+      .mockReturnValue(8 * 1024 ** 3);
+    onTestFinished(() => memory.mockRestore());
+    readGatewayLastShutdownAsync.mockResolvedValue(undefined);
+    readGatewayRecentCrashesAsync.mockResolvedValue([]);
+    formatPortDiagnostics.mockReturnValue(["port diagnostics"]);
     serviceFixture.useSystemdCommand = false;
     readFileSpy = vi.spyOn(fs, "readFile").mockImplementation(async (filePath, options) => {
       if (
@@ -443,78 +455,6 @@ describe("gatherDaemonStatus", () => {
     deleteTestEnvValue("OPENCLAW_GATEWAY_URL");
     deleteTestEnvValue("DAEMON_GATEWAY_TOKEN");
     deleteTestEnvValue("DAEMON_GATEWAY_PASSWORD");
-    isDefaultInstallIdentity.mockReset().mockReturnValue(true);
-    isGatewayExternallySupervised.mockReset().mockReturnValue(false);
-    auditGatewayServiceConfig.mockClear();
-    callGatewayStatusProbe.mockClear();
-    resolveAdvertisedControlUiLinks.mockClear();
-    resolveAdvertisedControlUiLinks.mockResolvedValue({
-      httpUrl: "https://10.211.55.3:19001/",
-      wsUrl: "wss://10.211.55.3:19001",
-    });
-    resolveGatewayBindHost.mockClear();
-    resolveGatewayBindHost.mockImplementation(async (bindMode?: string) =>
-      bindMode === "loopback" ? "127.0.0.1" : "0.0.0.0",
-    );
-    resolveGatewayProbeAuthSafeWithSecretInputsCalls.mockClear();
-    createConfigIOCalls.mockClear();
-    findExtraGatewayServices.mockReset().mockResolvedValue({ services: [], errors: [] });
-    findStaleOpenClawUpdateLaunchdJobs.mockReset();
-    findStaleOpenClawUpdateLaunchdJobs.mockResolvedValue([]);
-    findForeignLaunchdJobs.mockReset().mockResolvedValue([]);
-    loadInstalledPluginIndexInstallRecords.mockClear();
-    loadInstalledPluginIndexInstallRecords.mockResolvedValue({});
-    fetchNpmPackageTargetStatus.mockClear();
-    fetchNpmPackageTargetStatus.mockImplementation(async (params) => ({
-      version: params.target,
-      nodeEngine: null,
-    }));
-    inspectGatewayTlsCertificate.mockClear();
-    inspectGatewayRestart.mockClear();
-    inspectPortUsage.mockReset();
-    inspectPortUsage.mockImplementation(async (port: number) => ({
-      port,
-      status: "free" as const,
-      listeners: [],
-      hints: [],
-    }));
-    inspectPortUsages.mockReset();
-    inspectPortUsages.mockImplementation(async (ports: readonly number[]) => {
-      return new Map(
-        ports.map((port) => [
-          port,
-          {
-            port,
-            status: "free" as const,
-            listeners: [],
-            hints: [],
-          },
-        ]),
-      );
-    });
-    inspectPortConnections.mockClear();
-    formatPortDiagnostics.mockReset().mockReturnValue(["port diagnostics"]);
-    inspectWindowsGatewayFirewall.mockClear();
-    inspectWindowsGatewayFirewall.mockResolvedValue({
-      applies: false,
-      severity: "info",
-      code: "windows_firewall_not_applicable",
-      message: "Windows LAN firewall diagnostics do not apply.",
-      details: [],
-    });
-    readLastGatewayErrorLine.mockReset();
-    readLastGatewayErrorLine.mockResolvedValue(null);
-    readGatewayRestartHandoffSync.mockClear();
-    readGatewayLastShutdownAsync.mockReset().mockResolvedValue(undefined);
-    preflightOpenClawDatabaseSchemas
-      .mockReset()
-      .mockResolvedValue({ incompatible: [], indeterminate: [] });
-    findSystemdGatewayInstallation.mockReset().mockResolvedValue({ kind: "none" });
-    serviceIsLoaded.mockClear();
-    serviceReadCommand.mockClear();
-    serviceReadRuntime.mockClear();
-    readConfigFileSnapshotCalls.mockClear();
-    loadConfigCalls.mockClear();
     daemonConfigWarnings = [];
     cliConfigWarnings = [];
     configIssues = [];
@@ -575,8 +515,7 @@ describe("gatherDaemonStatus", () => {
     try {
       const status = await gatherStatus({ probe: false, deep: true });
 
-      expect(status.extraServices).toEqual([userService, otherService]);
-      expect(status.service.label).toBe("systemd system");
+      expectObservedGatewayExtras(status, [userService, otherService]);
     } finally {
       serviceFixture.label = "LaunchAgent";
       Object.defineProperty(process, "platform", originalPlatform);
@@ -860,39 +799,36 @@ describe("gatherDaemonStatus", () => {
     registerGatewayCli(program);
     registerDaemonCli(program);
     const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-    try {
-      await program.parseAsync([...argv, "--json"], { from: "user" });
+    onTestFinished(() => writeJson.mockRestore());
+    await program.parseAsync([...argv, "--json"], { from: "user" });
 
-      expect(callGatewayStatusProbe).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: "ws://127.0.0.1:19002",
-          localPortOverride: 19002,
-          config: {
-            gateway: {
-              bind: "loopback",
-              mode: "local",
-              remote: undefined,
-              auth: undefined,
-              tls: undefined,
-            },
+    expect(callGatewayStatusProbe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "ws://127.0.0.1:19002",
+        localPortOverride: 19002,
+        config: {
+          gateway: {
+            bind: "loopback",
+            mode: "local",
+            remote: undefined,
+            auth: undefined,
+            tls: undefined,
           },
-          configPath: "/tmp/openclaw-cli/openclaw.json",
+        },
+        configPath: "/tmp/openclaw-cli/openclaw.json",
+      }),
+    );
+    expect(writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        gateway: expect.objectContaining({
+          port: 19002,
+          portSource: "cli",
+          probeUrl: "ws://127.0.0.1:19002",
         }),
-      );
-      expect(writeJson).toHaveBeenCalledWith(
-        expect.objectContaining({
-          gateway: expect.objectContaining({
-            port: 19002,
-            portSource: "cli",
-            probeUrl: "ws://127.0.0.1:19002",
-          }),
-          rpc: expect.objectContaining({ url: "ws://127.0.0.1:19002" }),
-          service: expect.objectContaining({ targetRole: "diagnostic-only" }),
-        }),
-      );
-    } finally {
-      writeJson.mockRestore();
-    }
+        rpc: expect.objectContaining({ url: "ws://127.0.0.1:19002" }),
+        service: expect.objectContaining({ targetRole: "diagnostic-only" }),
+      }),
+    );
   });
 
   it("keeps an explicit local port in remote config when probing", async () => {
@@ -982,6 +918,40 @@ describe("gatherDaemonStatus", () => {
     expect(output.errors).toContain(`this OpenClaw command is version ${VERSION}`);
   });
 
+  it.each([
+    { definitionUnmanaged: true as const, reported: undefined },
+    { definitionUnmanaged: undefined, reported: "Could not inspect a service drop-in." },
+  ])(
+    "reports the definition error $reported in text and JSON",
+    async ({ definitionUnmanaged, reported }) => {
+      auditGatewayServiceConfig.mockResolvedValueOnce({
+        ok: true,
+        issues: [],
+        definitionDriftError: "Could not inspect a service drop-in.",
+        ...(definitionUnmanaged ? { definitionUnmanaged } : {}),
+      });
+
+      const status = await gatherStatus();
+
+      const text = capturePrintedDaemonStatus(status, { json: false });
+      expect(status.service.configAudit?.definitionDriftError).toBe(reported);
+      expect(text.errors.includes("Service definition inspection incomplete")).toBe(
+        reported !== undefined,
+      );
+    },
+  );
+
+  registerStatusDashboardTargetTests({
+    gatherStatus,
+    setDaemonConfig: (config) => {
+      daemonLoadedConfig = config;
+    },
+    resolveGatewayPort,
+    resolveGatewayBindHost,
+    serviceReadCommand,
+    daemonEnvironment,
+  });
+
   it("uses raw explicit URLs for probes but redacts them from status diagnostics", async () => {
     const rawUrl =
       "wss://user:password@override.example:18790/ws?token=secret&key=api-key&X-Amz-Signature=signed";
@@ -1035,13 +1005,7 @@ describe("gatherDaemonStatus", () => {
         url: "ws://127.0.0.1:18900",
         error: "connect ECONNREFUSED 127.0.0.1:18900",
       });
-      loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce({
-        whatsapp: {
-          source: "npm",
-          resolvedName: "@openclaw/whatsapp",
-          resolvedVersion: "2026.5.4",
-        },
-      } as never);
+      loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
 
       const status = await gatherStatus({
         requireRpc: true,
@@ -1075,26 +1039,6 @@ describe("gatherDaemonStatus", () => {
     },
   );
 
-  it("uses fallback network details when interface discovery throws during status inspection", async () => {
-    daemonLoadedConfig = {
-      gateway: {
-        bind: "tailnet",
-        tls: { enabled: true },
-        auth: { token: "daemon-token" },
-      },
-    };
-    resolveGatewayBindHost.mockImplementationOnce(async () => {
-      throw new Error("uv_interface_addresses failed");
-    });
-
-    const status = await gatherStatus();
-
-    expect(status.gateway?.bindMode).toBe("tailnet");
-    expect(status.gateway?.bindHost).toBe("127.0.0.1");
-    expect(status.gateway?.probeUrl).toBe("wss://127.0.0.1:19001");
-    expect(status.gateway?.probeNote).toContain("interface discovery failed");
-  });
-
   registerStatusTimeoutTests({
     gatherStatus,
     serviceIsLoaded,
@@ -1105,6 +1049,10 @@ describe("gatherDaemonStatus", () => {
   });
 
   registerServiceInspectionStatusTests({
+    setDaemonConfig: (config) => {
+      daemonLoadedConfig = config;
+    },
+    resolveGatewayBindHost,
     serviceFixture,
     setCliConfig: (config) => {
       cliLoadedConfig = config;
@@ -1146,6 +1094,61 @@ describe("gatherDaemonStatus", () => {
     expect(output).toContain("reason=plugin source changed");
   });
 
+  it.each([1234, 9876])("checks startup maintenance against the service PID %i", async (pid) => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("status-maintenance-") };
+    const file = resolveOpenClawStateSqlitePath(env);
+    serviceReadCommand.mockResolvedValueOnce(serviceCommand(env));
+    serviceReadRuntime.mockResolvedValue({ status: "running", pid });
+    const preflight = await import("../../state/openclaw-database-preflight.js");
+    const held = new StateDatabaseOfflineMaintenanceError(file, "maintenance pending", 1234, true);
+    const failure = vi
+      .spyOn(preflight, "getOpenClawDatabaseReadinessFailure")
+      .mockReturnValue(held);
+    onTestFinished(() => failure.mockRestore());
+    preflightOpenClawDatabaseSchemas.mockResolvedValueOnce({
+      incompatible: [],
+      indeterminate: [{ kind: "state", path: file, reason: held.message }],
+    });
+    const result = gatherStatus({ deep: true, requireRpc: true });
+    if (pid === 1234) {
+      await expect(result).resolves.toBeDefined();
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(result).rejects.toThrow("maintenance pending");
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("refuses a newer schema committed only in the live WAL without copying shared state", async () => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("status-live-wal-") };
+    const file = resolveOpenClawStateSqlitePath(env);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const { DatabaseSync } = requireNodeSqlite();
+    const writer = new DatabaseSync(file);
+    const snapshot = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
+    try {
+      const foundVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+      writer.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT);
+        INSERT INTO schema_meta VALUES ('primary', '9999.1.1');
+        PRAGMA user_version = ${foundVersion};
+      `);
+      const main = await fs.stat(file);
+      expect((await fs.stat(`${file}-wal`)).size).toBeGreaterThan(0);
+      await useRealSchemaPreflight(env);
+      await expect(gatherStatus({ deep: true, probe: false })).rejects.toMatchObject({
+        incompatibleDatabases: [expect.objectContaining({ kind: "state", foundVersion })],
+      });
+      expect(snapshot).not.toHaveBeenCalled();
+      expect(await fs.stat(file)).toMatchObject({ size: main.size, mtimeMs: main.mtimeMs });
+    } finally {
+      snapshot.mockRestore();
+      writer.close();
+    }
+  });
+
   it("prints the newer database refusal before loading deep status config", async () => {
     const stateDir = tempDirs.make("openclaw-status-newer-schema-");
     const env = { OPENCLAW_STATE_DIR: stateDir };
@@ -1157,89 +1160,62 @@ describe("gatherDaemonStatus", () => {
       database.exec(`
           PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};
           CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT);
-          INSERT INTO schema_meta VALUES ('primary', '2026.9.4');
+          INSERT INTO schema_meta VALUES ('primary', '9999.1.1');
         `);
     } finally {
       database.close();
     }
     const before = await fs.readFile(databasePath);
-    const originalPreflight = await vi.importActual<
-      typeof import("../../state/openclaw-database-preflight.js")
-    >("../../state/openclaw-database-preflight.js");
-    preflightOpenClawDatabaseSchemas.mockImplementation(
-      originalPreflight.preflightOpenClawDatabaseSchemas,
-    );
-    serviceReadCommand.mockResolvedValueOnce(serviceCommand(env));
-    const program = new Command().enablePositionalOptions().exitOverride();
-    registerGatewayCli(program);
+    await useRealSchemaPreflight(env);
+    const snapshot = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
+    onTestFinished(() => snapshot.mockRestore());
+    const { program, exit } = createStatusCommand();
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-    const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => {
-      throw new Error("status-exit");
-    });
-    try {
-      await expect(
-        program
-          .parseAsync(["gateway", "status", "--deep", "--no-probe"], { from: "user" })
-          .then(() => undefined),
-      ).rejects.toThrow("status-exit");
-      const output = error.mock.calls.flat().join("\n");
-      expect(output).toContain("Gateway refused startup");
-      expect(output).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
-      expect(output).toContain(`this build supports ${OPENCLAW_STATE_SCHEMA_VERSION}`);
-      expect(output).toContain("writer build 2026.9.4");
-      expect(output).toContain(`Refused by OpenClaw ${VERSION}`);
-      expect(output).toContain("pre-upgrade backup");
-      expect(exit).toHaveBeenCalledWith(1);
-      expect(createConfigIOCalls).not.toHaveBeenCalled();
-      expect(readGatewayLastShutdownAsync).not.toHaveBeenCalled();
-      expect(await fs.readFile(databasePath)).toEqual(before);
-    } finally {
+    onTestFinished(() => {
       log.mockRestore();
       error.mockRestore();
-      writeJson.mockRestore();
-      exit.mockRestore();
-    }
+    });
+    await expect(
+      program
+        .parseAsync(["gateway", "status", "--deep", "--no-probe"], { from: "user" })
+        .then(() => undefined),
+    ).rejects.toThrow("status-exit");
+    const output = error.mock.calls.flat().join("\n");
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(output).toContain("Gateway refused startup");
+    expect(output).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+    expect(output).toContain(`this build supports ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+    expect(output).toContain("was written by OpenClaw 9999.1.1");
+    expect(output).toContain(`Refused by OpenClaw ${VERSION}`);
+    expect(output).toContain("pre-upgrade backup");
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(createConfigIOCalls).not.toHaveBeenCalled();
+    expect(readGatewayLastShutdownAsync).not.toHaveBeenCalled();
+    expect(await fs.readFile(databasePath)).toEqual(before);
   });
 
-  it("reports an unreadable state database instead of a config read failure", async () => {
+  it("reports corrupt state recovery instead of a config read failure", async () => {
     const stateDir = tempDirs.make("openclaw-status-unreadable-state-");
     const env = { OPENCLAW_STATE_DIR: stateDir };
     const databasePath = resolveOpenClawStateSqlitePath(env);
     await fs.mkdir(path.dirname(databasePath), { recursive: true });
     await fs.writeFile(databasePath, "not a sqlite database ".repeat(256));
     const before = await fs.readFile(databasePath);
-    const originalPreflight = await vi.importActual<
-      typeof import("../../state/openclaw-database-preflight.js")
-    >("../../state/openclaw-database-preflight.js");
-    preflightOpenClawDatabaseSchemas.mockImplementation(
-      originalPreflight.preflightOpenClawDatabaseSchemas,
-    );
-    serviceReadCommand.mockResolvedValueOnce(serviceCommand(env));
-    const program = new Command().enablePositionalOptions().exitOverride();
-    registerGatewayCli(program);
-    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-    const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => {
-      throw new Error("status-exit");
-    });
-    try {
-      await expect(
-        program
-          .parseAsync(["gateway", "status", "--deep", "--no-probe", "--json"], { from: "user" })
-          .then(() => undefined),
-      ).rejects.toThrow("status-exit");
-      const output = JSON.stringify(writeJson.mock.calls);
-      expect(output).toContain(`shared state database is unreadable at ${databasePath}`);
-      expect(output).toContain("restore this file from a verified backup");
-      expect(output).not.toContain("CONFIG_READ_FAILED");
-      expect(exit).toHaveBeenCalledWith(1);
-      expect(createConfigIOCalls).not.toHaveBeenCalled();
-      expect(await fs.readFile(databasePath)).toEqual(before);
-    } finally {
-      writeJson.mockRestore();
-      exit.mockRestore();
-    }
+    await useRealSchemaPreflight(env);
+    const { program, writeJson, exit } = createStatusCommand();
+    await expect(
+      program
+        .parseAsync(["gateway", "status", "--deep", "--no-probe", "--json"], { from: "user" })
+        .then(() => undefined),
+    ).rejects.toThrow("status-exit");
+    const output = JSON.stringify(writeJson.mock.calls);
+    expect(output).toContain(`shared state database is unreadable at ${databasePath}`);
+    expect(output).toContain("restore this file from a verified backup");
+    expect(output).not.toContain("CONFIG_READ_FAILED");
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(createConfigIOCalls).not.toHaveBeenCalled();
+    expect(await fs.readFile(databasePath)).toEqual(before);
   });
 
   it("keeps readable shutdown history when a registered agent database has a newer schema", async () => {
@@ -1269,14 +1245,8 @@ describe("gatherDaemonStatus", () => {
     } finally {
       agent.close();
     }
-    const originalPreflight = await vi.importActual<
-      typeof import("../../state/openclaw-database-preflight.js")
-    >("../../state/openclaw-database-preflight.js");
-    preflightOpenClawDatabaseSchemas.mockImplementation(
-      originalPreflight.preflightOpenClawDatabaseSchemas,
-    );
+    await useRealSchemaPreflight(env);
     readGatewayLastShutdownAsync.mockImplementation(originalReadGatewayLastShutdown);
-    serviceReadCommand.mockResolvedValueOnce(serviceCommand(env));
 
     const status = await gatherStatus({ deep: true, probe: false });
 
@@ -1317,45 +1287,24 @@ describe("gatherDaemonStatus", () => {
     }
   });
 
-  it.runIf(process.platform === "darwin")(
-    "surfaces stale updater launchd jobs only during deep status",
-    async () => {
+  registerStatusLaunchdScanTests({
+    gatherStatus: (deep) => gatherStatus({ probe: false, deep }),
+    setServiceCommand: () =>
       serviceReadCommand.mockResolvedValueOnce({
         programArguments: ["/bin/node", "cli", "gateway", "--port", "19001"],
         environment: {
           ...daemonEnvironment,
           OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.manual-update.gateway",
         },
-      });
-      findStaleOpenClawUpdateLaunchdJobs.mockResolvedValueOnce([
-        {
-          label: "ai.openclaw.update.2026.5.12",
-          lastExitStatus: 127,
-        },
-        {
-          label: "ai.openclaw.manual-update.1717168800",
-          lastExitStatus: 0,
-        },
-      ]);
-
-      const status = await gatherStatus({ probe: false, deep: true });
-
-      const staleScanEnv = findStaleOpenClawUpdateLaunchdJobs.mock.calls[0]?.[0];
-      expect(staleScanEnv?.OPENCLAW_STATE_DIR).toBe("/tmp/openclaw-daemon");
-      expect(staleScanEnv?.OPENCLAW_CONFIG_PATH).toBe("/tmp/openclaw-daemon/openclaw.json");
-      expect(staleScanEnv?.OPENCLAW_LAUNCHD_LABEL).toBe("ai.openclaw.manual-update.gateway");
-      expect(status.service.staleUpdateLaunchdJobs).toEqual([
-        {
-          label: "ai.openclaw.update.2026.5.12",
-          lastExitStatus: 127,
-        },
-        {
-          label: "ai.openclaw.manual-update.1717168800",
-          lastExitStatus: 0,
-        },
-      ]);
-    },
-  );
+      }),
+    setStaleScan: (scanFails, jobs) =>
+      findStaleOpenClawUpdateLaunchdJobs.mockImplementationOnce(() =>
+        scanFails
+          ? Promise.reject(new Error("launchctl list failed (exit 1): Operation not permitted"))
+          : Promise.resolve(structuredClone(jobs)),
+      ),
+    staleScanEnv: () => findStaleOpenClawUpdateLaunchdJobs.mock.calls[0]?.[0],
+  });
 
   it("surfaces foreign launchd jobs and restart correlation without --deep", async () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -1391,37 +1340,28 @@ describe("gatherDaemonStatus", () => {
   });
 
   it("surfaces established gateway connections during deep status", async () => {
+    const client = {
+      pid: 4242,
+      ppid: 1,
+      command: "node",
+      commandLine: "node /tmp/newer-openclaw/dist/index.js logs --token fixture-value --follow",
+      address: "TCP 127.0.0.1:50123->127.0.0.1:19001 (ESTABLISHED)",
+      direction: "client" as const,
+    };
     inspectPortConnections.mockResolvedValueOnce({
       port: 19001,
-      connections: [
-        {
-          pid: 4242,
-          ppid: 1,
-          command: "node",
-          commandLine: "node /tmp/newer-openclaw/dist/index.js logs --follow",
-          address: "TCP 127.0.0.1:50123->127.0.0.1:19001 (ESTABLISHED)",
-          direction: "client",
-        },
-      ],
+      connections: [structuredClone(client)],
     });
 
     const status = await gatherStatus({ probe: false, deep: true });
 
     expect(inspectPortConnections).toHaveBeenCalledWith(19001);
-    expect(status.connections?.established).toEqual([
-      {
-        pid: 4242,
-        ppid: 1,
-        command: "node",
-        commandLine: "node /tmp/newer-openclaw/dist/index.js logs --follow",
-        address: "TCP 127.0.0.1:50123->127.0.0.1:19001 (ESTABLISHED)",
-        direction: "client",
-      },
-    ]);
+    expect(status.connections?.established).toEqual([client]);
     const output = capturePrintedDaemonStatus(status, { json: false }).logs;
     expect(output).toContain("Established clients: 1");
     expect(output).toContain("pid=4242");
-    expect(output).toContain("newer-openclaw");
+    expect(output).toContain("newer-openclaw/dist/index.js logs --token ***");
+    expect(output).not.toContain("fixture-value");
     expect(output).toContain("client");
     expect(output).toContain("protocol mismatch after rollback");
   });
@@ -1437,6 +1377,15 @@ describe("gatherDaemonStatus", () => {
       cliLoadedConfig = config;
       configIssues = [{ path: "agents.defaults", message: 'Unrecognized key: "retiredSetting"' }];
     },
+  });
+
+  it("reads installed service config without borrowing the caller's state selectors", async () => {
+    await withStatusConfig("{}", async (callerConfigPath) => {
+      const status = await gatherStatus({ probe: false, deep: true });
+      expect(status.config?.cli.path).toBe(callerConfigPath);
+      expect(status.config?.daemon?.path).toBe("/tmp/openclaw-cli/openclaw.json");
+      expect(status.config?.mismatch).toBe(true);
+    });
   });
 
   it("uses full plugin-aware config validation for deep status", async () => {
@@ -1468,8 +1417,9 @@ describe("gatherDaemonStatus", () => {
         const output = capturePrintedDaemonStatus(status, { json: false }).errors;
         expect(output).toContain("Config warnings:");
         expect(output).toContain("without channelConfigs metadata");
-        expect(status.config?.daemon).toBe(status.config?.cli);
+        expect(status.config?.daemon?.warnings).toEqual(cliConfigWarnings);
       },
+      true,
     );
   });
 
@@ -1520,122 +1470,101 @@ describe("gatherDaemonStatus", () => {
     );
   });
 
-  it("surfaces stale gateway listener pids from restart health inspection when probe fails", async () => {
-    serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid: 8000 });
-    callGatewayStatusProbe.mockResolvedValueOnce({
-      ok: false,
-      url: "ws://127.0.0.1:19001",
-      error: "timeout",
-    });
-    inspectGatewayRestart.mockResolvedValueOnce({
-      runtime: { status: "running", pid: 8000 },
-      portUsage: {
-        port: 19001,
-        status: "busy",
-        listeners: [{ pid: 9000, ppid: 8999, commandLine: "openclaw-gateway" }],
-        hints: [],
-      },
-      healthy: false,
-      staleGatewayPids: [9000],
-    });
+  it.each([undefined, "750", "10000"])(
+    "keeps the stale listener inspection within the requested timeout (%s)",
+    async (timeout) => {
+      serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid: 8000 });
+      callGatewayStatusProbe.mockResolvedValueOnce({
+        ok: false,
+        url: "ws://127.0.0.1:19001",
+        error: "timeout",
+      });
+      inspectGatewayRestart.mockResolvedValueOnce({
+        runtime: { status: "running", pid: 8000 },
+        portUsage: {
+          port: 19001,
+          status: "busy",
+          listeners: [{ pid: 9000, ppid: 8999, commandLine: "openclaw-gateway" }],
+          hints: [],
+        },
+        healthy: false,
+        staleGatewayPids: [9000],
+      });
 
-    const status = await gatherStatus();
+      const status = await gatherStatus({ rpc: { timeout } });
 
-    expect((callArg(inspectGatewayRestart) as { port?: number }).port).toBe(19001);
-    expect(status.health).toEqual({
-      healthy: false,
-      staleGatewayPids: [9000],
-    });
-    const output = capturePrintedDaemonStatus(status, { json: false });
-    expect(output.errors).toContain("Gateway runtime PID does not own the listening port");
-    expect(output.errors).toContain("openclaw gateway restart");
-    expect(output.logs).toContain("Readiness is not confirmed");
-    expect(output.logs).not.toContain("Warm-up:");
-    expect(output.logs).not.toContain("Gateway process is running and owns the gateway port");
-  });
+      const inspection = callArg(inspectGatewayRestart);
+      expect(inspection).toMatchObject({ port: 19001 });
+      if (timeout === undefined) {
+        expect(inspection).not.toHaveProperty("deadline");
+        expect(inspection).not.toHaveProperty("probeTimeoutMs");
+      } else {
+        expect(inspection).toMatchObject({
+          deadline: expect.objectContaining({
+            read: expect.any(Function),
+            signal: expect.any(AbortSignal),
+          }),
+          probeTimeoutMs: 3000,
+        });
+      }
+      expect(status.health).toEqual({
+        healthy: false,
+        staleGatewayPids: [9000],
+      });
+      const output = capturePrintedDaemonStatus(status, { json: false });
+      expect(output.errors).toContain("Gateway runtime PID does not own the listening port");
+      expect(output.errors).toContain("openclaw gateway restart");
+      expect(output.logs).toContain("Readiness is not confirmed");
+      expect(output.logs).not.toContain("Warm-up:");
+      expect(output.logs).not.toContain("Gateway process is running and owns the gateway port");
+    },
+  );
 
-  it("includes the last gateway error when the service is listening but the RPC probe fails", async () => {
-    inspectPortUsages.mockResolvedValueOnce(
-      new Map([
-        [
-          19001,
-          {
-            port: 19001,
-            status: "busy",
-            listeners: [{ pid: 8000, ppid: 1, commandLine: "openclaw gateway" }],
-            hints: [],
-          },
-        ],
-      ]),
-    );
-    callGatewayStatusProbe.mockResolvedValueOnce({
-      ok: false,
-      url: "wss://127.0.0.1:19001",
-      error: "gateway closed (1000): ",
-    });
-    readLastGatewayErrorLine.mockResolvedValueOnce(
-      "parse/handle error: Error: ENOSPC: no space left on device, write",
-    );
+  it.each(["running", "stopped"] as const)(
+    "includes the last gateway error for a %s service",
+    async (runtimeStatus) => {
+      const running = runtimeStatus === "running";
+      const lastError = running
+        ? "parse/handle error: Error: ENOSPC: no space left on device, write"
+        : "Gateway ownership could not be verified. Stop the recorded Gateway before retrying.";
+      serviceReadRuntime.mockResolvedValueOnce({ status: runtimeStatus });
+      const portUsage: PortUsageTestSummary = {
+        ...freePort(19001),
+        status: running ? "busy" : "free",
+        listeners: running ? [{ pid: 8000, ppid: 1, commandLine: "openclaw gateway" }] : [],
+      };
+      inspectPortUsages.mockResolvedValueOnce(new Map([[portUsage.port, portUsage]]));
+      callGatewayStatusProbe.mockResolvedValueOnce({
+        ok: false,
+        url: "wss://127.0.0.1:19001",
+        error: "gateway closed (1000): ",
+      });
+      readLastGatewayErrorLine.mockResolvedValueOnce(lastError);
 
-    const status = await gatherStatus();
+      const status = await gatherStatus();
 
-    expect(readLastGatewayErrorLine).toHaveBeenCalledWith(
-      expect.objectContaining({
-        ...daemonEnvironment,
-      }),
-    );
-    expect(status.port?.status).toBe("busy");
-    expect(status.rpc?.ok).toBe(false);
-    expect(status.lastError).toBe(
-      "parse/handle error: Error: ENOSPC: no space left on device, write",
-    );
-    const output = capturePrintedDaemonStatus(status, { json: false }).errors;
-    expect(output).toContain("Connectivity check: failed");
-    expect(output).toContain("gateway closed (1000):");
-    expect(output).toContain(
-      "Recent Gateway log error (may be from an earlier run): parse/handle error: Error: ENOSPC: no space left on device, write",
-    );
-  });
+      expect(readLastGatewayErrorLine).toHaveBeenCalledWith(
+        expect.objectContaining(daemonEnvironment),
+      );
+      expect(status.port?.status).toBe(running ? "busy" : "free");
+      expect(status.rpc?.ok).toBe(false);
+      expect(status.lastError).toBe(lastError);
+      const output = capturePrintedDaemonStatus(status, { json: false }).errors;
+      expect(output).toContain("Connectivity check: failed");
+      expect(output).toContain("gateway closed (1000):");
+      expect(output).toContain(
+        `Recent Gateway log error (may be from an earlier run): ${lastError}`,
+      );
+    },
+  );
 
-  it("compares plugin drift against the running gateway version from the probe, not the CLI VERSION", async () => {
-    // Gateway is still running an older version than the invoking CLI.
-    // An npm plugin pinned to the running gateway version must NOT be
-    // reported as drifted just because the CLI package is newer.
-    callGatewayStatusProbe.mockResolvedValueOnce({
-      ok: true,
-      url: "ws://127.0.0.1:19001",
-      error: null,
-      server: { version: "2026.5.4", connId: "c1" },
-    } as never);
-    loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce({
-      brave: {
-        source: "npm",
-        spec: "@openclaw/brave-plugin@2026.5.3",
-        resolvedName: "@openclaw/brave-plugin",
-        resolvedVersion: "2026.5.3",
-      },
-      whatsapp: {
-        source: "npm",
-        resolvedName: "@openclaw/whatsapp",
-        resolvedVersion: "2026.5.4",
-      },
-    } as never);
-
-    const status = await gatherStatus();
-
-    expect(status.pluginVersionDrift?.gatewayVersion).toBe("2026.5.4");
-    expect(status.pluginVersionDrift?.drifts.map((drift) => drift.pluginId)).toEqual(["brave"]);
-    expect(status.pluginVersionDrift?.drifts[0]?.targetResolution).toBeUndefined();
-    const output = capturePrintedDaemonStatus(status, { json: false }).logs;
-    expect(output).toContain("Plugin version drift: 1 active official plugin");
-    expect(output).toContain("openclaw gateway status --deep");
-    expect(output).not.toContain("brave:");
-    expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
-    expect(loadInstalledPluginIndexInstallRecords).toHaveBeenCalledWith(
-      expect.objectContaining({
-        env: expect.objectContaining({ OPENCLAW_STATE_DIR: "/tmp/openclaw-daemon" }),
-      }),
-    );
+  registerStatusInstallRecordReadTests({
+    captureLogs: (status) => capturePrintedDaemonStatus(status, { json: false }).logs,
+    gatherStatus,
+    setGatewayProbe: (probe) => callGatewayStatusProbe.mockResolvedValueOnce(probe as never),
+    setInstallRecordReader: (reader) =>
+      loadInstalledPluginIndexInstallRecords.mockImplementationOnce(reader),
+    withStateConfig: (run) => withStatusConfig("{}", run, true),
   });
 
   it.each([
@@ -1644,66 +1573,76 @@ describe("gatherDaemonStatus", () => {
   ])(
     "compares Doctor plugin readiness with the installed service when the Gateway is $name",
     async ({ runtime, probeVersion }) => {
-      const packageRoot = await fs.realpath(
-        await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-restart-readiness-")),
+      const packageRoot = await fs.realpath(tempDirs.make("openclaw-restart-readiness-"));
+      await fs.mkdir(path.join(packageRoot, "dist"));
+      await fs.writeFile(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({ name: "openclaw", version: "2026.6.1" }),
       );
-      try {
-        await fs.mkdir(path.join(packageRoot, "dist"));
-        await fs.writeFile(
-          path.join(packageRoot, "package.json"),
-          JSON.stringify({ name: "openclaw", version: "2026.6.1" }),
-        );
-        const entrypoint = path.join(packageRoot, "dist", "index.js");
-        await fs.writeFile(entrypoint, "gateway");
-        serviceReadCommand.mockResolvedValueOnce({
-          programArguments: [process.execPath, entrypoint, "gateway", "run"],
-          environment: {
-            OPENCLAW_STATE_DIR: "/tmp/openclaw-daemon",
-            OPENCLAW_CONFIG_PATH: "/tmp/openclaw-daemon/openclaw.json",
-          },
-        });
-        serviceReadRuntime.mockResolvedValueOnce({ status: runtime });
-        callGatewayStatusProbe.mockResolvedValueOnce(
-          probeVersion
-            ? {
-                ok: true,
-                server: { version: probeVersion, connId: "c1" },
-              }
-            : { ok: false, error: "connect failed" },
-        );
-        loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce({
-          whatsapp: {
-            source: "npm",
-            resolvedName: "@openclaw/whatsapp",
-            resolvedVersion: "2026.5.4",
-          },
-        } as never);
+      const entrypoint = path.join(packageRoot, "dist", "index.js");
+      await fs.writeFile(entrypoint, "gateway");
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: [process.execPath, entrypoint, "gateway", "run"],
+        environment: daemonEnvironment,
+      });
+      serviceReadRuntime.mockResolvedValueOnce({ status: runtime });
+      callGatewayStatusProbe.mockResolvedValueOnce(
+        probeVersion
+          ? {
+              ok: true,
+              server: { version: probeVersion, connId: "c1" },
+            }
+          : { ok: false, error: "connect failed" },
+      );
+      loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
 
-        const status = await gatherStatus({ pluginVersionTarget: "restart" });
+      const status = await gatherStatus({
+        pluginVersionTarget: "restart",
+        probeForPluginVersionOnly: true,
+      });
 
-        expect(status.pluginVersionDrift).toBeUndefined();
-        expect(status.pluginVersionRestartReadiness).toEqual({
-          status: "resolved",
-          report: {
-            gatewayVersion: "2026.6.1",
-            drifts: [expect.objectContaining({ pluginId: "whatsapp" })],
-          },
-          ...(probeVersion ? { runningGatewayVersion: probeVersion } : {}),
-        });
-      } finally {
-        await fs.rm(packageRoot, { recursive: true, force: true });
-      }
+      expect(status.pluginVersionDrift).toBeUndefined();
+      const drift = status.service.installationDrift;
+      expect(drift).toContain(`CLI ${VERSION} at `);
+      expect(drift).toContain(`Gateway service's 2026.6.1 at ${packageRoot}`);
+      expect(capturePrintedDaemonStatus(status, { json: false }).errors).toContain(
+        "openclaw update",
+      );
+      expect(status.pluginVersionRestartReadiness).toEqual({
+        status: "resolved",
+        report: {
+          gatewayVersion: "2026.6.1",
+          drifts: [expect.objectContaining({ pluginId: "whatsapp" })],
+        },
+        ...(probeVersion ? { runningGatewayVersion: probeVersion } : {}),
+      });
+    },
+  );
+
+  it.each([
+    { purpose: "Doctor report", target: "restart", pluginOnly: true, probes: 0 },
+    { purpose: "ordinary status", target: "restart", pluginOnly: false, probes: 1 },
+    { purpose: "existing default", target: "restart", pluginOnly: undefined, probes: 1 },
+    { purpose: "running version", target: "running", pluginOnly: true, probes: 1 },
+  ] as const)(
+    "respects probe purpose for an absent service: $purpose",
+    async ({ target, pluginOnly, probes }) => {
+      serviceIsLoaded.mockResolvedValue(false);
+      serviceReadCommand.mockResolvedValue(null);
+      serviceReadRuntime.mockResolvedValue({ status: "stopped" });
+
+      const status = await gatherStatus({
+        pluginVersionTarget: target,
+        probeForPluginVersionOnly: pluginOnly,
+      });
+
+      expect(callGatewayStatusProbe).toHaveBeenCalledTimes(probes);
+      expect(status.pluginVersionRestartReadiness).toBeUndefined();
     },
   );
 
   it("reports unresolved restart readiness when the service package cannot be identified", async () => {
-    loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce({
-      whatsapp: {
-        source: "npm",
-        resolvedName: "@openclaw/whatsapp",
-        resolvedVersion: "2026.5.4",
-      },
-    } as never);
+    loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
     const status = await gatherStatus({ pluginVersionTarget: "restart" });
 
     expect(status.pluginVersionRestartReadiness).toEqual({
@@ -1715,15 +1654,12 @@ describe("gatherDaemonStatus", () => {
 
   it("reports unresolved restart readiness when a loaded service has no command", async () => {
     serviceReadCommand.mockResolvedValueOnce(null);
-    loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce({
-      whatsapp: {
-        source: "npm",
-        resolvedName: "@openclaw/whatsapp",
-        resolvedVersion: "2026.5.4",
-      },
-    } as never);
+    loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
 
-    const status = await gatherStatus({ pluginVersionTarget: "restart" });
+    const status = await gatherStatus({
+      pluginVersionTarget: "restart",
+      probeForPluginVersionOnly: true,
+    });
 
     expect(status.pluginVersionRestartReadiness).toEqual({
       status: "unresolved",
@@ -1732,4 +1668,3 @@ describe("gatherDaemonStatus", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

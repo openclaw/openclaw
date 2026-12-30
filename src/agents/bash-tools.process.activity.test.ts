@@ -4,7 +4,8 @@ import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { createStubChildAdapter } from "../process/supervisor/supervisor.test-support.js";
 import { getFinishedSession, markBackgrounded } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
-import { runExecProcess } from "./bash-tools.exec-runtime.js";
+import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 const createChildAdapterMock = vi.hoisted(() => vi.fn());
 // mock-isolation: Controlled adapters expose finalization and extinction without spawning children.
@@ -29,8 +30,7 @@ it("retains output time through finalization after 2,000 other processes complet
   resetProcessRegistryForTests();
   const { createProcessTool } = await import("./bash-tools.process.js");
   const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
-  const finalizing = createDeferred();
-  const finalize = createDeferred();
+  const finalizingGate = createEnteredGate();
   const extinction = createDeferred();
   const adapter = createStubChildAdapter({
     onKill: (signal, current) => current.settle(null, signal),
@@ -43,25 +43,15 @@ it("retains output time through finalization after 2,000 other processes complet
       other.settle(0);
       return { adapter: other, ready: Promise.resolve() };
     });
-  const run = await runExecProcess({
+  const run = await runExecFixture({
     command: "interactive-command",
     workdir: process.cwd(),
-    env: {},
-    usePty: false,
-    warnings: [],
-    maxOutput: 1_000,
-    pendingMaxOutput: 1_000,
-    notifyOnExit: false,
-    timeoutSec: null,
     sandbox: {
       containerName: "activity-fixture",
       workspaceDir: process.cwd(),
       containerWorkdir: "/workspace",
       buildExecSpec: async () => ({ argv: ["fixture"], env: {}, stdinMode: "pipe-open" }),
-      finalizeExec: async () => {
-        finalizing.resolve();
-        await finalize.promise;
-      },
+      finalizeExec: finalizingGate.wait,
     },
   });
   markBackgrounded(run.session);
@@ -69,25 +59,24 @@ it("retains output time through finalization after 2,000 other processes complet
   try {
     adapter.emitStdout("Name? ");
     now.mockReturnValue(21_000);
-    // Sanitized-away terminal output still belongs to the real output producer.
     adapter.emitStderr("\u001b[31m");
     adapter.settle(0);
-    await finalizing.promise;
+    await finalizingGate.entered;
     now.mockReturnValue(26_000);
     expect(run.session.exited).toBe(false);
     expect(adapter.disposeMock).not.toHaveBeenCalled();
 
-    // The old diagnostic history evicted this finalizing exec on the 2,000th unrelated exit.
     for (let index = 0; index < 2_000; index += 1) {
       const other = await supervisor.spawn({ mode: "child", argv: ["fixture"] });
       await other.wait();
     }
     const log = await processTool.execute("log", { action: "log", sessionId: run.session.id });
-    expect(log.details).toMatchObject({ lastOutputAt: 21_000, idleMs: 5_000 });
+    expect(log.details).toMatchObject({ status: "running", waitingForInput: false });
+    expect(run.session.processActivity?.lastOutputAtMs).toBe(21_000);
     expect(run.session.finalizing).toBe(true);
   } finally {
     extinction.resolve();
-    finalize.resolve();
+    finalizingGate.release();
     await run.promise;
   }
   const finished = getFinishedSession(run.session.id);

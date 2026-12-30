@@ -1,4 +1,3 @@
-// Covers runtime schema defaults and generated runtime config behavior.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -135,13 +134,13 @@ async function readSchemaNodes(prepared?: Parameters<typeof readBestEffortRuntim
   return { channelProps, entryProps };
 }
 
-function getManifestRegistryLoadArg(index = 0): Record<string, unknown> | undefined {
-  const arg = mockLoadPluginManifestRegistry.mock.calls[index]?.[0];
+function getManifestRegistryLoadArg(): Record<string, unknown> | undefined {
+  const arg = mockLoadPluginManifestRegistry.mock.calls[0]?.[0];
   return arg && typeof arg === "object" ? (arg as Record<string, unknown>) : undefined;
 }
 
-function getCurrentMetadataSnapshotArg(index = 0): Record<string, unknown> | undefined {
-  const arg = mockGetCurrentPluginMetadataSnapshot.mock.calls[index]?.[0];
+function getCurrentMetadataSnapshotArg(): Record<string, unknown> | undefined {
+  const arg = mockGetCurrentPluginMetadataSnapshot.mock.calls[0]?.[0];
   return arg && typeof arg === "object" ? (arg as Record<string, unknown>) : undefined;
 }
 
@@ -438,7 +437,7 @@ describe("loadGatewayRuntimeConfigSchema", () => {
     },
   );
 
-  it("projects strict heartbeat visibility for external channels and their accounts", () => {
+  it("preserves declared external channel and account schemas", () => {
     mockLoadPluginManifestRegistry.mockReturnValue({
       diagnostics: [],
       plugins: [
@@ -472,92 +471,21 @@ describe("loadGatewayRuntimeConfigSchema", () => {
     const result = loadGatewayRuntimeConfigSchema();
     const schema = result.schema as { properties?: Record<string, unknown> };
     const channels = schema.properties?.channels as { properties?: Record<string, unknown> };
-    const heartbeatVisibility = {
+    expect(channels.properties?.["external-chat"]).toEqual({
       type: "object",
-      properties: {
-        showOk: { type: "boolean" },
-        showAlerts: { type: "boolean" },
-        useIndicator: { type: "boolean" },
-      },
-      additionalProperties: false,
-    };
-
-    expect(channels.properties?.["external-chat"]).toMatchObject({
       additionalProperties: false,
       properties: {
-        heartbeatVisibility,
+        endpoint: { type: "string" },
         accounts: {
+          type: "object",
           additionalProperties: {
+            type: "object",
             additionalProperties: false,
-            properties: { heartbeatVisibility },
+            properties: { endpoint: { type: "string" } },
           },
         },
       },
     });
-  });
-
-  it("projects canonical heartbeats into composed schemas and referenced open accounts", () => {
-    mockLoadPluginManifestRegistry.mockReturnValue({
-      diagnostics: [],
-      plugins: [
-        {
-          id: "external-chat",
-          origin: "workspace",
-          channels: ["external-chat"],
-          channelConfigs: {
-            "external-chat": {
-              schema: {
-                $defs: { Account: {} },
-                anyOf: [
-                  { type: "object", additionalProperties: true },
-                  {
-                    type: "object",
-                    properties: {
-                      accounts: {
-                        type: "object",
-                        additionalProperties: { $ref: "#/$defs/Account" },
-                      },
-                    },
-                    additionalProperties: false,
-                  },
-                ],
-              },
-            },
-          },
-        },
-      ],
-    });
-
-    const result = loadGatewayRuntimeConfigSchema();
-    const schema = result.schema as { properties?: Record<string, unknown> };
-    const channels = schema.properties?.channels as { properties?: Record<string, unknown> };
-    const heartbeatVisibility = {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        showOk: { type: "boolean" },
-        showAlerts: { type: "boolean" },
-        useIndicator: { type: "boolean" },
-      },
-    };
-
-    const projected = channels.properties?.["external-chat"] as Record<string, unknown>;
-    expect(projected).toMatchObject({
-      properties: { heartbeatVisibility },
-      anyOf: [
-        { additionalProperties: true, properties: { heartbeatVisibility } },
-        {
-          additionalProperties: false,
-          properties: {
-            heartbeatVisibility,
-            accounts: {
-              additionalProperties: { properties: { heartbeatVisibility } },
-            },
-          },
-        },
-      ],
-    });
-    expect(projected.$defs).toEqual({ Account: {} });
   });
 
   it("reuses the current gateway plugin metadata snapshot for config schema requests", () => {
@@ -611,11 +539,6 @@ describe("loadGatewayRuntimeConfigSchema", () => {
   });
 
   it("does not activate or replace the active plugin registry across repeated schema loads (regression guard for #54816)", () => {
-    // Each MCP connection triggers a config.schema / config.get gateway request which calls
-    // loadGatewayRuntimeConfigSchema. The original bug caused a fresh full plugin registry to
-    // be activated on every call, re-running registerFull for all channel plugins including
-    // Feishu. Verify that repeated calls keep using manifest metadata without replacing the
-    // already-active runtime registry or mutating its activation version.
     const activeRegistry = createEmptyPluginRegistry();
     setActivePluginRegistry(activeRegistry, "startup-registry");
     const versionBefore = getActivePluginRegistryVersion();

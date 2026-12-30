@@ -1,4 +1,3 @@
-// Reader/cache for generated CLI startup metadata used by help and completion fast paths.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,17 +5,12 @@ import { fileURLToPath } from "node:url";
 const STARTUP_METADATA_FILE = "cli-startup-metadata.json";
 const startupMetadataByPath = new Map<string, Record<string, unknown> | null>();
 
-function resolveStartupMetadataPathCandidates(moduleUrl: string): string[] {
+export function readCliStartupMetadata(moduleUrl: string): Record<string, unknown> | null {
   const moduleDir = path.dirname(fileURLToPath(moduleUrl));
-  return [
+  for (const metadataPath of [
     path.resolve(moduleDir, STARTUP_METADATA_FILE),
     path.resolve(moduleDir, "..", STARTUP_METADATA_FILE),
-  ];
-}
-
-export function readCliStartupMetadata(moduleUrl: string): Record<string, unknown> | null {
-  // Check both source and bundled layouts; cache misses too so repeated help stays cheap.
-  for (const metadataPath of resolveStartupMetadataPathCandidates(moduleUrl)) {
+  ]) {
     const cached = startupMetadataByPath.get(metadataPath);
     if (cached !== undefined) {
       if (cached) {
@@ -29,7 +23,6 @@ export function readCliStartupMetadata(moduleUrl: string): Record<string, unknow
       startupMetadataByPath.set(metadataPath, parsed);
       return parsed;
     } catch {
-      // Try the next bundled/source layout before falling back to dynamic startup work.
       startupMetadataByPath.set(metadataPath, null);
     }
   }

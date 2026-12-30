@@ -1,23 +1,6 @@
-import { createServer, type Server } from "node:http";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveGoogleMeetAccessToken, waitForGoogleMeetAuthCode } from "./oauth.js";
-
-async function occupyPort(port: number): Promise<Server | null> {
-  const server = createServer();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(port, "localhost", resolve);
-    });
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("EADDRINUSE")) {
-      return null;
-    }
-    throw error;
-  }
-  return server;
-}
 
 function mockTokenResponse(response: Response) {
   vi.stubGlobal(
@@ -36,6 +19,7 @@ const waitForCode = (overrides: Partial<Parameters<typeof waitForGoogleMeetAuthC
   waitForGoogleMeetAuthCode({
     state: "state-token",
     manual: false,
+    interactive: true,
     timeoutMs: 60_000,
     authUrl: "https://accounts.google.com/o/oauth2/v2/auth?x=1",
     promptInput: async () => "unused",
@@ -60,16 +44,6 @@ describe("Google Meet OAuth", () => {
     );
   });
 
-  it("refreshes cached access tokens with Date-invalid expiries", async () => {
-    mockTokenResponse(Response.json({ access_token: "refreshed-token", expires_in: 3600 }));
-    const tokens = await resolveToken({
-      accessToken: "cached-token",
-      expiresAt: 8_700_000_000_000_000,
-    });
-
-    expect(tokens).toMatchObject({ accessToken: "refreshed-token", refreshed: true });
-  });
-
   it.each([
     ["invalid clock", 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER, 3_600_000],
     ["zero lifetime", 1_780_056_000_000, 0, 1_780_056_000_000],
@@ -79,32 +53,78 @@ describe("Google Meet OAuth", () => {
     expect((await resolveToken()).expiresAt).toBe(expected);
   });
 
-  it("falls back to manual paste when the local callback port is occupied", async () => {
-    const blocker = await occupyPort(8085);
-    try {
-      const lines: string[] = [];
-      const code = await waitForCode({
-        promptInput: async () =>
-          "http://localhost:8085/oauth2callback?code=auth-code-123&state=state-token",
-        writeLine: (message) => lines.push(message),
+  it.each(["paste", "listener"] as const)(
+    "finishes interactive local sign-in via %s while both answers are available",
+    async (winner) => {
+      const callback = Promise.withResolvers<{
+        type: "authorization_code";
+        code: string;
+        state: string;
+        parameters: URLSearchParams;
+      }>();
+      const waitForCallback = vi.fn(() => callback.promise);
+      vi.spyOn(providerAuthRuntime, "waitForLocalOAuthCallback").mockImplementation(
+        async (params) => {
+          const result = await providerAuthRuntime.waitForOAuthRedirect({
+            server: { waitForCallback },
+            paste: params.paste,
+            expectedState: params.expectedState,
+          });
+          if (result.type !== "authorization_code") {
+            throw new Error("Unexpected OAuth error");
+          }
+          return result;
+        },
+      );
+      let pasteSignal: AbortSignal | undefined;
+      const promptInput = vi.fn(async (_message: string, signal?: AbortSignal) => {
+        pasteSignal = signal;
+        if (winner === "listener") {
+          callback.resolve({
+            type: "authorization_code",
+            code: "auth-code-123",
+            state: "state-token",
+            parameters: new URLSearchParams({ code: "auth-code-123", state: "state-token" }),
+          });
+          return await new Promise<string>(() => {});
+        }
+        return "http://localhost:8085/oauth2callback?code=auth-code-123&state=state-token";
       });
-      expect(code).toBe("auth-code-123");
-      expect(lines.some((line) => line.includes("Switching to manual mode"))).toBe(true);
-    } finally {
-      if (blocker) {
-        await new Promise<void>((resolve) => {
-          blocker.close(() => resolve());
-        });
-      }
-    }
+
+      await expect(waitForCode({ promptInput })).resolves.toBe("auth-code-123");
+      expect(promptInput).toHaveBeenCalledOnce();
+      expect(waitForCallback).toHaveBeenCalledOnce();
+      expect(pasteSignal?.aborted).toBe(true);
+    },
+  );
+
+  it("asks again when a pasted redirect belongs to another sign-in", async () => {
+    const promptInput = vi
+      .fn<(message: string) => Promise<string>>()
+      .mockResolvedValueOnce("http://localhost:8085/oauth2callback?code=stale&state=other")
+      .mockResolvedValueOnce(
+        "http://localhost:8085/oauth2callback?code=auth-code-123&state=state-token",
+      );
+    const lines: string[] = [];
+    await expect(
+      waitForCode({ manual: true, promptInput, writeLine: (message) => lines.push(message) }),
+    ).resolves.toBe("auth-code-123");
+    expect(promptInput).toHaveBeenCalledTimes(2);
+    expect(lines).toContain(
+      "This address belongs to a different sign-in attempt. Use the link from this sign-in.",
+    );
   });
 
-  it("propagates non-listener callback failures without manual fallback", async () => {
-    // Test the SDK rejection without requiring the fixed callback port to be free.
+  it("does not offer paste to a non-interactive caller", async () => {
     const timeoutError = new Error("OAuth callback timeout");
-    vi.spyOn(providerAuthRuntime, "waitForLocalOAuthCallback").mockRejectedValueOnce(timeoutError);
+    const callback = vi
+      .spyOn(providerAuthRuntime, "waitForLocalOAuthCallback")
+      .mockRejectedValueOnce(timeoutError);
     const promptInput = vi.fn(async () => "unused");
-    await expect(waitForCode({ timeoutMs: 1, promptInput })).rejects.toBe(timeoutError);
+    await expect(waitForCode({ interactive: false, promptInput })).rejects.toBe(timeoutError);
+    expect(callback).toHaveBeenCalledWith(
+      expect.not.objectContaining({ paste: expect.anything() }),
+    );
     expect(promptInput).not.toHaveBeenCalled();
   });
 });

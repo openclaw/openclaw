@@ -21,13 +21,15 @@ export type ControlUiMockPresenceUser = {
   watchedSessions?: string[];
 };
 
-// Serialized into the browser with explicit runtime dependencies.
+export type ControlUiMockPresenceScenario = {
+  presenceUsers?: ControlUiMockPresenceUser[];
+  emitPresenceOnConnect?: boolean;
+};
+
 export function createControlUiMockPresence(
-  scenario: { presenceUsers: ControlUiMockPresenceUser[] },
+  scenario: ControlUiMockPresenceScenario & { presenceUsers: ControlUiMockPresenceUser[] },
   isRecord: (value: unknown) => value is Record<string, unknown>,
 ) {
-  /** Presence slice of the connect snapshot. The self-flagged entry adopts the
-   * connecting client's instanceId so presence surfaces resolve "you". */
   function snapshot(connectParams: unknown): { presence?: unknown[] } {
     if (scenario.presenceUsers.length === 0) {
       return {};
@@ -66,13 +68,27 @@ export function createControlUiMockPresence(
   const self = scenario.presenceUsers.find((user) => user.self);
   return {
     snapshot,
+    afterHello(frame: unknown, publish: (payload: { presence: unknown[] }) => void) {
+      if (
+        scenario.emitPresenceOnConnect !== false &&
+        isRecord(frame) &&
+        frame.type === "res" &&
+        frame.ok &&
+        isRecord(frame.payload) &&
+        frame.payload.type === "hello-ok" &&
+        isRecord(frame.payload.snapshot) &&
+        Array.isArray(frame.payload.snapshot.presence)
+      ) {
+        const roster = frame.payload.snapshot.presence;
+        window.queueMicrotask(() => publish({ presence: roster }));
+      }
+    },
     eventFrame(
       client: { hasCapability: (capability: string) => boolean },
       event: string,
       payload: unknown,
       seq: number,
     ) {
-      // Full-roster fixture inputs still use the negotiated presence wire format.
       const wirePayload =
         event === "presence" &&
         client.hasCapability("presence-deltas") &&

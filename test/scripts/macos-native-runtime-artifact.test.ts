@@ -1,102 +1,85 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { waitForNativeRuntime } from "../../scripts/macos-native-runtime-artifact.mjs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { restoreNativeRuntime } from "../../scripts/macos-native-runtime-artifact.mjs";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import {
+  readCiWorkflow,
+  requiredWorkflowStep,
+  runWorkflowShellScript,
+} from "./ci-workflow.test-support.js";
 
-vi.mock("node:timers/promises", () => ({ setTimeout: async () => {} }));
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-const revision = "a".repeat(40);
-const name = `macos-native-runtime-${revision}-2`;
-const env = {
-  GITHUB_API_URL: "https://api.github.invalid",
-  GITHUB_REPOSITORY: "fixture/repo",
-  GITHUB_RUN_ID: "123",
-  GITHUB_RUN_ATTEMPT: "2",
-  GH_TOKEN: "fixture-token",
-};
-
-afterEach(() => vi.unstubAllGlobals());
-
-describe("native runtime publication barrier", () => {
-  it("waits for this run's exact checkout and attempt, not the producer's remaining checks", async () => {
-    const requests: string[] = [];
-    const fetch = vi.fn(async (url: string) => {
-      requests.push(url);
-      if (url.includes("/jobs?")) {
-        return Response.json({ jobs: [{ name: "build-artifacts", status: "in_progress" }] });
-      }
-      return Response.json({
-        artifacts: [
-          { name: `macos-native-runtime-${revision}-1`, id: 11, expired: false },
-          ...(requests.length === 1 ? [] : [{ name, id: 42, expired: false }]),
-        ],
-      });
-    });
-    vi.stubGlobal("fetch", fetch);
-    expect(await waitForNativeRuntime(revision, env)).toBe("42");
-    expect(requests).toEqual([
-      `${env.GITHUB_API_URL}/repos/fixture/repo/actions/runs/123/artifacts?name=${name}&per_page=100`,
-      `${env.GITHUB_API_URL}/repos/fixture/repo/actions/runs/123/jobs?filter=latest&per_page=100&page=1`,
-      `${env.GITHUB_API_URL}/repos/fixture/repo/actions/runs/123/artifacts?name=${name}&per_page=100`,
-    ]);
-  });
-
-  it("retains a successful producer's exact artifact when only failed jobs are rerun", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) =>
-        Response.json(
-          url.includes("/jobs?")
-            ? {
-                jobs: [
-                  {
-                    name: "build-artifacts",
-                    status: "completed",
-                    conclusion: "success",
-                    run_attempt: 1,
-                  },
-                ],
-              }
-            : {
-                artifacts: url.includes(`name=macos-native-runtime-${revision}-1&`)
-                  ? [{ name: `macos-native-runtime-${revision}-1`, id: 11, expired: false }]
-                  : [],
-              },
-        ),
-      ),
-    );
-    expect(await waitForNativeRuntime(revision, env)).toBe("11");
-  });
-
-  it.each(["failure", "cancelled", "success"])(
-    "fails instead of hanging when the producer ends with %s and no artifact",
-    async (conclusion) => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (url: string) =>
-          Response.json(
-            url.includes("/artifacts?")
-              ? { artifacts: [] }
-              : {
-                  jobs: [{ name: "build-artifacts", status: "completed", conclusion }],
-                },
-          ),
-        ),
-      );
-      await expect(waitForNativeRuntime(revision, env)).rejects.toThrow(
-        `Linux build finished without the native runtime (${conclusion})`,
-      );
-    },
+it.each([
+  { requested: "true", capable: true, recovery: true },
+  { requested: "true", capable: false, recovery: false },
+  { requested: "false", capable: true, recovery: false },
+])("transfers only the selected native runtime output: %j", ({ requested, capable, recovery }) => {
+  const root = tempDirs.make("macos-recovery-runtime-");
+  const source = path.join(root, "source");
+  const restored = path.join(root, "restored");
+  const archive = path.join(source, ".artifacts/macos-native-runtime");
+  const revision = "a".repeat(40);
+  const packer = new URL("../../scripts/macos-native-runtime-artifact.mjs", import.meta.url);
+  const core = {
+    "dist/build-info.json": JSON.stringify({ commit: revision }),
+    "packages/ai/dist/index.js": "portable AI runtime",
+  };
+  const expanded = {
+    "dist/control-ui/index.html": "portable UI",
+    "dist/extensions/codex/index.js": "portable plugin",
+    "dist/worker/fs-safe-darwin-arm64.node": "pinned Darwin worker asset, not Linux dependency",
+    "dist-runtime/extensions/codex/index.js": "portable overlay",
+  };
+  for (const [file, content] of Object.entries({
+    ...core,
+    ...expanded,
+    "node_modules/linux-only.node": "host dependency",
+    "dist/extensions/node_modules/linux-only.node": "host dependency",
+    "scripts/macos-native-runtime-artifact.mjs": capable
+      ? readFileSync(packer, "utf8")
+      : "historical",
+  })) {
+    mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
+    writeFileSync(path.join(source, file), content);
+  }
+  mkdirSync(path.join(source, ".ci-harness/scripts"), { recursive: true });
+  copyFileSync(packer, path.join(source, ".ci-harness/scripts/macos-native-runtime-artifact.mjs"));
+  const output = path.join(root, "output");
+  const producer = requiredWorkflowStep(
+    readCiWorkflow().jobs["build-artifacts"].steps,
+    "Package runtime for native policy tests",
   );
-
-  it("does not accept expired artifacts or retry failed API requests", async () => {
-    const fetch = vi.fn(async () =>
-      Response.json({ artifacts: [{ name, id: 42, expired: true }] }),
-    );
-    vi.stubGlobal("fetch", fetch);
-    await expect(waitForNativeRuntime(revision, env)).rejects.toThrow(
-      "Native runtime artifact expired",
-    );
-    fetch.mockResolvedValue(new Response(null, { status: 403 }));
-    await expect(waitForNativeRuntime(revision, env)).rejects.toThrow("HTTP 403");
-    expect(fetch).toHaveBeenCalledTimes(2);
+  const result = runWorkflowShellScript(producer.run, {
+    cwd: source,
+    env: {
+      ...process.env,
+      BUNDLED_RECOVERY: requested,
+      TARGET_SHA: revision,
+      GITHUB_OUTPUT: output,
+    },
   });
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(output, "utf8").trim()).toBe(`bundled-recovery=${recovery}`);
+  mkdirSync(restored);
+  restoreNativeRuntime(restored, archive, revision);
+  for (const [file, content] of Object.entries(core)) {
+    expect(readFileSync(path.join(restored, file), "utf8"), file).toBe(content);
+  }
+  for (const [file, content] of Object.entries(expanded)) {
+    expect(existsSync(path.join(restored, file)), file).toBe(recovery);
+    if (recovery) {
+      expect(readFileSync(path.join(restored, file), "utf8"), file).toBe(content);
+    }
+  }
+  const entries = execFileSync("tar", ["-tzf", path.join(archive, "runtime.tgz")], {
+    encoding: "utf8",
+  });
+  expect(entries).not.toContain("node_modules");
+  expect(() => restoreNativeRuntime(restored, archive, "b".repeat(40))).toThrow(
+    "Native test runtime must match the selected checkout",
+  );
+  expect(() => restoreNativeRuntime(restored, path.join(root, "missing"), revision)).toThrow();
 });

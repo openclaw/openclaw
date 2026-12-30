@@ -3,13 +3,25 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveInlineCommandMatch } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
+import { detectRespawnSupervisor } from "../infra/supervisor-markers.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
-import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
+import {
+  auditGatewayNodeVersionChange,
+  GATEWAY_NODE_PREFIX_SKEW,
+  GATEWAY_NODE_VERSION_INSPECT_FAILED,
+  GATEWAY_NODE_VERSION_MISSING,
+} from "./node-version-prefix.js";
+import { resolveTaskName } from "./schtasks-layout.js";
+import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { auditLaunchdDefinition } from "./service-audit-launchd.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
 import { auditGatewayRuntime, SERVICE_RUNTIME_AUDIT_CODES } from "./service-audit-runtime.js";
 import { auditScheduledTaskDefinition } from "./service-audit-schtasks.js";
-import { auditSystemdUnit, SYSTEMD_SERVICE_AUDIT_CODES } from "./service-audit-systemd.js";
+import {
+  auditSystemdUnit,
+  isUnmanagedSystemdDefinition,
+  SYSTEMD_SERVICE_AUDIT_CODES,
+} from "./service-audit-systemd.js";
 import type {
   GatewayServiceCommand,
   GatewayServiceExpectedCommand,
@@ -17,12 +29,17 @@ import type {
   ServiceDefinitionDrift,
 } from "./service-audit-types.js";
 import { getMinimalServicePathPartsFromEnv, SERVICE_PROXY_ENV_KEYS } from "./service-env.js";
+import { resolveServiceEntrypoint } from "./service-layout.js";
 import {
   collectInlineManagedServiceEnvKeys,
   collectInlineServiceEnvKeys,
   hasInlineEnvironmentSource,
   isEnvironmentFileOnlySource,
+  isProcessLocalServiceEnv,
+  normalizeServiceEnvKey,
+  normalizeServiceEnvKeys,
   readEnvironmentValueSource,
+  readManagedServiceEnvKeysFromEnvironment,
 } from "./service-managed-env.js";
 import { isNonMinimalServicePathEntry, normalizeServicePathEntry } from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
@@ -40,12 +57,20 @@ export type ServiceConfigAudit = {
   runtimeNote?: string;
   definitionDrift?: ServiceDefinitionDrift[];
   definitionDriftError?: string;
+  definitionUnmanaged?: true;
 };
+
+export function reportableDefinitionError(audit: ServiceConfigAudit): string | undefined {
+  return audit.definitionUnmanaged ? undefined : audit.definitionDriftError;
+}
 export const SERVICE_AUDIT_CODES = {
   ...SERVICE_RUNTIME_AUDIT_CODES,
   ...SYSTEMD_SERVICE_AUDIT_CODES,
   gatewayCommandMissing: "gateway-command-missing",
   gatewayEntrypointMismatch: "gateway-entrypoint-mismatch",
+  gatewayNodePrefixSkew: GATEWAY_NODE_PREFIX_SKEW,
+  gatewayNodeVersionMissing: GATEWAY_NODE_VERSION_MISSING,
+  gatewayNodeVersionInspectFailed: GATEWAY_NODE_VERSION_INSPECT_FAILED,
   gatewayPathMissing: "gateway-path-missing",
   gatewayPathMissingDirs: "gateway-path-missing-dirs",
   gatewayPathNonMinimal: "gateway-path-nonminimal",
@@ -57,9 +82,9 @@ export const SERVICE_AUDIT_CODES = {
   gatewayProxyEnvEmbedded: "gateway-proxy-env-embedded",
   gatewayTokenMismatch: "gateway-token-mismatch",
   gatewayTokenDrift: "gateway-token-drift",
+  gatewayEnvDrift: "gateway-env-drift",
 } as const;
 
-/** Returns whether audit issues require migrating a daemon to a stable Node runtime. */
 export function needsNodeRuntimeMigration(issues: ServiceConfigIssue[]): boolean {
   return issues.some(
     (issue) =>
@@ -191,7 +216,6 @@ function auditInlineServiceEnvironment(
   kind: "managed" | "proxy",
   expectedManagedServiceEnvKeys?: Iterable<string>,
 ) {
-  // Reinstall can migrate the managed base, but never rewrites operator drop-ins.
   const managed = kind === "managed";
   const inlineKeys = managed
     ? collectInlineManagedServiceEnvKeys(
@@ -315,7 +339,6 @@ function auditGatewayServicePath(
   }
 }
 
-/** The invoking CLI selects recovery advice for its installation. */
 export function checkTokenDrift(params: {
   serviceToken: string | undefined;
   configToken: string | undefined;
@@ -335,20 +358,76 @@ export function checkTokenDrift(params: {
   return null;
 }
 
+export function checkManagedServiceEnvDrift(params: {
+  command: GatewayServiceCommand;
+  durableEnvironment: Record<string, string | undefined> | undefined;
+  secretRefKeys?: Iterable<string>;
+  platform?: NodeJS.Platform;
+}): ServiceConfigIssue | null {
+  const { command, durableEnvironment } = params;
+  if (
+    !command?.environment ||
+    !durableEnvironment ||
+    ((params.platform ?? process.platform) === "linux" &&
+      detectRespawnSupervisor(command.environment, "linux") === "systemd")
+  ) {
+    return null;
+  }
+  const normalizeEnvironment = (environment: Record<string, string | undefined>) => {
+    const values = new Map<string, string | undefined>();
+    for (const [rawKey, value] of Object.entries(environment)) {
+      const key = normalizeServiceEnvKey(rawKey);
+      if (key && !values.has(key)) {
+        values.set(key, value);
+      }
+    }
+    return values;
+  };
+  const installed = normalizeEnvironment(command.environment);
+  const durable = normalizeEnvironment(durableEnvironment);
+  const excluded = new Set([
+    "OPENCLAW_GATEWAY_TOKEN",
+    "OPENCLAW_SERVICE_VERSION",
+    "OPENCLAW_SERVICE_MANAGED_ENV_KEYS",
+  ]);
+  const secretRefs = normalizeServiceEnvKeys(params.secretRefKeys ?? []);
+  const driftedKeys = [...readManagedServiceEnvKeysFromEnvironment(command.environment)]
+    .filter(
+      (key) =>
+        !excluded.has(key) &&
+        installed.get(key) !== undefined &&
+        !(durable.get(key) === undefined && secretRefs.has(key)) &&
+        installed.get(key) !== durable.get(key),
+    )
+    .toSorted();
+  return driftedKeys.length === 0
+    ? null
+    : {
+        code: SERVICE_AUDIT_CODES.gatewayEnvDrift,
+        message: `Durable service environment differs from service definition for managed keys (${driftedKeys.join(", ")}). The daemon will use the old environment after restart.`,
+        detail: `drifted keys: ${driftedKeys.join(", ")}`,
+        environmentKeys: driftedKeys,
+        level: "recommended",
+      };
+}
+
 export async function auditGatewayServiceConfig(params: {
   env: Record<string, string | undefined>;
   command: GatewayServiceCommand;
+  windowsTaskAutoStartSuspended?: boolean;
   expectedCommand?: GatewayServiceExpectedCommand;
   platform?: NodeJS.Platform;
   expectedGatewayToken?: string;
   expectedManagedServiceEnvKeys?: Iterable<string>;
   expectedServicePath?: string;
   expectedPort?: number;
+  expectedDurableEnvironment?: Record<string, string | undefined>;
   timeoutMs?: number;
 }): Promise<ServiceConfigAudit> {
   const issues: ServiceConfigIssue[] = [];
   const definitionDrift: ServiceDefinitionDrift[] = [];
   let definitionDriftError: string | undefined;
+  let definitionUnmanaged = false;
   const platform = params.platform ?? process.platform;
   if (params.expectedCommand) {
     auditGatewayInstallPreservation(
@@ -361,13 +440,13 @@ export async function auditGatewayServiceConfig(params: {
 
   const environment = params.command?.environment ?? {};
   const egressKeys = Object.keys(environment).filter((key) =>
-    isSecretEgressProxyEnv(environment, key, platform),
+    isProcessLocalServiceEnv(environment, key, platform),
   );
   if (egressKeys.length > 0) {
     issues.push({
       code: SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
       message:
-        "Gateway service contains temporary secret egress proxy environment values; reinstall to remove them.",
+        "Gateway service contains process-local secret references or proxy settings. Reinstall to remove them.",
       environmentKeys: egressKeys,
       level: "recommended",
     });
@@ -378,7 +457,7 @@ export async function auditGatewayServiceConfig(params: {
         current: "<process-owned>",
         expected: "<removed>",
         sourcePath: params.command?.sourcePath,
-        message: `Gateway service Environment.${key} belongs to a temporary secret egress proxy.`,
+        message: `Gateway service Environment.${key} belongs to an earlier process.`,
       });
     }
   }
@@ -399,6 +478,14 @@ export async function auditGatewayServiceConfig(params: {
   auditGatewayToken(params.command, issues, params.expectedGatewayToken);
   auditGatewayPassword(params.command, issues);
   auditGatewayServicePath(params.command, issues, params.env, platform, params.expectedServicePath);
+  const envDrift = checkManagedServiceEnvDrift({
+    command: params.command,
+    durableEnvironment: params.expectedDurableEnvironment,
+    platform,
+  });
+  if (envDrift) {
+    issues.push(envDrift);
+  }
   const runtimeNote = await auditGatewayRuntime(
     params.env,
     params.command,
@@ -406,6 +493,15 @@ export async function auditGatewayServiceConfig(params: {
     platform,
     params.timeoutMs,
   );
+  if (params.command) {
+    const nodeVersionChange = await auditGatewayNodeVersionChange({
+      nodePath: params.command.programArguments[0],
+      entrypointPath: resolveServiceEntrypoint(params.command),
+    });
+    if (nodeVersionChange) {
+      issues.push(nodeVersionChange);
+    }
+  }
 
   if (platform === "linux") {
     definitionDriftError = await auditSystemdUnit(
@@ -416,6 +512,7 @@ export async function auditGatewayServiceConfig(params: {
       definitionDrift,
       Boolean(params.expectedCommand),
     );
+    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command);
   }
 
   try {
@@ -427,12 +524,18 @@ export async function auditGatewayServiceConfig(params: {
         params.timeoutMs,
         Boolean(params.expectedCommand),
       );
-    } else if (platform === "win32" && params.command) {
+    } else if (
+      platform === "win32" &&
+      params.command &&
+      probeScheduledTaskExists(resolveTaskName(params.env), params.timeoutMs) !== false
+    ) {
       await auditScheduledTaskDefinition(
         params.env,
         definitionDrift,
         params.timeoutMs,
         params.expectedCommand,
+        undefined,
+        params.windowsTaskAutoStartSuspended,
       );
     }
   } catch {
@@ -445,5 +548,6 @@ export async function auditGatewayServiceConfig(params: {
     ...(runtimeNote ? { runtimeNote } : {}),
     ...(definitionDrift.length ? { definitionDrift } : {}),
     ...(definitionDriftError ? { definitionDriftError } : {}),
+    ...(definitionUnmanaged ? { definitionUnmanaged: true as const } : {}),
   };
 }

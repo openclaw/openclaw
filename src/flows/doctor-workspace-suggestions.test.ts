@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createCoreHealthChecks } from "./doctor-core-checks.js";
 
@@ -16,6 +17,7 @@ vi.mock("../commands/doctor-workspace-suggestions.js", () => ({
 function detect(
   workspaces: Record<string, string>,
   notes: (dir: string) => Promise<readonly string[]>,
+  env?: NodeJS.ProcessEnv,
 ) {
   collectNotes.mockImplementation(notes);
   const check = createCoreHealthChecks().find(
@@ -29,6 +31,7 @@ function detect(
   );
   return check.detect({
     mode: "lint",
+    env,
     runtime,
     cfg: { agents: { entries } },
   });
@@ -39,12 +42,14 @@ const finding = (target: string, message: string) =>
 
 describe("core/doctor/workspace-suggestions", () => {
   it("labels secondary-agent findings with structured targets", async () => {
+    const home = path.resolve("inspected-home");
     const findings = await detect(
-      { main: "/tmp/main", secondary: "/tmp/secondary" },
+      { main: "/tmp/main", secondary: "~/work" },
       async (workspaceDir) =>
-        workspaceDir === "/tmp/secondary"
+        workspaceDir === path.join(home, "work")
           ? ["- Back up this workspace.", "Memory system not found in workspace."]
           : [],
+      { OPENCLAW_HOME: home },
     );
 
     expect(findings).toEqual([
@@ -64,7 +69,7 @@ describe("core/doctor/workspace-suggestions", () => {
     ]);
   });
 
-  it("preserves the explicit empty-roster failure", async () => {
-    await expect(detect({}, async () => [])).rejects.toThrow("No agents configured");
+  it("returns no workspace suggestions for an explicitly empty roster", async () => {
+    await expect(detect({}, async () => [])).resolves.toEqual([]);
   });
 });

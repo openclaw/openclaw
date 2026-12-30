@@ -3,6 +3,11 @@ import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-con
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import {
+  OWNER_TOLD_SIGNATURE,
+  reserveRenewalNotice,
+  retireRenewalAlert,
+} from "../service/failure-alert-state.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
@@ -20,7 +25,6 @@ import {
   repairCronRuntimeAuthorityRows,
 } from "./runtime-authority-store.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
-import { mutateCronRuntimeRowsInDatabase } from "./runtime-rows.kernel.js";
 import type {
   CronRuntimeMutationContracts,
   CronRuntimeWorkerOperations,
@@ -30,8 +34,6 @@ export function maintainCronRunHistoryInWorker(
   database: OpenClawStateDatabase,
   input: { snapshot: CronRuntimeMutationContracts["cron.maintainHistory"]["snapshot"] },
 ): CronRuntimeWorkerOperations["cron.maintainHistory"]["output"] {
-  // Planning facts decide this sweep; retained payloads load below only for runs it reconciles,
-  // so a large history is never materialized whole in the heap-limited worker.
   const records = readCronRunRecordsInDatabase(database.db, undefined, undefined, {
     planningOnly: true,
   });
@@ -54,23 +56,14 @@ export function maintainCronRunHistoryInWorker(
       : [];
   const { nowMs, protectedJobIds } = input.snapshot;
   const protectedJobs = new Set([...protectedJobIds, ...receipts.map((receipt) => receipt.jobId)]);
-  const plan = planCronRunHistoryMaintenance(
-    withReconciliationPayloads(database.db, records, nowMs, protectedJobs),
-    nowMs,
-    protectedJobs,
-  );
-  if (plan.reconciliations.length === 0 && !plan.prune) {
+  const plan = planWithReconciliationPayloads(database.db, records, nowMs, protectedJobs);
+  if (plan.reconciliations.length === 0 && plan.pruneIds.length === 0) {
     return { outcome: { reconciled: 0, pruned: 0, nextSweepAtMs: plan.nextSweepAtMs } };
   }
   return runOpenClawStateWriteTransaction(
     ({ db }) => ({
       outcome: {
-        ...applyCronRunHistoryMaintenanceInDatabase(
-          db,
-          plan,
-          nowMs,
-          prepareCronRunReceiptWriteSchema(db),
-        ),
+        ...applyCronRunHistoryMaintenanceInDatabase(db, plan, prepareCronRunReceiptWriteSchema(db)),
         nextSweepAtMs: plan.nextSweepAtMs,
       },
     }),
@@ -79,20 +72,15 @@ export function maintainCronRunHistoryInWorker(
   );
 }
 
-/**
- * Reconciliation copies the reconciled row's own payload, or that of its recovery candidate, which
- * shares the row's exact job and run identity. Load full payloads for exactly those rows, by task
- * id, and replan on them; every other row keeps its planning projection.
- */
-function withReconciliationPayloads(
+function planWithReconciliationPayloads(
   db: EngineConnection,
   records: readonly CronRunRecord[],
   nowMs: number,
   protectedJobs: ReadonlySet<string>,
-): readonly CronRunRecord[] {
+) {
   const draft = planCronRunHistoryMaintenance(records, nowMs, protectedJobs);
   if (draft.reconciliations.length === 0) {
-    return records;
+    return draft;
   }
   const runKey = (row: CronRunRecord) => JSON.stringify([row.jobId, row.runId]);
   const reconciledRuns = new Set(
@@ -112,10 +100,11 @@ function withReconciliationPayloads(
       payloads.set(row.id, row);
     }
   }
-  return records.map((row) => {
+  const hydrated = records.map((row) => {
     const full = payloads.get(row.id);
     return full === undefined ? row : { ...row, summary: full.summary, detail: full.detail };
   });
+  return planCronRunHistoryMaintenance(hydrated, nowMs, protectedJobs);
 }
 
 export function scheduleUnownedCronJobsInWorker(
@@ -146,7 +135,7 @@ export function scheduleUnownedCronJobsInWorker(
         if (
           !job ||
           activeJobIds.has(row.job_id) ||
-          (input.options?.preserveExpiredPacedNextRunJobId === row.job_id && !job.enabled)
+          (input.options?.preserveDisabledJobId === row.job_id && !job.enabled)
         ) {
           continue;
         }
@@ -168,6 +157,7 @@ export function scheduleUnownedCronJobsInWorker(
           outcome.changed = true;
         }
       }
+      loadCronRuntimeAuthorities({ db, storeKey: input.storeKey, jobs: outcome.jobs });
       return { outcome };
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
@@ -193,56 +183,83 @@ export function recordCronFailureAlertOutcomeInWorker(
           jobIds: repairJobIds,
         });
       }
-      const ownsCycle =
-        job !== undefined &&
-        job.state.lastRunAtMs === input.runAtMs &&
-        job.state.lastFailureAlertAtMs === input.alertAtMs &&
-        job.state.lastFailureNotificationId === input.notificationId &&
-        job.state.lastFailureNotificationDeliveryStatus === "unknown";
-      if (job && row && ownsCycle) {
-        job.state.lastFailureNotificationDelivered = input.outcome.delivered;
-        job.state.lastFailureNotificationDeliveryStatus = input.outcome.status;
-        job.state.lastFailureNotificationDeliveryError = input.outcome.error;
-        updateCronRuntimeRow(db, input.storeKey, job);
+      if (!job) {
+        return { outcome: {} };
       }
-      return { outcome: { job: ownsCycle ? job : undefined } };
+      if ("rejectedRepairId" in input.outcome) {
+        const { rejectedRepairId } = input.outcome;
+        const rejected = job.state.checkFailures?.filter(
+          (check) => check.repairId === rejectedRepairId,
+        );
+        if (!rejected?.length) {
+          return { outcome: {} };
+        }
+        for (const check of rejected) {
+          delete check.repairId;
+        }
+        updateCronRuntimeRow(db, input.storeKey, job);
+        return { outcome: { job } };
+      }
+      const incident = job.state.failureAlertIncident;
+      const renewal = incident?.renewalAlert;
+      const { outcome, notificationId, reserveRenewalAtMs } = input;
+      // A late confirmed miss releases its own private reservation even when
+      // a different alert has since taken ownership of the routed receipt.
+      const missedId =
+        "missedRenewalId" in outcome
+          ? outcome.missedRenewalId
+          : outcome.status === "not-delivered" && reserveRenewalAtMs === undefined
+            ? notificationId
+            : undefined;
+      const outcomes = incident?.renewalOutcomes;
+      const missedScope =
+        missedId && (["run", "trigger"] as const).find((key) => outcomes?.[key]?.id === missedId);
+      if (outcomes && missedScope) {
+        delete outcomes[missedScope];
+      }
+      const ownsCycle =
+        (job.state.lastRunAtMs === input.runAtMs ||
+          ((job.state.lastRunStatus === "skipped" ||
+            job.state.lastRunStatus === "error" ||
+            renewal !== undefined) &&
+            notificationId !== undefined &&
+            input.alertAtMs !== undefined)) &&
+        job.state.lastFailureAlertAtMs === input.alertAtMs &&
+        job.state.lastFailureNotificationId === notificationId &&
+        job.state.lastFailureNotificationDeliveryStatus === "unknown";
+      if ("missedRenewalId" in outcome || !ownsCycle) {
+        if (!missedScope) {
+          return { outcome: {} };
+        }
+        updateCronRuntimeRow(db, input.storeKey, job);
+        return { outcome: { job } };
+      }
+      const reserved =
+        reserveRenewalAtMs !== undefined &&
+        incident &&
+        renewal &&
+        notificationId &&
+        reserveRenewalNotice(incident, renewal, notificationId, reserveRenewalAtMs);
+      const ownerPostSuppressed = reserveRenewalAtMs !== undefined && !reserved;
+      if (ownerPostSuppressed && outcome.status === "not-requested") {
+        retireRenewalAlert(job);
+      } else {
+        job.state.lastFailureNotificationDelivered = reserved ? undefined : outcome.delivered;
+        job.state.lastFailureNotificationDeliveryStatus = reserved ? "unknown" : outcome.status;
+        job.state.lastFailureNotificationDeliveryError = outcome.error;
+        if (outcome.ownerTold && incident) {
+          incident.signature = `${OWNER_TOLD_SIGNATURE}~${incident.signature?.split("~")[1]}`;
+        }
+      }
+      updateCronRuntimeRow(db, input.storeKey, job);
+      return {
+        outcome: {
+          job,
+          ...(ownerPostSuppressed ? { ownerPostSuppressed: true as const } : {}),
+        },
+      };
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
     { operationLabel: "cron.failure-alert-outcome" },
-  );
-}
-
-export function recordCronFailureRepairSettlementInWorker(
-  database: OpenClawStateDatabase,
-  input: CronRuntimeWorkerOperations["cron.recordFailureRepairSettlement"]["input"],
-): CronRuntimeWorkerOperations["cron.recordFailureRepairSettlement"]["output"] {
-  return runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const committed = mutateCronRuntimeRowsInDatabase<
-        CronRuntimeMutationContracts["cron.recordFailureRepairSettlement"]["outcome"]
-      >({
-        database: db,
-        storeKey: input.storeKey,
-        jobIds: new Set([input.jobId]),
-        mutate({ jobs }) {
-          const job = jobs.get(input.jobId);
-          const repair = job?.state.failureAlertIncident?.repair;
-          if (
-            !job ||
-            !repair ||
-            repair.alerted ||
-            repair.atMs !== input.repairAtMs ||
-            job.state.lastFailureNotificationId !== input.repairId
-          ) {
-            return { value: {} };
-          }
-          repair.settledAtMs = input.settledAtMs;
-          return { upsertJobIds: [job.id], value: { job } };
-        },
-      });
-      return { outcome: committed.value };
-    },
-    { database, path: database.path, env: getSqliteWorkerStateContext().environment },
-    { operationLabel: "cron.failure-repair-settlement" },
   );
 }

@@ -1,5 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -17,17 +15,13 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
-import {
-  resetGatewaySuspendCoordinatorForLifecycleRestart,
-  resumeGatewaySuspend,
-} from "../../infra/gateway-suspend-coordinator.js";
-import {
-  getActiveGatewayRootWorkCount,
-  resetGatewayWorkAdmission,
-} from "../../process/gateway-work-admission.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { registerAgentOwnerPolicyCases } from "./agent.owner-policy.test-support.js";
+import { sessionParams, telegramFollowupParams } from "./agent.session-fixtures.test-support.js";
 import {
+  createElevatedExecApprovalFixture,
+  mockTelegramSessionEntry,
   getAgentTestMocks,
   makeContext,
   type AgentParams,
@@ -45,13 +39,11 @@ import {
   resetTimeConfig,
   primeMainAgentRun,
   backendGatewayClient,
-  cronContinuationGatewayClient,
-  cronMediaCompletionEvent,
-  setupCronContinuationReleaseFixture,
-  invokeGatewaySuspendPrepare,
+  localOwnerCliClient,
   operatorWriteCliClient,
   waitForAgentCommandCall,
   invokeAgent,
+  mainAgentParams,
   describe0AfterEach0,
 } from "./agent.test-harness.js";
 import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
@@ -60,139 +52,6 @@ const mocks = getAgentTestMocks();
 
 describe("gateway agent handler", () => {
   afterEach(describe0AfterEach0);
-
-  it("stops continuation release recovery after gateway generation rotation", async () => {
-    vi.useFakeTimers();
-    resetGatewaySuspendCoordinatorForLifecycleRestart();
-    resetGatewayWorkAdmission();
-    try {
-      const { sessionKey, store } = setupCronContinuationReleaseFixture();
-      const context = makeContext();
-      let releaseAttempts = 0;
-      mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-        if (
-          expectDefined(store[sessionKey], "store[sessionKey] test invariant").cronRunContinuation
-            ?.phase === "continuing"
-        ) {
-          releaseAttempts += 1;
-          throw new Error("disk unavailable");
-        }
-        return await updater(store);
-      });
-      mocks.agentCommand.mockResolvedValue({ payloads: [{ text: "continued" }], meta: {} });
-
-      await invokeAgent(
-        {
-          message: "media completion",
-          sessionKey,
-          internalEvents: [cronMediaCompletionEvent()],
-          idempotencyKey: "cron-media-release-rotates",
-        },
-        {
-          reqId: "cron-media-release-rotates",
-          client: cronContinuationGatewayClient(),
-          context,
-          flushDispatch: false,
-        },
-      );
-      await vi.advanceTimersByTimeAsync(10);
-      expect(releaseAttempts).toBe(3);
-      const busyPrepare = await invokeGatewaySuspendPrepare(context, "cron-media-release-rotating");
-      expect(busyPrepare).toHaveBeenCalledWith(
-        true,
-        expect.objectContaining({
-          status: "busy",
-          blockers: expect.arrayContaining([expect.objectContaining({ kind: "root-request" })]),
-        }),
-      );
-
-      mocks.lifecycleGeneration = "post-restart-generation";
-      await vi.advanceTimersByTimeAsync(250);
-
-      expect(releaseAttempts).toBe(3);
-      expect(
-        expectDefined(store[sessionKey], "store[sessionKey] test invariant").cronRunContinuation,
-      ).toMatchObject({
-        phase: "continuing",
-        ownerRunId: "cron-media-release-rotates",
-      });
-      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-      const readyPrepare = await invokeGatewaySuspendPrepare(
-        context,
-        "cron-media-release-rotation-complete",
-      );
-      const readyPayload = readyPrepare.mock.calls.at(-1)?.[1] as
-        | { status?: string; suspensionId?: string }
-        | undefined;
-      expect(readyPayload).toMatchObject({ status: "ready" });
-      expect(resumeGatewaySuspend(readyPayload?.suspensionId ?? "missing")).toMatchObject({
-        ok: true,
-        status: "running",
-      });
-    } finally {
-      resetGatewaySuspendCoordinatorForLifecycleRestart();
-      resetGatewayWorkAdmission();
-      vi.useRealTimers();
-    }
-  });
-
-  it("releases a claimed cron continuation when the request exits before dispatch", async () => {
-    mocks.agentCommand.mockClear();
-    const sessionKey = "agent:main:cron:job-1:run:run-1";
-    const entry = {
-      sessionId: "run-1",
-      updatedAt: Date.now(),
-      lifecycleRevision: "revision-1",
-      modelProvider: "openai",
-      model: "gpt-5.4",
-      channel: "slack",
-      to: "channel:C123",
-      cronRunContinuation: {
-        lifecycleRevision: "revision-1",
-        phase: "ready" as const,
-        basePersisted: true,
-      },
-    };
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      canonicalKey: sessionKey,
-      entry,
-    });
-    const { cronRunContinuation: _cronRunContinuation, ...baseEntry } = structuredClone(entry);
-    const store = {
-      "agent:main:cron:job-1": baseEntry,
-      [sessionKey]: structuredClone(entry),
-    };
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => await updater(store));
-    mocks.resolveSendPolicy.mockReturnValue("deny");
-
-    const respond = await invokeAgent(
-      {
-        message: "media completion",
-        sessionKey,
-        deliver: true,
-        internalEvents: [cronMediaCompletionEvent()],
-        idempotencyKey: "cron-media-denied",
-      },
-      {
-        reqId: "cron-media-denied",
-        client: cronContinuationGatewayClient(),
-        flushDispatch: false,
-      },
-    );
-
-    expectRespondError(respond, {
-      code: ErrorCodes.INVALID_REQUEST,
-      message: "send blocked by session policy",
-    });
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
-    expect(store[sessionKey].cronRunContinuation).toEqual({
-      lifecycleRevision: "revision-1",
-      phase: "ready",
-      basePersisted: true,
-    });
-  });
 
   it("does not let public provenance suppress visible session accounting", async () => {
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
@@ -210,15 +69,10 @@ describe("gateway agent handler", () => {
         },
         idempotencyKey: "test-public-provenance-accounting",
       },
-      {
-        reqId: "public-provenance-accounting",
-        client: operatorWriteCliClient(["operator.admin"]),
-      },
+      { reqId: "public-provenance-accounting", client: localOwnerCliClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      preserveUserFacingSessionModelState?: boolean;
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.preserveUserFacingSessionModelState).toBe(false);
     expect(callArgs).toMatchObject({
       senderIsOwner: true,
@@ -301,7 +155,39 @@ describe("gateway agent handler", () => {
       agentId: "main",
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
+      replyOwnedByPeerSession: false,
     });
+  });
+
+  it.each([
+    { source: "agent:main:peer", owned: true },
+    { source: "agent:main:main", owned: false },
+  ])("records whether a sessions_send run answers $source", async ({ source, owned }) => {
+    primeMainAgentRun({ cfg: mocks.loadConfigReturn });
+    mocks.registerAgentRunContext.mockClear();
+    const runId = `test-peer-delivery-${owned}`;
+    await withSessionSendDelivery(
+      {
+        delivery: {
+          version: 1,
+          runId,
+          source: { agentId: "main", sessionKey: source, sessionId: "peer-session-id" },
+          target: {
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            sessionId: "existing-session-id",
+          },
+          sandboxed: false,
+          message: "peer task",
+        },
+      },
+      () => invokeAgent(mainAgentParams("peer task", runId), { reqId: runId }),
+    );
+    await waitForAgentCommandCall();
+    expect(mocks.registerAgentRunContext).toHaveBeenCalledWith(
+      runId,
+      expect.objectContaining({ replyOwnedByPeerSession: owned }),
+    );
   });
 
   it("allows backend internal runs without a persisted session row", async () => {
@@ -330,7 +216,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ sessionId?: string; sessionKey?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.sessionKey).toBe(sessionKey);
     expect(callArgs.sessionId).toEqual(expect.any(String));
     expect(mocks.updateSessionStore).not.toHaveBeenCalled();
@@ -343,22 +229,14 @@ describe("gateway agent handler", () => {
     mocks.agentCommand.mockClear();
 
     await invokeAgent(
-      {
-        message: "plugin runtime check",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-gateway-plugin-runtime-binding",
-      },
+      mainAgentParams("plugin runtime check", "test-gateway-plugin-runtime-binding"),
       {
         reqId: "gateway-plugin-runtime-binding",
         client: backendGatewayClient(),
       },
     );
 
-    expect(
-      (await waitForAgentCommandCall<{ allowGatewaySubagentBinding?: boolean }>())
-        .allowGatewaySubagentBinding,
-    ).toBe(true);
+    expect((await waitForAgentCommandCall()).allowGatewaySubagentBinding).toBe(true);
   });
 
   it("rejects public transcriptMessage overrides", async () => {
@@ -455,11 +333,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      message?: string;
-      modelRun?: boolean;
-      promptMode?: string;
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expectRecordFields(callArgs, {
       message: "Reply exactly: pong",
       modelRun: true,
@@ -491,60 +365,6 @@ describe("gateway agent handler", () => {
         'promptMode="none" requires modelRun=true so the run cannot mutate a durable session.',
     });
     expect(mocks.agentCommand).not.toHaveBeenCalled();
-  });
-
-  it("keeps CLI model runs out of durable and visible gateway state", async () => {
-    const sessionId = "model-run-123e4567-e89b-12d3-a456-426614174000";
-    const sessionKey = `agent:main:explicit:${sessionId}`;
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: undefined,
-      canonicalKey: sessionKey,
-    });
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "pong" }],
-      meta: { durationMs: 100 },
-    });
-    mocks.updateSessionStore.mockClear();
-    mocks.registerAgentRunContext.mockClear();
-    mocks.getLatestSubagentRunByChildSessionKey.mockClear();
-    mocks.replaceSubagentRunAfterSteer.mockClear();
-
-    const context = makeContext();
-    context.getSessionEventSubscriberConnIds = () => new Set(["conn-1"]);
-    await invokeAgent(
-      {
-        message: "Reply exactly: pong",
-        agentId: "main",
-        sessionId,
-        sessionKey,
-        modelRun: true,
-        promptMode: "none",
-        idempotencyKey: "test-stateless-model-run",
-      },
-      {
-        reqId: "stateless-model-run",
-        client: operatorWriteCliClient(),
-        context,
-      },
-    );
-
-    expectRecordFields(await waitForAgentCommandCall(), {
-      modelRun: true,
-      promptMode: "none",
-      sessionEffects: "internal",
-    });
-    expect(mocks.updateSessionStore).not.toHaveBeenCalled();
-    expect(context.addChatRun).not.toHaveBeenCalled();
-    expect(context.broadcastToConnIds).not.toHaveBeenCalled();
-    expect(mocks.getLatestSubagentRunByChildSessionKey).not.toHaveBeenCalled();
-    expect(mocks.replaceSubagentRunAfterSteer).not.toHaveBeenCalled();
-    expect(mocks.registerAgentRunContext).toHaveBeenCalledWith("test-stateless-model-run", {
-      agentId: "main",
-      isControlUiVisible: false,
-      lifecycleGeneration: "test-generation",
-    });
   });
 
   it("respects explicit bestEffortDeliver=false for main session runs", async () => {
@@ -624,7 +444,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ deliver?: boolean; channel?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     const accepted = respond.mock.calls.find(
       (call: unknown[]) =>
         call[0] === true && (call[1] as Record<string, unknown>)?.status === "accepted",
@@ -754,12 +574,7 @@ describe("gateway agent handler", () => {
       { reqId: "exec-approval-followup-voice-1", client: backendGatewayClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      channel?: string;
-      deliver?: boolean;
-      messageChannel?: string;
-      runContext?: { messageChannel?: string };
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.channel).toBe("voice");
     expect(callArgs.deliver).toBe(false);
     expect(callArgs.messageChannel).toBe("voice");
@@ -816,15 +631,10 @@ describe("gateway agent handler", () => {
     });
     mocks.agentCommand.mockClear();
 
-    await invokeAgent(
-      {
-        message: "spawned run",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "workspace-forwarded",
-      },
-      { reqId: "workspace-forwarded-1" },
-    );
-    const spawnedCall = await waitForAgentCommandCall<{ workspaceDir?: string }>();
+    await invokeAgent(sessionParams("spawned run", "agent:main:main", "workspace-forwarded"), {
+      reqId: "workspace-forwarded-1",
+    });
+    const spawnedCall = await waitForAgentCommandCall();
     expect(spawnedCall.workspaceDir).toBe("/tmp/inherited");
   });
 
@@ -847,15 +657,10 @@ describe("gateway agent handler", () => {
     });
     mocks.agentCommand.mockClear();
 
-    await invokeAgent(
-      {
-        message: "spawned run",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "cwd-forwarded",
-      },
-      { reqId: "cwd-forwarded-1" },
-    );
-    const spawnedCall = await waitForAgentCommandCall<{ cwd?: string; workspaceDir?: string }>();
+    await invokeAgent(sessionParams("spawned run", "agent:main:main", "cwd-forwarded"), {
+      reqId: "cwd-forwarded-1",
+    });
+    const spawnedCall = await waitForAgentCommandCall();
     expect(spawnedCall.workspaceDir).toBe("/tmp/inherited");
     expect(spawnedCall.cwd).toBe("/tmp/task-repo");
   });
@@ -874,78 +679,39 @@ describe("gateway agent handler", () => {
     mocks.agentCommand.mockClear();
 
     await invokeAgent(
-      {
-        message: "worktree run",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "worktree-workspace-forwarded",
-      },
+      sessionParams("worktree run", "agent:main:main", "worktree-workspace-forwarded"),
       { reqId: "worktree-workspace-forwarded-1" },
     );
-    const worktreeCall = await waitForAgentCommandCall<{
-      cwd?: string;
-      workspaceDir?: string;
-    }>();
+    const worktreeCall = await waitForAgentCommandCall();
     expect(worktreeCall.workspaceDir).toBe("/tmp/session-worktree");
     expect(worktreeCall.cwd).toBe("/tmp/session-worktree");
   });
 
   it("forwards elevated defaults only for valid exec approval runtime handoffs", async () => {
-    const bashElevated = {
-      enabled: true,
-      allowed: true,
-      defaultLevel: "on" as const,
-    };
-    const registration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-elevated-75832",
-      sessionKey: "agent:main:telegram:direct:123",
-      bashElevated,
-    });
+    const { bashElevated, registration } = createElevatedExecApprovalFixture("req-elevated-75832");
     if (!registration) {
       throw new Error("expected runtime handoff id");
     }
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry();
     mockSuccessfulAgentCommand();
 
-    await invokeAgent(
-      {
-        message: "exec followup",
-        sessionKey: "agent:main:telegram:direct:123",
-        channel: "telegram",
-        idempotencyKey: registration.idempotencyKey,
-        internalRuntimeHandoffId: registration.handoffId,
-      },
-      { reqId: "exec-followup-elevated", client: backendGatewayClient() },
-    );
+    await invokeAgent(telegramFollowupParams("exec followup", registration), {
+      reqId: "exec-followup-elevated",
+      client: backendGatewayClient(),
+    });
 
-    const callArgs = await waitForAgentCommandCall<{ bashElevated?: unknown }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.bashElevated).toEqual(bashElevated);
   });
 
   it("fails closed when an exec approval handoff expires during durable admission", async () => {
     vi.useFakeTimers();
     const sessionKey = "agent:main:telegram:direct:123";
-    const bashElevated = {
-      enabled: true,
-      allowed: true,
-      defaultLevel: "on" as const,
-    };
-    const registration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-elevated-expired-admission",
-      sessionKey,
-      bashElevated,
-    });
+    const { registration } = createElevatedExecApprovalFixture("req-elevated-expired-admission");
     if (!registration) {
       throw new Error("expected runtime handoff id");
     }
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry();
     const stagePendingInput = mocks.stageSessionPendingInput.getMockImplementation();
     if (!stagePendingInput) {
       throw new Error("expected pending input staging implementation");
@@ -992,11 +758,7 @@ describe("gateway agent handler", () => {
     if (!registration) {
       throw new Error("expected runtime handoff id");
     }
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry();
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
@@ -1015,13 +777,7 @@ describe("gateway agent handler", () => {
       { reqId: "exec-followup-output", client: backendGatewayClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      message?: string;
-      execApprovalContinuationPromptRange?: { start: number; end: number };
-      execApprovalContinuationTranscriptPromptRange?: { start: number; end: number };
-      inputProvenance?: unknown;
-      preserveUserFacingSessionModelState?: boolean;
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     const message = callArgs.message ?? "";
     const range = callArgs.execApprovalContinuationPromptRange;
     expect(message).not.toBe(EXEC_APPROVAL_FOLLOWUP_HANDOFF_MESSAGE);
@@ -1057,11 +813,7 @@ describe("gateway agent handler", () => {
       throw new Error("expected runtime handoff id");
     }
     const agentCommandCallsBefore = mocks.agentCommand.mock.calls.length;
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry();
     mocks.stageSessionPendingInput.mockRejectedValueOnce(new Error("input admission failed"));
 
     const respond = await invokeAgent(
@@ -1105,29 +857,12 @@ describe("gateway agent handler", () => {
   });
 
   it("dedupes elevated exec approval followups across nonce idempotency keys", async () => {
-    const bashElevated = {
-      enabled: true,
-      allowed: true,
-      defaultLevel: "on" as const,
-    };
-    const firstRegistration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-elevated-duplicate",
-      sessionKey: "agent:main:telegram:direct:123",
-      bashElevated,
-    });
-    const secondRegistration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-elevated-duplicate",
-      sessionKey: "agent:main:telegram:direct:123",
-      bashElevated,
-    });
+    const { registration: firstRegistration, secondRegistration } =
+      createElevatedExecApprovalFixture("req-elevated-duplicate", 2);
     if (!firstRegistration || !secondRegistration) {
       throw new Error("expected runtime handoff ids");
     }
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry();
     const finishCommand = createDeferred();
     mocks.agentCommand.mockImplementation(async () => {
       await finishCommand.promise;
@@ -1137,26 +872,15 @@ describe("gateway agent handler", () => {
     const agentCommandCallsBefore = mocks.agentCommand.mock.calls.length;
 
     try {
-      await invokeAgent(
-        {
-          message: "exec followup",
-          sessionKey: "agent:main:telegram:direct:123",
-          channel: "telegram",
-          idempotencyKey: firstRegistration.idempotencyKey,
-          internalRuntimeHandoffId: firstRegistration.handoffId,
-        },
-        { reqId: "exec-followup-duplicate-1", client: backendGatewayClient(), context },
-      );
+      await invokeAgent(telegramFollowupParams("exec followup", firstRegistration), {
+        reqId: "exec-followup-duplicate-1",
+        client: backendGatewayClient(),
+        context,
+      });
       expect(mocks.agentCommand).toHaveBeenCalledTimes(agentCommandCallsBefore + 1);
 
       const secondRespond = await invokeAgent(
-        {
-          message: "exec followup duplicate",
-          sessionKey: "agent:main:telegram:direct:123",
-          channel: "telegram",
-          idempotencyKey: secondRegistration.idempotencyKey,
-          internalRuntimeHandoffId: secondRegistration.handoffId,
-        },
+        telegramFollowupParams("exec followup duplicate", secondRegistration),
         {
           reqId: "exec-followup-duplicate-2",
           client: backendGatewayClient(),
@@ -1180,29 +904,12 @@ describe("gateway agent handler", () => {
   });
 
   it("reserves exec approval followup dedupe before awaited session work", async () => {
-    const bashElevated = {
-      enabled: true,
-      allowed: true,
-      defaultLevel: "on" as const,
-    };
-    const firstRegistration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-elevated-overlap",
-      sessionKey: "agent:main:telegram:direct:123",
-      bashElevated,
-    });
-    const secondRegistration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-elevated-overlap",
-      sessionKey: "agent:main:telegram:direct:123",
-      bashElevated,
-    });
+    const { registration: firstRegistration, secondRegistration } =
+      createElevatedExecApprovalFixture("req-elevated-overlap", 2);
     if (!firstRegistration || !secondRegistration) {
       throw new Error("expected runtime handoff ids");
     }
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry();
     let releaseFirstSessionWrite: (() => void) | undefined;
     let sessionWriteCalls = 0;
     mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
@@ -1230,31 +937,16 @@ describe("gateway agent handler", () => {
 
     let first: ReturnType<typeof invokeAgent> | undefined;
     try {
-      first = invokeAgent(
-        {
-          message: "exec followup",
-          sessionKey: "agent:main:telegram:direct:123",
-          channel: "telegram",
-          idempotencyKey: firstRegistration.idempotencyKey,
-          internalRuntimeHandoffId: firstRegistration.handoffId,
-        },
-        {
-          reqId: "exec-followup-overlap-1",
-          client: backendGatewayClient(),
-          context,
-          flushDispatch: false,
-        },
-      );
+      first = invokeAgent(telegramFollowupParams("exec followup", firstRegistration), {
+        reqId: "exec-followup-overlap-1",
+        client: backendGatewayClient(),
+        context,
+        flushDispatch: false,
+      });
       await waitForAssertion(() => expect(sessionWriteCalls).toBe(1));
 
       const secondRespond = await invokeAgent(
-        {
-          message: "exec followup duplicate",
-          sessionKey: "agent:main:telegram:direct:123",
-          channel: "telegram",
-          idempotencyKey: secondRegistration.idempotencyKey,
-          internalRuntimeHandoffId: secondRegistration.handoffId,
-        },
+        telegramFollowupParams("exec followup duplicate", secondRegistration),
         {
           reqId: "exec-followup-overlap-2",
           client: backendGatewayClient(),
@@ -1290,49 +982,23 @@ describe("gateway agent handler", () => {
   });
 
   it("clears reserved exec approval dedupe when pre-run session work fails", async () => {
-    const bashElevated = {
-      enabled: true,
-      allowed: true,
-      defaultLevel: "on" as const,
-    };
-    const firstRegistration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-elevated-pre-run-fail",
-      sessionKey: "agent:main:telegram:direct:123",
-      bashElevated,
-    });
-    const secondRegistration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-elevated-pre-run-fail",
-      sessionKey: "agent:main:telegram:direct:123",
-      bashElevated,
-    });
+    const { registration: firstRegistration, secondRegistration } =
+      createElevatedExecApprovalFixture("req-elevated-pre-run-fail", 2);
     if (!firstRegistration || !secondRegistration) {
       throw new Error("expected runtime handoff ids");
     }
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry();
     const context = makeContext();
     const agentCommandCallsBefore = mocks.agentCommand.mock.calls.length;
     mocks.updateSessionStore.mockRejectedValueOnce(new Error("session write failed"));
 
     await expect(
-      invokeAgent(
-        {
-          message: "exec followup",
-          sessionKey: "agent:main:telegram:direct:123",
-          channel: "telegram",
-          idempotencyKey: firstRegistration.idempotencyKey,
-          internalRuntimeHandoffId: firstRegistration.handoffId,
-        },
-        {
-          reqId: "exec-followup-pre-run-fail-1",
-          client: backendGatewayClient(),
-          context,
-          flushDispatch: false,
-        },
-      ),
+      invokeAgent(telegramFollowupParams("exec followup", firstRegistration), {
+        reqId: "exec-followup-pre-run-fail-1",
+        client: backendGatewayClient(),
+        context,
+        flushDispatch: false,
+      }),
     ).rejects.toThrow("session write failed");
 
     expect(context.dedupe.get(`agent:${firstRegistration.idempotencyKey}`)).toBeUndefined();
@@ -1342,13 +1008,7 @@ describe("gateway agent handler", () => {
     expect(mocks.agentCommand).toHaveBeenCalledTimes(agentCommandCallsBefore);
 
     const secondRespond = await invokeAgent(
-      {
-        message: "exec followup retry",
-        sessionKey: "agent:main:telegram:direct:123",
-        channel: "telegram",
-        idempotencyKey: secondRegistration.idempotencyKey,
-        internalRuntimeHandoffId: secondRegistration.handoffId,
-      },
+      telegramFollowupParams("exec followup retry", secondRegistration),
       {
         reqId: "exec-followup-pre-run-fail-2",
         client: backendGatewayClient(),
@@ -1367,37 +1027,18 @@ describe("gateway agent handler", () => {
   });
 
   it("does not consume exec approval runtime handoffs from non-backend callers", async () => {
-    const bashElevated = {
-      enabled: true,
-      allowed: true,
-      defaultLevel: "on" as const,
-    };
-    const registration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-elevated-75832",
-      sessionKey: "agent:main:telegram:direct:123",
-      bashElevated,
-    });
+    const { registration } = createElevatedExecApprovalFixture("req-elevated-75832");
     if (!registration) {
       throw new Error("expected runtime handoff id");
     }
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry();
     mockSuccessfulAgentCommand();
     const agentCommandCallsBefore = mocks.agentCommand.mock.calls.length;
 
-    const respond = await invokeAgent(
-      {
-        message: "exec followup",
-        sessionKey: "agent:main:telegram:direct:123",
-        channel: "telegram",
-        idempotencyKey: registration.idempotencyKey,
-        internalRuntimeHandoffId: registration.handoffId,
-      },
-      { reqId: "exec-followup-non-backend", flushDispatch: false },
-    );
+    const respond = await invokeAgent(telegramFollowupParams("exec followup", registration), {
+      reqId: "exec-followup-non-backend",
+      flushDispatch: false,
+    });
 
     expect(mocks.agentCommand).toHaveBeenCalledTimes(agentCommandCallsBefore);
     expectRespondError(respond, {
@@ -1406,26 +1047,11 @@ describe("gateway agent handler", () => {
   });
 
   it("drops a stale exec approval followup at preflight without touching the rebound session (#59349)", async () => {
-    const bashElevated = {
-      enabled: true,
-      allowed: true,
-      defaultLevel: "on" as const,
-    };
-    const registration = registerExecApprovalFollowupRuntimeHandoff({
-      approvalId: "req-rebound-followup",
-      sessionKey: "agent:main:telegram:direct:123",
-      bashElevated,
-    });
+    const { registration } = createElevatedExecApprovalFixture("req-rebound-followup");
     if (!registration) {
       throw new Error("expected runtime handoff id");
     }
-    // Session was rebound by /new or /reset: current sessionId differs from the
-    // approval-time sessionId carried on the request.
-    mockMainSessionEntry({
-      sessionId: "current-session-after-reset",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry("current-session-after-reset");
     const context = makeContext();
     const diagnostics: DiagnosticEventPayload[] = [];
     onDiagnosticEvent((event) => {
@@ -1476,11 +1102,7 @@ describe("gateway agent handler", () => {
   });
 
   it("uses the self-contained fallback without honoring an unavailable handoff", async () => {
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      lastChannel: "telegram",
-      lastTo: "123",
-    });
+    mockTelegramSessionEntry();
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
@@ -1496,14 +1118,9 @@ describe("gateway agent handler", () => {
       { reqId: "exec-followup-forged", client: backendGatewayClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      message?: string;
-      bashElevated?: unknown;
-      execApprovalContinuationPromptRange?: unknown;
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.message).toContain("retained fallback");
     expect(callArgs).not.toHaveProperty("bashElevated");
     expect(callArgs).not.toHaveProperty("execApprovalContinuationPromptRange");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,16 +1,25 @@
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { isChatSendReconnecting } from "../chat-send-presentation.ts";
 import type { readPendingSendStatus } from "../chat-thread-items.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
+registerEnglishCatalog(registerChatSessionEnglish);
 
 export type ChatSendStatusActions = {
   connected?: boolean;
   onRetryQueuedMessage?: (id: string) => void;
   onDiscardQueuedMessage?: (id: string) => void;
-  queuedMessageAction?: { id: string; label?: string; onAction?: () => void };
+  queuedMessageAction?: {
+    id: string;
+    label?: string;
+    waitingForPlacement?: boolean;
+    onAction?: () => void;
+    onDiscard?: () => void;
+  };
 };
 
 type SendStatus = ReturnType<typeof readPendingSendStatus>;
@@ -33,7 +42,6 @@ function SendStatusAction(props: {
           }
           title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
           onClick={(event: MouseEvent) => {
-            // Chromium may retarget click 2 to the next row after removal.
             if (props.kind === "retry" || event.detail <= 1) {
               props.callback?.(props.id);
             }
@@ -53,21 +61,38 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
     props.actions.queuedMessageAction?.id === props.status?.id
       ? props.actions.queuedMessageAction
       : undefined;
-  const awaitingRecovery = () => props.status?.state === "waiting-reconnect";
+  const [slow, setSlow] = createSignal(false);
+  createTimeout(
+    () => setSlow(true),
+    () => 350,
+  );
+  const needsReview = () => props.status?.state === "failed" || props.status?.state === "held";
   const reconnecting = () => isChatSendReconnecting(props.status?.state, props.actions.connected);
+  const restoring = () => props.actions.connected === true && props.status?.reconciling;
   const retry = () =>
-    awaitingRecovery() ? undefined : (action()?.onAction ?? props.actions.onRetryQueuedMessage);
+    needsReview() ? (action()?.onAction ?? props.actions.onRetryQueuedMessage) : undefined;
   const discard = () =>
-    props.status &&
-    (props.status.state === "failed" ||
-      props.status.state === "unconfirmed" ||
-      props.status.state === "held" ||
-      awaitingRecovery()) &&
-    !action()
-      ? props.actions.onDiscardQueuedMessage
+    !restoring() && (needsReview() || reconnecting() || props.status?.state === "submitting")
+      ? action()
+        ? action()?.onDiscard
+        : props.actions.onDiscardQueuedMessage
       : undefined;
+  const label = (state: NonNullable<SendStatus>["state"]) => {
+    if (restoring()) {
+      return t("connection.restoring");
+    }
+    if (state === "failed") {
+      return t("chat.queue.notSent");
+    }
+    if (state === "held") {
+      return t("chat.queue.states.needsReview");
+    }
+    return t(
+      reconnecting() ? "chat.queue.states.waitingForReconnect" : "chat.queue.states.waitingToSend",
+    );
+  };
   return (
-    <Show when={props.status}>
+    <Show when={(slow() || needsReview() || reconnecting()) && props.status}>
       {(status) => (
         <span
           class="chat-send-status"
@@ -75,20 +100,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
           data-send-state={status().state}
         >
           <span class="chat-send-status__part">
-            <span aria-hidden="true">{"·"}</span>
-            <span>
-              {t(
-                reconnecting()
-                  ? "chat.queue.states.waitingForReconnect"
-                  : awaitingRecovery()
-                    ? "common.queued"
-                    : status().state === "held"
-                      ? "chat.queue.states.needsReview"
-                      : status().state === "unconfirmed"
-                        ? "chat.queue.deliveryUnconfirmed"
-                        : "chat.queue.notSent",
-              )}
-            </span>
+            <span role="status">{label(status().state)}</span>
           </span>
           <SendStatusAction
             kind="retry"

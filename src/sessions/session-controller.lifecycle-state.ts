@@ -15,7 +15,9 @@ import {
   pruneSessionControllerEntry,
   type SessionControllerEntry,
 } from "./session-controller.state.js";
+import { backendRunIdsByOperation, rpcSourcesByRunId } from "./session-controller.storage.js";
 import type { SessionTarget } from "./session-controller.target.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function lifecycle(entry: SessionControllerEntry): SessionControllerLifecycle {
   return (entry.lifecycle ??= {
@@ -101,7 +103,6 @@ export function activate(mutation: Mutation) {
   mutation.ready.resolve();
 }
 
-/** Raw finishing custody stays on the entry even when physical scope is not known yet. */
 export function retainSessionControllerOperation(operation: ReplyOperation): void {
   const entry = getSessionControllerEntryForOperation(operation);
   const state = lifecycle(entry);
@@ -116,13 +117,26 @@ export function retainSessionControllerOperation(operation: ReplyOperation): voi
   };
   void operation.ownerSettlement.then(released, released);
 }
-/** Called only by the producer after resolving its actual owner-settlement receipt. */
 export function releaseSessionControllerOperation(operation: ReplyOperation): void {
   for (const entry of sessionControllers.values()) {
     if (entry.lifecycle?.operations.delete(operation)) {
       refreshSessionControllerEntryAliases(entry);
       notify(entry);
     }
+  }
+  if (
+    backendRunIdsByOperation.has(operation) &&
+    getSessionControllerEntryForOperation(operation).attachment?.projectSessionActive !== false &&
+    ![...rpcSourcesByRunId.values()].some((sources) =>
+      [...sources].some((source) => source.input.claim?.operation === operation),
+    )
+  ) {
+    emitSessionLifecycleEvent({
+      sessionKey: operation.key,
+      agentId: operation.agentId,
+      reason: "agent.input.settled",
+      scope: "runtime",
+    });
   }
 }
 export function bindSessionControllerTarget(

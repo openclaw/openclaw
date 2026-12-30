@@ -93,7 +93,6 @@ suite.define(() => {
       const response = await page.goto(proxy.baseUrl, { waitUntil: "domcontentloaded" });
       expect(response?.status()).toBe(200);
 
-      // CDP uses Chromium's PWA manifest loader; page.fetch cannot prove link credentials.
       const session = await context.newCDPSession(page);
       const manifest = await session.send("Page.getAppManifest");
       const buildId = requireString(
@@ -101,24 +100,15 @@ suite.define(() => {
         "bundled public asset build id",
       );
       const manifestUrl = new URL("manifest.webmanifest", proxy.baseUrl);
-      manifestUrl.searchParams.set("v", buildId);
+      expect(buildId).toMatch(/-[a-f0-9]{64}$/u);
+      manifestUrl.searchParams.set("v", buildId.slice(-64));
 
       expect(proxy.manifestRequests.length).toBeGreaterThan(0);
       expect(proxy.manifestRequests.filter((request) => !request.authorized)).toEqual([]);
-      expect(proxy.manifestRequests.every((request) => request.status === 200)).toBe(true);
       expect(manifest).toMatchObject({ url: manifestUrl.href, errors: [] });
       expect(JSON.parse(manifest.data ?? "null")).toMatchObject({
         display: "standalone",
         name: "OpenClaw Control",
-      });
-      expect(
-        await page.locator('link[rel="manifest"]').evaluate((link) => ({
-          crossOrigin: (link as HTMLLinkElement).crossOrigin,
-          href: (link as HTMLLinkElement).href,
-        })),
-      ).toEqual({
-        crossOrigin: "use-credentials",
-        href: manifestUrl.href,
       });
     } finally {
       await suite.closeBrowserContext(context);

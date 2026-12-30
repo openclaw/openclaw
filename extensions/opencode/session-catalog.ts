@@ -59,8 +59,6 @@ type OpenCodeQueryCacheOptions = {
   forceRefresh?: boolean;
 };
 
-// Queries depend on the CLI environment and SQL, not the OpenClaw config object.
-// Retain results across sidebar polls; expiry and explicit refresh control freshness.
 const openCodeQueryCache = createStaleWhileRevalidateCache<unknown>({
   ttlMs: OPENCODE_QUERY_CACHE_TTL_MS,
   maxEntries: OPENCODE_QUERY_CACHE_MAX_ENTRIES,
@@ -152,8 +150,6 @@ async function executeOpenCode(
     }
   }
   if (configDirectory) {
-    // v2 removed --pure. A private server and empty config root avoid executing
-    // user plugins; project configuration must also be disabled when exporting.
     env.OPENCODE_CONFIG_DIR = configDirectory;
     env.OPENCODE_CONFIG_PROJECT_DISABLE = "1";
   }
@@ -209,14 +205,14 @@ async function queryOpenCodeSessions(query: string, count: number): Promise<unkn
   }
   const sessions: unknown[] = [];
   let cursor: string | undefined;
-  const deadline = Date.now() + CLI_TIMEOUT_MS;
+  const deadline = performance.now() + CLI_TIMEOUT_MS;
   while (sessions.length < count) {
     const limit = Math.max(OPENCODE_SESSION_CATALOG_MAX_PAGE_LIMIT, count - sessions.length);
     const parsed: unknown = JSON.parse(
       await runOpenCodeApi(
         "session.list",
         [`limit=${limit}`, ...(cursor ? [`cursor=${cursor}`] : ["order=desc", "parentID=null"])],
-        deadline - Date.now(),
+        deadline - performance.now(),
       ),
     );
     if (!isRecord(parsed) || !Array.isArray(parsed.data) || parsed.data.length > limit) {
@@ -239,7 +235,6 @@ async function queryOpenCodeSessions(query: string, count: number): Promise<unkn
         }
       }
     }
-    // The API applies its limit before archived rows are removed.
     if (parsed.data.length < limit || sessions.length >= count) {
       break;
     }
@@ -383,7 +378,7 @@ export async function listLocalOpenCodeSessionPage(
   if (!Array.isArray(parsed) || parsed.length > MAX_CLI_LIST_SESSIONS) {
     throw new Error("OpenCode returned an invalid session list");
   }
-  const needle = params.searchTerm?.toLocaleLowerCase();
+  const needle = params.searchTerm?.toLocaleLowerCase().normalize("NFC");
   const sessions = parsed
     .flatMap((entry) => {
       const session = parseOpenCodeSession(entry);
@@ -394,7 +389,7 @@ export async function listLocalOpenCodeSessionPage(
         return true;
       }
       return [session.threadId, session.name, session.cwd].some((field) =>
-        field?.toLocaleLowerCase().includes(needle),
+        field?.toLocaleLowerCase().normalize("NFC").includes(needle),
       );
     });
   const page = sessions.slice(offset, offset + params.limit);
@@ -420,10 +415,10 @@ export async function requireLocalOpenCodeSession(
   return session;
 }
 
-function jsonText(value: unknown, maxLength = 20_000): string | undefined {
+function jsonText(value: unknown): string | undefined {
   try {
     const text = JSON.stringify(value);
-    return text.length > maxLength ? `${truncateUtf16Safe(text, maxLength)}…` : text;
+    return text.length > 20_000 ? `${truncateUtf16Safe(text, 20_000)}…` : text;
   } catch {
     return undefined;
   }

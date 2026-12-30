@@ -5,10 +5,12 @@ use crate::native_browser_platform::NavigationEvent;
 use crate::remote_gateway::{self, RemoteGatewayRequest, SshTunnel};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 #[cfg(any(target_os = "windows", test))]
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 use tauri::ipc::CapabilityBuilder;
@@ -22,6 +24,8 @@ const INITIAL_SELECTION: &str = "initial-selection";
 const LOAD_FAILURE: &str =
     "Could not load this Gateway. Check its address and connection, then try again.";
 const STALE: &str = "This Gateway action was cancelled because the window or connection changed.";
+pub(crate) const EDITOR_CHANGED: &str =
+    "This page changed. Reopen Connection Settings and try again.";
 
 #[derive(Clone)]
 struct Route {
@@ -237,6 +241,8 @@ struct Routing {
     primary: Option<Route>,
     primary_ownership: Option<GatewayOwnership>,
     primary_generation: u64,
+    #[cfg(target_os = "linux")]
+    remote_main_owner: Option<crate::gateway_ws::GatewayGeneration>,
     windows: BTreeMap<String, WindowRoute>,
     discovered: BTreeMap<String, (String, Url)>,
     granted: HashSet<(String, String)>,
@@ -248,6 +254,27 @@ struct Routing {
 }
 
 impl Routing {
+    fn capture_remote_destinations(
+        &mut self,
+        mut current_url: impl FnMut(&str) -> Option<Url>,
+    ) -> Result<(), String> {
+        if self.primary_ownership != Some(GatewayOwnership::Remote) {
+            return Err(STALE.into());
+        }
+        // The ready handshake follows the first committed page. Before then,
+        // keep the requested destination already recorded by navigation.
+        for (label, route) in &mut self.windows {
+            if let Some(document) = route.document.as_mut().filter(|document| {
+                document.phase == NavigationPhase::Active && document.nonce.is_some()
+            }) {
+                if let Some(url) = current_url(label) {
+                    document.navigation_url = url;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn select_primary(
         &mut self,
         url: &Url,
@@ -659,6 +686,15 @@ impl Routing {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn can_restore_remote_main(&self, owner: crate::gateway_ws::GatewayGeneration) -> bool {
+        !self.closing
+            && self.remote_main_owner == Some(owner)
+            && self.primary_ownership == Some(GatewayOwnership::Remote)
+            && self.primary.is_some()
+            && !self.windows.contains_key("main")
+    }
+
     fn follows_primary(&self) -> bool {
         self.windows.get("main").is_none_or(|route| {
             route.recovery.is_none() && route.target == PRIMARY && route.pending.is_none()
@@ -709,7 +745,11 @@ impl Routing {
         let inherited = route.and_then(|route| route.pending.as_ref());
         let document = route.and_then(|route| route.document.as_ref());
         let source_url = inherited.map_or_else(
-            || document.map(|doc| doc.navigation_url.clone()),
+            || {
+                document
+                    .filter(|doc| doc.navigation_url.as_str() != "about:blank")
+                    .map(|doc| doc.navigation_url.clone())
+            },
             |pending| pending.intent.source_url.clone(),
         );
         let destination = inherited
@@ -986,9 +1026,18 @@ impl Routing {
         if self.closing || target == PRIMARY {
             return None;
         }
-        let mut intent = self.begin("main", &target, None).intent.clone();
-        intent.source_url = Some(source_url);
-        Some(intent)
+        let pending = self.begin("main", &target, None);
+        pending.intent.source_url = Some(source_url);
+        Some(pending.intent.clone())
+    }
+
+    fn returning_from_editor(&self, url: &Url) -> bool {
+        self.windows
+            .get("main")
+            .and_then(|route| route.pending.as_ref())
+            .is_some_and(|pending| {
+                pending.intent.source_url.as_ref() == Some(url) && self.current(&pending.intent)
+            })
     }
 
     fn source_current(&self, source: &DocumentAuthority) -> bool {
@@ -1046,6 +1095,8 @@ pub(crate) struct DocumentRegistration {
     pub lifetime: String,
     #[cfg(target_os = "windows")]
     browser_data: Option<Arc<TemporaryBrowserData>>,
+    #[cfg(target_os = "linux")]
+    profile_data: Option<PathBuf>,
 }
 
 type DocumentReady = Arc<dyn Fn(&Webview) + Send + Sync>;
@@ -1096,6 +1147,13 @@ impl DocumentRegistration {
         if let Some(data) = &self.browser_data {
             return builder.data_directory(data.path.clone());
         }
+        // A saved Gateway keeps its dashboard storage, and with it the Control
+        // UI's paired device identity, across switches and restarts. Native
+        // macOS keeps one persistent website data store per saved profile.
+        #[cfg(target_os = "linux")]
+        if let Some(path) = &self.profile_data {
+            return builder.incognito(false).data_directory(path.clone());
+        }
         builder
     }
 
@@ -1114,6 +1172,30 @@ impl DocumentRegistration {
             let app = registration.app.clone();
             let label = registration.label.clone();
             let lifetime = registration.lifetime.clone();
+            #[cfg(target_os = "linux")]
+            let microphone = {
+                let app = app.clone();
+                let label = label.clone();
+                let lifetime = lifetime.clone();
+                crate::native_browser_platform::install_dashboard_microphone(&view, move |url| {
+                    app.state::<GatewayWindows>()
+                        .routing
+                        .lock()
+                        .is_ok_and(|state| {
+                            !state.closing
+                                && state
+                                    .windows
+                                    .get(&label)
+                                    .and_then(|route| route.document.as_ref())
+                                    .is_some_and(|doc| {
+                                        doc.lifetime == lifetime
+                                            && doc.phase == NavigationPhase::Active
+                                            && matches_route(url, &doc.url)
+                                    })
+                        })
+                })
+                .await
+            };
             let observer_app = app.clone();
             let observer_label = label.clone();
             let observer_lifetime = lifetime.clone();
@@ -1153,6 +1235,8 @@ impl DocumentRegistration {
                     else {
                         return Ok(());
                     };
+                    #[cfg(target_os = "linux")]
+                    let observed = observed.and(microphone);
                     if observed.is_err() {
                         None
                     } else {
@@ -1256,6 +1340,25 @@ impl Drop for TemporaryBrowserData {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn profile_browser_root(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("gateway-profiles"))
+        .map_err(|_| "Could not locate saved Gateway browser storage.".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn private_profile_dir(path: PathBuf) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&path)
+        .map_err(|_| "Could not create saved Gateway browser storage.")?;
+    Ok(path)
+}
+
 #[cfg(any(target_os = "windows", test))]
 fn isolated_browser_document(label: &str, target: &str) -> bool {
     label != "main" || target != PRIMARY
@@ -1344,20 +1447,14 @@ impl GatewayWindows {
             let mut state = self.routing.lock().map_err(|_| STALE)?;
             // History API transitions do not necessarily trigger a navigation
             // callback. Capture the live destination before fencing replacement.
-            for (label, route) in &mut state.windows {
-                if let (Some(document), Some(url)) = (
-                    route.document.as_mut(),
-                    app.get_webview(label).and_then(|view| view.url().ok()),
-                ) {
-                    document.navigation_url = url;
-                }
-            }
+            state.capture_remote_destinations(|label| {
+                app.get_webview(label).and_then(|view| view.url().ok())
+            })?;
             client.with_native_control_bootstrap(generation, |dashboard, script| {
-                if state.primary_ownership != Some(GatewayOwnership::Remote)
-                    || state
-                        .primary
-                        .as_ref()
-                        .is_none_or(|route| route.url != dashboard)
+                if state
+                    .primary
+                    .as_ref()
+                    .is_none_or(|route| route.url != dashboard)
                 {
                     return Err(STALE.into());
                 }
@@ -1388,6 +1485,42 @@ impl GatewayWindows {
         })
     }
 
+    pub(crate) fn check_editor(&self, url: &Url) -> Result<(), String> {
+        let routing = self.routing.lock().map_err(|_| STALE)?;
+        if routing.closing {
+            return Err(STALE.into());
+        }
+        if routing.returning_from_editor(url) {
+            return Err(
+                "Returning to the dashboard. Reopen Connection Settings to edit it.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restore_remote_main(
+        &self,
+        app: &AppHandle,
+        client: &crate::gateway_ws::GatewayClient,
+        fallback: &Url,
+    ) -> Result<bool, String> {
+        let route = {
+            let state = self.routing.lock().map_err(|_| STALE)?;
+            if !state.can_restore_remote_main(client.generation()) {
+                return Ok(false);
+            }
+            state.primary_route(Some(client))?
+        };
+        if let Err(error) = replace_document(app, "main", PRIMARY, route) {
+            crate::restore_recovery_page(app, fallback).map_err(|recovery| {
+                format!("{error} Could not restore the recovery page: {recovery}")
+            })?;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     #[cfg(target_os = "linux")]
     pub fn present_main_dashboard(&self, app: &AppHandle) -> Result<bool, String> {
         let presentation = self.routing.lock().map_err(|_| STALE)?.main_presentation();
@@ -1400,13 +1533,12 @@ impl GatewayWindows {
                 }
                 let view = app
                     .get_webview("main")
-                    .ok_or("The dashboard is no longer available.")?;
+                    .ok_or("This window is no longer available.")?;
                 let current = view
                     .url()
-                    .map_err(|_| "Could not read the current dashboard address.")?;
-                view.navigate(current).map_err(|_| {
-                    "Could not reload the current dashboard. Open Connection Settings to retry."
-                })?;
+                    .map_err(|_| "Could not read the current address.")?;
+                view.navigate(current)
+                    .map_err(|_| "Could not reload OpenClaw. Open Connection Settings to retry.")?;
                 Ok(true)
             }
         }
@@ -1466,7 +1598,7 @@ impl GatewayWindows {
         url: &Url,
     ) -> Result<DocumentRegistration, String> {
         if !crate::external_browser_url_allowed(url) {
-            return Err("Invalid Gateway dashboard address.".into());
+            return Err("Invalid Gateway address.".into());
         }
         let origin = url.origin().ascii_serialization();
         let grant = {
@@ -1501,6 +1633,14 @@ impl GatewayWindows {
         } else {
             Some(self.profiles.get(target_id)?.revision)
         };
+        #[cfg(target_os = "linux")]
+        let profile_data = match profile_revision {
+            Some(_) => Some(private_profile_dir(
+                self.profiles
+                    .browser_data_dir(&profile_browser_root(app)?, target_id)?,
+            )?),
+            None => None,
+        };
         #[cfg(target_os = "windows")]
         let browser_data = if isolated_browser_document(label, target_id) {
             let parent = app
@@ -1520,6 +1660,11 @@ impl GatewayWindows {
             let primary_generation = (target_id == PRIMARY).then_some(state.primary_generation);
             let native_auth =
                 target_id == PRIMARY && state.primary_ownership == Some(GatewayOwnership::Remote);
+            #[cfg(target_os = "linux")]
+            if label == "main" {
+                state.remote_main_owner = native_auth
+                    .then(|| app.state::<crate::gateway_ws::GatewayClient>().generation());
+            }
             let route = state.windows.entry(label.to_string()).or_default();
             let completion = route
                 .pending
@@ -1567,6 +1712,8 @@ impl GatewayWindows {
             lifetime,
             #[cfg(target_os = "windows")]
             browser_data,
+            #[cfg(target_os = "linux")]
+            profile_data,
         })
     }
 
@@ -1591,6 +1738,36 @@ impl GatewayWindows {
         if current {
             crate::window_chrome::loading(&webview);
         }
+    }
+
+    /// External package links reuse the selected document; they never connect or install.
+    /// Called on the main thread, like the existing dashboard navigation owner.
+    pub(crate) fn open_clawhub_review(
+        &self,
+        app: &AppHandle,
+        review: &crate::deep_links::ClawHubReview,
+    ) -> Result<(), String> {
+        const UNAVAILABLE: &str =
+            "Connect to a Gateway in the main window, then open the ClawHub link again.";
+        if !self.ready_document(app, "main") {
+            return Err(UNAVAILABLE.into());
+        }
+        let target = {
+            let state = self.routing.lock().map_err(|_| STALE)?;
+            if state.closing {
+                return Err(STALE.into());
+            }
+            let document = state
+                .windows
+                .get("main")
+                .and_then(|route| route.document.as_ref())
+                .filter(|document| document.phase == NavigationPhase::Active)
+                .ok_or(UNAVAILABLE)?;
+            review.dashboard_url(&document.url)
+        };
+        let view = app.get_webview("main").ok_or(UNAVAILABLE)?;
+        self.navigate_document(&view, target)?;
+        Ok(())
     }
 
     pub fn navigate_document(&self, view: &Webview, url: Url) -> Result<bool, String> {
@@ -1957,14 +2134,11 @@ fn source_current(app: &AppHandle, owner: &GatewayWindows, intent: &Intent) -> b
 fn schedule_selection(app: &AppHandle, intent: Intent) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let label = intent.label.clone();
-        if let Err(error) = select_intent(app.clone(), intent).await {
-            show_error(&app, &label, &error);
-        }
+        let _ = select_intent(app, intent, true).await;
     });
 }
 
-async fn select_intent(app: AppHandle, intent: Intent) -> Result<(), String> {
+async fn select_intent(app: AppHandle, intent: Intent, report_error: bool) -> Result<(), String> {
     let preparing_app = app.clone();
     let preparing_intent = intent.clone();
     let _work = WindowWork::begin(&app)?;
@@ -1976,7 +2150,7 @@ async fn select_intent(app: AppHandle, intent: Intent) -> Result<(), String> {
     let mut prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
-            fail_selection(&app, &intent, &error).await;
+            fail_selection(&app, &intent, &error, report_error).await;
             return Err(error);
         }
     };
@@ -1992,44 +2166,53 @@ async fn select_intent(app: AppHandle, intent: Intent) -> Result<(), String> {
                     .primary_generation
                     .is_none_or(|generation| generation == state.primary_generation)
         };
-        if !current
-            || !source_current(app, &owner, &intent)
-            || !revision_current(&owner, &intent.target, prepared.profile_revision.as_deref())
-            || app.get_window(&intent.label).is_none()
-        {
+        if !current {
             return Err(STALE.into());
         }
-        if intent.target == PRIMARY {
-            let state = owner.routing.lock().map_err(|_| STALE)?;
-            prepared.route = state.primary_route(
-                app.try_state::<crate::gateway_ws::GatewayClient>()
-                    .as_deref(),
+        let feedback_label = report_error.then(|| intent.label.clone());
+        let result: Result<(), String> = (|| {
+            if !source_current(app, &owner, &intent)
+                || !revision_current(&owner, &intent.target, prepared.profile_revision.as_deref())
+                || app.get_window(&intent.label).is_none()
+            {
+                return Err(STALE.into());
+            }
+            if intent.target == PRIMARY {
+                let state = owner.routing.lock().map_err(|_| STALE)?;
+                prepared.route = state.primary_route(
+                    app.try_state::<crate::gateway_ws::GatewayClient>()
+                        .as_deref(),
+                )?;
+            }
+            if intent
+                .navigation_url
+                .as_ref()
+                .is_some_and(|url| !matches_route(url, &prepared.route.url))
+            {
+                return Err(STALE.into());
+            }
+            let view = replace_document(app, &intent.label, &intent.target, prepared.route)?;
+            if let Some(url) = intent.navigation_url {
+                owner.navigate_document(&view, url)?;
+            }
+            owner.commit_tunnel(
+                app,
+                &intent.label,
+                publishing.lock().map_err(|_| STALE)?.take(),
             )?;
+            owner.publish(app);
+            Ok(())
+        })();
+        if let (Some(label), Err(error)) = (feedback_label, &result) {
+            show_error(app, &label, error);
         }
-        if intent
-            .navigation_url
-            .as_ref()
-            .is_some_and(|url| !matches_route(url, &prepared.route.url))
-        {
-            return Err(STALE.into());
-        }
-        let view = replace_document(app, &intent.label, &intent.target, prepared.route)?;
-        if let Some(url) = intent.navigation_url {
-            owner.navigate_document(&view, url)?;
-        }
-        owner.commit_tunnel(
-            app,
-            &intent.label,
-            publishing.lock().map_err(|_| STALE)?.take(),
-        )?;
-        owner.publish(app);
-        Ok(())
+        result
     })
     .await;
     let leftover = pending.lock().map_err(|_| STALE)?.take();
     retire_tunnel(&app, leftover);
     if let Err(error) = &result {
-        fail_selection(&app, &cleanup, error).await;
+        fail_selection(&app, &cleanup, error, false).await;
     }
     result
 }
@@ -2163,23 +2346,28 @@ fn schedule_document_failure(app: &AppHandle, event: DocumentEvent) {
     });
 }
 
-async fn fail_selection(app: &AppHandle, intent: &Intent, error: &str) {
+async fn fail_selection(app: &AppHandle, intent: &Intent, error: &str, report_error: bool) {
     let failed = intent.clone();
     let error = error.to_string();
     let _ = on_main(app, move |app| {
         let owner = app.state::<GatewayWindows>();
-        {
+        let recovery = {
             let mut state = owner.routing.lock().map_err(|_| STALE)?;
             if !state.current(&failed) {
                 return Ok(());
             }
             let route = state.windows.get_mut(&failed.label).ok_or(STALE)?;
-            if route.recovery.is_none() {
-                return Ok(());
+            if route.recovery.is_some() {
+                route.notice = Some(error.clone());
             }
-            route.notice = Some(error);
+            route.recovery.is_some()
+        };
+        if recovery {
+            publish_recovery(app, &failed.label);
         }
-        publish_recovery(app, &failed.label);
+        if report_error {
+            show_error(app, &failed.label, &error);
+        }
         Ok(())
     })
     .await;
@@ -2219,7 +2407,7 @@ fn notify_profile_view(view: &Webview, detail: &Value) {
     let _=view.eval(format!("if(window===window.top && location.href==={expected}) window.dispatchEvent(new CustomEvent('openclaw:gateway-profiles-changed',{{detail:{detail}}}));"));
 }
 
-fn publish_profile_catalog(
+pub(crate) fn publish_profile_catalog(
     app: &AppHandle,
     source: &str,
     previous_id: Option<&str>,
@@ -2396,7 +2584,8 @@ fn reconcile_primary(app: &AppHandle, label: &str) -> Result<(), String> {
 fn retire_document(app: &AppHandle, label: &str, error: &str) -> Result<(), String> {
     if let Some(previous) = app.get_webview(label) {
         crate::window_chrome::loading(&previous);
-        crate::native_browser_platform::detach_surface(&previous)?;
+        #[cfg(target_os = "linux")]
+        crate::native_browser::hide_tabs_before_dashboard_replacement(&previous);
         previous.close().map_err(|_| error)?;
     }
     Ok(())
@@ -2413,7 +2602,7 @@ fn replace_document(
     }
     let owner = app.state::<GatewayWindows>();
     let window = app.get_window(label).ok_or(STALE)?;
-    retire_document(app, label, "Could not replace the Gateway dashboard.")?;
+    retire_document(app, label, "Could not switch this window to the Gateway.")?;
     let size = window
         .inner_size()
         .map_err(|_| "Could not measure the Gateway window.")?;
@@ -2428,8 +2617,7 @@ fn replace_document(
     let browser_app = app.clone();
     let page_registration = registration.clone();
     let builder = registration
-        .configure(WebviewBuilder::new(label, registration.initial_url()))
-        .incognito(true)
+        .configure(WebviewBuilder::new(label, registration.initial_url()).incognito(true))
         .initialization_script(script)
         .auto_resize()
         .on_new_window(move |url, _| {
@@ -2445,7 +2633,7 @@ fn replace_document(
         });
     let view = window
         .add_child(builder, LogicalPosition::new(0, 0), size)
-        .map_err(|_| "Could not open the Gateway dashboard.")?;
+        .map_err(|_| "Could not open OpenClaw for this Gateway.")?;
     #[cfg(target_os = "macos")]
     crate::window_chrome_macos::install_webview(&view)
         .map_err(|_| "Could not prepare Gateway window controls.")?;
@@ -2563,7 +2751,7 @@ async fn select_window(
     let Some(intent) = intent else {
         return Ok(());
     };
-    let result = select_intent(app.clone(), intent).await;
+    let result = select_intent(app.clone(), intent, false).await;
     if created && result.is_err() {
         let _ = on_main(&app, move |app| {
             let owner = app.state::<GatewayWindows>();
@@ -2615,7 +2803,7 @@ fn close_window(app: &AppHandle, label: &str) {
     }
 }
 
-pub(crate) fn show_primary(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn show_primary(app: &AppHandle, focus: bool) -> Result<(), String> {
     let owner = app.state::<GatewayWindows>();
     let available = {
         let state = owner.routing.lock().map_err(|_| STALE)?;
@@ -2628,10 +2816,15 @@ pub(crate) fn show_primary(app: &AppHandle) -> Result<(), String> {
         crate::tray::open_dashboard(app);
         return Ok(());
     }
-    show_primary_route(app, None)
+    present_primary(app, None, focus)
 }
 
-pub(crate) fn show_primary_route(app: &AppHandle, mut target: Option<Url>) -> Result<(), String> {
+#[cfg(target_os = "linux")]
+pub(crate) fn show_primary_route(app: &AppHandle, target: Option<Url>) -> Result<(), String> {
+    present_primary(app, target, true)
+}
+
+fn present_primary(app: &AppHandle, mut target: Option<Url>, focus: bool) -> Result<(), String> {
     let owner = app.state::<GatewayWindows>();
     let (primary, generation, existing) = {
         let mut state = owner.routing.lock().map_err(|_| STALE)?;
@@ -2696,7 +2889,29 @@ pub(crate) fn show_primary_route(app: &AppHandle, mut target: Option<Url>) -> Re
                 owner.navigate_document(&view, target)?;
             }
         }
-        present_window(&view.window(), "Primary Gateway")?;
+        let window = view.window();
+        if focus || !cfg!(target_os = "linux") {
+            present_window(&window, "Primary Gateway")?;
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                use gtk::prelude::*;
+                let dashboard = window.gtk_window().map_err(|error| error.to_string())?;
+                if window.is_minimized().map_err(|error| error.to_string())? {
+                    dashboard.hide();
+                    dashboard.deiconify();
+                }
+                if !dashboard.is_visible() {
+                    let focus_on_map = dashboard.gets_focus_on_map();
+                    dashboard.set_focus_on_map(false);
+                    dashboard.show();
+                    dashboard.set_focus_on_map(focus_on_map);
+                }
+                if let Some(surface) = dashboard.window() {
+                    surface.raise();
+                }
+            }
+        }
         owner.publish(app);
         Ok(())
     })();
@@ -2716,7 +2931,7 @@ pub(crate) fn restore_selected_main(app: &AppHandle) -> Result<(), String> {
         .state::<crate::DesktopState>()
         .main_window_has_connection_settings_url(&url)
     {
-        return Err("The connection settings document changed.".into());
+        return Err(EDITOR_CHANGED.into());
     }
     let intent = app
         .state::<GatewayWindows>()
@@ -2729,7 +2944,7 @@ pub(crate) fn restore_selected_main(app: &AppHandle) -> Result<(), String> {
     };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = select_intent(app.clone(), intent).await {
+        if let Err(error) = select_intent(app.clone(), intent, false).await {
             if error != STALE {
                 if let Some(view) = app.get_webview("main") {
                     let expected = json!(url.as_str());
@@ -2993,7 +3208,7 @@ pub(crate) async fn gateway_profile_request(
                 Ok(intent)
             })
             .await?;
-            select_intent(app, intent).await?;
+            select_intent(app, intent, false).await?;
         }
         return Ok(Value::Null);
     }
@@ -3003,9 +3218,22 @@ pub(crate) async fn gateway_profile_request(
             return Err(STALE.into());
         }
         let owner = app.state::<GatewayWindows>();
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if action == "use-bundled-runtime" {
+            crate::tray::confirm_runtime_action(app);
+            return Ok((Value::Null, Vec::new()));
+        }
         if action == "list" {
-            let result =
-                json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?});
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            let bundled_runtime = {
+                let mut enabled = false;
+                app.state::<crate::DesktopState>()
+                    .with_tray(|tray| enabled = tray.runtime_action_enabled());
+                enabled
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+            let bundled_runtime = false;
+            let result = json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?,"bundledRuntime":bundled_runtime});
             owner.publish(app);
             return Ok((result, Vec::new()));
         }
@@ -3098,7 +3326,7 @@ fn notice_script(message: &str) -> String {
     format!("window.dispatchEvent(new CustomEvent('openclaw:gateway-notice',{{detail:{detail}}}));")
 }
 
-fn show_error(app: &AppHandle, label: &str, error: &str) {
+pub(crate) fn show_error(app: &AppHandle, label: &str, error: &str) {
     let owner = app.state::<GatewayWindows>();
     let mut local_notice = true;
     let document = owner.routing.lock().ok().and_then(|mut state| {
@@ -3294,7 +3522,10 @@ pub(crate) fn startup(app: &AppHandle) {
         })
         .await;
         let (completion, result) = match resolved {
-            Ok(Some(intent)) => (intent.clone(), select_intent(app.clone(), intent).await),
+            Ok(Some(intent)) => (
+                intent.clone(),
+                select_intent(app.clone(), intent, false).await,
+            ),
             Ok(None) => return,
             Err(error) => (completion, Err(error)),
         };
@@ -3390,6 +3621,64 @@ mod tests {
             nonce: None,
             completion: Some(completion),
             ..document(lifetime)
+        }
+    }
+
+    #[test]
+    fn remote_auth_refresh_reads_only_ready_remote_document_destinations() {
+        let mut routing = Routing::default();
+        for (label, phase) in [
+            ("active", NavigationPhase::Active),
+            ("preparing", NavigationPhase::Preparing),
+            ("failed", NavigationPhase::Failed),
+        ] {
+            routing.windows.insert(
+                label.into(),
+                WindowRoute {
+                    document: Some(Document {
+                        phase,
+                        ..document(label)
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        routing.windows.insert(
+            "loading".into(),
+            WindowRoute {
+                document: Some(loading_document("loading", SelectionCompletion::Automatic)),
+                ..Default::default()
+            },
+        );
+        routing
+            .windows
+            .insert("empty".into(), WindowRoute::default());
+        routing.primary_ownership = Some(GatewayOwnership::Local);
+        assert!(routing
+            .capture_remote_destinations(|_| panic!("local startup has no remote auth to refresh"))
+            .is_err());
+
+        routing.primary_ownership = Some(GatewayOwnership::Remote);
+        let destination = Url::parse("https://gateway.example/team/chat/session").unwrap();
+        let mut reads = Vec::new();
+        routing
+            .capture_remote_destinations(|label| {
+                reads.push(label.to_string());
+                Some(destination.clone())
+            })
+            .unwrap();
+        assert_eq!(reads, ["active"]);
+        assert_eq!(
+            routing.windows["active"]
+                .document
+                .as_ref()
+                .unwrap()
+                .navigation_url,
+            destination
+        );
+        for label in ["preparing", "failed", "loading"] {
+            let document = routing.windows[label].document.as_ref().unwrap();
+            assert_eq!(document.navigation_url, document.url);
         }
     }
 
@@ -3664,6 +3953,46 @@ mod tests {
     }
 
     #[test]
+    fn native_auth_refresh_before_first_load_keeps_the_requested_destination() {
+        let mut state = Routing::default();
+        let url = document("primary").url;
+        state.publish_primary(&url, None, GatewayOwnership::Remote, false);
+        state.windows.insert(
+            "main".into(),
+            WindowRoute {
+                primary_generation: Some(state.primary_generation),
+                document: Some(Document {
+                    navigation_url: Url::parse("about:blank").unwrap(),
+                    navigation: 0,
+                    native_auth: true,
+                    ..loading_document("loading", SelectionCompletion::Automatic)
+                }),
+                ..Default::default()
+            },
+        );
+        state.publish_primary(
+            &url,
+            Some("accepted-token".into()),
+            GatewayOwnership::Remote,
+            true,
+        );
+        let destination = Url::parse("https://gateway.example/team/chat?session=kept").unwrap();
+        let (allowed, replacement) =
+            state.admit_document_navigation("main", "loading", &destination);
+        assert!(!allowed, "the retired initialization script must not run");
+        let replacement = replacement.expect("startup must load with the accepted authentication");
+        assert!(state.current(&replacement));
+        assert!(
+            replacement.source_url.is_none(),
+            "an uncommitted native URL cannot fence the startup replacement"
+        );
+        assert_eq!(replacement.navigation_url, Some(destination));
+        let settings = Url::parse("tauri://localhost/index.html?mode=connectionSettings").unwrap();
+        assert!(state.document_navigation("main", "loading", &settings));
+        assert!(!state.current(&replacement), "newer navigation still wins");
+    }
+
+    #[test]
     fn native_auth_refresh_preserves_connection_settings_and_retired_reload_is_blocked() {
         let mut state = Routing::default();
         let url = document("primary").url;
@@ -3725,7 +4054,9 @@ mod tests {
         assert_eq!(replacement.source_url, Some(settings.clone()));
         assert_eq!(replacement.navigation_url, Some(destination));
         assert!(state.current(&replacement));
+        assert!(state.returning_from_editor(&settings));
         assert!(state.document_navigation("main", "main", &settings));
+        assert!(!state.returning_from_editor(&settings));
         assert!(
             !state.current(&replacement),
             "a newer settings navigation wins over the deferred return"
@@ -4251,6 +4582,7 @@ mod tests {
                 remote_port: None,
                 tls_fingerprint: None,
             },
+            browser_storage: None,
         };
         let intent = state
             .begin(
@@ -4451,9 +4783,14 @@ mod tests {
         let local = Url::parse("tauri://localhost/index.html?mode=connectionSettings").unwrap();
         let restore = state.reserve_saved_restore(local.clone()).unwrap();
         assert_eq!(restore.target, "saved-studio");
-        assert_eq!(restore.source_url, Some(local));
+        assert_eq!(restore.source_url.as_ref(), Some(&local));
+        assert!(state.returning_from_editor(&local));
+        assert!(!state.returning_from_editor(
+            &Url::parse("tauri://localhost/index.html?mode=remoteError").unwrap()
+        ));
         assert!(state.current(&restore));
         state.begin("main", "new-choice", None);
+        assert!(!state.returning_from_editor(&local));
         assert!(
             !state.current(&restore),
             "settings completion cannot override a newer window selection"
@@ -5099,6 +5436,30 @@ mod tests {
             ["gateway-committed", "main"]
         );
         assert!(state.current(&main));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn only_a_missing_remote_main_can_be_restored_by_its_original_gateway() {
+        let mut fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let owner = fixture.client.generation();
+        let mut state = starting_primary();
+        state.primary_ownership = Some(GatewayOwnership::Remote);
+        state.remote_main_owner = Some(owner);
+        assert!(!state.can_restore_remote_main(owner));
+        state.windows.remove("main");
+        state.primary_generation += 1;
+        assert!(state.can_restore_remote_main(owner));
+        fixture.restart().await;
+        assert!(!state.can_restore_remote_main(fixture.client.generation()));
+        state.begin("main", "saved-b", None);
+        assert!(!state.can_restore_remote_main(owner));
+        state.windows.remove("main");
+        state.primary_ownership = Some(GatewayOwnership::Local);
+        assert!(!state.can_restore_remote_main(owner));
+        state.primary_ownership = Some(GatewayOwnership::Remote);
+        state.closing = true;
+        assert!(!state.can_restore_remote_main(owner));
     }
 
     #[test]

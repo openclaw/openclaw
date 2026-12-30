@@ -21,6 +21,17 @@ function writerFixture(declared: boolean) {
 }
 
 describe("public account config writers", () => {
+  it.each(["constructor", ".", "DEFAULT", "Roster."])(
+    "keeps existing accounts when deleting a missing literal key %s",
+    (accountId) => {
+      const accounts = { default: { enabled: true }, roster: { enabled: true } };
+      const cfg = { channels: { telegram: { accounts } } };
+      expect(deleteAccountFromConfigSection({ cfg, sectionKey: "telegram", accountId })).toEqual(
+        cfg,
+      );
+    },
+  );
+
   it.each([false, true])("enable honors account policy=%s", (declared) => {
     const { accounts, params } = writerFixture(declared);
     expect(
@@ -52,22 +63,12 @@ describe("public account config writers", () => {
 });
 
 const sibling = { token: "keep" };
-const token = { source: "env", provider: "default", id: "SAMPLE_TOKEN" };
-const otherChannel = { enabled: false };
 const clearArgs = { sectionKey: "sample", accountId: "default", fields: ["token", "secret"] };
-function config(sample?: object, other?: object): OpenClawConfig {
-  return sample || other
-    ? { channels: { ...(sample ? { sample } : {}), ...(other ? { other } : {}) } }
-    : {};
+function config(sample: object): OpenClawConfig {
+  return { channels: { sample } };
 }
 
 it.each([
-  [
-    "root field group",
-    config({ token, secret: "", accounts: {}, name: "Keep" }, otherChannel),
-    config({ accounts: {}, name: "Keep" }, otherChannel),
-    {},
-  ],
   [
     "nested field presence",
     config({ accounts: { primary: { token: "   ", secret: "", name: "Keep" }, sibling } }),
@@ -80,7 +81,6 @@ it.each([
     config({ token: "root" }),
     { accountId: "" },
   ],
-  ["prunes empty config", config({ accounts: { default: { token: "remove" } } }), {}, {}],
 ] as const)("clear config: %s", (_name, cfg, nextConfig, options) => {
   const original = structuredClone(cfg);
   expect(

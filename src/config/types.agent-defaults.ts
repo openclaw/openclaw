@@ -22,11 +22,31 @@ export type AgentContextPruningConfig = NonNullable<SchemaAgentDefaultsConfig["c
 
 export type AgentContextLimitsConfig = NonNullable<SchemaAgentDefaultsConfig["contextLimits"]>;
 
+export type AgentContextHandoffConfig = NonNullable<SchemaAgentDefaultsConfig["contextHandoff"]>;
+
 export type AgentDefaultsConfig = Omit<SchemaAgentDefaultsConfig, "sandbox"> & {
+  /** @deprecated Doctor input only; proactive checks are ordinary automation jobs. */
+  heartbeat?: LegacyHeartbeatConfig;
   sandbox?: AgentSandboxConfig;
 };
-export type AgentCompactionMode = NonNullable<AgentCompactionConfig["mode"]>;
-export type AgentCompactionIdentifierPolicy = NonNullable<
-  AgentCompactionConfig["identifierPolicy"]
->;
 export type AgentCompactionConfig = NonNullable<SchemaAgentDefaultsConfig["compaction"]>;
+
+export type LegacyHeartbeatConfig = {
+  agentId?: string;
+  every?: string;
+  activeHours?: {
+    start?: string;
+    end?: string;
+    timezone?: string;
+  };
+  model?: string;
+  session?: string;
+  target?: string;
+  directPolicy?: "allow" | "block";
+  to?: string;
+  accountId?: string;
+  prompt?: string;
+  timeoutSeconds?: number;
+  lightContext?: boolean;
+  isolatedSession?: boolean;
+};

@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   readOpenClawStateLease,
@@ -14,13 +13,9 @@ import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 export type RecoveryLease = NonNullable<ReturnType<typeof readOpenClawStateLease>>;
 
-/** Recovery inspects a private snapshot without borrowing the unverified owner's authority. */
 export async function inspectGatewayRecoveryLease(
   databasePath: string,
 ): Promise<RecoveryLease | null> {
-  if (isStatePostgres()) {
-    throw new Error("Gateway lock recovery requires a local SQLite state database.");
-  }
   if (!fs.existsSync(databasePath)) {
     return null;
   }
@@ -61,7 +56,6 @@ export function assertGatewayRecoveryLeaseNotLive(lease: RecoveryLease | null): 
   }
 }
 
-/** CLI-only repair: physical custody and the exact reviewed row guard this deletion. */
 export function removeGatewayRecoveryLease(
   databasePath: string,
   expected: RecoveryLease | null,

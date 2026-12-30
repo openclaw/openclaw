@@ -1,6 +1,6 @@
 import type {
   SessionCatalogHost,
-  SessionCatalogSession,
+  SessionCatalogProfileRelation,
   SessionsCatalogListResult,
 } from "../../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -13,9 +13,6 @@ export type CatalogSessionKey = {
   sourceHomeId?: string;
 };
 
-/** Fired on `document` when a catalog session is adopted into an OpenClaw
-    session, so the sidebar can bind the row to its session key immediately
-    instead of waiting for the next catalog poll. */
 export const CATALOG_SESSION_CONTINUED_EVENT = "openclaw-session-catalog-continued";
 
 export type CatalogSessionContinuedDetail = CatalogSessionKey & {
@@ -32,33 +29,36 @@ export function announceCatalogSessionContinued(detail: CatalogSessionContinuedD
 const CATALOG_SESSION_LOOKUP_PAGE_LIMIT = 100;
 const CATALOG_SESSION_LOOKUP_MAX_PAGES = 100;
 
-type CatalogSessionLookup = {
-  host: SessionCatalogHost | null;
-  session: SessionCatalogSession | null;
-};
-
-/** Resolves a catalog row's metadata (host + per-session capability flags).
-    A sidebar row can come from any loaded page, so this follows the host's
-    cursor until the thread is found; `null` means the caller went stale. */
 export async function lookupCatalogSession(params: {
   client: Pick<GatewayBrowserClient, "request">;
   key: CatalogSessionKey;
   agentId: string;
   isCurrent: () => boolean;
-}): Promise<CatalogSessionLookup | null> {
+  signal?: AbortSignal;
+  listMethod?: string;
+  profileRelation?: SessionCatalogProfileRelation;
+}) {
   const { agentId, client, key } = params;
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
   let host: SessionCatalogHost | null = null;
   for (let pageIndex = 0; pageIndex < CATALOG_SESSION_LOOKUP_MAX_PAGES; pageIndex += 1) {
-    const listed = await client.request<SessionsCatalogListResult>("sessions.catalog.list", {
-      agentId,
-      catalogId: key.catalogId,
-      hostIds: [key.hostId],
-      limitPerHost: CATALOG_SESSION_LOOKUP_PAGE_LIMIT,
-      ...(cursor ? { cursors: { [key.hostId]: cursor } } : {}),
-    });
-    if (!params.isCurrent()) {
+    if (params.signal?.aborted || !params.isCurrent()) {
+      return null;
+    }
+    const listed = await client.request<SessionsCatalogListResult>(
+      params.listMethod ?? "sessions.catalog.list",
+      {
+        agentId,
+        catalogId: key.catalogId,
+        hostIds: [key.hostId],
+        ...(params.profileRelation ? { profileRelation: params.profileRelation } : {}),
+        limitPerHost: CATALOG_SESSION_LOOKUP_PAGE_LIMIT,
+        ...(cursor ? { cursors: { [key.hostId]: cursor } } : {}),
+      },
+      { signal: params.signal },
+    );
+    if (params.signal?.aborted || !params.isCurrent()) {
       return null;
     }
     const catalog = listed.catalogs.find((candidate) => candidate.id === key.catalogId);
@@ -79,7 +79,6 @@ export async function lookupCatalogSession(params: {
 
 export function buildCatalogSessionKey(key: CatalogSessionKey, agentId?: string): string {
   const source = `catalog:${encodeURIComponent(key.catalogId)}:${encodeURIComponent(key.hostId)}:${encodeURIComponent(key.threadId)}`;
-  // Source rows are ownerless; routed panes carry the agent through retention and split focus.
   return agentId ? `agent:${normalizeAgentId(agentId)}:${source}` : source;
 }
 
@@ -106,7 +105,6 @@ export function catalogSessionKeyFromSearch(search: string): CatalogSessionKey |
 }
 
 export function parseCatalogSessionKey(value: string | null | undefined): CatalogSessionKey | null {
-  // Strip only the owner prefix: native source identifiers are case-sensitive.
   const source = value?.replace(/^agent:[^:]+:/u, "");
   if (!source?.startsWith("catalog:")) {
     return null;

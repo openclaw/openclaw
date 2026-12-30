@@ -7,22 +7,21 @@ import type {
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { hasOperatorReadAccess } from "../app/operator-access.ts";
+import { registerPluginManagementEnglish } from "../i18n/locales/en-plugin-management.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
+import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { createControlUiSettingsComponents } from "./control-ui-settings-components.solid.tsx";
 
-/**
- * Facts that end a mounted view. Connection state and the transport epoch reach the
- * view through update(), so a same-client reconnect keeps its presentation and drafts.
- */
+registerEnglishCatalog(registerPluginManagementEnglish);
+
 function viewLifetime(application: ApplicationContext, snapshot: ControlUiSettingsSnapshot) {
   const gateway = application.gateway.snapshot;
   return {
     client: gateway.client,
     key: JSON.stringify([
       gatewayPresentationScope(application.gateway).key,
-      // A transport drop retains hello; a connect rejection clears it.
       gateway.hello ? hasOperatorReadAccess(gateway.hello.auth ?? null) : null,
       snapshot.agentId,
       snapshot.engine.kind,
@@ -40,7 +39,7 @@ function sameLifetime(a: ReturnType<typeof viewLifetime>, b: ReturnType<typeof v
 export function ControlUiSettingsPresentation(props: {
   application: ApplicationContext;
   placement: ControlUiSettingsView["placement"];
-  readSnapshot: () => ControlUiSettingsSnapshot;
+  readSnapshot: () => ControlUiSettingsSnapshot | null;
   subscribe: (listener: () => void) => () => void;
   navigate: ControlUiSettingsContext["navigate"];
   refreshAgents: () => void;
@@ -69,13 +68,17 @@ export function ControlUiSettingsPresentation(props: {
   };
   const fail = (error: unknown) => {
     retire();
-    container?.append(formatUiError(error, "Settings presentation could not load."));
+    container?.append(formatUiError(error, t("pluginUi.settingsLoadFailed")));
   };
   const sync = () => {
     if (!active || !container) {
       return;
     }
     const snapshot = props.readSnapshot();
+    if (!snapshot) {
+      retire();
+      return;
+    }
     const identity = viewLifetime(props.application, snapshot);
     if (owner && sameLifetime(owner.identity, identity)) {
       try {
@@ -91,27 +94,30 @@ export function ControlUiSettingsPresentation(props: {
     owner = next;
     const current = () => {
       lifetime.throwIfAborted();
+      const currentSnapshot = props.readSnapshot();
       if (
+        !currentSnapshot ||
         !active ||
         owner !== next ||
-        !sameLifetime(identity, viewLifetime(props.application, props.readSnapshot()))
+        !sameLifetime(identity, viewLifetime(props.application, currentSnapshot))
       ) {
         throw new Error("This Settings presentation has ended.");
       }
+      return currentSnapshot;
     };
     void props.application.plugins
       .loadSettingsView(props.placement, next.abort.signal)
       .then((loaded) => {
         lifetime = loaded.signal;
-        current();
+        const loadedSnapshot = current();
         const context: ControlUiSettingsContext = {
-          props: props.readSnapshot(),
+          props: loadedSnapshot,
           signal: lifetime,
-          components: createControlUiSettingsComponents(lifetime),
+          components: createControlUiSettingsComponents(lifetime, loaded.settings),
           async request<T>(method: string, params?: unknown) {
-            current();
+            const requestSnapshot = current();
             const gateway = props.application.gateway.snapshot;
-            const epoch = props.readSnapshot().connectionEpoch;
+            const epoch = requestSnapshot.connectionEpoch;
             if (
               !gateway.client ||
               gateway.phase !== "connected" ||
@@ -120,9 +126,7 @@ export function ControlUiSettingsPresentation(props: {
               throw new Error("The Gateway is offline or operator access is unavailable.");
             }
             const result = await gateway.client.request<T>(method, params);
-            current();
-            // The view survives reconnects; replies from an earlier transport epoch do not.
-            if (props.readSnapshot().connectionEpoch !== epoch) {
+            if (current().connectionEpoch !== epoch) {
               throw new Error("The Gateway connection changed before this request completed.");
             }
             return result;
@@ -145,13 +149,11 @@ export function ControlUiSettingsPresentation(props: {
           },
         };
         const mounted = loaded.view.mount(container!, context);
-        // The runtime owns assets through abort; this owner disposes only the mounted view.
         next.dispose = () => mounted.dispose();
         if (lifetime.aborted || owner !== next) {
           next.dispose();
           return;
         }
-        // The loaded view's abort also owns retirement of its mounted presentation.
         listen(
           lifetime,
           "abort",
@@ -163,7 +165,7 @@ export function ControlUiSettingsPresentation(props: {
           { once: true },
         );
         next.update = mounted.update;
-        mounted.update(props.readSnapshot());
+        mounted.update(current());
       })
       .catch((error: unknown) => {
         if (owner === next && !next.abort.signal.aborted) {
@@ -171,7 +173,6 @@ export function ControlUiSettingsPresentation(props: {
         }
       });
   };
-  // Owner notifications retire authority synchronously and publish committed presentation facts.
   onSettled(() => {
     const stop = props.subscribe(sync);
     sync();

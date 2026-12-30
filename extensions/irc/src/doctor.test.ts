@@ -1,4 +1,3 @@
-// Irc tests cover doctor mutable allowlist warnings.
 import { describe, expect, it } from "vitest";
 import { ircPlugin } from "./channel.js";
 

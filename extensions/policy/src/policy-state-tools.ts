@@ -89,11 +89,7 @@ export function scanPolicyTools(raw: string): readonly PolicyToolEvidence[] {
   return tools;
 }
 
-function markdownSectionLines(raw: string): readonly {
-  readonly line: number;
-  readonly text: string;
-  readonly sectionDepth: number;
-}[] {
+function markdownSectionLines(raw: string) {
   const lines = raw.split(/\r?\n/);
   let sectionDepth: number | undefined;
   let foundSection = false;
@@ -148,10 +144,17 @@ function markdownSectionLines(raw: string): readonly {
 }
 
 function slugify(text: string): string {
+  return (
+    replaceSlugChars(text, /[^a-z0-9-]+/g) ||
+    replaceSlugChars(text.normalize("NFC"), /[^\p{L}\p{M}\p{N}-]+/gu)
+  );
+}
+
+function replaceSlugChars(text: string, unsafe: RegExp): string {
   return text
     .toLowerCase()
     .replace(/_/g, "-")
-    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(unsafe, "-")
     .replace(/-+/g, "-")
     .replace(/^-+|-+$/g, "");
 }

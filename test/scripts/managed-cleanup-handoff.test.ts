@@ -7,27 +7,14 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { createVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
-import { hasErrnoCode } from "../../src/infra/errno.js";
+import { killPidIfAlive } from "../../src/test-utils/process-tree.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
-import { isProcessAlive, waitForDead } from "../helpers/process-wait.js";
+import { isProcessAlive, waitForDead, waitForFixtureFile } from "../helpers/process-wait.js";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { runNodeScript } from "../helpers/run-node-script.js";
 
 const fixture = createFixtureLifetime();
 afterEach(() => fixture.cleanup());
-
-async function stopRecordedPid(pid: number, signal: AbortSignal) {
-  if (isProcessAlive(pid)) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch (error) {
-      if (!hasErrnoCode(error, "ESRCH")) {
-        throw error;
-      }
-    }
-  }
-  await waitForDead(pid, signal);
-}
 
 function readSpawnedPids(record: string): number[] {
   if (!fs.existsSync(record)) {
@@ -40,6 +27,13 @@ function readSpawnedPids(record: string): number[] {
     }
   }
   return pids;
+}
+
+function expectStopped(record: string, child?: ChildProcess) {
+  expect(readSpawnedPids(record).filter(isProcessAlive)).toEqual([]);
+  if (child) {
+    expect(isProcessAlive(child.pid!)).toBe(false);
+  }
 }
 
 function makeFixture(name: string) {
@@ -150,20 +144,32 @@ function waitFor(
 function cleanup(
   completion: Promise<unknown>,
   child?: ChildProcess,
-  record?: string,
+  records: string | string[] = [],
   handoff?: Socket,
 ) {
   return fixture.verifyCleanup(async () => {
     handoff?.resume();
     const signal = AbortSignal.timeout(5_000);
-    // Fence the PID-record producer before reading its final records.
+    const failures: unknown[] = [];
+    const stop = async (pid: number) => {
+      for (const work of [() => killPidIfAlive(pid), () => waitForDead(pid, signal)]) {
+        await Promise.resolve()
+          .then(work)
+          .catch((error: unknown) => failures.push(error));
+      }
+    };
     if (child?.pid) {
-      await stopRecordedPid(child.pid, signal);
+      await stop(child.pid);
     }
-    for (const pid of record ? readSpawnedPids(record) : []) {
-      await stopRecordedPid(pid, signal);
+    for (const record of typeof records === "string" ? [records] : records) {
+      for (const pid of readSpawnedPids(record)) {
+        await stop(pid);
+      }
     }
     await completion;
+    if (failures.length) {
+      throw new AggregateError(failures, "Fixture cleanup failed");
+    }
   });
 }
 
@@ -243,7 +249,6 @@ process.exitCode = statuses.find(code => code !== 0) ?? 0;
         });
         try {
           await owner.wait("claims-requested\n", completion, signal);
-          // The marker follows both admissions; synchronous onReady records prove neither spawned.
           expect(readSpawnedPids(spawnRecord)).toEqual([]);
           if (action === "cancel") {
             cancellation.abort();
@@ -272,8 +277,7 @@ process.exitCode = statuses.find(code => code !== 0) ?? 0;
               });
             }
           }
-          expect(readSpawnedPids(spawnRecord).filter(isProcessAlive)).toEqual([]);
-          expect(isProcessAlive(owner.child!.pid!)).toBe(false);
+          expectStopped(spawnRecord, owner.child);
         } finally {
           await cleanup(completion, owner.child, spawnRecord, owner.handoff);
         }
@@ -366,9 +370,8 @@ process.exitCode = statuses.find(code => code !== 0) ?? 0;
                 : 'settled [{"error":{"code":20,"reasonMatches":true}},{"error":{"code":"ABORT_ERR","reasonMatches":false}}]\n',
           );
           expect(readSpawnedPids(spawnRecord)).toHaveLength(releasing ? 1 : 0);
-          expect(readSpawnedPids(spawnRecord).filter(isProcessAlive)).toEqual([]);
+          expectStopped(spawnRecord);
           if (mode !== "concurrent") {
-            // Joined or never-started work must exit without an ACK keeping the socket alive.
             await waitFor(owner.exited, completion, "settled owner did not exit", signal);
             expect(isProcessAlive(owner.child!.pid!)).toBe(false);
           }
@@ -378,8 +381,7 @@ process.exitCode = statuses.find(code => code !== 0) ?? 0;
           expect(readSpawnedPids(spawnRecord)).toHaveLength(
             mode === "concurrent" ? 2 : releasing ? 1 : 0,
           );
-          expect(readSpawnedPids(spawnRecord).filter(isProcessAlive)).toEqual([]);
-          expect(isProcessAlive(owner.child!.pid!)).toBe(false);
+          expectStopped(spawnRecord, owner.child);
           resourceOwner.assertReleased();
         } finally {
           await cleanup(completion, owner.child, spawnRecord, owner.handoff);
@@ -387,61 +389,30 @@ process.exitCode = statuses.find(code => code !== 0) ?? 0;
       }),
   );
 
-  it.for(["idle", "owner-loss"] as const)(
-    "settles %s custody after the owner exits",
-    (mode, { signal }) =>
-      fixture.run(async () => {
-        const lost = mode === "owner-loss";
-        const { cwd, resourceOwner, childPath, spawnRecord, env } = makeFixture(mode);
-        fs.writeFileSync(
-          childPath,
-          lost
-            ? blockingOwner("ownership-accepted")
-            : `${recordedCommand(spawnRecord)}
-const status = await run();
-if (status !== 0) throw new Error("initial command failed: " + status);
-fs.writeSync(1, "between-commands-ready\\n");
-Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
-`,
-        );
-        const owner = observeOwner();
-        const completion = runNodeScript(childPath, env, undefined, {
-          cwd,
-          maxBuffer: 64 * 1024,
-          onReady: owner.onReady,
+  it("retains custody when an acknowledged owner is lost", ({ signal }) =>
+    fixture.run(async () => {
+      const { cwd, resourceOwner, childPath, env } = makeFixture("owner-loss");
+      fs.writeFileSync(childPath, blockingOwner("ownership-accepted"));
+      const owner = observeOwner();
+      const completion = runNodeScript(childPath, env, undefined, {
+        cwd,
+        maxBuffer: 64 * 1024,
+        onReady: owner.onReady,
+      });
+      try {
+        await owner.wait("ownership-accepted\n", completion, signal);
+        expect(owner.child!.kill("SIGKILL")).toBe(true);
+        const result = await withinTest(completion, signal);
+        expect(result, result.stderr).toMatchObject({
+          error: { code: "EPROCESSGROUP_CLEANUP_FAILED", processTreeState: "indeterminate" },
+          status: null,
         });
-        try {
-          await owner.wait(
-            lost ? "ownership-accepted\n" : "between-commands-ready\n",
-            completion,
-            signal,
-          );
-          if (!lost) {
-            expect(readSpawnedPids(spawnRecord)).toHaveLength(1);
-            expect(readSpawnedPids(spawnRecord).filter(isProcessAlive)).toEqual([]);
-          }
-          // SIGKILL closes the real pipe before an acknowledged owner can relinquish custody.
-          expect(owner.child!.kill(lost ? "SIGKILL" : "SIGTERM")).toBe(true);
-          const result = await withinTest(completion, signal);
-          if (lost) {
-            expect(result, result.stderr).toMatchObject({
-              error: { code: "EPROCESSGROUP_CLEANUP_FAILED", processTreeState: "indeterminate" },
-              status: null,
-            });
-            expect(() => resourceOwner.assertReleased()).toThrow(
-              "Unreleased Vitest resource claim",
-            );
-          } else {
-            expect(result, result.stderr).toMatchObject({ error: undefined, status: 143 });
-            expect(readSpawnedPids(spawnRecord).filter(isProcessAlive)).toEqual([]);
-            resourceOwner.assertReleased();
-          }
-          expect(isProcessAlive(owner.child!.pid!)).toBe(false);
-        } finally {
-          await cleanup(completion, owner.child, lost ? undefined : spawnRecord);
-        }
-      }),
-  );
+        expect(() => resourceOwner.assertReleased()).toThrow("Unreleased Vitest resource claim");
+        expect(isProcessAlive(owner.child!.pid!)).toBe(false);
+      } finally {
+        await cleanup(completion, owner.child);
+      }
+    }));
 
   it("reclaims acknowledged custody before starting a later command", ({ signal }) =>
     fixture.run(async () => {
@@ -471,8 +442,7 @@ process.exitCode = await second;
         owner.handoff!.resume();
         expect(await withinTest(completion, signal), owner.stderr).toEqual({ status: 0 });
         expect(readSpawnedPids(spawnRecord)).toHaveLength(2);
-        expect(readSpawnedPids(spawnRecord).filter(isProcessAlive)).toEqual([]);
-        expect(isProcessAlive(owner.child!.pid!)).toBe(false);
+        expectStopped(spawnRecord, owner.child);
         resourceOwner.assertReleased();
       } finally {
         await cleanup(completion, owner.child, spawnRecord, owner.handoff);
@@ -512,7 +482,6 @@ process.exitCode = report.error ? 1 : report.status;
 `,
       );
       const owner = observeOwner();
-      // No outer managed finalizer can rescue the CLI's retained handles.
       const supervisor = spawn(process.execPath, [supervisorPath], {
         cwd,
         env,
@@ -530,7 +499,6 @@ process.exitCode = report.error ? 1 : report.status;
         expect(JSON.parse(fs.readFileSync(reportPath, "utf8"))).toMatchObject({
           error: { code: "EPROCESSGROUP_CLEANUP_FAILED", processTreeState: "indeterminate" },
         });
-        // Failed handoff cannot authorize killing the owner or certifying its work as dead.
         expect(isProcessAlive(ownerPid!)).toBe(true);
         expect(() => resourceOwner.assertReleased()).toThrow("Unreleased Vitest resource claim");
       } finally {
@@ -538,3 +506,77 @@ process.exitCode = report.error ? 1 : report.status;
       }
     }));
 });
+
+it.skipIf(process.platform === "win32")(
+  "joins an implementation-owned shim and synchronous preparation on outer SIGINT",
+  ({ signal }) =>
+    fixture.run(async () => {
+      const cwd = fixture.createTempDir("managed-preparation-cancellation-");
+      const file = (role: string, extension = "mjs") => path.join(cwd, `${role}.${extension}`);
+      const reportPath = file("result", "json");
+      const pidPaths = ["shim", "implementation", "preparation"].map((role) => file(role, "pid"));
+      const programs = {
+        preparation: "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n",
+        implementation: `import { spawnSync } from "node:child_process";
+spawnSync(process.execPath, [${JSON.stringify(file("preparation"))}], { stdio: "inherit" });
+`,
+        shim: `import { runNodeCliShim } from ${JSON.stringify(pathToFileURL(path.resolve("scripts/lib/tsx-cli-shim.mjs")).href)};
+await runNodeCliShim(import.meta.url, {
+  implementation: "./implementation.mjs",
+  terminationOwner: "implementation",
+});
+`,
+        supervisor: `import { runManagedCommand } from ${JSON.stringify(pathToFileURL(path.resolve("scripts/lib/managed-child-process.mts")).href)};
+let report;
+try {
+  report = { status: await runManagedCommand({
+    bin: process.execPath,
+    args: [${JSON.stringify(file("shim"))}],
+    stdio: "inherit",
+    // The enclosing fixture independently joins exact PIDs even on baseline failure.
+    env: { ...process.env, TMPDIR: ${JSON.stringify(process.cwd())}, TMP: ${JSON.stringify(process.cwd())}, TEMP: ${JSON.stringify(process.cwd())} },
+  }) };
+} catch (error) {
+  report = { error: { code: error.code, message: error.message, processTreeState: error.processTreeState } };
+}
+fs.writeFileSync(${JSON.stringify(reportPath)}, JSON.stringify(report));
+process.exitCode = report.status ?? 1;
+`,
+      };
+      for (const [role, body] of Object.entries(programs)) {
+        const handlers = ["implementation", "preparation"].includes(role)
+          ? 'for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {});\n'
+          : "";
+        const pidRecord =
+          role === "supervisor"
+            ? ""
+            : `fs.writeFileSync(${JSON.stringify(file(role, "pid"))}, String(process.pid));\n`;
+        fs.writeFileSync(file(role), `import fs from "node:fs";\n${handlers}${pidRecord}${body}`);
+      }
+
+      let supervisor: ChildProcess | undefined;
+      const completion = fixture.track(
+        runNodeScript(file("supervisor"), process.env, undefined, {
+          cwd,
+          maxBuffer: 64 * 1024,
+          onReady(child) {
+            supervisor = child;
+          },
+        }),
+      );
+      const readOwnedPids = () => pidPaths.flatMap(readSpawnedPids);
+      try {
+        await withinTest(waitForFixtureFile(file("preparation", "pid"), completion), signal);
+        expect(readOwnedPids()).toHaveLength(3);
+        expect(supervisor?.kill("SIGINT")).toBe(true);
+        const result = await withinTest(completion, signal);
+        const report = fs.readFileSync(reportPath, "utf8");
+        expect(result.error, `${result.stderr}\n${report}`).toBeUndefined();
+        expect.soft(JSON.parse(report)).toEqual({ status: 130 });
+        expect.soft(result.status, result.stderr).toBe(130);
+        expect.soft(readOwnedPids().filter(isProcessAlive)).toEqual([]);
+      } finally {
+        await cleanup(completion, supervisor, pidPaths);
+      }
+    }),
+);

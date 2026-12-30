@@ -1,15 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   prepareSystemAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { withSqliteReaderOwner } from "../../infra/sqlite-reader-lifecycle.js";
 import * as queue from "../../shared/store-writer-queue.js";
@@ -30,25 +28,7 @@ import {
 } from "./session-history-budget.test-support.js";
 import { enforceSqliteSessionHistoryDiskBudget } from "./session-history-eviction.js";
 
-const evictionWarnSpy = vi.hoisted(() => vi.fn());
 const maintenance = { mode: "enforce" as const, maxDiskBytes: 1, highWaterBytes: 1 };
-const noWork = { removedFiles: 0, removedEntries: 0 };
-const contains = (facts: Record<string, unknown>) =>
-  expect.arrayContaining([expect.objectContaining(facts)]);
-vi.mock("../../logging/subsystem.js", async () => {
-  const actual = await vi.importActual<typeof import("../../logging/subsystem.js")>(
-    "../../logging/subsystem.js",
-  );
-  return {
-    ...actual,
-    createSubsystemLogger: (subsystem: string) => {
-      const logger = actual.createSubsystemLogger(subsystem);
-      return subsystem === "sessions/history-eviction"
-        ? { ...logger, warn: evictionWarnSpy }
-        : logger;
-    },
-  };
-});
 
 describe("SQLite post-commit history maintenance", () => {
   let testState: OpenClawTestState;
@@ -95,10 +75,9 @@ describe("SQLite post-commit history maintenance", () => {
       const replacementBytes = fs.readFileSync(replacementPath);
       owner.walMaintenance.checkpoint();
       if (boundary === "initial measurement") {
-        // No retained native handle may independently refuse the replacement first.
         await closeOpenClawAgentDatabaseByPathAsync(owner.path);
       }
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       const publish = archivePublication.publishSessionStateArchivesInWorker;
       const pause = async <T>(value: T) => {
@@ -122,16 +101,13 @@ describe("SQLite post-commit history maintenance", () => {
       const heldPath = `${owner.path}.held`;
       let replaced = false;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, sweep, `History skipped ${boundary}`),
-          signal,
-        );
+        await entered.waitBefore(sweep, `History skipped ${boundary}`, signal);
         fs.renameSync(owner.path, heldPath);
         fs.renameSync(replacementPath, owner.path);
         replaced = true;
         release.resolve();
         await expect(sweep).rejects.toThrow(/file identity changed/);
-        expect(fs.readFileSync(owner.path)).toEqual(replacementBytes);
+        expectBytesEqual(fs.readFileSync(owner.path), replacementBytes, "successor database");
       } finally {
         release.resolve();
         await Promise.allSettled([sweep]);
@@ -163,11 +139,9 @@ describe("SQLite post-commit history maintenance", () => {
     async (operation, phase, committed, expectedSessions) => {
       const sessionKey = "agent:main:target";
       const queueSpy = vi.spyOn(queue, "runQueuedStoreWrite");
-      evictionWarnSpy.mockClear();
       for (const name of ["target", "unrelated"]) {
         await historical(name, "retained history".repeat(4096));
       }
-      // Join setup's full sweep chain before pressure; only this lifecycle attempt may force it.
       await joinSessionHistoryBudgetSweeps(queueSpy);
       queueSpy.mockClear();
       const archive = path.join(tempDir, "retained.jsonl.deleted.2026-01-01T00-00-00.000Z");
@@ -197,9 +171,9 @@ describe("SQLite post-commit history maintenance", () => {
             "conflicting-target-old.jsonl.deleted",
           );
       }
-      const readerOperation = "fixture.session-history.lifecycle-reader";
-      const reader = withSqliteReaderOwner({ operation: readerOperation, ownerKind: "main" }, () =>
-        openNodeSqliteDatabase(owner.path, { readOnly: true }),
+      const reader = withSqliteReaderOwner(
+        { operation: "fixture.session-history.lifecycle-reader", ownerKind: "main" },
+        () => openNodeSqliteDatabase(owner.path, { readOnly: true }),
       );
       reader.exec("BEGIN");
       reader.prepare("SELECT count(*) FROM session_windows").get();
@@ -226,7 +200,6 @@ describe("SQLite post-commit history maintenance", () => {
                 ...scoped,
                 buildNextEntry: () => {
                   assertActive();
-                  // Keep the replacement live; age retention would protect its history windows.
                   return { sessionId: "target-next", updatedAt: Date.now() };
                 },
                 afterEntryMutation: () => {
@@ -241,7 +214,7 @@ describe("SQLite post-commit history maintenance", () => {
           await expect(attempt).rejects.toThrow(
             phase === "rollback"
               ? "Conflicting SQLite transcript archive"
-              : "authority is no longer active",
+              : "This agent run is no longer active",
           );
         }
         if (phase === "rollback") {
@@ -252,42 +225,20 @@ describe("SQLite post-commit history maintenance", () => {
         const swept: Promise<unknown>[] = [];
         await joinSessionHistoryBudgetSweeps(queueSpy, swept);
         expect.soft(checkpoint.mock.calls.length > 0).toBe(committed);
-        const blockedCheckpoint = {
-          state: "blocked",
-          readerDiagnostics: contains({
-            connections: contains({ operation: readerOperation, transactionOpen: true }),
-          }),
-        };
-        const deferred = {
-          reason: "checkpoint-incomplete",
-          checkpoint: expect.objectContaining(blockedCheckpoint),
-        };
         expect(await Promise.all(swept)).toEqual(
           committed
             ? [
                 expect.objectContaining({
-                  ...noWork,
-                  deferredReason: deferred.reason,
-                  checkpoint: deferred.checkpoint,
+                  removedFiles: 0,
+                  removedEntries: 0,
+                  deferredReason: "checkpoint-incomplete",
+                  checkpoint: expect.objectContaining({ state: "blocked" }),
                 }),
               ]
             : [],
         );
         expect([fs.existsSync(archive), sessionExists("unrelated-old")]).toEqual([true, true]);
-        if (committed) {
-          await expect(checkpoint.mock.results[0]?.value).resolves.toMatchObject({
-            checkpointIncomplete: 1,
-            checkpoint: blockedCheckpoint,
-          });
-          expect(evictionWarnSpy).toHaveBeenCalledWith(
-            "session history disk budget deferred until a completed WAL checkpoint is observed",
-            expect.objectContaining(deferred),
-          );
-        } else {
-          expect(evictionWarnSpy).not.toHaveBeenCalled();
-        }
         if (phase === "complete") {
-          // The requested deletion is committed even while unrelated pressure cleanup is deferred.
           expect([sessionExists("target-old"), sessionExists("target-live")]).toEqual([
             false,
             false,

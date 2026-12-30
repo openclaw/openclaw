@@ -1,33 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
-import type { ModelDefinitionConfig } from "../config/types.models.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   collectConfiguredCatalogModels,
   resolveConfiguredModelEntries,
 } from "./configured-model-entries.js";
-
-function model(id: string, overrides: Partial<ModelDefinitionConfig> = {}): ModelDefinitionConfig {
-  return {
-    id,
-    name: id,
-    reasoning: false,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 32768,
-    maxTokens: 1024,
-    ...overrides,
-  };
-}
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 
 type ResolveOptions = Omit<Parameters<typeof resolveConfiguredModelEntries>[0], "cfg">;
-function resolveDefaults(
-  defaults: AgentDefaultsConfig,
-  options: ResolveOptions = {},
-  providers: NonNullable<OpenClawConfig["models"]>["providers"] = {},
-) {
+function resolveDefaults(defaults: AgentDefaultsConfig, options: ResolveOptions = {}) {
   return resolveConfiguredModelEntries({
-    cfg: { agents: { defaults }, models: { providers } },
+    cfg: { agents: { defaults } },
     allowPluginNormalization: false,
     ...options,
   });
@@ -57,7 +39,7 @@ describe("resolveConfiguredModelEntries", () => {
           ollama: {
             baseUrl: "http://127.0.0.1:11434",
             api: "ollama",
-            models: [model("qwen3:8bb", { baseUrl: "http://other-server:11434" })],
+            models: [modelDefinition("qwen3:8bb", { baseUrl: "http://other-server:11434" })],
           },
         },
       },
@@ -102,24 +84,6 @@ describe("resolveConfiguredModelEntries", () => {
     ]);
   });
 
-  it("normalizes retired nested Gemini ids in configured provider rows", () => {
-    const key = "kilocode/google/gemini-3-pro-preview";
-    const { entries } = resolveDefaults(
-      { model: { primary: key }, models: { [key]: { alias: "Kilo Gemini" } } },
-      {},
-      {
-        kilocode: {
-          api: "openai-completions",
-          baseUrl: "https://kilocode.test/v1",
-          models: [model("google/gemini-3-pro-preview")],
-        },
-      },
-    );
-
-    expect(metadata(entries)).toEqual([
-      ["kilocode/google/gemini-3.1-pro-preview", ["Kilo Gemini"], configuredTags],
-    ]);
-  });
   it.each([
     ["openai/gpt-5.5", "Primary", { "openai/*": {} }, {}, "openai/gpt-5.5"],
     ["legacy/model", "Work", {}, canonical, "current/model"],
@@ -128,4 +92,41 @@ describe("resolveConfiguredModelEntries", () => {
     const { entries } = resolveDefaults(defaults, options);
     expect(metadata(entries)).toEqual([[key, [alias], configuredTags]]);
   });
+});
+
+it("retains both catalog endpoints and picker settings for nested model IDs", () => {
+  const cfg = {
+    models: {
+      providers: {
+        lab: {
+          baseUrl: "http://localhost:11434",
+          models: [
+            modelDefinition("vision"),
+            modelDefinition("lab/vision", { baseUrl: "http://localhost:11435" }),
+          ],
+        },
+      },
+    },
+    agents: {
+      defaults: {
+        model: "literal",
+        models: {
+          "lab/vision": { alias: "plain" },
+          "lab/lab/vision": { alias: "literal", pickerRuntimes: ["openclaw"] },
+        },
+      },
+    },
+  };
+  expect(collectConfiguredCatalogModels(cfg).filter((row) => row.provider === "lab")).toEqual([
+    { provider: "lab", modelId: "vision", baseUrl: "http://localhost:11434" },
+    { provider: "lab", modelId: "lab/vision", baseUrl: "http://localhost:11435" },
+  ]);
+  const { byKey } = resolveConfiguredModelEntries({ cfg, allowPluginNormalization: false });
+  expect(byKey.get("lab/lab/vision")).toMatchObject({
+    aliases: ["literal"],
+    pickerRuntimes: ["openclaw"],
+    tags: configuredTags,
+  });
+  expect(byKey.get("lab/vision")?.aliases).toEqual(["plain"]);
+  expect(byKey.get("lab/vision")?.pickerRuntimes).toBeUndefined();
 });

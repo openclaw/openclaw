@@ -1,3 +1,6 @@
+import { isOwnedTranscriptPayload } from "../config/sessions/transcript-json.js";
+import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
+import { projectModelContextMessages } from "../shared/model-context-message.js";
 import type { PluginHookName } from "./types.js";
 
 export class HookIsolationError extends Error {}
@@ -10,7 +13,6 @@ function containsSharedMemory(value: unknown, seen: Set<object>, sourceData = fa
     return false;
   }
   if (ArrayBuffer.isView(value)) {
-    // Native clones read backing slots, not custom view properties or accessors.
     const prototype =
       value instanceof DataView ? DataView.prototype : Object.getPrototypeOf(Uint8Array.prototype);
     return (
@@ -18,7 +20,7 @@ function containsSharedMemory(value: unknown, seen: Set<object>, sourceData = fa
       Reflect.get(prototype, "buffer", value) instanceof SharedArrayBuffer
     );
   }
-  if (value instanceof ArrayBuffer) {
+  if (value instanceof ArrayBuffer || isOwnedTranscriptPayload(value)) {
     return false;
   }
   const webAssemblyMemory = (
@@ -29,11 +31,10 @@ function containsSharedMemory(value: unknown, seen: Set<object>, sourceData = fa
   if (
     webAssemblyMemory &&
     value instanceof webAssemblyMemory &&
-    typeof SharedArrayBuffer !== "undefined"
+    typeof SharedArrayBuffer !== "undefined" &&
+    Reflect.get(webAssemblyMemory.prototype, "buffer", value) instanceof SharedArrayBuffer
   ) {
-    if (Reflect.get(webAssemblyMemory.prototype, "buffer", value) instanceof SharedArrayBuffer) {
-      return true;
-    }
+    return true;
   }
   if (seen.has(value)) {
     return false;
@@ -60,10 +61,16 @@ function containsSharedMemory(value: unknown, seen: Set<object>, sourceData = fa
     }
     return false;
   }
+  if (!sourceData && (Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype)) {
+    for (const key of Reflect.ownKeys(value)) {
+      if (containsSharedMemory(Reflect.get(value, key), seen)) {
+        return true;
+      }
+    }
+    return false;
+  }
   if (sourceData && !(value instanceof Error) && !Array.isArray(value)) {
     const prototype = Object.getPrototypeOf(value);
-    // Non-plain values retain their native clone semantics. Inspect their
-    // actual snapshots below rather than their ignored custom properties.
     if (prototype !== Object.prototype && prototype !== null) {
       return false;
     }
@@ -89,18 +96,116 @@ function containsSharedMemory(value: unknown, seen: Set<object>, sourceData = fa
 
 export function cloneHookIsolationValue<T>(hookName: PluginHookName, value: T): T {
   try {
-    // The pinned Bun clone omits Error.cause. Validate source data edges too;
-    // accessors are evaluated only once, by the native clone below.
-    if (containsSharedMemory(value, new Set<object>(), true)) {
+    if (process.versions.bun && containsSharedMemory(value, new Set<object>(), true)) {
       throw new TypeError("shared memory cannot be isolated");
     }
     const cloned = structuredClone(value);
-    // Inspect exactly what crosses the boundary, including values produced by getters.
     if (containsSharedMemory(cloned, new Set<object>())) {
       throw new TypeError("shared memory cannot be isolated");
     }
     return cloned;
   } catch (cause) {
+    throw new HookIsolationError(`[hooks] ${hookName} mutable input isolation failed`, { cause });
+  }
+}
+
+export function clonePromptHookEvent<T extends { messages: unknown[] }>(
+  hookName: PluginHookName,
+  event: T,
+): T {
+  try {
+    const unowned: unknown[] = [];
+    const positions: Array<{ target: object; key: string }> = [];
+    const freshMetadata = new Set<object>();
+    const isolate = (target: object, key: string, value: unknown, owned = false) => {
+      const kind = typeof value;
+      if (
+        value === null ||
+        (kind !== "object" && kind !== "function" && kind !== "symbol") ||
+        owned
+      ) {
+        return;
+      }
+      if (typeof value === "object" && freshMetadata.has(value)) {
+        isolateProperties(value);
+        return;
+      }
+      unowned.push(value);
+      positions.push({ target, key });
+    };
+    const isolateProperties = (target: object, skipKey?: string) => {
+      for (const key of Reflect.ownKeys(target)) {
+        if (typeof key === "symbol") {
+          Reflect.deleteProperty(target, key);
+        } else if (key !== skipKey) {
+          isolate(target, key, Reflect.get(target, key));
+        }
+      }
+    };
+    const messages = projectModelContextMessages(event.messages, (metadata) => {
+      freshMetadata.add(metadata);
+    });
+    for (let index = 0; index < messages.length; index++) {
+      const message = messages[index];
+      if (message && typeof message === "object") {
+        const prototype = Object.getPrototypeOf(message);
+        if (prototype === Object.prototype || prototype === null) {
+          const original = event.messages[index];
+          const ownedMessage =
+            original && typeof original === "object" && isOwnedTranscriptPayload(original)
+              ? original
+              : undefined;
+          const envelope: Record<string, unknown> = {};
+          for (const key of Object.getOwnPropertyNames(message)) {
+            if (!Object.prototype.propertyIsEnumerable.call(message, key)) {
+              continue;
+            }
+            const value: unknown = Reflect.get(message, key);
+            if (key === "__proto__") {
+              Object.defineProperty(envelope, key, {
+                value,
+                enumerable: true,
+                configurable: true,
+                writable: true,
+              });
+            } else {
+              envelope[key] = value;
+            }
+            isolate(
+              envelope,
+              key,
+              value,
+              value !== null &&
+                typeof value === "object" &&
+                ((ownedMessage !== undefined && Reflect.get(ownedMessage, key) === value) ||
+                  isOwnedTranscriptPayload(value) ||
+                  isDeeplyFrozenPlainData(value)),
+            );
+          }
+          messages[index] = envelope;
+          continue;
+        }
+      }
+      isolate(messages, String(index), message);
+    }
+    const snapshot = { ...event, messages };
+    isolateProperties(snapshot, "messages");
+    if (unowned.length) {
+      const cloned = cloneHookIsolationValue(hookName, unowned);
+      for (const [index, { target, key }] of positions.entries()) {
+        Object.defineProperty(target, key, {
+          value: cloned[index],
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+    return snapshot;
+  } catch (cause) {
+    if (cause instanceof HookIsolationError) {
+      throw cause;
+    }
     throw new HookIsolationError(`[hooks] ${hookName} mutable input isolation failed`, { cause });
   }
 }

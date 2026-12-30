@@ -1,4 +1,7 @@
-import { expect, it } from "vitest";
+import { Buffer } from "node:buffer";
+import crypto from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
+import { expect, it, vi } from "vitest";
 import {
   createChildDiagnosticTraceContext as child,
   createDiagnosticTraceContext as create,
@@ -29,16 +32,12 @@ it("rejects malformed traceparent values", () => {
 });
 
 it("rejects oversized traceparent values before parsing", () => {
-  expect(parse(`00-${TRACE_ID}-${SPAN_ID}-01-${"a".repeat(128)}`)).toBeUndefined();
+  expect(parse(`01-${TRACE_ID}-${SPAN_ID}-01-${"a".repeat(128)}`)).toBeUndefined();
 });
 
 it("creates a normalized context from explicit fields or traceparent", () => {
   expect(
-    create({
-      traceId: TRACE_ID.toUpperCase(),
-      spanId: SPAN_ID.toUpperCase(),
-      traceFlags: "00",
-    }),
+    create({ traceId: TRACE_ID.toUpperCase(), spanId: SPAN_ID.toUpperCase(), traceFlags: "00" }),
   ).toEqual({ ...ROOT, traceFlags: "00" });
   expect(create({ traceparent: `00-${TRACE_ID}-${SPAN_ID}-01` })).toEqual(ROOT);
 });
@@ -51,6 +50,29 @@ it("generates valid non-zero ids for fallback contexts", () => {
   expect(format(context)).toBe(`00-${context.traceId}-${context.spanId}-01`);
 });
 
+it.each(["trace", "span"])("redraws a zero %s ID and keeps the other root ID", (zero) => {
+  const trace = Buffer.from(TRACE_ID, "hex");
+  const span = Buffer.from(SPAN_ID, "hex");
+  const entropy = Buffer.concat([
+    zero === "trace" ? Buffer.alloc(trace.length) : trace,
+    zero === "span" ? Buffer.alloc(span.length) : span,
+    zero === "trace" ? trace : span,
+  ]);
+  let offset = 0;
+  const draw = vi.spyOn(crypto, "randomBytes").mockImplementation((size) => {
+    const bytes = entropy.subarray(offset, offset + size);
+    offset += size;
+    return bytes;
+  });
+  try {
+    syncBuiltinESMExports();
+    expect(create()).toEqual(ROOT);
+  } finally {
+    draw.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
+
 it("freezes a defensive trace context copy", () => {
   const context = create(ROOT);
   const frozen = freeze(context);
@@ -61,7 +83,7 @@ it("freezes a defensive trace context copy", () => {
 });
 
 it("carries active trace context across async work and restores outer scopes", async () => {
-  const outer = create({ traceId: TRACE_ID, spanId: SPAN_ID });
+  const outer = create(ROOT);
   const inner = child(outer, { spanId: CHILD_SPAN_ID });
 
   await withTrace(outer, async () => {
@@ -88,7 +110,7 @@ it("creates child trace contexts from the active request scope", () => {
 
   withTrace(requestTrace, () => {
     expect(fromScope({ spanId: CHILD_SPAN_ID })).toEqual({
-      traceId: TRACE_ID,
+      ...ROOT,
       spanId: CHILD_SPAN_ID,
       parentSpanId: SPAN_ID,
       traceFlags: "00",

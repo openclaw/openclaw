@@ -1,17 +1,24 @@
-// Executed only inside the admitted container, before any Vitest/build imports.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import { runManagedCommand } from "./managed-child-process.mts";
+import { requirePinnedBun } from "./pinned-bun.mts";
 import { resolveIsolatedVitestBuild } from "./vitest-isolated-build.mts";
 import { prepareIsolatedVitestScratch } from "./vitest-isolated-source.mts";
 
-const [nodeVersion, pnpmVersion, ...argv] = process.argv.slice(2);
+const [nodeVersion, pnpmVersion, runtime, ...argv] = process.argv.slice(2);
+if (runtime !== "node" && runtime !== "bun") {
+  throw new Error("Isolated test runtime must be node or bun.");
+}
+if (runtime === "bun") {
+  requirePinnedBun(process.env, { preparedOnly: true });
+  console.error(
+    "[vitest:isolated] Bun pinned SHA-256 and revision verified; selected test runtime=bun",
+  );
+}
 if (process.version !== nodeVersion) {
   throw new Error("Isolated Node does not match the prepared host runtime.");
 }
-// Worktree allocation needs disk-backed capacity, not the bounded /tmp tmpfs.
-// Snapshot removal owns this scratch after every container descendant has joined.
 prepareIsolatedVitestScratch("/workspace");
 fs.mkdirSync("/tmp/home", { recursive: true });
 const pnpm = spawnSync("/opt/openclaw-vitest/pnpm", ["--version"], {
@@ -25,8 +32,6 @@ const require = createRequire("/workspace/package.json");
 require.resolve("vitest/node");
 require.resolve("tsx/esm");
 const { chromium } = await import("playwright");
-// Prove both the installed Playwright revision and its shared-library/runtime
-// compatibility, offline, with the same non-root/capability restrictions.
 const browser = await chromium.launch({ headless: true, timeout: 30_000 });
 await browser.close();
 console.error(
@@ -35,8 +40,6 @@ console.error(
 let exitCode = 0;
 const build = resolveIsolatedVitestBuild(argv, process.env);
 if (build) {
-  // The admitted snapshot has no serving Gateway or generated artifacts. Build
-  // its selected prerequisites before ordinary readers apply host admission.
   console.error(`[vitest:isolated] preparing ${build.profile} artifacts`);
   exitCode = await runManagedCommand({
     bin: process.execPath,

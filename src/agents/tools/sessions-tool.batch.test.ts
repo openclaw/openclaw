@@ -14,6 +14,7 @@ import type {
   GatewayRequestContext,
   RespondFn,
 } from "../../gateway/server-methods/types.js";
+import { gatewayConnect } from "../../gateway/server/client-fixtures.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { createSessionsTool } from "./sessions-tool.js";
@@ -21,10 +22,8 @@ import { createSessionsTool } from "./sessions-tool.js";
 const currentKey = "agent:main:main";
 const targetKeys = ["agent:main:dashboard:first", "agent:main:dashboard:second"];
 const session = (sessionKey: string) => loadSessionEntry({ agentId: "main", sessionKey });
-const values = (
-  field: "category" | "archivedAt" | "pinnedAt",
-  keys = [...targetKeys, currentKey],
-) => keys.map((key) => session(key)?.[field]);
+const values = (field: "category" | "archivedAt", keys = [...targetKeys, currentKey]) =>
+  keys.map((key) => session(key)?.[field]);
 function createTool(
   callGateway: AgentToolGatewayRequestCaller,
   config: OpenClawConfig = {},
@@ -46,13 +45,10 @@ afterEach(() => flushPendingSessionsChangedEvents());
 
 function createStoredSessionTool(config: OpenClawConfig = {}) {
   const client: GatewayClient = {
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      client: { id: "gateway-client", version: "test", platform: "test", mode: "backend" },
-      role: "operator",
-      scopes: ["operator.read", "operator.write"],
-    },
+    connect: gatewayConnect(["operator.read", "operator.write"], {
+      id: "gateway-client",
+      mode: "backend",
+    }),
   };
   const context = {
     getRuntimeConfig: () => config,
@@ -148,13 +144,10 @@ describe("sessions tool batch patch", () => {
       async (tool) => {
         const result = await tool.patch({
           targets: [{ sessionKey: targetKeys[0] }, { sessionKey: "current" }],
-          pinned: true,
+          group: "Visible",
         });
         expect(result.details).toMatchObject({ status: "partial", succeeded: [1], failed: [0] });
-        expect(values("pinnedAt", [currentKey, targetKeys[0]!])).toEqual([
-          expect.any(Number),
-          undefined,
-        ]);
+        expect(values("category", [currentKey, targetKeys[0]!])).toEqual(["Visible", undefined]);
       },
       { tools: { sessions: { visibility: "self" } } },
     ));

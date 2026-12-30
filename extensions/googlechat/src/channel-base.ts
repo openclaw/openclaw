@@ -21,20 +21,6 @@ import { googlechatSetupWizard } from "./setup-surface.js";
 
 export const GOOGLECHAT_CHANNEL_ID = "googlechat" as const;
 
-const googlechatMeta = {
-  id: GOOGLECHAT_CHANNEL_ID,
-  label: "Google Chat",
-  selectionLabel: "Google Chat (Chat API)",
-  docsPath: "/channels/googlechat",
-  docsLabel: "googlechat",
-  blurb: "Google Workspace Chat app with HTTP webhook.",
-  aliases: ["gchat", "google-chat"],
-  order: 55,
-  detailLabel: "Google Chat",
-  systemImage: "message.badge",
-  markdownCapable: true,
-};
-
 export const formatGoogleChatAllowFromEntry = (entry: string) =>
   normalizeLowercaseStringOrEmpty(
     entry
@@ -74,14 +60,24 @@ const googleChatConfigAdapter = createScopedChannelConfigAdapter<
 
 export const googlechatSetupPlugin: ChannelPlugin<ResolvedGoogleChatAccount> = {
   id: GOOGLECHAT_CHANNEL_ID,
-  meta: { ...googlechatMeta },
+  meta: {
+    id: GOOGLECHAT_CHANNEL_ID,
+    label: "Google Chat",
+    selectionLabel: "Google Chat (Chat API)",
+    docsPath: "/channels/googlechat",
+    docsLabel: "googlechat",
+    blurb: "Google Workspace Chat app with HTTP webhook.",
+    aliases: ["gchat", "google-chat"],
+    order: 55,
+    detailLabel: "Google Chat",
+    systemImage: "message.badge",
+    markdownCapable: true,
+  },
   setupContract: googlechatSetupContract,
   setupWizard: googlechatSetupWizard,
   capabilities: {
     chatTypes: ["direct", "group", "thread"],
     threads: true,
-    // Inbound attachment download remains supported even though service-account
-    // authentication cannot use Google Chat's user-auth-only upload endpoint.
     media: true,
     nativeCommands: false,
     blockStreaming: true,

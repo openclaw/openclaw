@@ -78,7 +78,6 @@ const workerParticipant = new AsyncLocalStorage<
   (sessionKey: string, entry: SessionEntry) => void
 >();
 
-/** The executing owner supplies the typed precommit participant at the existing deletion edge. */
 export function withSqliteSessionDeletionWorkerParticipant<T>(
   commit: (sessionKey: string, entry: SessionEntry) => void,
   run: () => T,
@@ -90,7 +89,6 @@ const transactionMutations = new AsyncLocalStorage<{
   initializations: Set<SessionInitialization>;
 }>();
 
-/** Includes worker-owned participants and host-only post-commit finalizers. */
 export function hasPreparedNativeSessionDeletion(): boolean {
   const prepared = deletions.getStore();
   return (
@@ -101,7 +99,6 @@ export function hasPreparedNativeSessionDeletion(): boolean {
   );
 }
 
-/** Capture native participants and host-only finalizers for the same worker commit. */
 export function captureNativeSessionWorkerDeletion(entries: readonly DeletionEntry[]) {
   const captured = entries.map(({ sessionKey, entry }) => ({
     sessionKey,
@@ -143,7 +140,20 @@ export function captureNativeSessionWorkerDeletion(entries: readonly DeletionEnt
   };
 }
 
-/** Prepare owner leases before entering a physical writer or changing any transcript state. */
+export async function withSqliteSessionContextReset<T>(
+  scope: Parameters<typeof withSqliteSessionDeletions>[0],
+  entry: DeletionEntry,
+  run: SessionMutationRun<T>,
+  assertSourceCurrent?: () => void,
+  memory?: MemorySessionDeletionSource,
+): Promise<T> {
+  return withSqliteSessionDeletions(scope, [entry], run, {
+    contextReset: true,
+    assertSourceCurrent,
+    memory,
+  });
+}
+
 export async function withSqliteSessionDeletions<T>(
   scope: Pick<
     ResolvedSqliteReadScope,
@@ -154,38 +164,10 @@ export async function withSqliteSessionDeletions<T>(
   options: {
     additionalIdentities?: readonly string[];
     receiptsOnCommit?: { generations: readonly SessionReceiptDeletionGeneration[] };
-    memory?: MemorySessionDeletionSource;
-  } = {},
-): Promise<T> {
-  return withSqliteSessionMutations(scope, entries, run, options);
-}
-
-/** A context cut retires the native generation without deleting the session or its artifacts. */
-export async function withSqliteSessionContextReset<T>(
-  scope: Parameters<typeof withSqliteSessionDeletions>[0],
-  entry: DeletionEntry,
-  run: SessionMutationRun<T>,
-  assertSourceCurrent?: () => void,
-  memory?: MemorySessionDeletionSource,
-): Promise<T> {
-  return withSqliteSessionMutations(scope, [entry], run, {
-    contextReset: true,
-    assertSourceCurrent,
-    memory,
-  });
-}
-
-async function withSqliteSessionMutations<T>(
-  scope: Parameters<typeof withSqliteSessionDeletions>[0],
-  entries: readonly DeletionEntry[],
-  run: SessionMutationRun<T>,
-  options: {
-    additionalIdentities?: readonly string[];
-    receiptsOnCommit?: { generations: readonly SessionReceiptDeletionGeneration[] };
     contextReset?: boolean;
     assertSourceCurrent?: () => void;
     memory?: MemorySessionDeletionSource;
-  },
+  } = {},
 ): Promise<T> {
   const memory = options.memory;
   if (memory) {
@@ -386,8 +368,6 @@ async function withSqliteSessionMutations<T>(
             );
           } finally {
             active = false;
-            // Conversation deletion owns repository cleanup, including retained publication
-            // sources after a Gateway move. History rotation and failed deletion keep the row.
             for (const workspace of repositoryWorkspaces) {
               const currentRead = currentReads.get(workspace.workspaceId);
               const assertSourceCurrent = () => {
@@ -453,7 +433,6 @@ async function withSqliteSessionMutations<T>(
       targets: targets.map((target) =>
         captureSessionTarget({
           storeScope: ownerStorePath,
-          // Legacy blank keys are addressed by incarnation until Doctor removes them.
           sessionKey: target.sessionKey.trim() ? target.sessionKey : target.sessionId,
           incarnation: target.sessionId,
           aliases: options.additionalIdentities,
@@ -469,7 +448,6 @@ async function withSqliteSessionMutations<T>(
   }
 }
 
-/** Called only at the synchronous SQL edge, after the operation revalidates its row snapshot. */
 export function commitSqliteSessionDeletion(sessionKey: string, entry: SessionEntry): void {
   const workerCommit = workerParticipant.getStore();
   if (workerCommit) {
@@ -512,7 +490,6 @@ function checkedSessionDeletion(sessionKey: string, entry: SessionEntry) {
   return prepared;
 }
 
-/** Retain host companions while their checked deletion commits in the worker. */
 function captureSqliteSessionDeletionSettlement(
   entries: readonly DeletionEntry[],
   assertCurrent: () => void,
@@ -589,7 +566,6 @@ function captureSqliteSessionDeletionSettlement(
             );
           }
         }
-        // Unknown outcomes neither restore removed companions nor consume initialization.
       });
     },
   };
@@ -609,7 +585,6 @@ function rollbackSessionDeletionCompanions(
   return failures;
 }
 
-/** Roll back companion state only if SQLite failed before COMMIT, never after publication. */
 export function runSqliteSessionDeletionTransaction<T>(
   operation: (database: OpenClawAgentDatabase) => T,
   options: Parameters<typeof runOpenClawAgentWriteTransaction>[1],

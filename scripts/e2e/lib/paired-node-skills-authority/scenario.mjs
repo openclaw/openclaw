@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Release-only installed-package proof; no model calls or external credentials.
-// Usage: node scenario.mjs /absolute/path/to/installed/openclaw [artifact-dir]
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -21,6 +19,9 @@ const packageDir = path.resolve(process.argv[2]);
 const require = createRequire(path.join(packageDir, "package.json"));
 const { GatewayClient } = await import(
   pathToFileURL(require.resolve("openclaw/plugin-sdk/gateway-runtime"))
+);
+const { listDirectoryTreeStrictSync } = await import(
+  pathToFileURL(require.resolve("openclaw/plugin-sdk/file-access-runtime"))
 );
 const JSZip = require("jszip");
 const root = process.argv[3]
@@ -242,10 +243,12 @@ try {
   assert(fs.readFileSync(path.join(target, "SKILL.md"), "utf8").includes("original"));
   const snapshot = () =>
     Object.fromEntries(
-      fs
-        .readdirSync(target, { recursive: true })
-        .filter((p) => fs.statSync(path.join(target, p)).isFile())
-        .map((p) => [p, fs.readFileSync(path.join(target, p)).toString("base64")]),
+      listDirectoryTreeStrictSync(target)
+        .filter(({ dirent }) => dirent.isFile())
+        .map(({ relativePath: p }) => [
+          p,
+          fs.readFileSync(path.join(target, p)).toString("base64"),
+        ]),
     );
   const metadata = () =>
     Object.fromEntries(
@@ -316,8 +319,6 @@ try {
     backupRemoved: true,
     gatewayDidNotPublishLocally: true,
   });
-  // Revoking the admitted command cancels the actual in-flight node operation.
-  // Unlike upload-policy refusal above, this closes the duplex transport itself.
   config.gateway.uploads.enabled = true;
   await setConfig();
   const cancelledUpload = await stage("cancelled-replacement", true);

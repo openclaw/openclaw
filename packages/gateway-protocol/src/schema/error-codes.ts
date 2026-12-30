@@ -29,9 +29,9 @@ export {
   type SessionWorkspaceRecoveryRequiredErrorDetails,
   type TaskWorktreeSourceRequiredErrorDetails,
   type ClawHubRiskAcknowledgementRequiredErrorDetails,
-  type ClawReviewRequiredErrorDetails,
+  type TemplateReviewRequiredErrorDetails,
   readClawHubRiskAcknowledgementRequiredError,
-  readClawReviewRequiredError,
+  readTemplateReviewRequiredError,
   readGitHubPublicationSelectionRejectedError,
   readCronJobNotFoundError,
   isMcpAppViewExpiredError,
@@ -44,7 +44,6 @@ export const CronJobNotFoundErrorDetailsSchema = closedObject({
   jobId: NonEmptyString,
 });
 
-/** Missing operator-scope details shared by WebSocket and HTTP responses. */
 export const MissingScopeErrorDetailsSchema = closedObject({
   code: Type.Literal(GatewayErrorDetailCodes.MISSING_SCOPE),
   missingScope: NonEmptyString,
@@ -102,7 +101,6 @@ export const SessionWorkspaceRecoveryRequiredErrorDetailsSchema = closedObject({
   }),
 });
 
-/** Structured details emitted by method-level failures. */
 export const TaskWorktreeSourceRequiredErrorDetailsSchema = closedObject({
   code: Type.Literal(GatewayErrorDetailCodes.TASK_WORKTREE_SOURCE_REQUIRED),
   cwd: NonEmptyString,
@@ -113,12 +111,16 @@ export const ClawHubRiskAcknowledgementRequiredErrorDetailsSchema = closedObject
   warning: NonEmptyString,
 });
 
-export const ClawReviewRequiredErrorDetailsSchema = closedObject({
-  code: Type.Literal(GatewayErrorDetailCodes.CLAW_REVIEW_REQUIRED),
+export const TemplateReviewRequiredErrorDetailsSchema = closedObject({
+  code: Type.Literal(GatewayErrorDetailCodes.TEMPLATE_REVIEW_REQUIRED),
   kind: stringLiteralUnion(["plugin", "skill"]),
 });
 
-/** Structured details emitted by method-level failures. */
+export const PendingInputNotRetiredErrorDetailsSchema = closedObject({
+  code: Type.Literal(GatewayErrorDetailCodes.PENDING_INPUT_NOT_RETIRED),
+  inputIds: Type.Array(NonEmptyString, { minItems: 1, maxItems: 100 }),
+});
+
 export const GatewayErrorDetailsSchema = Type.Union([
   CronJobNotFoundErrorDetailsSchema,
   MissingScopeErrorDetailsSchema,
@@ -133,11 +135,12 @@ export const GatewayErrorDetailsSchema = Type.Union([
   SessionWorkspaceRecoveryRequiredErrorDetailsSchema,
   TaskWorktreeSourceRequiredErrorDetailsSchema,
   ClawHubRiskAcknowledgementRequiredErrorDetailsSchema,
-  ClawReviewRequiredErrorDetailsSchema,
+  TemplateReviewRequiredErrorDetailsSchema,
+  PendingInputNotRetiredErrorDetailsSchema,
   closedObject({ code: Type.Literal(GatewayErrorDetailCodes.TASK_HISTORY_PREVIEW_CAPACITY) }),
+  closedObject({ code: Type.Literal(GatewayErrorDetailCodes.OPENCLAW_CONFIG_READONLY) }),
 ]);
 
-/** Builds the canonical gateway error payload while preserving optional retry metadata. */
 export function errorShape(
   code: ErrorCode,
   message: string,
@@ -150,7 +153,6 @@ export function errorShape(
   };
 }
 
-/** Builds structured details for a missing operator scope. */
 export function buildMissingScopeErrorDetails(params: {
   missingScope: string;
   requiredScopes: readonly string[];
@@ -164,7 +166,6 @@ export function buildMissingScopeErrorDetails(params: {
   };
 }
 
-/** Builds a forbidden error for a missing operator scope without message parsing. */
 export function missingScopeErrorShape(params: {
   missingScope: string;
   requiredScopes: readonly string[];

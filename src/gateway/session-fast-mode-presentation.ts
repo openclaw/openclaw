@@ -8,7 +8,6 @@ import type { FastMode } from "../auto-reply/thinking.js";
 import { isSyntheticGatewayCaller } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
-/** Released native decoders accept only booleans and "auto". Never rewrite stored selection. */
 export function prepareSessionFastModePresentation(client?: GatewayClient | null) {
   const supportsUltrafast =
     !client ||
@@ -18,7 +17,6 @@ export function prepareSessionFastModePresentation(client?: GatewayClient | null
     mode === "ultrafast" && !supportsUltrafast ? true : mode;
 }
 
-/** Creation replay retains the canonical result and presents its entry at delivery time. */
 export function projectSessionFastModeEntryResult(
   payload: unknown,
   client?: GatewayClient | null,
@@ -34,7 +32,6 @@ export function projectSessionFastModeEntryResult(
   return { ...payload, entry: { ...payload.entry, fastMode: true } };
 }
 
-/** Catalog caches stay canonical; each recipient decodes only its negotiated speed values. */
 export function projectModelFastModeCatalog<
   T extends { models?: ModelChoice[]; decisionModels?: ModelChoice[] },
 >(payload: T, client?: GatewayClient | null): T {
@@ -43,19 +40,24 @@ export function projectModelFastModeCatalog<
     return payload;
   }
   const project = (models: ModelChoice[]) =>
-    models.map((model) => ({
-      ...model,
-      ...(model.effectiveFastMode === "ultrafast" ? { effectiveFastMode: true } : {}),
-      ...(model.runtimeChoices
-        ? {
-            runtimeChoices: model.runtimeChoices.map((choice) =>
-              choice.effectiveFastMode === "ultrafast"
-                ? { ...choice, effectiveFastMode: true }
-                : choice,
-            ),
-          }
-        : {}),
-    }));
+    models.map((model) => {
+      const runtimeChoices = model.runtimeChoices?.some(
+        (choice) => choice.effectiveFastMode === "ultrafast",
+      )
+        ? model.runtimeChoices.map((choice) =>
+            choice.effectiveFastMode === "ultrafast"
+              ? { ...choice, effectiveFastMode: true }
+              : choice,
+          )
+        : model.runtimeChoices;
+      return model.effectiveFastMode !== "ultrafast" && runtimeChoices === model.runtimeChoices
+        ? model
+        : {
+            ...model,
+            ...(model.effectiveFastMode === "ultrafast" ? { effectiveFastMode: true } : {}),
+            ...(runtimeChoices ? { runtimeChoices } : {}),
+          };
+    });
   return {
     ...payload,
     ...(payload.models ? { models: project(payload.models) } : {}),

@@ -1,4 +1,3 @@
-// Hosted media provider live runner and QA Lab evidence producer.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -106,7 +105,6 @@ export type BuildRunPlanDeps = {
   collectProviderApiKeysImpl?: (provider: string) => Promise<unknown[]> | unknown[];
   getProviderEnvVarsImpl?: (provider: string) => Promise<string[]> | string[];
   loadShellEnvFallbackImpl?: (params: {
-    enabled: true;
     env: NodeJS.ProcessEnv;
     expectedKeys: string[];
     logger: { warn: (message: string) => void };
@@ -145,7 +143,7 @@ const EVIDENCE_SUITES: Record<EvidenceSuiteId, HostedMediaSuiteDefinition> = {
     scenarioId: "hosted-image-generation-providers-live",
     title: "Hosted image generation providers live",
     docsRefs: [
-      "docs/help/testing.md",
+      "contributing/help/testing.md",
       "docs/tools/image-generation.md",
       "docs/tools/media-overview.md",
     ],
@@ -159,7 +157,7 @@ const EVIDENCE_SUITES: Record<EvidenceSuiteId, HostedMediaSuiteDefinition> = {
     scenarioId: "hosted-video-generation-providers-live",
     title: "Hosted video generation providers live",
     docsRefs: [
-      "docs/help/testing.md",
+      "contributing/help/testing.md",
       "docs/tools/video-generation.md",
       "docs/tools/media-overview.md",
     ],
@@ -196,7 +194,6 @@ async function getProviderEnvVarsForLiveMedia(provider: string): Promise<string[
 }
 
 async function loadShellEnvFallbackForLiveMedia(params: {
-  enabled: true;
   env: NodeJS.ProcessEnv;
   expectedKeys: string[];
   logger: { warn: (message: string) => void };
@@ -444,7 +441,6 @@ export async function buildRunPlan(
   ];
   if (expectedKeys.length) {
     await (deps.loadShellEnvFallbackImpl ?? loadShellEnvFallbackForLiveMedia)({
-      enabled: true,
       env: process.env,
       expectedKeys,
       logger: { warn: (message: string) => console.warn(message) },

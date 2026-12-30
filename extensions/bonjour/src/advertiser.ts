@@ -1,6 +1,9 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
-import type { CiaoService } from "@homebridge/ciao";
+import { format } from "node:util";
+import type { CiaoLogger, CiaoService, Responder } from "@homebridge/ciao/native.js";
+import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import {
   registerUncaughtExceptionHandler,
@@ -8,8 +11,47 @@ import {
 } from "openclaw/plugin-sdk/runtime";
 import { parseBooleanValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
-import { classifyCiaoProcessError } from "./ciao.js";
-import { formatBonjourError } from "./errors.js";
+
+function formatBonjourError(err: unknown): string {
+  if (err instanceof Error) {
+    const trimmedMessage = err.message.trim();
+    const msg = trimmedMessage || err.name || String(err).trim();
+    if (err.name && err.name !== "Error") {
+      return msg === err.name ? err.name : `${err.name}: ${msg}`;
+    }
+    return msg;
+  }
+  return String(err);
+}
+
+const CIAO_NETMASK_ASSERTION_MESSAGE_RE =
+  /IP ADDRESS VERSION MUST MATCH\.\s+NETMASK CANNOT HAVE A VERSION DIFFERENT FROM THE ADDRESS!?/u;
+const CIAO_INTERFACE_ENUMERATION_FAILURE_RE = /\bUV_INTERFACE_ADDRESSES\b/u;
+
+type CiaoProcessErrorClassification =
+  | { kind: "netmask-assertion"; formatted: string }
+  | { kind: "interface-enumeration-failure"; formatted: string };
+
+function classifyCiaoProcessError(reason: unknown): CiaoProcessErrorClassification | null {
+  for (const candidate of collectErrorGraphCandidates(reason, (current) => [
+    current.cause,
+    current.reason,
+    current.original,
+    current.error,
+    current.data,
+    ...(Array.isArray(current.errors) ? current.errors : []),
+  ])) {
+    const formatted = formatBonjourError(candidate);
+    const message = formatted.toUpperCase();
+    if (CIAO_NETMASK_ASSERTION_MESSAGE_RE.test(message)) {
+      return { kind: "netmask-assertion", formatted };
+    }
+    if (CIAO_INTERFACE_ENUMERATION_FAILURE_RE.test(message)) {
+      return { kind: "interface-enumeration-failure", formatted };
+    }
+  }
+  return null;
+}
 
 type GatewayBonjourAdvertiser = {
   stop: () => Promise<void>;
@@ -27,13 +69,6 @@ type GatewayBonjourAdvertiseOpts = {
   minimal?: boolean;
 };
 
-const CIAO_SELF_PROBE_RETRY_FRAGMENT =
-  "failed probing with reason: Error: Can't probe for a service which is announced already.";
-
-// Ciao already treats EADDRNOTAVAIL / EHOSTDOWN / ENETUNREACH / EHOSTUNREACH /
-// EPERM / EINVAL as transient socket errors and keeps the socket valid, but
-// ENODEV (device gone — a short-lived Docker bridge removed between interface
-// polls) is not in that set, so ciao logs a full warning stack trace per send.
 const CIAO_MDNS_SOCKET_ERROR_FRAGMENT = "Encountered MDNS socket error on socket";
 const CIAO_ENODEV_SOCKET_ERROR_FRAGMENT = "send ENODEV";
 
@@ -58,16 +93,6 @@ function isContainerEnvironment() {
   }
 }
 
-function isDisabledByEnv() {
-  if (process.env.NODE_ENV === "test") {
-    return true;
-  }
-  if (process.env.VITEST) {
-    return true;
-  }
-  return parseBooleanValue(process.env.OPENCLAW_DISABLE_BONJOUR) ?? isContainerEnvironment();
-}
-
 function resolveSystemMdnsHostname(): string | null {
   let raw: string;
   try {
@@ -88,6 +113,8 @@ function resolveSystemMdnsHostname(): string | null {
 }
 
 const MAX_DNS_LABEL_BYTES = 63;
+const MAX_TXT_ENTRY_BYTES = 255;
+
 function truncateToDnsLabel(name: string, fallback = "OpenClaw"): string {
   if (Buffer.byteLength(name) <= MAX_DNS_LABEL_BYTES) {
     return name;
@@ -95,76 +122,106 @@ function truncateToDnsLabel(name: string, fallback = "OpenClaw"): string {
   return truncateUtf8Prefix(name, MAX_DNS_LABEL_BYTES).replace(/-+$/, "").trim() || fallback;
 }
 
-function safeServiceName(name: string) {
-  const trimmed = name.trim();
-  return trimmed.length > 0 ? truncateToDnsLabel(trimmed) : "OpenClaw";
-}
-
-function prettifyInstanceName(name: string) {
-  const normalized = name.trim().replace(/\s+/g, " ");
-  return normalized.replace(/\s+\(OpenClaw\)\s*$/i, "").trim() || normalized;
+function fitCiaoLabels(name: string, hostname: string) {
+  // Ciao rejects zero and appends the larger conflict counter to both labels.
+  // Keep the digits literal if aligning them would exceed either DNS label.
+  const [, nameBase = name, nameDigits] = /^(.*) \((\d+)\)$/.exec(name) ?? [];
+  const [, hostBase = hostname, hostDigits] = /^(.*)[- ]\((\d+)\)$/.exec(hostname) ?? [];
+  const nameNumber = Number(nameDigits ?? 1);
+  const hostNumber = Number(hostDigits ?? 1);
+  const counter = Math.max(nameNumber, hostNumber);
+  const budget = MAX_DNS_LABEL_BYTES - (counter > 1 ? ` (${counter})`.length : 0);
+  if (
+    nameNumber === 0 ||
+    hostNumber === 0 ||
+    Buffer.byteLength(nameBase) > budget ||
+    Buffer.byteLength(hostBase) > budget
+  ) {
+    return {
+      name: nameDigits ? `${nameBase} [${nameDigits}]` : name,
+      hostname: hostDigits ? `${hostBase}-${hostDigits}` : hostname,
+    };
+  }
+  return { name, hostname };
 }
 
 function serviceSummary(label: string, svc: CiaoService): string {
   return `${label} fqdn=${svc.getFQDN()} host=${svc.getHostname()} port=${svc.getPort()} state=${svc.serviceState}`;
 }
 
-function installCiaoConsoleNoiseFilter(): () => void {
-  const previousConsoleLog = console.log;
-  const previousConsoleWarn = console.warn;
-  const logWrapper = (...args: unknown[]) => {
-    if (
-      args.some((arg) => typeof arg === "string" && arg.includes(CIAO_SELF_PROBE_RETRY_FRAGMENT))
-    ) {
-      return;
-    }
-    previousConsoleLog(...args);
+function createCiaoLogger(logger: Pick<PluginLogger, "info" | "warn" | "error">): CiaoLogger {
+  return {
+    log(...args) {
+      logger.info(`bonjour: ${format(...args)}`);
+    },
+    warn(...args) {
+      if (
+        args.some(
+          (arg) =>
+            typeof arg === "string" &&
+            arg.includes(CIAO_MDNS_SOCKET_ERROR_FRAGMENT) &&
+            arg.includes(CIAO_ENODEV_SOCKET_ERROR_FRAGMENT),
+        )
+      ) {
+        return;
+      }
+      logger.warn(`bonjour: ${format(...args)}`);
+    },
+    error(...args) {
+      logger.error(`bonjour: ${format(...args)}`);
+    },
   };
-  const warnWrapper = (...args: unknown[]) => {
-    if (
-      args.some(
-        (arg) =>
-          typeof arg === "string" &&
-          arg.includes(CIAO_MDNS_SOCKET_ERROR_FRAGMENT) &&
-          arg.includes(CIAO_ENODEV_SOCKET_ERROR_FRAGMENT),
-      )
-    ) {
-      return;
-    }
-    previousConsoleWarn(...args);
-  };
-  console.log = logWrapper;
-  console.warn = warnWrapper;
-  return () => {
-    if (console.log === logWrapper) {
-      console.log = previousConsoleLog;
-    }
-    if (console.warn === warnWrapper) {
-      console.warn = previousConsoleWarn;
-    }
-  };
+}
+
+function acceptsLoopbackConnections(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const settle = (accepted: boolean) => {
+      socket.destroy();
+      resolve(accepted);
+    };
+    socket.setTimeout(1_000, () => settle(false));
+    socket.once("connect", () => settle(true));
+    socket.once("error", () => settle(false));
+  });
 }
 
 export async function startGatewayBonjourAdvertiser(
   opts: GatewayBonjourAdvertiseOpts,
-  logger: Pick<PluginLogger, "info" | "warn">,
+  logger: Pick<PluginLogger, "info" | "warn" | "error">,
 ): Promise<GatewayBonjourAdvertiser> {
-  if (isDisabledByEnv()) {
+  if (
+    process.env.NODE_ENV === "test" ||
+    process.env.VITEST ||
+    (parseBooleanValue(process.env.OPENCLAW_DISABLE_BONJOUR) ?? isContainerEnvironment())
+  ) {
+    return { stop: async () => {} };
+  }
+  if (
+    opts.minimal &&
+    !opts.gatewayDirectReachable &&
+    !(await acceptsLoopbackConnections(opts.sshPort ?? 22))
+  ) {
+    logger.info(
+      "bonjour: not advertising on the local network because the Gateway only accepts local connections and SSH is off",
+    );
     return { stop: async () => {} };
   }
 
-  let restoreConsoleLog: () => void = () => {};
   let cleanupUnhandledRejection: (() => void) | undefined;
   let cleanupUncaughtException: (() => void) | undefined;
+  let responder: Responder | undefined;
 
-  function cleanupProcessHandlers() {
+  async function shutdown() {
+    try {
+      await responder?.shutdown();
+    } catch {}
     cleanupUncaughtException?.();
     cleanupUnhandledRejection?.();
   }
 
   try {
-    const { getResponder } = await import("@homebridge/ciao");
-    restoreConsoleLog = installCiaoConsoleNoiseFilter();
+    const { getResponder } = await import("@homebridge/ciao/native.js");
     const handleCiaoProcessError = (reason: unknown): boolean => {
       const classification = classifyCiaoProcessError(reason);
       if (!classification) {
@@ -172,9 +229,6 @@ export async function startGatewayBonjourAdvertiser(
       }
 
       if (classification.kind === "interface-enumeration-failure") {
-        // Restricted sandboxes can refuse os.networkInterfaces(); mDNS cannot
-        // function without it, so surface a single warning and skip recovery.
-        // Recovery would just re-enter the same failing syscall.
         logger.warn(
           `bonjour: disabling mDNS — networkInterfaces() unavailable in this environment: ${classification.formatted}`,
         );
@@ -191,16 +245,20 @@ export async function startGatewayBonjourAdvertiser(
     const hostnameWithoutLocal = hostnameRaw.replace(/\.local$/i, "");
     const dotIndex = hostnameWithoutLocal.indexOf(".");
     const labelEnd = dotIndex === -1 ? hostnameWithoutLocal.length : dotIndex;
-    const hostnameLabel = hostnameWithoutLocal.slice(0, labelEnd).trim() || "openclaw";
-    const hostname = truncateToDnsLabel(hostnameLabel, "openclaw");
-    const instanceName = opts.instanceName?.trim() || `${hostname} (OpenClaw)`;
-    const displayName = prettifyInstanceName(instanceName);
+    const hostnameLabel = truncateToDnsLabel(
+      hostnameWithoutLocal.slice(0, labelEnd).trim() || "openclaw",
+      "openclaw",
+    );
+    const instanceName = opts.instanceName?.trim() || `${hostnameLabel} (OpenClaw)`;
+    const { name, hostname } = fitCiaoLabels(truncateToDnsLabel(instanceName), hostnameLabel);
+    const normalizedInstanceName = instanceName.trim().replace(/\s+/g, " ");
+    const displayName =
+      normalizedInstanceName.replace(/\s+\(OpenClaw\)\s*$/i, "").trim() || normalizedInstanceName;
 
     const gatewayTxt: Record<string, string> = {
       role: "gateway",
       gatewayPort: String(opts.gatewayPort),
-      lanHost: `${hostname}.local`,
-      displayName,
+      displayName: truncateUtf8Prefix(displayName, MAX_TXT_ENTRY_BYTES - "displayName=".length),
     };
     if (opts.gatewayTlsEnabled) {
       gatewayTxt.gatewayTls = "1";
@@ -211,19 +269,26 @@ export async function startGatewayBonjourAdvertiser(
     if (opts.gatewayDirectReachable) {
       gatewayTxt.gatewayDirectReachable = "1";
     }
-    if (!opts.minimal && opts.tailnetDns?.trim()) {
-      gatewayTxt.tailnetDns = opts.tailnetDns.trim();
+    if (!opts.minimal) {
+      // RFC 6763 §6.1 caps key=value at 255 bytes. Partial hints can point elsewhere.
+      for (const key of ["tailnetDns", "cliPath"] as const) {
+        const value = opts[key]?.trim();
+        if (!value) {
+          continue;
+        }
+        if (Buffer.byteLength(`${key}=${value}`) > MAX_TXT_ENTRY_BYTES) {
+          logger.warn(`bonjour: omitting ${key}, TXT entry exceeds ${MAX_TXT_ENTRY_BYTES} bytes`);
+          continue;
+        }
+        gatewayTxt[key] = value;
+      }
     }
-    if (!opts.minimal && opts.cliPath?.trim()) {
-      gatewayTxt.cliPath = opts.cliPath.trim();
-    }
-
     gatewayTxt.transport = "gateway";
     if (!opts.minimal) {
       gatewayTxt.sshPort = String(opts.sshPort ?? 22);
     }
 
-    const responder = getResponder();
+    responder = getResponder({ logger: createCiaoLogger(logger) });
 
     function handleAdvertiseFailure(
       label: string,
@@ -247,26 +312,36 @@ export async function startGatewayBonjourAdvertiser(
     }
 
     const gateway = responder.createService({
-      name: safeServiceName(instanceName),
+      name,
       type: "openclaw-gw",
       port: opts.gatewayPort,
       domain: "local",
       hostname,
-      txt: gatewayTxt,
     });
-    gateway.on("name-change", (name) => {
-      logger.warn(`bonjour: gateway name conflict resolved; newName=${JSON.stringify(name)}`);
+
+    // Ciao normalizes spaces and aligns conflict counters before probing.
+    // Its hostname includes the DNS root dot, which the lanHost hint omits.
+    function updateGatewayTxt() {
+      gateway.updateTxt({ ...gatewayTxt, lanHost: gateway.getHostname().replace(/\.$/, "") }, true);
+    }
+    updateGatewayTxt();
+    gateway.on("name-change", (nextName) => {
+      logger.warn(`bonjour: gateway name conflict resolved; newName=${JSON.stringify(nextName)}`);
     });
     gateway.on("hostname-change", (nextHostname) => {
+      updateGatewayTxt();
       logger.warn(
         `bonjour: gateway hostname conflict resolved; newHostname=${JSON.stringify(nextHostname)}`,
       );
     });
+    let stopPromise: Promise<void> | null = null;
     try {
       void gateway
         .advertise()
         .then(() => {
-          logger.info(`bonjour: advertised ${serviceSummary("gateway", gateway)}`);
+          if (!stopPromise) {
+            logger.info(`bonjour: advertised ${serviceSummary("gateway", gateway)}`);
+          }
         })
         .catch((err: unknown) => {
           handleAdvertiseFailure("gateway", gateway, err, "failed");
@@ -274,30 +349,20 @@ export async function startGatewayBonjourAdvertiser(
     } catch (err) {
       handleAdvertiseFailure("gateway", gateway, err, "threw");
     }
-    let stopPromise: Promise<void> | null = null;
 
     return {
       stop: () => {
         stopPromise ??= (async () => {
           try {
             await gateway.destroy();
-          } catch {
-            /* ignore */
-          }
-          try {
-            await responder.shutdown();
-          } catch {
-            /* ignore */
-          }
-          restoreConsoleLog();
-          cleanupProcessHandlers();
+          } catch {}
+          await shutdown();
         })();
         return stopPromise;
       },
     };
   } catch (err) {
-    restoreConsoleLog();
-    cleanupProcessHandlers();
+    await shutdown();
     throw err;
   }
 }

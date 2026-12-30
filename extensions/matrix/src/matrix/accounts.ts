@@ -39,12 +39,7 @@ function resolveMatrixAccountAuthView(params: {
   cfg: CoreConfig;
   accountId: string;
   env: NodeJS.ProcessEnv;
-}): {
-  homeserver: string;
-  userId: string;
-  accessToken?: string;
-  password?: string;
-} {
+}) {
   const normalizedAccountId = normalizeAccountId(params.accountId);
   const matrix = resolveMatrixBaseConfig(params.cfg);
   const account = findMatrixAccountConfig(params.cfg, normalizedAccountId) ?? {};
@@ -121,7 +116,6 @@ export async function resolveConfiguredMatrixBotUserIds(params: {
     ...resolveConfiguredMatrixAccountIds(params.cfg, env),
     DEFAULT_ACCOUNT_ID,
   ]);
-  // Capture config/env facts before storage yields; each identity uses one credential observation.
   const accounts = [...accountIds]
     .filter((accountId) => normalizeAccountId(accountId) !== currentAccountId)
     .map((accountId) => prepareMatrixAccount({ cfg: params.cfg, accountId, env }));

@@ -6,11 +6,7 @@ import {
   managedLabelSpecs,
   runBarnacleAutoResponse,
 } from "../../scripts/github/barnacle-auto-response.mjs";
-import {
-  PROOF_OVERRIDE_LABEL,
-  PROOF_SUFFICIENT_LABEL,
-} from "../../scripts/github/real-behavior-proof-policy.mjs";
-
+const PROOF_SUFFICIENT_LABEL = "proof: sufficient";
 const clawSweeperProofSuppliedLabel = "proof: supplied";
 const blankTemplateBody = readFileSync(
   new URL("../../.github/pull_request_template.md", import.meta.url),
@@ -19,10 +15,6 @@ const blankTemplateBody = readFileSync(
 
 function pr(title: string, body = blankTemplateBody) {
   return { title, body };
-}
-
-function prContextBody(evidence: string) {
-  return `## What Problem This Solves\n\nGateway status did not report the Discord channel as ready.\n\n## Evidence\n\n${evidence}`;
 }
 
 function file(filename: string, status = "modified", previousFilename?: string) {
@@ -99,19 +91,13 @@ function barnacleGithub(
   options: {
     maintainerLogins?: string[];
     removeLabelNotFound?: string[];
-    repositoryRoles?: Record<string, string>;
   } = {},
+  context?: ReturnType<typeof barnacleContext> | ReturnType<typeof barnacleIssueContext>,
 ) {
   const maintainerLogins = new Set(
     (options.maintainerLogins ?? []).map((login) => login.toLowerCase()),
   );
   const removeLabelNotFound = new Set(options.removeLabelNotFound ?? []);
-  const repositoryRoles = Object.fromEntries(
-    Object.entries(options.repositoryRoles ?? {}).map(([login, role]) => [
-      login.toLowerCase(),
-      role,
-    ]),
-  );
   const calls = {
     addLabels: [] as Array<{ issue_number: number; labels: string[] }>,
     createComment: [] as Array<{ issue_number: number; body: string }>,
@@ -119,17 +105,51 @@ function barnacleGithub(
     removeLabel: [] as Array<{ issue_number: number; name: string }>,
     update: [] as Array<{ issue_number: number; state?: string }>,
   };
-  const record =
-    <T>(target: T[]) =>
-    async (params: T) => {
-      target.push(params);
-    };
+  const payload: Record<string, any> = context?.payload ?? {};
+  const target = payload.issue ?? payload.pull_request ?? {};
+  const state: Record<string, any> = {
+    state: "open",
+    locked: false,
+    assignees: [],
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    ...structuredClone(target),
+    node_id: "item",
+    user: { id: 123, type: "User", ...target.user },
+    ...(payload.pull_request
+      ? { head: { sha: "a".repeat(40), ref: "feature", repo: { id: 55 } }, pull_request: {} }
+      : {}),
+  };
+  const comments: Record<string, any>[] = [];
+  const data = (value: unknown) => ({ data: structuredClone(value) });
   const github = {
     paginate: async () => files,
     rest: {
       issues: {
-        addLabels: record(calls.addLabels),
-        createComment: record(calls.createComment),
+        get: async () => data(state),
+        listComments: async () => data(comments),
+        listEventsForTimeline: async () => data([]),
+        getComment: async ({ comment_id }: { comment_id: number }) =>
+          data(comments.find((comment) => comment.id === comment_id)),
+        addLabels: async (params: { issue_number: number; labels: string[] }) => {
+          calls.addLabels.push(params);
+          state.labels.push(...params.labels.map((name) => ({ name })));
+          return data(state.labels);
+        },
+        createComment: async (params: { issue_number: number; body: string }) => {
+          calls.createComment.push(params);
+          const comment = {
+            ...params,
+            id: comments.length + 1,
+            node_id: `comment-${comments.length + 1}`,
+            user: { id: 257215752, type: "Bot" },
+            performed_via_github_app: { id: 2729701 },
+            created_at: "2026-10-19T00:00:00Z",
+            updated_at: "2026-10-19T00:00:00Z",
+          };
+          comments.push(comment);
+          return data(comment);
+        },
         createLabel: async () => undefined,
         getLabel: async (params: { name: string }) => ({
           data: {
@@ -139,22 +159,36 @@ function barnacleGithub(
               managedLabelSpecs[params.name as keyof typeof managedLabelSpecs]?.description ?? "",
           },
         }),
-        lock: record(calls.lock),
+        lock: async (params: { issue_number: number; lock_reason?: string }) => {
+          calls.lock.push(params);
+          state.locked = true;
+          return data(state);
+        },
         removeLabel: async (params: { issue_number: number; name: string }) => {
           calls.removeLabel.push(params);
+          state.labels = state.labels.filter(
+            (label: { name: string }) => label.name !== params.name,
+          );
           if (removeLabelNotFound.has(params.name)) {
             throw Object.assign(new Error("not found"), { status: 404 });
           }
         },
-        update: record(calls.update),
+        update: async (params: { issue_number: number; state?: string; state_reason?: string }) => {
+          calls.update.push(params);
+          Object.assign(state, params, { closed_by: { id: 257215752 } });
+          return data(state);
+        },
         updateLabel: async () => undefined,
       },
-      pulls: { listFiles: async () => files },
+      pulls: {
+        listFiles: async () => files,
+        get: async () => data(state),
+        listReviewComments: async () => data([]),
+      },
       repos: {
-        getCollaboratorPermissionLevel: async ({ username }: { username: string }) => {
-          const role = repositoryRoles[username.toLowerCase()] ?? "read";
-          return { data: { permission: role, role_name: role } };
-        },
+        getCollaboratorPermissionLevel: async () => ({
+          data: { permission: "read", role_name: "read" },
+        }),
       },
       teams: {
         getMembershipForUserInOrg: async ({ username }: { username: string }) => {
@@ -166,11 +200,38 @@ function barnacleGithub(
       },
     },
   };
+  Object.assign(github, {
+    graphql: async (_query: string, variables: { ids?: string[]; head?: string }) => ({
+      rateLimit: { remaining: 5000, cost: 1 },
+      ...(variables.ids
+        ? {
+            nodes: variables.ids.map((id) => ({
+              id,
+              lastEditedAt: null,
+              userContentEdits: {
+                totalCount: 0,
+                nodes: [],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            })),
+          }
+        : {
+            repository: {
+              issue: { id: "item", lastEditedAt: null },
+              pullRequest: {
+                id: "item",
+                lastEditedAt: null,
+                reviews: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+              },
+            },
+          }),
+    }),
+  });
   return { calls, github };
 }
 
 function expectedIssueUpdate(issue_number: number, state: string) {
-  return { ...repo, issue_number, state };
+  return { ...repo, issue_number, state, state_reason: "not_planned" };
 }
 
 function expectedRemoveLabel(issue_number: number, name: string) {
@@ -206,8 +267,13 @@ async function runBarnacle(
   files: Parameters<typeof barnacleGithub>[0],
   options?: Parameters<typeof barnacleGithub>[1],
 ) {
-  const { calls, github } = barnacleGithub(files, options);
-  await runBarnacleAutoResponse({ github, context, core: { info: () => undefined } });
+  const { calls, github } = barnacleGithub(files, options, context);
+  await runBarnacleAutoResponse({
+    github,
+    context,
+    expectedAppId: 2729701,
+    core: { info: () => undefined },
+  });
   return calls;
 }
 
@@ -216,11 +282,14 @@ describe("barnacle-auto-response", () => {
     const labels = classifyPullRequestCandidateLabels(pr("Add test coverage"), [
       file("src/gateway/foo.test.ts"),
     ]);
-    expect(labels).toEqual([
-      candidateLabels.blankTemplate,
-      candidateLabels.needsPrContext,
-      candidateLabels.testOnlyNoBug,
+    expect(labels).toEqual([candidateLabels.testOnlyNoBug]);
+  });
+
+  it("keeps issue links in headings as context for test-only changes", () => {
+    const labels = classifyPullRequestCandidateLabels(pr("Add test coverage", "## Related #123"), [
+      file("src/gateway/foo.test.ts"),
     ]);
+    expect(labels).toEqual([]);
   });
 
   it("classifies only changes confined to newly added ordinary skill roots for the ClawHub close", () => {
@@ -317,7 +386,14 @@ describe("barnacle-auto-response", () => {
   const pings = "@openclaw/maintainer testflight";
   const teamMembers = ["alice", "bob", "carol"];
   it.each([
-    ["three maintainers", "@alice @bob @carol", "User", "reader", teamMembers, ["spam-ping"]],
+    [
+      "three maintainers",
+      "@alice @bob @carol",
+      "User",
+      "reader",
+      teamMembers,
+      ["spam-ping", "https://openclaw.ai/discord?from=github-openclaw-maintainer-warning"],
+    ],
     ["combined reply", pings, "User", "reader", [], ["spam-ping", "Not available"]],
     ["bot comment", pings, "Bot", "automation", [], []],
     ["maintainer comment", "testflight", "User", "maintainer", ["maintainer"], []],
@@ -359,74 +435,131 @@ describe("barnacle-auto-response", () => {
     }
   });
 
-  it("does not close GitHub App-authored PRs when stale PR-limit label removal returns 404", async () => {
-    const calls = await runBarnacle(
-      barnacleContext(
-        {
-          user: {
-            login: "renovate[bot]",
-            type: "Bot",
-          },
-        },
-        ["r: too-many-prs"],
-      ),
-      [file("README.md")],
+  it("preserves an app-authored PR on unconfirmed label removal and resumes from live state", async () => {
+    const context = barnacleContext(
       {
-        removeLabelNotFound: ["r: too-many-prs"],
+        user: {
+          login: "renovate[bot]",
+          type: "Bot",
+        },
       },
+      ["r: too-many-prs"],
     );
+    const { calls, github } = barnacleGithub(
+      [file("README.md")],
+      { removeLabelNotFound: ["r: too-many-prs"] },
+      context,
+    );
+    const run = () =>
+      runBarnacleAutoResponse({ github, context, expectedAppId: 2729701, core: { info() {} } });
+    await expect(run()).rejects.toThrow("Barnacle target changed during response admission");
+    expectNoActions(calls, ["createComment", "update"]);
+    await run();
     expect(calls.removeLabel).toStrictEqual([expectedRemoveLabel(123, "r: too-many-prs")]);
     expectNoActions(calls, ["createComment", "update"]);
   });
 
-  it("still adds candidate labels to broad contributor PRs", async () => {
-    const calls = await runBarnacle(barnacleContext({}), broadFiles());
+  it("adds candidate labels with a GitHub Actions context repo getter", async () => {
+    class ActionsContext {
+      payload = barnacleContext({}).payload;
+
+      get repo() {
+        return repo;
+      }
+    }
+
+    const calls = await runBarnacle(new ActionsContext(), broadFiles());
     expect(calls.addLabels).toStrictEqual([
-      expectedAddLabels(123, [
-        candidateLabels.blankTemplate,
-        candidateLabels.needsPrContext,
-        candidateLabels.refactorOnly,
-        candidateLabels.dirtyCandidate,
-      ]),
+      expectedAddLabels(123, [candidateLabels.refactorOnly, candidateLabels.dirtyCandidate]),
     ]);
     expectNoActions(calls, ["createComment", "update"]);
   });
 
-  it("removes stale context labels without changing ClawSweeper proof labels", async () => {
-    const calls = await runBarnacle(
-      barnacleContext(
-        {
-          body: prContextBody("pnpm test passed."),
-        },
-        [
-          candidateLabels.needsPrContext,
-          "triage: mock-only-proof",
-          clawSweeperProofSuppliedLabel,
-          PROOF_SUFFICIENT_LABEL,
-          PROOF_OVERRIDE_LABEL,
-        ],
-      ),
-      [file("src/gateway/server.ts")],
-    );
-    expect(calls.removeLabel).toStrictEqual([
-      expectedRemoveLabel(123, candidateLabels.needsPrContext),
+  it.each([
+    ["empty", ""],
+    ["untouched template", blankTemplateBody],
+    ["plain prose", "The window keeps its position when a message arrives."],
+    [
+      "nested headings",
+      "## Evidence\n\nChecked scrolling.\n\n### How It Was Tested\n\n<!-- prompt -->",
+    ],
+  ])("ignores PR formatting on an ordinary change (%s)", async (_, body) => {
+    const calls = await runBarnacle(barnacleContext({ title: "Keep the chat position", body }), [
+      file("src/gateway/server.ts"),
     ]);
-    expectNoActions(calls, ["addLabels", "update"]);
+    expectNoActions(calls, ["addLabels", "removeLabel", "createComment", "update"]);
   });
 
-  it("keeps context labels when sufficient proof is already present", async () => {
+  it.each([
+    "Running maintenance deleted my active session.",
+    "- [x] Running maintenance deleted my active session.",
+    "## What Problem This Solves\n### Running maintenance deleted my active session.\n## Evidence\n### Restarting now preserves the session.",
+    "## What Problem This Solves\n\nRunning maintenance deleted my active session.\n\n## Evidence\n\nReproduced locally.",
+  ])("keeps a session fix out of cleanup-only triage with %s", async (body) => {
+    const calls = await runBarnacle(
+      barnacleContext({ title: "refactor: preserve active sessions during cleanup", body }),
+      [file("src/gateway/server.ts")],
+    );
+    expectNoActions(calls, ["addLabels", "createComment", "update"]);
+  });
+
+  it.each([
+    "Installed plugins disappeared after restarting the gateway.",
+    "- [x] Installed plugins disappeared after restarting the gateway.",
+    "## What Problem This Solves\n\nInstalled plugins disappeared after restarting the gateway.\n\n## Evidence\n\nRestarted twice and both plugins loaded.",
+  ])("does not close a core loader repair as a plugin submission: %s", async (body) => {
     const calls = await runBarnacle(
       barnacleContext(
-        {},
-        [PROOF_SUFFICIENT_LABEL, candidateLabels.needsPrContext],
-        labelEvent("status: ready for maintainer look", "openclaw-clawsweeper[bot]", "Bot"),
+        { title: "fix: load third-party plugins after restart", body },
+        [candidateLabels.externalPluginCandidate, "trigger-response"],
+        labelEvent("trigger-response"),
+      ),
+      [file("src/plugins/loader.ts"), file("extensions/example/openclaw.plugin.json", "added")],
+    );
+    expectNoActions(calls, ["addLabels", "createComment", "update"]);
+  });
+
+  it("reserves plugin routing for changes confined to new plugin directories", () => {
+    const change = pr("Load third-party plugins after restart", "Installed plugins disappeared.");
+    expect(classifyPullRequestCandidateLabels(change, [file("src/plugins/loader.ts")])).toEqual([]);
+    const manifest = file("extensions/example/openclaw.plugin.json", "added");
+    const pkg = file("extensions/example/package.json", "added");
+    expect(classifyPullRequestCandidateLabels(change, [manifest])).toEqual([]);
+    expect(
+      classifyPullRequestCandidateLabels(change, [
+        manifest,
+        pkg,
+        file("extensions/example/runtime-api.ts", "modified"),
+      ]),
+    ).toEqual([]);
+    expect(
+      classifyPullRequestCandidateLabels(change, [
+        manifest,
+        pkg,
+        file("extensions/example/index.ts", "added"),
+      ]),
+    ).toEqual([candidateLabels.externalPluginCandidate]);
+    expect(
+      classifyPullRequestCandidateLabels(change, [
+        manifest,
+        pkg,
+        file("extensions/example/loader.ts", "renamed", "src/plugins/loader.ts"),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("retires old template labels without closing the PR or changing review labels", async () => {
+    const retired = ["triage: blank-template", "triage: needs-pr-context"];
+    const calls = await runBarnacle(
+      barnacleContext(
+        { title: "Keep the chat position", body: "" },
+        [...retired, clawSweeperProofSuppliedLabel, PROOF_SUFFICIENT_LABEL, "proof: override"],
+        labelEvent("triage: needs-pr-context"),
       ),
       [file("src/gateway/server.ts")],
     );
-    expect(calls.removeLabel).toEqual([]);
-    expect(calls.addLabels.flatMap((call) => call.labels)).not.toContain(
-      candidateLabels.needsPrContext,
-    );
+    expect(calls.removeLabel).toEqual(retired.map((label) => expectedRemoveLabel(123, label)));
+    expectNoActions(calls, ["addLabels", "createComment", "update"]);
   });
 
   it("does not let Barnacle veto ClawSweeper's sufficient proof label add", async () => {
@@ -442,6 +575,15 @@ describe("barnacle-auto-response", () => {
       file("extensions/example/openclaw.plugin.json"),
     ]);
     expectClosed(calls, 123, "ClawHub");
+  });
+
+  it("routes support replies through the registered placement without changing support guidance", async () => {
+    const calls = await runBarnacle(labeledContext("r: support"), []);
+    expectClosed(calls, 123, "https://openclaw.ai/discord?from=github-openclaw-support-reply");
+    expect(calls.createComment[0]?.body).toContain("ask in #help or #users-helping-users");
+    expect(calls.createComment[0]?.body).toContain(
+      "https://docs.openclaw.ai/help/faq-first-run#i-am-stuck-fastest-way-to-get-unstuck",
+    );
   });
 
   it("closes manually labeled BlueBubbles requests with imsg migration guidance", async () => {
@@ -463,13 +605,13 @@ describe("barnacle-auto-response", () => {
   it("actions existing candidate labels when a maintainer adds trigger-response", async () => {
     const calls = await runBarnacle(
       barnacleContext(
-        {},
+        { title: "Add test coverage" },
         [candidateLabels.testOnlyNoBug, "trigger-response"],
         labelEvent("trigger-response"),
       ),
       [file("src/gateway/foo.test.ts")],
     );
     expect(calls.removeLabel).toStrictEqual([expectedRemoveLabel(123, "trigger-response")]);
-    expectClosed(calls, 123, "lacks a clear problem statement or evidence");
+    expectClosed(calls, 123, "only changes tests without a linked bug");
   });
 });

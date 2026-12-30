@@ -1,4 +1,3 @@
-// Exercises ordered CLI process faults through recovery, model fallback, and bridge boundaries.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,11 +8,13 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { onAgentEvent } from "../infra/agent-events.js";
+import { enableTurnObjectCensus, readTurnObjectCensus } from "../infra/turn-object-census.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import {
   createTestAdmittedRunContext,
   withTestRunAdmission,
 } from "./admitted-run-context.test-support.js";
+import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
 import { createManagedRun, supervisorSpawnMock } from "./cli-runner/execute.test-support.js";
@@ -87,17 +88,15 @@ type OuterRunOptions = {
 
 const PRIMARY_MODEL = "sonnet-4.6";
 const FALLBACK_MODEL = "sonnet-4.5";
-const RESEED_PROMPT = [
-  "Continue this conversation using the OpenClaw transcript below as prior session history.",
-  "",
-  "<conversation_history>",
-  "User: earlier context",
-  "</conversation_history>",
-  "",
-  "<next_user_message>",
-  "latest ask",
-  "</next_user_message>",
-].join("\n");
+const RESEED_PROMPT = `Continue this conversation using the OpenClaw transcript below as prior session history.
+
+<conversation_history>
+User: earlier context
+</conversation_history>
+
+<next_user_message>
+latest ask
+</next_user_message>`;
 
 let runEmbeddedAgent: typeof import("./embedded-agent-runner/run.js").runEmbeddedAgent;
 let scenarioRoot = "";
@@ -148,17 +147,7 @@ function fallbackConfig(fallbacks: string[] = []): OpenClawConfig {
 }
 
 function makeExit(overrides: Partial<RunExit> = {}): RunExit {
-  return {
-    reason: "exit",
-    exitCode: 0,
-    exitSignal: null,
-    durationMs: 10,
-    stdout: "",
-    stderr: "",
-    timedOut: false,
-    noOutputTimedOut: false,
-    ...overrides,
-  };
+  return createRunExit({ durationMs: 10, ...overrides });
 }
 
 function managedRun(overrides: Partial<RunExit> = {}) {
@@ -170,11 +159,11 @@ function claudeJsonl(events: unknown[]): string {
   return `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
 }
 
-function successExit(text: string, sessionId = "cli-success"): RunExit {
+function successExit(text: string): RunExit {
   return makeExit({
     stdout: claudeJsonl([
-      { type: "system", subtype: "init", session_id: sessionId },
-      { type: "result", subtype: "success", session_id: sessionId, result: text },
+      { type: "system", subtype: "init", session_id: "cli-success" },
+      { type: "result", subtype: "success", session_id: "cli-success", result: text },
     ]),
   });
 }
@@ -268,18 +257,34 @@ async function runOuter(options: OuterRunOptions = {}) {
   );
 }
 
-function currentCounts(): ScenarioCounts {
-  return {
+function expectCounts(overrides: Partial<ScenarioCounts> = {}): void {
+  expect({
     childProcesses: harness.managedChildren,
     nativeRunBudgetAttempts: testMocks.nativeRunBudgetAttempt.mock.calls.length,
     outerCandidates: harness.outerCandidates.length,
     runCliAgentCalls: testMocks.runCliAgent.mock.calls.length,
     wholeTurnRetries: Math.max(0, harness.wholeTurnRuns - 1),
+  }).toEqual({
+    childProcesses: 1,
+    nativeRunBudgetAttempts: 0,
+    outerCandidates: 1,
+    runCliAgentCalls: 1,
+    wholeTurnRetries: 0,
+    ...overrides,
+  });
+}
+
+function toolUse(id: string) {
+  return {
+    type: "mcp_tool_use",
+    id,
+    name: "mcp__openclaw__memory_search",
+    input: { query: "wings" },
   };
 }
 
-function expectCounts(expected: ScenarioCounts): void {
-  expect(currentCounts()).toEqual(expected);
+function toolMessage(content: unknown[]) {
+  return { type: "assistant", message: { role: "assistant", content } };
 }
 
 describe("CLI runner fault sequences", () => {
@@ -308,13 +313,7 @@ describe("CLI runner fault sequences", () => {
 
     expect(outcome.result.payloads).toEqual([{ text: "bridge ok" }]);
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(1);
-    expectCounts({
-      childProcesses: 1,
-      nativeRunBudgetAttempts: 0,
-      outerCandidates: 1,
-      runCliAgentCalls: 1,
-      wholeTurnRetries: 0,
-    });
+    expectCounts();
   });
 
   it.each([
@@ -358,10 +357,8 @@ describe("CLI runner fault sequences", () => {
       expect(supervisorSpawnMock).toHaveBeenCalledTimes(2);
       expectCounts({
         childProcesses: testCase.expectedChildren,
-        nativeRunBudgetAttempts: 0,
         outerCandidates: 2,
         runCliAgentCalls: 2,
-        wholeTurnRetries: 0,
       });
     },
   );
@@ -374,25 +371,14 @@ describe("CLI runner fault sequences", () => {
       }
     });
     const stdout = claudeJsonl([
-      {
-        type: "assistant",
-        message: {
-          role: "assistant",
-          content: [
-            {
-              type: "mcp_tool_use",
-              id: "effect-1",
-              name: "mcp__openclaw__memory_search",
-              input: { query: "wings" },
-            },
-            {
-              type: "mcp_tool_result",
-              tool_use_id: "effect-1",
-              content: [{ type: "text", text: "found" }],
-            },
-          ],
+      toolMessage([
+        toolUse("effect-1"),
+        {
+          type: "mcp_tool_result",
+          tool_use_id: "effect-1",
+          content: [{ type: "text", text: "found" }],
         },
-      },
+      ]),
       {
         type: "result",
         subtype: "error_max_turns",
@@ -415,16 +401,10 @@ describe("CLI runner fault sequences", () => {
     expect(isFailoverError(error)).toBe(true);
     expect(error).toMatchObject({ code: "cli_max_turns" });
     expect(toolEvents.filter((event) => event.phase === "result")).toEqual([
-      expect.objectContaining({ name: "mcp__openclaw__memory_search" }),
+      expect.objectContaining({ name: "memory_search" }),
     ]);
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(1);
-    expectCounts({
-      childProcesses: 1,
-      nativeRunBudgetAttempts: 0,
-      outerCandidates: 1,
-      runCliAgentCalls: 1,
-      wholeTurnRetries: 0,
-    });
+    expectCounts();
   });
 
   it.each([
@@ -450,28 +430,22 @@ describe("CLI runner fault sequences", () => {
       expected: { mode: "no-output", timeoutSeconds: 4 },
     },
   ])("marks a partial-effect $label replay-unsafe without another attempt", async (testCase) => {
+    enableTurnObjectCensus();
+    const countAbortedAttempts = () =>
+      readTurnObjectCensus()
+        .filter(
+          (row) =>
+            row.kind === "attempt_context" && row.harness === "cli" && row.outcome === "aborted",
+        )
+        .reduce((total, row) => total + row.created, 0);
+    const abortedBefore = countAbortedAttempts();
     const phases: string[] = [];
     harness.contextFor = (params) => {
       const context = buildProcessContext(params);
       context.params.onExecutionPhase = (event) => phases.push(event.phase);
       return context;
     };
-    const stdout = claudeJsonl([
-      {
-        type: "assistant",
-        message: {
-          role: "assistant",
-          content: [
-            {
-              type: "mcp_tool_use",
-              id: "active-effect",
-              name: "mcp__openclaw__memory_search",
-              input: { query: "wings" },
-            },
-          ],
-        },
-      },
-    ]);
+    const stdout = claudeJsonl([toolMessage([toolUse("active-effect")])]);
     supervisorSpawnMock.mockResolvedValueOnce(managedRun({ ...testCase.exit, stdout }));
 
     let error: unknown;
@@ -490,15 +464,10 @@ describe("CLI runner fault sequences", () => {
         backgroundTaskCount: 0,
       },
     });
+    expect(countAbortedAttempts()).toBe(abortedBefore + 1);
     expect(phases.filter((phase) => phase === "tool_execution_started")).toHaveLength(1);
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(1);
-    expectCounts({
-      childProcesses: 1,
-      nativeRunBudgetAttempts: 0,
-      outerCandidates: 1,
-      runCliAgentCalls: 1,
-      wholeTurnRetries: 0,
-    });
+    expectCounts();
   });
 
   it("fresh-retries reused-session context overflow once before advancing the outer model", async () => {
@@ -539,10 +508,8 @@ describe("CLI runner fault sequences", () => {
     ]);
     expectCounts({
       childProcesses: 3,
-      nativeRunBudgetAttempts: 0,
       outerCandidates: 2,
       runCliAgentCalls: 2,
-      wholeTurnRetries: 0,
     });
   });
 });

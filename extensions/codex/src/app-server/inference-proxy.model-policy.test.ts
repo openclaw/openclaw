@@ -1,4 +1,3 @@
-// Register loopback transport mocks before loading proxy consumers.
 // oxfmt-ignore
 import {
   child,
@@ -136,7 +135,7 @@ it.each(["/responses", "/responses/compact", "/images/generations"])(
     expectBinding({
       path,
       transport: "http",
-      body,
+      body: { model: "forbidden" },
       metadata: image
         ? { nativeImageTurnId: "image-turn" }
         : { threadId: "child", parentThreadId: "parent", requestKind },
@@ -201,7 +200,7 @@ it.each(["completed", "revoked"] as const)("HTTP %s waits for cleanup", async (e
 it("releases authority on parent-context failure", async () => {
   const model = execution();
   bindModelExecution.mockReturnValue(model.binding);
-  const registration = proxy.context.register({
+  const registration = await proxy.context.register({
     threadId: "root",
     text: "synthetic private instructions",
     signal: new AbortController().signal,

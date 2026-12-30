@@ -7,6 +7,7 @@ import {
   resolveSessionTranscriptRuntimeTarget,
   type SessionTranscriptRuntimeTarget,
 } from "../config/sessions/session-accessor.js";
+import { resolveSqliteSessionKey } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import { resolveSessionKeyBySessionIdAsync } from "../config/sessions/session-accessor.transcript-target.js";
 import type { SessionTranscriptRuntimeScope } from "../config/sessions/session-accessor.types.js";
 import {
@@ -25,7 +26,6 @@ import {
 } from "./command/session.js";
 import type { AgentRunSessionTarget } from "./run-session-target.types.js";
 
-/** Canonical SQLite target resolved from the storage-neutral run identity. */
 type ResolvedAgentRunSessionTarget = SessionTranscriptRuntimeTarget;
 
 class AgentRunSessionTargetResolutionError extends Error {
@@ -45,6 +45,7 @@ export async function resolveAgentRunSessionTarget(
     sessionId: string;
     sessionFile?: string;
     sessionKey?: string;
+    sessionPersistence?: "durable" | "detached";
     sessionTarget?: AgentRunSessionTarget;
   },
   prepareTarget?: (scope: SessionTranscriptRuntimeScope) => Promise<{
@@ -57,6 +58,7 @@ export async function resolveAgentRunSessionTarget(
     sessionTarget: input.sessionTarget ? { ...input.sessionTarget } : undefined,
   };
   const config = params.config ?? getRuntimeConfig();
+  const detached = params.sessionPersistence === "detached";
   const sessionTarget = params.sessionTarget;
   const targetAgentId = normalizeOptionalString(sessionTarget?.agentId);
   const targetSessionId = normalizeOptionalString(sessionTarget?.sessionId);
@@ -106,17 +108,23 @@ export async function resolveAgentRunSessionTarget(
     recognizedCompatibilitySessionKey ??
     (params.missingSessionKey === "create" ? plainCompatibilitySessionKey : undefined);
   const activeMarker = hasCompleteTypedTarget ? undefined : legacyMarker;
-  const markerSource = activeMarker
-    ? captureSessionActorStorageOwner(activeMarker, { assertCurrent() {}, authorize() {} })
-    : undefined;
-  const markerEntries = activeMarker
-    ? markerSource
-      ? readCapturedSessionActorEntries(markerSource)
-      : await readSessionEntrySummariesInWorker({
-          agentId: activeMarker.agentId,
-          storePath: activeMarker.storePath,
-        })
-    : [];
+  const candidateMarkerKey = targetSessionKey ?? suppliedSessionKey;
+  const markerSource =
+    activeMarker && !detached
+      ? captureSessionActorStorageOwner(activeMarker, { assertCurrent() {}, authorize() {} })
+      : undefined;
+  const markerEntries =
+    activeMarker && !detached
+      ? markerSource
+        ? readCapturedSessionActorEntries(markerSource)
+        : await readSessionEntrySummariesInWorker({
+            agentId: activeMarker.agentId,
+            storePath: activeMarker.storePath,
+            sessionId: activeMarker.sessionId,
+            sessionKeys: candidateMarkerKey ? [candidateMarkerKey] : undefined,
+            fields: [],
+          })
+      : [];
   const markerMatches = activeMarker
     ? markerEntries.filter(({ entry }) => entry.sessionId === activeMarker.sessionId)
     : [];
@@ -160,6 +168,7 @@ export async function resolveAgentRunSessionTarget(
     targetStoreOwner.kind === "none",
   );
   const shouldResolveConfiguredStoreRow =
+    !detached &&
     params.missingSessionKey === "resolve-existing" &&
     !preliminarySessionKey &&
     !targetStorePath &&
@@ -192,7 +201,8 @@ export async function resolveAgentRunSessionTarget(
     resolveSessionStorePathCore(config.session?.store, { agentId: lookupAgentId });
   const storedSessionKey =
     configuredStoreResolution?.sessionKey ??
-    (params.missingSessionKey === "resolve-existing" &&
+    (!detached &&
+    params.missingSessionKey === "resolve-existing" &&
     !preliminarySessionKey &&
     !shouldResolveConfiguredStoreRow
       ? await resolveSessionKeyBySessionIdAsync({
@@ -208,7 +218,6 @@ export async function resolveAgentRunSessionTarget(
   const sessionKey = preliminarySessionKey ?? storedSessionKey ?? createdSessionKey;
   const suppliedKeyAgentId = parseAgentSessionKey(suppliedSessionKey)?.agentId;
   const targetKeyAgentId = parseAgentSessionKey(targetSessionKey)?.agentId;
-  const candidateMarkerKey = targetSessionKey ?? suppliedSessionKey;
   const candidateMarkerEntry = candidateMarkerKey
     ? markerEntries.find(({ sessionKey: candidateKey }) => candidateKey === candidateMarkerKey)
         ?.entry
@@ -254,13 +263,19 @@ export async function resolveAgentRunSessionTarget(
     storePath,
     ...(sessionTarget?.threadId !== undefined ? { threadId: sessionTarget.threadId } : {}),
   };
+  if (detached) {
+    return {
+      ...scope,
+      agentId: effectiveAgentId,
+      sessionKey: resolveSqliteSessionKey(sessionKey, effectiveAgentId),
+    };
+  }
   const prepared = prepareTarget ? await prepareTarget(scope) : undefined;
   const target = prepared?.target ?? (await resolveSessionTranscriptRuntimeTarget(scope));
   prepared?.assertCurrent();
   return target;
 }
 
-/** Applies identity fields from the explicit target before legacy backfills run. */
 export function applyAgentRunSessionTargetIdentity<
   T extends {
     agentId?: string;

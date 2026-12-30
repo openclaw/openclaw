@@ -1,19 +1,13 @@
 import type { Command, Option } from "commander";
 import { consumeRootOptionToken } from "../infra/cli-root-options.js";
 
-type ShellCompletionValueChoice = {
-  flags: string[];
-  choices: string[];
-  requiresValue: boolean;
-};
-
 export type ShellCompletionContext = {
   command: Command;
   pathVariants: string[][];
   completions: string[];
   valueOptions: string[];
   requiredValueOptions: string[];
-  valueChoices: ShellCompletionValueChoice[];
+  valueChoices: { flags: string[]; choices: string[]; requiresValue: boolean }[];
 };
 
 export type ShellCompletionCommandTree = ReturnType<typeof collectShellCompletionCommandTree>;
@@ -23,7 +17,8 @@ function completionFlags(option: Option): string[] {
 }
 
 export function completionOptions(command: Command): { option: Option; flags: string[] }[] {
-  const options = command.options.map((option) => ({ option, flags: completionFlags(option) }));
+  const ownOptions = new Set([...command.options, ...command.createHelp().visibleOptions(command)]);
+  const options = [...ownOptions].map((option) => ({ option, flags: completionFlags(option) }));
   const shadowedFlags = new Set(options.flatMap(({ flags }) => flags));
   let root = command;
   while (root.parent) {
@@ -35,7 +30,6 @@ export function completionOptions(command: Command): { option: Option; flags: st
     root = root.parent;
   }
   if (root !== command) {
-    // Only root-preprocessed flags work after positional subcommands. Keep local owners.
     for (const option of root.options) {
       const flags = completionFlags(option).filter(
         (flag) => !shadowedFlags.has(flag) && consumeRootOptionToken([flag], 0) > 0,
@@ -48,14 +42,11 @@ export function completionOptions(command: Command): { option: Option; flags: st
   return options;
 }
 
-// Aliases are typeable command words; every completion surface must offer them
-// alongside the canonical name or advertised commands appear nonexistent.
 export function commandNameVariants(command: Command): string[] {
   return [command.name(), ...command.aliases()];
 }
 
 export function visibleCompletionCommands(command: Command): Command[] {
-  // The help API also synthesizes a help command; completion dispatch uses registered nodes.
   return command
     .createHelp()
     .visibleCommands(command)

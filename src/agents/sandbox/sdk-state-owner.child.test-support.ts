@@ -17,8 +17,8 @@ const root = process.env.OPENCLAW_HOME!;
 const control = path.join(root, "control");
 fs.mkdirSync(control, { recursive: true });
 registerSealedRuntime({ json5, resolveSecureTempRoot: () => control });
-// Diagnostic logs are outside the state tree checked for foreign-owner mutations.
-setLoggerOverride({ file: process.env.OPENCLAW_TEST_LOG_FILE });
+const logging = { file: process.env.OPENCLAW_TEST_LOG_FILE };
+setLoggerOverride(logging);
 let backendCalls = 0;
 const unusedCommand = async () => {
   throw new Error("This fixture never executes a sandbox command");
@@ -53,7 +53,7 @@ function makeConfig(mode: "all" | "off"): OpenClawConfig {
   };
 }
 const config = makeConfig("all");
-fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
+fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify({ ...config, logging }));
 
 async function callApis(phase: string, selectedConfig = config, workspaceRoot = root) {
   const outcomes = [];
@@ -86,10 +86,17 @@ async function callApis(phase: string, selectedConfig = config, workspaceRoot = 
   return { outcomes, backendCalls: backendCalls - callsBefore };
 }
 
+export type SdkStateOwnerReply = {
+  phase: string;
+  data: Awaited<ReturnType<typeof callApis>> & { entries?: Array<{ containerName: string }> };
+};
+
 const send = (phase: string, data: unknown = {}) =>
   process.stdout.write(`sdk-owner-proof:${JSON.stringify({ phase, data })}\n`);
 const workerRoot = path.join(root, "worker-shaped");
 fs.mkdirSync(workerRoot);
+const workerConfigPath = path.join(workerRoot, "openclaw.json");
+fs.writeFileSync(workerConfigPath, JSON.stringify({ logging }));
 const sandboxOffConfig = makeConfig("off");
 
 async function closeDatabases() {
@@ -120,8 +127,7 @@ try {
       const configPath = process.env.OPENCLAW_CONFIG_PATH;
       try {
         process.env.OPENCLAW_STATE_DIR = path.join(workerRoot, "state");
-        process.env.OPENCLAW_CONFIG_PATH = path.join(workerRoot, "openclaw.json");
-        // Match WORKER_TOOL_CONFIG's shape; this probes the SDK no-op, not a worker turn.
+        process.env.OPENCLAW_CONFIG_PATH = workerConfigPath;
         const result = await callApis(phase, { plugins: { enabled: false } }, workerRoot);
         await closeDatabases();
         send(phase, result);

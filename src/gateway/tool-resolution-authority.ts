@@ -1,22 +1,39 @@
 import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
+  type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import { readPersonalCronGrant } from "../agents/cron-creator-authority-context.js";
+import { participationAllowsTool } from "../agents/participation-ceiling.js";
 import {
   isInternalOwnerRequester,
   resolveRequesterToolPolicies,
 } from "../agents/requester-tool-policy.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
+import { normalizeToolPolicyName } from "../agents/tool-policy.js";
+import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  readScheduledAutomationsSelfJobId,
+  readScheduledOccurrenceAutomationsScope,
+  readScheduledSenderBit,
+  readScheduledToolOptions,
+  readScheduledToolTargets,
+} from "../cron/execution-context-registry.js";
+import {
+  DEFAULT_GATEWAY_HTTP_TOOL_DENY,
+  resolveGatewayOwnerOnlyToolDenylist,
+  resolveScheduledChildOwnerToolDenylist,
+} from "../security/dangerous-tools.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 
-/** Preserve trusted channel policy and require verified lineage for completion grants. */
 export async function resolveGatewayRequesterToolPolicies(
   params: Pick<
     McpLoopbackRequestContext,
     | "conversationToolPolicy"
     | "requesterOrigin"
+    | "toolPolicyCeilingOrigin"
     | "operatorProfileId"
     | "conversationId"
     | "chatType"
@@ -31,6 +48,7 @@ export async function resolveGatewayRequesterToolPolicies(
     | "senderE164"
     | "inputProvenance"
     | "trustedInternalHandoff"
+    | "runId"
     | "sessionId"
     | "modelProvider"
     | "modelId"
@@ -42,17 +60,16 @@ export async function resolveGatewayRequesterToolPolicies(
   options: {
     runtimePolicySessionKey: string;
     policyAgentId: string;
-    nodeExecSurface: boolean;
+    embeddedRunPolicy: boolean;
     accountId?: string;
   },
 ) {
-  // Only immutable Gateway-launched grants can opt into node exec. Match the
-  // embedded runner's wildcard sender policy while preserving owner WebChat.
-  const isOwnerInternalSession = options.nodeExecSurface && isInternalOwnerRequester(params);
+  const isOwnerInternalSession = options.embeddedRunPolicy && isInternalOwnerRequester(params);
   const policies = await withPreparedSessionCapabilityRead(() =>
     resolveRequesterToolPolicies({
       config: params.cfg,
       requesterOrigin: params.requesterOrigin,
+      toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
       conversationId: params.conversationId,
       chatType: params.chatType,
       conversationPolicy: pickSandboxToolPolicy(params.conversationToolPolicy),
@@ -61,7 +78,6 @@ export async function resolveGatewayRequesterToolPolicies(
       agentId: options.policyAgentId,
       spawnedBy: params.spawnedBy,
       messageProvider: params.messageProvider,
-      groupId: params.groupId,
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
       accountId: options.accountId ?? null,
@@ -71,16 +87,18 @@ export async function resolveGatewayRequesterToolPolicies(
       senderE164: params.senderE164,
       inputProvenance: params.inputProvenance,
       trustedInternalHandoff: params.trustedInternalHandoff,
+      runId: params.runId,
       sessionId: params.sessionId,
       modelProvider: params.modelProvider,
       modelId: params.modelId,
       senderPolicyMode: params.scheduledToolPolicy
         ? "never"
-        : options.nodeExecSurface
+        : options.embeddedRunPolicy
           ? isOwnerInternalSession
             ? "never"
             : "always"
           : "when-sender-id",
+      scheduledOwnerSender: params.scheduledToolPolicy?.ownerSender,
       groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
       requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",
     }),
@@ -91,7 +109,6 @@ export async function resolveGatewayRequesterToolPolicies(
   return policies;
 }
 
-/** Construction cancellation must not become the lifetime of a cached tool. */
 export function captureGatewayToolResolutionAuthority(
   params: {
     admittedRunContext?: AdmittedRunContext;
@@ -112,9 +129,92 @@ export function captureGatewayToolResolutionAuthority(
   };
   return {
     assertInvocationCurrent,
+    prepareHostFileMutation: assertRunCurrent?.prepareSessionSourceStorageEffect,
     assertCurrent: () => {
       assertPreparationCurrent?.();
       assertInvocationCurrent();
     },
   };
+}
+
+export function resolveGatewaySenderAuthority(
+  params: {
+    senderIsOwner?: boolean;
+    admittedRunContext?: AdmittedRunContext;
+    toolsAllow?: readonly string[];
+  },
+  surface: "http" | "loopback",
+): { senderIsOwner?: boolean; scheduledTools: GatewayScheduledToolAccess } {
+  const scheduled =
+    surface === "loopback" ? readScheduledSenderBit(params.admittedRunContext) : undefined;
+  const senderIsOwner = scheduled ? scheduled.senderIsOwner : params.senderIsOwner;
+  return { senderIsOwner, scheduledTools: resolveGatewayScheduledToolAccess(params, surface) };
+}
+
+type GatewayScheduledToolAccess = Readonly<{
+  toolOptions: ReturnType<typeof readScheduledToolOptions> & { cronSelfRemoveOnlyJobId?: string };
+  ownerOnlyDeny: (
+    senderIsOwner: boolean | undefined,
+    sessionPortal: boolean,
+    child?: { authority?: AdmittedRunOperatorAuthority },
+  ) => string[];
+}>;
+
+function resolveGatewayScheduledToolAccess(
+  params: { admittedRunContext?: AdmittedRunContext; toolsAllow?: readonly string[] },
+  surface: "http" | "loopback",
+): GatewayScheduledToolAccess {
+  const scope =
+    surface === "loopback"
+      ? readScheduledOccurrenceAutomationsScope(params.admittedRunContext)
+      : undefined;
+  const selfJobId = readScheduledAutomationsSelfJobId(scope);
+  const automationsDenied = scope !== undefined && !selfJobId;
+  const scheduledOwner =
+    readScheduledToolTargets(params.admittedRunContext)?.verifiedJobOwner === true;
+  const hasAutomationGrant = Boolean(
+    selfJobId ||
+    (surface === "loopback" &&
+      scope === undefined &&
+      readPersonalCronGrant(params.admittedRunContext?.operationalRunInstance.runId)),
+  );
+  return {
+    toolOptions: {
+      ...readScheduledToolOptions(params.admittedRunContext, params.toolsAllow),
+      ...(selfJobId ? { cronSelfRemoveOnlyJobId: selfJobId } : {}),
+    },
+    ownerOnlyDeny: (senderIsOwner, sessionPortal, child) => [
+      ...(child && scheduledOwner
+        ? resolveScheduledChildOwnerToolDenylist()
+        : resolveGatewayOwnerOnlyToolDenylist(
+            surface === "http" ? senderIsOwner === true : senderIsOwner,
+            child?.authority,
+          )
+      ).filter(
+        (name) =>
+          name !== "sessions" &&
+          !(
+            child?.authority?.participationCeiling &&
+            participationAllowsTool(child.authority.participationCeiling, name)
+          ) &&
+          (name !== "portal" || !sessionPortal) &&
+          (name !== AUTOMATIONS_TOOL_NAME || !hasAutomationGrant),
+      ),
+      ...(automationsDenied ? [AUTOMATIONS_TOOL_NAME] : []),
+    ],
+  };
+}
+
+export function resolveDefaultGatewayHttpDeny(
+  surface: "http" | "loopback",
+  allow: readonly string[] | undefined,
+): string[] {
+  return surface === "http"
+    ? DEFAULT_GATEWAY_HTTP_TOOL_DENY.filter(
+        (name) =>
+          !allow?.some(
+            (allowed) => normalizeToolPolicyName(allowed) === normalizeToolPolicyName(name),
+          ),
+      )
+    : [];
 }

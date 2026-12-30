@@ -16,7 +16,6 @@ type AssistantOccurrences = {
   ownedCount: number;
 };
 
-/** Owns the raw assistant cutoffs committed before each steer in one native turn. */
 export class CodexSteeringAssistantSegments {
   streamedPartialAssistantItemId: string | undefined;
   private streamedPartialAssistantItemReplaceable = false;
@@ -33,16 +32,14 @@ export class CodexSteeringAssistantSegments {
     this.pending.clear();
   }
 
-  recordStream(itemId: string, knownFinalAnswer: boolean) {
+  recordStream(itemId: string, knownStableAnswer: boolean) {
     const replace =
       this.streamedPartialAssistantItemId !== undefined &&
       this.streamedPartialAssistantItemId !== itemId;
-    // Codex defines final_answer as terminal text. Replacement mode is for
-    // phase-unknown/provisional items; append-only consumers cannot retract bytes.
-    if (replace && (!knownFinalAnswer || this.streamedPartialAssistantItemReplaceable)) {
+    if (replace && (!knownStableAnswer || this.streamedPartialAssistantItemReplaceable)) {
       this.streamedPartialAssistantItemReplaceable = true;
     } else if (this.streamedPartialAssistantItemId === undefined) {
-      this.streamedPartialAssistantItemReplaceable = !knownFinalAnswer;
+      this.streamedPartialAssistantItemReplaceable = !knownStableAnswer;
     }
     this.streamedPartialAssistantItemId = itemId;
     const replaceable = this.streamedPartialAssistantItemReplaceable;
@@ -90,7 +87,6 @@ export class CodexSteeringAssistantSegments {
   }
 
   recordCompletion(itemId: string): void {
-    // Replays cannot move a completed answer past a later native handoff.
     if (!this.completed.has(itemId)) {
       this.completed.set(itemId, this.handoffGeneration);
     }
@@ -158,8 +154,6 @@ export class CodexSteeringAssistantSegments {
       segment,
       occurrenceCount: occurrence?.ids.length ?? 0,
     });
-    // The commit awaits I/O. Bytes arriving after this capture must belong to
-    // another occurrence even before the captured candidate becomes durable.
     if (occurrence) {
       delete occurrence.current;
     }
@@ -177,7 +171,6 @@ export class CodexSteeringAssistantSegments {
       occurrence.ownedCount = Math.max(occurrence.ownedCount, prefix.occurrenceCount);
     }
     if (prefix.split) {
-      // Each committed candidate owns its captured bytes even if a later write fails.
       this.persisted.set(prefix.itemId, {
         text: prefix.text,
         nextSegment: prefix.segment + 1,

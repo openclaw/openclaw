@@ -1,9 +1,92 @@
+import AppKit
 import Foundation
 import Testing
 @testable import OpenClaw
 
 @MainActor
 struct PostUpdateBundledRuntimeTests {
+    @Test(arguments: [AppState.ConnectionMode.local, .remote], [false, true])
+    func `uninspectable service recovery reports only the selected runtime`(
+        connectionMode: AppState.ConnectionMode, previouslyIncomplete: Bool) async throws
+    {
+        let home = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: home) }
+        // The managed launcher proves ownership, but its bare invocation has no
+        // reconstructable Node/Bun prefix. Keep this distinct from an operator wrapper.
+        let managedExecutable = URL(fileURLWithPath: CLIInstaller.managedExecutableLocation())
+        let plist = connectionMode == .remote
+            ? home.appendingPathComponent("Library/LaunchAgents/\(nodeLaunchdLabel).plist")
+            : GatewayLaunchAgentManager.plistURL(homeDirectory: home, profile: .current)
+        try FileManager.default.createDirectory(
+            at: plist.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["ProgramArguments": [managedExecutable.path]],
+            format: .xml,
+            options: 0).write(to: plist)
+        try await TestIsolation.withIsolatedState(
+            launchAgentHomeDirectory: home,
+            env: ["OPENCLAW_CONFIG_PATH": home.appendingPathComponent("openclaw.json").path],
+            defaults: [postAppUpdateReceiptKey: nil, cliInstallPolicyKey: "exact"])
+        {
+            PostAppUpdateReceiptStore.record(fromVersion: "2026.10.6", toVersion: "2026.10.7")
+            let recorded = try #require(PostAppUpdateReceiptStore.pending(currentVersion: "2026.10.7"))
+            let receipt = PostAppUpdateReceiptStore.setGatewayUpdateIncomplete(previouslyIncomplete, receipt: recorded)
+            var context = try PostUpdateController.captureRuntimeContext(
+                connectionMode: connectionMode, bundledApp: true, usesSeededGateway: false)
+            #expect(context.hasService)
+            #expect(context.ownsManagedRuntime)
+            #expect(context.installedCLI == nil)
+            context.localCompanionVerified = true
+            let resolution = await PostUpdateController.resolveGatewayAction(context: context, receipt: receipt) {
+                Issue.record("An uninspectable service must not probe a different runtime")
+                return .missing(location: "/fixture/openclaw")
+            }
+            #expect(resolution.action == .managedRuntimeUnavailable)
+            let manager = GatewayProcessManager.shared
+            let previousFailure = manager.lastFailureReason
+            manager.lastFailureReason = "Local Gateway fixture inspection failure"
+            defer { manager.lastFailureReason = previousFailure }
+            _ = NSApplication.shared
+            let controller = PostUpdateController()
+            defer { controller.close() }
+            let proceeds = await controller.performGatewayUpdate(
+                resolution: resolution, receipt: receipt,
+                verifiedCompanion: true, repairingNodeMigration: false)
+            #expect(!proceeds)
+            #expect(controller.model.phase == .failed)
+            let pending = try #require(PostAppUpdateReceiptStore.pending(currentVersion: receipt.toVersion))
+            #expect(pending.coreUpdate == .complete)
+            #expect(LaunchAgentPlist.snapshot(url: plist)?.programArguments == [managedExecutable.path])
+            if connectionMode == .remote {
+                #expect(controller.model.title == "Finishing your OpenClaw update")
+                #expect(controller.model.message == "The Mac node could not be checked.")
+                #expect(controller.model.details?.contains("node LaunchAgent") == true)
+                #expect(controller.model.details?.contains("Local Gateway fixture") == false)
+                #expect(!pending.gatewayUpdateIncomplete)
+
+                let prefix = [
+                    managedExecutable.deletingLastPathComponent().appendingPathComponent("node").path,
+                    managedExecutable.deletingLastPathComponent().appendingPathComponent("openclaw.mjs").path,
+                ]
+                try PropertyListSerialization.data(
+                    fromPropertyList: ["ProgramArguments": prefix + ["node", "run"]],
+                    format: .xml, options: 0).write(to: plist)
+                let repaired = try PostUpdateController.captureRuntimeContext(
+                    connectionMode: .remote, bundledApp: true, usesSeededGateway: false)
+                let retry = await PostUpdateController.resolveGatewayAction(context: repaired, receipt: pending) {
+                    .ready(location: prefix[1], version: "2026.10.7")
+                }
+                #expect(retry.needsManagedVerification)
+            } else {
+                #expect(controller.model.title == "Gateway update needs help")
+                #expect(controller.model.message == "Gateway verification failed.")
+                #expect(controller.model.details == "Local Gateway fixture inspection failure")
+                #expect(pending.gatewayUpdateIncomplete)
+            }
+        }
+    }
+
     @Test(arguments: [PostAppUpdateCoreUpdate.complete, .gateway, .node])
     func `core dispatch preserves a superseding target regardless of owner`(_ owner: PostAppUpdateCoreUpdate) throws {
         let suite = "PostUpdateBundledRuntimeTests.dispatchTarget.\(UUID().uuidString)"
@@ -562,6 +645,85 @@ struct PostUpdateBundledRuntimeTests {
             #expect(inspectedLegacy)
             #expect(resolution.action == expected)
             #expect(resolution.action != .prepareBundledRuntime)
+        }
+    }
+
+    @Test func `paused launcher follows the published app owner and update policy`() async throws {
+        let state = try makeTempDirForTests().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: state) }
+        let slot = state.appendingPathComponent("git-install/openclaw")
+        let package = state.appendingPathComponent("git-install/releases/previous/openclaw")
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: slot, withDestinationURL: package)
+        try Data().write(to: package.appendingPathComponent("openclaw.mjs"))
+        let source = [
+            state.appendingPathComponent("runtime/service/bun").path,
+            "--no-install",
+            slot.appendingPathComponent("openclaw.mjs").path,
+        ]
+        let sqlite = state.appendingPathComponent("runtime/previous/lib/libsqlite3.dylib").path
+        let saved = try JSONSerialization.data(withJSONObject: [
+            "prefix": [source[0], "--no-install", package.appendingPathComponent("openclaw.mjs").path],
+            "sourcePrefix": source,
+            "sqliteLibrary": sqlite,
+            "usesGeneratedEnvironment": false,
+            "hadRuntimePin": true,
+        ] as [String: Any])
+        let retained = try GatewayLaunchAgentManager.retainedServiceIntent(from: saved, stateDirectory: state)
+        func usesSeed() -> Bool {
+            GatewayHosting.usesSeededGateway(
+                hasService: false, installedCLI: nil, hasCurrentSeed: true, stateDirectory: state,
+                hasRetainedService: true, retainedCLI: retained)
+        }
+        let marker = package.appendingPathComponent("openclaw-install-owner.json")
+        try Data(#"{"schemaVersion":1,"owner":"macos-app"}"#.utf8).write(to: marker)
+        #expect(!usesSeed())
+        try Data("""
+        {"schemaVersion":1,"owner":"macos-app","displayName":"OpenClaw.app",
+         "updateHint":"Update OpenClaw.app to update this Gateway."}
+        """.utf8).write(to: marker)
+        let next = BundledRuntime(root: state.appendingPathComponent("runtime/next"))
+        let resume = try GatewayLaunchAgentManager.updatedBundledResumeCLI(
+            retained, runtime: next, stateDirectory: state)
+        #expect(resume.selectsRelease)
+        #expect(resume.sourcePrefix == source)
+        #expect(resume.sqliteLibrary == sqlite)
+        let pinned = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: ["/operator/node", package.appendingPathComponent("openclaw.mjs").path],
+            sqliteLibrary: nil,
+            selectsRelease: true)
+        #expect(!pinned.usesBundledPackage(stateDirectory: state))
+        let current = BundledRuntime(root: state.appendingPathComponent("runtime/previous"))
+        for bun in [current.bun, current.serviceBun] {
+            try FileManager.default.createDirectory(
+                at: bun.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: bun)
+        }
+        let cases: [(Bool, Bool, Bool, PostUpdateGatewayAction)] = [
+            (true, false, false, .prepareBundledRuntime),
+            (true, false, true, .none),
+            (false, false, false, .none),
+            (true, true, false, .notify),
+        ]
+        for (owned, resumed, reconciling, expected) in cases {
+            let resolution = await PostUpdateController.resolveGatewayAction(
+                context: PostUpdateRuntimeContext(
+                    bundledApp: true,
+                    usesSeededGateway: usesSeed(),
+                    hasService: resumed,
+                    installedCLI: retained,
+                    ownsManagedRuntime: owned,
+                    localCompanionVerified: resumed,
+                    pausedRuntime: reconciling ? current : nil),
+                receipt: PostAppUpdateReceipt(
+                    fromVersion: "2026.12.13", toVersion: reconciling ? "2026.12.13" : "2026.12.14",
+                    recordedAt: .distantPast,
+                    gatewayUpdateIncomplete: resumed),
+                reconciliationOnly: reconciling)
+            {
+                .incompatible(location: package.path, found: "2026.12.13", required: "2026.12.14")
+            }
+            #expect(resolution.action == expected)
         }
     }
 

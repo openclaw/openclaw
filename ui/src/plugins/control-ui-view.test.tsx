@@ -104,7 +104,6 @@ function mountSurface(
   };
 }
 
-// Unported contribution callers still mount the registered custom element through DOM context.
 function mountView(initial: ControlUiReplacement<"workspace" | "composer">) {
   const runtime = createRuntime(initial);
   const provider = createApplicationContextProvider(runtime.context);
@@ -158,7 +157,9 @@ describe("native UI built-in delegation", () => {
         refresh();
         await view.updateComplete;
         flush();
-        expect(updates).toMatchObject([{ props: { routeId: "chat" }, presented: true }]);
+        await vi.waitFor(() =>
+          expect(updates).toMatchObject([{ props: { routeId: "chat" }, presented: true }]),
+        );
       } finally {
         cleanup();
       }
@@ -221,7 +222,6 @@ describe("native UI built-in delegation", () => {
       container.textContent = "Healthy composer";
     });
     const { host, state, select, reportError, invalidate, update, unmount } = mountSurface(healthy);
-    // Runtime diagnostics publish synchronously from the failing plugin root.
     reportError.mockImplementation(invalidate);
     try {
       await vi.waitFor(() => expect(host.textContent).toContain("Healthy composer"));
@@ -359,7 +359,6 @@ describe("native UI built-in delegation", () => {
       select();
       select(record.view);
     }
-    // Revocation precedes the queued render; DOM disposal belongs to that render.
     expect(dispose).not.toHaveBeenCalled();
     expect(() => current.props.setDraft("Stale draft")).toThrow("view has ended");
     expect(current.signal.aborted).toBe(true);
@@ -395,7 +394,6 @@ describe("native UI built-in delegation", () => {
       };
 
       setPresented(false);
-      // Presentation retires operations synchronously without retiring the mounted host.
       expect(() => current.props.setDraft("Stale draft")).toThrow("view has ended");
       expect(() => current.props.abort?.()).toThrow("view has ended");
       const hiddenSend = expect(current.props.send()).rejects.toThrow("view has ended");
@@ -465,6 +463,43 @@ describe("native UI built-in delegation", () => {
     expect(link.isConnected).toBe(true);
     link.click();
     expect(navigate).toHaveBeenCalledOnce();
+  });
+
+  it("reports fatal async errors only for the current mount and disposes synchronous failures", async () => {
+    const contexts: ControlUiViewContext<ControlUiSurfaceProps["workspace"]>[] = [];
+    const dispose = vi.fn();
+    let failSynchronously = true;
+    const { host, reportError } = mountSurface({
+      id: "fatal",
+      label: "Fatal",
+      surface: "workspace",
+      mount(container, context) {
+        contexts.push(context);
+        container.textContent = "Current plugin content";
+        if (failSynchronously) {
+          context.reportError?.(new Error("Initial load failed"));
+        }
+        return { dispose };
+      },
+    });
+    await vi.waitFor(() =>
+      expect(host.querySelector("[role=alert]")?.textContent).toContain("Initial load failed"),
+    );
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(contexts[0]?.signal.aborted).toBe(true);
+    failSynchronously = false;
+    host.querySelector<HTMLButtonElement>("[role=alert] button")!.click();
+    await vi.waitFor(() => expect(contexts).toHaveLength(2));
+    contexts[0]?.reportError?.(new Error("Late retired error"));
+    flush();
+    expect(host.querySelector("[role=alert]")).toBeNull();
+    contexts[1]?.reportError?.(new Error("Current request failed"));
+    await vi.waitFor(() =>
+      expect(host.querySelector("[role=alert]")?.textContent).toContain("Current request failed"),
+    );
+    expect(contexts[1]?.signal.aborted).toBe(true);
+    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(reportError).toHaveBeenCalledTimes(2);
   });
 
   it("aborts an invalidated view that fails during update and remounts it on retry", async () => {

@@ -1,4 +1,4 @@
-import type { PdfDocument, PdfEngine, RenderOptions } from "clawpdf";
+import type { PdfDocument, PdfEngine, PdfPage, RenderOptions } from "clawpdf";
 import type {
   DocumentExtractedImage,
   DocumentExtractionRequest,
@@ -56,8 +56,6 @@ function pageRenderOptions(
   let low = 1;
   let high = Math.min(MAX_RENDER_DIMENSION, Math.ceil(longer * (96 / 72)));
   let size = 1;
-  // Search integer output dimensions, including render()'s upward rounding of
-  // the other edge. The 10,000-pixel edge cap bounds this to 14 iterations.
   while (low <= high) {
     const candidate = Math.floor((low + high) / 2);
     const other = Math.max(1, Math.ceil(shorter * (candidate / longer)));
@@ -93,35 +91,37 @@ export async function extractPdfContent(
   }
   try {
     control.throwIfCancelled();
+    const pageCount = pdf.pageCount;
     const pages = request.pageNumbers
       ? request.pageNumbers
-          .filter((p) => Number.isInteger(p) && p >= 1 && p <= pdf.pageCount)
+          .filter((p) => Number.isInteger(p) && p >= 1 && p <= pageCount)
           .slice(0, request.maxPages)
       : undefined;
     if (request.pageNumbers?.length && pages?.length === 0) {
-      throw new Error(`No requested PDF pages exist in this ${pdf.pageCount}-page document.`);
+      throw new Error(`No requested PDF pages exist in this ${pageCount}-page document.`);
     }
     const selectedPages =
-      pages ?? Array.from({ length: Math.min(pdf.pageCount, request.maxPages) }, (_, i) => i + 1);
+      pages ?? Array.from({ length: Math.min(pageCount, request.maxPages) }, (_, i) => i + 1);
     const metadata = {
       pages: {
         processed: selectedPages,
-        total: pdf.pageCount,
+        total: pageCount,
         selection: request.pageNumbers ? ("explicit" as const) : ("automatic" as const),
         truncated: request.pageNumbers
           ? request.pageNumbers.length > selectedPages.length
-          : pdf.pageCount > request.maxPages,
+          : pageCount > request.maxPages,
       },
       textTruncated: false,
       imagesTruncated: false,
     };
-    const imagePages: number[] = [];
+    const imagePages: PdfPage[] = [];
     let text = "";
     for (const pageNumber of selectedPages) {
       control.throwIfCancelled();
-      const pageText = pdf.page(pageNumber).text();
+      const page = pdf.page(pageNumber);
+      const pageText = page.text();
       if (pageText.trim().length < request.minTextChars) {
-        imagePages.push(pageNumber);
+        imagePages.push(page);
       }
       const separator = text ? "\n\n" : "";
       const remaining = MAX_EXTRACTED_TEXT_CHARS - text.length - separator.length;
@@ -136,7 +136,6 @@ export async function extractPdfContent(
       return { text, images: [], metadata };
     }
 
-    // Share the aggregate pixel budget only across pages needing image fallback.
     try {
       const { encodePng, PdfError } = await import("clawpdf");
       if (!Number.isFinite(request.maxPixels)) {
@@ -144,7 +143,7 @@ export async function extractPdfContent(
       }
       const images: DocumentExtractedImage[] = [];
       let remainingPixels = request.maxPixels;
-      for (const [index, pageNumber] of imagePages.entries()) {
+      for (const [index, page] of imagePages.entries()) {
         control.throwIfCancelled();
         if (remainingPixels <= 0) {
           metadata.imagesTruncated = true;
@@ -152,7 +151,6 @@ export async function extractPdfContent(
         }
         const pagesRemaining = imagePages.length - index;
         const maxPixelsPerPage = Math.max(1, Math.ceil(remainingPixels / pagesRemaining));
-        const page = pdf.page(pageNumber);
         const plan = pageRenderOptions(page.width, page.height, maxPixelsPerPage);
         if (!plan) {
           metadata.imagesTruncated = true;
@@ -161,8 +159,6 @@ export async function extractPdfContent(
         metadata.imagesTruncated ||= plan.reduced;
         const rendered = page.render(plan.options);
         control.throwIfCancelled();
-        // Node cannot safely terminate a worker inside zlib initialization.
-        // Fence one PNG encode; PDFium rendering remains immediately cancellable.
         const bytes = await control.runNativeSection(() =>
           encodePng(rendered.rgba, { width: rendered.width, height: rendered.height }),
         );

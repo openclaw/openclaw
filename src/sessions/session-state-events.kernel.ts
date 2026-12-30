@@ -1,5 +1,3 @@
-// Connection-bound signal mutations execute in the shared-state worker.
-
 import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { Insertable, Selectable } from "kysely";
@@ -108,7 +106,6 @@ export function hasSessionStateWatchersInDatabase(
   );
 }
 
-/** A queued upstream observation must still describe the exact source it inspected. */
 export function isSessionStateUpstreamCurrentInDatabase(
   db: EngineConnection,
   expected: SessionUpstreamLink,
@@ -165,7 +162,6 @@ function readMaterialCursors(
   watcherSessionKeys: readonly string[],
   targetSessionKey: string,
 ): Map<string, SessionWatchCursorRow> | undefined {
-  // Node binds lone surrogates as U+FFFD. Aliased keys must observe earlier writes.
   if (watcherSessionKeys.length <= 1 || watcherSessionKeys.some((key) => !key.isWellFormed())) {
     return undefined;
   }
@@ -227,15 +223,18 @@ export function upsertSeedCursor(params: {
   publishSqliteDatabaseAdmission(params.db, emptyWatchedSessionUpstreamLinksAdmission, undefined);
 }
 
-function updateMaterialCursor(params: {
-  db: EngineConnection;
+type MaterialCursorWrite = Insertable<OpenClawStateKyselyDatabase["session_watch_cursors"]>;
+
+function planMaterialCursor(params: {
   current: SessionWatchCursorRow | undefined;
   watcherSessionKey: string;
   watcherStorePath?: string;
   targetSessionKey: string;
   sequence: number;
   now: number;
-}): { lastSeenSequence: number; queueOnly: boolean; watcherStorePath: string | null } {
+}): Omit<SessionStateNotice, "watcherSessionKey" | "targetSessionKey"> & {
+  write?: MaterialCursorWrite;
+} {
   const { current } = params;
   const watcherStorePath = current
     ? (current.watcher_store_path ?? null)
@@ -248,44 +247,48 @@ function updateMaterialCursor(params: {
   ) {
     return { lastSeenSequence: lastSeen, queueOnly: false, watcherStorePath: null };
   }
-  ensureWatcherStoreColumn(params.db);
   const notified = normalizeOptionalSqliteNumber(current?.notified_sequence) ?? 0;
-  const frozenNotified = notified === lastSeen ? params.sequence : notified;
-  executeSqliteQuerySync(
-    params.db,
-    getSessionStateKysely(params.db)
-      .insertInto("session_watch_cursors")
-      .values({
-        watcher_session_key: params.watcherSessionKey,
-        watcher_store_path: watcherStorePath,
-        target_session_key: params.targetSessionKey,
-        last_seen_sequence: lastSeen,
-        notified_sequence: frozenNotified,
-        material_sequence: params.sequence,
-        provenance: SESSION_WATCH_PROVENANCE_EXPLICIT,
-        updated_at: params.now,
-      })
-      .onConflict((conflict) =>
-        conflict.columns(["watcher_session_key", "target_session_key"]).doUpdateSet({
-          notified_sequence: frozenNotified,
-          material_sequence: params.sequence,
-          updated_at: params.now,
-        }),
-      ),
-  );
-  publishSqliteDatabaseAdmission(params.db, emptyWatchedSessionUpstreamLinksAdmission, undefined);
   return {
     lastSeenSequence: lastSeen,
     queueOnly: isAmbientGroupWatchCursor(current),
     watcherStorePath,
+    write: {
+      watcher_session_key: params.watcherSessionKey,
+      watcher_store_path: watcherStorePath,
+      target_session_key: params.targetSessionKey,
+      last_seen_sequence: lastSeen,
+      notified_sequence: notified === lastSeen ? params.sequence : notified,
+      material_sequence: params.sequence,
+      provenance: SESSION_WATCH_PROVENANCE_EXPLICIT,
+      updated_at: params.now,
+    },
   };
+}
+
+function writeMaterialCursors(db: EngineConnection, writes: readonly MaterialCursorWrite[]): void {
+  if (writes.length === 0) {
+    return;
+  }
+  ensureWatcherStoreColumn(db);
+  for (let offset = 0; offset < writes.length; offset += 100) {
+    executeSqliteQuerySync(
+      db,
+      getSessionStateKysely(db)
+        .insertInto("session_watch_cursors")
+        .values(writes.slice(offset, offset + 100))
+        .onConflict((conflict) =>
+          conflict.columns(["watcher_session_key", "target_session_key"]).doUpdateSet((eb) => ({
+            notified_sequence: eb.ref("excluded.notified_sequence"),
+            material_sequence: eb.ref("excluded.material_sequence"),
+            updated_at: eb.ref("excluded.updated_at"),
+          })),
+        ),
+    );
+  }
 }
 
 const SESSION_STATE_OCCURRED_AT_MAX_SKEW_MS = 24 * 60 * 60_000;
 
-// Upstream-sourced event times are display/history truth only. Bookkeeping clocks
-// (heads, cursors, prune scheduling) must use local time, or one skewed upstream
-// timestamp could age-out watch cursors instantly; the clamp bounds retention skew.
 function clampSessionStateOccurredAt(value: number | undefined, now: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return now;
@@ -293,7 +296,6 @@ function clampSessionStateOccurredAt(value: number | undefined, now: number): nu
   return Math.min(Math.max(value, now - SESSION_STATE_OCCURRED_AT_MAX_SKEW_MS), now);
 }
 
-/** The caller owns one transaction for ordered events, cursors, and their final heads. */
 export function recordSessionStateEventsInDatabase(
   db: EngineConnection,
   events: readonly { event: SessionStateEventInput; now: number }[],
@@ -330,8 +332,6 @@ export function recordSessionStateEventsInDatabase(
 
     const insertedSequence = insert.sequence;
     rows.push(insert);
-    // Returned keys already have the database's text normalization. Keep only the
-    // last inserted event per composite identity; replays must not rewind a head.
     heads.set(JSON.stringify([insert.session_key, insert.agent_id]), {
       session_key: insert.session_key,
       agent_id: insert.agent_id,
@@ -339,9 +339,6 @@ export function recordSessionStateEventsInDatabase(
       updated_at: now,
     });
 
-    // Explicit watch registrations (registerSessionStateWatch) live as cursor rows;
-    // union them with producer-passed watchers so sessions_send coordinators get
-    // notices without every producer knowing about registration.
     const registeredWatcherKeys = NOTIFY_BY_KIND[input.kind]
       ? executeSqliteQuerySync(
           db,
@@ -368,6 +365,8 @@ export function recordSessionStateEventsInDatabase(
             input.sessionKey,
           )
         : undefined;
+    const writes: MaterialCursorWrite[] | undefined = cursors ? [] : undefined;
+    let wroteMaterialCursor = false;
     for (const watcherSessionKey of watcherSessionKeys) {
       if (input.kind === "child_spawned") {
         upsertSeedCursor({
@@ -383,8 +382,7 @@ export function recordSessionStateEventsInDatabase(
       if (!NOTIFY_BY_KIND[input.kind] || input.actorId === watcherSessionKey) {
         continue;
       }
-      const materialCursor = updateMaterialCursor({
-        db,
+      const { write, ...cursorNotice } = planMaterialCursor({
         current: cursors
           ? cursors.get(watcherSessionKey)
           : readCursor(db, watcherSessionKey, input.sessionKey),
@@ -394,13 +392,21 @@ export function recordSessionStateEventsInDatabase(
         sequence: insertedSequence,
         now,
       });
-      notices.push({
-        watcherSessionKey,
-        watcherStorePath: materialCursor.watcherStorePath,
-        targetSessionKey: input.sessionKey,
-        lastSeenSequence: materialCursor.lastSeenSequence,
-        queueOnly: materialCursor.queueOnly,
-      });
+      if (write) {
+        wroteMaterialCursor = true;
+        if (writes) {
+          writes.push(write);
+        } else {
+          writeMaterialCursors(db, [write]);
+        }
+      }
+      notices.push({ watcherSessionKey, targetSessionKey: input.sessionKey, ...cursorNotice });
+    }
+    if (writes) {
+      writeMaterialCursors(db, writes);
+    }
+    if (wroteMaterialCursor && registeredWatcherKeys.length === 0) {
+      publishSqliteDatabaseAdmission(db, emptyWatchedSessionUpstreamLinksAdmission, undefined);
     }
   }
   const finalHeads = [...heads.values()];
@@ -421,12 +427,8 @@ export function recordSessionStateEventsInDatabase(
   return { rows, notices };
 }
 
-/** The caller owns the transaction and schedules retention after notice publication. */
 export function pruneSessionStateEventsInDatabase(db: EngineConnection, now: number): void {
   const kysely = getSessionStateKysely(db);
-  // Stamp per-session pruned watermarks BEFORE deleting: historyGap can only be
-  // answered from what pruning actually removed for that session, never inferred
-  // from globally sparse sequence arithmetic.
   const stampPrunedWatermarks = (predicate: {
     occurredBefore?: number;
     sequenceAtOrBelow?: number;
@@ -442,47 +444,37 @@ export function pruneSessionStateEventsInDatabase(db: EngineConnection, now: num
     if (predicate.sequenceAtOrBelow !== undefined) {
       query = query.where("sequence", "<=", predicate.sequenceAtOrBelow);
     }
-    // Decode the whole aggregate before any writes, retaining native integer errors.
-    const rows = executeSqliteQuerySync(db, query).rows;
-    for (let offset = 0; offset < rows.length; offset += 100) {
-      const batch = rows.slice(offset, offset + 100);
-      const selections = batch.map((row) =>
-        kysely.selectNoFrom((eb) => [
-          eb.val(row.session_key).as("session_key"),
-          eb.val(row.agent_id).as("agent_id"),
-          eb.val(normalizeSqliteNumber(row.max_sequence) ?? 0).as("max_sequence"),
-        ]),
-      );
-      executeSqliteQuerySync(
-        db,
-        kysely
-          .with("pruned", () => selections[0]!.unionAll(selections.slice(1)))
-          .with("watermarks", (qb) =>
-            // Decoding and rebinding malformed UTF-8 can collapse distinct stored keys.
-            qb
-              .selectFrom("pruned")
-              .select(["session_key", "agent_id"])
-              .select((eb) => eb.fn.max<number>("max_sequence").as("max_sequence"))
-              .groupBy(["session_key", "agent_id"]),
-          )
-          .updateTable("session_state_heads")
-          .from("watermarks")
-          .set((eb) => ({
-            pruned_max_sequence: eb.ref("watermarks.max_sequence"),
-            updated_at: now,
-          }))
-          .whereRef("session_state_heads.session_key", "=", "watermarks.session_key")
-          .whereRef("session_state_heads.agent_id", "=", "watermarks.agent_id")
-          .whereRef("session_state_heads.pruned_max_sequence", "<", "watermarks.max_sequence"),
-      );
-    }
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .with("watermarks", () => query)
+        .updateTable("session_state_heads")
+        .from("watermarks")
+        .set((eb) => ({
+          pruned_max_sequence: eb.ref("watermarks.max_sequence"),
+          updated_at: now,
+        }))
+        .whereRef("session_state_heads.session_key", "=", "watermarks.session_key")
+        .whereRef("session_state_heads.agent_id", "=", "watermarks.agent_id")
+        .whereRef("session_state_heads.pruned_max_sequence", "<", "watermarks.max_sequence"),
+    );
   };
   const retentionCutoff = now - SESSION_STATE_RETENTION_MS;
-  stampPrunedWatermarks({ occurredBefore: retentionCutoff });
-  executeSqliteQuerySync(
+  const expired = executeSqliteQueryTakeFirstSync(
     db,
-    kysely.deleteFrom("session_state_events").where("occurred_at", "<", retentionCutoff),
+    kysely
+      .selectFrom("session_state_events")
+      .select("sequence")
+      .where("occurred_at", "<", retentionCutoff)
+      .limit(1),
   );
+  if (expired) {
+    stampPrunedWatermarks({ occurredBefore: retentionCutoff });
+    executeSqliteQuerySync(
+      db,
+      kysely.deleteFrom("session_state_events").where("occurred_at", "<", retentionCutoff),
+    );
+  }
   const overflowRow = executeSqliteQueryTakeFirstSync(
     db,
     kysely

@@ -15,9 +15,9 @@ import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-suppo
 import { buildPendingInputQueueItems, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { retryQueuedChatMessage, steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
-import { readPendingSendStatus } from "./chat-thread-items.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
+import { collectUnreadSteers, localQueueRows, splitUnreadSteers } from "./chat-unread-steers.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
-import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import { projectTranscriptChain } from "./components/chat-transcript-message-index.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -37,12 +37,11 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     const sessionKey = "agent:main:queue-steer";
-    const original = {
-      role: "user",
-      content: "Original prompt",
-      timestamp: 1,
-      __openclaw: { id: "original", seq: 1, idempotencyKey: "active-run:user" },
-    };
+    const original = nativeMessage("user", "Original prompt", 1, {
+      id: "original",
+      seq: 1,
+      idempotencyKey: "active-run:user",
+    });
     const queued = {
       id: "queued-steer",
       text: "Take over the other work too",
@@ -85,8 +84,6 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         },
       },
     });
-    // Queue actions return after admission. Observe the pane's transport owner
-    // releasing the request so ACK assertions cannot race its async continuation.
     let transport = createDeferred();
     let chatSending = host.chatSending;
     Object.defineProperty(host, "chatSending", {
@@ -110,49 +107,34 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       ),
     ).toBe(true);
     const container = document.createElement("div");
-    const recovery = document.createElement("div");
-    document.body.append(container, recovery);
+    document.body.append(container);
     let sending: Promise<void> | undefined;
     const [queueProps, setQueueProps] = createSignal<Parameters<typeof renderChatQueueSolid>[0]>({
       queue: [],
       onQueueRemove: vi.fn(),
     });
     mountSolid(() => createComponent(renderChatQueueSolid, merge(queueProps)), { container });
-    const [sendState, setSendState] = createSignal<ReturnType<typeof readPendingSendStatus>>(null);
-    mountSolid(
-      () =>
-        createComponent(ChatSendStatus, {
-          get status() {
-            return sendState();
-          },
-          actions: {
-            onRetryQueuedMessage: (id) => {
-              sending = retryQueuedChatMessage(host, id);
-            },
-          },
-        }),
-      { container: recovery },
-    );
     const snapshot = () => {
       const pending = getChatPendingInputs(host);
       const inputs = pending
         ? [...pending.page.items.filter((input) => !input.queued), ...pending.queuedInputs]
         : [];
-      const display = selectChatInputDisplay(host.chatMessages, host.chatQueue, inputs);
-      let sendStatus: ReturnType<typeof readPendingSendStatus> = null;
-      const messageText = (message: unknown) => {
-        const status = readPendingSendStatus(message);
-        if (status?.id === queued.id) {
-          sendStatus = status;
-        }
-        return extractText(message);
-      };
+      const { read, unread } = splitUnreadSteers(host.chatMessages, {
+        runId: host.chatRunId,
+      });
+      const display = selectChatInputDisplay(read, host.chatQueue, inputs);
+      const steers = collectUnreadSteers(unread, display.pendingInputs, host.chatRunId);
       setQueueProps({
-        canAbort: true,
         queue: host.chatQueue,
-        displayQueue: [...buildPendingInputQueueItems(display.queuedInputs), ...display.queue],
+        displayQueue: [
+          ...buildPendingInputQueueItems([...steers, ...display.queuedInputs]),
+          ...localQueueRows(display.queue, unread),
+        ],
         onQueueSteer: (id) => {
           sending = steerQueuedChatMessage(host, id);
+        },
+        onQueueRetry: (id) => {
+          sending = retryQueuedChatMessage(host, id, { source: "user" });
         },
         onQueueRemove: vi.fn(),
       });
@@ -161,9 +143,11 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
           paneId: "queue-steer-lifecycle",
           sessionKey,
           runId: host.chatRunId,
-          messages: host.chatMessages,
+          messages: read,
           queue: host.chatQueue,
-          pendingInputs: inputs,
+          pendingInputs: inputs.filter(
+            (input) => !steers.some((steer) => steer.runId === input.runId),
+          ),
           toolMessages: host.chatToolMessages ?? [],
           streamSegments: host.chatStreamSegments ?? [],
           stream: host.chatStream,
@@ -179,14 +163,13 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
                 part.kind === "stream-run"
                   ? part.parts.flatMap((stream) => (stream.kind === "stream" ? [stream.text] : []))
                   : chatItemGroups(part).flatMap((group) =>
-                      group.messages.map(({ message }) => messageText(message)),
+                      group.messages.map(({ message }) => extractText(message)),
                     ),
               )
             : chatItemGroups(item).flatMap((group) =>
-                group.messages.map(({ message }) => messageText(message)),
+                group.messages.map(({ message }) => extractText(message)),
               ),
       );
-      setSendState(sendStatus);
       flush();
       return {
         thread,
@@ -202,13 +185,15 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       });
       container.querySelector<HTMLButtonElement>(".chat-queue__steer")!.click();
       await requested.promise;
-      const delivered = [original.content, queued.text, "Already visible output."];
-      expect.soft(snapshot(), "request dispatch").toEqual({ thread: delivered, queue: [] });
+      expect.soft(snapshot(), "request dispatch").toEqual({
+        thread: [original.content, "Already visible output."],
+        queue: [queued.text],
+      });
       let deferred = false;
       let consumed = false;
       let continued = false;
       let prefixPersisted = false;
-      let steerProjected = true;
+      let steerPersisted = false;
       const continueOutput = () => {
         continued = true;
         history.inFlightRun!.text = prefixPersisted
@@ -225,33 +210,30 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         thread: [
           original.content,
           ...(prefixPersisted ? ["Already visible output."] : []),
-          ...(!deferred && steerProjected ? [queued.text] : []),
+          ...(steerPersisted ? [queued.text] : []),
           ...(prefixPersisted
             ? continued
               ? ["Later output."]
               : []
             : [continued ? "Already visible output. Later output." : "Already visible output."]),
-          ...(!deferred && !steerProjected ? [queued.text] : []),
         ],
-        queue: deferred && !consumed ? [queued.text] : [],
+        queue: steerPersisted || (deferred && consumed) ? [] : [queued.text],
       });
       if (ackMode === "retry") {
         ack.reject(new Error("Steer rejected"));
         await transport.promise;
-        steerProjected = false;
         expect.soft(snapshot(), "rejected delivery").toEqual(expected());
         expect
           .soft(host.chatQueue, "rejected source")
           .toMatchObject([{ id: queued.id, sendState: "failed" }]);
-        const retry = recovery.querySelector<HTMLButtonElement>(".chat-send-status__retry");
+        const retry = container.querySelector<HTMLButtonElement>(".chat-queue__retry");
         expect(retry?.textContent?.trim()).toBe("Retry");
         continueOutput();
         expect.soft(snapshot(), "output after rejected delivery").toEqual(expected());
         transport = createDeferred();
         retry!.click();
         await retryRequested.promise;
-        steerProjected = true;
-        expect.soft(snapshot(), "retry retains original run ownership").toEqual(expected());
+        expect.soft(snapshot(), "retry waits in the list again").toEqual(expected());
       }
       (ackMode === "retry" ? retryAck : ack).resolve({
         runId: queued.sendRunId,
@@ -281,19 +263,23 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       await loadChatHistory(host);
       expect.soft(snapshot(), "history before persisted copy").toEqual(expected());
       if (ackMode === "remount" || ackMode === "deferred-remount") {
-        // The producer has persisted the prefix; an older page still omits the
-        // submitted steer when the pane is recreated from its actual cache.
         history.messages = [
           original,
-          {
-            role: "assistant",
-            content: "Already visible output.",
-            timestamp: 5_000,
-            __openclaw: { id: "pre-steer", seq: 2, runId: "active-run" },
-          },
+          nativeMessage("assistant", "Already visible output.", 5_000, {
+            id: "pre-steer",
+            seq: 2,
+            runId: "active-run",
+          }),
         ];
         prefixPersisted = true;
         history.inFlightRun!.text = "";
+        applySessionMessagePayload(
+          host,
+          { message: history.messages[1], runId: "active-run" },
+          true,
+          { kind: "live", activeRunId: "active-run" },
+        );
+        expect(snapshot(), "live reply saved before history refresh").toEqual(expected());
         await loadChatHistory(host);
         const cached = readChatSessionSnapshot(host.chatMessagesBySession!, host, { sessionKey });
         expect(cached).not.toBeNull();
@@ -327,18 +313,14 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         continueOutput();
       }
       expect.soft(snapshot(), "continued output").toEqual(expected());
-      const steer = {
-        role: "user",
-        content: queued.text,
-        timestamp: 10_000,
-        __openclaw: {
-          id: "persisted-steer",
-          seq: 3,
-          idempotencyKey: `${queued.sendRunId}:user`,
-          steerTargetRunId: "active-run",
-        },
-      };
+      const steer = nativeMessage("user", queued.text, 10_000, {
+        id: "persisted-steer",
+        seq: 3,
+        idempotencyKey: `${queued.sendRunId}:user`,
+        steerTargetRunId: "active-run",
+      });
       deferred = false;
+      steerPersisted = true;
       applySessionMessagePayload(host, { message: steer }, true, {
         kind: "live",
         activeRunId: "active-run",
@@ -352,19 +334,17 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       expect.soft(snapshot(), "persisted copy replaces optimistic").toEqual(expected());
       history.messages = [
         original,
-        {
-          role: "assistant",
-          content: "Already visible output.",
-          timestamp: 5_000,
-          __openclaw: { id: "pre-steer", seq: 2, runId: "active-run" },
-        },
+        nativeMessage("assistant", "Already visible output.", 5_000, {
+          id: "pre-steer",
+          seq: 2,
+          runId: "active-run",
+        }),
         steer,
-        {
-          role: "assistant",
-          content: "Later output.",
-          timestamp: 11_000,
-          __openclaw: { id: "post-steer", seq: 4, runId: "active-run" },
-        },
+        nativeMessage("assistant", "Later output.", 11_000, {
+          id: "post-steer",
+          seq: 4,
+          runId: "active-run",
+        }),
       ];
       history.inFlightRun = undefined;
       history.sessionInfo = {

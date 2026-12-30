@@ -18,7 +18,7 @@ import {
 import {
   cancelUserGitHubAuthorizationInDatabase,
   disconnectUserGitHubConnectionInDatabase,
-  parseUserGitHubConnection,
+  registerUserGitHubConnectionSecrets,
 } from "./user-github-connections.kernel.js";
 import {
   isUserGitHubConnectionCommit,
@@ -31,6 +31,7 @@ import type { UserGitHubConnectionWorkerOperations } from "./user-github-connect
 import { captureUserProfileAuthorityRead } from "./user-profile-events.js";
 
 export { observeUserGitHubProfileRetirement } from "./user-github-connection-events.js";
+export { requirePendingUserGitHubConnection } from "./user-github-connections.types.js";
 export type {
   UserGitHubConnection,
   UserGitHubConnected,
@@ -43,7 +44,6 @@ export class UserGitHubConnectionAuthorityChangedError extends Error {
   }
 }
 
-/** Native adapter for the released synchronous personal OAuth service contract. */
 export function cancelUserGitHubAuthorizationSync(
   owner: string,
   requestId: string,
@@ -59,7 +59,6 @@ export function cancelUserGitHubAuthorizationSync(
   );
 }
 
-/** Native adapter for the released synchronous personal OAuth service contract. */
 export function disconnectUserGitHubConnectionSync(owner: string, assertCurrent: () => void): void {
   runOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -117,7 +116,6 @@ observeUserGitHubConnectionAuthority(({ databasePath, changedOwners }) => {
   }
 });
 
-/** Retained effect guards consume the same worker snapshot until its owner publishes a write. */
 export async function prepareUserGitHubConnection(
   owner: string,
 ): Promise<PreparedUserGitHubConnection> {
@@ -142,7 +140,11 @@ export async function prepareUserGitHubConnection(
   };
   connectionReads.set(key, entry);
   entry.prepared = (async () => {
-    const authority = await captureUserProfileAuthorityRead(context.admission);
+    const authority = await captureUserProfileAuthorityRead(
+      context.admission,
+      undefined,
+      "identity",
+    );
     const result = await executeExistingOpenClawStateRead(
       { path: context.admission.databasePath, env: context.environment },
       { type: "userGitHubConnections.read", input: { owner } },
@@ -150,7 +152,7 @@ export async function prepareUserGitHubConnection(
     );
     const connection = result?.connection;
     const profileIsCurrent = authority.bind(owner);
-    const parsed = connection ? parseUserGitHubConnection(JSON.stringify(connection)) : undefined;
+    const parsed = connection ? registerUserGitHubConnectionSecrets(connection) : undefined;
     const read = () => {
       context.admission.assertCurrent();
       if (!entry.valid || !profileIsCurrent?.()) {
@@ -179,7 +181,7 @@ export async function listUserGitHubConnectionsAsync(): Promise<UserGitHubConnec
   );
   return (result?.connections ?? []).map(({ owner, connection }) => ({
     owner,
-    connection: parseUserGitHubConnection(JSON.stringify(connection)),
+    connection: registerUserGitHubConnectionSecrets(connection),
   }));
 }
 
@@ -222,7 +224,6 @@ async function write<Key extends "userGitHubConnections.mutate" | "userGitHubCon
       },
     );
   } catch (error) {
-    // A lost receipt cannot leave credentials prepared before the write authoritative.
     invalidateUserGitHubConnectionAuthority(context.admission.databasePath, [...affectedOwners]);
     throw error;
   }
@@ -238,10 +239,9 @@ export async function mutateUserGitHubConnection(
     { owner, mutation },
     assertCurrent,
   );
-  return connection ? parseUserGitHubConnection(JSON.stringify(connection)) : undefined;
+  return connection ? registerUserGitHubConnectionSecrets(connection) : undefined;
 }
 
-/** An exact remote rotation follows profile transfer; its receipt grants no external authority. */
 export async function updateUserGitHubRefreshAsync(
   input: UserGitHubRefreshMutation,
   assertCurrent: () => void,

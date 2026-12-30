@@ -32,22 +32,16 @@ vi.mock("../cli/command-config-resolution.js", () => ({
   resolveCommandConfigWithSecrets: mocks.resolveCommandConfigWithSecrets,
 }));
 
-// mock-isolation: JSON fallback proof does not need account rendering or runtime channel state.
-vi.mock("./channels/shared.js", () => ({
-  appendBaseUrlBit: () => undefined,
-  appendEnabledConfiguredLinkedBits: () => undefined,
-  appendModeBit: () => undefined,
-  appendTokenSourceBits: () => undefined,
-  buildChannelAccountLine: () => "",
-}));
+afterEach(resetPluginLoaderTestStateForTest);
+afterAll(cleanupPluginLoaderFixturesForTest);
 
-vi.mock("../cli/progress.js", () => ({
-  withProgress: async (_opts: unknown, run: () => Promise<unknown>) => await run(),
-}));
-
-function writeExternalEnvChannelPlugin() {
+it.each(["path", "workspace"])("reports env-only %s channels without loading", async (source) => {
+  mocks.callGateway.mockRejectedValue(new Error("gateway closed"));
   useNoBundledPlugins();
-  const pluginDir = makePluginLoaderTempDir();
+  const workspace = makePluginLoaderTempDir();
+  const pluginDir =
+    source === "path" ? workspace : path.join(workspace, ".openclaw", "extensions", "external");
+  fs.mkdirSync(pluginDir, { recursive: true });
   const fullMarker = path.join(pluginDir, "full-loaded.txt");
   writePluginMetadata({
     dir: pluginDir,
@@ -60,6 +54,8 @@ function writeExternalEnvChannelPlugin() {
         extensions: ["./index.cjs"],
         channel: {
           id: "external-env-channel",
+          label: "External",
+          aliases: ["external-alias"],
           configuredState: { env: { anyOf: ["EXTERNAL_ENV_CHANNEL_TOKEN"] } },
         },
       },
@@ -70,17 +66,13 @@ function writeExternalEnvChannelPlugin() {
     `require("node:fs").writeFileSync(${JSON.stringify(fullMarker)}, "loaded", "utf-8");`,
     "utf-8",
   );
-  return { pluginDir, fullMarker };
-}
-
-afterEach(resetPluginLoaderTestStateForTest);
-
-it("reports env-only external manifest channels in JSON fallback without full runtime load", async () => {
-  Object.values(mocks).forEach((mock) => mock.mockReset());
-  mocks.callGateway.mockRejectedValue(new Error("gateway closed"));
-  const { pluginDir, fullMarker } = writeExternalEnvChannelPlugin();
   const config: OpenClawConfig = {
-    plugins: { load: { paths: [pluginDir] }, allow: ["external-env-channel-plugin"] },
+    ...(source === "workspace" ? { agents: { defaults: { workspace } } } : {}),
+    plugins: {
+      ...(source === "path" ? { load: { paths: [pluginDir] } } : {}),
+      allow: ["external-env-channel-plugin"],
+      entries: { "external-env-channel-plugin": { enabled: true } },
+    },
   };
   mocks.requireValidConfigFileSnapshot.mockResolvedValue({ path: "/tmp/openclaw.json", config });
   mocks.resolveCommandConfigWithSecrets.mockResolvedValue({
@@ -91,7 +83,10 @@ it("reports env-only external manifest channels in JSON fallback without full ru
   const { runtime, logs } = createCapturingTestRuntime();
 
   await withEnvAsync({ EXTERNAL_ENV_CHANNEL_TOKEN: "token" }, async () => {
-    await channelsStatusCommand({ json: true, probe: false }, runtime as never);
+    await channelsStatusCommand({ json: true, probe: false }, runtime);
+    expect(JSON.parse(logs.at(-1) ?? "{}").configuredChannels).toEqual(["external-env-channel"]);
+    await channelsStatusCommand({ channel: "external-env-channel", json: true }, runtime);
+    await channelsStatusCommand({ channel: "external-alias", json: true }, runtime);
   });
 
   expect(fs.existsSync(fullMarker)).toBe(false);
@@ -101,5 +96,3 @@ it("reports env-only external manifest channels in JSON fallback without full ru
     configuredChannels: ["external-env-channel"],
   });
 });
-
-afterAll(cleanupPluginLoaderFixturesForTest);

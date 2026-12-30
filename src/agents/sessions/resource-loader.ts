@@ -195,7 +195,6 @@ export class DefaultResourceLoader implements ResourceLoader {
       }
     }
 
-    // Keep all extensions loaded. Conflicts are reported as diagnostics, and precedence is handled by load order.
     const conflicts = this.detectExtensionConflicts(extensionsResult.extensions);
     for (const conflict of conflicts) {
       extensionsResult.errors.push({ path: conflict.path, error: conflict.message });
@@ -244,9 +243,7 @@ export class DefaultResourceLoader implements ResourceLoader {
       source: "local",
       scope: "temporary",
       origin: "top-level",
-      baseDir: statSync(normalizedPath).isDirectory()
-        ? normalizedPath
-        : resolve(normalizedPath, ".."),
+      baseDir: resolve(normalizedPath, ".."),
     };
   }
 
@@ -290,9 +287,6 @@ export class DefaultResourceLoader implements ResourceLoader {
         const stats = statSync(resolved);
         let filePaths: string[];
         if (stats.isDirectory()) {
-          if (!existsSync(resolved)) {
-            continue;
-          }
           failureMessage = "failed to read theme directory";
           const { entries, failedDirs } = walkDirectorySync(resolved, {
             maxDepth: 1,

@@ -2,35 +2,61 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isRequiredReplyExpectation } from "../../../agents/reply-completion.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
-import { logMessageQueuedWithBacklogPolicy } from "../../../logging/diagnostic-runtime.js";
+import { withSystemEventOwner } from "../../../infra/system-event-ownership.js";
+import { enqueueSystemEvent, peekSystemEventEntries } from "../../../infra/system-events.js";
+import {
+  diagnosticLogger,
+  logMessageQueuedWithBacklogPolicy,
+} from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
-import { settleSessionControllerSourceInjectionOrder } from "../../../sessions/session-controller.mailbox-source.js";
+import {
+  isWaitingForegroundDirectTurn,
+  type SessionControllerSourceInjection,
+} from "../../../sessions/session-controller.contracts.js";
+import {
+  publishSessionControllerTurn,
+  settleSessionControllerSourceInjectionOrder,
+} from "../../../sessions/session-controller.mailbox-source.js";
 import {
   beginSessionControllerSourceInjection,
   submitSessionControllerInput,
   retireSessionControllerInput,
   findSessionControllerSourceMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
-import { extractTextFromChatContent } from "../../../shared/chat-content.js";
+import { notifyListeners } from "../../../shared/listeners.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import {
-  createOverflowSummaryRetrySource,
-  resolveFollowupAuthorizationKey,
-  resolveFollowupDeliveryStorageKey,
-} from "./delivery-context.js";
+  capturePendingGroupHistory,
+  carryPendingGroupHistory,
+  retainQueuedHistory,
+  preserveAmbientOverflowContext,
+  preview,
+} from "./ambient-context.js";
+import { resolveFollowupAuthorizationKey } from "./delivery-context.js";
 import { dropAbortedFollowups, rememberFollowupDrainCallback } from "./drain.js";
-import { completeFollowupRunLifecycle, markFollowupRunEnqueued } from "./lifecycle.js";
-import { peekRecentQueueMessageId, recordRecentQueueMessageId } from "./recent-message-ids.js";
-import { getExistingFollowupQueue, getFollowupQueue, trimSummaryElisionsToCap } from "./state.js";
+import {
+  admitFollowupRunLifecycle,
+  completeFollowupRunLifecycle,
+  markFollowupRunEnqueued,
+} from "./lifecycle.js";
+import { followupSourceRunners, getExistingFollowupQueue, getFollowupQueue } from "./state.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
   type EnqueueFollowupRunOptions,
   type FollowupRun,
+  type InternalFollowupRun,
   type QueueDedupeMode,
   type QueueSettings,
 } from "./types.js";
+
+type QueuedInput = NonNullable<FollowupRun["controllerInput"]>;
+const displacedGoals = new WeakMap<QueuedInput, (replacement: QueuedInput[]) => void>();
+
+const RECENT_MESSAGE_ID_TTL = 5 * 60 * 1000;
+const MAX_RECENT_MESSAGE_IDS = 10_000;
+const QUEUE_DROP_OLD_CONTEXT_KEY = "queue:drop-old";
 
 function followupMessageRouteIdentityKey(run: FollowupRun): string {
   return JSON.stringify([
@@ -42,16 +68,6 @@ function followupMessageRouteIdentityKey(run: FollowupRun): string {
     }),
     normalizeChatType(run.originatingChatType) ?? "",
   ]);
-}
-
-function buildRecentMessageIdKey(run: FollowupRun, queueKey: string): string | undefined {
-  const messageId = normalizeOptionalString(run.messageId);
-  if (!messageId) {
-    return undefined;
-  }
-  // Use JSON tuple serialization to avoid delimiter-collision edge cases when
-  // channel/to/account values contain "|" characters.
-  return JSON.stringify(["queue", queueKey, followupMessageRouteIdentityKey(run), messageId]);
 }
 
 function isRunAlreadyQueued(run: FollowupRun, items: FollowupRun[]): boolean {
@@ -70,36 +86,44 @@ function isRunAlreadyQueued(run: FollowupRun, items: FollowupRun[]): boolean {
 export function enqueueFollowupRun(
   key: string,
   run: FollowupRun,
-  settings: QueueSettings,
+  requestedSettings: QueueSettings,
   dedupeMode: QueueDedupeMode = "message-id",
   runFollowup?: (run: FollowupRun) => Promise<void>,
   restartIfIdle = true,
-  options: EnqueueFollowupRunOptions = {},
+  options: EnqueueFollowupRunOptions & { onGoalDisplaced?: (inputs: QueuedInput[]) => void } = {},
 ): boolean {
   if (isFollowupRunAborted(run)) {
     return false;
   }
+  const settings = run.operatorAuthority?.participationCeiling
+    ? { ...requestedSettings, mode: "followup" as const }
+    : requestedSettings;
+  if (run.operatorAuthority?.participationCeiling) {
+    run.disableCollectBatching = true;
+    run.protectFromQueueOverflow = true;
+  }
   if (options.position === "front") {
     run.protectFromQueueOverflow = true;
   }
-  // Peek before getFollowupQueue: rejecting a redelivery after the original
-  // queue drained and self-deleted must not recreate an empty registry entry,
-  // which nothing would ever delete again.
-  const recentMessageIdKey = dedupeMode !== "none" ? buildRecentMessageIdKey(run, key) : undefined;
-  if (
-    recentMessageIdKey &&
-    peekRecentQueueMessageId(
-      recentMessageIdKey,
-      findSessionControllerSourceMailbox(key, run, options.storePath),
-    )
-  ) {
-    return false;
+  const messageId = dedupeMode !== "none" ? normalizeOptionalString(run.messageId) : undefined;
+  const recentMessageIdKey = messageId
+    ? JSON.stringify(["queue", key, followupMessageRouteIdentityKey(run), messageId])
+    : undefined;
+  if (recentMessageIdKey) {
+    const mailbox = findSessionControllerSourceMailbox(key, run, options.storePath);
+    const now = Date.now();
+    const record = mailbox?.recentSources.get(recentMessageIdKey);
+    if (record) {
+      if (record.expires > now) {
+        return false;
+      }
+      mailbox?.recentSources.delete(recentMessageIdKey);
+    }
   }
   const input = submitSessionControllerInput(key, run, settings, { storePath: options.storePath });
   if (
     input.phase === "consumed" ||
     input.claim ||
-    input.withdrawalHolds ||
     input.retirementRequested ||
     input.abortSignal.aborted
   ) {
@@ -108,34 +132,34 @@ export function enqueueFollowupRun(
   try {
     const queue = getFollowupQueue(key, settings, input.mailbox.owner.target);
     if (dedupeMode !== "none" && isRunAlreadyQueued(run, queue.items)) {
-      // A redelivery may reuse the accepted source; reject only its duplicate enqueue.
       if (!queue.items.some((item) => item.controllerInput === input)) {
         retireSessionControllerInput(input);
       }
       return false;
     }
-    // Automatic Goal work must not consume the last slot needed by real input.
-    // Capture candidates now, but retire them only after the incoming source is admitted.
-    const supersededGoals = run.goalContinuation
-      ? []
-      : queue.items.filter((item) => item.goalContinuation && !queue.inFlight.has(item));
-    // Preserve later prompts while an older steer decides between same-turn
-    // delivery and fallback; overflow resumes when the gate resolves.
+    const isAutomatic = (item: FollowupRun) => Boolean(item.goalContinuation || item.planFollowup);
+    const supersededGoals =
+      isAutomatic(run) || input.withdrawalHolds
+        ? []
+        : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
     const deferOverflow = options.steerCandidate || queue.entries.some((item) => item.injection);
-    // drop:new rejects this source without mutating the existing queue. Do not
-    // publish an external queued identity for work that will never be admitted.
+    const skipOverflow = deferOverflow || input.withdrawalHolds > 0;
+    const exempt = limitExemptItems(queue);
     if (
-      !deferOverflow &&
+      !skipOverflow &&
       queue.dropPolicy === "new" &&
       queue.cap > 0 &&
-      countPendingQueueItems(queue.items, queue.inFlight) - supersededGoals.length >= queue.cap
+      countPendingQueueItems(queue.items, exempt) - supersededGoals.length >= queue.cap &&
+      (isDiscardableRoomEvent(run) ||
+        !queue.items.some((item) => !exempt.has(item) && isDiscardableRoomEvent(item)))
     ) {
-      run.onQueueDisposition?.("queue-cap-new");
-      completeFollowupRunLifecycle(run);
+      if (isDiscardableRoomEvent(run)) {
+        discardOverflowRoomEvent(run, queue);
+      } else {
+        settleFollowupQueueRefusal(queue, run);
+      }
       return false;
     }
-    // Deferred publication wakes Gateway waiters, which must already see the queued phase.
-    // Payload readiness and selector wake remain below, after admission and overflow policy.
     input.phase = "waiting";
     if (!markFollowupRunEnqueued(run)) {
       retireSessionControllerInput(input);
@@ -148,25 +172,76 @@ export function enqueueFollowupRun(
       goal.controllerInput!.payload = "unbound";
     }
     for (const goal of superseded) {
+      displaceGoal(goal.controllerInput!, [input]);
       completeFollowupRunLifecycle(goal);
     }
-    if (!deferOverflow && !applyFollowupQueueOverflow(queue, run)) {
+    if (!skipOverflow && !applyFollowupQueueOverflow(queue, run)) {
       return false;
     }
     const front =
       options.position === "front" && (!deferOverflow || options.steerCandidate === true);
-    queue.lastEnqueuedAt = Date.now();
+    queue.lastEnqueuedAt = performance.now();
     queue.lastRun = run.run;
     run.queueAbortSignal = queue.abortController.signal;
     const queuedInput = run.controllerInput!;
     queuedInput.payload = "ready";
+    publishSessionControllerTurn(queuedInput, "agent.input.queued");
     if (front) {
       queue.priority = queuedInput;
     }
     if (recentMessageIdKey) {
-      recordRecentQueueMessageId(run, recentMessageIdKey);
+      const now = Date.now();
+      const recentInput = run.controllerInput;
+      if (!recentInput) {
+        throw new Error("Dedupe source was not submitted to its mailbox");
+      }
+      const mailbox = recentInput.mailbox;
+      const inputInstance = recentInput.instance;
+      for (const [alias, record] of mailbox.recentSources) {
+        if (record.expires <= now) {
+          mailbox.recentSources.delete(alias);
+        }
+      }
+      if (mailbox.recentSources.size >= MAX_RECENT_MESSAGE_IDS) {
+        mailbox.recentSources.delete(mailbox.recentSources.keys().next().value!);
+      }
+      mailbox.recentSources.set(recentMessageIdKey, {
+        inputInstance,
+        expires: now + RECENT_MESSAGE_ID_TTL,
+      });
+      const displaced = options.onGoalDisplaced;
+      if (displaced) {
+        displacedGoals.set(recentInput, (replacement) => {
+          if (mailbox.recentSources.get(recentMessageIdKey)?.inputInstance === inputInstance) {
+            mailbox.recentSources.delete(recentMessageIdKey);
+          }
+          displaced(replacement);
+        });
+      }
+      const lifecycle = run.turnAdoptionLifecycle;
+      if (lifecycle) {
+        const onAbandoned = lifecycle.onAbandoned;
+        lifecycle.onAbandoned = () => {
+          if (mailbox.recentSources.get(recentMessageIdKey)?.inputInstance === inputInstance) {
+            mailbox.recentSources.delete(recentMessageIdKey);
+          }
+          return onAbandoned?.();
+        };
+        const onDropped = lifecycle.onDropped;
+        if (onDropped) {
+          lifecycle.onDropped = (reason) => {
+            if (mailbox.recentSources.get(recentMessageIdKey)?.inputInstance === inputInstance) {
+              mailbox.recentSources.delete(recentMessageIdKey);
+            }
+            return onDropped(reason);
+          };
+        }
+      }
     }
     if (runFollowup) {
+      if (!followupSourceRunners.has(queuedInput)) {
+        followupSourceRunners.set(queuedInput, runFollowup);
+      }
       rememberFollowupDrainCallback(key, runFollowup, queue);
     }
     const signal = resolveFollowupAbortSignal({
@@ -175,7 +250,6 @@ export function enqueueFollowupRun(
     });
     if (signal && runFollowup) {
       const onAbort = () => {
-        // Cancellation must release pending ownership even while normal draining is dormant.
         void dropAbortedFollowups(queue, runFollowup).catch((error: unknown) => {
           defaultRuntime.error?.(`followup queue cancellation failed: ${String(error)}`);
         });
@@ -195,36 +269,120 @@ export function enqueueFollowupRun(
       queue.wake();
     }
     if (!options.steerCandidate) {
+      retainQueuedHistory(run);
       settleSessionControllerSourceInjectionOrder(input, false);
     }
+    void capturePendingGroupHistory(run);
     return true;
   } catch (error) {
-    // A reserved but invisible head must not block later input after validation fails.
     retireSessionControllerInput(input);
     throw error;
   }
+}
+
+function settleFollowupQueueRefusal(
+  queue: ReturnType<typeof getFollowupQueue>,
+  run: FollowupRun,
+): void {
+  let protectedPendingCount = 0;
+  for (const item of queue.items) {
+    if (!queue.inFlight.has(item) && item.protectFromQueueOverflow === true) {
+      protectedPendingCount += 1;
+    }
+  }
+  const reason =
+    queue.dropPolicy === "new" && protectedPendingCount < queue.cap ? "queue-cap-new" : "queue-cap";
+  if (reason === "queue-cap-new") {
+    run.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
+  }
+  run.onQueueDisposition?.(reason);
+  completeFollowupRunLifecycle(
+    run,
+    reason === "queue-cap-new" ? { kind: "dropped", reason } : undefined,
+  );
+}
+
+function isDiscardableRoomEvent(run: FollowupRun): boolean {
+  return (
+    run.currentInboundEventKind === "room_event" &&
+    !isRequiredReplyExpectation(run.run.terminalReplyExpectation) &&
+    run.protectFromQueueOverflow !== true
+  );
+}
+
+function retireOverflowInput(run: FollowupRun, replacement?: FollowupRun) {
+  const input = run.controllerInput;
+  if (input) {
+    input.payload = "unbound";
+    const listeners = input.mailbox.replyTakeovers;
+    if (listeners?.size && replacement?.controllerInput) {
+      notifyListeners(listeners, { replaced: input, replacement: replacement.controllerInput });
+    }
+  }
+  const disposition = replacement ? "queue-cap-old" : "queue-cap-new";
+  run.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
+  run.onQueueDisposition?.(disposition);
+  return disposition;
+}
+
+function discardOverflowRoomEvent(
+  run: FollowupRun,
+  queue: ReturnType<typeof getFollowupQueue>,
+  candidates: FollowupRun[] = [],
+  replacement?: FollowupRun,
+): void {
+  const contextPreserved =
+    queue.dropPolicy === "summarize" && preserveAmbientOverflowContext(run, candidates, queue.cap);
+  const disposition = retireOverflowInput(run, replacement);
+  diagnosticLogger.info("followup queue discarded ambient room event at capacity", {
+    sessionId: run.run.sessionId,
+    disposition,
+    contextPreserved,
+  });
+  void admitFollowupRunLifecycle(run).then(
+    () => {
+      completeFollowupRunLifecycle(run, "consumed");
+    },
+    (error: unknown) => {
+      completeFollowupRunLifecycle(run);
+      defaultRuntime.error?.(`followup ambient overflow settlement failed: ${String(error)}`);
+    },
+  );
+}
+
+function limitExemptItems(queue: ReturnType<typeof getFollowupQueue>): ReadonlySet<FollowupRun> {
+  const held = queue.items.filter((item) => item.controllerInput?.withdrawalHolds);
+  return new Set([...queue.inFlight, ...held]);
 }
 
 function applyFollowupQueueOverflow(
   queue: ReturnType<typeof getFollowupQueue>,
   run: FollowupRun,
 ): boolean {
-  const elidedSummaryLines: string[] = [];
-  const capacity = { ...queue, items: queue.items };
-  const shouldEnqueue = applyQueueDropPolicy({
-    queue: capacity,
-    inFlight: queue.inFlight,
-    summarize: (item) => {
-      const approved = item.userTurnTranscriptRecorder?.getPendingInputMessage?.();
-      // Capture the approved body before overflow stores its bounded preview.
-      return approved
-        ? (extractTextFromChatContent(approved.content, {
-            normalizeText: (text) => text,
-            joinWith: "\n",
-          }) ?? "")
-        : normalizeOptionalString(item.summaryLine) || item.prompt.trim();
-    },
-    onSummaryElide: (lines) => elidedSummaryLines.push(...lines),
+  const exempt = limitExemptItems(queue);
+  const pendingCount = countPendingQueueItems(queue.items, exempt);
+  if (queue.cap > 0 && pendingCount >= queue.cap) {
+    const needed = pendingCount - queue.cap + 1;
+    const ambient = queue.items
+      .filter((item) => !exempt.has(item) && isDiscardableRoomEvent(item))
+      .slice(0, needed);
+    if (isDiscardableRoomEvent(run) && (queue.dropPolicy === "new" || ambient.length < needed)) {
+      discardOverflowRoomEvent(
+        run,
+        queue,
+        queue.items.filter((item) => !exempt.has(item)),
+      );
+      return false;
+    }
+    const survivors = queue.items.filter((item) => !exempt.has(item) && !ambient.includes(item));
+    for (const item of ambient) {
+      discardOverflowRoomEvent(item, queue, [...survivors, run], run);
+    }
+  }
+  const survivors: InternalFollowupRun[] = queue.items;
+  const shouldEnqueue = applyQueueDropPolicy<InternalFollowupRun>({
+    queue: { items: survivors, cap: queue.cap, dropPolicy: queue.dropPolicy },
+    inFlight: exempt,
     onDrop: (dropped) => {
       if (queue.dropPolicy === "summarize") {
         for (const source of dropped) {
@@ -233,61 +391,81 @@ function applyFollowupQueueOverflow(
           }
         }
         queue.summarySources.push(...dropped);
+        queue.droppedCount += dropped.length;
         return;
       }
-      for (const item of dropped) {
-        // Remove pending visibility immediately, while the input retains its
-        // asynchronous source-cleanup custody until the actual receipt settles.
-        if (item.controllerInput) {
-          item.controllerInput.payload = "unbound";
+      for (let i = dropped.length - 1; i >= 0; i--) {
+        const item = dropped[i]!;
+        if (item.pendingGroupHistory) {
+          carryPendingGroupHistory(item, [...survivors.filter((s) => !exempt.has(s)), run]);
         }
-        item.onQueueDisposition?.("queue-cap-old");
-        completeFollowupRunLifecycle(item);
+      }
+      for (const item of dropped) {
+        retireOverflowInput(item, run);
+        completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
+      }
+      const latest = dropped.at(-1);
+      if (latest?.run.sessionKey) {
+        const eventOptions = withSystemEventOwner(
+          {
+            sessionKey: latest.run.sessionKey,
+            contextKey: QUEUE_DROP_OLD_CONTEXT_KEY,
+            replace: true,
+          },
+          latest.run.agentId,
+        );
+        const pending = peekSystemEventEntries(eventOptions.sessionKey).find(
+          (event) => event.contextKey === QUEUE_DROP_OLD_CONTEXT_KEY,
+        );
+        const count = dropped.length + Number(pending?.text.match(/^Dropped (\d+) /)?.[1] ?? 0);
+        const sender = preview(latest.run.senderName || latest.run.senderId || "unknown", 80);
+        enqueueSystemEvent(
+          `Dropped ${count} queued ${count === 1 ? "message" : "messages"} because the session queue was full (drop: old). Latest sender: ${JSON.stringify(sender)}.`,
+          eventOptions,
+        );
       }
     },
     isProtected: (item) => item.protectFromQueueOverflow === true,
   });
-  queue.droppedCount = capacity.droppedCount;
-  queue.summaryLines = capacity.summaryLines;
-  if (queue.dropPolicy === "summarize") {
-    const overflow = Math.max(0, queue.summarySources.length - queue.summaryLines.length);
-    const removed = queue.summarySources.splice(0, overflow);
-    for (const [index, item] of removed.entries()) {
-      const summaryLine = elidedSummaryLines[index];
-      if (summaryLine === undefined) {
-        throw new Error("followup queue summary source lost its elided line");
-      }
-      const contextKey = resolveFollowupDeliveryStorageKey(item);
-      let elision = queue.summaryElisions.at(-1);
-      const compactSource = createOverflowSummaryRetrySource(item);
-      if (compactSource.controllerInput) {
-        compactSource.controllerInput.source = compactSource;
-      }
-      if (elision?.contextKey !== contextKey) {
-        elision = {
-          contextKey,
-          count: 0,
-          sources: [],
-          summaryLines: [],
-          sourceRefs: new Map<FollowupRun, FollowupRun>(),
-        };
-        queue.summaryElisions.push(elision);
-      }
-      elision.sources.push(compactSource);
-      elision.count = elision.sources.length;
-      elision.summaryLines.push(summaryLine);
-      elision.sourceRefs.set(item, compactSource);
-      if (queue.activeSummarySources.has(item)) {
-        queue.activeSummarySources.add(compactSource);
-      }
-      trimSummaryElisionsToCap(queue);
-    }
-  }
   if (!shouldEnqueue) {
-    run.onQueueDisposition?.(queue.dropPolicy === "new" ? "queue-cap-new" : "queue-cap");
-    completeFollowupRunLifecycle(run);
+    settleFollowupQueueRefusal(queue, run);
   }
   return shouldEnqueue;
+}
+
+function displaceGoal(input: QueuedInput, replacements: QueuedInput[]) {
+  const displaced = displacedGoals.get(input);
+  if (!displaced) {
+    return;
+  }
+  displacedGoals.delete(input);
+  try {
+    displaced(replacements);
+  } catch {
+    defaultRuntime.error?.("Could not defer the displaced goal continuation");
+  }
+}
+
+export function yieldToWaitingFollowup(key: string, run: FollowupRun): boolean {
+  const input = run.controllerInput;
+  const queue = input?.mailbox ?? getExistingFollowupQueue(key);
+  if (!queue) {
+    return false;
+  }
+  const waiting = queue.entries.filter(
+    (item) =>
+      isWaitingForegroundDirectTurn(item) ||
+      (item.source &&
+        item.payload !== "unbound" &&
+        !item.claim &&
+        item.phase !== "consumed" &&
+        !item.retirementRequested &&
+        !isFollowupRunAborted(item.source)),
+  );
+  if (input && run.goalContinuation && waiting.length) {
+    displaceGoal(input, waiting);
+  }
+  return waiting.length > 0;
 }
 
 export function getFollowupQueueDepth(key: string): number {
@@ -295,7 +473,6 @@ export function getFollowupQueueDepth(key: string): number {
   return queue ? countPendingQueueItems(queue.items, queue.inFlight) : 0;
 }
 
-/** Claims the next pending user request from the same route and principal. */
 export function claimNextQueuedFollowupRequestFrom(
   key: string,
   source: FollowupRun,
@@ -310,6 +487,8 @@ export function claimNextQueuedFollowupRequestFrom(
   );
   if (
     !next ||
+    source.operatorAuthority?.participationCeiling ||
+    next.operatorAuthority?.participationCeiling ||
     followupMessageRouteIdentityKey(next) !== followupMessageRouteIdentityKey(source) ||
     resolveFollowupAuthorizationKey(next) !== resolveFollowupAuthorizationKey(source)
   ) {
@@ -320,23 +499,25 @@ export function claimNextQueuedFollowupRequestFrom(
 }
 
 function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): void {
+  const exempt = limitExemptItems(queue);
   if (
     queue.entries.some((item) => item.injection) ||
-    countPendingQueueItems(queue.items, queue.inFlight) <= queue.cap
+    countPendingQueueItems(queue.items, exempt) <= queue.cap
   ) {
     return;
   }
-  // These sources already belong to the queue; cap reconciliation must not
-  // reacquire their admission or lose later input to a stale source's authority.
   const items = queue.items;
   for (const item of items) {
-    if (item.controllerInput && !queue.inFlight.has(item)) {
+    if (item.controllerInput && !exempt.has(item)) {
       item.controllerInput.payload = "unbound";
     }
   }
   for (const item of items) {
-    if (queue.inFlight.has(item) || applyFollowupQueueOverflow(queue, item)) {
+    if (exempt.has(item) || applyFollowupQueueOverflow(queue, item)) {
       if (item.controllerInput) {
+        if (!exempt.has(item)) {
+          void capturePendingGroupHistory(item);
+        }
         item.controllerInput.payload = "ready";
       }
     }
@@ -345,10 +526,9 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
 
 type MailboxSteerReservation = {
   admit: () => Promise<"steer" | "fallback" | "cancelled">;
-  accepted: (accepted: boolean) => void;
-  /** Native outcome settled without consumption, or no native handoff occurred. */
+  submitted: SessionControllerSourceInjection["submitted"];
+  accepted: SessionControllerSourceInjection["accepted"];
   fallback: () => void;
-  /** Native outcome settled; accepted/uncertain input must never be replayed. */
   consume: (disposition?: "consumed") => void;
 };
 
@@ -370,7 +550,11 @@ export function reserveSteerCandidate(
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
   if (!receipt) {
-    reapplyDeferredOverflow(queue);
+    settleSessionControllerSourceInjectionOrder(input, false);
+    retainQueuedHistory(run);
+    if (!input.withdrawalHolds) {
+      reapplyDeferredOverflow(queue);
+    }
     queue.dispatchEnabled = true;
     queue.wake();
     return undefined;
@@ -379,19 +563,16 @@ export function reserveSteerCandidate(
     if (input.injection !== receipt) {
       return;
     }
-    // Preserve cap reconciliation before the canonical finish can wake selection.
-    // The queue adapts payload/custody only; the controller alone settles the receipt.
     const wasClearing = queue.clearing;
     queue.clearing = true;
     try {
-      if (consume || receipt.accepted === true) {
+      if (consume) {
         input.payload = "unbound";
         delete run.protectFromQueueOverflow;
-        completeFollowupRunLifecycle(run, receipt.accepted === true ? "consumed" : disposition);
+        completeFollowupRunLifecycle(run, disposition);
       }
-      if (!consume && receipt.accepted !== true) {
-        // A settled negative handoff explicitly requests queued execution. Merely
-        // remembering the steering callback must leave the mailbox dormant.
+      if (!consume) {
+        retainQueuedHistory(run);
         queue.dispatchEnabled = true;
       }
       injection.finish(consume);
@@ -412,9 +593,6 @@ export function reserveSteerCandidate(
   );
   return {
     async admit() {
-      // Legacy channel signals are carried by FollowupRun, while early RPC
-      // sources already compose cancellation into input.abortSignal. Race only
-      // pre-handoff admission; a native outcome must never be raced with abort.
       try {
         const admitted = await racePromiseWithAbortSignal(
           injection.admit(),
@@ -427,20 +605,18 @@ export function reserveSteerCandidate(
           finish(true);
           return "cancelled";
         }
-        run.operatorAuthority?.assertCurrent();
         return "steer";
       } catch (error) {
         const cancelled = isFollowupRunAborted(run) || input.abortSignal.aborted;
-        // Failed original execution authority is cancellation, not a new
-        // runnable fallback. No native handoff has occurred in this frame.
-        finish(true);
+        finish(cancelled);
         if (cancelled) {
           return "cancelled";
         }
         throw error;
       }
     },
-    accepted: (accepted) => injection.accepted(accepted),
+    submitted: () => injection.submitted(),
+    accepted: (accepted, steerNow) => injection.accepted(accepted, steerNow),
     fallback: () => finish(false),
     consume: (disposition) => finish(true, disposition),
   };

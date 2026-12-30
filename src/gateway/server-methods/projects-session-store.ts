@@ -12,6 +12,12 @@ import { prepareSessionRowSelection } from "../session-utils-list.js";
 
 export type MemoryProjectStores = ReturnType<typeof readMemoryProjectStores>;
 
+export class ProjectListingChangedError extends Error {
+  constructor() {
+    super("Projects changed while loading. Try again.");
+  }
+}
+
 export function readMemoryProjectStores(assertCurrent: () => void) {
   assertCurrent();
   const binding = getSessionActorStorageBinding({});
@@ -42,7 +48,6 @@ export function readMemoryProjectStores(assertCurrent: () => void) {
     }));
 }
 
-/** Only changed disclosure authority retires a prepared private project listing. */
 export function assertMemoryProjectStoresCurrent(
   stores: MemoryProjectStores,
   keys: ReadonlySet<string>,
@@ -61,7 +66,7 @@ export function assertMemoryProjectStoresCurrent(
         fields.some((field) => !isDeepStrictEqual(selected.entry[field], latest.entry?.[field])) ||
         !isDeepStrictEqual(selected.members, latest.members)
       ) {
-        throw new Error("Project access changed while preparing the listing. Retry the request.");
+        throw new ProjectListingChangedError();
       }
     }
   }
@@ -76,7 +81,6 @@ export function loadProjectSessionStore(
   projection: SessionRowProjection,
   memoryStores: MemoryProjectStores,
 ) {
-  // Private actors have a request-scoped disclosure lifetime, outside the durable revision.
   if (memoryStores.some((source) => source.entries.length > 0)) {
     return createProjectSessionStore(projection, memoryStores);
   }
@@ -101,7 +105,6 @@ function createProjectSessionStore(
   const paths = projection.state.scope({}).paths;
   const selectedEntries = selection.entries("all");
   const targets = new Map(selectedEntries.map(([key]) => [key, selection.getTarget(key)!]));
-  // Stable locale-equal recency ties retain physical-store and SQLite binary key order.
   const entries = selectedEntries
     .map(([key, entry]) => ({
       key,
@@ -122,9 +125,19 @@ function createProjectSessionStore(
   }
   return Object.freeze({
     store: Object.freeze(store),
+    readMembership(key: string) {
+      const target = targets.get(key);
+      return (
+        target &&
+        projection.readMembership({
+          key: target.key,
+          agentId: target.agentId,
+          storePath: target.storeTarget.storePath,
+        })
+      );
+    },
     assertCurrent(keys: Iterable<string>) {
       for (const key of keys) {
-        // The memory snapshot retains its own final disclosure guard.
         if (privateKeys.has(key)) {
           continue;
         }
@@ -157,17 +170,24 @@ function assertProjectEntryCurrent(
     "incognito",
   ] as const;
   if (!current || fields.some((field) => !isDeepStrictEqual(entry?.[field], current[field]))) {
-    throw new Error("Project access changed while preparing the listing. Retry the request.");
+    throw new ProjectListingChangedError();
   }
 }
 
-/** Merge private snapshots with the projection's already ordered, profile-scoped candidates. */
 export async function loadProjectRecentCandidates(
   projection: SessionRowProjection,
   memoryStores: MemoryProjectStores,
   profileIds: ReadonlySet<string>,
 ) {
-  const durable = await projection.projectRecentCandidates(profileIds);
+  const options = { metadataOnly: true };
+  do {
+    await projection.prepareSelection(options);
+  } while (projection.needsSelectionPreparation(options));
+  const durable = prepareSessionRowSelection(
+    projection,
+    {},
+    { ordered: true, metadataPrepared: true },
+  ).createdEntries(profileIds);
   const privateEntries = new Map<string, { key: string; entry: SessionEntry; agentId: string }>();
   for (const source of memoryStores) {
     for (const { sessionKey, entry } of source.entries) {
@@ -202,7 +222,6 @@ export async function loadProjectRecentCandidates(
             ? (memory.entry.updatedAt ?? 0) - (row.entry.updatedAt ?? 0) ||
               row.key.localeCompare(memory.key)
             : 0;
-        // Memory keys are disjoint from durable admission; stable ties append after durable rows.
         if (row && (!memory || compare <= 0)) {
           selected.set(row.key, row);
           yield row;

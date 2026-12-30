@@ -11,7 +11,6 @@ import type {
 import { encodeSessionTranscriptWorkerError } from "./session-history-worker-errors.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
-/** Native writer operations must finish their captured-database reads synchronously. */
 export function readSessionEntryResult(
   request: SessionEntryReadWorkerInput,
   capturedDatabase?: OpenClawAgentReadOnlyDatabase,
@@ -36,17 +35,19 @@ export function readSessionEntryResult(
         collectSessionEntryLookupKeys(sessionKey),
         projection,
       );
-      const captured = captureSessionEntryReadSource(database, undefined);
-      facts = {
-        kind: "session-exact-entries",
-        ...selected,
-        source: captured,
-        databaseIdentity: {
-          ...readOpenClawAgentDatabaseIdentity(database),
-          identity: captured.databaseIdentity,
-        },
-        lifecycleTimestamps: {},
-      };
+      if (!capturedDatabase) {
+        const captured = captureSessionEntryReadSource(database, undefined);
+        facts = {
+          kind: "session-exact-entries",
+          ...selected,
+          source: captured,
+          databaseIdentity: {
+            ...readOpenClawAgentDatabaseIdentity(database),
+            identity: captured.databaseIdentity,
+          },
+          lifecycleTimestamps: {},
+        };
+      }
       return selected.entries.find((row) => row.sessionKey === sessionKey.trim())?.entry;
     },
     capturedDatabase,

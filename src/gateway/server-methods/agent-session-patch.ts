@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { clearAllCliSessions } from "../../agents/cli-session.js";
-import { buildMainSessionRecoveryClearPatch } from "../../agents/main-session-recovery/main-session-recovery-clear.js";
+import { clearRotatedSessionMetadata } from "../../agents/session-reset-metadata.js";
 import { evaluateSessionFreshness, type SessionFreshness } from "../../config/sessions.js";
 import { hasProviderOwnedSession } from "../../config/sessions/entry-freshness.js";
 import { resolveSessionLifecycleTimestampsAsync } from "../../config/sessions/lifecycle-read.js";
 import { resolveTerminalMainSessionTranscriptRegistryCheck } from "../../config/sessions/lifecycle.js";
-import { hasMainSessionRecoveryClaim } from "../../config/sessions/restart-recovery-state.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
@@ -17,6 +17,10 @@ import {
   isSubagentSessionKey,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
+import {
+  captureSessionTarget,
+  shouldDeferImplicitReset,
+} from "../../sessions/session-controller.lifecycle.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
@@ -35,36 +39,27 @@ import {
   type TrustedGroupMetadata,
 } from "./agent-subagent-registration.js";
 
-export type AgentSessionPatchBuild = {
-  patch: Partial<SessionEntry>;
-  spawnedBy: string | undefined;
-  groupId: string | undefined;
-  groupChannel: string | undefined;
-  groupSpace: string | undefined;
-  freshSessionRotatedSinceLoad: boolean;
-  isNewSession: boolean;
-  rotatedSessionId: boolean;
-  usableRequestedSessionId: string | undefined;
-  freshness: SessionFreshness | undefined;
-};
-
-type AgentSessionReuseInput = {
+export async function buildAgentSessionPatch(params: {
   freshEntry: SessionEntry | undefined;
   cfg: OpenClawConfig;
   sessionAgentId: string;
   canonicalSessionKey: string;
   storePath: string;
   expectedExistingSessionId?: string;
-  hasRestoredCronContinuation: boolean;
   resetPolicy: ReturnType<typeof import("../../config/sessions.js").resolveSessionResetPolicy>;
   now: number;
   requestedSessionId?: string;
   isSystemGatewayRun: boolean;
   visibleRequest: boolean;
-};
-
-/** Re-evaluate the entry from each read; callers retain admission and concurrent-rotation fencing. */
-async function evaluateAgentSessionReuse(params: AgentSessionReuseInput) {
+  initialEntry: SessionEntry | undefined;
+  normalizedSpawned: { groupId?: string; groupChannel?: string; groupSpace?: string };
+  requestDeliveryHint: DeliveryContext | undefined;
+  requestLabel?: string;
+  explicitSessionKey?: string;
+  pluginOwnerId?: string;
+  fallbackSessionId?: string;
+  touchInteraction: boolean;
+}) {
   const lifecycleTimestamps = params.freshEntry
     ? await resolveSessionLifecycleTimestampsAsync({
         entry: params.freshEntry,
@@ -75,10 +70,9 @@ async function evaluateAgentSessionReuse(params: AgentSessionReuseInput) {
     : undefined;
   const skipImplicitExpiry =
     params.expectedExistingSessionId !== undefined ||
-    params.hasRestoredCronContinuation ||
     params.freshEntry?.modelSelectionLocked === true ||
     (params.resetPolicy.configured !== true && hasProviderOwnedSession(params.freshEntry));
-  const freshness = params.freshEntry
+  const freshness: SessionFreshness | undefined = params.freshEntry
     ? skipImplicitExpiry
       ? ({ fresh: true } satisfies SessionFreshness)
       : evaluateSessionFreshness({
@@ -88,11 +82,12 @@ async function evaluateAgentSessionReuse(params: AgentSessionReuseInput) {
           policy: params.resetPolicy,
         })
     : undefined;
-  const requestedSessionMatchesEntry = Boolean(
-    params.requestedSessionId && params.freshEntry?.sessionId?.trim() === params.requestedSessionId,
+  const targetSessionId = params.requestedSessionId ?? params.expectedExistingSessionId;
+  const targetsCurrentSession = Boolean(
+    targetSessionId && params.freshEntry?.sessionId?.trim() === targetSessionId,
   );
   const terminalCheck =
-    params.isSystemGatewayRun || requestedSessionMatchesEntry
+    params.isSystemGatewayRun || targetsCurrentSession
       ? undefined
       : resolveTerminalMainSessionTranscriptRegistryCheck({
           entry: params.freshEntry,
@@ -105,7 +100,6 @@ async function evaluateAgentSessionReuse(params: AgentSessionReuseInput) {
   const failedSession =
     params.freshEntry?.status === "failed" && Boolean(params.freshEntry.sessionId?.trim());
   const needsMetadata = failedSession || terminalCheck !== undefined;
-  // Transcript facts can change independently of the session row.
   const metadata =
     params.freshEntry && needsMetadata
       ? await readSessionTranscriptAnchorsAsync(
@@ -132,64 +126,60 @@ async function evaluateAgentSessionReuse(params: AgentSessionReuseInput) {
     Boolean(params.freshEntry?.sessionId) &&
     params.visibleRequest &&
     isRecoverableTerminalSessionStatus(params.freshEntry?.status);
+  const deferImplicitRollover = shouldDeferImplicitReset(
+    captureSessionTarget({
+      storeScope: params.storePath,
+      sessionKey: params.canonicalSessionKey,
+      agentId: params.sessionAgentId,
+    }),
+    freshness?.fresh === false ? params.freshEntry?.sessionId : undefined,
+  );
   const canReuseSession =
     Boolean(params.freshEntry?.sessionId) &&
-    ((freshness?.fresh ?? false) || recoverableTerminalSession) &&
+    ((freshness?.fresh ?? false) || deferImplicitRollover) &&
     !(failedSession && !metadata?.present) &&
     !terminalMainTranscriptNewerThanRegistry;
   const usableRequestedSessionId =
     params.requestedSessionId && (!params.freshEntry?.sessionId || canReuseSession)
       ? params.requestedSessionId
       : undefined;
+  const automaticResetReason =
+    !canReuseSession &&
+    !usableRequestedSessionId &&
+    !(failedSession && !metadata?.present) &&
+    !terminalMainTranscriptNewerThanRegistry
+      ? freshness?.staleReason
+      : undefined;
   const sessionId =
-    usableRequestedSessionId ?? (canReuseSession ? params.freshEntry?.sessionId : undefined);
+    usableRequestedSessionId ??
+    (canReuseSession || automaticResetReason ? params.freshEntry?.sessionId : undefined);
   const isNewSession =
     !params.freshEntry ||
     (!canReuseSession && !usableRequestedSessionId) ||
     Boolean(usableRequestedSessionId && params.freshEntry?.sessionId !== usableRequestedSessionId);
-  return {
-    lifecycleTimestamps,
-    freshness,
-    recoverableTerminalSession,
-    canReuseSession,
-    usableRequestedSessionId,
-    sessionId,
-    isNewSession,
-  };
-}
-
-export async function buildAgentSessionPatch(
-  params: AgentSessionReuseInput & {
-    initialEntry: SessionEntry | undefined;
-    normalizedSpawned: { groupId?: string; groupChannel?: string; groupSpace?: string };
-    requestDeliveryHint: DeliveryContext | undefined;
-    requestLabel?: string;
-    explicitSessionKey?: string;
-    pluginOwnerId?: string;
-    fallbackSessionId?: string;
-    touchInteraction: boolean;
-  },
-): Promise<AgentSessionPatchBuild> {
-  const reuse = await evaluateAgentSessionReuse(params);
-  const storedSpawnedBy = normalizeOptionalString(params.freshEntry?.spawnedBy);
-  const freshSpawnedBy = storedSpawnedBy
-    ? resolveSessionStoreKey({
-        cfg: params.cfg,
-        sessionKey: storedSpawnedBy,
-        storeAgentId: params.sessionAgentId,
-      })
-    : undefined;
+  const [freshSpawnedBy, limitSourceKey] = [
+    normalizeOptionalString(params.freshEntry?.spawnedBy),
+    resolveSessionLimitSource(params.freshEntry).sessionKey,
+  ].map((sessionKey) =>
+    sessionKey
+      ? resolveSessionStoreKey({
+          cfg: params.cfg,
+          sessionKey,
+          storeAgentId: params.sessionAgentId,
+        })
+      : undefined,
+  );
   const storedGroup = normalizeTrustedGroupMetadata(params.freshEntry);
   let inheritedGroup: TrustedGroupMetadata | undefined;
   if (
-    freshSpawnedBy &&
+    limitSourceKey &&
     (!storedGroup.groupId || !storedGroup.groupChannel || !storedGroup.groupSpace)
   ) {
     try {
       const parentEntry = (
         await loadGatewaySessionEntryReadOnlyInWorker({
           cfg: params.cfg,
-          key: freshSpawnedBy,
+          key: limitSourceKey,
         })
       ).entry;
       inheritedGroup = normalizeTrustedGroupMetadata({
@@ -205,7 +195,7 @@ export async function buildAgentSessionPatch(
   }
   const nextGroup = resolveAgentSessionGroup({
     sessionKey: params.canonicalSessionKey,
-    spawnedBy: freshSpawnedBy,
+    spawnedBy: limitSourceKey,
     stored: storedGroup,
     inherited: inheritedGroup,
     requested: params.normalizedSpawned,
@@ -215,11 +205,14 @@ export async function buildAgentSessionPatch(
     deliveryContextFromSession(params.freshEntry),
     params.requestDeliveryHint,
   );
-  const delivery = normalizeSessionDeliveryState({
-    route: sessionDeliveryRoute(params.freshEntry),
-    context: effectiveDelivery,
-    origin: sessionDeliveryOrigin(params.freshEntry),
-  });
+  const delivery =
+    !params.requestDeliveryHint && params.freshEntry?.delivery
+      ? params.freshEntry.delivery
+      : normalizeSessionDeliveryState({
+          route: sessionDeliveryRoute(params.freshEntry),
+          context: effectiveDelivery,
+          origin: sessionDeliveryOrigin(params.freshEntry),
+        });
   const labelValue = normalizeOptionalString(params.requestLabel) || params.freshEntry?.label;
   const explicitSessionDisplayName =
     params.freshEntry === undefined &&
@@ -236,7 +229,7 @@ export async function buildAgentSessionPatch(
     params.freshEntry?.sessionId &&
     params.freshEntry.sessionId !== params.initialEntry.sessionId,
   );
-  const freshSessionId = reuse.sessionId ?? params.fallbackSessionId ?? randomUUID();
+  const freshSessionId = sessionId ?? params.fallbackSessionId ?? randomUUID();
   const freshRotatedSessionId = Boolean(
     params.freshEntry?.sessionId && params.freshEntry.sessionId !== freshSessionId,
   );
@@ -245,43 +238,37 @@ export async function buildAgentSessionPatch(
     : freshSessionId;
   const shouldClearRotatedState = freshRotatedSessionId && !freshSessionRotatedSinceLoad;
   const shouldClearTerminalState =
-    reuse.canReuseSession &&
-    reuse.recoverableTerminalSession &&
-    !hasMainSessionRecoveryClaim(params.freshEntry) &&
+    canReuseSession &&
+    recoverableTerminalSession &&
     !freshSessionRotatedSinceLoad &&
     patchSessionId === params.freshEntry?.sessionId;
-  const automaticRecoveryClearPatch = shouldClearRotatedState
-    ? buildMainSessionRecoveryClearPatch(params.freshEntry)
-    : {};
   const patch: Partial<SessionEntry> = {
+    ...(automaticResetReason && params.freshEntry
+      ? { ...clearRotatedSessionMetadata(params.freshEntry), agentHarnessId: undefined }
+      : {}),
     sessionId: patchSessionId,
     updatedAt: params.now,
-    ...(reuse.isNewSession && !freshSessionRotatedSinceLoad
-      ? { sessionStartedAt: params.now }
+    ...(isNewSession && !freshSessionRotatedSinceLoad
+      ? { lifecycleRevision: randomUUID(), sessionStartedAt: params.now }
       : params.freshEntry?.sessionStartedAt === undefined &&
           patchSessionId === params.freshEntry?.sessionId &&
-          reuse.lifecycleTimestamps?.sessionStartedAt !== undefined
-        ? { sessionStartedAt: reuse.lifecycleTimestamps.sessionStartedAt }
+          lifecycleTimestamps?.sessionStartedAt !== undefined
+        ? { sessionStartedAt: lifecycleTimestamps.sessionStartedAt }
         : {}),
     ...(params.touchInteraction
       ? {
           lastInteractionAt: params.now,
-          // Clear at human-turn admission, before the model may declare a new
-          // status. Later lifecycle writes must not erase a same-turn declaration.
           agentStatus: undefined,
         }
       : {}),
-    ...automaticRecoveryClearPatch,
+    ...(shouldClearRotatedState ? { resumeAfterRestart: undefined } : {}),
     delivery,
     ...(labelValue ? { label: labelValue } : {}),
-    // An operator-supplied key is an explicit name: keep it instead of generating
-    // a dashboard title later, matching the semantics of a Control UI rename.
     ...(explicitSessionDisplayName ? { displayName: explicitSessionDisplayName } : {}),
     ...(freshSpawnedBy ? { spawnedBy: freshSpawnedBy } : {}),
     groupId: nextGroup.groupId,
     groupChannel: nextGroup.groupChannel,
     space: nextGroup.groupSpace,
-    // Plugin ownership is creation-only; existing sessions keep their original owner.
     ...(params.freshEntry === undefined && params.pluginOwnerId
       ? { pluginOwnerId: params.pluginOwnerId }
       : {}),
@@ -302,12 +289,13 @@ export async function buildAgentSessionPatch(
   }
   return {
     patch,
+    ...(automaticResetReason ? { automaticResetReason } : {}),
     spawnedBy: freshSpawnedBy,
     ...nextGroup,
     freshSessionRotatedSinceLoad,
-    isNewSession: reuse.isNewSession,
+    isNewSession,
     rotatedSessionId: freshRotatedSessionId,
-    usableRequestedSessionId: reuse.usableRequestedSessionId,
-    freshness: reuse.freshness,
+    usableRequestedSessionId,
+    freshness,
   };
 }

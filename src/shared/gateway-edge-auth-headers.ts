@@ -10,19 +10,21 @@ const TRANSPORT_OWNED_HEADERS = new Set([
   "sec-websocket-extensions",
 ]);
 
-type EdgeAuthShapeIssue = {
+export function isValidHttpHeaderName(name: string): boolean {
+  return HTTP_HEADER_NAME_PATTERN.test(name);
+}
+
+export function findEdgeAuthIssue(headers: Record<string, unknown>): {
   message: string;
   headerName?: string;
-};
-
-export function findEdgeAuthIssue(headers: Record<string, unknown>): EdgeAuthShapeIssue | null {
+} | null {
   const entries = Object.entries(headers);
   if (entries.length === 0) {
     return { message: "invalid gateway.remote.edgeAuth: header map must not be empty" };
   }
   const originalNames = new Map<string, string>();
   for (const [headerName] of entries) {
-    if (!HTTP_HEADER_NAME_PATTERN.test(headerName)) {
+    if (!isValidHttpHeaderName(headerName)) {
       return {
         headerName,
         message: `invalid gateway.remote.edgeAuth header name: ${JSON.stringify(headerName)}`,

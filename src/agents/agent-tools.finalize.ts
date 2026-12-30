@@ -1,20 +1,20 @@
 import {
-  isStrictOpenAIJsonSchemaCompatible,
-  normalizeOpenAIStrictToolParameters,
+  getPublishedRuntimeToolInputSchema,
   normalizeToolParameterSchema,
-  prepareAnthropicInputSchema,
   publishRuntimeToolInputSchema,
-  type ToolParameterSchemaOptions,
+  type RuntimeToolInputSchemaProjection,
 } from "@openclaw/ai/internal/tool-schema";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveRuntimeConfigCacheKey } from "../config/runtime-snapshot.js";
-import type { ModelCompatConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
+import { LruCache } from "../infra/lru-cache.js";
 import { registerPluginMetadataProcessMemoLifecycleClear } from "../plugins/plugin-metadata-lifecycle.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { getPluginRegistryState } from "../plugins/runtime-state.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import {
+  bindAgentToolExecutionSchema,
+  finalizeAgentToolAvailability,
+} from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import type { HookContext } from "./agent-tools.before-tool-call.types.js";
@@ -22,27 +22,32 @@ import { rewrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call
 import { applyToolAvailabilityDescriptions } from "./agent-tools.deferred-followup.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 
-type ToolDescriptor = Pick<AnyAgentTool, "name" | "description" | "parameters" | "outputSchema">;
-type PreparedDescriptor = {
-  readonly source: AnyAgentTool["parameters"];
-  readonly normalized: AnyAgentTool["parameters"];
-  readonly finalSource: AnyAgentTool["parameters"];
-  readonly outputSource: AnyAgentTool["outputSchema"];
-  readonly descriptor: Readonly<ToolDescriptor>;
-};
-type DescriptorSnapshot = {
-  readonly key: string;
-  readonly pluginMetadataSnapshot: PluginMetadataSnapshot | undefined;
-  readonly entries: readonly (PreparedDescriptor | undefined)[];
+type NormalizedParameters = {
+  parameters: AnyAgentTool["parameters"];
+  acceptsEmpty?: boolean;
 };
 
-const snapshots = new Map<string, DescriptorSnapshot>();
-// Seeds a session's first attempt from the latest publication with the same inputs;
-// per-tool identity checks still gate every reuse.
-const latestByKey = new Map<string, DescriptorSnapshot>();
+type PublishedSchemaVariant = {
+  json: string;
+  projection: RuntimeToolInputSchemaProjection;
+};
+
+function createSchemaMemo() {
+  return {
+    normalized: new WeakMap<object, Map<string, NormalizedParameters>>(),
+    published: new WeakMap<object, AnyAgentTool["parameters"]>(),
+    projections: new LruCache<PublishedSchemaVariant[]>(128, {
+      maxBytes: 1024 * 1024,
+      sizeOf: (variants) => variants.reduce((bytes, { json }) => bytes + json.length * 2, 0),
+    }),
+  };
+}
+
+let processSchemas = createSchemaMemo();
+let snapshotSchemas = new WeakMap<PluginMetadataSnapshot, ReturnType<typeof createSchemaMemo>>();
 registerPluginMetadataProcessMemoLifecycleClear(() => {
-  snapshots.clear();
-  latestByKey.clear();
+  processSchemas = createSchemaMemo();
+  snapshotSchemas = new WeakMap();
 });
 
 function isObjectSchemaWithNoRequiredParams(schema: unknown): boolean {
@@ -74,26 +79,12 @@ function schemaHasRequiredParams(schema: Record<string, unknown>): boolean {
   return false;
 }
 
-function normalizeToolParameters(
-  tool: AnyAgentTool,
-  options?: ToolParameterSchemaOptions,
-): AnyAgentTool {
-  const schema =
-    tool.parameters && typeof tool.parameters === "object" ? tool.parameters : undefined;
-  if (!schema) {
-    return tool;
-  }
-  const parameters = normalizeToolParameterSchema(schema, { ...options, toolName: tool.name });
-  return bindToolParameterSchema(tool, parameters);
-}
-
-/** Bind a prepared descriptor to this attempt's argument preparation and metadata. */
 function bindToolParameterSchema(
   tool: AnyAgentTool,
-  parameters: AnyAgentTool["parameters"],
+  { parameters, acceptsEmpty }: NormalizedParameters,
 ): AnyAgentTool {
   const normalized = { ...tool, parameters };
-  if (isObjectSchemaWithNoRequiredParams(parameters)) {
+  if (acceptsEmpty ?? isObjectSchemaWithNoRequiredParams(parameters)) {
     normalized.prepareArguments = (args: unknown) => {
       const prepared = tool.prepareArguments ? tool.prepareArguments(args) : args;
       return prepared === null || prepared === undefined ? {} : prepared;
@@ -102,31 +93,50 @@ function bindToolParameterSchema(
   return copyAgentToolMetadata(tool, normalized);
 }
 
-function publishParameters(parameters: AnyAgentTool["parameters"], name: string) {
-  const projected = publishRuntimeToolInputSchema(parameters, `${name}.parameters`, name);
-  // Invalid schemas remain with the existing runtime quarantine owner.
-  return projected.violations.length === 0 && isRecord(projected.schema)
-    ? projected.schema
-    : undefined;
-}
-
-function prewarmOpenAISchema(
-  descriptor: Readonly<ToolDescriptor & { parameters: Record<string, unknown> }>,
-  compat?: ModelCompatConfig,
-) {
-  for (const strict of [false, true]) {
-    if (strict && !isStrictOpenAIJsonSchemaCompatible(descriptor.parameters)) {
-      continue;
-    }
-    normalizeOpenAIStrictToolParameters(descriptor.parameters, strict, compat);
+function publishParameters(
+  memo: ReturnType<typeof createSchemaMemo>,
+  parameters: AnyAgentTool["parameters"],
+  tool: AnyAgentTool,
+  caller: HookContext,
+): AnyAgentTool["parameters"] {
+  if (getPublishedRuntimeToolInputSchema(parameters)) {
+    return parameters;
   }
+  const cached = memo.published.get(parameters);
+  if (cached) {
+    return cached;
+  }
+  const scope = JSON.stringify([
+    caller.agentId,
+    caller.workspaceDir,
+    getPluginToolMeta(tool)?.pluginId,
+    tool.name,
+  ]);
+  const variants = memo.projections.get(scope) ?? [];
+  const projected = publishRuntimeToolInputSchema(
+    parameters,
+    `${tool.name}.parameters`,
+    tool.name,
+    {
+      get: (json) => variants.find((variant) => variant.json === json)?.projection,
+      set: (json, projection) => {
+        if (json.length <= 64 * 1024) {
+          memo.projections.set(scope, [{ json, projection }, ...variants.slice(0, 3)]);
+        }
+      },
+    },
+  );
+  if (projected.violations.length > 0 || !isRecord(projected.schema)) {
+    return parameters;
+  }
+  memo.published.set(parameters, projected.schema);
+  return projected.schema;
 }
 
 type FinalizeAgentToolsOptions = {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;
   preparedModelRuntime?: { metadataSnapshot: PluginMetadataSnapshot };
-  registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
   modelProvider?: string;
   modelId?: string;
   modelApi?: string;
@@ -141,36 +151,51 @@ type FinalizeAgentToolsOptions = {
 
 export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgentTool[] {
   finalizeAgentToolAvailability(options.tools, { beforeNormalization: true });
-  const sessionId = options.hookContext.sessionId;
   const pluginMetadataSnapshot = options.preparedModelRuntime?.metadataSnapshot;
-  const modelApi = options.modelApi;
-  const modelCompat = options.modelCompat;
+  const memo = pluginMetadataSnapshot
+    ? (snapshotSchemas.get(pluginMetadataSnapshot) ?? createSchemaMemo())
+    : processSchemas;
+  if (pluginMetadataSnapshot) {
+    snapshotSchemas.set(pluginMetadataSnapshot, memo);
+  }
   const key = JSON.stringify([
-    options.config ? resolveRuntimeConfigCacheKey(options.config) : undefined,
-    getPluginRegistryState()?.activeVersion,
     options.modelProvider,
     options.modelId,
-    modelApi,
-    modelCompat,
-    options.tools.map((tool) => tool.name),
+    options.modelApi,
+    options.modelCompat,
   ]);
-  const own = sessionId ? snapshots.get(sessionId) : undefined;
-  const previous = own?.key === key ? own : latestByKey.get(key);
-  const entries =
-    previous?.pluginMetadataSnapshot === pluginMetadataSnapshot ? previous?.entries : undefined;
-  const sources = options.tools.map((tool) => tool.parameters);
-  const normalized = options.tools.map((tool, index) => {
-    const entry = entries?.[index];
-    const prepared = entry && entry.source === tool.parameters ? entry.normalized : undefined;
-    return prepared
-      ? bindToolParameterSchema(tool, prepared)
-      : normalizeToolParameters(tool, {
+  const normalized = options.tools.map((tool) => {
+    if (!tool.parameters || typeof tool.parameters !== "object") {
+      return bindToolParameterSchema(tool, { parameters: tool.parameters, acceptsEmpty: false });
+    }
+    let variants = memo.normalized.get(tool.parameters);
+    if (!variants) {
+      variants = new Map();
+      memo.normalized.set(tool.parameters, variants);
+    }
+    let variant = variants.get(key);
+    if (!variant) {
+      const parameters = publishParameters(
+        memo,
+        normalizeToolParameterSchema(tool.parameters, {
           modelProvider: options.modelProvider,
           modelId: options.modelId,
           modelCompat: options.modelCompat,
-        });
+          toolName: tool.name,
+        }),
+        tool,
+        options.hookContext,
+      );
+      variant = {
+        parameters,
+        acceptsEmpty: getPublishedRuntimeToolInputSchema(parameters)
+          ? isObjectSchemaWithNoRequiredParams(parameters)
+          : undefined,
+      };
+      variants.set(key, variant);
+    }
+    return bindToolParameterSchema(tool, variant);
   });
-  const normalizedSchemas = normalized.map((tool) => tool.parameters);
   options.recordToolPrepStage?.("schema-normalization");
   const hookOptions = {
     emitDiagnostics: options.emitBeforeToolCallDiagnostics,
@@ -195,121 +220,20 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
     ? withHooks.map((tool) => wrapToolWithAbortSignal(tool, abortSignal))
     : withHooks;
   options.recordToolPrepStage?.("abort-wrappers");
-  const finalized = applyToolAvailabilityDescriptions(withAbort).map((tool, index) => {
-    const entry = entries?.[index];
-    if (
-      !entry ||
-      tool.description !== entry.descriptor.description ||
-      tool.parameters !== entry.finalSource ||
-      tool.outputSchema !== entry.outputSource
-    ) {
-      return tool;
-    }
-    return copyAgentToolMetadata(tool, { ...tool, ...entry.descriptor });
-  });
+  const finalized = applyToolAvailabilityDescriptions(withAbort);
   options.recordToolPrepStage?.("deferred-followup-descriptions");
-  const registerCleanup = options.registerRunCleanup;
-  if (!sessionId) {
-    return finalized;
-  }
-  // Capture only descriptor data before returning to the attempt.
-  const pending = finalized.map((tool, index): PreparedDescriptor => {
-    const entry = entries?.[index];
-    if (
-      entry &&
-      entry.source === sources[index] &&
-      entry.descriptor.parameters === tool.parameters &&
-      entry.descriptor.outputSchema === tool.outputSchema &&
-      entry.descriptor.description === tool.description
-    ) {
-      // Keep the original output source when another tool changes this catalog.
-      return entry;
-    }
-    return {
-      // SAFETY: Finalization maps the same ordered tools without filtering or reordering.
-      source: sources[index]!,
-      // SAFETY: Normalized schemas are captured from that same positional finalization pass.
-      normalized: normalizedSchemas[index]!,
-      finalSource: tool.parameters,
-      outputSource: tool.outputSchema,
-      descriptor: {
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parameters,
-        outputSchema: tool.outputSchema,
-      },
-    };
+  return finalized.map((tool, index) => {
+    const canonicalParameters = options.tools[index]?.parameters ?? tool.parameters;
+    const parameters = publishParameters(memo, tool.parameters, tool, options.hookContext);
+    const outputSchema = tool.outputSchema
+      ? publishParameters(memo, tool.outputSchema, tool, options.hookContext)
+      : undefined;
+    const projected =
+      parameters === tool.parameters && outputSchema === tool.outputSchema
+        ? tool
+        : copyAgentToolMetadata(tool, { ...tool, parameters, outputSchema });
+    return parameters === canonicalParameters
+      ? projected
+      : bindAgentToolExecutionSchema(projected, canonicalParameters);
   });
-  if (
-    entries?.length === pending.length &&
-    pending.every((entry, index) => entry === entries[index])
-  ) {
-    return finalized;
-  }
-  const publish = () => {
-    // Concurrent cold sessions settle after one another; reuse what they already published.
-    const latest = latestByKey.get(key);
-    const published =
-      latest?.pluginMetadataSnapshot === pluginMetadataSnapshot ? latest?.entries : undefined;
-    const prepared = pending.map((entry, index): PreparedDescriptor | undefined => {
-      if (entry === entries?.[index]) {
-        return entry;
-      }
-      const shared = published?.[index];
-      if (
-        shared &&
-        shared.descriptor.name === entry.descriptor.name &&
-        shared.source === entry.source &&
-        shared.outputSource === entry.outputSource &&
-        shared.descriptor.description === entry.descriptor.description &&
-        (entry.finalSource === entry.normalized
-          ? shared.finalSource === shared.normalized
-          : shared.finalSource === entry.finalSource)
-      ) {
-        return shared;
-      }
-      const normalizedSchema = publishParameters(entry.normalized, entry.descriptor.name);
-      const parameters =
-        entry.finalSource === entry.normalized
-          ? normalizedSchema
-          : publishParameters(entry.finalSource, entry.descriptor.name);
-      const outputSchema = entry.outputSource
-        ? publishParameters(entry.outputSource, entry.descriptor.name)
-        : undefined;
-      if (!normalizedSchema || !parameters || (entry.outputSource && !outputSchema)) {
-        return undefined;
-      }
-      const descriptor = { ...entry.descriptor, parameters, outputSchema };
-      if (!modelApi || modelApi === "openai-responses" || modelApi === "openai-completions") {
-        prewarmOpenAISchema(descriptor, modelCompat);
-      } else if (modelApi === "anthropic-messages") {
-        prepareAnthropicInputSchema(parameters);
-      }
-      return {
-        source: entry.source,
-        outputSource: entry.outputSource,
-        normalized: normalizedSchema,
-        finalSource: entry.finalSource === entry.normalized ? normalizedSchema : entry.finalSource,
-        descriptor,
-      };
-    });
-    // A late settlement may replace a newer entry; input matching makes that a cold miss.
-    const snapshot = {
-      key,
-      pluginMetadataSnapshot,
-      entries: prepared,
-    };
-    snapshots.delete(sessionId);
-    snapshots.set(sessionId, snapshot);
-    pruneMapToMaxSize(snapshots, 64);
-    latestByKey.delete(key);
-    latestByKey.set(key, snapshot);
-    pruneMapToMaxSize(latestByKey, 16);
-  };
-  if (registerCleanup) {
-    registerCleanup(async () => publish());
-  } else {
-    publish();
-  }
-  return finalized;
 }

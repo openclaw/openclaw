@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { visibleWidth } from "../../packages/terminal-core/src/ansi.js";
-import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { sanitizeTerminalText, terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { getTerminalTableWidth, renderTable } from "../../packages/terminal-core/src/table.js";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
@@ -9,7 +9,6 @@ import {
   isSessionsCleanupPartialResult,
   runSessionsCleanup,
   serializeSessionCleanupResult,
-  type SessionCleanupSummary,
   type SessionsCleanupOptions,
   type SessionsCleanupResult,
 } from "../config/sessions.js";
@@ -22,6 +21,7 @@ import {
   isImplicitLocalGatewayTarget,
 } from "../gateway/call.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { resolveCommandSessionStoreTargets } from "./session-store-targets.js";
 import { resolveSessionDisplayModelRef } from "./sessions-display-model.js";
@@ -30,6 +30,7 @@ import {
   formatSessionFlagsCell,
   formatSessionKeyCell,
   formatSessionModelCell,
+  resolveSessionRowAgentId,
   toSessionDisplayRows,
 } from "./sessions-table.js";
 
@@ -70,11 +71,8 @@ function formatCleanupActionCell(
 function buildActionRows(
   params: Awaited<ReturnType<typeof runSessionsCleanup>>["previewResults"][number],
 ) {
-  // Recompute row actions from the preview sets so dry-run output uses the same
-  // action labels as the cleanup engine without mutating the preview store.
   return toSessionDisplayRows(params.beforeStore).map((row) =>
-    Object.assign({}, row, {
-      label: params.beforeStore[row.key]?.label,
+    Object.assign(row, {
       action: resolveSessionCleanupAction({ ...params, key: row.key }),
     }),
   );
@@ -104,28 +102,42 @@ function buildLabelSummaries(actionRows: SessionCleanupActionRow[]): SessionClea
   return [...summaryByLabel.values()].toSorted((a, b) => a.label.localeCompare(b.label));
 }
 
-function toDisplayedCleanupSummary(summary: SessionCleanupSummary): SessionCleanupSummary {
-  return {
-    ...summary,
-    storePath: resolveSqliteTargetFromSessionStorePath(summary.storePath, {
-      agentId: summary.agentId,
-    }).path,
-  };
-}
-
-function renderAppliedResult(
+function renderCleanupResult(
   result: SessionsCleanupResult,
   runtime: RuntimeEnv,
-  json: boolean | undefined,
+  opts: SessionsCleanupOptions,
 ) {
   const partialError = "partialError" in result ? result.partialError : undefined;
-  if (json) {
-    writeRuntimeJson(runtime, result);
+  if (opts.json) {
+    const output =
+      opts.allAgents && !("stores" in result)
+        ? { ...result, allAgents: true, stores: [result] }
+        : result;
+    writeRuntimeJson(runtime, output);
   } else {
     const summaries = "stores" in result ? result.stores : [result];
-    renderAppliedSummaries(summaries, runtime);
+    for (const [i, summary] of summaries.entries()) {
+      if (i > 0) {
+        runtime.log("");
+      }
+      if (summaries.length > 1) {
+        runtime.log(terminalText`Agent: ${summary.agentId}`);
+      }
+      runtime.log(terminalText`Session store: ${summary.storePath}`);
+      runtime.log(`Applied maintenance. Current entries: ${summary.appliedCount ?? 0}`);
+      if (summary.unreferencedArtifacts?.removedFiles) {
+        runtime.log(`Pruned unreferenced artifacts: ${summary.unreferencedArtifacts.removedFiles}`);
+      }
+    }
     if (partialError) {
-      runtime.error(`[error] ${partialError.message}`);
+      const incomplete = partialError.summary;
+      if (incomplete) {
+        runtime.log(terminalText`Session store: ${incomplete.storePath}`);
+        runtime.log(
+          `Maintenance incomplete. Entries: ${incomplete.beforeCount} -> ${incomplete.afterCount}`,
+        );
+      }
+      runtime.error(terminalText`[error] ${partialError.message}`);
     }
   }
   if (partialError) {
@@ -133,29 +145,12 @@ function renderAppliedResult(
   }
 }
 
-function renderAppliedSummaries(summaries: SessionCleanupSummary[], runtime: RuntimeEnv) {
-  for (const [i, summary] of summaries.entries()) {
-    if (i > 0) {
-      runtime.log("");
-    }
-    if (summaries.length > 1) {
-      runtime.log(`Agent: ${summary.agentId}`);
-    }
-    runtime.log(`Session store: ${summary.storePath}`);
-    runtime.log(`Applied maintenance. Current entries: ${summary.appliedCount ?? 0}`);
-    if (summary.unreferencedArtifacts?.removedFiles) {
-      runtime.log(`Pruned unreferenced artifacts: ${summary.unreferencedArtifacts.removedFiles}`);
-    }
-  }
-}
-
 async function maybeRunGatewayCleanup(
   opts: SessionsCleanupOptions,
   cfg: OpenClawConfig,
+  signal: AbortSignal | undefined,
 ): Promise<{ delegated: true; result: SessionsCleanupResult } | { delegated: false }> {
   if (opts.store !== undefined || opts.dryRun) {
-    // Explicit store paths and dry-runs stay local; sessions.cleanup takes no store param.
-    // A blank --store is explicit too: delegating it would clean the default store.
     return { delegated: false };
   }
   const { url } = buildGatewayConnectionDetails({ config: cfg });
@@ -165,8 +160,8 @@ async function maybeRunGatewayCleanup(
       config: cfg,
       expectUrl: url,
       method: "sessions.cleanup",
-      // Maintenance can outlive passive reads; keep the connection's startup deadline.
       timeoutMs: null,
+      signal,
       params: {
         agent: opts.agent,
         allAgents: opts.allAgents,
@@ -181,6 +176,7 @@ async function maybeRunGatewayCleanup(
     });
     return { delegated: true, result };
   } catch (error) {
+    signal?.throwIfAborted();
     if (resolveGatewayMutationFallback({ error, localTarget }) === "unreachable") {
       return { delegated: false };
     }
@@ -191,14 +187,12 @@ async function maybeRunGatewayCleanup(
   }
 }
 
-/** Runs session cleanup, optionally using the live gateway for active stores. */
 export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runtime: RuntimeEnv) {
+  const signal = getAsyncWorkSignal();
   const cfg = await captureRuntimeConfigAsyncReader()();
-  const gatewayCleanup = await maybeRunGatewayCleanup(opts, cfg);
+  const gatewayCleanup = await maybeRunGatewayCleanup(opts, cfg, signal);
   if (gatewayCleanup.delegated) {
-    // The Gateway owns this path. Preserve its syntax because resolving a remote
-    // Windows path on a POSIX client (or vice versa) would fabricate a local path.
-    renderAppliedResult(gatewayCleanup.result, runtime, opts.json);
+    renderCleanupResult(gatewayCleanup.result, runtime, opts);
     return;
   }
 
@@ -215,13 +209,14 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
 
   if (opts.dryRun) {
     if (opts.json) {
-      writeRuntimeJson(
-        runtime,
+      renderCleanupResult(
         serializeSessionCleanupResult({
           mode,
           dryRun: true,
           summaries: previewResults.map((result) => result.summary),
         }),
+        runtime,
+        opts,
       );
       return;
     }
@@ -234,11 +229,13 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
       const actionRows = buildActionRows(result);
       const showAgentHeader = previewResults.length > 1;
       const rich = isRich();
-      const displaySummary = toDisplayedCleanupSummary(storeSummary);
+      const displayStorePath = resolveSqliteTargetFromSessionStorePath(storeSummary.storePath, {
+        agentId: storeSummary.agentId,
+      }).path;
       if (showAgentHeader) {
-        runtime.log(`Agent: ${storeSummary.agentId}`);
+        runtime.log(terminalText`Agent: ${storeSummary.agentId}`);
       }
-      runtime.log(`Session store: ${displaySummary.storePath}`);
+      runtime.log(terminalText`Session store: ${displayStorePath}`);
       runtime.log(`Maintenance mode: ${storeSummary.mode}`);
       runtime.log(
         `Entries: ${storeSummary.beforeCount} -> ${storeSummary.afterCount} (remove ${storeSummary.beforeCount - storeSummary.afterCount})`,
@@ -281,15 +278,20 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
             action: formatCleanupActionCell(row.action, rich),
             key: formatSessionKeyCell(row.key, rich),
             age: formatSessionAgeCell(row.updatedAt, rich),
-            model: formatSessionModelCell(resolveSessionDisplayModelRef(cfg, row).model, rich),
+            model: formatSessionModelCell(
+              resolveSessionDisplayModelRef(
+                cfg,
+                row,
+                undefined,
+                resolveSessionRowAgentId(row.key, storeSummary.agentId),
+              )?.model,
+              rich,
+            ),
             flags: formatSessionFlagsCell(row, rich),
           })),
         }).trimEnd(),
       );
       const summaries = buildLabelSummaries(actionRows);
-      if (summaries.length === 0) {
-        continue;
-      }
       const labelPad = summaries.reduce(
         (max, summary) => Math.max(max, visibleWidth(summary.label)),
         0,
@@ -309,9 +311,9 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
     return;
   }
 
-  renderAppliedResult(
+  renderCleanupResult(
     serializeSessionCleanupResult({ mode, dryRun: false, summaries: appliedSummaries, failure }),
     runtime,
-    opts.json,
+    opts,
   );
 }

@@ -5,6 +5,7 @@ import { appendTranscriptMessage } from "../../config/sessions/session-accessor.
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as projectionAccess from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
@@ -16,6 +17,25 @@ import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js
 export const sessionKey = "agent:main:main";
 export const sessionId = "reactions-session";
 export const transcriptScope = { agentId: "main", sessionKey, sessionId };
+
+export function reactionGate() {
+  const entered = createDeferredCore();
+  const release = createDeferredCore();
+  const wait = () => {
+    entered.resolve();
+    return release.promise;
+  };
+  return {
+    entered: entered.promise,
+    release: release.resolve,
+    wait,
+    async hold<T>(reading: Promise<T>) {
+      const result = await reading;
+      await wait();
+      return result;
+    },
+  };
+}
 
 export function client(profileId: string, displayName = profileId, admin = false): GatewayClient {
   const scopes = admin ? ["operator.admin"] : ["operator.read", "operator.write"];
@@ -54,7 +74,6 @@ export async function call(
   params: Record<string, unknown>,
   requestClient: GatewayClient | null = client("alice", "Alice"),
   requestContext = context(),
-  hasCurrentClientAuthority?: () => boolean,
 ) {
   if (!projectionAccess.getSessionRowProjection(requestContext)) {
     reactionProjection ??= createSessionRowProjection({ cfg: {}, modelCatalog: [] });
@@ -67,7 +86,6 @@ export async function call(
     params,
     client: requestClient,
     context: requestContext,
-    hasCurrentClientAuthority,
     isWebchatConnect: () => true,
     respond,
   });
@@ -87,11 +105,7 @@ export function roleConfig(others: "none" | "view" | "suggest" | "write"): OpenC
 export function setReaction(
   messageId: string,
   params: Record<string, unknown> = {},
-  ...request: [
-    client?: GatewayClient | null,
-    context?: GatewayRequestContext,
-    authority?: () => boolean,
-  ]
+  ...request: [client?: GatewayClient | null, context?: GatewayRequestContext]
 ) {
   return call(
     "session.reactions.set",

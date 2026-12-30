@@ -1,14 +1,13 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createOpenClawCodingTools } from "../agents/agent-tools.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import type { SandboxToolPolicy } from "../agents/sandbox/types.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../agents/test-helpers/tool-construction-plan.js";
 import { withPersonalToolTurn } from "../auto-reply/reply/personal-tool-turn.test-support.js";
 import {
   appendTranscriptMessage,
-  loadSessionEntry,
-  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { ToolAllowDenyPolicyConfig } from "../config/types.tools.js";
@@ -16,6 +15,9 @@ import {
   drainSessionToolsFixture,
   TARGET,
   withSessionToolsFixture,
+  sessionToolsEntry,
+  sessionToolsTranscript,
+  seedSessionToolsEntry,
 } from "./local-request-context.session-tools.test-support.js";
 import { roleClient } from "./session-sharing.test-utils.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
@@ -53,16 +55,15 @@ describe("guest session rename through the agent catalog", () => {
         { ...scope, sessionId: original.sessionId },
         { message: { role: "user", content: "Keep researching while renaming this session." } },
       );
-      const history = await loadTranscriptEvents({ ...scope, sessionId: original.sessionId });
-      const beforeRename = loadSessionEntry(scope)!;
+      const history = await sessionToolsTranscript(sessionKey, original.sessionId);
+      const beforeRename = sessionToolsEntry(sessionKey)!;
       expect(beforeRename.createdActor).toEqual(original.createdActor);
       const controller = new AbortController();
-      const operatorAuthority = createAdmittedRunOperatorAuthority({
+      const operatorAuthority = createTestOperatorAuthority({
         profileId,
         scopes: ["operator.sessions.write"],
         signal: controller.signal,
-        readCurrentRoleAssignment: () => "view",
-        assertCurrent: () => {},
+        readCurrentRoleFacts: () => ({ assignedRole: "view" }),
       });
       await withPersonalToolTurn(
         {
@@ -84,7 +85,6 @@ describe("guest session rename through the agent catalog", () => {
           if (!tool) {
             throw new Error("sessions tool unavailable");
           }
-          // The full definition stays stable; broader actions are refused when they run (below).
           expect(tool.parameters).toHaveProperty("properties.label");
           const loopback = (
             await resolveGatewayScopedTools({
@@ -102,11 +102,9 @@ describe("guest session rename through the agent catalog", () => {
             updated: ["label"],
           });
           const { updatedAt: _beforeTime, ...before } = beforeRename;
-          const { updatedAt: _afterTime, ...after } = loadSessionEntry(scope)!;
+          const { updatedAt: _afterTime, ...after } = sessionToolsEntry(sessionKey)!;
           expect(after).toEqual({ ...before, label: "Research plan" });
-          expect(await loadTranscriptEvents({ ...scope, sessionId: original.sessionId })).toEqual(
-            history,
-          );
+          expect(await sessionToolsTranscript(sessionKey, original.sessionId)).toEqual(history);
           expect(operation.abortSignal.aborted).toBe(false);
           for (const [args, error] of [
             [
@@ -116,7 +114,7 @@ describe("guest session rename through the agent catalog", () => {
                 sessionKey: TARGET,
                 expectedSessionId: "session-tools-target-id",
               },
-              "Session-scoped writes require your own session",
+              "session is shared for this connection",
             ],
             [
               { action: "patch", label: "Stale", expectedSessionId: "replaced-session" },
@@ -130,18 +128,18 @@ describe("guest session rename through the agent catalog", () => {
           ] as const) {
             await expect(tool.execute("denied", args)).rejects.toThrow(error);
           }
-          expect(loadSessionEntry(scope)?.label).toBe("Research plan");
-          expect(loadSessionEntry({ agentId: "main", sessionKey: TARGET })?.label).toBeUndefined();
+          expect(sessionToolsEntry(sessionKey)?.label).toBe("Research plan");
+          expect(sessionToolsEntry(TARGET)?.label).toBeUndefined();
           const denied = createOpenClawCodingTools({
             ...options,
             config: { ...options.config, tools: { ...options.config.tools, deny: ["sessions"] } },
           });
           expect(denied.some((candidate) => candidate.name === "sessions")).toBe(false);
           await upsertSessionEntryCore(scope, {
-            ...loadSessionEntry(scope)!,
+            ...sessionToolsEntry(sessionKey)!,
             sessionId: "replacement-session",
           });
-          expect(loadSessionEntry(scope)?.sessionId).toBe("replacement-session");
+          expect(sessionToolsEntry(sessionKey)?.sessionId).toBe("replacement-session");
           await expect(
             tool.execute("replaced", { action: "patch", label: "Stale run rename" }),
           ).rejects.toMatchObject({ details: { reason: "session-changed" } });
@@ -152,11 +150,11 @@ describe("guest session rename through the agent catalog", () => {
               expectedSessionId: "replacement-session",
             }),
           ).rejects.toThrow("current durable session identity");
-          controller.abort(new Error("guest access revoked"));
+          controller.abort(new Error("guest run stopped"));
           await expect(
-            tool.execute("revoked", { action: "patch", label: "Revoked rename" }),
-          ).rejects.toThrow("guest access revoked");
-          expect(loadSessionEntry(scope)?.label).toBe("Research plan");
+            tool.execute("stopped", { action: "patch", label: "Stopped rename" }),
+          ).rejects.toThrow("guest run stopped");
+          expect(sessionToolsEntry(sessionKey)?.label).toBe("Research plan");
         },
       );
     });
@@ -169,17 +167,12 @@ describe("guest session rename through the agent catalog", () => {
       cfg.gateway!.roles!.definitions.view!.sandbox = "required";
       const sessionKey = "agent:main:dashboard:sandbox-rename";
       const sessionId = "sandbox-rename-session";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId,
-          updatedAt: 1,
-          sandbox: "required",
-          visibility: "shared",
-          createdVia: "operator",
-          createdActor: { type: "human", source: "profile", id: profileId },
-        },
-      );
+      await seedSessionToolsEntry(sessionKey, sessionId, {
+        sandbox: "required",
+        visibility: "shared",
+        createdVia: "operator",
+        createdActor: { type: "human", source: "profile", id: profileId },
+      });
       const defaultsWithoutAdmission = resolveConversationCapabilityProfile({
         config: cfg,
         sessionKey,
@@ -191,12 +184,11 @@ describe("guest session rename through the agent catalog", () => {
         const scopes = [scope];
         cfg.gateway!.roles!.definitions.view!.scopes = scopes;
         const canRename = scopes[0] !== "operator.read";
-        const operatorAuthority = createAdmittedRunOperatorAuthority({
+        const operatorAuthority = createTestOperatorAuthority({
           profileId,
           scopes,
           signal: new AbortController().signal,
-          readCurrentRoleAssignment: () => "view",
-          assertCurrent: () => {},
+          readCurrentRoleFacts: () => ({ assignedRole: "view" }),
         });
         await withPersonalToolTurn(
           {
@@ -233,14 +225,7 @@ describe("guest session rename through the agent catalog", () => {
               const workspaceDir = cfg.agents!.entries!.main!.workspace!;
               const nativeOptions = {
                 ...options,
-                // This catalog proof does not invoke filesystem or shell tools.
-                toolConstructionPlan: {
-                  includeBaseCodingTools: false,
-                  includeShellTools: false,
-                  includeChannelTools: false,
-                  includeOpenClawTools: true,
-                  includePluginTools: false,
-                },
+                toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                 sandbox: {
                   enabled: true,
                   required: true as const,
@@ -290,7 +275,6 @@ describe("guest session rename through the agent catalog", () => {
                   continue;
                 }
                 if (!canRename) {
-                  // The definition stays stable across turns; the read-only caller is refused when it runs.
                   await expect(
                     tool.execute("denied", { action: "patch", label: "Read only" }),
                   ).rejects.toThrow("Only assign_owner is available to non-owner callers");
@@ -317,7 +301,6 @@ describe("guest session rename through the agent catalog", () => {
                 const label = `${scopes[0]} ${name} ${surface}`;
                 const args: Record<string, unknown> = { action: "patch", label };
                 if (name === "default" && surface === "native") {
-                  // Policy hooks can return arguments with prototype defaults.
                   delete args.label;
                   Object.setPrototypeOf(args, {
                     label,
@@ -327,11 +310,9 @@ describe("guest session rename through the agent catalog", () => {
                 }
                 const result = await tool.execute("rename", args);
                 expect(result.details).toMatchObject({ status: "updated", updated: ["label"] });
-                expect(loadSessionEntry({ agentId: "main", sessionKey })?.label).toBe(label);
-                expect(loadSessionEntry({ agentId: "main", sessionKey })?.icon).toBeUndefined();
-                expect(
-                  loadSessionEntry({ agentId: "main", sessionKey: TARGET })?.label,
-                ).toBeUndefined();
+                expect(sessionToolsEntry(sessionKey)).toMatchObject({ label });
+                expect(sessionToolsEntry(sessionKey)?.icon).toBeUndefined();
+                expect(sessionToolsEntry(TARGET)?.label).toBeUndefined();
               }
               if (name === "default") {
                 const absent = (tools: ReturnType<typeof createOpenClawCodingTools>) =>

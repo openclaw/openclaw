@@ -5,7 +5,6 @@ import type {
   PreparedModelRuntimeReplacement,
 } from "./prepared-model-runtime.types.js";
 
-/** The startup wait is bounded; each published agent still owns complete runtime/auth facts. */
 export class PreparedModelRuntimeStartup {
   readonly #foreground = createDeferredCore();
   #stage = "previous generation completion";
@@ -73,7 +72,7 @@ export class PreparedModelRuntimeStartup {
       }
       this.#foreground.resolve();
     }, this.host.timeoutMs);
-    timer.unref?.();
+    timer.unref();
     void publication.catch((error: unknown) => {
       if (this.host.replacement.degraded) {
         this.host.warn(`background model runtime publication failed: ${String(error)}`);

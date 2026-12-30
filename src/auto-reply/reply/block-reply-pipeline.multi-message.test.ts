@@ -30,7 +30,7 @@ function createPipeline(coalescing = false, afterSend?: () => void) {
 function finalPayloads(pipeline: ReturnType<typeof createBlockReplyPipeline>, text: string) {
   return buildReplyPayloads({
     payloads: [blockFor(text, 1)],
-    isHeartbeat: false,
+
     blockStreamingEnabled: true,
     blockReplyPipeline: pipeline,
     replyToMode: "off",
@@ -52,6 +52,18 @@ it("recognizes each fully-streamed message across a multi-message turn", async (
   expect(pipeline.hasSentPayload({ text: "Alpha one. Alpha two. Beta one. Beta two." })).toBe(
     false,
   );
+});
+
+it("leaves only a refused message out of terminal delivery", async () => {
+  const { pipeline } = createPipeline();
+  pipeline.enqueue(blockFor("Partial refused text", 1));
+  await pipeline.flush({ force: true });
+  expect(pipeline.didStreamTerminalReply?.(0)).toBe(true);
+  expect(pipeline.didStreamTerminalReply?.(0, 1)).toBe(false);
+
+  pipeline.enqueue(blockFor("Earlier final answer", 0));
+  await pipeline.flush({ force: true });
+  expect(pipeline.didStreamTerminalReply?.(0, 1)).toBe(true);
 });
 
 it("delivers matching text from separate assistant messages", async () => {

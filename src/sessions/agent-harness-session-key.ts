@@ -26,7 +26,6 @@ function resolveAgentHarnessSessionKeyOwner(sessionKey: string): string | undefi
   return normalizeOptionalAgentRuntimeId(ownerSegment);
 }
 
-/** Agent harnesses own this namespace; public session APIs must not create rows in it. */
 export function isAgentHarnessSessionKey(sessionKey: string): boolean {
   return resolveAgentHarnessSessionKeyRest(sessionKey).startsWith(AGENT_HARNESS_SESSION_KEY_PREFIX);
 }
@@ -40,7 +39,6 @@ export function resolveMissingAgentHarnessSessionError(
     : undefined;
 }
 
-/** Missing reserved keys fail closed; pre-feature unlocked collisions stay ordinary. */
 export function resolveAgentHarnessSessionContextError(
   sessionKey: string,
   entry: AgentHarnessSessionStoreEntry | undefined,
@@ -53,7 +51,6 @@ export function resolveAgentHarnessSessionContextError(
     : AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE;
 }
 
-/** Trusted creation must bind the namespace owner to the persisted harness owner. */
 export function isAgentHarnessSessionKeyOwnedBy(
   sessionKey: string,
   agentHarnessId: unknown,
@@ -71,7 +68,6 @@ type AgentHarnessSessionStoreEntry = {
   sessionId?: unknown;
 };
 
-/** A trusted plugin owner outranks the harness observed during its last turn. */
 export function resolveSessionPinnedHarnessId(
   entry?: AgentHarnessSessionStoreEntry,
 ): string | undefined {
@@ -115,9 +111,7 @@ function hasEquivalentRelocatedLockedEntry(params: {
   );
 }
 
-/** Preserves durable harness ownership across whole-store compatibility projections. */
 export function resolveAgentHarnessSessionStoreTransitionError(params: {
-  allowedRemovals?: ReadonlyMap<string, AgentHarnessSessionStoreEntry>;
   before?: ReadonlyMap<string, AgentHarnessSessionStoreEntry>;
   store: Record<string, AgentHarnessSessionStoreEntry>;
 }): string | undefined {
@@ -130,14 +124,6 @@ export function resolveAgentHarnessSessionStoreTransitionError(params: {
       if (nextEntry.sessionId !== previousEntry.sessionId) {
         return AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE;
       }
-      continue;
-    }
-    const allowedRemoval = params.allowedRemovals?.get(sessionKey);
-    if (
-      nextEntry === undefined &&
-      allowedRemoval !== undefined &&
-      JSON.stringify(previousEntry) === JSON.stringify(allowedRemoval)
-    ) {
       continue;
     }
     if (
@@ -155,7 +141,6 @@ export function resolveAgentHarnessSessionStoreTransitionError(params: {
   return undefined;
 }
 
-/** True when a reserved-looking row carries the durable harness lock added with this feature. */
 export function isAgentHarnessSessionStoreEntryProtected(
   sessionKey: string,
   entry: AgentHarnessSessionStoreEntry,
@@ -163,7 +148,6 @@ export function isAgentHarnessSessionStoreEntryProtected(
   return isAgentHarnessSessionKey(sessionKey) && entry.modelSelectionLocked === true;
 }
 
-/** Validates durable harness locks and prevents transcript identity aliases. */
 export function resolveAgentHarnessSessionStoreError(
   store: Record<string, AgentHarnessSessionStoreEntry>,
 ): string | undefined {
@@ -192,7 +176,6 @@ export function resolveAgentHarnessSessionStoreError(
   return undefined;
 }
 
-/** Rejects caller-selected transcript identities that would rotate a durable harness lock. */
 export function resolveAgentHarnessSessionIdMismatchError(
   entry: AgentHarnessSessionStoreEntry | undefined,
   requestedSessionId: unknown,
@@ -209,7 +192,6 @@ export function resolveAgentHarnessSessionIdMismatchError(
     : AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE;
 }
 
-/** Locked rows require durable identity; reserved rows must also match the key owner. */
 export function resolveAgentHarnessSessionStoreEntryError(
   sessionKey: string,
   entry: AgentHarnessSessionStoreEntry,
@@ -236,9 +218,6 @@ export function resolveAgentHarnessSessionStoreEntryError(
       ? undefined
       : AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE;
   }
-  // modelSelectionLocked predates harness-owned sessions and still protects
-  // ordinary UI sessions. Only rows with an explicit harness owner opt into
-  // the stronger transcript identity invariant.
   if (entry.agentHarnessId === undefined) {
     return undefined;
   }
@@ -248,7 +227,6 @@ export function resolveAgentHarnessSessionStoreEntryError(
   return undefined;
 }
 
-/** True for any valid durable harness lock, including supported ordinary-key rows. */
 export function isValidAgentHarnessSessionStoreEntry(
   sessionKey: string,
   entry: AgentHarnessSessionStoreEntry,

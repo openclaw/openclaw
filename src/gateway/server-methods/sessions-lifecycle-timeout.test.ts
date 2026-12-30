@@ -1,4 +1,3 @@
-// Preserve the real registry fixture's module setup before importing handlers.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
@@ -11,6 +10,7 @@ import * as lifecycle from "../../sessions/session-controller.lifecycle.js";
 import * as mailbox from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { roleClient } from "../session-sharing.test-utils.js";
@@ -82,15 +82,10 @@ it.each([
     const client = roleClient("write", "timeout-operator");
     client.connect.scopes = ["operator.admin"];
     const request = handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "drain-timeout",
-        method,
-        params: {
-          key: sessionKey,
-          ...(method === "sessions.patch" ? { archived: true, expectedSessionId: sessionId } : {}),
-        },
-      },
+      req: gatewayRequest("drain-timeout", method, {
+        key: sessionKey,
+        ...(method === "sessions.patch" ? { archived: true, expectedSessionId: sessionId } : {}),
+      }),
       client,
       context: createDirectChatContext({ getRuntimeConfig }),
       respond,
@@ -105,10 +100,10 @@ it.each([
         code: "UNAVAILABLE",
         message: expect.stringMatching(
           method === "sessions.patch"
-            ? /did not finish stopping; retry the archive/
+            ? /(?:run|reply) cleanup.*Check the Gateway logs/
             : /still active after the lifecycle drain/,
         ),
-        retryable: true,
+        retryable: method === "sessions.delete",
       });
       expect(respond.mock.calls[0]?.slice(0, 3)).toEqual([false, undefined, error]);
       const entry = sessionStore.loadSessionEntry(target);

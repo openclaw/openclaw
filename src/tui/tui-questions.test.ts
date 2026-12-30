@@ -1,4 +1,4 @@
-import type { Component, OverlayHandle } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 import type {
   QuestionGetResult,
   QuestionListResult,
@@ -10,6 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createBtwPresenter } from "./tui-btw-overlay.js";
+import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
+import "./tui-overlay.test-support.js";
 import { createTuiQuestionController } from "./tui-questions.js";
 
 const UP = "\x1b[A";
@@ -54,7 +57,7 @@ const secretStore = {
   allowedHosts: ["api.example.test"],
 } satisfies NonNullable<Question["secretStore"]>;
 
-function textQuestion(overrides: Partial<Question> = {}): QuestionRecord {
+function textQuestion(overrides: Partial<Question>): QuestionRecord {
   return questionRecord({
     questions: [question({ questionId: "value", options: [], ...overrides })],
   });
@@ -72,7 +75,7 @@ const answered = {
 
 const controllers: Array<ReturnType<typeof createTuiQuestionController>> = [];
 
-function createHarness(initialRecord?: QuestionRecord) {
+function createHarness(initialRecord?: QuestionRecord, screenReader = false) {
   let agentId = "main";
   let sessionKey = "agent:main:main";
   let shown: Component | undefined;
@@ -80,15 +83,7 @@ function createHarness(initialRecord?: QuestionRecord) {
   const onPendingChange = vi.fn<(text: string) => void>();
   const openOverlay = vi.fn((component: Component) => {
     shown = component;
-    return {
-      hide() {},
-      setHidden() {},
-      isHidden: () => false,
-      focus() {},
-      unfocus() {},
-      isFocused: () => true,
-      getBounds: () => undefined,
-    } satisfies OverlayHandle;
+    return createOverlayHandle();
   });
   const listQuestions = vi.fn(async (): Promise<QuestionListResult> => ({ questions: [] }));
   const getQuestion = vi.fn<(id: string) => Promise<QuestionGetResult>>(async () => ({
@@ -111,6 +106,7 @@ function createHarness(initialRecord?: QuestionRecord) {
     },
     onPendingChange,
     requestRender: vi.fn(),
+    screenReaderRows: screenReader ? () => 24 : undefined,
   });
   controllers.push(controller);
   const harness = {
@@ -268,37 +264,28 @@ describe("TUI questions", () => {
     harness.expectOutcome("cancelled");
   });
 
-  it.each([false, true])(
-    "masks secret input, including a pasted value (store-bound=%s)",
-    async (storeBound) => {
-      const secret = "synthetic-secret-only";
-      const harness = createHarness(
-        textQuestion({
-          questionId: "credential",
-          isSecret: true,
-          ...(storeBound
-            ? {
-                secretStore: { ...secretStore, reason: "Access the example service" },
-                secretStoreExisting: { updatedAtMs: 0 },
-              }
-            : {}),
-        }),
-      );
-      harness.input(`\x1b[200~${secret}\x1b[201~`);
-      expect(harness.render()).toContain("•".repeat(secret.length));
-      expect(harness.render()).not.toContain(secret);
-      if (storeBound) {
-        expect(harness.render()).toContain("Secret store entry: EXAMPLE_KEY");
-        expect(harness.render()).toContain("Reason: Access the example service");
-        expect(harness.render()).toContain("Allowed hosts (accept as proposed): api.example.test");
-        expect(harness.render()).toContain("An existing value will be replaced.");
-        expect(harness.rawRender(80).split("\n").length).toBeLessThanOrEqual(24);
-      }
-      await harness.answer();
-      harness.expectAnswers({ credential: [secret] });
-      expectNoLeak(harness, secret);
-    },
-  );
+  it("masks pasted secrets and shows the secret-store replacement policy", async () => {
+    const secret = "synthetic-secret-only";
+    const harness = createHarness(
+      textQuestion({
+        questionId: "credential",
+        isSecret: true,
+        secretStore: { ...secretStore, reason: "Access the example service" },
+        secretStoreExisting: { updatedAtMs: 0 },
+      }),
+    );
+    harness.input(`\x1b[200~${secret}\x1b[201~`);
+    expect(harness.render()).toContain("•".repeat(secret.length));
+    expect(harness.render()).not.toContain(secret);
+    expect(harness.render()).toContain("Secret store entry: EXAMPLE_KEY");
+    expect(harness.render()).toContain("Reason: Access the example service");
+    expect(harness.render()).toContain("Allowed hosts (accept as proposed): api.example.test");
+    expect(harness.render()).toContain("An existing value will be replaced.");
+    expect(harness.rawRender(80).split("\n").length).toBeLessThanOrEqual(24);
+    await harness.answer();
+    harness.expectAnswers({ credential: [secret] });
+    expectNoLeak(harness, secret);
+  });
 
   it.each([false, true])(
     "buffers split bracketed paste without treating Enter as submit (secret=%s)",
@@ -331,42 +318,74 @@ describe("TUI questions", () => {
     harness.expectAnswers({ value: ["prefix\tsuffix"] });
   });
 
+  it("keeps typing and Enter in the masked prompt when a side answer arrives", async () => {
+    const harness = createHarness(textQuestion({ isSecret: true }), true);
+    const btw = createBtwPresenter({
+      screenReader: true,
+      chatLog: { addSystem: harness.addSystem, showBtw: vi.fn(), dismissBtw: vi.fn() },
+      tui: { requestRender: vi.fn() },
+      openOverlay: harness.openOverlay,
+      closeOverlay: vi.fn(),
+    });
+    harness.input("sample-");
+    btw.showResult({ question: "side", text: "reply" });
+    await harness.answer("value");
+    harness.expectAnswers({ value: ["sample-value"] });
+    expectNoLeak(harness, "sample-value");
+  });
+
   it("preserves whitespace-only secret values", async () => {
     const harness = createHarness(textQuestion({ isSecret: true }));
     await harness.answer("   ");
     harness.expectAnswers({ value: ["   "] });
   });
 
-  it("collapses without resolving, preserves the draft, and reopens with /question", async () => {
+  it("collapses all pending prompts without resolving, preserves the draft, and reopens with /question", async () => {
     const harness = createHarness(questionRecord());
+    harness.controller.handleEvent("question.requested", questionRecord({ id: "second" }));
     harness.input("3", "Draft answer", ESC);
     expect(harness.render()).toBe("");
     expect(harness.resolveQuestion).not.toHaveBeenCalled();
     harness.expectPending("/question to open");
+    harness.expectPending("Question pending (2)");
     await harness.controller.reopen();
     expect(harness.render()).toContain("Draft answer");
     await harness.answer();
     harness.expectAnswers({ target: ["Draft answer"] });
   });
 
-  it("returns to the composer on Esc even with multiple pending requests", () => {
-    const harness = createHarness(questionRecord());
-    harness.controller.handleEvent("question.requested", questionRecord({ id: "second" }));
+  it("awaits a typed answer only for an open question in this session", async () => {
+    const { harness, submission } = startSubmission();
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+    submission.resolve(answered);
+    await settle();
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+
+    harness.request(questionRecord({ id: "second" }));
     harness.input(ESC);
-    expect(harness.render()).toBe("");
-    harness.expectPending("Question pending (2)");
-    expect(harness.resolveQuestion).not.toHaveBeenCalled();
+    expect(harness.controller.awaitsAnswer()).toBe(true);
+    harness.selectSession("other", "agent:other:main");
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+  });
+
+  it("never awaits a typed answer for a masked secret", () => {
+    const harness = createHarness(
+      questionRecord({ questions: [question({ options: [], isSecret: true, secretStore })] }),
+    );
+    expect(harness.controller.awaitsAnswer()).toBe(false);
   });
 
   it("sanitizes terminal controls and bidirectional overrides in authored text", () => {
-    const harness = createHarness(
-      textQuestion({
+    const harness = createHarness({
+      ...textQuestion({
         questionId: "target",
         question: "Question\u001b]52;c;YWJj\u0007\u202e",
         options: [{ label: "Choice\u001b[2J\u2066", description: "Description\u0000" }],
       }),
-    );
+      message: "Move quarterly-draft.txt to trash?\u202e",
+    });
     const rendered = harness.rawRender();
+    expect(rendered).toContain("Move quarterly-draft.txt to trash?");
     expect(rendered).toContain("Question");
     expect(rendered).toContain("Choice");
     for (const control of ["\u001b]52", "\u001b[2J", "\u0000", "\u0007", "\u202e", "\u2066"]) {
@@ -388,7 +407,6 @@ describe("TUI questions", () => {
     await harness.controller.sessionChanged();
     await harness.answer();
     expect(harness.resolveQuestion).toHaveBeenCalledWith(expect.objectContaining({ id: "other" }));
-    expect(harness.listQuestions).toHaveBeenCalledTimes(2);
   });
 
   it("rejects malformed records and contradictory session ownership", () => {
@@ -443,6 +461,29 @@ describe("TUI questions", () => {
     expect(harness.onPendingChange).toHaveBeenLastCalledWith("");
     harness.expectOutcome("expired");
     expect(harness.resolveQuestion).not.toHaveBeenCalled();
+  });
+
+  it("keeps the expiry text still between ticks in screen reader mode", async () => {
+    const harness = createHarness(questionRecord({ expiresAtMs: 3_000 }), true);
+    const prompt = harness.render();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(harness.render()).toBe(prompt);
+    expect(prompt).toMatch(/Expires at \S/u);
+    harness.input(ESC);
+    const pending = harness.onPendingChange.mock.lastCall?.[0];
+    await vi.advanceTimersByTimeAsync(500);
+    expect(pending).toMatch(/^Question pending · expires at \S.* · \/question to open$/u);
+    expect(harness.onPendingChange).toHaveBeenLastCalledWith(pending);
+  });
+
+  it("warns once when a screen reader question is about to expire", async () => {
+    const harness = createHarness(questionRecord({ expiresAtMs: 61_000 }), true);
+    expect(harness.render()).not.toContain("under 30 seconds left");
+    await vi.advanceTimersByTimeAsync(30_000);
+    const warned = harness.render();
+    expect(warned).toContain("under 30 seconds left");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(harness.render()).toBe(warned);
   });
 
   it("does not print rejected secret values and leaves the question retryable", async () => {

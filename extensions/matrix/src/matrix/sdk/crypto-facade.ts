@@ -12,7 +12,6 @@ type MatrixCryptoFacadeClient = {
   getUserId: () => string | null;
 };
 
-// Keep native crypto bindings off the CLI startup graph; failed imports require a restart.
 const loadMatrixCryptoNodeRuntime = createLazyRuntimeModule(
   () => import("./crypto-node.runtime.js"),
 );
@@ -27,7 +26,6 @@ export function createMatrixCryptoFacade(deps: {
   client: MatrixCryptoFacadeClient;
   verificationManager: MatrixVerificationManager;
   recoveryKeyStore: MatrixRecoveryKeyStore;
-  isRoomEncrypted: (roomId: string) => Promise<boolean>;
   downloadContent: (
     mxcUrl: string,
     opts?: { maxBytes?: number; readIdleTimeoutMs?: number },
@@ -50,7 +48,6 @@ export function createMatrixCryptoFacade(deps: {
   }
 
   return {
-    isRoomEncrypted: deps.isRoomEncrypted,
     encryptMedia: async (
       buffer: Buffer,
     ): Promise<{ buffer: Buffer; file: Omit<EncryptedFile, "url"> }> => {

@@ -7,40 +7,14 @@ import {
   resolveBindingKey,
 } from "./thread-bindings-shared.js";
 
-type MatrixSubagentEndedEvent = {
+export async function handleMatrixSubagentEnded(event: {
   targetSessionKey: string;
   targetKind: string;
   accountId?: string;
   reason?: string;
   sendFarewell?: boolean;
-};
-
-type MatrixSubagentDeliveryTargetEvent = {
-  childSessionKey: string;
-  requesterOrigin?: {
-    channel?: string;
-    accountId?: string;
-    to?: string;
-    threadId?: string | number;
-  };
-  expectsCompletionMessage: boolean;
-};
-
-type MatrixDeliveryOrigin = {
-  channel: "matrix";
-  accountId: string;
-  to: string;
-  threadId?: string;
-};
-
-type DeliveryTargetResult = {
-  origin: MatrixDeliveryOrigin;
-};
-
-export async function handleMatrixSubagentEnded(event: MatrixSubagentEndedEvent): Promise<void> {
+}): Promise<void> {
   const accountId = normalizeOptionalString(event.accountId) || undefined;
-  // Use the targeted account list when available; fall back to a full scan
-  // so bindings are cleaned up even when accountId is absent.
   const candidates = accountId ? listBindingsForAccount(accountId) : listAllBindings();
   const matching = candidates.filter(
     (entry) => entry.targetSessionKey === event.targetSessionKey && entry.targetKind === "subagent",
@@ -75,9 +49,16 @@ export async function handleMatrixSubagentEnded(event: MatrixSubagentEndedEvent)
   }
 }
 
-export function handleMatrixSubagentDeliveryTarget(
-  event: MatrixSubagentDeliveryTargetEvent,
-): DeliveryTargetResult | undefined {
+export function handleMatrixSubagentDeliveryTarget(event: {
+  childSessionKey: string;
+  requesterOrigin?: {
+    channel?: string;
+    accountId?: string;
+    to?: string;
+    threadId?: string | number;
+  };
+  expectsCompletionMessage: boolean;
+}) {
   if (!event.expectsCompletionMessage) {
     return undefined;
   }
@@ -125,7 +106,7 @@ export function handleMatrixSubagentDeliveryTarget(
 
   return {
     origin: {
-      channel: "matrix",
+      channel: "matrix" as const,
       accountId: binding.accountId,
       to: `room:${roomId}`,
       ...(threadId ? { threadId } : {}),

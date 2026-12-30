@@ -13,9 +13,14 @@ import {
 } from "./official-external-plugin-catalog.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
-import { isProviderAuthChoicePlatformSupported } from "./provider-auth-choice-platform.js";
 import { parseProviderPluginMethodChoice } from "./provider-plugin-choice.js";
 import { groupPluginRecords, PLUGIN_ORIGIN_PRIORITIES } from "./record-groups.js";
+
+export function isProviderAuthChoicePlatformSupported(platforms: unknown): boolean {
+  return (
+    platforms === undefined || (Array.isArray(platforms) && platforms.includes(process.platform))
+  );
+}
 
 export type ProviderAuthChoiceMetadata = Omit<
   PluginManifestProviderAuthChoice,
@@ -43,7 +48,6 @@ type ProviderAuthChoiceCandidate = Pick<
   declaration?: PluginManifestProviderAuthChoice;
 };
 type ManifestProviderAuthChoiceParams = {
-  /** Bind post-dispatch metadata to the selected runtime plugin owner. */
   pluginId?: string;
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -51,7 +55,6 @@ type ManifestProviderAuthChoiceParams = {
   metadataSnapshot?: PluginMetadataSnapshot;
   includeUntrustedWorkspacePlugins?: boolean;
   includeWorkspacePlugins?: boolean;
-  /** Policy readers retain platform restrictions without offering unsupported setup choices. */
   includeUnsupportedPlatforms?: boolean;
 };
 
@@ -256,7 +259,6 @@ export function resolveManifestProviderAuthChoices(
   ).map(projectProviderAuthChoice);
 }
 
-/** Executable declarations exclude workspace code and honor current plugin policy. */
 export function resolveManifestDeclaredProviderAuthChoices(
   params?: ManifestProviderAuthChoiceParams,
 ): ProviderAuthChoiceMetadata[] {
@@ -302,7 +304,6 @@ export function resolveManifestDeprecatedProviderAuthChoice(
   });
 }
 
-/** Resolves onboard auth flags from installed manifests and official cold-install metadata. */
 export function resolveProviderOnboardAuthFlags(
   params?: ManifestProviderAuthChoiceParams,
 ): ProviderOnboardAuthFlag[] {

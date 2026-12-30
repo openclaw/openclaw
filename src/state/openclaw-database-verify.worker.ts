@@ -1,12 +1,6 @@
 import { formatSqliteErrorCodeSuffix } from "../infra/sqlite-error-diagnostics.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 
-export type OpenClawDatabaseVerifyTarget = {
-  path: string;
-  label: string;
-  check: "quick" | "full";
-};
-
 export type OpenClawDatabaseVerifyResult = {
   path: string;
   ok: boolean;
@@ -19,9 +13,11 @@ function formatVerifyError(error: unknown): string {
   return `${message}${formatSqliteErrorCodeSuffix(error)}`;
 }
 
-export async function verifyOpenClawDatabase(
-  target: OpenClawDatabaseVerifyTarget,
-): Promise<OpenClawDatabaseVerifyResult> {
+export async function verifyOpenClawDatabase(target: {
+  path: string;
+  label: string;
+  check: "quick" | "full";
+}): Promise<OpenClawDatabaseVerifyResult> {
   const [integrity, source] = await Promise.all([
     import("../infra/sqlite-integrity.js"),
     import("../infra/sqlite-source-handle.js"),
@@ -40,7 +36,6 @@ export async function verifyOpenClawDatabase(
         integrity.assertSqliteIntegrity(reader, target.label, { check: target.check });
         reader.exec("ROLLBACK;");
       } catch (error) {
-        // Preserve the check's classification if the source reader also fails to close.
         result = failed(error);
       }
     });
@@ -52,7 +47,6 @@ export async function verifyOpenClawDatabase(
   return result;
 }
 
-// Synchronous admission waits for native close without opening a source reader in its process.
 if (process.argv[2] === "--openclaw-database-verify-sync" && process.argv[3]) {
   const pathname = process.argv[3];
   void verifyOpenClawDatabase({ path: pathname, label: pathname, check: "full" })

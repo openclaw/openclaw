@@ -1,6 +1,8 @@
 import {
   asMeetingBrowserTabs,
+  callMeetingBrowserProxyOnNode,
   readMeetingBrowserTab,
+  resolveMeetingBrowserNode,
   type MeetingBrowserCandidateTab,
   type MeetingBrowserRequestParams,
 } from "openclaw/plugin-sdk/meeting-runtime";
@@ -15,7 +17,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { GoogleMeetBrowserManualActionError } from "../browser-manual-action-error.js";
 import type { GoogleMeetConfig } from "../config.js";
-import { callBrowserProxyOnNode, resolveChromeNode } from "./chrome-browser-proxy.js";
+import { GOOGLE_MEET_BROWSER_NODE_ADAPTER } from "./google-meet-platform-constants.js";
 import { forceMeetEnglishUi } from "./google-meet-urls.js";
 import type { GoogleMeetChromeHealth } from "./types.js";
 
@@ -163,9 +165,10 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   runtime: PluginRuntime;
   config: GoogleMeetConfig;
 }): Promise<GoogleMeetBrowserCreateResult> {
-  const nodeId = await resolveChromeNode({
+  const nodeId = await resolveMeetingBrowserNode({
     runtime: params.runtime,
     requestedNode: params.config.chromeNode.node,
+    adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
   });
   const timeoutMs = Math.max(
     GOOGLE_MEET_BROWSER_CREATE_TIMEOUT_MS,
@@ -173,11 +176,12 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   );
   const stepTimeoutMs = Math.min(timeoutMs, GOOGLE_MEET_BROWSER_STEP_TIMEOUT_MS);
   const callBrowser = (request: Omit<MeetingBrowserRequestParams, "timeoutMs">) =>
-    callBrowserProxyOnNode({
+    callMeetingBrowserProxyOnNode({
       ...request,
       runtime: params.runtime,
       nodeId,
       timeoutMs: stepTimeoutMs,
+      adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
     });
   let openedByPlugin = false;
   let tab = asMeetingBrowserTabs(
@@ -192,11 +196,6 @@ export async function createMeetWithBrowserProxyOnNode(params: {
       path: "/tabs/focus",
       body: { targetId: tab.targetId },
     });
-    // Meet automation scripts match English UI labels; a reused tab may have
-    // been opened by the browser/profile in a non-English locale. Only force
-    // English on the /new creation page or sign-in flow; a reused tab that
-    // already has a meeting code may be an active call, and reloading it would
-    // interrupt the meeting and replace its target.
     const reusedUrl = tab.url ?? "";
     const isCreatePage =
       /^https:\/\/meet\.google\.com\/new(?:$|[/?#])/i.test(reusedUrl) ||
@@ -228,8 +227,8 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   }
   const notes = new Set<string>();
   let lastError: unknown;
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() <= deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() <= deadline) {
     try {
       const evaluated = await callBrowser({
         method: "POST",

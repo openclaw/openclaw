@@ -5,11 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
-import { redactMcpDiagnosticError } from "./mcp-error.js";
-import { OpenClawStreamableHTTPClientTransport } from "./mcp-http-transport.js";
-import { MCP_ENTERPRISE_AUTH_CLIENT_EXTENSION } from "./mcp-metadata.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
-import { resolveMcpTransport } from "./mcp-transport.js";
 
 export const MCP_EVENTS_PROTOCOL_VERSION = "2026-07-28";
 export type McpEventRequestMethod =
@@ -18,7 +14,6 @@ export type McpEventRequestMethod =
   | "events/subscribe"
   | "events/unsubscribe";
 
-/** Preserve protocol dispositions without exposing remote diagnostic bodies or credentials. */
 class McpEventRequestError extends Error {
   constructor(code: number, reason?: string) {
     super("MCP Events request failed (code " + code + (reason ? ", reason " + reason : "") + ")");
@@ -26,18 +21,12 @@ class McpEventRequestError extends Error {
   }
 }
 
-/** Transport failures may carry credentials beyond their message; expose only redacted diagnostics. */
 class McpEventTransportError extends Error {
-  constructor(error: unknown) {
-    const diagnostic = redactMcpDiagnosticError(error);
+  constructor(diagnostic: string) {
     super(diagnostic, { cause: diagnostic });
   }
 }
 
-/**
- * MCP 2 requests have their own metadata and no initialize handshake. Reuse the
- * existing bounded JSON/SSE transport and auth owner rather than a second HTTP client.
- */
 export async function requestMcpEvent(params: {
   serverName: string;
   server: unknown;
@@ -60,6 +49,11 @@ export async function requestMcpEvent(params: {
     signal.throwIfAborted();
     params.assertCurrent();
   };
+  const [{ resolveMcpTransport }, { redactMcpDiagnosticError }] = await Promise.all([
+    import("./mcp-transport.js"),
+    import("./mcp-error.js"),
+  ]);
+  assertCurrent();
   const resolved = resolveMcpTransport(params.serverName, params.server, {
     cfg: params.cfg,
     agentDir: params.agentDir,
@@ -67,14 +61,13 @@ export async function requestMcpEvent(params: {
     requestHeaders: { "Mcp-Method": params.method },
     beforeRequest: assertCurrent,
   });
-  if (!resolved || !(resolved.transport instanceof OpenClawStreamableHTTPClientTransport)) {
+  if (!resolved || resolved.transportType !== "streamable-http") {
     throw new Error("MCP Events connection is unavailable for this subscription owner.");
   }
   const transport = resolved.transport;
   transport.setProtocolVersion(MCP_EVENTS_PROTOCOL_VERSION);
   const id = randomUUID();
   const response = createDeferredCore<unknown>();
-  // start/authority can fail before the response is awaited.
   void response.promise.catch(() => undefined);
   const callbacks = {
     onmessage: (message: JSONRPCMessage) => {
@@ -98,7 +91,6 @@ export async function requestMcpEvent(params: {
     onerror: (error: Error) => response.reject(error),
     onclose: () => response.reject(new Error("MCP Events connection closed.")),
   } satisfies Pick<Transport, "onmessage" | "onerror" | "onclose">;
-  // SDK transports use a single owned callback set rather than EventTarget listeners.
   Object.assign(transport, callbacks);
   const onAbort = () => response.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
@@ -116,10 +108,7 @@ export async function requestMcpEvent(params: {
         _meta: {
           "io.modelcontextprotocol/protocolVersion": MCP_EVENTS_PROTOCOL_VERSION,
           "io.modelcontextprotocol/clientInfo": { name: "openclaw", version: VERSION },
-          "io.modelcontextprotocol/clientCapabilities":
-            config.auth === "enterprise"
-              ? { extensions: { [MCP_ENTERPRISE_AUTH_CLIENT_EXTENSION]: {} } }
-              : {},
+          "io.modelcontextprotocol/clientCapabilities": {},
         },
       },
     });
@@ -131,10 +120,9 @@ export async function requestMcpEvent(params: {
     if (error instanceof McpEventRequestError) {
       throw error;
     }
-    throw new McpEventTransportError(error);
+    throw new McpEventTransportError(redactMcpDiagnosticError(error));
   } finally {
     signal.removeEventListener("abort", onAbort);
-    // Closing cancels a still-open SSE response after its final JSON-RPC result.
     try {
       await transport.close();
       await sending?.catch(() => undefined);

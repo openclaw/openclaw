@@ -1,21 +1,22 @@
 import { createSandboxPersistentExecOwner } from "../agents/sandbox/persistent-exec.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cronStoreKey } from "../cron/store/key.js";
 import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import type { CronStreamOwnerParams } from "./cron-stream-owner-types.js";
 import { prepareCronStreamSandboxAuthority } from "./cron-stream-sandbox-authority.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Adapts the cron source owner to the sandbox's persistent-process custody owner. */
 export function createCronStreamSandboxExecutor(params: {
   scheduler: GatewayScheduler;
   storePath: string;
-  getRuntimeConfig: () => OpenClawConfig;
+  storeKey?: string;
+  resolveGatewayContext?: () => GatewayRequestContext | undefined;
   getJob: (id: string) => CronStoredJob | undefined;
   assertCurrent: () => void;
 }) {
-  const storeKey = cronStoreKey(params.storePath);
+  const storeKey = params.storeKey ?? cronStoreKey(params.storePath);
   const execution = createSandboxPersistentExecOwner({ scheduler: params.scheduler });
   const spawn: NonNullable<CronStreamOwnerParams["spawnSandboxSource"]> = async (input) => {
     const { job } = input;
@@ -38,9 +39,13 @@ export function createCronStreamSandboxExecutor(params: {
         throw new Error("Sandbox stream source changed before execution.");
       }
     };
+    const context = params.resolveGatewayContext?.();
+    if (!context) {
+      throw new GatewayOperatorAccessUnavailableError();
+    }
     const authority = await prepareCronStreamSandboxAuthority({
       job,
-      getRuntimeConfig: params.getRuntimeConfig,
+      context,
       assertCurrent,
       signal: input.signal,
     });
@@ -57,6 +62,7 @@ export function createCronStreamSandboxExecutor(params: {
         argv: job.schedule.command,
         cwd: job.schedule.cwd ?? authority.sandbox.containerWorkdir,
         assertCurrent: authority.assertCurrent,
+        assertLaunch: input.assertLaunch,
         signal: authority.signal,
         onOutput: input.onOutput,
         releaseAuthority: authority.release,

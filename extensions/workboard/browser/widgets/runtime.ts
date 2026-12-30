@@ -1,6 +1,10 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { isActiveWorkboardCard, nextWorkboardCardPosition } from "../lib/workboard/card-state.ts";
+import { workboardReadAccess, type GatewayBrowserClient } from "../api/gateway.ts";
+import {
+  cardsWithPendingDrops,
+  isActiveWorkboardCard,
+  nextWorkboardCardPosition,
+} from "../lib/workboard/card-state.ts";
 import { loadWorkboard } from "../lib/workboard/loading.ts";
 import { moveWorkboardCard } from "../lib/workboard/mutations.ts";
 import {
@@ -8,6 +12,7 @@ import {
   getWorkboardState,
   hasCurrentWorkboardCards,
   invalidateWorkboardLoads,
+  subscribeWorkboard,
   workboardHasActiveWrites,
 } from "../lib/workboard/runtime.ts";
 import {
@@ -59,11 +64,6 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
             force: true,
             preserveError:
               state.error !== request.error && state.error !== workboardRuntime.loadError,
-            requestUpdate: () => {
-              if (isCurrent()) {
-                current.notify();
-              }
-            },
           });
         }
       })();
@@ -73,18 +73,17 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
       } finally {
         if (load === run) {
           load = null;
-          // A write can settle after the loop defers but before this promise detaches.
-          // Its notification still saw the old load; resume the retained request here too.
           if (pending) {
             void runPendingRefresh();
           }
         }
       }
     }
+    let access = workboardReadAccess(host.connection);
     const current: WorkboardWidgetRuntime = {
       owner: {},
       client: host,
-      connected: host.connection.connected,
+      connected: Boolean(access),
       get loading() {
         return getWorkboardState(current.owner).loading;
       },
@@ -109,28 +108,35 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
         invalidateWorkboardLoads(current.owner);
         stopHost();
         stopEvents();
+        stopState();
         current.listeners.clear();
       },
     };
+    let stopState = subscribeWorkboard(current.owner, () => current.notify());
     let canWrite = host.connection.canWrite;
+    let agentDefaultId = host.agents.defaultId;
     const stopHost = host.subscribe(() => {
       const connection = host.connection;
-      const connectedChanged = current.connected !== connection.connected;
+      const nextAccess = workboardReadAccess(connection);
+      const connectedChanged = access !== nextAccess;
+      access = nextAccess;
       const writeChanged = canWrite !== connection.canWrite;
       canWrite = connection.canWrite;
+      const agentDefaultChanged = agentDefaultId !== host.agents.defaultId;
+      agentDefaultId = host.agents.defaultId;
       if (connectedChanged) {
-        current.connected = connection.connected;
+        current.connected = Boolean(access);
         load = null;
         pending = null;
         invalidateWorkboardLoads(current.owner);
+        stopState();
         current.owner = {};
+        stopState = subscribeWorkboard(current.owner, () => current.notify());
         if (current.connected) {
           void current.refresh();
         }
       }
-      // Roster, selection, and theme updates do not change Workboard data.
-      // Locale has its own reactive binding; mutation checks read live authority.
-      if (connectedChanged || writeChanged) {
+      if (connectedChanged || writeChanged || agentDefaultChanged) {
         current.notify();
       }
     });
@@ -164,7 +170,7 @@ export class WorkboardWidgetModel {
     readonly host: ControlUiHost,
     readonly runtime: WorkboardWidgetRuntime,
     public props: Readonly<Record<string, unknown>>,
-    private readonly isActive: () => boolean,
+    readonly isActive: () => boolean,
     private readonly mutationAllowed: () => boolean,
   ) {}
   get canMutate() {
@@ -182,6 +188,14 @@ export class WorkboardWidgetModel {
   get cards() {
     return getWorkboardState(this.runtime.owner).cards.filter(isActiveWorkboardCard);
   }
+  get boardCards() {
+    return cardsWithPendingDrops(getWorkboardState(this.runtime.owner)).filter(
+      isActiveWorkboardCard,
+    );
+  }
+  get boards() {
+    return getWorkboardState(this.runtime.owner).boards;
+  }
   get hasMore() {
     return Boolean(getWorkboardState(this.runtime.owner).nextCursor);
   }
@@ -197,7 +211,6 @@ export class WorkboardWidgetModel {
         host: this.runtime.owner,
         client: this.host,
         more: true,
-        requestUpdate: () => this.runtime.notify(),
       });
     }
     return false;
@@ -236,11 +249,6 @@ export class WorkboardWidgetModel {
       cardId: card.id,
       status,
       position: nextWorkboardCardPosition(getWorkboardState(owner).cards, card, status),
-      requestUpdate: () => {
-        if (owner === this.runtime.owner) {
-          this.runtime.notify();
-        }
-      },
     });
   }
   async handleStatusChange(event: Event) {

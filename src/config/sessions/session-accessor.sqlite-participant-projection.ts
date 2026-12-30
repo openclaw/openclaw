@@ -38,12 +38,11 @@ function selectParticipantRows(database: EngineConnection) {
       "last_prompted_at",
     ])
     .orderBy("session_key")
-    .orderBy("first_prompted_at")
+    .orderBy("first_prompted_at", (order) => order.asc().nullsFirst())
     .orderBy("actor_id")
     .orderBy("identity_namespace");
 }
 
-// Deferred readers must execute their first SELECT to establish the native snapshot.
 const singleSessionParticipantQuery = createSqliteQueryCache((database: EngineConnection) => {
   const query = prepareSqliteQuerySync<string, SessionParticipantRow>(database, (parameter) =>
     selectParticipantRows(database).where(
@@ -186,7 +185,6 @@ export function projectSqliteSessionParticipants(
   );
 }
 
-/** Acquire one fresh cohort lazily, then decode only the requested session's participants. */
 export function prepareSqliteSessionParticipantProjection(
   database: EngineConnection,
   sessionKeys: readonly string[],
@@ -211,7 +209,6 @@ export function prepareSqliteSessionParticipantProjection(
       try {
         recordsByKey = participantRecordsBySessionKey(database, sessionKeys);
       } catch {
-        // A native row-conversion failure must not poison healthy siblings.
         acquisitionFailed = true;
       }
     }

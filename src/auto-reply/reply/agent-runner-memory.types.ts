@@ -14,7 +14,9 @@ export type MemoryFlushResult = {
 };
 
 export type MemoryFlushRunParams = {
-  /** Supplied only by required preflight, while this admitted input is unprocessed. */
+  backgroundMaintenance?: true;
+  recoveryContextTokenBudget?: number;
+  compactionPending?: true;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   cfg: OpenClawConfig;
   followupRun: FollowupRun;
@@ -27,7 +29,8 @@ export type MemoryFlushRunParams = {
   sessionKey?: string;
   runtimePolicySessionKey?: string;
   storePath?: string;
-  isHeartbeat: boolean;
   replyOperation?: ReplyOperation;
   abortSignal?: AbortSignal;
+  attemptSignal?: AbortSignal;
+  beforeFlush?: () => Promise<void>;
 };

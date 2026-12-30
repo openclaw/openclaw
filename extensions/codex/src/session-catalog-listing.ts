@@ -1,3 +1,4 @@
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginNodeHostCommand } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -28,11 +29,7 @@ import {
   createCodexTerminalNodeHostCommand,
   createCodexTerminalStartNodeHostCommand,
 } from "./session-catalog-terminal.js";
-import {
-  parseCodexCatalogTranscriptPage,
-  readCodexCatalogTranscriptPage,
-  readLegacyCodexTranscriptPage,
-} from "./session-catalog-transcript.js";
+import type { readCodexCatalogTranscriptPage } from "./session-catalog-transcript.js";
 import type {
   CodexSessionCatalogControl,
   CodexSessionCatalogControlFactory,
@@ -40,11 +37,17 @@ import type {
 } from "./session-catalog-types.js";
 import { listVisiblePage } from "./session-catalog-visible-page.js";
 
+const loadCatalogTranscript = createLazyRuntimeModule(
+  () => import("./session-catalog-transcript.js"),
+);
+const loadNodeContinue = createLazyRuntimeModule(
+  () => import("./session-catalog-node-continue.js"),
+);
+
 export function createCodexSessionCatalogNodeHostCommands(
   controlFactory: CodexSessionCatalogControlFactory,
   bindingStore?: CodexAppServerBindingStore,
 ): OpenClawPluginNodeHostCommand[] {
-  // Native sources ignore the Gateway route; explicit preexisting sources retain their selector.
   const bindRequest = async (paramsJSON?: string | null) => {
     const parsed = parseJsonParams(paramsJSON);
     if (!isRecord(parsed)) {
@@ -88,7 +91,7 @@ export function createCodexSessionCatalogNodeHostCommands(
         if (error instanceof CatalogParamsError) {
           throw error;
         }
-        throw new Error("Codex app-server transcript is unavailable", { cause: error });
+        throw new Error("Codex app-server chat history is unavailable", { cause: error });
       }
     },
   });
@@ -133,7 +136,6 @@ export function createCodexSessionCatalogNodeHostCommands(
             canContinueCodex: request.transport === "stdio",
           });
         } catch {
-          // App-server stderr and transport details stay on the node boundary.
           throw new Error("Codex app-server catalog is unavailable");
         }
       },
@@ -150,12 +152,13 @@ export function createCodexSessionCatalogNodeHostCommands(
         }),
       );
     }),
-    transcriptCommand(CODEX_CATALOG_TRANSCRIPT_READ_COMMAND, readCodexCatalogTranscriptPage),
+    transcriptCommand(CODEX_CATALOG_TRANSCRIPT_READ_COMMAND, async (control, action) => {
+      const { readCodexCatalogTranscriptPage } = await loadCatalogTranscript();
+      return readCodexCatalogTranscriptPage(control, action);
+    }),
     createCodexTerminalNodeHostCommand(bindRequest),
     createCodexTerminalStartNodeHostCommand(),
   ];
-  // MacNodeHostWorker sets app ownership at launch. Its native catalog may use a
-  // different home, so the embedded worker must not advertise a replacement reader.
   return process.env.OPENCLAW_NODE_EXEC_HOST?.trim().toLowerCase() === "app"
     ? commands.filter(({ command }) => command !== CODEX_CATALOG_TRANSCRIPT_READ_COMMAND)
     : commands;
@@ -192,14 +195,19 @@ export async function readCodexSessionTranscript(params: {
   limit: number;
   source?: CodexCatalogHome;
 }): Promise<CodexSessionTranscriptPage> {
-  const cursor = readControlCursor(params.cursor, "transcript request");
-  // The read RPC leaves `limit` open-ended; every provider owns its own ceiling.
+  const cursor = readControlCursor(params.cursor, "chat history request");
   const limit = normalizeLimit(
     params.limit,
     "limit",
     DEFAULT_TRANSCRIPT_PAGE_LIMIT,
     MAX_TRANSCRIPT_PAGE_LIMIT,
   );
+  const {
+    parseCodexCatalogTranscriptPage,
+    readCodexCatalogTranscriptPage,
+    readLegacyCodexTranscriptPage,
+    projectCodexCatalogTranscriptPageForDisplay,
+  } = await loadCatalogTranscript();
   if (params.source || params.hostId === CODEX_LOCAL_SESSION_HOST_ID) {
     const page = await readCodexCatalogTranscriptPage(params.control, {
       threadId: params.threadId,
@@ -210,7 +218,7 @@ export async function readCodexSessionTranscript(params: {
       hostId: params.hostId,
       label: params.source?.label ?? "Local Codex",
       threadId: params.threadId,
-      ...page,
+      ...projectCodexCatalogTranscriptPageForDisplay(page),
     };
   }
 
@@ -239,8 +247,6 @@ export async function readCodexSessionTranscript(params: {
         scopes: ["operator.write"],
       }),
     );
-  // The shipped turns command is also consumed by native continuation. Older/native
-  // nodes keep that contract; upgraded headless nodes bound before node serialization.
   const page = node.commands?.includes(CODEX_CATALOG_TRANSCRIPT_READ_COMMAND)
     ? parseCodexCatalogTranscriptPage(
         await invoke(CODEX_CATALOG_TRANSCRIPT_READ_COMMAND, { cursor, limit }),
@@ -253,11 +259,11 @@ export async function readCodexSessionTranscript(params: {
           }),
         { threadId: params.threadId, cursor, limit },
       );
-  const { nodeLabel } = await import("./session-catalog-node-continue.js");
+  const { nodeLabel } = await loadNodeContinue();
   return {
     hostId: params.hostId,
     label: nodeLabel(node),
     threadId: params.threadId,
-    ...page,
+    ...projectCodexCatalogTranscriptPageForDisplay(page),
   };
 }

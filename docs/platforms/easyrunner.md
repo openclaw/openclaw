@@ -7,9 +7,8 @@ read_when:
 title: "EasyRunner"
 ---
 
-EasyRunner hosts the OpenClaw Gateway as a small containerized app behind its
-Caddy proxy. This guide assumes an EasyRunner host that runs Podman-compatible
-Compose apps and terminates HTTPS through Caddy.
+EasyRunner runs the OpenClaw Gateway as a container behind its Caddy proxy. You need an
+EasyRunner host that runs Compose apps with Podman and terminates HTTPS with Caddy.
 
 ## Before you begin
 
@@ -19,14 +18,12 @@ Compose apps and terminates HTTPS through Caddy.
 - A persistent workspace volume for `/home/node/.openclaw/workspace`.
 - A strong Gateway token or password.
 
-Keep device auth enabled when possible. If your reverse proxy cannot carry
-device identity correctly, fix trusted-proxy settings first (see
-[Trusted proxy auth](/gateway/trusted-proxy-auth)); use dangerous auth
-bypasses only on a fully private, operator-controlled network.
+Keep device auth enabled. If your proxy does not pass device identity correctly, fix
+[trusted-proxy settings](/gateway/trusted-proxy-auth) first.
 
 ## Compose app
 
-Create an EasyRunner app with a Compose file shaped like this:
+Create an EasyRunner app with this Compose file:
 
 ```yaml
 services:
@@ -52,22 +49,20 @@ volumes:
   openclaw-workspace:
 ```
 
-Replace `openclaw.example.com` with your Gateway hostname. Store
-`OPENCLAW_GATEWAY_TOKEN` in EasyRunner's secret/environment manager instead of
-committing it to the app definition. The image binds to loopback by default,
-so the explicit `--bind lan --port 1455` in `command` is required for Caddy to
-reach the container.
+Replace `openclaw.example.com` with your hostname. Store `OPENCLAW_GATEWAY_TOKEN` in
+EasyRunner's secret manager, not in the app definition.
 
 ## Configure OpenClaw
 
-Inside the persistent config volume, keep the Gateway reachable only through
-the proxy and require auth:
+Inside the persistent config volume, declare the external proxy origin and
+require auth:
 
 ```json5
 {
   gateway: {
     bind: "lan",
     port: 1455,
+    publicOrigin: "https://openclaw.example.com",
     auth: {
       token: "${OPENCLAW_GATEWAY_TOKEN}",
     },
@@ -75,9 +70,9 @@ the proxy and require auth:
 }
 ```
 
-If Caddy terminates TLS for the Gateway, configure trusted-proxy settings for
-the exact proxy path rather than disabling auth checks globally. See
-[Trusted proxy auth](/gateway/trusted-proxy-auth).
+Use the same hostname in `publicOrigin` and the Caddy label. If Caddy terminates TLS,
+configure [trusted-proxy auth](/gateway/trusted-proxy-auth) for that proxy instead of
+disabling auth checks.
 
 ## Verify
 

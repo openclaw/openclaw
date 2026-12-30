@@ -1,4 +1,3 @@
-// Synology Chat plugin module implements channel mocks behavior.
 import type { IncomingMessage } from "node:http";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-ingress";
@@ -18,7 +17,7 @@ export const dispatchReplyWithBufferedBlockDispatcher: Mock<
 export const finalizeInboundContextMock: Mock<
   (ctx: Record<string, unknown>) => Record<string, unknown>
 > = vi.fn((ctx) => ctx);
-export const buildChannelInboundEventContextMock: Mock<
+const buildChannelInboundEventContextMock: Mock<
   (params: {
     channel: string;
     accountId?: string;

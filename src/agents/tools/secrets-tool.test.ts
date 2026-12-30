@@ -20,8 +20,10 @@ import {
 } from "../../infra/embedded-question-broker.js";
 import { isBuiltInDefaultSecretProviderRef } from "../../secrets/ref-contract.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import * as questionDispatch from "../harness/gateway-question-dispatch.js";
 import { claimPendingAgentQuestionAnswer } from "../harness/gateway-question.js";
+import { wrapToolDefinition } from "../sessions/tools/tool-definition-wrapper.js";
 import {
   cancelAskUserPromptDelivery,
   reserveAskUserPromptDelivery,
@@ -127,6 +129,14 @@ function outcome<T>(pending: Promise<T>) {
     (result) => ({ result }),
     (error: unknown) => ({ error }),
   );
+}
+
+function settleOnCleanup(pending: Promise<unknown>, release: () => void) {
+  const settled = Promise.allSettled([pending]);
+  onTestFinished(async () => {
+    release();
+    await settled;
+  });
 }
 let storeTransportSpy: MockInstance<typeof gatewayTransport.callGatewayTool> | undefined;
 let questionResolverSpy:
@@ -315,11 +325,7 @@ describe("secrets tool", () => {
       runId: "run-secrets",
     });
     const pending = tool.execute("call-secret", proposedRequest);
-    const toolSettlement = Promise.allSettled([pending]);
-    onTestFinished(async () => {
-      answer.resolve({ status: "cancelled" });
-      await toolSettlement;
-    });
+    settleOnCleanup(pending, () => answer.resolve({ status: "cancelled" }));
     await waiting;
 
     await expect(
@@ -360,10 +366,21 @@ describe("secrets tool", () => {
         timeoutMs: 900_000,
         questions: [expect.objectContaining(secretQuestion)],
       }),
-      // Store-bound minting is admin-gated server-side; the tool must declare
-      // the scope explicitly instead of the questions-scope default.
       { scopes: ["operator.admin"], requireAgentRuntimeIdentity: true },
     );
+  });
+
+  it("follows replacement text without treating it as a credential", async () => {
+    const gateway = requestGateway({
+      "question.waitAnswer": async () => ({ status: "cancelled" }),
+      "question.get": async () => ({
+        question: { status: "cancelled", resolvedBy: "chat-composer-replacement" },
+      }),
+    });
+    const result = await secretTool(gateway).execute("replacement", secretRequest);
+    expect(result.details).toEqual({ status: "no_answer" });
+    expect(JSON.stringify(result)).toContain("Follow the new message");
+    expect(methodCalls(gateway, "secrets.store.set")).toHaveLength(0);
   });
 
   it.each(["pending", "cancelled"] as const)(
@@ -548,11 +565,7 @@ describe("secrets tool", () => {
       secretRequest,
       controller.signal,
     );
-    const toolSettlement = Promise.allSettled([pending]);
-    onTestFinished(async () => {
-      controller.abort();
-      await toolSettlement;
-    });
+    settleOnCleanup(pending, () => controller.abort());
     await vi.waitFor(() =>
       expect(methodCalls(gateway, "question.waitAnswer").length).toBeGreaterThan(0),
     );
@@ -659,11 +672,7 @@ describe("secrets tool", () => {
         channel,
       );
       const pending = secretTool(gateway, options).execute("call-secret-direct", secretRequest);
-      const toolSettlement = Promise.allSettled([pending]);
-      onTestFinished(async () => {
-        answer.resolve({ status: "cancelled" });
-        await toolSettlement;
-      });
+      settleOnCleanup(pending, () => answer.resolve({ status: "cancelled" }));
       await waiting;
       if (deliver) {
         await vi.waitFor(() => expect(sent).toHaveLength(1));
@@ -677,6 +686,60 @@ describe("secrets tool", () => {
         expect(sent[0]?.text).toContain(secretName);
       } else {
         expect(sent).toEqual([]);
+      }
+    },
+  );
+
+  it.each([
+    ["missing origin", {}, undefined],
+    [
+      "disabled Control UI",
+      { gateway: { publicOrigin: "https://ops.example.test", controlUi: { enabled: false } } },
+      undefined,
+    ],
+    ["transport failure", {}, new Error("private transport diagnostic")],
+  ] as const)(
+    "returns safe model-facing guidance after cancelling a request with %s",
+    async (_name, config, deliveryError) => {
+      const scheduler = createTestGatewayScheduler();
+      const manager = new QuestionManager(scheduler);
+      const gateway = questionManagerGateway(manager, (request) => manager.request(request));
+      const sent: { text?: string }[] = [];
+      const tool = secretTool(gateway, {
+        ...promptOptions("agent:main:secret-no-route", (payload) => {
+          sent.push(payload);
+          if (deliveryError) {
+            throw deliveryError;
+          }
+        }),
+        config,
+      });
+
+      try {
+        const [definition] = toToolDefinitions([tool]);
+        assert.ok(definition);
+        const result = await wrapToolDefinition(definition).execute(
+          "call-secret-no-route",
+          secretRequest,
+        );
+
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?.text).toContain("Credential request unavailable here");
+        expect(sent[0]?.text).not.toMatch(/https?:/);
+        expect(manager.get(requestedQuestionId(gateway.mock))).toMatchObject({
+          status: "cancelled",
+          resolvedBy: "prompt-delivery-failed",
+        });
+        expect(result.details).toEqual({
+          status: "error",
+          tool: "secrets",
+          error: deliveryError ? "credential-request prompt delivery failed" : sent[0]?.text,
+        });
+        expect(JSON.stringify(result)).not.toContain("private transport diagnostic");
+      } finally {
+        manager.close();
+        await manager.drain();
+        await scheduler.stop();
       }
     },
   );
@@ -701,12 +764,10 @@ describe("secrets tool", () => {
         return promptReleased.promise;
       }),
     ).execute("call-secret-direct-abort", secretRequest);
-    const toolSettlement = Promise.allSettled([pending]);
-    onTestFinished(async () => {
+    settleOnCleanup(pending, () => {
       answer.resolve({ status: "cancelled" });
       metadata.resolve({ entries: [secretEntry] });
       promptReleased.resolve();
-      await toolSettlement;
     });
 
     await vi.waitFor(() => expect(capturedSignal).toBeDefined());

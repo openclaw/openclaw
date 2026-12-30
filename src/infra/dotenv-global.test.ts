@@ -1,22 +1,15 @@
 import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   loadGlobalRuntimeDotEnvFilesAsyncCore,
   loadGlobalRuntimeDotEnvFilesCore,
+  readDotEnvFileCore as readDotEnvFile,
 } from "./dotenv-global-core.js";
-import { readDotEnvFile } from "./dotenv-global.js";
 import { fsSafeEnvInput } from "./fs-safe-env.js";
 
-const logWarnSpy = vi.hoisted(() => vi.fn());
-
-vi.mock("../logging/subsystem.js", () => ({
-  createSubsystemLogger: () => ({ warn: logWarnSpy }),
-}));
-
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => logWarnSpy.mockClear());
 const tmpDir = () => tempDirs.make("openclaw-dotenv-global-");
 
 function tmpFile(name: string, contents: string | Buffer): string {
@@ -37,21 +30,16 @@ it.each(["direct", "symlink"])("reads a %s .env file", (kind) => {
       { key: "OTHER_KEY", value: "value" },
     ]),
   );
-  expect(logWarnSpy).not.toHaveBeenCalled();
 });
 
-it("returns null for a missing file (quiet)", () => {
-  expect(readDotEnvFile({ filePath: join(tmpDir(), "missing.env"), quiet: true })).toBeNull();
-  expect(logWarnSpy).not.toHaveBeenCalled();
+it("returns null for a missing file", () => {
+  expect(readDotEnvFile({ filePath: join(tmpDir(), "missing.env") })).toBeNull();
 });
 
-it("warns when an oversized .env file is skipped", () => {
+it("skips an oversized .env file", () => {
   const large = Buffer.alloc(2 * 1024 * 1024, "x");
   large.write("KEY=value\n", 0, "utf8");
-  expect(readDotEnvFile({ filePath: tmpFile("large.env", large), quiet: false })).toBeNull();
-  expect(logWarnSpy).toHaveBeenCalledWith(
-    expect.stringContaining("skipping oversized .env file (max"),
-  );
+  expect(readDotEnvFile({ filePath: tmpFile("large.env", large) })).toBeNull();
 });
 
 it.each([

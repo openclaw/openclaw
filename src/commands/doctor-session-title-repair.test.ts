@@ -1,9 +1,18 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { buildSubagentTaskMessage } from "../agents/subagents/spawn/subagent-system-prompt.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
+import { resolveStateDir } from "../config/paths.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  changedStoreFiles,
+  snapshotStoreFiles,
+} from "../test-utils/store-snapshot.test-support.js";
 import { repairLegacySessionTitles } from "./doctor-session-title-repair.js";
 import { noteSessionTranscriptHealth } from "./doctor-session-transcripts.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
@@ -58,6 +67,78 @@ function repair() {
   });
 }
 
+it("preserves native child names while repairing ordinary sessions in the same scan", async () => {
+  await withSession(
+    async (params) => {
+      const task = "Investigate the gateway timeout";
+      const fixtures: Array<{
+        sessionKey: string;
+        message: string;
+        entry?: Partial<SessionEntry>;
+        displayName?: string;
+      }> = [
+        ...(["run", "session"] as const).flatMap((spawnMode) => {
+          const historical = `[Subagent Context] You are running as a subagent.\n\n[Subagent Task]\n\n${task}`;
+          const current = buildSubagentTaskMessage({
+            task,
+            spawnMode,
+            childDepth: 1,
+            maxSpawnDepth: 5,
+          });
+          return [historical, current].map((message, index) => ({
+            sessionKey: `agent:main:subagent:${spawnMode}-${index}:thread:child`,
+            message,
+          }));
+        }),
+        {
+          sessionKey: "agent:main:subagent:named",
+          message: task,
+          entry: { label: "Explicit child label" },
+          displayName: undefined,
+        },
+        {
+          sessionKey: "agent:main:dashboard:child",
+          message: task,
+          entry: {},
+          displayName: task,
+        },
+      ];
+      const expected = new Map<string, SessionEntry>();
+      for (const [index, fixture] of fixtures.entries()) {
+        const scope = { ...params, sessionKey: fixture.sessionKey, sessionId: `child-${index}` };
+        await sessionAccessor.persistSessionTranscriptTurn(scope, {
+          messages: [{ message: user(fixture.message) }],
+          touchSessionEntry: false,
+        });
+        await sessionAccessor.replaceSessionEntry(scope, {
+          sessionId: scope.sessionId,
+          lifecycleRevision: `child-lifecycle-${index}`,
+          status: "done",
+          updatedAt: Date.now(),
+          lastActivityAt: 11,
+          lastInteractionAt: 10,
+          ...fixture.entry,
+        });
+        const before = expectDefined(sessionAccessor.loadSessionEntry(scope), fixture.sessionKey);
+        expected.set(fixture.sessionKey, {
+          ...before,
+          ...(fixture.displayName ? { displayName: fixture.displayName } : {}),
+        });
+      }
+      await repair();
+      for (const [sessionKey, entry] of expected) {
+        expect
+          .soft(sessionAccessor.loadSessionEntry({ ...params, sessionKey }), sessionKey)
+          .toEqual(entry);
+      }
+      expect(sessionAccessor.loadSessionEntry(params)?.displayName).toBe(
+        "[Subagent Context] Explain this phrase",
+      );
+    },
+    [user("[Subagent Context] Explain this phrase")],
+  );
+});
+
 it.each(Object.entries(INTERNAL_WAKE_TRANSCRIPT_PROMPTS))(
   "preserves the main session name after a %s wake",
   async (sourceTool, content) => {
@@ -111,6 +192,42 @@ it.each([
     });
   },
 );
+
+it("leaves every store unchanged when no session needs a title", async () => {
+  await withSession(async () => {
+    await withDoctorSqliteMaintenanceLock({
+      operation: "session title repair",
+      run: async (authority) => {
+        await closeOpenClawAgentDatabasesAsync();
+        await closeOpenClawStateDatabaseAsync();
+        const root = resolveStateDir(process.env);
+        const before = snapshotStoreFiles(root, { ignoreReadSidecars: true });
+
+        const report = await repairLegacySessionTitles({
+          cfg,
+          env: process.env,
+          apply: true,
+          authority,
+        });
+
+        expect(report).toMatchObject({ found: 0, repaired: 0, scannedStores: 1 });
+        expect(
+          changedStoreFiles(before, snapshotStoreFiles(root, { ignoreReadSidecars: true })),
+        ).toEqual([]);
+      },
+    });
+  }, [{ role: "assistant", content: "A reply with no user request to name the session" }]);
+});
+
+it("repairs a title when no connection holds the stores", async () => {
+  await withSession(async (params) => {
+    const before = sessionAccessor.loadSessionEntry(params);
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    await repair();
+    expect(sessionAccessor.loadSessionEntry(params)).toEqual({ ...before, displayName: title });
+  });
+});
 
 it("does not commit after Doctor maintenance authority expires", async () => {
   await withSession(async (params) => {

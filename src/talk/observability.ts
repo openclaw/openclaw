@@ -2,10 +2,9 @@ import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-c
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { getChildLogger } from "../logging/logger.js";
+import { readParsedField } from "../utils/string-readers.js";
 import type { TalkEvent, TalkEventType } from "./talk-events.js";
 
-// Delta events can arrive at audio/text chunk cadence; omitting them keeps logs useful
-// without hiding lifecycle, error, usage, and latency events.
 const OMITTED_TALK_LOG_EVENT_TYPES = new Set<TalkEventType>([
   "input.audio.delta",
   "output.audio.delta",
@@ -16,7 +15,6 @@ const OMITTED_TALK_LOG_EVENT_TYPES = new Set<TalkEventType>([
 
 const TALK_LOGGER_BINDINGS = { subsystem: "talk" };
 
-/** Records bounded diagnostics before best-effort lifecycle logging. */
 export function recordTalkObservabilityEvent(event: TalkEvent): void {
   const payload = asOptionalRecord(event.payload);
   emitTrustedDiagnosticEvent({
@@ -30,8 +28,6 @@ export function recordTalkObservabilityEvent(event: TalkEvent): void {
     brain: event.brain,
     provider: event.provider,
     final: event.final,
-    // Read only known numeric aliases from provider payloads; raw payload text
-    // and audio bytes stay out of diagnostics.
     durationMs: firstFiniteTalkEventNumber(payload, ["durationMs", "latencyMs", "elapsedMs"]),
     byteLength: firstFiniteTalkEventNumber(payload, ["byteLength", "audioBytes"]),
   });
@@ -68,26 +64,12 @@ export function recordTalkObservabilityEvent(event: TalkEvent): void {
   try {
     const logger = getChildLogger(TALK_LOGGER_BINDINGS);
     logger[level](attributes, message);
-  } catch {
-    // logging must never block the realtime Talk path
-  }
+  } catch {}
 }
 
-/** Read the first non-negative finite number from a provider payload record. */
 function firstFiniteTalkEventNumber(
   record: Record<string, unknown> | undefined,
   keys: readonly string[],
 ): number | undefined {
-  if (!record) {
-    return undefined;
-  }
-  for (const key of keys) {
-    const value = asNonNegativeFiniteNumber(record[key]);
-    if (value !== undefined) {
-      // Reject negative, NaN, and Infinity values before diagnostics/logging so
-      // provider bugs cannot poison aggregate Talk metrics.
-      return value;
-    }
-  }
-  return undefined;
+  return record && readParsedField(record, keys, asNonNegativeFiniteNumber);
 }

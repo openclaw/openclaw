@@ -223,31 +223,64 @@ describe("partial PR publication recovery", () => {
 });
 
 describe("PR publication ownership", () => {
-  it.each([false, true])(
-    "binds deferred GitHub gates to verified publication (stale target=%s)",
-    (staleTarget) => {
-      const gates = `PR_NUMBER=4242\nGATES_MODE=github_pending\nHOSTED_GATES_TARGET_HEAD_SHA=${staleTarget ? f.source : f.candidate}\n`;
-      f.write("gates.env", gates);
-      const result = runPublisher(f, "prepare_push 4242", graphql);
-      expect(result.status, result.stdout + result.stderr).toBe(staleTarget ? 1 : 0);
-      const events = f.read("events");
-      if (staleTarget) {
-        expect(events).toBe("");
-        expect(remoteHead()).toBe(f.source);
-        expect(f.read("gates.env")).toBe(gates);
-        expect(f.exists("prep.env")).toBe(false);
-        return;
-      }
-      const hosted = remoteHead();
-      expect(events).toBe("graphql\n");
-      expect(hosted).not.toBe(f.candidate);
-      expect(f.read("gates.env")).toContain(`HOSTED_GATES_TARGET_HEAD_SHA=${hosted}\n`);
-      expect(f.read("gates.env")).not.toMatch(/VERIFIED|PASSED|FULL_GATES|REMOTE_GATES/);
+  it.each([
+    ["added", {}, { name: "Profile Name" }],
+    ["removed", { name: "Profile Name" }, {}],
+    ["changed", { name: "Previous Name" }, { name: "Profile Name" }],
+    ["cleared", { name: "Profile Name" }, { name: null }],
+  ] as const)(
+    "publishes with %s owner profile name without rewriting metadata",
+    (_, before, after) => {
+      const owner = { id: "U_fixture", login: "fixture", is_bot: false };
+      const retained = {
+        ...f.observation,
+        headRepositoryOwner: { ...owner, ...before },
+      };
+      const metadata = JSON.stringify(retained);
+      f.write("pr-meta.json", metadata);
+      f.write(
+        "remote-observation.json",
+        JSON.stringify({ ...retained, headRepositoryOwner: { ...owner, ...after } }),
+      );
+      const hosted = publishedPair();
+      expect(f.read("events")).toBe("graphql\n");
+      expect(f.read("pr-meta.json")).toBe(metadata);
       expect(f.read("prep.env")).toContain(`PREP_HEAD_SHA=${hosted}\n`);
-      expect(f.read("prep.md")).toContain("GitHub gates deferred");
-      expect(f.read("prep.md")).not.toContain("Gates passed");
     },
   );
+
+  it.each([
+    { id: "U_replacement" },
+    { login: "replacement" },
+    { is_bot: true },
+    { extraIdentity: "changed" },
+  ])("refuses owner drift %j even when its profile name changes", (drift) => {
+    const owner = { id: "U_fixture", login: "fixture", is_bot: false };
+    const retained = {
+      ...f.observation,
+      headRepositoryOwner: { ...owner, name: "Previous Name" },
+    };
+    const metadata = JSON.stringify(retained);
+    f.write("pr-meta.json", metadata);
+    f.write(
+      "remote-observation.json",
+      JSON.stringify({
+        ...retained,
+        headRepositoryOwner: { ...owner, ...drift, name: "Profile Name" },
+      }),
+    );
+    const result = runPublisher(f);
+    expectUnpublished(result);
+    expect(result.stdout + result.stderr).toContain("PR identity changed");
+    expect(f.read("pr-meta.json")).toBe(metadata);
+  });
+
+  it("rejects deferred GitHub gates for a stale target without changing the receipt", () => {
+    const gates = `PR_NUMBER=4242\nGATES_MODE=github_pending\nHOSTED_GATES_TARGET_HEAD_SHA=${f.source}\n`;
+    f.write("gates.env", gates);
+    expectUnpublished(runPublisher(f, "prepare_push 4242", graphql));
+    expect(f.read("gates.env")).toBe(gates);
+  });
 
   it.each(["git", "graphql"])(
     "revalidates identity after %s publication planning and before the write",

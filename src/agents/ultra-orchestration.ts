@@ -1,20 +1,24 @@
-/** Run-scoped Ultra guidance shared by host harnesses; tools remain policy-owned. */
 export function buildProactiveSubagentOrchestrationSection(params: {
   enabled: boolean;
   hasSessionsSpawn: boolean;
+  nativeDelegationTools?: readonly string[];
 }): string[] {
   if (!params.enabled) {
     return [];
   }
+  const delegationTools = [
+    ...(params.hasSessionsSpawn ? ["`sessions_spawn`"] : []),
+    ...(params.nativeDelegationTools ?? []).map((name) => `native \`${name}\``),
+  ];
   return [
-    params.hasSessionsSpawn ? "## Proactive Sub-Agent Orchestration" : "## Ultra Execution",
+    delegationTools.length > 0 ? "## Proactive Sub-Agent Orchestration" : "## Ultra Execution",
     "Ultra active for this turn. Plan the work, carry it through, and verify the result before replying.",
-    ...(params.hasSessionsSpawn
+    ...(delegationTools.length > 0
       ? [
-          "Use `sessions_spawn` when independent work improves speed/quality.",
-          "- Parallelize independent investigation, implementation, verification.",
-          "- Simple/tightly coupled stays local.",
-          "- Give bounded objectives; synthesize results before replying.",
+          `Use ${delegationTools.join(" or ")} when independent work improves speed or quality.`,
+          "- Parallelize independent investigation, implementation, and verification.",
+          "- Keep simple or tightly coupled work local.",
+          "- Give each child a bounded objective, and synthesize results before replying.",
         ]
       : []),
     "",

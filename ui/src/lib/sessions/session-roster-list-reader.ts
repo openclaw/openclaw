@@ -1,7 +1,8 @@
 import type { SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
-import type { SessionListRefreshHost } from "./session-managed-list-refresh.ts";
-import { requestSessionList } from "./session-requests.ts";
+import { negotiatedSessionList } from "./session-list-query.ts";
+import type { SessionListRefreshHost } from "./session-refresh-types.ts";
+import { buildSessionListParams, requestSessionListParams } from "./session-requests.ts";
 import type { createSessionRosterObservations } from "./session-roster-observations.ts";
 import type {
   SessionListOptions,
@@ -10,7 +11,6 @@ import type {
   SessionState,
 } from "./session-types.ts";
 
-/** Reads scoped roster facts without acquiring foreground query ownership. */
 export function createSessionRosterListReader(
   host: SessionListRefreshHost & { publish: (state: SessionState) => void },
   nextRevision: () => number,
@@ -27,13 +27,19 @@ export function createSessionRosterListReader(
     }
     try {
       const issuedRevision = nextRevision();
-      const response = await requestSessionList(scope.client, options, () =>
+      const params = negotiatedSessionList(buildSessionListParams(options), host.snapshot());
+      const response = await requestSessionListParams(scope.client, params, () =>
         host.connection.isCurrent(scope),
       );
       if (!host.connection.isCurrent(scope)) {
         return null;
       }
-      const result = host.reconcileList(response ?? null, issuedRevision, options.agentId);
+      const result = host.reconcileList(
+        response ?? null,
+        issuedRevision,
+        options.agentId,
+        params.archived,
+      );
       return { result, scope, issuedRevision };
     } catch (error) {
       if (!host.connection.isCurrent(scope)) {
@@ -58,8 +64,6 @@ export function createSessionRosterListReader(
     if (!scope) {
       return { status: "stale" };
     }
-    // A newer selection may have absorbed the foreground read. Reconcile the
-    // mutation's rows without replacing that selection or publishing unrelated errors.
     try {
       const read = await readList(options);
       if (!read || !host.connection.isCurrent(scope)) {

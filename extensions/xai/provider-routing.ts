@@ -12,7 +12,6 @@ function isXaiNativeEndpoint(baseUrl: unknown): boolean {
 
 export function supportsXaiPromptCacheKey(params: { api?: unknown; baseUrl?: unknown }): boolean {
   const baseUrl = normalizeOptionalString(params.baseUrl) ?? XAI_BASE_URL;
-  // Native Chat Completions routes are normalized to Responses after model compat.
   return (
     (params.api === "openai-responses" || params.api === "openai-completions") &&
     (isXaiNativeEndpoint(baseUrl) ||
@@ -20,25 +19,19 @@ export function supportsXaiPromptCacheKey(params: { api?: unknown; baseUrl?: unk
   );
 }
 
-function shouldUseXaiResponsesTransport(params: {
-  provider: string;
-  api?: unknown;
-  baseUrl?: unknown;
-}): boolean {
-  const hasDefaultXaiRoute =
-    isXaiProviderId(params.provider) && !normalizeOptionalString(params.baseUrl);
-  return params.api === "openai-responses"
-    ? hasDefaultXaiRoute
-    : params.api === "openai-completions" &&
-        (isXaiNativeEndpoint(params.baseUrl) || hasDefaultXaiRoute);
-}
-
 export function resolveXaiTransport(params: {
   provider: string;
   api?: unknown;
   baseUrl?: unknown;
 }): { api: "openai-responses"; baseUrl?: string } | undefined {
-  if (!shouldUseXaiResponsesTransport(params)) {
+  const hasDefaultXaiRoute =
+    isXaiProviderId(params.provider) && !normalizeOptionalString(params.baseUrl);
+  const useResponses =
+    params.api === "openai-responses"
+      ? hasDefaultXaiRoute
+      : params.api === "openai-completions" &&
+        (isXaiNativeEndpoint(params.baseUrl) || hasDefaultXaiRoute);
+  if (!useResponses) {
     return undefined;
   }
   return {

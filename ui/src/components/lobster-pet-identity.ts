@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { fnv1aUtf16 } from "../lib/fnv1a.ts";
+import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 import type {
   LobsterPetAccessory,
   LobsterPetAntennae,
@@ -20,26 +20,6 @@ const CANONICAL_CHIMERA_PARTS: NonNullable<LobsterPetLook["chimeraParts"]> = {
   antennae: "#3f9d63",
 };
 
-function rollChimeraParts(rng: () => number): NonNullable<LobsterPetLook["chimeraParts"]> {
-  const remaining = CHIMERA_DONOR_IDS.map((id) =>
-    expectDefined(
-      LOBSTER_PET_PALETTES.find((palette) => palette.id === id),
-      `chimera donor palette ${id}`,
-    ),
-  );
-  const pick = (): LobsterPetPalette => {
-    const index = Math.floor(rng() * remaining.length);
-    return expectDefined(remaining.splice(index, 1)[0], "distinct chimera donor");
-  };
-  return {
-    body: pick().shell,
-    clawLeft: pick().shell,
-    clawRight: pick().shell,
-    antennae: pick().shell,
-  };
-}
-
-// A neutral look used to render catalog minis outside the pet lifecycle.
 export function canonicalLobsterLook(palette: LobsterPetPalette): LobsterPetLook {
   const paletteHash = fnv1aUtf16(palette.id);
   return {
@@ -68,17 +48,12 @@ const ACCESSORIES: Array<[LobsterPetAccessory, number]> = [
   ["crown", 10],
 ];
 
-// OpenClaw's repository was born 2025-11-24 (GitHub created_at); on the
-// anniversary every visitor dresses as the classic logo and parties.
 const ANNIVERSARY = { month: 10, day: 24 } as const;
 
 function isLobsterAnniversary(now: Date): boolean {
   return now.getMonth() === ANNIVERSARY.month && now.getDate() === ANNIVERSARY.day;
 }
 
-// Seasonal wardrobe: extra accessory entries join the pool on the right
-// dates. One weighted roll either way, so the rest of the look sequence is
-// unchanged on any given seed.
 function seasonalAccessories(now: Date): Array<[LobsterPetAccessory, number]> {
   const month = now.getMonth();
   const day = now.getDate();
@@ -88,7 +63,6 @@ function seasonalAccessories(now: Date): Array<[LobsterPetAccessory, number]> {
   if (month === 9 && day >= 20) {
     return [["pumpkin", 18]];
   }
-  // National Lobster Day (US, Sept 25): dress fancy. We do not cook friends.
   if (month === 8 && day === 25) {
     return [["monocle", 24]];
   }
@@ -154,8 +128,6 @@ export function randomBetween(rng: () => number, min: number, max: number): numb
   return min + rng() * (max - min);
 }
 
-// Seeded glint tints for common palettes (rare palettes pin their own via
-// CSS). Applied through --lob-glint-seed so offline grey still wins.
 const GLINT_TINTS = ["#ffd166", "#ff8ac2", "#b79bff"] as const;
 
 export function createLobsterPetLook(seed: number, now: Date = new Date()): LobsterPetLook {
@@ -170,14 +142,10 @@ export function createLobsterPetLook(seed: number, now: Date = new Date()): Lobs
   const facing = rng() < 0.5 ? 1 : -1;
   const personality = pickWeighted(rng, PERSONALITY_IDS);
   const blinkDelayS = Math.round(randomBetween(rng, 0, 4) * 10) / 10;
-  // Retain the former body-build draw so removing stretched silhouettes does
-  // not reroll the remaining seeded traits, including shiny and claw choices.
   rng();
   const clawSize = pickWeighted(rng, CLAW_SIZES);
   const tailFan = rng() < 0.3;
   const shiny = rng() < 1 / 512;
-  // Chance-and-pick pairs always burn both rolls so later traits stay
-  // aligned across seeds whichever way the chance lands.
   const crusherRoll = rng();
   const crusherPick: "left" | "right" = rng() < 0.5 ? "left" : "right";
   const crusherSide = crusherRoll < 0.15 ? crusherPick : null;
@@ -185,9 +153,22 @@ export function createLobsterPetLook(seed: number, now: Date = new Date()): Lobs
   const glintRoll = rng();
   const glintPick = GLINT_TINTS[Math.floor(rng() * GLINT_TINTS.length)] ?? null;
   const glint = glintRoll < 0.3 ? glintPick : null;
-  // Append-only trait discipline: always burn all four distinct donor rolls,
-  // then expose them only for Chimera so older seeded traits never shift.
-  const rolledChimeraParts = rollChimeraParts(rng);
+  const remaining = CHIMERA_DONOR_IDS.map((id) =>
+    expectDefined(
+      LOBSTER_PET_PALETTES.find((candidate) => candidate.id === id),
+      `chimera donor palette ${id}`,
+    ),
+  );
+  const pick = (): LobsterPetPalette => {
+    const index = Math.floor(rng() * remaining.length);
+    return expectDefined(remaining.splice(index, 1)[0], "distinct chimera donor");
+  };
+  const rolledChimeraParts = {
+    body: pick().shell,
+    clawLeft: pick().shell,
+    clawRight: pick().shell,
+    antennae: pick().shell,
+  };
   const chimeraParts = palette.id === "chimera" ? rolledChimeraParts : null;
   const look: LobsterPetLook = {
     palette,
@@ -206,16 +187,11 @@ export function createLobsterPetLook(seed: number, now: Date = new Date()): Lobs
     glint,
     chimeraParts,
   };
-  // The LED rides the perky antenna tip. Keep the original antenna roll above
-  // so adding Clawtron does not shift any later seeded trait.
   let preparedLook = palette.id === "clawtron" ? { ...look, antennae: "perky" as const } : look;
-  // The undead do not do perky. Preserve the antenna roll above so later
-  // seeded traits stay aligned, then enforce the identity at the end.
   if (palette.id === "zombie") {
     preparedLook = { ...look, antennae: "droopy" };
   }
   if (isLobsterAnniversary(now)) {
-    // Birthday dress code: everyone is the classic logo, party hats on.
     const retro = LOBSTER_PALETTE_WEIGHTS.find(([entry]) => entry.id === "retro")?.[0];
     return {
       ...preparedLook,
@@ -229,10 +205,6 @@ export function createLobsterPetLook(seed: number, now: Date = new Date()): Lobs
 
 const SPOT_ZONES = { left: [12, 38], right: [60, 84] } as const;
 
-// Shared inline vars for every surface that renders a look (ledge sprite,
-// twin, stranger passer). The seeded glint rides
-// --lob-glint-seed instead of --lob-glint so the class-driven palette and
-// offline overrides in lobster-pet.css still out-cascade it.
 export function lobsterLookStyle(look: LobsterPetLook): string {
   const crusher = look.crusherSide;
   const paletteHash = fnv1aUtf16(look.palette.id);

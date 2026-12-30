@@ -10,8 +10,9 @@ const assertCanonicalPathWithinBaseMock = vi.hoisted(() => vi.fn());
 // mock-isolation: target admission tests control path existence without accessing installed plugins.
 vi.mock("./fs-safe.js", () => ({ pathExists: pathExistsMock }));
 
-// mock-isolation: exercise admission sequencing independently of the path-security implementation.
-vi.mock("./install-safe-path.js", () => ({
+// mock-isolation: control name and boundary results while retaining the real staging guard.
+vi.mock("./install-safe-path.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./install-safe-path.js")>()),
   resolveSafeInstallDir: resolveSafeInstallDirMock,
   assertCanonicalPathWithinBase: assertCanonicalPathWithinBaseMock,
 }));
@@ -50,8 +51,7 @@ it("creates the base dir and returns early for invalid install ids", async () =>
       error: "bad id",
     });
 
-    const baseDirStat = await fs.stat(baseDir);
-    expect(baseDirStat.isDirectory()).toBe(true);
+    expect((await fs.stat(baseDir)).isDirectory()).toBe(true);
     expect(assertCanonicalPathWithinBaseMock).not.toHaveBeenCalled();
   });
 });

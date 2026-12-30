@@ -1,18 +1,13 @@
-/**
- * Resolves MCP transport command, environment, and timeout configuration.
- */
-import { redactSensitiveUrl } from "@openclaw/net-policy/redact-sensitive-url";
 import {
   clampPositiveTimerTimeoutMs,
   resolvePositiveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveConfiguredMcpTransport } from "../config/mcp-config-normalize.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
-import type { McpEnterpriseConfig } from "./mcp-enterprise.js";
 import { resolveHttpMcpServerLaunchConfig, type HttpMcpTransportType } from "./mcp-http.js";
 import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
 import {
@@ -21,9 +16,6 @@ import {
   type StdioMcpServerLaunchConfig,
 } from "./mcp-stdio.js";
 
-// Resolves raw MCP server config into the transport shape used by bundle MCP
-// runtime startup. Stdio is preferred when launch config is valid; otherwise
-// HTTP/SSE transports are attempted with normalized timeout fields.
 type ResolvedBaseMcpTransportConfig = {
   description: string;
   connectionTimeoutMs: number;
@@ -44,9 +36,8 @@ export type ResolvedHttpMcpTransportConfig = ResolvedBaseMcpTransportConfig & {
   transportType: HttpMcpTransportType;
   url: string;
   headers?: Record<string, string>;
-  auth?: "oauth" | "enterprise";
+  auth?: "oauth";
   oauth?: ResolvedMcpOAuthConfig;
-  enterprise?: McpEnterpriseConfig;
   sslVerify?: boolean;
   clientCert?: string;
   clientKey?: string;
@@ -57,8 +48,6 @@ type ResolvedMcpTransportConfig = ResolvedStdioMcpTransportConfig | ResolvedHttp
 const DEFAULT_CONNECTION_TIMEOUT_MS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const MAX_WARNED_DROPPED_STDIO_ENV_KEYS = 4096;
-// Warning state spans repeated MCP transport resolutions in one gateway process;
-// bounding it means evicted server/env pairs can re-warn instead of growing unbounded.
 const warnedDroppedStdioEnvKeys = createDedupeCache({
   ttlMs: 0,
   maxSize: MAX_WARNED_DROPPED_STDIO_ENV_KEYS,
@@ -85,7 +74,6 @@ export function resolveMcpRequestTimeoutMs(
   );
 }
 
-/** Resolve one MCP server's launch transport config, or null when unsupported. */
 export function resolveMcpTransportConfig(
   serverName: string,
   rawServer: unknown,
@@ -113,8 +101,6 @@ export function resolveMcpTransportConfig(
       : undefined,
   );
   if (stdioLaunch.ok) {
-    // A command-bearing server is always treated as stdio even when HTTP-ish
-    // aliases are present, matching existing MCP config precedence.
     return {
       kind: "stdio",
       transportType: "stdio",
@@ -165,22 +151,19 @@ export function resolveMcpTransportConfig(
     return null;
   }
   const oauth = record?.oauth;
-  const enterprise = record?.enterprise;
-  const clientCert = normalizeOptionalString(record?.clientCert);
-  const clientKey = normalizeOptionalString(record?.clientKey);
+  const clientCert = readNonBlankString(record?.clientCert);
+  const clientKey = readNonBlankString(record?.clientKey);
   return {
     kind: "http",
     transportType: launch.config.transportType,
     url: launch.config.url,
     headers: launch.config.headers,
-    ...(record?.auth === "oauth" || record?.auth === "enterprise" ? { auth: record.auth } : {}),
+    ...(record?.auth === "oauth" ? { auth: "oauth" as const } : {}),
     ...(isRecord(oauth) ? { oauth: oauth as ResolvedMcpOAuthConfig } : {}),
-    // SAFETY: MCP server config is validated by McpServerSchema before runtime resolution.
-    ...(isRecord(enterprise) ? { enterprise: enterprise as McpEnterpriseConfig } : {}),
     ...(typeof record?.sslVerify === "boolean" ? { sslVerify: record.sslVerify } : {}),
     ...(clientCert ? { clientCert } : {}),
     ...(clientKey ? { clientKey } : {}),
-    description: redactSensitiveUrl(launch.config.url),
+    description: new URL(launch.config.url).origin,
     ...common(),
   };
 }

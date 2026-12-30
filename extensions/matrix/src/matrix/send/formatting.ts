@@ -48,11 +48,7 @@ export async function enrichMatrixFormattedContent(params: {
       }
     : renderMarkdownToMatrixHtmlWithMentions({ ...params, markdown }));
   params.content.body = body || params.content.body;
-  if (mentions) {
-    params.content["m.mentions"] = mentions;
-  } else {
-    delete params.content["m.mentions"];
-  }
+  params.content["m.mentions"] = mentions ?? {};
   if (!html) {
     delete params.content.format;
     delete params.content.formatted_body;

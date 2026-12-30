@@ -14,7 +14,9 @@ const loadConversationRuntime = createLazyRuntimeModule(
 );
 
 export async function resolveDiscordPreflightRoute(params: {
-  preflight: DiscordMessagePreflightParams;
+  preflight: Pick<DiscordMessagePreflightParams, "cfg" | "accountId"> & {
+    data: { guild_id?: string };
+  };
   author: User;
   isDirectMessage: boolean;
   isGroupDm: boolean;
@@ -51,8 +53,6 @@ export async function resolveDiscordPreflightRoute(params: {
     runtimeConversationId: bindingConversationId,
     configuredConversationId: params.messageChannelId,
     parentConversationId: params.earlyThreadParentId,
-    // Processing owns the awaited activity write after preflight completes.
-    touchBinding: false,
   });
   const configuredBinding = configuredRoute?.bindingResolution ?? null;
   const threadBinding = runtimeRoute.bindingRecord ?? configuredBinding?.record;

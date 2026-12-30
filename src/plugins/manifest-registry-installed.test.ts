@@ -1,4 +1,3 @@
-// Covers installed plugin manifest registry behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -12,18 +11,11 @@ import {
 } from "./manifest-registry-installed.js";
 import { createIndex } from "./manifest-registry-installed.test-helpers.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-installed-manifest-registry", () => {
   clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
 });
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-installed-manifest-registry", tempDirs);
-}
 
 function writePlugin(rootDir: string, pluginId: string, modelPrefix: string) {
   fs.writeFileSync(
@@ -43,6 +35,27 @@ function writePlugin(rootDir: string, pluginId: string, modelPrefix: string) {
     }),
     "utf8",
   );
+}
+
+function installedFixture() {
+  const rootDir = makeTempDir();
+  writePlugin(rootDir, "installed", "installed-");
+  return { rootDir, index: createIndex(rootDir) };
+}
+
+function packageIndex(rootDir: string, packagePath = "package.json") {
+  const index = createIndex(rootDir);
+  expectDefined(index.plugins[0], "installed fixture record").packageJson = {
+    path: packagePath,
+    hash: "old-index-hash",
+  };
+  return index;
+}
+
+function writeChannelPackage(rootDir: string, channel: object, packagePath = "package.json") {
+  const target = path.join(rootDir, packagePath);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, JSON.stringify({ openclaw: { channel } }), "utf8");
 }
 
 function fileSignature(filePath: string) {
@@ -167,28 +180,30 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     },
   );
 
-  it("loadPluginManifestRegistryForInstalledIndex preserves account-key policy after index persistence", async () => {
-    const rootDir = makeTempDir();
-    const stateDir = makeTempDir();
-    const policy = { canonicalAliasesRequireOwnField: "account" };
-    writePlugin(rootDir, "installed", "installed-");
-    fs.writeFileSync(
-      path.join(rootDir, "openclaw.plugin.json"),
-      JSON.stringify({
-        id: "installed",
-        configSchema: { type: "object" },
-        channels: ["selected"],
-        channelAccountKeyPolicies: { selected: policy, foreign: policy },
-      }),
-    );
-    await writePersistedInstalledPluginIndex(createIndex(rootDir), { stateDir });
-    const index = expectDefined(
-      await readPersistedInstalledPluginIndex({ stateDir }),
-      "persisted installed plugin index",
-    );
-    const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({ index });
-    expect(manifestRegistry.plugins[0]?.channelAccountKeyPolicies).toEqual({ selected: policy });
-  });
+  it.each([{ canonicalAliasesRequireOwnField: "account" }, { canonicalAliases: "always" }])(
+    "preserves declared channel account-key policy %j after index persistence",
+    async (policy) => {
+      const rootDir = makeTempDir();
+      const stateDir = makeTempDir();
+      writePlugin(rootDir, "installed", "installed-");
+      fs.writeFileSync(
+        path.join(rootDir, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: "installed",
+          configSchema: { type: "object" },
+          channels: ["selected"],
+          channelAccountKeyPolicies: { selected: policy, foreign: policy },
+        }),
+      );
+      await writePersistedInstalledPluginIndex(createIndex(rootDir), { stateDir });
+      const index = expectDefined(
+        await readPersistedInstalledPluginIndex({ stateDir }),
+        "persisted installed plugin index",
+      );
+      const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({ index });
+      expect(manifestRegistry.plugins[0]?.channelAccountKeyPolicies).toEqual({ selected: policy });
+    },
+  );
 
   const loadRegistry = (index: InstalledPluginIndex) =>
     loadPluginManifestRegistryForInstalledIndex({
@@ -201,8 +216,7 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     });
 
   it("keeps frozen installed-index fingerprints process-stable without file signatures", () => {
-    const rootDir = makeTempDir();
-    writePlugin(rootDir, "installed", "installed-");
+    const { rootDir } = installedFixture();
     const index = deepFreeze(createIndex(rootDir));
     const first = resolveInstalledManifestRegistryIndexFingerprint(index);
 
@@ -215,31 +229,13 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
   });
 
   it("reuses installed package metadata until plugin metadata caches are cleared", () => {
-    const rootDir = makeTempDir();
-    writePlugin(rootDir, "installed", "installed-");
+    const { rootDir } = installedFixture();
     const index = createIndexWithPackageJson(rootDir);
-    const env = {
-      OPENCLAW_VERSION: "2026.4.25",
-      VITEST: "true",
-    };
-
-    const first = loadPluginManifestRegistryForInstalledIndex({
-      index,
-      env,
-      includeDisabled: true,
-    });
+    const first = loadRegistry(index);
     writePackageManifest(rootDir, "Updated");
-    const second = loadPluginManifestRegistryForInstalledIndex({
-      index,
-      env,
-      includeDisabled: true,
-    });
+    const second = loadRegistry(index);
     clearPluginMetadataLifecycleCaches();
-    const third = loadPluginManifestRegistryForInstalledIndex({
-      index,
-      env,
-      includeDisabled: true,
-    });
+    const third = loadRegistry(index);
 
     expect(first.plugins[0]?.packageChannel?.label).toBe("Installed");
     expect(second.plugins[0]?.packageChannel?.label).toBe("Installed");
@@ -250,8 +246,7 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
   });
 
   it("preserves empty docs prefixes from package channel metadata", () => {
-    const rootDir = makeTempDir();
-    writePlugin(rootDir, "installed", "installed-");
+    const { rootDir } = installedFixture();
 
     const registry = loadRegistry(createIndexWithPackageJson(rootDir, ""));
 
@@ -259,9 +254,7 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
   });
 
   it("reuses a prepared manifest graph without reopening plugin manifests", () => {
-    const rootDir = makeTempDir();
-    writePlugin(rootDir, "installed", "installed-");
-    const index = createIndex(rootDir);
+    const { rootDir, index } = installedFixture();
     const env = { OPENCLAW_VERSION: "2026.4.25", VITEST: "true" };
     const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({
       index,
@@ -282,92 +275,64 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
   });
 
   it("hydrates package metadata while dropping setup fields with mismatched CLI names", () => {
-    const rootDir = makeTempDir();
-    writePlugin(rootDir, "installed", "installed-");
-    fs.writeFileSync(
-      path.join(rootDir, "package.json"),
-      JSON.stringify({
-        openclaw: {
-          channel: {
-            id: "installed",
-            label: "Installed",
-            approvalFlags: ["native", "unsupported"],
-            commands: {
-              nativeCommandsAutoEnabled: true,
-              nativeSkillsAutoEnabled: false,
-            },
-            setup: {
-              fields: [
-                {
-                  key: "tenant",
-                  kind: "choice",
-                  choices: ["alpha", "beta"],
-                  cli: {
-                    flags: "--tenant <tenant>",
-                    negatedFlags: "--no-tenant",
-                    description: "Installed tenant",
-                  },
-                },
-                {
-                  key: "credential",
-                  kind: "string",
-                  cli: {
-                    flags: "--token <value>",
-                    description: "Installed credential",
-                  },
-                },
-                {
-                  key: "tenant",
-                  kind: "boolean",
-                  cli: {
-                    flags: "--tenant",
-                    negatedFlags: "--no-other",
-                    description: "Mismatched tenant toggle",
-                  },
-                },
-                {
-                  key: "useEnv",
-                  kind: "boolean",
-                  envVars: ["INSTALLED_TOKEN", "INSTALLED_TOKEN_FILE"],
-                  envVarMode: "any",
-                  cli: {
-                    flags: "--use-env",
-                    negatedFlags: "--no-use-env",
-                    description: "Use environment credentials",
-                  },
-                },
-              ],
+    const { rootDir } = installedFixture();
+    writeChannelPackage(rootDir, {
+      id: "installed",
+      label: "Installed",
+      approvalFlags: ["native", "unsupported"],
+      commands: {
+        nativeCommandsAutoEnabled: true,
+        nativeSkillsAutoEnabled: false,
+      },
+      setup: {
+        fields: [
+          {
+            key: "tenant",
+            kind: "choice",
+            choices: ["alpha", "beta"],
+            cli: {
+              flags: "--tenant <tenant>",
+              negatedFlags: "--no-tenant",
+              description: "Installed tenant",
             },
           },
-        },
-      }),
-      "utf8",
-    );
-
-    const index = createIndex(rootDir);
-    const registry = loadPluginManifestRegistryForInstalledIndex({
-      index: {
-        ...index,
-        plugins: [
           {
-            ...expectDefined(index.plugins[0], "index.plugins[0] test invariant"),
-            packageChannel: {
-              id: "installed",
-              label: "Installed",
+            key: "credential",
+            kind: "string",
+            cli: {
+              flags: "--token <value>",
+              description: "Installed credential",
             },
-            packageJson: {
-              path: "package.json",
-              hash: "old-index-hash",
+          },
+          {
+            key: "tenant",
+            kind: "boolean",
+            cli: {
+              flags: "--tenant",
+              negatedFlags: "--no-other",
+              description: "Mismatched tenant toggle",
+            },
+          },
+          {
+            key: "useEnv",
+            kind: "boolean",
+            envVars: ["INSTALLED_TOKEN", "INSTALLED_TOKEN_FILE"],
+            envVarMode: "any",
+            cli: {
+              flags: "--use-env",
+              negatedFlags: "--no-use-env",
+              description: "Use environment credentials",
             },
           },
         ],
       },
-      env: {
-        OPENCLAW_VERSION: "2026.4.25",
-        VITEST: "true",
-      },
-      includeDisabled: true,
     });
+    const index = packageIndex(rootDir);
+    expectDefined(index.plugins[0], "installed fixture record").packageChannel = {
+      id: "installed",
+      label: "Installed",
+    };
+    const registry = loadRegistry(index);
 
     expect(registry.plugins[0]?.channelCatalogMeta?.commands).toEqual({
       nativeCommandsAutoEnabled: true,
@@ -402,46 +367,17 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
   });
 
   it("hydrates package metadata from dot-prefixed package directories", () => {
-    const rootDir = makeTempDir();
-    writePlugin(rootDir, "installed", "installed-");
-    fs.mkdirSync(path.join(rootDir, "..meta"), { recursive: true });
-    fs.writeFileSync(
-      path.join(rootDir, "..meta", "package.json"),
-      JSON.stringify({
-        openclaw: {
-          channel: {
-            id: "installed",
-            label: "Installed",
-            commands: {
-              nativeCommandsAutoEnabled: true,
-              nativeSkillsAutoEnabled: false,
-            },
-          },
-        },
-      }),
-      "utf8",
+    const { rootDir } = installedFixture();
+    writeChannelPackage(
+      rootDir,
+      {
+        id: "installed",
+        label: "Installed",
+        commands: { nativeCommandsAutoEnabled: true, nativeSkillsAutoEnabled: false },
+      },
+      "..meta/package.json",
     );
-
-    const index = createIndex(rootDir);
-    const registry = loadPluginManifestRegistryForInstalledIndex({
-      index: {
-        ...index,
-        plugins: [
-          {
-            ...expectDefined(index.plugins[0], "index.plugins[0] test invariant"),
-            packageJson: {
-              path: "..meta/package.json",
-              hash: "old-index-hash",
-            },
-          },
-        ],
-      },
-      env: {
-        OPENCLAW_VERSION: "2026.4.25",
-        VITEST: "true",
-      },
-      includeDisabled: true,
-    });
+    const registry = loadRegistry(packageIndex(rootDir, "..meta/package.json"));
 
     expect(registry.plugins[0]?.channelCatalogMeta?.commands).toEqual({
       nativeCommandsAutoEnabled: true,
@@ -457,117 +393,67 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
       const packageJsonPath = path.join(rootDir, "package.json");
       const outsidePackageJsonPath = path.join(outsideDir, "package.json");
       writePlugin(rootDir, "installed", "installed-");
-      fs.writeFileSync(
-        outsidePackageJsonPath,
-        JSON.stringify({
-          openclaw: {
-            channel: {
-              id: "installed",
-              label: "Installed",
-              commands: {
-                nativeCommandsAutoEnabled: true,
-                nativeSkillsAutoEnabled: false,
-              },
-            },
-          },
-        }),
-        "utf8",
-      );
-      fs.symlinkSync(outsidePackageJsonPath, packageJsonPath);
-
-      const index = createIndex(rootDir);
-      const registry = loadPluginManifestRegistryForInstalledIndex({
-        index: {
-          ...index,
-          plugins: [
-            {
-              ...expectDefined(index.plugins[0], "index.plugins[0] test invariant"),
-              packageJson: {
-                path: "package.json",
-                hash: "old-index-hash",
-              },
-            },
-          ],
-        },
-        env: {
-          OPENCLAW_VERSION: "2026.4.25",
-          VITEST: "true",
-        },
-        includeDisabled: true,
+      writeChannelPackage(outsideDir, {
+        id: "installed",
+        label: "Installed",
+        commands: { nativeCommandsAutoEnabled: true, nativeSkillsAutoEnabled: false },
       });
+      fs.symlinkSync(outsidePackageJsonPath, packageJsonPath);
+      const registry = loadRegistry(packageIndex(rootDir));
 
+      expect(registry.plugins.map(({ id }) => id)).toEqual(["installed"]);
       expect(registry.plugins[0]?.channelCatalogMeta?.commands).toBeUndefined();
     },
   );
 
   it("ignores malformed persisted package channel metadata", () => {
-    const rootDir = makeTempDir();
-    writePlugin(rootDir, "installed", "installed-");
-
-    const index = createIndex(rootDir);
-    const registry = loadPluginManifestRegistryForInstalledIndex({
-      index: {
-        ...index,
-        plugins: [
-          {
-            ...index.plugins[0],
-            packageChannel: {
-              id: ["installed"],
-              label: 12,
-              blurb: { text: "bad" },
-              preferOver: "legacy",
-              commands: {
-                nativeCommandsAutoEnabled: "yes",
-              },
-            },
-          },
-        ],
-      } as unknown as InstalledPluginIndex,
-      env: {
-        OPENCLAW_VERSION: "2026.4.25",
-        VITEST: "true",
+    const { index } = installedFixture();
+    const persistedRecord = {
+      ...expectDefined(index.plugins[0], "installed fixture record"),
+      packageChannel: {
+        id: ["installed"],
+        label: 12,
+        blurb: { text: "bad" },
+        preferOver: "legacy",
+        commands: {
+          nativeCommandsAutoEnabled: "yes",
+        },
       },
-      includeDisabled: true,
-    });
+    };
+    const registry = loadRegistry({
+      ...index,
+      plugins: [persistedRecord],
+    } as unknown as InstalledPluginIndex);
 
+    expect(registry.plugins.map(({ id }) => id)).toEqual(["installed"]);
     expect(registry.plugins[0]?.packageManifest).toBeUndefined();
     expect(registry.plugins[0]?.channelCatalogMeta).toBeUndefined();
   });
 
   it("normalizes persisted channel CLI option value types", () => {
-    const rootDir = makeTempDir();
-    writePlugin(rootDir, "installed", "installed-");
-    const index = createIndex(rootDir);
-    const registry = loadPluginManifestRegistryForInstalledIndex({
-      index: {
-        ...index,
-        plugins: [
+    const { index } = installedFixture();
+    const persistedRecord = {
+      ...expectDefined(index.plugins[0], "installed fixture record"),
+      packageChannel: {
+        id: "installed",
+        cliAddOptions: [
           {
-            ...index.plugins[0],
-            packageChannel: {
-              id: "installed",
-              cliAddOptions: [
-                {
-                  flags: "--limit <n>",
-                  description: "Limit",
-                  valueType: "int",
-                },
-                {
-                  flags: "--ignored <value>",
-                  description: "Ignored",
-                  valueType: "string",
-                },
-              ],
-            },
+            flags: "--limit <n>",
+            description: "Limit",
+            valueType: "int",
+          },
+          {
+            flags: "--ignored <value>",
+            description: "Ignored",
+            valueType: "string",
           },
         ],
-      } as unknown as InstalledPluginIndex,
-      env: {
-        OPENCLAW_VERSION: "2026.4.25",
-        VITEST: "true",
       },
-      includeDisabled: true,
-    });
+    };
+    const registry = loadRegistry({
+      ...index,
+      plugins: [persistedRecord],
+    } as unknown as InstalledPluginIndex);
 
     expect(registry.plugins[0]?.packageChannel?.cliAddOptions).toEqual([
       { flags: "--limit <n>", description: "Limit", valueType: "int" },
@@ -576,30 +462,16 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
   });
 
   it("normalizes the open-DM wildcard doctor capability from persisted metadata", () => {
-    const rootDir = makeTempDir();
-    writePlugin(rootDir, "installed", "installed-");
-    const index = createIndex(rootDir);
-    const registry = loadPluginManifestRegistryForInstalledIndex({
-      index: {
-        ...index,
-        plugins: [
-          {
-            ...expectDefined(index.plugins[0], "index.plugins[0] test invariant"),
-            packageChannel: {
-              id: "installed",
-              doctorCapabilities: {
-                openDmRequiresAllowFromWildcard: false,
-              },
-            },
-          },
-        ],
+    const { index } = installedFixture();
+    Object.assign(expectDefined(index.plugins[0], "installed fixture record"), {
+      packageChannel: {
+        id: "installed",
+        doctorCapabilities: {
+          openDmRequiresAllowFromWildcard: false,
+        },
       },
-      env: {
-        OPENCLAW_VERSION: "2026.4.25",
-        VITEST: "true",
-      },
-      includeDisabled: true,
     });
+    const registry = loadRegistry(index);
 
     expect(
       registry.plugins[0]?.packageChannel?.doctorCapabilities?.openDmRequiresAllowFromWildcard,
@@ -644,14 +516,7 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     }
     expect(persisted.plugins[0]).toEqual(persistedPlugin);
 
-    const registry = loadPluginManifestRegistryForInstalledIndex({
-      index: persisted,
-      env: {
-        OPENCLAW_VERSION: "2026.4.25",
-        VITEST: "true",
-      },
-      includeDisabled: true,
-    });
+    const registry = loadRegistry(persisted);
 
     expect(registry.diagnostics).toStrictEqual([]);
     expect(registry.plugins).toHaveLength(1);

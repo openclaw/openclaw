@@ -8,6 +8,7 @@ import {
   listMemoryFiles,
   type MemoryWorkspaceFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 
 type MemoryWorkspaceMaintenance = NonNullable<MemoryWorkspaceFiles["maintenance"]>;
 
@@ -25,22 +26,16 @@ export function getMemoryWorkspaceMaintenance(
   return files;
 }
 
-export async function readWorkspaceFile(workspaceDir: string, filePath: string): Promise<Buffer> {
+async function readWorkspaceFile(workspaceDir: string, filePath: string): Promise<Buffer> {
   const files = getMemoryWorkspaceMaintenance(workspaceDir);
   return files ? await files.readFile(filePath) : await fs.readFile(filePath);
 }
 
 export async function readWorkspaceText(workspaceDir: string, filePath: string): Promise<string> {
-  return (await readWorkspaceFile(workspaceDir, filePath)).toString("utf8");
-}
-
-export async function accessWorkspacePath(workspaceDir: string, filePath: string): Promise<void> {
-  const files = getMemoryWorkspaceMaintenance(workspaceDir);
-  if (files) {
-    await files.stat(filePath, true);
-  } else {
-    await fs.access(filePath);
-  }
+  return decodeUtf8Input(
+    await readWorkspaceFile(workspaceDir, filePath),
+    `Memory file ${filePath} (preserve the original and convert a copy to UTF-8 before retrying)`,
+  );
 }
 
 type FileInfo = Pick<
@@ -80,31 +75,6 @@ export async function listWorkspaceDirectory(
     isDirectory: () => entry.isDirectory,
     isSymbolicLink: () => entry.isSymbolicLink,
   }));
-}
-
-export async function makeWorkspaceDirectory(
-  workspaceDir: string,
-  directory: string,
-): Promise<void> {
-  const files = getMemoryWorkspaceMaintenance(workspaceDir);
-  if (files) {
-    await files.mkdir(directory);
-  } else {
-    await fs.mkdir(directory, { recursive: true });
-  }
-}
-
-export async function renameWorkspacePath(
-  workspaceDir: string,
-  from: string,
-  to: string,
-): Promise<void> {
-  const files = getMemoryWorkspaceMaintenance(workspaceDir);
-  if (files) {
-    await files.rename(from, to);
-  } else {
-    await fs.rename(from, to);
-  }
 }
 
 export const listWorkspaceMemoryFiles: typeof listMemoryFiles = async (workspaceDir, ...args) => {

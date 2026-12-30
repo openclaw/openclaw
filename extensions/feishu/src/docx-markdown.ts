@@ -29,7 +29,6 @@ function collectMarkdownImages(root: FeishuMarkdownNode): DocxMarkdownImage[] {
   const imageNodes: FeishuMarkdownNode[] = [];
   visitFeishuMarkdown(root, (node) => {
     if (node.type === "definition" && node.identifier && node.url) {
-      // CommonMark resolves the first matching definition.
       if (!definitions.has(node.identifier)) {
         definitions.set(node.identifier, node.url);
       }
@@ -37,7 +36,6 @@ function collectMarkdownImages(root: FeishuMarkdownNode): DocxMarkdownImage[] {
       imageNodes.push(node);
     }
   });
-  // Resolve after collecting every definition so forward image references work.
   return imageNodes.map((node) => ({
     url: resolveRemoteImageUrl(
       node.type === "image"
@@ -161,11 +159,10 @@ function splitTableAtRow(
   return undefined;
 }
 
-function isFencedCodeSource(source: string): boolean {
-  return /^ {0,3}(?:`{3}|~{3})/.test(source);
-}
-
 export function createDocxMarkdownChunk(markdown: string): DocxMarkdownChunk {
+  if (!markdown.includes("!")) {
+    return { markdown, images: [] };
+  }
   const root = parseFeishuMarkdown(markdown);
   return {
     markdown,
@@ -175,7 +172,6 @@ export function createDocxMarkdownChunk(markdown: string): DocxMarkdownChunk {
 
 export function createDocxMarkdownPlan(markdown: string): DocxMarkdownPlan {
   const root = parseFeishuMarkdown(markdown);
-  // Only ATX headings are request boundaries; setext headings can depend on nearby definitions.
   const headingOffsets = blockStartOffsets(
     root,
     (node, offset) =>
@@ -185,8 +181,6 @@ export function createDocxMarkdownPlan(markdown: string): DocxMarkdownPlan {
       markdown[offset] === "#",
   );
   return {
-    // Reparse split chunks so references cannot cross independent request boundaries.
-    // The unchanged whole input can reuse its already parsed tree.
     chunks: splitSourceAtOffsets(markdown, headingOffsets).map((chunk) =>
       chunk === markdown
         ? { markdown, images: collectMarkdownImages(root) }
@@ -207,25 +201,21 @@ export function splitDocxMarkdownBySize(markdown: string, maxChars: number): str
     return [markdown.slice(0, splitOffset), markdown.slice(splitOffset)];
   }
 
-  // A direct text-node boundary is usable only when both independently parsed
-  // halves remain paragraphs; otherwise a literal marker can become a new block.
   const paragraphOffset = nearestOffset(
     paragraphBreakOffsets(markdown, root),
     target,
     markdown.length,
   )
-    // Keep reparsing bounded for hostile, whitespace-heavy input.
     .slice(0, MAX_BREAK_PROBES)
     .find((offset) => isStableBreak(markdown, offset, "paragraph"));
   if (paragraphOffset !== undefined) {
     return [markdown.slice(0, paragraphOffset), markdown.slice(paragraphOffset)];
   }
 
-  // Fence balancing is semantics-preserving only for one fenced code node.
   if (
     root.children?.length === 1 &&
     root.children[0]?.type === "code" &&
-    isFencedCodeSource(markdown)
+    /^ {0,3}(?:`{3}|~{3})/.test(markdown)
   ) {
     return chunkFeishuMarkdown(markdown, maxChars);
   }

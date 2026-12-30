@@ -1,10 +1,9 @@
-// Public GitHub transport and preview data for core-owned project/session and
-// compatibility integrations. Importing this barrel never activates the plugin.
 export {
   ControlUiGitHubError,
   discardResponse,
   fetchGitHubApi,
   fetchGitHubJson,
+  fetchGitHubJsonPage,
   formatControlUiGitHubPreviewError,
   resolveGitHubApiUrls,
   GITHUB_API_ORIGIN,

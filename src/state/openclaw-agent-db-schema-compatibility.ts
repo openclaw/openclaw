@@ -13,13 +13,15 @@ import {
 } from "./openclaw-agent-db-additive-columns.js";
 import { SESSION_PARTICIPANTS_TABLE } from "./openclaw-agent-db-contract.js";
 import { SESSION_GOAL_OPERATIONS_TABLE } from "./openclaw-agent-goal-operations-schema.js";
-import { MESSAGE_TOOL_RUN_OUTCOMES_TABLE } from "./openclaw-agent-message-tool-outcome-schema.js";
 import {
   SESSION_PENDING_INPUTS_TABLE,
   SESSION_INPUT_COMPLETIONS_TABLE,
 } from "./openclaw-agent-pending-inputs-schema.js";
 import { SESSION_PROGRESS_CARDS_TABLE } from "./openclaw-agent-progress-card-schema.js";
-import { SESSION_TRANSCRIPT_ARCHIVES_TABLE } from "./openclaw-agent-session-transcript-archive-schema.js";
+import {
+  SESSION_TRANSCRIPT_ARCHIVES_TABLE,
+  SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
+} from "./openclaw-agent-session-transcript-archive-schema.js";
 import {
   STANDING_INTENTS_FTS_SHADOW_TABLES,
   STANDING_INTENTS_FTS_TABLE,
@@ -35,13 +37,14 @@ export const AGENT_SCHEMA_COMPATIBILITY = {
     MEMORY_INDEX_CHUNK_PROVENANCE_TABLE,
     MEMORY_INDEX_CHUNK_RECALL_METADATA_TABLE,
     CONTEXT_ENGINE_TURN_OUTBOX_TABLE,
-    MESSAGE_TOOL_RUN_OUTCOMES_TABLE,
+    "message_tool_run_outcomes",
     SESSION_GOAL_OPERATIONS_TABLE,
     SESSION_PENDING_INPUTS_TABLE,
     SESSION_INPUT_COMPLETIONS_TABLE,
     SESSION_PARTICIPANTS_TABLE,
     SESSION_PROGRESS_CARDS_TABLE,
     SESSION_TRANSCRIPT_ARCHIVES_TABLE,
+    SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
     STANDING_INTENTS_TABLE,
     STANDING_INTENTS_FTS_TABLE,
     ...STANDING_INTENTS_FTS_SHADOW_TABLES,
@@ -56,12 +59,16 @@ export const AGENT_SCHEMA_COMPATIBILITY = {
     ),
   ],
   allowedColumnDefinitions: {
+    "session_pending_inputs.recovery_intent_json": ["recovery_intent_json TEXT"],
     "conversations.delivery_target": ["delivery_target TEXT NOT NULL DEFAULT ''"],
   },
   allowedMissingIndexes: [
     "idx_agent_transcript_context_pending",
     "idx_agent_session_nodes_label",
     "idx_agent_session_nodes_entry_not_valid",
+    "idx_agent_session_nodes_optional_references",
+    "idx_agent_session_input_completions_session_key",
+    "idx_agent_conversation_deliveries_source_session",
   ],
   optionalCanonicalTriggerGroups: [
     {

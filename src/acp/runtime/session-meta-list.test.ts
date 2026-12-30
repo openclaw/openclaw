@@ -10,7 +10,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
-import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
+import { withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { seedCanonicalAcpSessionMeta } from "./session-meta-fixture.test-support.js";
 import { createAcpMeta } from "./session-meta-lifecycle.test-support.js";
@@ -27,19 +27,8 @@ async function seed(scope: Scope, key: string, entry: SessionEntry, acp: Session
   await upsertAcpSessionMeta({ ...scope, sessionKey: key, mutate: () => acp });
 }
 
-async function listWithoutHostSql(scope: Parameters<typeof listAcpSessionEntries>[0]) {
-  const sql = observeMainThreadSql();
-  try {
-    const entries = await listAcpSessionEntries(scope);
-    sql.expectIdle();
-    return entries;
-  } finally {
-    sql.restore();
-  }
-}
-
-it("lists SQLite ACP rows while joining current session-store entries", async () => {
-  await withTestDir({ prefix: "openclaw-acp-meta-" }, async (dir) => {
+it("lists SQLite ACP rows while joining current session-store entries", () =>
+  withTestDir({ prefix: "openclaw-acp-meta-" }, async (dir) => {
     const env = { ...process.env, OPENCLAW_STATE_DIR: dir };
     const storePath = path.join(dir, "agents", "codex", "sessions", "sessions.json");
     const databasePath = path.join(dir, "state", "openclaw.sqlite");
@@ -55,7 +44,7 @@ it("lists SQLite ACP rows while joining current session-store entries", async ()
 
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
-    const entries = await listWithoutHostSql(scope);
+    const entries = await withoutMainThreadSql(() => listAcpSessionEntries(scope));
     expect(entries).toMatchObject([
       {
         cfg: scope.cfg,
@@ -86,11 +75,10 @@ it("lists SQLite ACP rows while joining current session-store entries", async ()
       entry: { skillsSnapshot: { skills: [{ name: "fixture-skill" }] } },
       acp: { runtimeSessionName: "updated-runtime" },
     });
-  });
-});
+  }));
 
-it("loads cold runtime config and joins entries without main-thread SQL", async () => {
-  await withOpenClawTestState({ label: "acp-list-cold-config" }, async (state) => {
+it("loads cold runtime config and joins entries without main-thread SQL", () =>
+  withOpenClawTestState({ label: "acp-list-cold-config" }, async (state) => {
     const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { codex: {} } } };
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
@@ -104,18 +92,17 @@ it("loads cold runtime config and joins entries without main-thread SQL", async 
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     resetConfigRuntimeState();
-    expect(await listWithoutHostSql({})).toMatchObject([
+    expect(await withoutMainThreadSql(() => listAcpSessionEntries({}))).toMatchObject([
       {
         sessionKey,
         entry: { sessionId: "cold-config" },
         acp: { runtimeSessionName: "cold-config" },
       },
     ]);
-  });
-});
+  }));
 
-it.each(["state", "agent"] as const)("does not create a missing %s store", async (missing) => {
-  await withTestDir({ prefix: "openclaw-acp-list-missing-" }, async (dir) => {
+it.each(["state", "agent"] as const)("does not create a missing %s store", (missing) =>
+  withTestDir({ prefix: "openclaw-acp-list-missing-" }, async (dir) => {
     const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(dir, "missing") };
     if (missing === "agent") {
       seedCanonicalAcpSessionMeta({
@@ -126,10 +113,10 @@ it.each(["state", "agent"] as const)("does not create a missing %s store", async
       });
       await closeOpenClawStateDatabaseAsync();
     }
-    expect(await listWithoutHostSql({ cfg: {}, env })).toEqual([]);
+    expect(await withoutMainThreadSql(() => listAcpSessionEntries({ cfg: {}, env }))).toEqual([]);
     expect(fs.existsSync(path.join(env.OPENCLAW_STATE_DIR, "agents"))).toBe(false);
     if (missing === "state") {
       expect(fs.existsSync(env.OPENCLAW_STATE_DIR)).toBe(false);
     }
-  });
-});
+  }),
+);

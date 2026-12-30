@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { remainingStateMaintenanceWaitMs } from "../infra/gateway-state-owner-cold-admission.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
@@ -20,7 +21,6 @@ type OpenClawStateOwnershipWorkerReply =
 function readOwnershipWorkerReply(stdout: string, stderr: string): string {
   let reply: OpenClawStateOwnershipWorkerReply;
   try {
-    // This bundled child emits the private reply contract; check its envelope below.
     reply = JSON.parse(stdout);
   } catch {
     throw createSqliteReadOnlyWorkerError("returned invalid ownership JSON", stderr);
@@ -39,7 +39,6 @@ function readOwnershipWorkerReply(stdout: string, stderr: string): string {
   throw createSqliteReadOnlyWorkerError("returned an invalid ownership result", stderr);
 }
 
-/** Read live ownership in a child so closing the reader cannot release this process's locks. */
 export function inspectOpenClawStateOwnershipWithWorker(
   databasePath: string,
   signal?: AbortSignal,
@@ -52,7 +51,11 @@ export function inspectOpenClawStateOwnershipWithWorker(
     return runOneShotSqliteInspection({
       pathname: databasePath,
       operation: "state ownership",
-      argv: [...resolveRuntimeWorkerArgv(moduleUrl), databasePath],
+      argv: [
+        ...resolveRuntimeWorkerArgv(moduleUrl),
+        databasePath,
+        String(remainingStateMaintenanceWaitMs()),
+      ],
       runtimeGeneration,
       signal: scopedSignal,
       stoppedFailure: "ownership owner stopped",

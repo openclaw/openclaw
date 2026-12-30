@@ -1,4 +1,3 @@
-// Slack tests cover prepare thread context plugin behavior.
 import type { App } from "@slack/bolt";
 import { resolveEnvelopeFormatOptions } from "openclaw/plugin-sdk/channel-inbound";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -30,6 +29,27 @@ describe("resolveSlackThreadContextData", () => {
     });
   }
 
+  function userThreadStarter(text: string, userId: string) {
+    return { text, userId, ts: "100.000" };
+  }
+
+  function threadWithReplies(
+    starter: { text: string; user: string } | { text: string; bot_id: string },
+    ...followUps: Record<string, string>[]
+  ) {
+    return {
+      repliesMessages: [
+        { ...starter, ts: "100.000" },
+        ...followUps,
+        { text: "current message", user: "U1", ts: "101.000" },
+      ],
+      threadStarter:
+        "user" in starter
+          ? userThreadStarter(starter.text, starter.user)
+          : { text: starter.text, botId: starter.bot_id, ts: "100.000" },
+    };
+  }
+
   function createThreadMessage(overrides: Partial<SlackMessageEvent> = {}): SlackMessageEvent {
     return {
       channel: "C123",
@@ -51,8 +71,8 @@ describe("resolveSlackThreadContextData", () => {
       botId?: string;
       files?: NonNullable<SlackMessageEvent["files"]>;
     };
-    allowFromLower: string[];
-    allowNameMatching: boolean;
+    allowFromLower?: string[];
+    allowNameMatching?: boolean;
     sessionState?: "missing" | "fresh" | "stale";
     sessionLastInteractionAt?: number;
     sessionUpdatedAt?: number;
@@ -109,8 +129,8 @@ describe("resolveSlackThreadContextData", () => {
       roomLabel: params.roomLabel ?? "#general",
       storePath,
       sessionKey: "thread-session",
-      allowFromLower: params.allowFromLower,
-      allowNameMatching: params.allowNameMatching,
+      allowFromLower: params.allowFromLower ?? ["u1"],
+      allowNameMatching: params.allowNameMatching ?? false,
       contextVisibilityMode: params.contextVisibilityMode ?? "allowlist",
       envelopeOptions: resolveEnvelopeFormatOptions({} as OpenClawConfig),
       effectiveDirectMedia: null,
@@ -130,6 +150,7 @@ describe("resolveSlackThreadContextData", () => {
   const starterMedia = [
     {
       path: "/tmp/root.png",
+      size: 1,
       contentType: "image/png",
       placeholder: "[Slack file: root.png (fileId: FROOT)]",
     },
@@ -156,15 +177,13 @@ describe("resolveSlackThreadContextData", () => {
     const resolveSlackAttachmentContent = vi
       .spyOn(mediaModule, "resolveSlackAttachmentContent")
       .mockResolvedValue({
-        text: "",
+        textByAttachment: new Map(),
         media: starterMedia,
         unavailableMediaCount: 0,
       });
     const { result } = await resolveAllowlistedThreadContext({
       repliesMessages: [],
       threadStarter: { text: "starter with image", userId: "U1", files: starterFiles },
-      allowFromLower: ["u1"],
-      allowNameMatching: false,
       sessionState,
       sessionLastInteractionAt,
     });
@@ -174,22 +193,14 @@ describe("resolveSlackThreadContextData", () => {
   });
 
   it("omits non-allowlisted starter, follow-ups, and unrelated current-bot replies", async () => {
-    const { replies, result } = await resolveAllowlistedThreadContext({
-      repliesMessages: [
-        { text: "starter secret", user: "U2", ts: "100.000" },
+    const { replies, result } = await resolveAllowlistedThreadContext(
+      threadWithReplies(
+        { text: "starter secret", user: "U2" },
         { text: "assistant reply", bot_id: "B1", ts: "100.500" },
         { text: "blocked follow-up", user: "U2", ts: "100.700" },
         { text: "allowed follow-up", user: "U1", ts: "100.800" },
-        { text: "current message", user: "U1", ts: "101.000" },
-      ],
-      threadStarter: {
-        text: "starter secret",
-        userId: "U2",
-        ts: "100.000",
-      },
-      allowFromLower: ["u1"],
-      allowNameMatching: false,
-    });
+      ),
+    );
 
     expect(result.threadStarterBody).toBeUndefined();
     expect(result.threadLabel).toBe("Slack thread #general");
@@ -220,19 +231,11 @@ describe("resolveSlackThreadContextData", () => {
     "$title",
     async ({ isGroupDm, sessionState, sessionLastInteractionAt, sessionUpdatedAt, retained }) => {
       const { result } = await resolveAllowlistedThreadContext({
-        repliesMessages: [
-          { text: "starter from Alice", user: "U1", ts: "100.000" },
+        ...threadWithReplies(
+          { text: "starter from Alice", user: "U1" },
           { text: "assistant progress update", bot_id: "B1", ts: "100.200" },
           { text: "allowed follow-up", user: "U1", ts: "100.800" },
-          { text: "current message", user: "U1", ts: "101.000" },
-        ],
-        threadStarter: {
-          text: "starter from Alice",
-          userId: "U1",
-          ts: "100.000",
-        },
-        allowFromLower: ["u1"],
-        allowNameMatching: false,
+        ),
         sessionState,
         sessionLastInteractionAt,
         sessionUpdatedAt,
@@ -260,13 +263,7 @@ describe("resolveSlackThreadContextData", () => {
     }));
     const { result } = await resolveAllowlistedThreadContext({
       repliesMessages: [...priorMessages, { text: "current message", user: "U1", ts: "101.000" }],
-      threadStarter: {
-        text: "prior user message 0",
-        userId: "U1",
-        ts: "100.000",
-      },
-      allowFromLower: ["u1"],
-      allowNameMatching: false,
+      threadStarter: userThreadStarter("prior user message 0", "U1"),
       sessionState: "fresh",
       isGroupDm: true,
     });
@@ -283,16 +280,10 @@ describe("resolveSlackThreadContextData", () => {
 
   it("keeps starter text and history when allowNameMatching authorizes the sender", async () => {
     const { result } = await resolveAllowlistedThreadContext({
-      repliesMessages: [
-        { text: "starter from Alice", user: "U1", ts: "100.000" },
+      ...threadWithReplies(
+        { text: "starter from Alice", user: "U1" },
         { text: "blocked follow-up", user: "U2", ts: "100.700" },
-        { text: "current message", user: "U1", ts: "101.000" },
-      ],
-      threadStarter: {
-        text: "starter from Alice",
-        userId: "U1",
-        ts: "100.000",
-      },
+      ),
       allowFromLower: ["alice"],
       allowNameMatching: true,
     });
@@ -307,13 +298,7 @@ describe("resolveSlackThreadContextData", () => {
     const starterText = `${"a".repeat(79)}🐱tail`;
     const { result } = await resolveAllowlistedThreadContext({
       repliesMessages: [],
-      threadStarter: {
-        text: starterText,
-        userId: "U1",
-        ts: "100.000",
-      },
-      allowFromLower: ["u1"],
-      allowNameMatching: false,
+      threadStarter: userThreadStarter(starterText, "U1"),
     });
 
     expect(result.threadLabel).toBe(`Slack thread #general: ${"a".repeat(79)}`);
@@ -325,8 +310,6 @@ describe("resolveSlackThreadContextData", () => {
       const { result } = await resolveAllowlistedThreadContext({
         repliesMessages: [],
         threadStarter: { text, botId: "B1", ts: "100.000" },
-        allowFromLower: ["u1"],
-        allowNameMatching: false,
       });
 
       expect(result.threadLabel).toBe(label);
@@ -336,19 +319,11 @@ describe("resolveSlackThreadContextData", () => {
   it("injects bot-authored starter when initial history trimming drops the root", async () => {
     const { result } = await resolveAllowlistedThreadContext({
       initialHistoryLimit: 1,
-      repliesMessages: [
-        { text: "bot starter", bot_id: "B1", ts: "100.000" },
+      ...threadWithReplies(
+        { text: "bot starter", bot_id: "B1" },
         { text: "old user follow-up", user: "U1", ts: "100.100" },
         { text: "recent user follow-up", user: "U1", ts: "100.900" },
-        { text: "current message", user: "U1", ts: "101.000" },
-      ],
-      threadStarter: {
-        text: "bot starter",
-        botId: "B1",
-        ts: "100.000",
-      },
-      allowFromLower: ["u1"],
-      allowNameMatching: false,
+      ),
     });
 
     expect(result.threadHistoryBody).toContain("bot starter");
@@ -359,18 +334,11 @@ describe("resolveSlackThreadContextData", () => {
 
   it("keeps explicitly allowlisted third-party bot starter text in a new thread session", async () => {
     const { result } = await resolveAllowlistedThreadContext({
-      repliesMessages: [
-        { text: "other bot starter", bot_id: "B2", ts: "100.000" },
+      ...threadWithReplies(
+        { text: "other bot starter", bot_id: "B2" },
         { text: "allowed follow-up", user: "U1", ts: "100.800" },
-        { text: "current message", user: "U1", ts: "101.000" },
-      ],
-      threadStarter: {
-        text: "other bot starter",
-        botId: "B2",
-        ts: "100.000",
-      },
+      ),
       allowFromLower: ["u1", "b2"],
-      allowNameMatching: false,
     });
 
     expect(result.threadStarterBody).toBe("other bot starter");
@@ -382,20 +350,12 @@ describe("resolveSlackThreadContextData", () => {
   });
 
   it("does not coerce malformed thread history timestamps into event times", async () => {
-    const { result } = await resolveAllowlistedThreadContext({
-      repliesMessages: [
-        { text: "starter from Alice", user: "U1", ts: "100.000" },
+    const { result } = await resolveAllowlistedThreadContext(
+      threadWithReplies(
+        { text: "starter from Alice", user: "U1" },
         { text: "malformed timestamp follow-up", user: "U1", ts: "0x65" },
-        { text: "current message", user: "U1", ts: "101.000" },
-      ],
-      threadStarter: {
-        text: "starter from Alice",
-        userId: "U1",
-        ts: "100.000",
-      },
-      allowFromLower: ["u1"],
-      allowNameMatching: false,
-    });
+      ),
+    );
 
     const malformedHistoryEntry = result.threadHistoryBody
       ?.split("\n\n")
@@ -405,20 +365,12 @@ describe("resolveSlackThreadContextData", () => {
   });
 
   it("includes self-authored starter (identified by bot user id) for a new thread session (default)", async () => {
-    const { result } = await resolveAllowlistedThreadContext({
-      repliesMessages: [
-        { text: "self starter", user: "U_BOT", ts: "100.000" },
+    const { result } = await resolveAllowlistedThreadContext(
+      threadWithReplies(
+        { text: "self starter", user: "U_BOT" },
         { text: "allowed follow-up", user: "U1", ts: "100.800" },
-        { text: "current message", user: "U1", ts: "101.000" },
-      ],
-      threadStarter: {
-        text: "self starter",
-        userId: "U_BOT",
-        ts: "100.000",
-      },
-      allowFromLower: ["u1"],
-      allowNameMatching: false,
-    });
+      ),
+    );
 
     expect(result.threadStarterBody).toBeUndefined();
     expect(result.threadLabel).toBe("Slack thread #general (assistant root): self starter");
@@ -454,7 +406,6 @@ describe("resolveSlackThreadContextData", () => {
       },
       roomLabel: "DM",
       allowFromLower: [],
-      allowNameMatching: false,
       contextVisibilityMode: "all",
     });
 

@@ -1,4 +1,3 @@
-// Google Meet adapter: platform URL, DOM, wire-value, and manual-action ownership.
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   MeetingPlatformAdapter,
@@ -44,15 +43,6 @@ type GoogleMeetDialInPlan = {
   dtmfSequence?: string;
 };
 
-function parsePermissionGrantNotes(result: unknown): string[] {
-  const unsupportedPermissions = filterStringEntries(asRecord(result).unsupportedPermissions);
-  const notes = ["Granted Meet microphone/camera permissions through browser control."];
-  if (unsupportedPermissions.includes("speakerSelection")) {
-    notes.push("Chrome did not accept the optional Meet speaker-selection permission.");
-  }
-  return notes;
-}
-
 const manualActionCategories = new Map<string, MeetingManualActionCategory>([
   ["browser-control-unavailable", "browser-control-unavailable"],
   ["google-login-required", "login-required"],
@@ -62,10 +52,6 @@ const manualActionCategories = new Map<string, MeetingManualActionCategory>([
   ["meet-permission-required", "permission-required"],
   ["meet-session-conflict", "session-conflict"],
 ]);
-
-function classifyManualActionReason(reason: string): MeetingManualActionCategory {
-  return manualActionCategories.get(reason) ?? "custom";
-}
 
 export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
   MeetingBrowserJoinSession<GoogleMeetMode>,
@@ -104,7 +90,6 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
           ? "signed-in Google Chrome profile on a paired node"
           : "signed-in Google Chrome profile",
   },
-  // Paired nodes install this exact command name; core injects it, never renames it.
   nodeCommandName: GOOGLE_MEET_NODE_COMMAND,
   nodeConfigPath: "plugins.entries.google-meet.config.chromeNode.node",
   urls: {
@@ -151,8 +136,6 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
     }),
     buildLeaveScript: meetLeaveScript,
     captions: {
-      // Durable notes observe the caption stream in every mode; live transcript
-      // visibility remains gated by MeetingSessionRuntime.
       enabled: (_mode) => true,
       buildTranscriptScript: ({ finalize, meetingSessionId, meetingUrl }) =>
         meetTranscriptScript(meetingUrl, meetingSessionId, finalize),
@@ -174,7 +157,12 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
           `Could not grant Meet media permissions automatically: ${formatErrorMessage(error)}`,
         ];
       }
-      return parsePermissionGrantNotes(result);
+      const unsupportedPermissions = filterStringEntries(asRecord(result).unsupportedPermissions);
+      const notes = ["Granted Meet microphone/camera permissions through browser control."];
+      if (unsupportedPermissions.includes("speakerSelection")) {
+        notes.push("Chrome did not accept the optional Meet speaker-selection permission.");
+      }
+      return notes;
     },
   },
   create: {
@@ -196,7 +184,7 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
     },
   },
   parsing: {
-    classifyManualActionReason,
+    classifyManualActionReason: (reason) => manualActionCategories.get(reason) ?? "custom",
     displayName: "Meet",
     invalidTranscriptMessage: "Google Meet transcript payload is invalid.",
     malformedStatusMessage: "Google Meet browser status JSON is malformed.",

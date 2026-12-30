@@ -1,4 +1,3 @@
-// Node surface policy runs in the pairing worker; reconnect claims belong to the live Gateway.
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodeHostStats } from "../shared/node-host-stats.js";
@@ -19,6 +18,7 @@ import {
   type NodePairingSupersededRequest,
   type PairedDeviceNode,
   type RecordPairedNodeConnectionResult,
+  type ReportedNodeVersions,
   type RequestNodePairingResult,
 } from "./device-pairing-node.records.js";
 import type { DevicePairingCommitReceipt } from "./device-pairing-read.types.js";
@@ -107,7 +107,6 @@ export async function listNodePairing(
   );
 }
 
-/** Claim the committed pending revision without waiting for unrelated pairing writes. */
 export async function beginNodePairingConnect(
   nodeId: string,
   baseDir?: string,
@@ -176,7 +175,6 @@ export function requestNodePairing(
   );
 }
 
-/** An unchanged reconnect supersedes earlier cleanup ownership without writing the row. */
 export async function reusePendingNodePairingForReconnect(
   req: NodePairingRequestInput,
   cleanupClaim: NodePairingCleanupClaim | undefined,
@@ -232,7 +230,6 @@ export async function approveNodePairing(
       baseDir,
       onAuthorityRefused: () => null,
       onNodeApproved: options.onApproved,
-      // Automatic grants must retain their policy authority through lock and worker waits.
       assertCurrent: () => {
         if (options.isApprovalCurrent?.() === false) {
           throw new DevicePairingAuthorityRefusedError("node approval policy changed");
@@ -286,9 +283,22 @@ export function recordPairedNodeConnection(
   connectedAtMs: number,
   baseDir?: string,
   expectedPairingGeneration?: NodePairingGeneration,
+  reportedVersions?: ReportedNodeVersions,
 ): Promise<RecordPairedNodeConnectionResult> {
   return executeDevicePairingMutation(
-    { type: "node.recordConnection", input: { nodeId, connectedAtMs, expectedPairingGeneration } },
+    {
+      type: "node.recordConnection",
+      input: {
+        nodeId,
+        connectedAtMs,
+        expectedPairingGeneration,
+        reportedVersions: reportedVersions && {
+          version: reportedVersions.version,
+          coreVersion: reportedVersions.coreVersion,
+          uiVersion: reportedVersions.uiVersion,
+        },
+      },
+    },
     { baseDir },
   );
 }
@@ -307,6 +317,7 @@ export async function recordPairedNodeDisconnection(params: {
   nodeId: string;
   connectedAtMs: number;
   disconnectedAtMs: number;
+  hostStats?: NodeHostStats;
   expectedPairingGeneration: NodePairingGeneration;
   baseDir?: string;
 }): Promise<{ recorded: boolean }> {

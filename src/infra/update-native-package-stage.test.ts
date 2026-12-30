@@ -46,15 +46,18 @@ async function writeStoredRuntime(packageRoot: string, store: string, generation
 }
 
 describe.skipIf(process.platform === "win32")("native package stage", () => {
-  it.each(["bun", "bun-launcher", "pnpm10", "pnpm11", "pnpm12"] as const)(
+  it.each(["bun", "bun-launcher", "pnpm10", "pnpm11", "pnpm12", "pnpm12-quoted"] as const)(
     "preserves the live %s project and executes its relocated candidate launcher",
     async (layout) =>
       withTestDir({ prefix: "native-package-stage-" }, async (base) => {
-        const grouped = layout === "pnpm11" || layout === "pnpm12";
-        const manager = layout.startsWith("bun") ? "bun" : "pnpm";
+        const pnpm12 = layout === "pnpm12" || layout === "pnpm12-quoted";
+        const grouped = layout === "pnpm11" || pnpm12;
+        const bun = layout.startsWith("bun");
+        const manager = bun ? "bun" : "pnpm";
         const project = join(
           base,
-          layout === "bun-launcher" ? "Bun ' install" : "",
+          { "bun-launcher": "Bun ' install", "pnpm12-quoted": "team's base" }[layout as string] ??
+            "",
           "install/global",
         );
         const globalRoot = join(
@@ -63,11 +66,11 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
         );
         const packageRoot = join(globalRoot, grouped ? "group/node_modules" : "", "openclaw");
         const liveBinDir = join(base, "bin");
-        const binTarget = layout === "pnpm12" ? join(base, "physical", "bin") : liveBinDir;
+        const binTarget = pnpm12 ? join(base, "physical", "bin") : liveBinDir;
         const external = join(base, "shared-store");
         await fs.mkdir(packageRoot, { recursive: true });
         await fs.mkdir(binTarget, { recursive: true });
-        if (layout === "pnpm12") {
+        if (pnpm12) {
           await fs.symlink(binTarget, liveBinDir);
         }
         await fs.mkdir(external);
@@ -98,7 +101,7 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
         const expectModules = async (file: string, store = virtualStoreDir) =>
           expect(await readJson(file)).toEqual({ virtualStoreDir: store, storeDir: external });
         let candidateRoot = join(stage.projectRoot, relative(project, packageRoot));
-        if (layout === "pnpm12") {
+        if (pnpm12) {
           const newGroupRoot = join(stage.globalRoot, "new-group", "node_modules", "openclaw");
           await fs.cp(candidateRoot, newGroupRoot, { recursive: true, verbatimSymlinks: true });
           candidateRoot = newGroupRoot;
@@ -111,7 +114,6 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
         expect((await fs.lstat(candidateStore)).isSymbolicLink()).toBe(false);
         expect(await fs.realpath(candidateStore)).toBe(candidateStore);
         expect(await output(process.execPath, [candidateEntry])).toBe("old");
-        // An aged pnpm install prunes the old payload before installing its replacement.
         await fs.rm(join(candidateStore, "old"), { recursive: true });
         expect(await liveOutput()).toBe("old");
         if (layout === "pnpm10") {
@@ -124,7 +126,7 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
         await expectModules(join(candidateRoot, ".modules.yaml"), candidateStore);
         await writeStoredRuntime(candidateRoot, candidateStore, "candidate");
         const internalLauncher = join(candidateRoot, "node_modules", ".bin", "probe");
-        if (layout === "pnpm12") {
+        if (pnpm12) {
           await fs.mkdir(dirname(internalLauncher), { recursive: true });
           await writeLauncher(
             internalLauncher,
@@ -141,7 +143,7 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
         );
         expect(await output(externalLauncher)).toBe("external");
         const launcher = join(stage.binDir, "openclaw");
-        if (layout.startsWith("bun")) {
+        if (bun) {
           await fs.symlink(relative(stage.binDir, candidateEntry), launcher);
           if (layout === "bun-launcher") {
             installBunCliLauncher({
@@ -152,14 +154,23 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
           }
         } else {
           const target = relative(stage.binDir, candidateEntry);
-          const basedir = layout === "pnpm12" ? "basedir_abs" : "basedir";
-          const convertedBranch =
-            layout === "pnpm12"
-              ? `basedir_win="$basedir_abs"\nif [ "$1" = win ]; then\n  exec node "$basedir_win/${target}" "$@"\nfi\n`
+          const basedir = pnpm12 ? "basedir_abs" : "basedir";
+          const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+          const reference = (variable: string) =>
+            layout === "pnpm12-quoted"
+              ? `"$${variable}"/${quote(target)}`
+              : `"$${variable}/${target}"`;
+          const nodePath =
+            layout === "pnpm12-quoted"
+              ? `export NODE_PATH=${quote(join(dirname(candidateRoot), ".pnpm", "node_modules"))}\n`
               : "";
+          const convertedBranch = pnpm12
+            ? `basedir_win="$basedir_abs"\nif [ "$1" = win ]; then\n  exec node  ${reference("basedir_win")} "$@"\nfi\n`
+            : "";
+          const entry = reference(basedir);
           await writeLauncher(
             launcher,
-            `#!/bin/sh\n${basedir}=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P)\n${convertedBranch}if [ -x "$${basedir}/node" ]; then\n  exec "$${basedir}/node" "$${basedir}/${target}" "$@"\nelse\n  exec node "$${basedir}/${target}" "$@"\nfi\n# cmd-shim-target=${candidateEntry}\n`,
+            `#!/bin/sh\n${basedir}=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P)\n${nodePath}${convertedBranch}if [ -x "$${basedir}/node" ]; then\n  exec "$${basedir}/node" ${entry} "$@"\nelse\n  exec node  ${entry} "$@"\nfi\n# cmd-shim-target=${candidateEntry}\n`,
           );
           const node = process.execPath.replaceAll("'", "'\\''");
           await writeLauncher(
@@ -183,9 +194,9 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
         await fs.copyFile(externalLauncher, join(liveBinDir, "shared"));
         await fs.rm(stage.binDir, { recursive: true });
         expect(await output(join(liveBinDir, "openclaw"))).toBe(
-          layout.startsWith("bun") ? "candidate" : "bin-runtime\ncandidate",
+          bun ? "candidate" : "bin-runtime\ncandidate",
         );
-        if (layout === "pnpm12") {
+        if (pnpm12) {
           expect(await output(join(liveBinDir, "openclaw"), ["win"])).toBe("candidate");
           expect(
             await output(join(liveCandidateRoot, relative(candidateRoot, internalLauncher))),
@@ -221,4 +232,44 @@ describe.skipIf(process.platform === "win32")("native package stage", () => {
       expect(await fs.readdir(stage.binDir)).toEqual([]);
     });
   });
+
+  it.each([
+    ["openclaw", "refuses"],
+    ["other-cli", "ignores"],
+  ] as const)(
+    "%s: %s a launcher relocation left pointing into the stage",
+    async (name, outcome) => {
+      await withTestDir({ prefix: "native-package-stage-launcher-" }, async (base) => {
+        const project = join(base, "install", "global");
+        const globalRoot = join(project, "v11");
+        const packageRoot = join(globalRoot, "group", "node_modules", "openclaw");
+        await fs.mkdir(packageRoot, { recursive: true });
+        const stage = await prepareStage(
+          { manager: "pnpm", command: "pnpm", globalRoot, packageRoot },
+          join(base, "bin"),
+        );
+        const target = relative(
+          stage.binDir,
+          join(stage.projectRoot, "v11", "group", "openclaw.mjs"),
+        );
+        await writeLauncher(
+          join(stage.binDir, name),
+          `#!/bin/sh\nexec node "$(dirname "$0")/${target}" "$@"\n`,
+        );
+        await fs.mkdir(join(base, "bin"));
+        const snapshot = async () => [await fs.readdir(project), await fs.readdir(packageRoot)];
+        const before = await snapshot();
+        const finalized = finalizeNativePackageStage(stage, "openclaw");
+        if (outcome === "ignores") {
+          await expect(finalized).resolves.toBeTypeOf("function");
+          return;
+        }
+        await expect(finalized).rejects.toThrow(
+          "The staged openclaw launcher still points into the update stage after relocation; the installation was left unchanged. To install the update directly, run `pnpm add -g --allow-build=openclaw openclaw@<version>` as the account that owns this install, then `openclaw gateway install --force` and `openclaw gateway restart`. Run `openclaw triage` to diagnose the launcher.",
+        );
+        expect(await snapshot()).toEqual(before);
+        expect(await fs.readdir(join(base, "bin"))).toEqual([]);
+      });
+    },
+  );
 });

@@ -1,12 +1,20 @@
+import { readAcpSessionMetaForEntryAsync } from "../../acp/runtime/session-meta-readonly.js";
+import { agentHarnessExposesOpenClawTools } from "../../agents/harness/tool-surface.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import {
   resolveEffectiveToolInventory,
   acquireEffectiveToolInventoryRuntimeModelContext,
 } from "../../agents/tools-effective-inventory.js";
+import { resolveSessionToolPreviewSandboxPolicy } from "../../agents/tools-effective-sandbox-policy.js";
+import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
+import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   prepareSkillCommandsForAgents,
   resolveSkillCommandInvocation,
 } from "../../skills/discovery/chat-commands.js";
+import { buildSkillsMessagePaginated } from "../command-status-builders.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   buildCommandsMessage,
@@ -48,61 +56,53 @@ async function resolveSkillCommands(params: HandleCommandsParams, requireFullLis
 }
 
 export const handleHelpCommand: CommandHandler = defineAuthorizedTextCommand(
-  { label: "/help", match: (body) => (body === "/help" ? true : null), silentUnauthorized: true },
+  { label: "/help", match: (body) => (body === "/help" ? true : null) },
   (params) => commandReply(buildHelpMessage(params.cfg)),
 );
 
 export const handleCommandsListCommand: CommandHandler = defineAuthorizedTextCommand(
   {
     label: "/commands",
-    match: (body) => (body === "/commands" ? true : null),
-    silentUnauthorized: true,
+    match: (body) => matchCommandPrefix(body, "/commands"),
   },
-  async (params) => {
-    const skillCommands = await resolveSkillCommands(params);
+  async (params, query) => {
+    const skillCommands = await resolveSkillCommands(params, true);
     const surface = params.ctx.Surface;
     const commandPlugin = surface ? getChannelPlugin(surface) : null;
     const paginated = buildCommandsMessagePaginated(params.cfg, skillCommands, {
       page: 1,
+      query,
       surface,
     });
     const channelData = commandPlugin?.commands?.buildCommandsListChannelData?.({
       currentPage: paginated.currentPage,
       totalPages: paginated.totalPages,
       agentId: params.agentId,
+      cfg: params.cfg,
+      accountId: resolveChannelAccountId(params),
+      isGroup: params.isGroup,
     });
     if (channelData) {
       return commandReply({ text: paginated.text, channelData });
     }
 
-    return commandReply(buildCommandsMessage(params.cfg, skillCommands, { surface }));
+    return commandReply(
+      buildCommandsMessage(params.cfg, skillCommands, {
+        query,
+        surface,
+        ...(paginated.totalPages > 1 ? { forcePaginatedList: false } : {}),
+      }),
+    );
   },
 );
-
-function buildSkillCommandUsage(skillCommands: NonNullable<HandleCommandsParams["skillCommands"]>) {
-  const lines = ["Usage: /skill <name> [input]"];
-  if (skillCommands.length > 0) {
-    const names = skillCommands.slice(0, 8).map((command) => command.skillName || command.name);
-    lines.push("", `Available: ${names.join(", ")}`);
-    lines.push(
-      `More: /commands${skillCommands.length > names.length ? ` (${skillCommands.length - names.length} more)` : ""}`,
-    );
-  } else {
-    lines.push("", "Use /commands to list available skill commands.");
-  }
-  return lines.join("\n");
-}
 
 export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextCommand(
   {
     label: "/skill",
     match: (body) => matchCommandPrefix(body, "/skill"),
-    silentUnauthorized: true,
   },
-  async (params) => {
+  async (params, query) => {
     const normalized = params.command.commandBodyNormalized;
-    // Bare or unknown /skill commands are deterministic help responses; handling
-    // them here avoids falling through into a full agent/model turn.
     const [, rawName] = normalized.match(/^\/skill(?:\s+([^\s]+))?/u) ?? [];
     const skillCommands = await resolveSkillCommands(params, true);
     if (
@@ -111,8 +111,36 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
     ) {
       return null;
     }
+    const commandPlugin = params.ctx.Surface ? getChannelPlugin(params.ctx.Surface) : null;
+    const buildChannelData = commandPlugin?.commands?.buildSkillsListChannelData;
+    if (buildChannelData && skillCommands.length > 0) {
+      const list = buildSkillsMessagePaginated(skillCommands, { query });
+      const channelData = buildChannelData({
+        skills: list.skills,
+        currentPage: list.currentPage,
+        totalPages: list.totalPages,
+        cfg: params.cfg,
+        accountId: resolveChannelAccountId(params),
+        isGroup: params.isGroup,
+      });
+      return commandReply(
+        channelData
+          ? { text: list.text, channelData }
+          : buildSkillsMessagePaginated(skillCommands, { query, buttons: false }).text,
+      );
+    }
     const prefix = rawName ? `Unknown skill: ${rawName}\n\n` : "";
-    return commandReply(`${prefix}${buildSkillCommandUsage(skillCommands)}`);
+    const lines = ["Usage: /skill <name> [input]"];
+    if (skillCommands.length > 0) {
+      const names = skillCommands.slice(0, 8).map((command) => command.skillName || command.name);
+      lines.push("", `Available: ${names.join(", ")}`);
+      lines.push(
+        `More: /commands${skillCommands.length > names.length ? ` (${skillCommands.length - names.length} more)` : ""}`,
+      );
+    } else {
+      lines.push("", "Use /commands to list available skill commands.");
+    }
+    return commandReply(`${prefix}${lines.join("\n")}`);
   },
 );
 
@@ -134,13 +162,13 @@ export const handleToolsCommand: CommandHandler = async (params, allowTextComman
   if (rejectUnauthorizedCommand(params, "/tools")) {
     return { shouldContinue: false };
   }
+  const model = params.model;
+  if (!model) {
+    return commandReply(NO_MODEL_CONFIGURED_MESSAGE);
+  }
 
   try {
-    const effectiveAccountId = resolveChannelAccountId({
-      cfg: params.cfg,
-      ctx: params.ctx,
-      command: params.command,
-    });
+    const effectiveAccountId = resolveChannelAccountId(params);
     const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
     const sessionBound = Boolean(params.sessionKey);
     const threadingContext = buildThreadingToolContext({
@@ -154,14 +182,50 @@ export const handleToolsCommand: CommandHandler = async (params, allowTextComman
       agentDir: sessionBound ? undefined : params.agentDir,
       workspaceDir: params.workspaceDir,
       modelProvider: params.provider,
-      modelId: params.model,
+      modelId: model,
     });
     await using acquired =
       await acquireEffectiveToolInventoryRuntimeModelContext(inventoryModelContext());
     return await acquired.run(async (runtimeModelContext) => {
+      const gateway = getInProcessGatewayRequestContext(
+        readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx),
+      );
+      const agentRuntime = resolveEffectiveAgentRuntime({
+        cfg: params.cfg,
+        provider: params.provider,
+        modelId: model,
+        modelApi: runtimeModelContext.modelApi,
+        modelBaseUrl: runtimeModelContext.runtimeModel?.baseUrl,
+        agentScope: { kind: "prepared", agentId: params.agentId },
+        sessionKey: params.sessionKey,
+        sessionEntry: targetSessionEntry,
+      });
+      const githubPublicationAvailable =
+        sessionBound &&
+        gateway &&
+        !gateway.localEmbedded &&
+        agentHarnessExposesOpenClawTools(agentRuntime) &&
+        !(await readAcpSessionMetaForEntryAsync({
+          cfg: params.cfg,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          entry: targetSessionEntry,
+        }))
+          ? true
+          : undefined;
       const result = await resolveEffectiveToolInventory({
         ...inventoryModelContext(),
         sessionKey: params.sessionKey,
+        githubPublicationAvailable,
+        agentRuntime,
+        sandboxToolPolicy: await resolveSessionToolPreviewSandboxPolicy({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionEntry: targetSessionEntry,
+          context: gateway,
+          agentRuntime,
+        }),
         modelApi: runtimeModelContext.modelApi,
         runtimeModel: runtimeModelContext.runtimeModel,
         messageProvider: params.command.channel,
@@ -188,8 +252,6 @@ export const handleToolsCommand: CommandHandler = async (params, allowTextComman
       return commandReply(buildToolsMessage(result, { verbose }));
     });
   } catch {
-    // Inventory resolves in-process after sender authorization; this path cannot receive
-    // gateway RPC scope errors, so failures here are local discovery failures.
     return commandReply("Couldn't load available tools right now. Try again in a moment.");
   }
 };
@@ -204,15 +266,10 @@ export const handleStatusCommand: CommandHandler = defineAuthorizedTextCommand(
         ? normalized
         : null;
     },
-    silentUnauthorized: true,
   },
   async (params, normalizedStatusCommand) => {
     if (normalizedStatusCommand === "/status plugins") {
-      const reply = await buildStatusPluginsReply({
-        cfg: params.cfg,
-        command: params.command,
-        workspaceDir: params.workspaceDir,
-      });
+      const reply = await buildStatusPluginsReply(params);
       return commandReply(reply);
     }
     if (normalizedStatusCommand.startsWith("/status ")) {

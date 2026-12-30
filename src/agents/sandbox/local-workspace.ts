@@ -1,23 +1,50 @@
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { localWorkspaceProjectionPath } from "../../gateway/worker-environments/local-workspace-checkout.js";
 import {
+  checkpointLocalWorkspace,
+  readSettledLocalWorkspaceProjection,
   resolveLocalWorkspaceOwner,
+  reuseLocalWorkspaceProjection,
+  withLocalWorkspacePreparation,
   withLocalWorkspaceProjection,
 } from "../../gateway/worker-environments/local-workspace-projection.js";
-import { withWorktreeAllocationLease } from "../worktrees/allocation.js";
+import type { PreparedLocalWorkspaceTemplate } from "../../gateway/worker-environments/local-workspace-template.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  waitForWorktreeCapacity,
+  withWorktreeMutationLease,
+  WORKTREE_CREATE_LEASE_WAIT_MS,
+} from "../worktrees/allocation.js";
+import { WorktreeCapacityContentionError } from "../worktrees/capacity.js";
 import {
   markManagedWorktreePreparation,
   setWorktreePreparationTemplate,
   startWorktreePreparationPhase,
 } from "../worktrees/preparation-timing.js";
+import { isLocalSandboxWorkspaceBackend } from "./config.js";
 import { bindSandboxInputStager, getSandboxInputStager } from "./input-staging.js";
 import {
   bindSandboxPersistentExecCapability,
   getSandboxPersistentExecCapability,
 } from "./persistent-exec.types.js";
+import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 import type { SandboxConfig, SandboxContext } from "./types.js";
 
-/** A writable project is an exact managed projection, never a role-policy override. */
+const sandboxLog = createSubsystemLogger("agent/sandbox");
+
+export function assertLocalSandboxWorkspaceBackend(backend: SandboxConfig["backend"]) {
+  if (!isLocalSandboxWorkspaceBackend(backend)) {
+    throw new Error(
+      "Managed guest projects require a local Docker or Podman sandbox; this backend cannot safely reconcile a local managed checkout",
+    );
+  }
+}
+
 export async function prepareLocalSandboxWorkspace(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -27,7 +54,12 @@ export async function prepareLocalSandboxWorkspace(params: {
   signal?: AbortSignal;
   assertCurrent?: () => void;
   assertHost?: () => void;
+  stateOwnerPath?: SandboxStateOwnerPath;
+  checkReuseInBackground?: boolean;
 }) {
+  using phases = observeDiagnosticsTimelinePhases(
+    "attempt.setup.sandbox.workspace_selection.owner",
+  );
   params.assertCurrent?.();
   const owner = await resolveLocalWorkspaceOwner({ ...params, assertCurrent: params.assertHost });
   if (!owner) {
@@ -36,9 +68,11 @@ export async function prepareLocalSandboxWorkspace(params: {
   }
   let disposed = false;
   let retained = 0;
+  const lifetime = new DisposableStack();
+  lifetime.use(owner);
   const releaseOwner = () => {
     if (disposed && retained === 0) {
-      owner[Symbol.dispose]();
+      lifetime.dispose();
     }
   };
   const retainOwner = () => {
@@ -56,7 +90,7 @@ export async function prepareLocalSandboxWorkspace(params: {
   const assertCurrent = () => {
     params.assertCurrent?.();
     if (disposed) {
-      throw new Error("Local sandbox workspace authority changed");
+      throw new Error("The local sandbox workspace was released. Start a new turn to retry.");
     }
     owner.assertCurrent();
   };
@@ -65,57 +99,167 @@ export async function prepareLocalSandboxWorkspace(params: {
     assertCurrent,
     workerAuthority: { ...owner.workerAuthority, assertCurrent },
   };
+  let reuseCheck: Promise<unknown> | undefined;
+  const checkpoint = async (options?: { knownMutation?: true }) => {
+    await reuseCheck;
+    await checkpointLocalWorkspace(owner, options);
+  };
   try {
+    const projectionPath = await localWorkspaceProjectionPath(owner);
+    assertCurrent();
+    lifetime.use(await acquireSandboxRuntimeUse({ workspaceDir: projectionPath }));
     assertCurrent();
     markManagedWorktreePreparation();
-    if (params.sandbox.backend !== "docker" && params.sandbox.backend !== "podman") {
-      throw new Error(
-        "Managed guest projects require a local Docker or Podman sandbox; this backend cannot safely reconcile a local managed checkout",
-      );
-    }
-    const existing = await withLocalWorkspaceProjection(executionOwner, (state) => state.reuse());
-    let workspaceDir: string;
-    if (existing) {
-      setWorktreePreparationTemplate("reused");
-      workspaceDir = existing;
-    } else if (params.cfg.worktreeAcceleration === false) {
-      workspaceDir = await withLocalWorkspaceProjection(executionOwner, (state) => state.prepare());
-    } else {
-      const allocated = startWorktreePreparationPhase("allocate");
-      try {
-        workspaceDir = await withWorktreeAllocationLease(
-          {
+    assertLocalSandboxWorkspaceBackend(params.sandbox.backend);
+    const prepareProjection = () =>
+      withLocalWorkspacePreparation(
+        executionOwner,
+        {
+          sandbox: params.sandbox,
+          acceleration: params.cfg.worktreeAcceleration !== false,
+          signal: params.signal,
+        },
+        async (beginCapture) => {
+          const existing = await reuseLocalWorkspaceProjection(
+            executionOwner,
+            params.signal,
+            beginCapture,
+          );
+          if (existing) {
+            setWorktreePreparationTemplate("reused");
+            return existing;
+          }
+          if (params.cfg.worktreeAcceleration === false) {
+            phases.mark("attempt.setup.sandbox.workspace_selection.prepare.acquire");
+            return await withLocalWorkspaceProjection(
+              executionOwner,
+              async (state) => {
+                beginCapture();
+                phases.mark("attempt.setup.sandbox.workspace_selection.prepare.reconcile");
+                try {
+                  return await state.prepare({});
+                } finally {
+                  phases.mark("attempt.setup.sandbox.workspace_selection.prepare.release");
+                }
+              },
+              { signal: params.signal },
+            );
+          }
+          const custody = {
             env: owner.env ?? process.env,
+            id: owner.worktree.id,
             signal: params.signal,
             commitGuard: assertCurrent,
             workerAuthority: executionOwner.workerAuthority,
-          },
-          (allocation) => {
-            allocated();
-            return withLocalWorkspaceProjection(
-              { ...executionOwner, workerAuthority: allocation.workerAuthority },
-              (state) => state.prepare({ sandbox: params.sandbox, allocation }),
-            );
-          },
-        );
-      } finally {
-        allocated();
-      }
+            waitBudget: { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS },
+          };
+          for (;;) {
+            let template: PreparedLocalWorkspaceTemplate | undefined;
+            let outcome: unknown;
+            try {
+              phases.mark("attempt.setup.sandbox.workspace_selection.prepare.reserve");
+              const inputs = await withLocalWorkspaceProjection(
+                executionOwner,
+                (state) => state.initialTemplateInputs(),
+                { provision: true, signal: params.signal },
+              );
+              if (inputs) {
+                const { prepareLocalWorkspaceProjectionTemplate } =
+                  await import("../../gateway/worker-environments/local-workspace-template.js");
+                template = await prepareLocalWorkspaceProjectionTemplate(
+                  executionOwner,
+                  inputs,
+                  params.sandbox,
+                  custody,
+                );
+              }
+              phases.mark("attempt.setup.sandbox.workspace_selection.allocation");
+              const allocated = startWorktreePreparationPhase("allocate");
+              const prepared = await withWorktreeMutationLease(custody, (allocation) => {
+                allocated();
+                phases.mark("attempt.setup.sandbox.workspace_selection.prepare.acquire");
+                return withLocalWorkspaceProjection(
+                  {
+                    ...executionOwner,
+                    assertCurrent: allocation.commitGuard,
+                    workerAuthority: allocation.workerAuthority,
+                  },
+                  async (state) => {
+                    const currentInputs = await state.initialTemplateInputs();
+                    if (currentInputs && JSON.stringify(currentInputs) !== JSON.stringify(inputs)) {
+                      return undefined;
+                    }
+                    beginCapture();
+                    phases.mark("attempt.setup.sandbox.workspace_selection.prepare.reconcile");
+                    try {
+                      return await state.prepare({ allocation, template });
+                    } finally {
+                      phases.mark("attempt.setup.sandbox.workspace_selection.prepare.release");
+                    }
+                  },
+                  { signal: params.signal },
+                );
+              }).finally(allocated);
+              if (prepared !== undefined) {
+                return prepared;
+              }
+            } catch (error) {
+              outcome = error;
+              if (!(error instanceof WorktreeCapacityContentionError)) {
+                throw error;
+              }
+            } finally {
+              await template?.record.release(outcome);
+            }
+            if (outcome instanceof WorktreeCapacityContentionError) {
+              await waitForWorktreeCapacity(outcome, custody);
+            }
+          }
+        },
+      );
+    phases.mark("attempt.setup.sandbox.workspace_selection.reuse.acquire");
+    const relativeCwd = path.relative(
+      owner.worktree.path,
+      params.workspaceDir ?? owner.worktree.path,
+    );
+    const settledDir = params.checkReuseInBackground
+      ? await readSettledLocalWorkspaceProjection(executionOwner, relativeCwd)
+      : undefined;
+    if (settledDir) {
+      const release = retainOwner();
+      reuseCheck = prepareProjection().finally(release);
+      reuseCheck.catch((error: unknown) => {
+        if (!params.signal?.aborted) {
+          sandboxLog.warn(
+            `The check of a reused sandbox workspace failed after its turn began: ${formatErrorMessage(error)}`,
+          );
+        }
+      });
     }
+    const workspaceDir = settledDir ?? (await prepareProjection());
     assertCurrent();
     return {
       workspaceDir,
-      workspaceCwd: path.join(
-        workspaceDir,
-        path.relative(owner.worktree.path, params.workspaceDir ?? owner.worktree.path),
-      ),
+      workspaceCwd: path.join(workspaceDir, relativeCwd),
       assertCurrent,
+      reuseChecked: async () => (await reuseCheck) !== undefined,
+      protectRuntimeScope: async (scopeKey: string) => {
+        const use = await acquireSandboxRuntimeUse({ scopeKey });
+        try {
+          assertCurrent();
+          lifetime.use(use);
+        } catch (error) {
+          use[Symbol.dispose]();
+          throw error;
+        }
+      },
       retain: () => {
         assertCurrent();
         return retainOwner();
       },
-      provision: async <T>(run: () => Promise<T>, signal?: AbortSignal) =>
-        await withLocalWorkspaceProjection(
+      provision: async <T>(run: () => Promise<T>, signal?: AbortSignal) => {
+        await (reuseCheck && racePromiseWithAbortSignal(reuseCheck, signal));
+        return await withLocalWorkspaceProjection(
           executionOwner,
           async () => {
             assertCurrent();
@@ -124,37 +268,35 @@ export async function prepareLocalSandboxWorkspace(params: {
             return result;
           },
           { provision: true, signal },
-        ),
+        );
+      },
       terminate: async (run: () => Promise<void>) => {
-        // Cancellation can join a checkpoint after the exec's finalization has started.
         const release = retainOwner();
         try {
           await withLocalWorkspaceProjection(owner, run, { provision: true });
-          // TERM handlers may write after an already-running final checkpoint has completed.
-          await withLocalWorkspaceProjection(owner, (state) => state.synchronize("canonical"));
+          await checkpoint();
         } finally {
           release();
         }
       },
-      checkpoint: async () => {
-        // Stop closes execution admission; accepted output still settles under its workspace owner.
-        await withLocalWorkspaceProjection(owner, (state) => state.synchronize("canonical"));
-      },
+      checkpoint,
       [Symbol.dispose]: () => {
         disposed = true;
         releaseOwner();
       },
     };
   } catch (error) {
-    owner[Symbol.dispose]();
+    lifetime.dispose();
     throw error;
   }
 }
 
-/** All harnesses use the same backend/bridge, including native Codex execution. */
 export function bindLocalSandboxWorkspace(
   sandbox: SandboxContext,
-  projection: NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
+  projection: Omit<
+    NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
+    "protectRuntimeScope" | "reuseChecked"
+  >,
 ) {
   const backend = sandbox.backend;
   if (!backend) {
@@ -203,20 +345,17 @@ export function bindLocalSandboxWorkspace(
   const shell = backend.runShellCommand.bind(backend);
   backend.runShellCommand = (params) =>
     projection.provision(async () => {
-      // A preceding background command may still have the runtime paused for checkpointing.
       params.signal?.throwIfAborted();
       projection.assertCurrent();
       return await shell(params);
     }, params.signal);
   const build = backend.buildExecSpec.bind(backend);
   const finalize = backend.finalizeExec?.bind(backend);
-  // Accepted command cleanup keeps its workspace owner after the parent releases its context.
   const finalizations = new Map<unknown, { token: unknown; release: () => void }>();
   backend.buildExecSpec = async (params) => {
     const release = projection.retain();
     let spec: Awaited<ReturnType<typeof build>> | undefined;
     try {
-      // Release preparation custody before the command's background lifetime begins.
       const prepared = await projection.provision(async () => {
         projection.assertCurrent();
         spec = await build(params);
@@ -279,8 +418,6 @@ export function bindLocalSandboxWorkspace(
       }
     }
   };
-  // Decorate the actual instance. Object spreading loses prototype methods,
-  // getters and the bridge's private file-identity capability.
   const writeFile = bridge.writeFile.bind(bridge);
   const mkdirp = bridge.mkdirp.bind(bridge);
   const remove = bridge.remove.bind(bridge);

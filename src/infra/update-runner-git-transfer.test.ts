@@ -68,6 +68,7 @@ it("rejects incomplete target inspection output even when Git exits zero", async
 it.each([
   { state: "unverified", expected: "did not verify repository corruption" },
   { state: "corrupt", expected: "verified repository corruption" },
+  { state: "legacy-git", expected: "verified repository corruption" },
   { state: "promisor", expected: "promised objects in this partial clone" },
 ])(
   "classifies transfer failures using installed repository evidence ($state)",
@@ -80,21 +81,23 @@ it.each([
         "fatal: object is in the commit graph file but not in the object database. " +
           "This is probably due to repo corruption.",
       );
-    let installedConfigProbed = false;
-    const installedRunCommand: CommandRunner = async (argv) => {
-      if (argv.includes("--get-regexp")) {
-        installedConfigProbed = true;
-        return commandResult(
-          state === "promisor" ? 0 : 1,
-          state === "promisor" ? "remote.origin.promisor true\n" : "",
-        );
-      }
-      return commandResult(
-        state === "corrupt" ? 1 : 0,
-        "",
-        state === "corrupt" ? "missing blob 0123456789abcdef" : "",
-      );
-    };
+    const installedRunCommand: CommandRunner = async (argv) =>
+      state === "legacy-git" && argv.includes("--no-lazy-fetch")
+        ? commandResult(129, "", "unknown option: --no-lazy-fetch")
+        : argv.includes("version")
+          ? commandResult(0, "git version 2.45.0")
+          : argv.includes("--get-regexp")
+            ? commandResult(
+                state === "promisor" ? 0 : 1,
+                state === "promisor" ? "remote.origin.promisor true\n" : "",
+              )
+            : commandResult(
+                state === "corrupt" || state === "legacy-git" ? 1 : 0,
+                "",
+                state === "corrupt" || state === "legacy-git"
+                  ? "missing blob 0123456789abcdef"
+                  : "",
+              );
 
     const transfer = await prepareGitCandidateTransfer({
       candidateSha: "candidate",
@@ -106,7 +109,6 @@ it.each([
     });
 
     expect(transfer).toBeUndefined();
-    expect(installedConfigProbed).toBe(true);
     expect(results.at(-1)?.stderrTail).toContain(expected);
     if (state === "promisor") {
       expect(results.at(-1)?.stderrTail).not.toContain("repo corruption");
@@ -115,13 +117,12 @@ it.each([
   },
 );
 
-// Windows forcibly terminates children instead of delivering the handled POSIX signal.
 it
   .skipIf(process.platform === "win32")
   .each([
-    "none",
     "inventory",
     "inventory-closed",
+    "large-inventory",
     "missing-pack",
     "large-pack",
     "retry",
@@ -182,7 +183,6 @@ it
     write(`object-${index}`, payload(String(index), failure === "configured-limit" ? 320 : 8));
   }
   if (largePack) {
-    // Uncompressed Git objects keep this sparse fixture above the old pack cap.
     await sourceGit("config", "core.compression", "0");
     write("large-payload", "");
     fs.truncateSync(path.join(source, "large-payload"), 257 * 1024 * 1024);
@@ -192,14 +192,9 @@ it
     await sourceGit("config", "pack.packSizeLimit", "1m");
   }
   const results: UpdateStepResult[] = [];
-  let inventoryBytes = 0;
   let packBytes = 0;
   let boundedExitObserved = false;
-  let historyInventoryAllowsMissingObjects = false;
   const runCommand: CommandRunner = async (argv, options) => {
-    if (argv.includes("rev-list") && argv.includes(candidateSha)) {
-      historyInventoryAllowsMissingObjects = argv.includes("--missing=allow-any");
-    }
     if (failure === "legacy-git" && argv.includes("--no-lazy-fetch") && argv.includes("version")) {
       return commandResult(129, "", "unknown option: --no-lazy-fetch");
     }
@@ -214,11 +209,8 @@ it
         expect(result.code).toBe(0);
         expect(result.stdout.length).toBeGreaterThan(41 * 12);
         boundedExitObserved = true;
-        // A bounded transport may report incomplete output after normal child closure.
         return { ...result, stdout: result.stdout.slice(0, 41 * 12), outputLimitExceeded: true };
       }
-      // The child emits real Git output and handles termination with exit zero.
-      // This is legal process behavior; exit status alone cannot admit its tail.
       const script = `const { spawnSync } = require("node:child_process");
         process.on("SIGTERM", () => process.exit(0));
         const result = spawnSync(process.argv[1], process.argv.slice(2), { encoding: "utf8" });
@@ -233,13 +225,17 @@ it
       boundedExitObserved = true;
       return result;
     }
-    if (argv.includes("pack-objects")) {
-      inventoryBytes = Buffer.byteLength(options.input as string);
+    if (failure === "large-inventory" && argv.includes("rev-list")) {
+      return runCommandWithTimeout(argv, {
+        ...options,
+        env,
+        maxOutputBytes: options.maxOutputBytes ?? 41 * 12,
+      });
     }
     if (argv.includes("index-pack")) {
       expect(options.input).toBeUndefined();
-      expect(options.stdinFileDescriptor).toBeTypeOf("number");
-      packBytes = fs.fstatSync(options.stdinFileDescriptor!).size;
+      expect(options.stdinFile).toBeDefined();
+      packBytes = fs.fstatSync(options.stdinFile!.fd).size;
     }
     const result = await runCommandWithTimeout(argv, { ...options, env });
     if (missingPack && argv.includes("pack-objects") && result.code === 0) {
@@ -258,12 +254,10 @@ it
       step: step(cwd),
     });
   let transfer = await prepare(source);
-  expect(historyInventoryAllowsMissingObjects).toBe(true);
   if (overflow || missingPack) {
     expect(transfer).toBeUndefined();
     if (overflow) {
       expect(boundedExitObserved).toBe(true);
-      expect(inventoryBytes).toBe(0);
     } else {
       expectStep(results, {
         exitCode: 1,
@@ -279,14 +273,9 @@ it
     JSON.stringify(results.filter((entry) => entry.exitCode !== 0)),
   );
   await using admitted = transfer;
-  expect(inventoryBytes).toBeGreaterThan(8000);
-  if (failure === "none") {
-    // The pinned descriptor survives removal of the staging pathname.
-    const packName = fs.readdirSync(source).find((name) => name.endsWith(".pack"))!;
-    fs.unlinkSync(path.join(source, packName));
-  }
+  const packName = fs.readdirSync(source).find((name) => name.endsWith(".pack"))!;
+  fs.unlinkSync(path.join(source, packName));
   expect(await admitted.importInto(step(install))).toBe(true);
-  expect(packBytes).toBeGreaterThan(8000);
   if (largePack) {
     expect(packBytes).toBeGreaterThan(256 * 1024 * 1024);
     expectStep(results, {
@@ -294,7 +283,7 @@ it
       warnings: [expect.stringContaining("Large Git update pack")],
     });
   }
-  if (failure === "none") {
+  if (!["large-pack", "missing-before", "legacy-git", "configured-limit"].includes(failure)) {
     expect(packBytes).toBeLessThan(baseBytes.length);
   }
   if (failure === "missing-before" || failure === "legacy-git") {

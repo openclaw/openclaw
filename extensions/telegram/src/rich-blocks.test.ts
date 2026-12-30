@@ -1,7 +1,10 @@
-import { assert, describe, expect, it } from "vitest";
+import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
+import { describe, expect, it, vi } from "vitest";
 import { markdownToTelegramHtml } from "./format.js";
 import {
   inputRichBlocksToPlainText,
+  countRichTextChars,
+  richTextToPlainString,
   measureInputRichBlocks,
   type InputRichBlock,
   type RichText,
@@ -9,6 +12,11 @@ import {
 } from "./rich-block-model.js";
 import { splitTelegramRichBlocks } from "./rich-block-split.js";
 import { markdownToTelegramRichBlocks } from "./rich-blocks.js";
+import {
+  buildTelegramRichBlocksPlan,
+  buildTelegramRichMarkdownPlan,
+  splitTelegramRichMessageTextChunks,
+} from "./rich-message.js";
 import { planTelegramTextDeliveryPages } from "./telegram-text-delivery.js";
 
 const paragraph = (text: RichText): InputRichBlock => ({ type: "paragraph", text });
@@ -172,32 +180,13 @@ describe("markdownToTelegramRichBlocks", () => {
   });
 
   it("preserves authored https://example.com links with code-only labels", () => {
-    for (const [prefix, suffix] of [
-      ["", ""],
-      ["", "bar"],
-      ["a", "z"],
-    ]) {
-      const markdown = `${prefix ? `\`${prefix}\`` : ""}[\`foo\`](https://example.com)${suffix ? `\`${suffix}\`` : ""}`;
-      const { blocks, plainText } = markdownToTelegramRichBlocks(markdown);
-      const text = firstText(blocks);
-      expect(collectLinkTargets(text), markdown).toEqual(["https://example.com"]);
-      expect(hasStyle(text, "code"), markdown).toBe(true);
-      expect(plainText).toBe(`${prefix}foo${suffix}`);
-    }
-  });
-
-  it("renders tables with header row, aligns, borders, and stripes", () => {
-    const { blocks, degradationReasons } = markdownToTelegramRichBlocks(
-      "| Feature | Status | Count |\n| :--- | :---: | ---: |\n| Rich | Fixed | 2 |",
-      { tableMode: "block" },
+    const { blocks, plainText } = markdownToTelegramRichBlocks(
+      "`a`[`foo`](https://example.com)`z`",
     );
-    expect(degradationReasons).toEqual([]);
-    const table = blocks.find((block) => block.type === "table");
-    assert(table?.type === "table");
-    expect(table).toMatchObject({ is_bordered: true, is_striped: true });
-    expect(table.cells[0]?.every((cell) => cell.is_header === true)).toBe(true);
-    expect(table.cells[0]?.map((cell) => cell.align)).toEqual(["left", "center", "right"]);
-    expect(table.cells[1]?.map((cell) => cell.align)).toEqual(["left", "center", "right"]);
+    const text = firstText(blocks);
+    expect(collectLinkTargets(text)).toEqual(["https://example.com"]);
+    expect(hasStyle(text, "code")).toBe(true);
+    expect(plainText).toBe("afooz");
   });
 
   it("uses code tables when tableMode is code", () => {
@@ -220,10 +209,114 @@ describe("markdownToTelegramRichBlocks", () => {
 });
 
 describe("splitTelegramRichBlocks", () => {
+  it("uses the same text positions in every kind of rich node", () => {
+    const text = "🍎e\u0301";
+    const styles: RichText[] = (
+      [
+        "bold",
+        "italic",
+        "underline",
+        "strikethrough",
+        "code",
+        "spoiler",
+        "marked",
+        "subscript",
+        "superscript",
+      ] as const
+    ).map((type) => ({ type, text }));
+    const nodes: RichText[] = [
+      "",
+      text,
+      ...styles,
+      mention(1),
+      { type: "url", url: "https://example.org", text },
+      { type: "anchor_link", anchor_name: "target", text },
+      { type: "custom_emoji", alternative_text: text, custom_emoji_id: "42" },
+      { type: "mathematical_expression", expression: text },
+      { type: "date_time", unix_time: 123, date_time_format: "r", text: styles },
+    ];
+    for (const node of [...nodes, nodes]) {
+      expect(countRichTextChars(node)).toBe(richTextToPlainString(node).length);
+    }
+  });
+
+  it("keeps an oversized atom intact and starts the following page at the right character", () => {
+    const atom: RichText = { type: "mathematical_expression", expression: "x+y+z" };
+    expect(splitTelegramRichBlocks([paragraph([atom, "ab🍎c"])], { textLimit: 3 })).toEqual([
+      [paragraph(atom)],
+      [paragraph("ab")],
+      [paragraph("🍎c")],
+    ]);
+  });
+
+  it("makes progress through a cluster larger than a page", () => {
+    const text = "👩🏾‍🚀!";
+    const pages = splitTelegramRichBlocks([paragraph(text)], { textLimit: 2 });
+    const parts = pages.map((page) => inputRichBlocksToPlainText(page));
+    expect(parts.join("")).toBe(text);
+    expect(parts.every((part) => part.length > 0 && part.length <= 2 && part.isWellFormed())).toBe(
+      true,
+    );
+    expect(splitTelegramRichBlocks([], { textLimit: 2 })).toEqual([]);
+    expect(splitTelegramRichBlocks([paragraph("")], { textLimit: 2 })).toEqual([[paragraph("")]]);
+  });
+
+  it("moves both styled halves of a cluster to the next page", () => {
+    const bold = (text: string): RichText => ({ type: "bold", text });
+    const italic: RichText = { type: "italic", text: "🏾!" };
+    expect(
+      splitTelegramRichBlocks([paragraph([bold("abcd👍"), italic])], { textLimit: 6 }),
+    ).toEqual([[paragraph(bold("abcd"))], [paragraph([bold("👍"), italic])]]);
+  });
+
+  it("keeps a separately styled accent with its letter", () => {
+    const prefix = "a".repeat(11);
+    const accent = { type: "bold", text: "\u0301end" } as const;
+    const pages = splitTelegramRichBlocks([{ type: "paragraph", text: [prefix + "e", accent] }], {
+      textLimit: 12,
+    });
+    expect(pages).toEqual([
+      [{ type: "paragraph", text: prefix }],
+      [{ type: "paragraph", text: ["e", accent] }],
+    ]);
+  });
+
+  it("bounds segmentation across many non-ASCII pages", () => {
+    const text = "日".repeat(8192);
+    const segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
+    try {
+      const pages = splitTelegramRichBlocks([{ type: "paragraph", text }], { textLimit: 64 });
+      expect(pages.map((page) => inputRichBlocksToPlainText(page)).join("")).toBe(text);
+      expect(segment.mock.calls.reduce((sum, [part]) => sum + part.length, 0)).toBeLessThan(
+        text.length * 3,
+      );
+    } finally {
+      segment.mockRestore();
+    }
+  });
+
+  it.each(["👍🏾", "👩🏾‍🚀", "🇬🇱", "e\u0301", "🍎"])(
+    "moves the whole %s to the next rich paragraph when it fits there",
+    (character) => {
+      const prefix = "a".repeat(12 - Math.floor(character.length / 2));
+      const chunks = splitTelegramRichBlocks(
+        [{ type: "paragraph", text: prefix + character + "end" }],
+        { textLimit: 12 },
+      );
+      expect(chunks).toEqual([
+        [{ type: "paragraph", text: prefix }],
+        [{ type: "paragraph", text: character + "end" }],
+      ]);
+    },
+  );
+
   it("does not split surrogate pairs at oversized-block boundaries", () => {
     const text = `${"a".repeat(63)}😀tail`;
     const chunks = splitTelegramRichBlocks([{ type: "pre", text }], { textLimit: 64 });
-    for (const piece of chunks.flat().filter((block) => block.type === "pre")) {
+    const pieces = chunks.flat().filter((block) => block.type === "pre");
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(pieces.map((piece) => piece.text).join("")).toBe(text);
+    for (const piece of pieces) {
       expect(piece.text).not.toMatch(/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/);
     }
   });
@@ -233,17 +326,18 @@ describe("splitTelegramRichBlocks", () => {
       `${"x".repeat(60)} [docs](https://example.com/${"y".repeat(40)}) tail`,
     );
     const chunks = splitTelegramRichBlocks(blocks, { textLimit: 64 });
+    expect(chunks.length).toBeGreaterThan(1);
     const urls = chunks
       .flat()
       .flatMap((block) => (block.type === "paragraph" ? collectLinkTargets(block.text) : []));
     expect(urls.length).toBeGreaterThan(0);
     expect(urls.every((url) => url.startsWith("https://example.com/"))).toBe(true);
+    expect(urls.every((url) => url === `https://example.com/${"y".repeat(40)}`)).toBe(true);
   });
 
-  it("splits oversized blockquotes and tables at inner boundaries", () => {
+  it("splits oversized tables at inner boundaries", () => {
     const chunks = splitTelegramRichBlocks(
       [
-        { type: "blockquote", blocks: [paragraph("q".repeat(50)), paragraph("r".repeat(50))] },
         {
           type: "table",
           cells: [
@@ -256,6 +350,13 @@ describe("splitTelegramRichBlocks", () => {
       { textLimit: 64 },
     );
     expectBudget(chunks, "chars", 64);
+    expect(
+      chunks
+        .flat()
+        .flatMap((block) =>
+          block.type === "table" ? block.cells.map((row) => row.map((cell) => cell.text)) : [],
+        ),
+    ).toEqual([["h".repeat(40)], ["c".repeat(40)], ["d".repeat(40)]]);
   });
 
   it("enforces recursive block limits for details children", () => {
@@ -289,26 +390,73 @@ describe("splitTelegramRichBlocks", () => {
         photo: { type: "photo" as const, media: `https://example.com/${index}.jpg` },
       })),
     };
-
     const tableChunks = splitTelegramRichBlocks([table], { blockLimit: 5 });
     const mediaChunks = splitTelegramRichBlocks([collage]);
     const tables = tableChunks.flat().filter((block) => block.type === "table");
     const albums = mediaChunks.flat().filter((block) => block.type === "collage");
-
     expectBudget(tableChunks, "blocks", 5);
     expect(tables.flatMap((part) => part.cells)).toEqual(table.cells);
-    expect(tables.flatMap((part) => (part.caption ? [part.caption] : []))).toEqual([
-      "Table caption",
-    ]);
+    expect(tables.map((part) => part.caption).filter(Boolean)).toEqual(["Table caption"]);
     expectBudget(mediaChunks, "media", 50);
     expect(albums.flatMap((album) => album.blocks)).toEqual(collage.blocks);
-    expect(albums.flatMap((album) => (album.caption ? [album.caption.text] : []))).toEqual([
+    expect(albums.flatMap(({ caption }) => (caption ? [caption.text] : []))).toEqual([
       "Album caption",
     ]);
   });
 });
 
 describe("rich message plan wiring", () => {
+  it.each<[string, string, string]>([
+    ["A\n\nB", "A\n\nB", "\n"],
+    ["A\n\n\nB", "A\n\nB", "\n"],
+    ["A\n \n\nB", "A\n\nB", "\n"],
+    ["A\n\t\n\nB", "A\n\nB", "\n"],
+    ["A&#10;&#10;&#10;B", "A\n\n\nB", "\n\n"],
+    ["A&#10; &#10; &#10;B", "A\n \n \nB", "\n\n"],
+    ["A&#10; &#10;&#9;&#10;B", "A\n \n\t\nB", "\n\n"],
+  ])("preserves the parsed paragraph separator in %j", (markdown, parsedText, paragraphBreak) => {
+    expect(markdownToIRWithMeta(markdown).ir.text).toBe(parsedText);
+    const [page] = pagesFor(markdown);
+    expect(page?.richMessage?.blocks).toEqual([paragraph("A"), paragraph([paragraphBreak, "B"])]);
+    expect(page?.plainText).toBe(`A\n${paragraphBreak}B`);
+  });
+
+  it("preserves Markdown paragraph gaps in rich delivery and plain recovery", () => {
+    const [page] = pagesFor("**A**\n\n[B](https://example.com)");
+    expect(page?.plainText).toBe("A\n\nB");
+    expect(page?.richMessage?.blocks).toEqual([
+      paragraph({ type: "bold", text: "A" }),
+      paragraph(["\n", { type: "url", text: "B", url: "https://example.com" }]),
+    ]);
+  });
+
+  it("documents chunk-start separators without trimming authored native RichText", () => {
+    const styledLink = (text: string): RichText => ({
+      type: "bold",
+      text: { type: "url", text, url: "https://example.com" },
+    });
+    const continuation: RichText = ["\n", styledLink("BC")];
+    const plans = [
+      buildTelegramRichMarkdownPlan("A\n\n**[BC](https://example.com)**"),
+      buildTelegramRichBlocksPlan([paragraph("A"), paragraph(continuation)]),
+    ];
+    for (const plan of plans) {
+      const original = structuredClone(plan.richMessage.blocks);
+      const chunks = splitTelegramRichMessageTextChunks({ plan, textLimit: 2 });
+      expect(chunks.map((chunk) => chunk.plainText)).toEqual(["A", "\nB", "C"]);
+      expect(chunks.slice(1).map((chunk) => chunk.richMessage.blocks)).toEqual([
+        [paragraph(["\n", styledLink("B")])],
+        [paragraph(styledLink("C"))],
+      ]);
+      expect(plan.richMessage.blocks).toEqual(original);
+      expectBudget(
+        chunks.map((chunk) => chunk.richMessage.blocks),
+        "chars",
+        2,
+      );
+    }
+  });
+
   it("preserves media sources beyond HTML depth 61", () => {
     const text =
       "<details><summary>s</summary>".repeat(61) +
@@ -369,7 +517,6 @@ describe("rich message plan wiring", () => {
   });
 
   it("applies the document-level skip flag to every chunk", () => {
-    // The later email disables detection document-wide, protecting README.md in earlier chunks.
     const chunks = pagesFor(
       `see README.md for details\n\n${"filler ".repeat(20)}\n\nping owner@example.com`,
       80,

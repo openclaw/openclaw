@@ -2,9 +2,14 @@ import {
   asFiniteNumber,
   asSafeIntegerInRange,
   expectDefined,
+  filterStringEntries,
   isRecord as isObject,
   parseStrictInteger,
 } from "@openclaw/normalization-core";
+import {
+  formatDurationCompact,
+  formatDurationPrecise,
+} from "../../infra/format-time/format-duration.ts";
 import { formatTokenCount } from "../../utils/token-format.js";
 export type UsageBarTemplate = Record<string, unknown>;
 export type UsageContract = Record<string, unknown>;
@@ -47,11 +52,7 @@ function dur(raw: number): string {
 }
 
 function meter(value: unknown, width: number, scale: unknown): string {
-  const glyphs = Array.isArray(scale)
-    ? scale.filter((glyph): glyph is string => typeof glyph === "string")
-    : typeof scale === "string"
-      ? Array.from(scale)
-      : [];
+  const glyphs = typeof scale === "string" ? Array.from(scale) : filterStringEntries(scale);
   if (glyphs.length < 2 || width < 1) {
     return "";
   }
@@ -89,6 +90,9 @@ function numeric(format: (value: number) => unknown, preserveInvalid = false): U
 const VERBS: Record<string, UsageVerb> = {
   num: numeric(num),
   dur: numeric(dur),
+  durms: numeric((ms) =>
+    ms < 60_000 ? formatDurationPrecise(ms, { decimals: 1 }) : formatDurationCompact(ms),
+  ),
   pct: numeric((n) => `${Math.round(n)}%`),
   inv: numeric((n) => 100 - Math.max(0, Math.min(100, n)), true),
   fixed(value, args) {

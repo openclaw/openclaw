@@ -1,10 +1,10 @@
 import { statSync } from "node:fs";
-import nodePath from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import {
   isConfiguredAgentDatabaseTarget,
   resolveConfiguredAgentDatabaseCandidatePaths,
+  resolveConfiguredSessionStoreTargets,
 } from "../config/sessions/targets.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasNodeErrorCode } from "../infra/path-guards.js";
@@ -59,7 +59,7 @@ export function selectAgentDatabaseInspectionTargets(
       }
       if (options.requireStartupMigrationReadiness && !skipped.has(row.path)) {
         createSubsystemLogger("state/agent-admission").warn(
-          `Skipped ${nodePath.basename(row.path)}: database is not a configured target; run openclaw doctor to inspect retained data.`,
+          `Skipped ${row.path}${row.agentId ? ` (agent ${row.agentId})` : ""}: database is not a configured target; run openclaw doctor to inspect retained data.`,
         );
         skipped.add(row.path);
       }
@@ -83,7 +83,6 @@ export function inspectDatabaseCandidatePresence(
   }
 }
 
-/** An inspected custom path supplies recovery ownership, never migration admission. */
 export function recordAgentDatabaseRecoveryInspection(
   prepared: PreparedAgentDatabaseMigrationDiscovery | undefined,
   pathname: string,
@@ -112,7 +111,6 @@ export function recordAgentDatabaseRecoveryInspection(
   }
 }
 
-/** Select read-only inspection targets from the captured shared-state ownership facts. */
 export function collectAgentDatabasePreflightTargets(options: {
   env: NodeJS.ProcessEnv;
   registeredDatabases: readonly AgentTarget[];
@@ -122,6 +120,7 @@ export function collectAgentDatabasePreflightTargets(options: {
     | readonly AgentTarget[]
     | ((registered: readonly AgentTarget[]) => readonly AgentTarget[]);
   configuredAgentDatabaseCandidatePaths?: readonly string[];
+  nativeAgentDatabaseOwners?: ReadonlyMap<string, string | undefined>;
   inspectHeldAgentDatabaseTargets?: readonly AgentTarget[];
   requireStartupMigrationReadiness?: boolean;
   agentAdmissionConfig?: OpenClawDatabasePreflightOptions["agentAdmissionConfig"];
@@ -133,15 +132,13 @@ export function collectAgentDatabasePreflightTargets(options: {
   let configuredTargets: readonly AgentTarget[] = [];
   const retainedAgentIds = new Set(
     retainedDeletions
-      .filter((deletion) => deletion.cleanupCompleted || deletion.manualClawRemoval)
+      .filter((deletion) => deletion.cleanupCompleted || deletion.manualTemplateRemoval)
       .map((deletion) => deletion.agentId),
   );
   const retainedPaths = new Set<string>();
   const failures: Array<{ path: string; reason: string }> = [];
   let preparedDiscovery: PreparedAgentDatabaseMigrationDiscovery | undefined;
   if (options.configuredAgentDatabaseTargets !== undefined) {
-    // Doctor must resolve configured paths from these read-only facts: the
-    // runtime registry reader rejects the very legacy schema Doctor repairs.
     configuredTargets =
       typeof options.configuredAgentDatabaseTargets === "function"
         ? options.configuredAgentDatabaseTargets(registeredDatabases)
@@ -166,14 +163,21 @@ export function collectAgentDatabasePreflightTargets(options: {
     }
     failures.push(...discovery.failures);
   }
-  // An occupied custom-store candidate can have a newer, unreadable owner.
-  // Check its version without promoting it into an owned migration target.
-  const candidates: Array<{ agentId?: string; path: string; holdForDeletionRecovery?: true }> = [
-    // Migration deduplication must not discard configured ownership claims.
+  const candidates: Array<{
+    agentId?: string;
+    path: string;
+    holdForDeletionRecovery?: true;
+    held?: true;
+  }> = [
     ...configuredTargets,
     ...agentTargets,
-    // Migration discovery intentionally declines ownership of foreign registry
-    // paths. Preflight remains read-only, so preserve their downgrade guard.
+    ...(purpose === "runtime"
+      ? ((deletionJournal.status === "present"
+          ? deletionJournal.held
+          : deletionJournal.status === "unavailable"
+            ? deletionJournal.known?.held
+            : undefined) ?? [])
+      : []),
     ...(options.configuredAgentDatabaseTargets !== undefined
       ? registeredDatabases.filter((database) =>
           isPersistentOpenClawAgentDatabasePath(database.path, options.env),
@@ -182,7 +186,10 @@ export function collectAgentDatabasePreflightTargets(options: {
     ...(options.configuredAgentDatabaseCandidatePaths ?? []).map((candidatePath) => ({
       agentId:
         options.requireStartupMigrationReadiness || options.agentAdmissionConfig
-          ? resolveUnsuffixedSqliteTargetFromSessionStorePath(candidatePath).agentId
+          ? ((purpose === "runtime"
+              ? options.nativeAgentDatabaseOwners?.get(candidatePath)
+              : undefined) ??
+            resolveUnsuffixedSqliteTargetFromSessionStorePath(candidatePath).agentId)
           : undefined,
       path: candidatePath,
     })),
@@ -195,16 +202,34 @@ export function collectAgentDatabasePreflightTargets(options: {
     configuredAgentDatabaseTargets: configuredTargets,
     registeredAgentDatabases: registeredDatabases,
   });
+  if (purpose === "runtime" && options.agentAdmissionConfig) {
+    for (const target of resolveConfiguredSessionStoreTargets(
+      options.agentAdmissionConfig,
+      options.env,
+    )) {
+      const pathname = resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path;
+      if (classifyDeletion(pathname, target.agentId) === "held") {
+        candidates.push({ agentId: target.agentId, path: pathname, held: true });
+      }
+    }
+  }
   return {
     configuredTargets,
     candidates:
       purpose === "runtime"
-        ? candidates.filter((row) => typeof classifyDeletion(row.path, row.agentId) !== "object")
+        ? candidates.flatMap((row) => {
+            const disposition = classifyDeletion(row.path, row.agentId);
+            return disposition === "held"
+              ? [{ ...row, held: true as const }]
+              : typeof disposition === "object"
+                ? []
+                : [row];
+          })
         : deletionJournal.status === "unavailable"
           ? preparedDiscovery && options.onAgentDatabaseDiscovery
             ? (options.configuredAgentDatabaseCandidatePaths ?? [])
                 .filter((pathname) => !retained.some((candidate) => samePath(candidate, pathname)))
-                .map((pathname) => ({
+                .map((pathname): (typeof candidates)[number] => ({
                   agentId: undefined,
                   path: pathname,
                   holdForDeletionRecovery: true as const,
@@ -215,8 +240,6 @@ export function collectAgentDatabasePreflightTargets(options: {
                 deletionJournal.status === "present" &&
                 deletionJournal.held.some((target) => samePath(target.path, row.path))
               ) {
-                // Quarantine's retained tombstone must not hide a required hold
-                // from Doctor's final read-only verification.
                 return (
                   options.inspectHeldAgentDatabaseTargets?.some(
                     (target) => target.agentId === row.agentId && samePath(target.path, row.path),
@@ -225,10 +248,13 @@ export function collectAgentDatabasePreflightTargets(options: {
               }
               return row.agentId === undefined || !retainedAgentIds.has(row.agentId);
             }),
-    isRetainedPath: (pathname: string) =>
-      purpose === "runtime"
-        ? typeof classifyDeletion(pathname) === "object"
-        : retained.some((candidate) => samePath(candidate, pathname)),
+    isRetainedPath: (pathname: string) => {
+      if (purpose === "runtime") {
+        const disposition = classifyDeletion(pathname);
+        return disposition === "held" || typeof disposition === "object";
+      }
+      return retained.some((candidate) => samePath(candidate, pathname));
+    },
     failures,
     preparedDiscovery,
   };

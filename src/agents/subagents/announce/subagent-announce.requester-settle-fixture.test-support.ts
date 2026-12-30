@@ -1,4 +1,6 @@
+import path from "node:path";
 import { afterEach, beforeEach, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -22,6 +24,9 @@ import {
 } from "./subagent-announce.requester-settle-wake.test-support.js";
 import { getRuntimeConfig } from "./subagent-announce.runtime.js";
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+let storePath: string;
+
 export let sessionStore: Record<
   string,
   { sessionId?: string; lifecycleRevision?: string; lastChannel?: string; lastTo?: string }
@@ -42,7 +47,13 @@ const { registryRuntimeMock, findTranscriptEventMock, readDescendantFacts } = vi
   >(async () => undefined),
   registryRuntimeMock: {
     getLatestLiveSubagentRunByChildSessionKey: vi.fn<FindRun>(() => undefined),
-    listSubagentRunsForRequester: vi.fn((_requesterSessionKey: string): SubagentRunRecord[] => []),
+    listSubagentRunsForRequester: vi.fn(
+      (
+        _requesterSessionKey: string,
+        _options?: unknown,
+        _runIds?: readonly string[],
+      ): SubagentRunRecord[] => [],
+    ),
   },
 }));
 
@@ -70,7 +81,7 @@ vi.mock("./subagent-announce.runtime.js", async (importOriginal) => ({
   readSubagentSessionEntry: vi.fn(
     (_storePath: string, sessionKey: string) => sessionStore[sessionKey],
   ),
-  resolveSessionStorePathCore: vi.fn(() => "/tmp/sessions.json"),
+  resolveSessionStorePathCore: vi.fn(() => storePath),
 }));
 
 // mock-isolation: Requester settlement uses the fixture session map and delivery receipt, without transport or session-store access.
@@ -115,6 +126,7 @@ export function wakeParams(
 }
 
 beforeEach(() => {
+  storePath = path.join(tempDirs.make("openclaw-requester-settle-"), "sessions.json");
   vi.spyOn(deliveryRuntime, "captureRequesterSessionEntryCurrent").mockImplementation(
     async (sessionKey) => ({
       readCurrent: () => {
@@ -143,7 +155,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const mailbox of sessionControllerMailboxes()) {
-    clearSessionControllerMailbox(mailbox, () => {});
+    clearSessionControllerMailbox(mailbox, () => {}, "reset");
   }
   vi.mocked(announceOutput.readChildCompletionFindings).mockRestore();
   vi.mocked(deliveryRuntime.captureRequesterSessionEntryCurrent).mockRestore();

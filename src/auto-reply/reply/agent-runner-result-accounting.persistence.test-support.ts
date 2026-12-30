@@ -10,6 +10,7 @@ import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
@@ -19,13 +20,15 @@ import type {
   AgentTurnExecutionResult,
 } from "./agent-runner-execution.types.js";
 import { accountAgentTurn, accountFollowupTurn } from "./agent-runner-result-accounting.js";
-import { completeReplyAgentRun } from "./agent-runner-result-complete.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
-import { createReplyParams } from "./agent-runner-steer-adoption.test-support.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
-import { createMockFollowupRun, createMockTypingController } from "./test-helpers.js";
+import {
+  createMockFollowupRun,
+  createMockTypingController,
+  createReplyParams,
+} from "./test-helpers.js";
 import { createTypingSignaler } from "./typing-mode.js";
 
 const diagnostic = {
@@ -66,6 +69,7 @@ export function createTestFinalizationContext(
 ): FinalizeReplyAgentRunInput {
   const { config: cfg, model, provider, sessionKey } = followupRun.run;
   const reply = createReplyParams(followupRun, {
+    sessionKey,
     transcriptCommandBody: undefined,
     queueKey: sessionKey ?? "test",
     resolvedQueue: { mode: "followup" },
@@ -77,7 +81,7 @@ export function createTestFinalizationContext(
     activeSessionStore: {},
     blockReplyPipeline: null,
     cfg,
-    isHeartbeat: false,
+
     pendingToolTasks: new Set(),
     preflightCompactionApplied: false,
     replyMediaContext: { normalizePayload: async (payload) => payload },
@@ -106,7 +110,6 @@ export function createTestFinalizationContext(
     typingSignals: createTypingSignaler({
       typing: reply.typing,
       mode: "never",
-      isHeartbeat: false,
     }),
   };
 }
@@ -175,6 +178,7 @@ export async function createAgentAccountingPersistenceFixture({
   });
   const sessionStore = { [sessionKey]: entry };
   const replyOperation = createReplyOperation({
+    target: captureSessionTarget({ storeScope: storePath, sessionKey, incarnation: sessionId }),
     sessionId: entry.sessionId,
     sessionKey,
     resetTriggered: false,
@@ -276,14 +280,17 @@ export async function createAgentAccountingPersistenceFixture({
       ...meta,
     };
   };
+  const read = () => loadSessionEntry({ storePath, sessionKey, readConsistency: "latest" });
+  const replace = (next: InternalSessionEntry) =>
+    replaceSessionEntry({ storePath, sessionKey }, next);
   return {
     sessionId,
     context,
     turn,
     withCompletion,
     setMeta,
-    deliverQueued: async () => {
-      return withAccountingProvider(async () => {
+    deliverQueued: async () =>
+      withAccountingProvider(async () => {
         const delivered: ReplyPayload[] = [];
         const decision = await withCompletion(async (completion) => {
           const accounting = await accountQueued(context.execution, completion);
@@ -311,8 +318,7 @@ export async function createAgentAccountingPersistenceFixture({
           runFollowup: async () => {},
         });
         return delivered;
-      });
-    },
+      }),
     recordCompaction,
     accountAborted: (reason: "user" | "restart") => {
       const compaction =
@@ -324,29 +330,19 @@ export async function createAgentAccountingPersistenceFixture({
       }
       return accountQueued({ kind: "aborted", reason, compaction });
     },
-    read: () => loadSessionEntry({ storePath, sessionKey, readConsistency: "latest" }),
-    replace: (next: InternalSessionEntry) => replaceSessionEntry({ storePath, sessionKey }, next),
+    read,
+    replace,
+    patch: async (patch: Partial<InternalSessionEntry>) => {
+      const next = { ...read()!, ...patch };
+      await replace(next);
+      return next;
+    },
     account: async (lane: "ordinary" | "followup", meta: Partial<EmbeddedAgentMeta>) => {
       setMeta({ contextTokens: 1_000, contextBudgetStatus: diagnostic, ...meta });
       if (lane === "ordinary") {
         await withCompletion(async (completion) => {
-          const current = { ...context, completion };
-          const accounting = await accountAgentTurn(current);
-          await completeReplyAgentRun({
-            context: current,
-            accounting,
-            prepared: {
-              kind: "continue",
-              activeSessionEntry: accounting.activeSessionEntry,
-              replyCompletion: { expectation: "required", outcome: "delivered" },
-              // The reply was already delivered; exercise completion bookkeeping
-              // without creating another pending delivery intent.
-              completedSourceReplyDelivery: true,
-              reminderNoteAppended: false,
-              guardedReplyPayloads: [],
-              responseUsageLine: undefined,
-            },
-          });
+          await accountAgentTurn({ ...context, completion });
+          await completion?.complete();
         });
       } else {
         turn.preflightCompactionApplied = context.preflightCompactionApplied === true;
@@ -364,12 +360,12 @@ export function observeCompletionCommands(
     afterRead?: () => void | Promise<void>;
   } = {},
 ) {
-  const capture = agentExecution.captureOpenClawAgentDatabaseExecution;
+  const capture = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
   const commands: string[] = [];
   const execution = vi
-    .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecution")
-    .mockImplementation((...args) => {
-      const owner = capture(...args);
+    .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync")
+    .mockImplementation(async (...args) => {
+      const owner = await capture(...args);
       return {
         ...owner,
         get fileIdentity() {
@@ -385,7 +381,6 @@ export function observeCompletionCommands(
                   const result = worker.execute(command, commandOptions);
                   const lostReplyError = options.lostReplyError;
                   if (lostReplyError && command.type !== "session.actor.read") {
-                    // Lose only the response after the real worker has completed its write.
                     return result.then(() => {
                       throw lostReplyError;
                     });

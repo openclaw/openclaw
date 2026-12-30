@@ -27,19 +27,10 @@ export type SessionState = {
   loading: boolean;
   error: string | null;
   startupPending?: boolean;
-  deletedSessions: readonly SessionDeletionFact[];
-  /** Gateway-owned custom group catalog in display order. */
+  deletedSessions: readonly { key: string; agentId?: string; retireBeforeRevision: number }[];
   groups: readonly string[];
-  /** New Session defaults associated with each gateway-owned group. */
   groupSettings: readonly SessionGroupSettings[];
-  /** Gateway-owned sidebar section order; pinned is intentionally absent. */
   sectionOrder: readonly string[];
-};
-
-type SessionDeletionFact = {
-  key: string;
-  agentId?: string;
-  retireBeforeRevision: number;
 };
 
 export type SessionGroupMutationResult = "completed" | "stale";
@@ -51,13 +42,13 @@ export type SessionListOptions = SchemaContract<
     | "source"
     | "activityPulseBoundaries"
     | "activeOnly"
+    | "snoozedOnly"
     | "requireLastInteraction"
     | "sortBy"
     | "includeActivitySummary"
     | "label"
     | "projectId"
     | "workspaceDir"
-    | "group"
     | "pinned"
     | "creatorId"
     | "profileRelation"
@@ -67,7 +58,7 @@ export type SessionListOptions = SchemaContract<
   >
 > & {
   source?: SessionsListParams["source"];
-  /** Physical read size for a managed window that needs every page enriched. */
+  backgroundOnly?: boolean;
   pageSize?: number;
   archivedFilter?: SessionArchivedFilter;
   append?: boolean;
@@ -75,7 +66,6 @@ export type SessionListOptions = SchemaContract<
 
 export type SessionRefreshOptions = SessionListOptions & {
   force?: boolean;
-  // Sidebar startup hydration must not block session creation or drop the open session.
   backgroundHydrate?: boolean;
 };
 
@@ -89,39 +79,34 @@ export type SessionListSnapshot = Pick<
   SessionState,
   "result" | "agentId" | "loading" | "error" | "startupPending"
 > & {
-  /** Outcome of the latest settled managed-list read, including suppressed availability errors. */
   readSucceeded?: boolean;
-  /** Accepted server-window membership before local visibility and generation filters. */
+  retryableError?: boolean;
   pagination?: Pick<SessionsListResult, "totalCount" | "hasMore" | "nextOffset"> & {
+    prefixSampledAt?: number;
     count: number;
   };
 };
 
 export type SessionRowTarget = Readonly<{ key: string; agentId: string }>;
 
-type SessionRowReadOutcome =
-  | { status: "current"; row: GatewaySessionRow | null }
-  | { status: "retired" };
-
 export type SessionRowObservation = {
   readonly row: GatewaySessionRow | null;
   readonly sessionId: string | null;
-  /** False until this owner accepts a row or confirms its absence. */
   readonly hasObserved: boolean;
   isCurrent: () => boolean;
-  captureReconcile: () => (row: GatewaySessionRow | undefined) => SessionRowReadOutcome;
+  captureReconcile: () => (
+    row: GatewaySessionRow | undefined,
+  ) => { status: "current"; row: GatewaySessionRow | null } | { status: "retired" };
   dispose: () => void;
 };
 
 export type SessionRowEventListener = (
   event: GatewayEventFrame,
-  /** Rejected generations can wake recovery but cannot mutate transcript or lifecycle state. */
   result: SessionChangedRowResult & { generationRejected?: true },
 ) => void;
 
 export type SessionRowListener = (
   row: GatewaySessionRow | null,
-  /** This retiring registration still owns delivery of the captured frame. */
   notification?: { eventPending: true },
 ) => void;
 
@@ -136,10 +121,13 @@ export type SessionDeleteTarget = SessionDeleteOptions & {
   key: string;
 };
 
-export type SessionDeleteOutcome = Pick<SessionsDeleteResult, "deleted" | "worktreePreserved">;
+export type SessionDeleteOutcome = Pick<SessionsDeleteResult, "deleted" | "worktreePreserved"> & {
+  queued?: true;
+};
 
 export type SessionDeleteBatchResult = {
   deleted: string[];
+  queued?: string[];
   errors: { target: SessionDeleteTarget; error: unknown }[];
   preservedWorktrees: PreservedSessionWorktree[];
 };
@@ -148,7 +136,7 @@ export type SessionCompactResult = {
   ok?: boolean;
   compacted?: boolean;
   reason?: string;
-  result?: { tokensBefore?: number; tokensAfter?: number };
+  result?: { tokensBefore?: number; tokensAfter?: number; details?: { pending?: boolean } };
 };
 
 export type SessionResetOptions = {

@@ -1,7 +1,3 @@
-/**
- * Runtime contract coverage for deprecated GPT-5 prompt overlays.
- * Keeps provider-owned overlay compatibility aligned with SDK fixture inputs.
- */
 import {
   GPT5_CONTRACT_MODEL_ID,
   GPT5_PREFIXED_CONTRACT_MODEL_ID,
@@ -34,22 +30,10 @@ describe("GPT-5 prompt overlay runtime contract", () => {
     const contribution = resolveGpt5SystemPromptContribution({
       providerId: OPENAI_CONTRACT_PROVIDER_ID,
       modelId: GPT5_CONTRACT_MODEL_ID,
-      trigger: "heartbeat",
+      trigger: "cron",
     });
 
     expect(contribution?.sectionOverrides?.interaction_style).not.toContain(
-      "Heartbeat = useful proactive progress",
-    );
-  });
-
-  it("preserves explicit heartbeat guidance for existing plugin SDK consumers", () => {
-    const contribution = resolveGpt5SystemPromptContribution({
-      providerId: OPENAI_CONTRACT_PROVIDER_ID,
-      modelId: GPT5_CONTRACT_MODEL_ID,
-      includeHeartbeatGuidance: true,
-    });
-
-    expect(contribution?.sectionOverrides?.interaction_style).toContain(
       "Heartbeat = useful proactive progress",
     );
   });

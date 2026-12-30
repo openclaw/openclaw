@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
@@ -22,17 +21,16 @@ import {
   makePluginLoaderTempDir,
   resetPluginLoaderTestStateForTest,
   useNoBundledPlugins,
-  writePlugin,
 } from "../plugins/loader.test-fixtures.js";
+import { cleanupNativeFixture, nativeFixtureEnv } from "../plugins/native-resource.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
-import {
-  getPluginRuntimeGenerationRegistry,
-  withPluginRuntimeGenerationScope,
-} from "../plugins/runtime/generation-scope.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { writeNativePlugin } from "./tts-native-resource.test-support.js";
 import { resolveTtsConfig } from "./tts-settings.js";
 
 type SummaryConnection = {
@@ -162,10 +160,7 @@ function nativeSummaryFixture() {
     dbPath: () => path.join(dir, `source-${connections.length}.sqlite`),
   };
   Object.defineProperty(globalThis, key, { configurable: true, value: state });
-  const plugin = writePlugin({
-    dir,
-    id,
-    body: `const { DatabaseSync } = require("node:sqlite");
+  const body = `const { DatabaseSync } = require("node:sqlite");
 module.exports = { id: ${JSON.stringify(id)}, register(api) {
   const state = globalThis[${JSON.stringify(key)}];
   const dbPath = state.dbPath();
@@ -179,16 +174,12 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     prepareRuntimeAuth() { return state.prepare(connection, read); },
     createStreamFn() { return (model, context, options) => state.stream(model, context, options, connection, read); }
   });
-}};`,
+}};`;
+  const { plugins } = writeNativePlugin(dir, body, {
+    id,
+    providers: [id],
+    configSchema: { type: "object", properties: {}, additionalProperties: false },
   });
-  fs.writeFileSync(
-    path.join(dir, "openclaw.plugin.json"),
-    JSON.stringify({
-      id,
-      providers: [id],
-      configSchema: { type: "object", properties: {}, additionalProperties: false },
-    }),
-  );
   const config: OpenClawConfig = {
     agents: {
       entries: { main: {} },
@@ -213,7 +204,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         },
       },
     },
-    plugins: { allow: [id], load: { paths: [plugin.file] }, slots: { memory: "none" } },
+    plugins,
   };
   const agentDir = path.join(dir, "agent");
   const parent = new AsyncWorkScope();
@@ -232,51 +223,39 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     },
     async run(test: (fixtureState: typeof state) => Promise<void>) {
       try {
-        await withEnvAsync(
-          {
-            OPENCLAW_HOME: dir,
-            OPENCLAW_STATE_DIR: path.join(dir, "state"),
-            OPENCLAW_CONFIG_PATH: path.join(dir, "config.json"),
-          },
-          async () => {
-            useNoBundledPlugins();
-            lease = await preparedRuntime.acquireReadOnlyPreparedModelRuntime(
-              {
-                config,
-                agentId: "main",
-                agentDir,
-                workspaceDir: dir,
-                loadRuntimePlugins: true,
-                skipCredentials: true,
-                runtimePluginSelections: [{ provider: id, modelId: "summary-model" }],
-              },
-              { catalogMode: "static" },
-            );
-            acquire = vi
-              .spyOn(preparedRuntime, "acquireAgentRunPreparedModelRuntime")
-              .mockResolvedValue(lease);
-            try {
-              await test(state);
-            } finally {
-              state.finishSetup.resolve();
-              state.finishSetupTail.resolve();
-              state.finish.resolve();
-              state.finishTail.resolve();
-              state.finishCleanup.resolve();
-              await Promise.all(outcomes);
-              await parent.drain();
-              await lease[Symbol.asyncDispose]();
-              await closePreparedModelRuntimeSnapshots();
-            }
-          },
-        );
-      } finally {
-        for (const connection of connections) {
-          if (connection.database.isOpen) {
-            connection.database.close();
+        await withEnvAsync(nativeFixtureEnv(dir, path.join(dir, "state")), async () => {
+          useNoBundledPlugins();
+          lease = await preparedRuntime.acquireReadOnlyPreparedModelRuntime(
+            {
+              config,
+              agentId: "main",
+              agentDir,
+              workspaceDir: dir,
+              loadRuntimePlugins: true,
+              skipCredentials: true,
+              runtimePluginSelections: [{ provider: id, modelId: "summary-model" }],
+            },
+            { catalogMode: "static" },
+          );
+          acquire = vi
+            .spyOn(preparedRuntime, "acquireAgentRunPreparedModelRuntime")
+            .mockResolvedValue(lease);
+          try {
+            await test(state);
+          } finally {
+            state.finishSetup.resolve();
+            state.finishSetupTail.resolve();
+            state.finish.resolve();
+            state.finishTail.resolve();
+            state.finishCleanup.resolve();
+            await Promise.all(outcomes);
+            await parent.drain();
+            await lease[Symbol.asyncDispose]();
+            await closePreparedModelRuntimeSnapshots();
           }
-        }
-        Reflect.deleteProperty(globalThis, key);
+        });
+      } finally {
+        cleanupNativeFixture(key, connections);
       }
     },
     summarize(timeoutMs = 1000, deps?: Parameters<typeof summarizeText>[1]) {

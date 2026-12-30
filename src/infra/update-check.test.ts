@@ -3,18 +3,19 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import * as processExec from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { useMockHttp } from "../test-utils/mock-http.js";
+import { createCommandResult } from "../test-utils/process-result.js";
+import * as executablePath from "./executable-path.js";
 import {
   fetchNpmPackageTargetStatus,
   type NpmMetadataCommandRunner,
 } from "./update-check-package-target.js";
 import {
   checkUpdateStatus,
-  compareSemverStrings,
-  fetchNpmTagVersion,
   formatGitInstallLabel,
   resolveExtendedStablePackage,
   resolveNpmChannelTag,
@@ -33,18 +34,16 @@ const extendedStable = (
   options: Partial<Parameters<typeof resolveExtendedStablePackage>[0]> = {},
 ) => resolveExtendedStablePackage({ installKind: "package", timeoutMs: 1000, ...options });
 const commandResult = (value: unknown) => ({ stdout: JSON.stringify(value), stderr: "", code: 0 });
-const mockVersions = (versions: Record<string, string>) =>
-  vi.fn<NpmMetadataCommandRunner>(async (argv) => {
-    const version = versions[(argv[2] ?? "").split("@").at(-1) ?? ""];
-    return version
-      ? commandResult({ version, "engines.node": ">=22.19.0" })
-      : { stdout: "", stderr: "npm ERR! 404 Not Found", code: 1 };
-  });
 const legacySchemaVersions = { state: 1, agent: 1 };
 const packageMetadata = (version: string, node = ">=22.19.0") => ({
   version,
   engines: { node },
 });
+const expectedMetadata = (
+  version: string,
+  nodeEngine = ">=22.19.0",
+  schemaVersions = legacySchemaVersions,
+) => ({ version, nodeEngine, schemaVersions });
 function expectPackageError(
   result: Awaited<ReturnType<typeof packageTarget>>,
   error: string | string[],
@@ -75,6 +74,8 @@ it.each([
       (await checkUpdateStatus({ root: null, includeRegistry: true })).registry?.latestVersion,
   },
 ])("allows slow registry metadata for $name", async ({ run }) => {
+  vi.spyOn(processExec, "runCommandWithTimeout").mockRejectedValue(new Error("spawn npm ENOENT"));
+  const requested = Promise.withResolvers<void>();
   vi.useFakeTimers();
   vi.stubGlobal(
     "fetch",
@@ -93,10 +94,12 @@ it.each([
           resolve(Response.json({ version: "2026.8.33" }));
         }, 299_000);
         signal.addEventListener("abort", abort, { once: true });
+        requested.resolve();
       });
     }),
   );
   const result = run();
+  await requested.promise;
   await vi.advanceTimersByTimeAsync(598_000);
   await expect(result).resolves.toBe("2026.8.33");
 });
@@ -105,21 +108,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
-});
-
-it.each([
-  ["2026.6.5", "2026.6.6-beta.1", -1],
-  ["2026.6.6", "2026.6.6-beta.1", 1],
-  ["2026.6.6-beta.2", "2026.6.6-beta.1", 1],
-  ["v2026.6.6", "2026.6.6", 0],
-  ["2026.6.6.beta.2", "2026.6.6-beta.1", 1],
-  ["2026.5.3", "2026.5.3-1", -1],
-  ["2026.5.3-1", "2026.5.3", 1],
-  ["2026.5.3-2", "2026.5.3-1", 1],
-  ["1.0", "1.0.0", null],
-  ["latest", "1.0.0", null],
-] as const)("compares %s against %s as %s", (a, b, expected) => {
-  expect(compareSemverStrings(a, b)).toBe(expected);
 });
 
 it.each([
@@ -153,6 +141,20 @@ it.each([
   },
 );
 
+it("reads the target's unpacked size from both metadata readers", async () => {
+  mockHttp.intercept({
+    url: "https://registry.npmjs.org/openclaw/2026.11.9",
+    reply: { json: { name: "openclaw", version: "2026.11.9", dist: { unpackedSize: 275525970 } } },
+  });
+  const registry = await fetchNpmPackageTargetStatus({ target: "2026.11.9" });
+  const npm = await fetchNpmPackageTargetStatus({
+    target: "2026.11.9",
+    runCommand: async () => commandResult({ version: "2026.11.9", "dist.unpackedSize": 275525970 }),
+  });
+  expect(registry.unpackedSize).toBe(275525970);
+  expect(npm.unpackedSize).toBe(275525970);
+});
+
 it("normalizes npm 12 singleton-array metadata", async () => {
   const schemaVersions = { state: 3, agent: 11 };
   const runCommand = async () =>
@@ -163,11 +165,142 @@ it("normalizes npm 12 singleton-array metadata", async () => {
       },
     ]);
 
-  await expect(packageTarget({ target: "latest", runCommand })).resolves.toEqual({
-    version: "2026.7.1",
-    nodeEngine: ">=22.22.3",
-    schemaVersions,
+  await expect(packageTarget({ target: "latest", runCommand })).resolves.toEqual(
+    expectedMetadata("2026.7.1", ">=22.22.3", schemaVersions),
+  );
+});
+
+it("checks package status through the registry npm is configured to use", async () => {
+  await using mirror = http.createServer((_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        name: "openclaw",
+        "dist-tags": { latest: "2026.6.6" },
+        versions: { "2026.6.6": { name: "openclaw", ...packageMetadata("2026.6.6") } },
+      }),
+    );
   });
+  await new Promise<void>((resolve) => {
+    mirror.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = mirror.address() as AddressInfo;
+  vi.stubEnv("npm_config_registry", `http://127.0.0.1:${port}/`);
+
+  const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true });
+
+  expect(registry).toMatchObject({ latestVersion: "2026.6.6" });
+  expect(registry?.error).toBeUndefined();
+});
+
+it.each([
+  { status: 401, expected: /^npm view failed: E401$/u },
+  { status: 404, expected: /^npm view failed: E404$/u },
+  { status: 503, expected: /^npm view failed: E503$/u },
+  { status: "timeout", expected: /^TimeoutError: request timed out$/u },
+  { status: "unknown host", expected: /^npm view failed: (?:ENOTFOUND|EAI_AGAIN)$/u },
+])("keeps private registry details out of a $status failure", async ({ status, expected }) => {
+  let requests = 0;
+  await using mirror = http.createServer((_req, res) => {
+    requests += 1;
+    if (typeof status === "number") {
+      res.statusCode = status;
+      res.end();
+    }
+  });
+  await new Promise<void>((resolve) => {
+    mirror.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = mirror.address() as AddressInfo;
+  const host = status === "unknown host" ? "registry.invalid" : `127.0.0.1:${port}`;
+  vi.stubEnv("npm_config_registry", `http://mirror-user:mirror-token@${host}/`);
+  const timeoutMs = status === "timeout" ? 3000 : undefined;
+
+  const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true, timeoutMs });
+  const background = await resolveNpmChannelTag({ channel: "stable", timeoutMs });
+  mirror.closeAllConnections();
+
+  for (const result of [registry, background]) {
+    expect(result?.error).toMatch(expected);
+    expect(JSON.stringify(result)).not.toMatch(
+      /mirror-user|mirror-token|registry\.invalid|127\.0/u,
+    );
+  }
+  expect(requests).toBe(status === "unknown host" ? 0 : 2);
+});
+
+it("stops the npm lookup when the caller cancels", async () => {
+  const requested = Promise.withResolvers<void>();
+  await using mirror = http.createServer(() => requested.resolve());
+  await new Promise<void>((resolve) => {
+    mirror.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = mirror.address() as AddressInfo;
+  vi.stubEnv("npm_config_registry", `http://127.0.0.1:${port}/`);
+  const controller = new AbortController();
+
+  const status = checkUpdateStatus({
+    root: null,
+    includeRegistry: true,
+    signal: controller.signal,
+  });
+  await requested.promise;
+  controller.abort(new Error("Gateway stopping"));
+
+  await expect(status).rejects.toThrow("Gateway stopping");
+  mirror.closeAllConnections();
+});
+
+it.each([
+  { name: "the public registry", reply: { stdout: "https://registry.npmjs.org/\n" }, npm: false },
+  { name: "public with capitals", reply: { stdout: "https://Registry.NPMJS.org\n" }, npm: false },
+  { name: "a mirror", reply: { stdout: "https://mirror.test/npm/\n" }, npm: true },
+  { name: "another path", reply: { stdout: "https://registry.npmjs.org/team/\n" }, npm: true },
+  { name: "another port", reply: { stdout: "https://registry.npmjs.org:8443/\n" }, npm: true },
+  { name: "a user name", reply: { stdout: "https://me@registry.npmjs.org/\n" }, npm: true },
+  {
+    name: "a registry with credentials",
+    reply: {
+      code: 1,
+      stderr: "npm error The registry option is protected, and cannot be retrieved in this way",
+    },
+    npm: true,
+  },
+  { name: "an empty answer", reply: { stdout: "\n" }, npm: false },
+  { name: "a failed question", reply: { code: 1, stderr: "npm error broken" }, npm: false },
+  { name: "a timeout", reply: { code: null, termination: "timeout" as const }, npm: false },
+  { name: "npm that cannot start", reply: undefined, npm: false },
+])("asks once and picks the beta lookup for $name", async ({ reply, npm }) => {
+  const commands: string[][] = [];
+  vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(true);
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+    commands.push(argv.slice(argv.findIndex((arg) => arg === "config" || arg === "view")));
+    if (argv.includes("view")) {
+      return createCommandResult({ stdout: JSON.stringify({ version: "2026.6.8" }) });
+    }
+    if (!reply) {
+      throw new Error("spawn npm ENOENT");
+    }
+    return createCommandResult(reply);
+  });
+  const fetch = vi.fn(async () => Response.json({ version: "2026.6.8" }));
+  vi.stubGlobal("fetch", fetch);
+
+  const result = await resolveNpmChannelTag({ channel: "beta", timeoutMs: 1000 });
+
+  expect(result).toMatchObject({ version: "2026.6.8" });
+  expect(commands.filter(([command]) => command === "config")).toHaveLength(1);
+  expect(commands.filter(([command]) => command === "view")).toHaveLength(npm ? 2 : 0);
+  expect(fetch).toHaveBeenCalledTimes(npm ? 0 : 2);
+});
+
+it.skipIf(process.versions.bun)("checks the public registry when npm is missing", async () => {
+  vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(false);
+  registryReply("latest", { json: { version: "2026.6.7" } });
+
+  const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true });
+
+  expect(registry?.latestVersion).toBe("2026.6.7");
 });
 
 it("uses npm global scope, user config auth, and ignores project npmrc for real metadata", async () => {
@@ -223,25 +356,11 @@ it("uses npm global scope, user config auth, and ignores project npmrc for real 
           NPM_CONFIG_USERCONFIG: userConfig,
         },
       }),
-    ).resolves.toEqual({
-      version: "2026.6.6",
-      nodeEngine: ">=22.19.0",
-      schemaVersions: legacySchemaVersions,
-    });
+    ).resolves.toEqual(expectedMetadata("2026.6.6"));
 
     expect(requests.some((request) => request.url.startsWith("/user/openclaw"))).toBe(true);
     expect(requests.some((request) => request.url.startsWith("/project/"))).toBe(false);
     expect(requests.some((request) => request.authorization === "Bearer test-token")).toBe(true);
-  });
-});
-
-it("uses the public registry when no npm command is available", async () => {
-  registryReply("latest", { json: packageMetadata("2026.6.8") });
-
-  await expect(packageTarget({ target: "latest" })).resolves.toEqual({
-    version: "2026.6.8",
-    nodeEngine: ">=22.19.0",
-    schemaVersions: legacySchemaVersions,
   });
 });
 
@@ -274,10 +393,6 @@ it("times out when the public registry response body stalls after headers", asyn
   await vi.advanceTimersByTimeAsync(2000);
 
   expectPackageError(await resultPromise, "TimeoutError: request timed out");
-  expect(fetchMock).toHaveBeenCalledWith(
-    registryUrl("latest"),
-    expect.objectContaining({ signal: expect.any(AbortSignal) }),
-  );
 });
 
 it("cancels public registry HTTP failure bodies", async () => {
@@ -301,18 +416,6 @@ it("returns error on oversized public registry response exceeding 16 MiB", async
 
   const result = await fetchNpmPackageTargetStatus({ target: "latest", timeoutMs: 5000 });
   expectPackageError(result, ["JSON response exceeds", "16777216"]);
-});
-
-it("falls back to latest when beta is older", async () => {
-  const runCommand = mockVersions({ beta: "1.0.0-beta.1", latest: "1.0.1-1" });
-
-  const resolved = await resolveNpmChannelTag({ channel: "beta", timeoutMs: 1000, runCommand });
-
-  expect(resolved).toMatchObject({
-    tag: "latest",
-    version: "1.0.1-1",
-    metadata: { nodeEngine: ">=22.19.0" },
-  });
 });
 
 it("resolves beta and stable within one registry response delay", async () => {
@@ -342,33 +445,31 @@ it("resolves beta and stable within one registry response delay", async () => {
   }
 });
 
-it("fetches registry tag versions and reports missing tags", async () => {
-  const runCommand = mockVersions({ latest: "1.0.4" });
-  await expect(
-    fetchNpmTagVersion({ tag: "latest", timeoutMs: 1000, runCommand }),
-  ).resolves.toMatchObject({
-    tag: "latest",
-    version: "1.0.4",
-    metadata: { nodeEngine: ">=22.19.0" },
-  });
-  await expect(
-    fetchNpmTagVersion({ tag: "missing", timeoutMs: 1000, runCommand }),
-  ).resolves.toMatchObject({
-    tag: "missing",
-    version: null,
-    error: "npm view failed: npm ERR! 404 Not Found",
-  });
-});
-
-it("adds context to malformed npm view JSON errors", async () => {
-  const runCommand = vi.fn(async () => ({ stdout: "not valid json {", stderr: "", code: 0 }));
-
-  const result = await packageTarget({
-    target: "openclaw",
-    runCommand,
-  });
-
-  expectPackageError(result, ["npm view returned invalid JSON", "SyntaxError"]);
+it.each([
+  [
+    "malformed JSON",
+    { stdout: "not valid json {", stderr: "", code: 0 },
+    ["npm view returned invalid JSON", "SyntaxError"],
+  ],
+  [
+    "missing package",
+    { stdout: "", stderr: "npm ERR! 404 Not Found", code: 1 },
+    "npm view failed: npm ERR! 404 Not Found",
+  ],
+  [
+    "a registry address with credentials",
+    {
+      stdout: "",
+      stderr: "npm error 401 Unauthorized - GET https://mirror-user:***@mirror.test/openclaw",
+      code: 1,
+    },
+    "npm view failed: npm error 401 Unauthorized - GET https://mirror.test/openclaw",
+  ],
+] as const)("reports npm view errors for %s", async (_name, reply, error) => {
+  expectPackageError(
+    await packageTarget({ target: "openclaw", runCommand: async () => reply }),
+    typeof error === "string" ? error : [...error],
+  );
 });
 it("does not query the selector after the channel request was aborted", async () => {
   const controller = new AbortController();
@@ -389,7 +490,7 @@ it("does not query the exact package after cancellation during selector lookup",
 
   await expect(
     registryStatus({
-      registryChannel: "extended-stable",
+      resolveRegistryChannel: () => "extended-stable",
       signal: controller.signal,
       timeoutMs: undefined,
     }),
@@ -417,7 +518,23 @@ it.each([
     status: "resolved",
     selector: "extended-stable",
     version,
+    nodeEngine: null,
+    ...(name === "openclaw" ? { schemaVersions: legacySchemaVersions } : {}),
     packageSpec: `${name}@${version}`,
+  });
+});
+
+it("keeps the Node requirement and database limits of the exact extended-stable release", async () => {
+  registryReply("extended-stable", { json: { version: "2026.6.33" } });
+  const schemaVersions = { state: 40, agent: 42 };
+  registryReply("2026.6.33", {
+    json: { ...packageMetadata("2026.6.33", ">=999"), openclaw: { schemaVersions } },
+  });
+  await expect(
+    resolveNpmChannelTag({ channel: "extended-stable", timeoutMs: 1000 }),
+  ).resolves.toMatchObject({
+    version: "2026.6.33",
+    metadata: { nodeEngine: ">=999", schemaVersions },
   });
 });
 
@@ -444,6 +561,20 @@ it("returns exact_package_mismatch when exact readback differs", async () => {
     "https://registry.npmjs.org/openclaw/latest",
   );
 });
+
+it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ"])(
+  "rejects archive-shaped extended-stable version %s before exact lookup",
+  async (version) => {
+    registryReply("extended-stable", { json: { version } });
+    await expect(extendedStable()).resolves.toEqual({
+      status: "failed",
+      reason: "selector_query_failed",
+    });
+    expect(mockHttp.requests().map((request) => request.fullUrl)).toEqual([
+      registryUrl("extended-stable"),
+    ]);
+  },
+);
 
 it("rejects Git installs before making a registry request", async () => {
   await expect(extendedStable({ installKind: "git" })).resolves.toEqual({
@@ -472,13 +603,9 @@ it("formats branch, detached tag, and non-git installs", () => {
       },
     });
   expect(label({})).toBe("main · @ 12345678");
-  expect(
-    label({
-      sha: "abcdef1234567890",
-      tag: "v1.2.3",
-      branch: "HEAD",
-    }),
-  ).toBe("detached · tag v1.2.3 · @ abcdef12");
+  expect(label({ sha: "abcdef1234567890", tag: "v1.2.3", branch: "HEAD" })).toBe(
+    "detached · tag v1.2.3 · @ abcdef12",
+  );
 
   expect(
     formatGitInstallLabel({
@@ -492,6 +619,7 @@ it("formats branch, detached tag, and non-git installs", () => {
 it.each(["beta", "latest"])(
   "uses the available beta-channel target when %s fails",
   async (failedTag) => {
+    vi.spyOn(processExec, "runCommandWithTimeout").mockRejectedValue(new Error("spawn npm ENOENT"));
     const selectedTag = failedTag === "beta" ? "latest" : "beta";
     for (const tag of ["beta", "latest"]) {
       registryReply(
@@ -502,7 +630,7 @@ it.each(["beta", "latest"])(
       );
     }
 
-    const status = await registryStatus({ registryChannel: "beta" });
+    const status = await registryStatus({ resolveRegistryChannel: () => "beta" });
 
     expect(status.registry).toEqual({ latestVersion: "2026.6.6", tag: selectedTag });
   },
@@ -521,7 +649,7 @@ it("reports unsupported_git_channel for Git status without querying npm", async 
     expect(initialized, initialized.stderr).toMatchObject({ code: 0, termination: "exit" });
     const status = await registryStatus({
       root,
-      registryChannel: "extended-stable",
+      resolveRegistryChannel: () => "extended-stable",
       fetchGit: false,
     });
 

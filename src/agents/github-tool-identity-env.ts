@@ -4,8 +4,6 @@ import type { GitHubToolIdentityConfig } from "../config/types.tools.js";
 import { CLEARED_GITHUB_CREDENTIALS } from "./github-host-runtime.js";
 import { GITHUB_PUBLIC_HOST } from "./github-host.js";
 
-export const AGENT_GIT_CONFIG_PARAMETERS = "'maintenance.auto=false' 'gc.auto=0'";
-
 export function managedGitHubIdentityEnvironment(params: {
   profileDir: string;
   host?: string;
@@ -37,7 +35,6 @@ export function managedGitHubIdentityEnvironment(params: {
   };
 }
 
-/** Signing keys and preview credentials never enter agent child processes. */
 export function githubCredentialEnvironmentExclusions(
   params: {
     config: OpenClawConfig;
@@ -49,8 +46,6 @@ export function githubCredentialEnvironmentExclusions(
   const values = [
     source.gateway?.controlUi?.github?.token ?? params.config.gateway?.controlUi?.github?.token,
   ];
-  // Every signing key belongs to the Gateway, even when this agent uses OAuth
-  // or native credentials instead of the system or another agent's App.
   for (const identity of [
     source.tools?.github,
     ...Object.values(source.agents?.entries ?? {}).map((agent) => agent.tools?.github),

@@ -5,7 +5,7 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { ClientCredentialReceipt } from "./client-credential-receipt.js";
 import type { ClientCredentialDatabase } from "./client-credential-schema.js";
 import { validateStoredDeviceIdentity } from "./device-identity-material.js";
-import { stripExecApprovalsRawSocketCredentials } from "./exec-approvals-config.js";
+import { stripExecApprovalsRawSocketCredentials } from "./exec-approvals-core.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 
@@ -29,7 +29,6 @@ export type LegacyDatabase = Pick<
   exec_approvals_config: ApprovalRow;
 };
 
-/** Canonical predecessors consume legacy inputs even when the retained JSON changes. */
 export function resolveClientCredentialLegacyImportClaims(
   source: EngineConnection,
   options: {
@@ -46,7 +45,6 @@ export function resolveClientCredentialLegacyImportClaims(
       row.identity_key === "shareExtension"
     ) {
       claims[`identity:${row.identity_key}`] = { sha256: null };
-      // Only an existing token table makes absence authoritative for native bootstraps.
       if (options.authTablePresent) {
         claims[`auth:${row.identity_key}`] = { sha256: null };
       }
@@ -68,7 +66,7 @@ export function resolveClientCredentialLegacyImportClaims(
 
 export function sourceRows(database: EngineConnection, nativeBootstrap: boolean) {
   const db = getNodeSqliteKysely<LegacyDatabase>(database);
-  return sortClientCredentialRows({
+  const rows = {
     identities:
       nativeBootstrap && !tableExists(database, "device_identities")
         ? []
@@ -88,7 +86,19 @@ export function sourceRows(database: EngineConnection, nativeBootstrap: boolean)
       nativeBootstrap && !tableExists(database, "exec_approvals_config")
         ? []
         : executeSqliteQuerySync(database, db.selectFrom("exec_approvals_config").selectAll()).rows,
-  });
+  };
+  const compare = (left: string, right: string) =>
+    Buffer.compare(Buffer.from(left), Buffer.from(right));
+  rows.identities.sort((a, b) => compare(a.identity_key, b.identity_key));
+  rows.tokens.sort((a, b) => compare(a.device_id, b.device_id) || compare(a.role, b.role));
+  rows.origins.sort(
+    (a, b) =>
+      compare(a.gateway_scope, b.gateway_scope) ||
+      compare(a.device_id, b.device_id) ||
+      compare(a.role, b.role),
+  );
+  rows.approvals.sort((a, b) => compare(a.config_key, b.config_key));
+  return rows;
 }
 
 export function validateSource(
@@ -132,29 +142,6 @@ export function validateSource(
   }
 }
 
-/** SQLite BINARY and PostgreSQL locale ordering must produce the same exact snapshot. */
-function sortClientCredentialRows<
-  T extends {
-    identities: LegacyDatabase["device_identities"][];
-    tokens: LegacyDatabase["device_auth_tokens"][];
-    origins: LegacyDatabase["gateway_origin_device_tokens"][];
-    approvals: ApprovalRow[];
-  },
->(rows: T): T {
-  const compare = (left: string, right: string) =>
-    Buffer.compare(Buffer.from(left), Buffer.from(right));
-  rows.identities.sort((a, b) => compare(a.identity_key, b.identity_key));
-  rows.tokens.sort((a, b) => compare(a.device_id, b.device_id) || compare(a.role, b.role));
-  rows.origins.sort(
-    (a, b) =>
-      compare(a.gateway_scope, b.gateway_scope) ||
-      compare(a.device_id, b.device_id) ||
-      compare(a.role, b.role),
-  );
-  rows.approvals.sort((a, b) => compare(a.config_key, b.config_key));
-  return rows;
-}
-
 export function hashClientCredentialRows(
   rows: ReturnType<typeof sourceRows>,
   native?: { authTablePresent: boolean },
@@ -195,7 +182,6 @@ export function extractSocket(row: ApprovalRow | undefined) {
   }
   const socketPath = isRecord(socket) ? socket.path : undefined;
   const socketToken = isRecord(socket) ? socket.token : undefined;
-  // raw_json is canonical; historical socket projections may be stale.
   if (
     (socketPath !== undefined && typeof socketPath !== "string") ||
     (socketToken !== undefined && typeof socketToken !== "string")

@@ -27,7 +27,6 @@ const serviceUrl = resolveRuntimeWorkerUrl(cronOwnerHardeningEntrypoints.service
 const schedulerClockUrl = resolveRuntimeWorkerUrl(cronOwnerHardeningEntrypoints.schedulerClock);
 const children = new Set<ChildProcess>();
 
-// Join children before the earlier store-cleanup hook releases their state.
 afterEach(async () => {
   await Promise.all([...children].map((child) => stopChildProcess(child, 1_000)));
   children.clear();
@@ -43,7 +42,6 @@ function createDisabledService(storePath: string, extra: Partial<CronServiceDeps
     storePath,
     log,
     enqueueSystemEvent() {},
-    requestHeartbeat() {},
     runIsolatedAgentJob: async () => ({ status: "ok", summary: "unused" }),
     ...extra,
   });
@@ -76,7 +74,6 @@ for (const run of runs) {
     storePath: run.storePath,
     log,
     enqueueSystemEvent() {},
-    requestHeartbeat() {},
     runIsolatedAgentJob: async () => ({ status: "ok", summary: "scheduler child completed" }),
   });
   try {

@@ -1,5 +1,7 @@
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import { t } from "../../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { formatUiExternalText } from "../../../lib/format-error.ts";
 import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
 import {
@@ -12,10 +14,15 @@ import {
   notifyChatMediaResourceSubscribers,
   observeChatMediaResource,
   readChatMediaResource,
+  releaseChatMediaResourceOwner,
   scheduleChatMediaResourceRefresh,
   type ChatMediaResource,
   type ImageRenderOptions,
 } from "./chat-message-media.ts";
+
+registerChatComposerEnglish();
+
+registerChatMediaEnglish();
 
 type AssistantAttachmentAvailability =
   | { status: "checking" }
@@ -52,6 +59,16 @@ export function resolveAssistantAttachmentAvailability(
   options: ImageRenderOptions = {},
   allowImage = false,
 ): AssistantAttachmentAvailability {
+  if (
+    options.mediaReadAllowed === false &&
+    !source.startsWith("data:") &&
+    !source.startsWith("blob:")
+  ) {
+    if (options.onMediaChange) {
+      releaseChatMediaResourceOwner(options.onMediaChange);
+    }
+    return { status: "checking" };
+  }
   if (!isLocalAssistantAttachmentSource(source)) {
     return { status: "available" };
   }
@@ -78,7 +95,7 @@ export function resolveAssistantAttachmentAvailability(
       cached.mediaTicketExpiresAt <= now
     ) {
       const unavailable = createUnavailableAssistantAttachment(
-        "Attachment unavailable",
+        t("chat.attachments.unavailable"),
         resource.retryAttempted,
         { unconfirmed: true },
       );
@@ -210,8 +227,6 @@ export function resolveAssistantAttachmentAvailability(
         ),
     )
     .then((availability) => {
-      // Retry can replace a renewal on the same resource. Its aborted or late
-      // completion must not overwrite the new request or reset its retry budget.
       if (resource.pending === pending && isChatMediaResourceCurrent(resource)) {
         if (availability.status === "available") {
           resource.retryAttempted = false;
@@ -276,13 +291,10 @@ export function reportAssistantImageFailure(
     return;
   }
   const resource = observeAssistantAttachment(source, options);
-  // A late image event must not replace a newer metadata denial.
   if (resource.value?.status !== "available") {
     return;
   }
   resetAssistantAttachmentAvailability(resource);
-  // Native IMG errors hide the HTTP status. Never replay a possibly denied or
-  // missing byte request automatically; explicit Retry must recheck admission.
   resource.retryAttempted = true;
   setAssistantAttachmentAvailability(
     resource,
@@ -451,8 +463,6 @@ function scheduleAssistantAttachmentRefresh(
     if (resource.value !== availability) {
       return;
     }
-    // Preserve this generation's retry budget and playable ticket while the
-    // replacement is minted; a checking card would reset native playback.
     notifyChatMediaResourceSubscribers(resource);
   });
 }

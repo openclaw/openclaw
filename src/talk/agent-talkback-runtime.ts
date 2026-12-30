@@ -1,8 +1,3 @@
-/**
- * Transcript fragments can arrive quickly while one consult is already running;
- * this queue batches compatible fragments, runs consults serially, and aborts
- * cleanly when the voice session closes.
- */
 import type { RuntimeLogger } from "../plugins/runtime/types-core.js";
 
 const MAX_PENDING_QUESTIONS = 32;
@@ -19,21 +14,18 @@ export type RealtimeVoiceAgentTalkbackQueue = {
 };
 
 export type RealtimeVoiceAgentTalkbackQueueParams = {
-  /** Delay used to merge nearby transcript fragments into one consult. */
   debounceMs: number;
   isStopped: () => boolean;
   logger: Pick<RuntimeLogger, "info" | "warn">;
   logPrefix: string;
   responseStyle: string;
   fallbackText: string;
-  /** Delegates a batched question to OpenClaw and respects the abort signal. */
   consult: (args: {
     question: string;
     metadata?: unknown;
     responseStyle: string;
     signal: AbortSignal;
   }) => Promise<RealtimeVoiceAgentTalkbackResult>;
-  /** Delivers final speakable text back to the realtime provider/session. */
   deliver: (text: string) => void;
 };
 
@@ -77,8 +69,6 @@ export function createRealtimeVoiceAgentTalkbackQueue(
       return false;
     }
     if (current && mergeWithCurrent) {
-      // Metadata identity represents the caller/context lane; merge only when the
-      // same lane produced adjacent fragments.
       current.question = `${current.question}\n${next.question}`;
     } else {
       pendingQuestions.push(next);
@@ -169,9 +159,6 @@ export function createRealtimeVoiceAgentTalkbackQueue(
   return {
     isIdle: () => !active && pendingQuestions.length === 0,
     close: () => {
-      if (closed) {
-        return;
-      }
       closed = true;
       clearDebounceTimer();
       clearPendingQuestions();
@@ -195,8 +182,6 @@ export function createRealtimeVoiceAgentTalkbackQueue(
         return;
       }
       clearDebounceTimer();
-      // Debounce short transcript bursts so partial ASR fragments become a
-      // single consult question instead of multiple back-to-back agent turns.
       debounceTimer = setTimeout(() => {
         debounceTimer = undefined;
         const queuedQuestion = shiftPendingQuestion();

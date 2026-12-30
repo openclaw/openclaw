@@ -5,6 +5,7 @@ import {
   hasCommandProcessCleanupError,
 } from "../process/exec-result.js";
 import type { CommandOptions, SpawnResult } from "../process/exec.js";
+import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import {
   getServiceInspectionClock,
@@ -51,13 +52,10 @@ type NativeDispatch = (
   assertSubmittedScope: () => void,
 ) => Promise<SpawnResult>;
 
-/** Only the current update interval can supply native process custody. */
 export function getGatewayServiceUpdateNativeCommand(): GatewayServiceNativeCommand | undefined {
   return owners.getStore()?.nativeCommand;
 }
 
-/** Bind the caller and every inherited update grant to this native-operation lifetime.
- * Inherited async work and retained callbacks must fail after closure. */
 export async function withGatewayServiceUpdateAuthority<T>(
   assertOwner: (() => void) | undefined,
   operation: (assertCurrent: () => void) => Promise<T>,
@@ -77,21 +75,12 @@ export async function withGatewayServiceUpdateAuthority<T>(
   let tail: Promise<unknown> = Promise.resolve();
   const pending = new Set<Promise<SpawnResult>>();
   const nativeCommand = options?.nativeCommand;
-  const track = (work: Promise<SpawnResult>) => {
-    pending.add(work);
-    void work.then(
-      () => pending.delete(work),
-      () => pending.delete(work),
-    );
-    return work;
-  };
+  const track = createPendingPromiseTracker(pending);
   const assertScope = (compensating = false) => {
     if (!active) {
       throw closedError();
     }
     try {
-      // Caller assertions can borrow a native lock whose checks consult this scope.
-      // Evaluate them in their original context, retaining every inherited updater fence.
       runServiceInspectionGuard(() =>
         owners.run(parent, () => {
           parent?.assertCurrent();
@@ -126,8 +115,6 @@ export async function withGatewayServiceUpdateAuthority<T>(
       ),
   };
   if (nativeCommand) {
-    // Explicitly inherited runners keep one native queue. Each submission adds
-    // its caller's live guard after earlier children have released the parent.
     const dispatch: NativeDispatch =
       (nativeCommand === parent?.nativeCommand ? parent?.nativeDispatch : undefined) ??
       (async (argv, commandOptions, assertSubmittedScope) => {
@@ -140,7 +127,7 @@ export async function withGatewayServiceUpdateAuthority<T>(
           baseEnv: { ...commandOptions.baseEnv },
           env: { ...commandOptions.env },
         };
-        const now = getServiceInspectionClock(() => Date.now());
+        const now = getServiceInspectionClock();
         const deadline =
           selected.timeoutMs === undefined
             ? undefined
@@ -163,7 +150,6 @@ export async function withGatewayServiceUpdateAuthority<T>(
             }
             started = true;
             const result = await nativeCommand(command, { ...selected, timeoutMs: remaining });
-            // Custody loss must not hide an unsettled writer and permit compensation.
             if (result.cleanup === "uncertain") {
               throw new CommandProcessCleanupError();
             }
@@ -176,8 +162,6 @@ export async function withGatewayServiceUpdateAuthority<T>(
           () => undefined,
           () => undefined,
         );
-        // Admission expiry cannot release the preceding native child or let a
-        // later submission pass it. The queued work remains tracked until joined.
         const admitted = await awaitWithinDeadline(() => previous, deadline, now);
         if (admitted === ABSOLUTE_DEADLINE_EXPIRED && !started) {
           throw expired();
@@ -237,14 +221,12 @@ export async function withGatewayServiceUpdateAuthority<T>(
   } finally {
     accepting = false;
     active = false;
-    // Revoking queued work never acknowledges the currently running child.
     await Promise.allSettled(pending);
     delete owner.nativeDispatch;
     delete owner.nativeCommand;
   }
 }
 
-/** Ordinary user service commands have no update owner and retain their behavior. */
 export function assertGatewayServiceUpdateCurrent(): boolean {
   const owner = owners.getStore();
   owner?.assertCurrent();
@@ -255,14 +237,12 @@ export function isUpdateOwnedGatewayServiceCommand(): boolean {
   return owners.getStore()?.updateOwned === true;
 }
 
-/** Original-root evidence is usable only while its inherited owner remains live. */
 export function readGatewayServiceUpdateOriginalRoot(): string | undefined {
   const owner = owners.getStore();
   owner?.assertCurrent();
   return owner?.originalRoot;
 }
 
-/** Detached or unmanaged fallbacks cannot retain the updater grant. */
 export function assertGatewayServiceFallbackAllowed(action: string): void {
   assertGatewayServiceUpdateCurrent();
   if (isUpdateOwnedGatewayServiceCommand()) {
@@ -283,14 +263,15 @@ function retainServiceAuthorityFailure(error: unknown): unknown {
   return error;
 }
 
-/** Only captured publication receipts may use this while their original lock is live. */
 export async function withGatewayServiceInstallationRecovery<T>(
   install: () => Promise<T>,
   restore: () => Promise<boolean>,
+  commit?: () => void,
 ): Promise<T> {
   try {
     const result = await install();
     assertGatewayServiceUpdateCurrent();
+    commit?.();
     return result;
   } catch (cause) {
     if (hasCommandProcessCleanupError(cause)) {

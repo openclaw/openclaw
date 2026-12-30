@@ -1,11 +1,11 @@
-// Discord tests cover gateway plugin plugin behavior.
 import { EventEmitter } from "node:events";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../../test-support/runtime-spies.js";
 import { DISCORD_GATEWAY_TRANSPORT_ACTIVITY_EVENT } from "./gateway-handle.js";
 import { fetchDiscordGatewayInfoWithTimeout } from "./gateway-metadata.js";
 
-const { GatewayIntents, GatewayPlugin } = vi.hoisted(() => {
+const { GatewayIntents, GatewayPlugin } = await vi.hoisted(async () => {
+  const { EventEmitter: TestEmitter } = await import("node:events");
   const GatewayIntentsLocal = {
     Guilds: 1 << 0,
     GuildMessages: 1 << 1,
@@ -18,22 +18,6 @@ const { GatewayIntents, GatewayPlugin } = vi.hoisted(() => {
     GuildVoiceStates: 1 << 8,
     GuildExpressions: 1 << 9,
   } as const;
-
-  class TestEmitter {
-    private readonly listenersByEvent = new Map<string, Array<(value: unknown) => void>>();
-
-    on(event: string, listener: (value: unknown) => void) {
-      const listeners = this.listenersByEvent.get(event) ?? [];
-      listeners.push(listener);
-      this.listenersByEvent.set(event, listeners);
-    }
-
-    emit(event: string, value: unknown) {
-      for (const listener of this.listenersByEvent.get(event) ?? []) {
-        listener(value);
-      }
-    }
-  }
 
   class GatewayPluginLocal {
     options: unknown;
@@ -80,8 +64,6 @@ vi.mock("openclaw/plugin-sdk/proxy-capture", async (importOriginal) => ({
   resolveDebugProxySettings: () => ({ enabled: false }),
 }));
 
-// Suite runs isolate=false: a partial factory here poisons the shared module
-// cache for later files in the worker (#123025), so spread the real module.
 vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/runtime-env")>();
   return {
@@ -215,26 +197,40 @@ describe("createDiscordGatewayPlugin", () => {
     );
   });
 
+  function createSocketPlugin(socket: EventEmitter, runtime = createRuntimeSpies()) {
+    return createPlugin(socket, {}, runtime) as unknown as {
+      emitter: EventEmitter;
+      ws?: EventEmitter;
+      createWebSocket(url: string): EventEmitter;
+    };
+  }
+
+  function openActivitySocket(socket: EventEmitter) {
+    const plugin = createSocketPlugin(socket);
+    const activitySpy = vi.fn();
+    plugin.emitter.on(DISCORD_GATEWAY_TRANSPORT_ACTIVITY_EVENT, activitySpy);
+    const createdSocket = plugin.createWebSocket("wss://gateway.discord.gg");
+    return { plugin, activitySpy, createdSocket };
+  }
+
+  function openLoggingSocket() {
+    const socket = new EventEmitter();
+    const runtime = createRuntimeSpies();
+    const plugin = createSocketPlugin(socket, runtime);
+    const createdSocket = plugin.createWebSocket("wss://gateway.discord.gg");
+    return { runtime, createdSocket };
+  }
+
   it.each(["present", "rejected"] as const)(
     "emits transport activity with %s async capture",
     (capability) => {
       if (capability === "rejected") {
         captureHost.capture.mockRejectedValue(new Error("capture write failed"));
       }
-      const socket = new EventEmitter() as EventEmitter & { binaryType?: string };
+      const socket = new EventEmitter();
       const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
-      const plugin = createPlugin(socket);
-      const activitySpy = vi.fn();
-      (
-        plugin as unknown as {
-          emitter: { on: (event: string, listener: (value: unknown) => void) => void };
-        }
-      ).emitter.on(DISCORD_GATEWAY_TRANSPORT_ACTIVITY_EVENT, activitySpy);
-
-      const createdSocket = (
-        plugin as unknown as { createWebSocket: (url: string) => typeof socket }
-      ).createWebSocket("wss://gateway.discord.gg");
-      (plugin as unknown as { ws: unknown }).ws = createdSocket;
+      const { plugin, activitySpy, createdSocket } = openActivitySocket(socket);
+      plugin.ws = createdSocket;
 
       try {
         createdSocket.emit("message", Buffer.from("{}"));
@@ -263,21 +259,11 @@ describe("createDiscordGatewayPlugin", () => {
   );
 
   it("ignores messages from stale gateway sockets", () => {
-    const staleSocket = new EventEmitter() as EventEmitter & { binaryType?: string };
+    const staleSocket = new EventEmitter();
     const currentSocket = new EventEmitter();
-    const plugin = createPlugin(staleSocket);
-    const activitySpy = vi.fn();
-    (
-      plugin as unknown as {
-        emitter: { on: (event: string, listener: (value: unknown) => void) => void };
-      }
-    ).emitter.on(DISCORD_GATEWAY_TRANSPORT_ACTIVITY_EVENT, activitySpy);
-
-    const createdSocket = (
-      plugin as unknown as { createWebSocket: (url: string) => typeof staleSocket }
-    ).createWebSocket("wss://gateway.discord.gg");
+    const { plugin, activitySpy, createdSocket } = openActivitySocket(staleSocket);
     expect(createdSocket).toBe(staleSocket);
-    (plugin as unknown as { ws: unknown }).ws = currentSocket;
+    plugin.ws = currentSocket;
 
     staleSocket.emit("message", Buffer.from("{}"));
 
@@ -285,12 +271,7 @@ describe("createDiscordGatewayPlugin", () => {
   });
 
   it("logs Discord gateway websocket error and abnormal close details", () => {
-    const socket = new EventEmitter() as EventEmitter & { binaryType?: string };
-    const runtime = createRuntimeSpies();
-    const plugin = createPlugin(socket, {}, runtime);
-    const createdSocket = (
-      plugin as unknown as { createWebSocket: (url: string) => typeof socket }
-    ).createWebSocket("wss://gateway.discord.gg");
+    const { runtime, createdSocket } = openLoggingSocket();
     const receiverLimitError = Object.assign(new Error("Too many buffered parts"), {
       code: "WS_ERR_TOO_MANY_BUFFERED_PARTS",
     });
@@ -309,12 +290,7 @@ describe("createDiscordGatewayPlugin", () => {
   });
 
   it("keeps gateway close reason logs UTF-16 safe", () => {
-    const socket = new EventEmitter() as EventEmitter & { binaryType?: string };
-    const runtime = createRuntimeSpies();
-    const plugin = createPlugin(socket, {}, runtime);
-    const createdSocket = (
-      plugin as unknown as { createWebSocket: (url: string) => typeof socket }
-    ).createWebSocket("wss://gateway.discord.gg");
+    const { runtime, createdSocket } = openLoggingSocket();
 
     createdSocket.emit("close", 1008, Buffer.from(`${"A".repeat(239)}🧪 tail`));
 

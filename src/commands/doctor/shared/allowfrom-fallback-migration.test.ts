@@ -10,137 +10,194 @@ vi.mock("../channel-capabilities.js", () => ({
     warnOnEmptyGroupSenderAllowlist: true,
   }),
 }));
-
-function config(channels: OpenClawConfig["channels"]): OpenClawConfig {
-  return { channels };
-}
-
+const migrate = (channels: OpenClawConfig["channels"]) =>
+  maybeRepairGroupAllowFromFallback({ channels });
 function expectUnchanged(channels: OpenClawConfig["channels"]) {
-  const cfg = config(channels);
-  const expected = { config: structuredClone(cfg), changes: [] };
-  expect(maybeRepairGroupAllowFromFallback(cfg)).toEqual(expected);
+  expect(migrate(channels)).toEqual({ config: { channels }, changes: [] });
 }
 
-describe("doctor group allowFrom fallback migration", () => {
-  it.each(["disabled", "allowlist", "open"] as const)(
-    "preserves authored empty lists under %s group policy",
-    (groupPolicy) => {
-      expectUnchanged({
-        imessage: { groupPolicy, groupAllowFrom: [], allowFrom: ["dm@example.invalid"] },
-        telegram: {
-          groupPolicy,
-          groupAllowFrom: [],
-          allowFrom: ["123"],
-          accounts: {
-            inherited: { allowFrom: ["456"] },
-            explicit: { groupAllowFrom: [], allowFrom: ["789"] },
-          },
+const channelDm = ["channel-dm"];
+const accountDm = ["account-dm"];
+const channelGroup = ["channel-group"];
+const accountGroup = ["account-group"];
+const presenceCases = [
+  ["absent/absent", undefined, undefined, channelDm, accountDm, 2],
+  ["absent/empty", undefined, [], channelDm, [], 1],
+  ["absent/authored", undefined, accountGroup, channelDm, accountGroup, 1],
+  ["empty/absent", [], undefined, [], undefined, 0],
+  ["empty/empty", [], [], [], [], 0],
+  ["empty/authored", [], accountGroup, [], accountGroup, 0],
+  ["authored/absent", channelGroup, undefined, channelGroup, undefined, 0],
+  ["authored/empty", channelGroup, [], channelGroup, [], 0],
+  ["authored/authored", channelGroup, accountGroup, channelGroup, accountGroup, 0],
+] as const;
+
+function presenceConfig(
+  channel: "telegram" | "signal",
+  channelList: readonly string[] | undefined,
+  accountList: readonly string[] | undefined,
+): OpenClawConfig["channels"] {
+  return {
+    [channel]: {
+      groupPolicy: "allowlist",
+      allowFrom: [...channelDm],
+      ...(channelList === undefined ? {} : { groupAllowFrom: [...channelList] }),
+      accounts: {
+        work: {
+          allowFrom: [...accountDm],
+          ...(accountList === undefined ? {} : { groupAllowFrom: [...accountList] }),
         },
+      },
+    },
+  };
+}
+
+describe.each(["telegram", "signal"] as const)("authored group-list presence for %s", (channel) => {
+  it.each(presenceCases)(
+    "preserves %s",
+    (_name, beforeChannel, beforeAccount, afterChannel, afterAccount, changes) => {
+      const channels = presenceConfig(channel, beforeChannel, beforeAccount);
+      const original = structuredClone(channels);
+      const expected = { channels: presenceConfig(channel, afterChannel, afterAccount) };
+
+      const result = migrate(channels);
+
+      expect(result.config).toStrictEqual(expected);
+      expect(result.changes).toHaveLength(changes);
+      expect(maybeRepairGroupAllowFromFallback(result.config)).toStrictEqual({
+        config: expected,
+        changes: [],
       });
+      expect(channels).toStrictEqual(original);
     },
   );
+});
 
-  it.each(["account", "channel", "defaults"] as const)(
-    "preserves absent lists when the %s group policy is disabled",
-    (scope) => {
-      expectUnchanged({
-        ...(scope === "defaults" ? { defaults: { groupPolicy: "disabled" } } : {}),
-        signal: {
-          ...(scope === "channel" ? { groupPolicy: "disabled" } : {}),
-          accounts: {
-            work: {
-              ...(scope === "account" ? { groupPolicy: "disabled" } : {}),
-              allowFrom: ["work-user"],
-            },
-          },
-        },
-      });
-    },
-  );
-
-  it("migrates absent lists with explicit policy overrides", () => {
-    const cfg = config({
-      defaults: { groupPolicy: "disabled" },
-      telegram: { groupPolicy: "allowlist", allowFrom: ["123"] },
-      signal: {
-        groupPolicy: "disabled",
-        allowFrom: ["parent-user"],
-        accounts: { work: { groupPolicy: "allowlist", allowFrom: ["work-user"] } },
-      },
-    });
-    const result = maybeRepairGroupAllowFromFallback(cfg);
-
-    expect(result.config.channels?.telegram?.groupAllowFrom).toEqual(["123"]);
-    expect(result.config.channels?.signal?.groupAllowFrom).toBeUndefined();
-    expect(result.config.channels?.signal?.accounts?.work?.groupAllowFrom).toEqual(["work-user"]);
-    expect(maybeRepairGroupAllowFromFallback(result.config).changes).toEqual([]);
-    expect(cfg.channels?.telegram?.groupAllowFrom).toBeUndefined();
-  });
-
-  it("copies fallback allowFrom into explicit groupAllowFrom", () => {
-    const result = maybeRepairGroupAllowFromFallback(
-      config({
-        telegram: { allowFrom: [123, "accessGroup:ops", "123"], groupPolicy: "allowlist" },
-      }),
-    );
-
-    expect(result.changes).toEqual([
-      "channels.telegram.groupAllowFrom: copied 2 sender entries from allowFrom for explicit group allowlist.",
-    ]);
-    expect(result.config.channels?.telegram?.groupAllowFrom).toEqual(["123", "accessGroup:ops"]);
-  });
-
-  it("preserves account-scoped fallback without broadening to the channel", () => {
-    const result = maybeRepairGroupAllowFromFallback(
-      config({
-        signal: {
-          allowFrom: ["parent"],
-          accounts: {
-            work: { allowFrom: ["work-user"] },
-            personal: { groupAllowFrom: ["personal-user"], allowFrom: ["ignored"] },
-          },
-        },
-      }),
-    );
-
-    expect(result.changes).toEqual([
-      "channels.signal.groupAllowFrom: copied 1 sender entry from allowFrom for explicit group allowlist.",
-      "channels.signal.accounts.work.groupAllowFrom: copied 1 sender entry from allowFrom for explicit group allowlist.",
-    ]);
-    expect(result.config.channels?.signal?.groupAllowFrom).toEqual(["parent"]);
-    expect(result.config.channels?.signal?.accounts?.work?.groupAllowFrom).toEqual(["work-user"]);
-    expect(result.config.channels?.signal?.accounts?.personal?.groupAllowFrom).toEqual([
-      "personal-user",
-    ]);
-  });
-
-  it("does not shadow an inherited channel group allowlist for accounts", () => {
-    expectUnchanged({
-      telegram: {
-        allowFrom: ["dm-user"],
-        groupAllowFrom: ["group-user"],
-        accounts: { work: { allowFrom: ["work-dm-user"] } },
-      },
-    });
-  });
-
-  it("skips disabled channels, disabled accounts, and channels without fallback", () => {
-    expectUnchanged({
+it.each([
+  [
+    "disabled scopes and unsupported fallback",
+    {
       disabled: { enabled: false, allowFrom: ["user"] },
       telegram: { accounts: { disabled: { enabled: false, allowFrom: ["user"] } } },
       discord: { allowFrom: ["user"] },
       tools: { allowFrom: ["user"] },
-    });
-  });
+    },
+  ],
+  [
+    "schema without groupAllowFrom",
+    { slack: { allowFrom: ["U123"], accounts: { workspace: { allowFrom: ["U456"] } } } },
+  ],
+  ["missing generated schema", { agentmail: { allowFrom: ["someone@example.com"] } }],
+] satisfies Array<[string, OpenClawConfig["channels"]]>)("preserves %s", (_name, channels) =>
+  expectUnchanged(channels),
+);
 
-  it("skips generated channel schemas that reject groupAllowFrom", () => {
+it("skips only the account that limits open DMs with a list and its parent", () => {
+  const work = { dmPolicy: "open" as const, allowFrom: accountDm };
+  const root = { dmPolicy: "allowlist" as const, allowFrom: channelDm };
+  expectUnchanged({ telegram: { ...root, accounts: { work } } });
+  expectUnchanged({ telegram: { ...root, accounts: { work: { ...work, enabled: false } } } });
+
+  const { config } = migrate({
+    telegram: { ...root, accounts: { work, personal: { allowFrom: ["personal-dm"] } } },
+  });
+  expect(config.channels?.telegram).toEqual({
+    ...root,
+    accounts: { work, personal: { allowFrom: ["personal-dm"], groupAllowFrom: ["personal-dm"] } },
+  });
+});
+
+it.each([["work-dm", "*"], ["*"]])(
+  "does not copy an account wildcard Telegram ignores: %s",
+  (...list) => {
+    const root = { dmPolicy: "allowlist" as const, allowFrom: channelDm };
     expectUnchanged({
-      slack: { allowFrom: ["U123"], accounts: { workspace: { allowFrom: ["U456"] } } },
+      telegram: { ...root, accounts: { work: { dmPolicy: "open", allowFrom: list } } },
     });
-  });
 
-  it("skips bundled-extension channels absent from generated metadata", () => {
-    // Missing metadata must not authorize writes that the extension's schema rejects.
-    expectUnchanged({ agentmail: { allowFrom: ["someone@example.com"] } });
+    const work = { dmPolicy: "allowlist" as const, allowFrom: list };
+    const { config } = migrate({ telegram: { ...root, accounts: { work } } });
+    expect(config.channels?.telegram?.accounts?.work).toEqual({
+      ...work,
+      groupAllowFrom: list.length > 1 ? ["work-dm"] : channelDm,
+    });
+  },
+);
+
+it("replaces an unusable boolean in groupAllowFrom", () => {
+  const result = maybeRepairGroupAllowFromFallback({
+    channels: { signal: { allowFrom: channelDm, groupAllowFrom: false } },
+  } as never);
+  expect(result.config.channels?.signal?.groupAllowFrom).toEqual(channelDm);
+});
+
+it.each(["111,222", 222])("keeps %j in groupAllowFrom, also for an account", (groupAllowFrom) => {
+  expectUnchanged({
+    telegram: {
+      allowFrom: channelDm,
+      groupAllowFrom,
+      accounts: { work: { allowFrom: accountDm } },
+    },
+  } as never);
+});
+
+it.each(["telegram", "signal"])("fills blank text in groupAllowFrom for %s", (channel) => {
+  const channels = { [channel]: { allowFrom: channelDm, groupAllowFrom: " " } } as never;
+  expect(maybeRepairGroupAllowFromFallback({ channels }).config.channels?.[channel]).toEqual({
+    allowFrom: channelDm,
+    groupAllowFrom: channelDm,
   });
+});
+
+it.each(["account", "channel", "defaults"] as const)("preserves disabled %s policy", (scope) => {
+  expectUnchanged({
+    ...(scope === "defaults" ? { defaults: { groupPolicy: "disabled" } } : {}),
+    signal: {
+      ...(scope === "channel" ? { groupPolicy: "disabled" } : {}),
+      accounts: {
+        work: {
+          ...(scope === "account" ? { groupPolicy: "disabled" } : {}),
+          allowFrom: ["work-user"],
+        },
+      },
+    },
+  });
+});
+
+it("applies policy overrides and normalizes fallback senders without mutating input", () => {
+  const channels: OpenClawConfig["channels"] = {
+    defaults: { groupPolicy: "disabled" },
+    telegram: { groupPolicy: "allowlist", allowFrom: [123, "accessGroup:ops", "123"] },
+    signal: {
+      groupPolicy: "disabled",
+      allowFrom: ["parent-user"],
+      accounts: { work: { groupPolicy: "allowlist", allowFrom: ["work-user"] } },
+    },
+  };
+  const result = migrate(channels);
+  expect(result.config.channels?.telegram?.groupAllowFrom).toEqual(["123", "accessGroup:ops"]);
+  expect(result.config.channels?.signal?.groupAllowFrom).toBeUndefined();
+  expect(result.config.channels?.signal?.accounts?.work?.groupAllowFrom).toEqual(["work-user"]);
+  expect(maybeRepairGroupAllowFromFallback(result.config).changes).toEqual([]);
+  expect(channels.telegram?.groupAllowFrom).toBeUndefined();
+});
+
+it("preserves account-scoped fallback without broadening to the channel", () => {
+  const result = migrate({
+    signal: {
+      allowFrom: ["parent"],
+      accounts: {
+        work: { allowFrom: ["work-user"] },
+        personal: { groupAllowFrom: ["personal-user"], allowFrom: ["ignored"] },
+      },
+    },
+  });
+  expect(result.config.channels?.signal).toMatchObject({
+    groupAllowFrom: ["parent"],
+    accounts: {
+      work: { groupAllowFrom: ["work-user"] },
+      personal: { groupAllowFrom: ["personal-user"] },
+    },
+  });
+  expect(result.changes).toHaveLength(2);
 });

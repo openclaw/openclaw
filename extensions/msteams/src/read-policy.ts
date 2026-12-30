@@ -72,10 +72,6 @@ function normalizeUserTarget(target: string): string {
     .toLowerCase();
 }
 
-function isStableUserId(value: string): boolean {
-  return /^[0-9a-f-]{16,}$/i.test(value);
-}
-
 async function resolveDmTarget(
   cfg: OpenClawConfig,
   accountId: string,
@@ -96,7 +92,7 @@ async function resolveDmTarget(
   );
   const allowAll =
     directOperator || (teams?.dmPolicy ?? "pairing") === "open" || normalizedEntries.includes("*");
-  if (isStableUserId(userId)) {
+  if (/^[0-9a-f-]{16,}$/i.test(userId)) {
     return allowAll || normalizedEntries.some((entry) => entry === userId)
       ? `user:${userId}`
       : undefined;
@@ -171,9 +167,6 @@ async function resolveConfiguredBotFrameworkTeamKey(
   if (stableConfiguredKeys.length === 0) {
     return undefined;
   }
-  // Bot Framework identifies a team with a channel conversation id, while
-  // Graph reads use the Entra group id. Roster membership proves the mapping
-  // without relying on the localized General channel display name.
   const token = await resolveGraphToken(cfg, { accountId });
   const channelResult = await listChannelsForTeamWithPageInfo(token, graphTeamId);
   if (channelResult.truncated) {

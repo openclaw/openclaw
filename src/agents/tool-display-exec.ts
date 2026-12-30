@@ -335,8 +335,6 @@ function isUnsafeSearchSummaryPattern(pattern: string): boolean {
   );
 }
 
-// Match the two labels this formatter emits, without hiding normal prose such as
-// "search engine" or "search textual data".
 const GENERATED_SEARCH_SUMMARY_FRAGMENT_RE = /^search\s+(?:["']|text(?:\s+in(?:\s|$)|$))/iu;
 
 function containsGeneratedSearchSummary(pattern: string): boolean {
@@ -373,7 +371,6 @@ type HeredocTerminator = {
 function collectHeredocTerminators(commandLine: string): HeredocTerminator[] {
   const terminators: HeredocTerminator[] = [];
   scanTopLevelChars(commandLine, (_char, index) => {
-    // Lines accept all whitespace; the whole-script scanner must not skip newlines.
     const marker = parseHeredocMarker(commandLine, index, /\s/u);
     if (marker) {
       terminators.push(marker);
@@ -525,21 +522,19 @@ function isGenericSummary(summary: string): boolean {
   return false;
 }
 
-function compactRawCommand(raw: string, maxLength = 120): string {
+function compactRawCommand(raw: string): string {
   const oneLine = raw
     .replace(/\s*\n\s*/g, " ")
     .replace(/\s{2,}/g, " ")
     .trim();
-  if (oneLine.length <= maxLength) {
+  if (oneLine.length <= 120) {
     return oneLine;
   }
-  const half = Math.floor((maxLength - 1) / 2);
-  return `${sliceUtf16Safe(oneLine, 0, half)}…${sliceUtf16Safe(oneLine, -(maxLength - 1 - half))}`;
+  return `${sliceUtf16Safe(oneLine, 0, 59)}…${sliceUtf16Safe(oneLine, -60)}`;
 }
 
 export type ToolDetailMode = "explain" | "raw";
 
-/** Treat agent-authored titles as bounded display text, never an outcome. */
 export function resolveExecTitle(args: unknown): string | undefined {
   const title = asRecord(args)?.title;
   if (typeof title !== "string") {
@@ -549,7 +544,6 @@ export function resolveExecTitle(args: unknown): string | undefined {
   return sliceUtf16Safe(text, 0, 120) || undefined;
 }
 
-/** Native Codex cells retain their freeform source under input. */
 export function resolveExecCode(args: unknown): string | undefined {
   const record = asRecord(args);
   for (const value of [record?.code, record?.input]) {
@@ -570,8 +564,13 @@ export function resolveExecDetail(
   }
 
   const title = options?.detailMode === "raw" ? undefined : resolveExecTitle(record);
+  const nodeName =
+    record.host === "node" && typeof record.node === "string" && record.node.trim()
+      ? record.node.trim()
+      : undefined;
+  const nodeFragment = nodeName ? `, node: ${nodeName}` : "";
   if (title) {
-    return title;
+    return `${title}${nodeFragment}`;
   }
   const code = resolveExecCode(record);
   if (code) {
@@ -587,11 +586,6 @@ export function resolveExecDetail(
     return undefined;
   }
 
-  const nodeName =
-    record.host === "node" && typeof record.node === "string" && record.node.trim()
-      ? record.node.trim()
-      : undefined;
-
   const unwrapped = unwrapShellWrapper(raw);
   const compact = compactRawCommand(unwrapped);
   const cwdRaw =
@@ -600,7 +594,6 @@ export function resolveExecDetail(
       : typeof record.cwd === "string"
         ? record.cwd
         : undefined;
-  const nodeFragment = nodeName ? `, node: ${nodeName}` : "";
   if (hasShellCompoundCommand(unwrapped)) {
     const cwdSuffix = cwdRaw?.trim() ? formatCwdSuffix(cwdRaw.trim()) : undefined;
     return `${cwdSuffix ? `${compact} ${cwdSuffix}` : compact}${nodeFragment}`;

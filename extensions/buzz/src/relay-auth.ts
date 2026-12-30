@@ -11,15 +11,8 @@ const AUTH_CHALLENGE_POLL_MS = 25;
 const RELAY_SESSION_SETUP_TIMEOUT_MS = 20_000;
 const HEX_PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/u;
 const BUZZ_RELAY_SOFTWARE = "https://github.com/block/buzz";
-// Buzz `just dev` uses private key 1 when auth tokens are disabled, but omits
-// NIP-11 `self` because no production relay key was configured.
 const BUZZ_LOCAL_DEV_RELAY_PUBLIC_KEY =
   "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-
-type AuthenticatedBuzzRelaySession = {
-  relay: Relay;
-  relayPublicKey: string;
-};
 
 export function parseBuzzAuthTag(raw: string): string[] | undefined {
   if (!raw.trim()) {
@@ -119,7 +112,10 @@ export async function connectAuthenticatedBuzzRelaySession(params: {
   secretKey: Uint8Array;
   authTag?: string[];
   signal?: AbortSignal;
-}): Promise<AuthenticatedBuzzRelaySession> {
+}): Promise<{
+  relay: Relay;
+  relayPublicKey: string;
+}> {
   const relay = new Relay(params.relayUrl, { enableReconnect: false });
   const setupAbort = new AbortController();
   const signal = params.signal
@@ -163,9 +159,6 @@ async function authenticateBuzzRelay(params: {
   try {
     while (true) {
       signal.throwIfAborted();
-      // nostr-tools keeps the challenge after a close, and auth() then drops the
-      // rejected AUTH send as an unhandled rejection that exits the Gateway.
-      // Signing is synchronous, so no close can land between this check and the send.
       if (!params.relay.connected) {
         throw new Error("Buzz relay closed before NIP-42 authentication completed");
       }

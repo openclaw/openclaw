@@ -1,0 +1,127 @@
+title: Discord queued replies keep their native links
+
+scenario:
+  id: discord-crabline-queued-reply
+  surface: channels
+  coverage:
+    primary:
+      - discord.configured-and-runtime-routing
+  objective: Verify a queued answer in an existing Discord thread links to its own prompt in first reply mode.
+  gatewayConfigPatch:
+    diagnostics:
+      enabled: true
+    channels:
+      discord:
+        replyToMode: first
+        streaming:
+          mode: "off"
+    messages:
+      queue:
+        byChannel:
+          discord: followup
+  successCriteria:
+    - The idle answer links to its prompt in the same thread.
+    - The follow-up dispatch completes while the active turn is still held at the provider.
+    - The accepted follow-up answer links to its exact native prompt ID, not the idle or active prompt.
+  docsRefs:
+    - docs/channels/discord/messaging.md
+  codeRefs:
+    - extensions/discord/src/monitor/message-handler.process.ts
+    - extensions/qa-lab/src/crabline-transport.ts
+  execution:
+    kind: flow
+    channel: discord
+    providerMode: mock-openai
+    timeoutMs: 90000
+    retryCount: 0
+    suiteIsolation: isolated
+    isolationReason: Owns the Discord reply and queue settings and holds a provider continuation.
+    config:
+      requiredChannelDriver: crabline
+      conversationId: discord-queued-reply
+      threadId: discord-queued-reply-thread
+      idle: QA-DISCORD-IDLE-LINK
+      active: QA-DISCORD-ACTIVE-LINK
+      queued: QA-DISCORD-QUEUED-LINK
+
+flow:
+  steps:
+    - name: checks the idle reply in the thread
+      actions:
+        - call: waitForGatewayHealthy
+          args: [{ ref: env }, 60000]
+        - call: waitForTransportReady
+          args: [{ ref: env }, 60000]
+        - sendInbound:
+            conversation: { id: { ref: config.conversationId }, kind: group }
+            threadId: { ref: config.threadId }
+            senderId: driver
+            text: { expr: "'Reply exactly: ' + config.idle" }
+          saveAs: idlePrompt
+        - call: transport.waitForCompletedReply
+          args:
+            - inbound: { ref: idlePrompt }
+              gateway: { expr: env.gateway }
+          saveAs: idleAnswer
+        - assert:
+            expr: idleAnswer.text === config.idle && idleAnswer.threadId === config.threadId && idleAnswer.replyToId === idlePrompt.id
+            message:
+              {
+                expr: "'idle answer references ' + idleAnswer.replyToId + ', expected ' + idlePrompt.id",
+              }
+      detailsExpr: "'idle prompt=' + idlePrompt.id + ' accepted reply reference=' + idleAnswer.replyToId"
+    - name: dispatches a follow-up while the active turn is held
+      actions:
+        - set: idleRequest
+          value:
+            expr: "(await fetchJson(env.mock.baseUrl + '/debug/requests')).findLast((request) => request.prompt?.includes(config.idle))"
+        - set: hold
+          value:
+            expr: env.mock.holdNextContinuation(idleRequest.sessionId, signal)
+        - sendInbound:
+            conversation: { id: { ref: config.conversationId }, kind: group }
+            threadId: { ref: config.threadId }
+            senderId: driver
+            text:
+              expr: >-
+                'Tool progress QA check. Read "QA_KICKOFF_TASK.md" before answering. Reply exactly: ' + config.active
+        - set: activeCheckpoint
+          value: { expr: await hold.reached }
+        - set: dispatchCursor
+          value:
+            expr: "(await env.gateway.call('diagnostics.stability', { type: 'message.dispatch.completed', limit: 20 })).events.at(-1)?.seq ?? 0"
+        - sendInbound:
+            conversation: { id: { ref: config.conversationId }, kind: group }
+            threadId: { ref: config.threadId }
+            senderId: driver
+            text: { expr: "'Reply exactly: ' + config.queued" }
+          saveAs: queuedPrompt
+        - call: waitForCondition
+          args:
+            - lambda:
+                async: true
+                expr: "(await env.gateway.call('diagnostics.stability', { type: 'message.dispatch.completed', limit: 20 })).events.find((event) => event.seq > dispatchCursor && event.channel === 'discord' && event.source === 'replyResolver' && event.outcome === 'completed')"
+            - 30000
+          saveAs: queuedDispatch
+        - call: hold.release
+      detailsExpr: "'provider continuation=' + activeCheckpoint.cursor + ' follow-up dispatch=' + queuedDispatch.seq + ' queued prompt=' + queuedPrompt.id"
+    - name: checks the accepted queued answer's native reference
+      actions:
+        - waitForOutbound:
+            conversation: { id: { ref: config.conversationId }, kind: group }
+            threadId: { ref: config.threadId }
+            textIncludes: { ref: config.active }
+            timeoutMs: 30000
+        - waitForOutbound:
+            conversation: { id: { ref: config.conversationId }, kind: group }
+            threadId: { ref: config.threadId }
+            textIncludes: { ref: config.queued }
+            timeoutMs: 30000
+          saveAs: queuedAnswer
+        - assert:
+            expr: queuedAnswer.text === config.queued && queuedAnswer.replyToId === queuedPrompt.id
+            message:
+              {
+                expr: "'queued answer references ' + (queuedAnswer.replyToId ?? '<none>') + ', expected ' + queuedPrompt.id",
+              }
+      detailsExpr: "'queued prompt=' + queuedPrompt.id + ' accepted reply reference=' + queuedAnswer.replyToId"

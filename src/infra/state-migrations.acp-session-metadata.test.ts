@@ -14,18 +14,17 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { migrateLegacyAcpSessionMetadata } from "./state-migrations.session-store.js";
+import { migrateLegacyAcpSessionMetadata } from "./state-migrations.acp-session-metadata.js";
 
 it.each(["plugin", "none", "matching", "different", "unbound"] as const)(
   "migrates ACP ownership with %s canonical metadata",
-  async (currentBinding) => {
-    await withOpenClawTestState({ label: "acp-owner-import" }, async (state) => {
+  (currentBinding) =>
+    withOpenClawTestState({ label: "acp-owner-import" }, async (state) => {
       const plugin = currentBinding === "plugin";
-      const agentId = plugin ? "voice" : "ops";
-      const sessionId = plugin ? "plugin-session" : "configured-binding-session";
-      // Keep configured bindings ineligible for the later free-ACP alias repair.
+      const agentId = "ops";
+      const sessionId = "session";
       const sessionKey = plugin
-        ? "agent:voice:acp:plugin-session"
+        ? "agent:ops:acp:session"
         : "agent:ops:acp:binding:discord:default:af00112233445566";
       const cfg: OpenClawConfig = {
         agents: {
@@ -43,10 +42,10 @@ it.each(["plugin", "none", "matching", "different", "unbound"] as const)(
         mode: "persistent",
         state: "idle",
         lastActivityAt: 100,
-        runtimeSessionName: plugin ? "plugin-owner-runtime" : "legacy-binding-runtime",
+        runtimeSessionName: "legacy-runtime",
       };
       const storePath = await state.writeJson(
-        plugin ? "plugin-sessions/voice.json" : `agents/${agentId}/sessions/sessions.json`,
+        plugin ? "plugin-sessions/ops.json" : `agents/${agentId}/sessions/sessions.json`,
         { [sessionKey]: { sessionId, updatedAt: 100, acp: meta } },
       );
       const databaseKey = buildAcpDatabaseSessionKey(sessionKey, agentId);
@@ -61,11 +60,7 @@ it.each(["plugin", "none", "matching", "different", "unbound"] as const)(
           legacySessionSurfaces: EMPTY_LEGACY_SESSION_SURFACES,
         });
       if (plugin) {
-        // Custom plugin stores are outside the canonical roster and directory scan.
-        expect(await run()).toEqual({
-          changes: ["Migrated 1 ACP session metadata row → shared SQLite state"],
-          warnings: [],
-        });
+        expect((await run()).warnings).toEqual([]);
         expect(row()).toMatchObject({
           session_id: sessionId,
           runtime_session_name: meta.runtimeSessionName,
@@ -119,7 +114,6 @@ it.each(["plugin", "none", "matching", "different", "unbound"] as const)(
         return;
       }
       expect((await run()).warnings).toEqual([]);
-      // Doctor extracts metadata before repairing sessions and inspecting plugin claims.
       await noteSessionTranscriptHealth({
         cfg,
         env: state.env,
@@ -132,22 +126,14 @@ it.each(["plugin", "none", "matching", "different", "unbound"] as const)(
         env: state.env,
         pluginId: "acpx",
       });
-      expect(claims.incomplete).toEqual([]);
-      expect(claims.claims).toEqual([
-        expect.objectContaining({
-          agentId,
-          sessionKey,
-          binding: expect.objectContaining({ sessionId }),
-          meta: expectedMeta,
-        }),
-      ]);
-      expect(row()?.runtime_session_name).toBe(expectedMeta.runtimeSessionName);
+      const expected = { agentId, sessionKey, binding: { sessionId }, meta: expectedMeta };
+      expect(claims).toMatchObject({ incomplete: [], claims: [expected] });
+      expect(claims.claims[0]?.meta).toEqual(expectedMeta);
       expect(row(sessionKey)).toBeUndefined();
       await expect(
         loadSessionTranscriptEvents({ agentId, sessionKey, sessionId, storePath, env: state.env }),
       ).resolves.toContainEqual(message);
       await expect(run()).resolves.toEqual({ changes: [], warnings: [] });
       expect(fs.existsSync(path.join(path.dirname(storePath), `${sessionId}.jsonl`))).toBe(false);
-    });
-  },
+    }),
 );

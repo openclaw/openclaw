@@ -3,11 +3,15 @@ import { isImageMediaFact, readPersistedMediaFacts } from "../media/media-facts.
 
 export type TuiImageSource = { source: string; artifactId?: string };
 
-/** Keep structured image references intact instead of recovering paths from rendered prose. */
 export function extractTuiImageSources(message: unknown): TuiImageSource[] {
+  return readTuiImages(message).images;
+}
+
+export function readTuiImages(message: unknown) {
+  let omitted = 0;
   const value = record(message);
   if (!value) {
-    return [];
+    return { images: [], omitted };
   }
   const images: TuiImageSource[] = [];
   const sources = new Set<string>();
@@ -42,6 +46,9 @@ export function extractTuiImageSources(message: unknown): TuiImageSource[] {
         : typeof data === "string" && typeof mimeType === "string"
           ? `data:${mimeType};base64,${data}`
           : undefined;
+    if (!source && entry.type === "image" && entry.omitted === true) {
+      omitted++;
+    }
     if (source && !sources.has(source)) {
       sources.add(source);
       images.push({
@@ -50,7 +57,6 @@ export function extractTuiImageSources(message: unknown): TuiImageSource[] {
       });
     }
   }
-  // Facts can retain images omitted from content, including mixed live/history representations.
   for (const fact of readPersistedMediaFacts(value) ?? []) {
     const source = fact.url || fact.path;
     if (source && isImageMediaFact(fact) && !sources.has(source)) {
@@ -58,5 +64,5 @@ export function extractTuiImageSources(message: unknown): TuiImageSource[] {
       images.push({ source });
     }
   }
-  return images;
+  return { images, omitted };
 }

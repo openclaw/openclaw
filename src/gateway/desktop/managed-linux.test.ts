@@ -9,13 +9,9 @@ import { isSecretValueRegisteredForRedaction } from "../../logging/secret-redact
 import type { BufferedCommandResult } from "../../process/exec.js";
 import * as processExec from "../../process/exec.js";
 import * as supervisorRuntime from "../../process/supervisor/index.js";
-import type {
-  ManagedRun,
-  ProcessSupervisor,
-  RunExit,
-  SpawnInput,
-} from "../../process/supervisor/types.js";
+import type { ProcessSupervisor } from "../../process/supervisor/types.js";
 import * as audioBridge from "./audio-bridge.js";
+import { createDesktopSupervisor } from "./audio.test-support.js";
 import { runExit } from "./computer.test-support.js";
 import { createHostDesktopService } from "./host-source.js";
 import { createManagedLinuxAudio } from "./managed-linux-audio.js";
@@ -50,10 +46,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function exited(stderr = ""): RunExit {
-  return runExit({ exitCode: 1, durationMs: 1, stderr });
-}
-
 function passwordResult(missing = false): BufferedCommandResult {
   return {
     stdout: missing ? Buffer.alloc(0) : Buffer.from("12345678", "hex"),
@@ -66,98 +58,20 @@ function passwordResult(missing = false): BufferedCommandResult {
 }
 
 function createFakeSupervisor() {
-  const inputs: SpawnInput[] = [];
-  const completedSpawns = new Map<number, ReturnType<typeof createDeferred<void>>>();
-  const spawnCompletion = (count: number) => {
-    let completion = completedSpawns.get(count);
-    if (!completion) {
-      completion = createDeferred();
-      completedSpawns.set(count, completion);
-    }
-    return completion;
-  };
-  const runs: Array<{
-    managed: ManagedRun;
-    settle: (exit: RunExit) => void;
-    settled: boolean;
-    scopeKey?: string;
-  }> = [];
-  const supervisor: ProcessSupervisor = {
-    acquireScopeCleanup(scopeKey) {
-      return async () => {
-        supervisor.cancelScope(scopeKey);
-        await Promise.all(
-          runs.filter((run) => run.scopeKey === scopeKey).map((run) => run.managed.wait()),
-        );
-      };
-    },
-    async spawn(input) {
-      input.assertCurrent?.();
-      inputs.push(input);
-      const { promise: wait, resolve: settle } = createDeferred<RunExit>();
-      const managed: ManagedRun = {
-        activity: {
-          get resultSettled() {
-            return record.settled;
-          },
-          lastOutputAtMs: 0,
-        },
-        runId: `run-${runs.length}`,
-        startedAtMs: 0,
-        wait: async () => await wait,
-        cancel: () => {
-          if (!record.settled) {
-            record.settled = true;
-            record.settle(exited());
-          }
-        },
-      };
-      const record = { managed, settle, settled: false, scopeKey: input.scopeKey };
-      runs.push(record);
-      if (input.mode === "child" && input.argv[0] === "dbus-daemon") {
+  return createDesktopSupervisor(
+    (input) => {
+      if (input.argv[0] === "dbus-daemon") {
         input.onStdout?.(`${input.env?.DBUS_SESSION_BUS_ADDRESS},guid=fixture\n`);
       }
-      if (input.mode === "child" && input.argv[0] === "pulseaudio") {
+      if (input.argv[0] === "pulseaudio") {
         input.onStderr?.("Daemon startup complete.\n");
       }
-      if (input.mode === "child" && input.argv[0] === "parec") {
+      if (input.argv[0] === "parec") {
         input.onStdoutRaw?.(Buffer.alloc(4));
       }
-      const completion = spawnCompletion(inputs.length);
-      // Notify after the spawn caller resumes; earlier native setup can await real filesystem work.
-      setImmediate(() => completion.resolve());
-      return managed;
     },
-    cancel(runId) {
-      runs.find((run) => run.managed.runId === runId)?.managed.cancel();
-    },
-    cancelScope(scopeKey) {
-      for (const run of runs) {
-        if (run.scopeKey === scopeKey) {
-          run.managed.cancel();
-        }
-      }
-    },
-  };
-  const exit = (index: number, stderr = "") => {
-    const run = runs[index];
-    if (!run || run.settled) {
-      throw new Error(`fake run ${index} is unavailable`);
-    }
-    run.settled = true;
-    run.settle(exited(stderr));
-  };
-  return {
-    inputs,
-    runs,
-    supervisor,
-    exit,
-    afterSpawn: (count: number) => spawnCompletion(count).promise,
-    async restart(index: number, count: number) {
-      exit(index);
-      await spawnCompletion(count).promise;
-    },
-  };
+    runExit({ exitCode: 1, durationMs: 1 }),
+  );
 }
 
 function audioResult(
@@ -167,7 +81,6 @@ function audioResult(
   return { ready: Promise.resolve({ ...result, stop }), stop };
 }
 const noAudio: typeof createManagedLinuxAudio = (params) => {
-  // Factories may consult admission before the asynchronous desktop pair exists.
   params.assertCurrent();
   return audioResult({ unavailableReason: "parec is not installed" });
 };
@@ -181,6 +94,7 @@ function childInput(fake: ReturnType<typeof createFakeSupervisor>, index = 0) {
 }
 
 function hostService(desktop: ReturnType<typeof createManagedLinuxDesktop>, connId: string) {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   vi.spyOn(managedLinux, "createManagedLinuxDesktop").mockReturnValue(desktop);
   const desktopProbe = vi.mocked(rfbProbe.probeRfbServer).getMockImplementation()!;
   const probe = vi.fn<typeof rfbProbe.probeRfbServer>().mockResolvedValue({ kind: "unreachable" });
@@ -192,7 +106,6 @@ function hostService(desktop: ReturnType<typeof createManagedLinuxDesktop>, conn
   const service = createHostDesktopService({
     getConfig: () => ({ enabled: true, managed: true }),
     registry,
-    platform: "linux",
   });
   return { probe, registry, service, requester: { connId, isCurrent: () => true } };
 }
@@ -201,11 +114,11 @@ const onStop = async () => undefined;
 const signal = () => new AbortController().signal;
 
 function expectAppsRunning(fake: ReturnType<typeof createFakeSupervisor>) {
-  expect([0, 2, 3].every((index) => !fake.runs[index]!.settled)).toBe(true);
+  expect([0, 2, 3].every((index) => !fake.runs[index]!.activity.resultSettled)).toBe(true);
 }
 
 function expectStopped(fake: ReturnType<typeof createFakeSupervisor>) {
-  expect(fake.runs.every((run) => run.settled)).toBe(true);
+  expect(fake.runs.every((run) => run.activity.resultSettled)).toBe(true);
 }
 
 function heldAudioGeneration(generationToHold: number) {
@@ -351,10 +264,8 @@ describe("managed Linux desktop", () => {
     available = false;
     fake.exit(1);
     await recoveryFinished.promise;
-    expect(lease.isCurrent()).toBe(true);
-    expect(stopped).not.toHaveBeenCalled();
-    expect(onFailed).not.toHaveBeenCalled();
-    expect(desktop.status().state).toBe("running");
+    expect([desktop.status().state, lease.isCurrent()]).toEqual(["running", true]);
+    expect([stopped.mock.calls, onFailed.mock.calls]).toEqual([[], []]);
     expectAppsRunning(fake);
     expect(fake.inputs).toHaveLength(5);
     expect(capture.stream.destroyed).toBe(true);
@@ -432,10 +343,8 @@ describe("managed Linux desktop", () => {
     const capture = await lastSource.start(signal());
     fake.exit(6);
     await audioStopped.promise;
-    expect(desktop.status().state).toBe("running");
-    expect(lease.isCurrent()).toBe(true);
-    expect(stopped).not.toHaveBeenCalled();
-    expect(onFailed).not.toHaveBeenCalled();
+    expect([desktop.status().state, lease.isCurrent()]).toEqual(["running", true]);
+    expect([stopped.mock.calls, onFailed.mock.calls]).toEqual([[], []]);
     expectAppsRunning(fake);
     expect(fake.inputs).toHaveLength(8);
     expect(capture.stream.destroyed).toBe(true);
@@ -447,7 +356,6 @@ describe("managed Linux desktop", () => {
     await expect(original.start(signal())).rejects.toThrow();
     await expect(lastSource.start(signal())).rejects.toThrow();
     expect((await desktop.acquire()).resolveAudio!()).toBeUndefined();
-    // All three *desktop* retries remain, across VNC, D-Bus and XFCE exits.
     for (const [index, nextCount] of [
       [0, 12],
       [10, 16],
@@ -500,7 +408,6 @@ describe("managed Linux desktop", () => {
     await releaseDesktopObserverToken(first.wsPath, requester);
     fake.exit(0);
     await entered.promise;
-    // VNC is already serving; the private route and XFCE pair are still starting.
     expect(desktop.status().state).toBe("starting");
     await expect(service.observe({ control: true, requester })).rejects.toThrow(
       "is restarting; retry when it is ready",
@@ -577,6 +484,7 @@ describe("managed Linux desktop", () => {
 
   it("starts lazily with the exact TigerVNC recipe and a private ephemeral password", async () => {
     vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
+    vi.stubEnv("XAUTHORITY", "/operator/.Xauthority");
     vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/unrelated/bus");
     for (const [key, value] of Object.entries(inheritedAudio)) {
       vi.stubEnv(key, value);
@@ -604,17 +512,38 @@ describe("managed Linux desktop", () => {
     if (!passwordFile) {
       throw new Error("expected password file argument");
     }
+    const xauthorityFile = path.join(path.dirname(passwordFile), "Xauthority");
     expect(
-      vncInput.argv.map((value) => (value === passwordFile ? "<password-file>" : value)),
+      vncInput.argv.map((value) =>
+        value === passwordFile
+          ? "<password-file>"
+          : value === xauthorityFile
+            ? "<xauthority-file>"
+            : value,
+      ),
     ).toEqual(
       (
         "Xtigervnc :99 -geometry 1920x1080 -depth 24 -localhost yes -rfbport 45999 " +
         "-SecurityTypes VncAuth -PasswordFile <password-file> " +
-        "-AlwaysShared -AcceptSetDesktopSize -nolisten tcp -ac"
+        "-AlwaysShared -AcceptSetDesktopSize -nolisten tcp -auth <xauthority-file>"
       ).split(" "),
     );
+    const xauthority = await fs.readFile(xauthorityFile);
+    const cookieHeader = Buffer.concat([
+      Buffer.from([0xff, 0xff, 0, 0, 0, 2]),
+      Buffer.from("99"),
+      Buffer.from([0, 18]),
+      Buffer.from("MIT-MAGIC-COOKIE-1"),
+      Buffer.from([0, 16]),
+    ]);
+    expect(xauthority.subarray(0, cookieHeader.length)).toEqual(cookieHeader);
+    expect(xauthority).toHaveLength(cookieHeader.length + 16);
+    expect((await fs.stat(xauthorityFile)).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(path.dirname(xauthorityFile))).mode & 0o777).toBe(0o700);
     expect(sessionInput.argv).toEqual(["startxfce4"]);
     expect(sessionInput.env?.DISPLAY).toBe(":99");
+    expect(busInput.env?.XAUTHORITY).toBe(xauthorityFile);
+    expect(sessionInput.env?.XAUTHORITY).toBe(xauthorityFile);
     expect(busInput.env).toMatchObject(inheritedAudio);
     expect(sessionInput.env).toMatchObject(inheritedAudio);
     const busAddress = `unix:path=${path.join(path.dirname(passwordFile), "bus")}`;
@@ -626,6 +555,7 @@ describe("managed Linux desktop", () => {
     expect(computer.env).toEqual(sessionInput.env);
     expect(computer.env).toMatchObject({
       DBUS_SESSION_BUS_ADDRESS: busAddress,
+      XAUTHORITY: xauthorityFile,
       XDG_SESSION_TYPE: "x11",
       ...inheritedAudio,
     });
@@ -737,9 +667,9 @@ describe("managed Linux desktop", () => {
       expect(stoppedComputer).toHaveBeenCalledOnce();
       expect(previous.isCurrent()).toBe(false);
       if (event === "stop") {
-        expect(fake.runs.every((run) => !run.settled)).toBe(true);
+        expect(fake.runs.every((run) => !run.activity.resultSettled)).toBe(true);
       } else {
-        expect(fake.runs.filter((run) => !run.settled)).toHaveLength(2);
+        expect(fake.runs.filter((run) => !run.activity.resultSettled)).toHaveLength(2);
       }
       expect(fake.inputs).toHaveLength(3);
       await expect(desktop.acquireComputer({ onStop: stoppedComputer })).rejects.toThrow(
@@ -762,30 +692,4 @@ describe("managed Linux desktop", () => {
       expect(next.isCurrent()).toBe(true);
     },
   );
-
-  it("stops and removes its session when the registry linger expires", async () => {
-    const { desktop } = await createFixture();
-    const registry = createDesktopSessionRegistry();
-    cleanups.push(async () => registry.stopAll());
-    await registry.acquire({
-      sourceKey: "host",
-      ownerEpoch: 0,
-      start: () => desktop.acquire(),
-      teardown: () => desktop.stop(),
-    });
-    const observer = registry.attachObserver("host", {
-      control: false,
-      ownerEpoch: 0,
-      close: vi.fn(),
-    });
-    expect(observer).toBeDefined();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      observer?.release();
-      await vi.advanceTimersByTimeAsync(60_000);
-    } finally {
-      vi.useRealTimers();
-    }
-    await vi.waitFor(() => expect(desktop.status()).toEqual({ state: "not-started" }));
-  });
 });

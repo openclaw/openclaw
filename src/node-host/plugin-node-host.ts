@@ -3,7 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { throwCollectedErrors } from "../infra/error-graph-internal.js";
+import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { assertCurrentUsageAuthorization } from "../infra/exec-approvals-authorization.kernel.js";
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
 import { createExecApprovalPolicySnapshot } from "../infra/exec-approvals.js";
@@ -16,7 +16,10 @@ import type {
   PluginNodeHostCommandRegistration,
   PluginRegistry,
 } from "../plugins/registry-types.js";
-import { getActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  getActivePluginRegistry,
+  prepareActivePluginRegistryShutdown,
+} from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type {
   OpenClawPluginNodeHostCommandAvailabilityContext,
@@ -38,7 +41,6 @@ function resolveNodeHostPluginRegistry() {
   return nodeHostPluginRegistry ?? getActivePluginRegistry() ?? undefined;
 }
 
-/** Ensure plugin registry data is loaded before node-host command dispatch. */
 export async function ensureNodeHostPluginRegistry(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -53,8 +55,7 @@ export async function ensureNodeHostPluginRegistry(params: {
     onlyPluginIds: params.onlyPluginIds,
     logger: params.logger,
   });
-  // Resolve this registry's native readiness before publishing the first manifest.
-  // No process-wide preparation cache: a replacement registry owns fresh resources.
+  await prepareActivePluginRegistryShutdown();
   await withPluginRuntimeRegistryScope(registry, async () => {
     const prepare = new Set(
       registry.nodeHostCommands
@@ -72,7 +73,6 @@ export async function ensureNodeHostPluginRegistry(params: {
   nodeHostPluginRegistry = registry;
 }
 
-/** List registered node-host capabilities and command ids in deterministic order. */
 export function listRegisteredNodeHostCapsAndCommands(
   context: OpenClawPluginNodeHostCommandAvailabilityContext,
   options: { commandAllowlist?: ReadonlySet<string> } = {},
@@ -82,13 +82,12 @@ export function listRegisteredNodeHostCapsAndCommands(
     const caps = new Set<string>();
     const commands = new Set<string>();
     let computerUse: ComputerUseCapabilityDescriptor | undefined;
+    let readsLocalAgentSessions = false;
     const nodePluginTools = new Map<string, NodePluginToolDescriptor>();
     for (const entry of registry?.nodeHostCommands ?? []) {
       if (options.commandAllowlist && !options.commandAllowlist.has(entry.command.command)) {
         continue;
       }
-      // Availability belongs to the node-local plugin. Gateway policy still keeps
-      // the command registered so a differently configured remote node can expose it.
       if (entry.command.isAvailable?.(context) === false) {
         continue;
       }
@@ -96,6 +95,7 @@ export function listRegisteredNodeHostCapsAndCommands(
         caps.add(entry.command.cap);
       }
       commands.add(entry.command.command);
+      readsLocalAgentSessions ||= entry.command.readsLocalAgentSessions === true;
       if (!options.commandAllowlist && entry.command.computerUse) {
         computerUse = parseComputerUseCapabilityDescriptor(entry.command.computerUse(context));
       }
@@ -108,6 +108,7 @@ export function listRegisteredNodeHostCapsAndCommands(
       caps: [...caps].toSorted((left, right) => left.localeCompare(right)),
       commands: [...commands].toSorted((left, right) => left.localeCompare(right)),
       ...(computerUse ? { computerUse } : {}),
+      ...(readsLocalAgentSessions ? { readsLocalAgentSessions } : {}),
       nodePluginTools: [...nodePluginTools.values()].toSorted(
         (left, right) =>
           left.pluginId.localeCompare(right.pluginId) || left.name.localeCompare(right.name),
@@ -116,7 +117,6 @@ export function listRegisteredNodeHostCapsAndCommands(
   });
 }
 
-/** Watch plugin-owned availability inputs that can change during this process. */
 export function watchRegisteredNodeHostCommandAvailability(
   context: OpenClawPluginNodeHostCommandAvailabilityContext,
   onChange: () => void,
@@ -150,12 +150,8 @@ export function watchRegisteredNodeHostCommandAvailability(
             withPluginRuntimeRegistryScope(registry, () => cleanup()),
           ),
         );
-        // Retry only unfinished owners; successful cleanup must not run twice.
         cleanups = cleanups.filter((_cleanup, index) => results[index]?.status === "rejected");
-        const failures = results.flatMap((result) =>
-          result.status === "rejected" ? [result.reason] : [],
-        );
-        throwCollectedErrors(failures, "node-host watcher cleanup failed");
+        throwIfSettledRejected(results, "node-host watcher cleanup failed");
       })
       .catch((error: unknown) => {
         stopping = undefined;
@@ -164,7 +160,6 @@ export function watchRegisteredNodeHostCommandAvailability(
   };
 }
 
-/** Release plugin command state before a reconnected Gateway can invoke it again. */
 export async function notifyRegisteredNodeHostCommandDisconnect(): Promise<void> {
   const registry = resolveNodeHostPluginRegistry();
   const callbacks = new Set(
@@ -191,7 +186,6 @@ export async function notifyRegisteredNodeHostCommandDisconnect(): Promise<void>
   });
 }
 
-/** Retained command work remains owned even when its capability is unavailable. */
 export function hasRegisteredNodeHostCommandActiveWork(): boolean {
   const registry = resolveNodeHostPluginRegistry();
   return withPluginRuntimeRegistryScope(registry, () => {
@@ -242,7 +236,6 @@ function buildNodePluginToolDescriptor(
   };
 }
 
-/** Invoke a registered node-host plugin command, or return null for unknown commands. */
 export async function invokeRegisteredNodeHostCommand(
   command: string,
   paramsJSON?: string | null,
@@ -279,7 +272,6 @@ export async function invokeRegisteredNodeHostCommand(
     const readCurrent = context
       ? await prepareExecApprovalsCurrentRead(captureOpenClawStateWorkerContext()).catch(
           (error: unknown) => () => {
-            // Non-exec commands can proceed; using their optional exec guard fails closed.
             throw error;
           },
         )
@@ -289,7 +281,6 @@ export async function invokeRegisteredNodeHostCommand(
         ? {
             ...context,
             prepareExecAuthorization: (source: "human-approved" | "session-full") => {
-              // Local policy stays on the executor; Gateway approval never overrides a local deny.
               assertActive();
               const agentId = parseAgentSessionKey(context.sessionKey)?.agentId;
               const resolvePolicy = () =>
@@ -314,7 +305,6 @@ export async function invokeRegisteredNodeHostCommand(
                     "SYSTEM_RUN_DENIED: node-local exec policy does not authorize this launch",
                   );
                 }
-                // Committed in-process policy facts remain current through awaited plugin setup.
                 assertCurrentUsageAuthorization({
                   file: readCurrent(),
                   agentId,
@@ -370,7 +360,6 @@ function resetNodeHostPluginRegistry(): void {
 
 if (process.env.VITEST || process.env.NODE_ENV === "test") {
   (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.nodeHostPluginTestApi")] = {
-    getNodeHostPluginRegistry: () => nodeHostPluginRegistry,
     resetNodeHostPluginRegistry,
   };
 }

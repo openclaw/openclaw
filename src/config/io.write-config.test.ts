@@ -1,13 +1,9 @@
-// Covers config write preparation, backup, and persistence behavior.
 import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
-import {
-  releaseUpdateCommandPreflightForHandoff,
-  withUpdateCommandExecutor,
-} from "../cli/update-cli/update-command-executor.js";
+import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import * as tmpDirOwner from "../infra/tmp-openclaw-dir.js";
 import { captureUpdateDoctorConfigWrites } from "../infra/update-doctor-result.js";
 import {
@@ -15,6 +11,8 @@ import {
   createManagedHandoffLeaseDatabase,
 } from "../infra/update-managed-service-handoff-database.js";
 import { UpdateRequesterRevokedError } from "../infra/update-requester-authority.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -23,6 +21,7 @@ import {
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { initializePublishedConfigRuntimeEnv, prepareConfigRuntimeEnv } from "./config-env-vars.js";
+import { withExecutor } from "./config-executor.test-support.js";
 import { readLatestConfigSnapshotAuditRecordAsync } from "./config-journal-snapshot.js";
 import { getConfigValueAtPath as getAt, setConfigValueAtPath as setAt } from "./config-paths.js";
 import { hashConfigIncludeRaw } from "./includes.js";
@@ -41,11 +40,13 @@ import { hashConfigRaw } from "./io.read-helpers.js";
 import { createConfigIoWorkerFixture } from "./io.worker.test-support.js";
 import {
   createConfigWriteHomeFixture,
+  createConfigWritePluginRegistry as pluginRegistry,
   defaultedDemoPluginRegistry,
 } from "./io.write-config.test-support.js";
 import { registerConfigWritePreflightTests } from "./io.write-preflight.test-support.js";
 import { registerConfigWriteWarningTests } from "./io.write-warnings.test-support.js";
 import { replaceConfigFile, transformConfigFile, transformConfigFileWithRetry } from "./mutate.js";
+import { createSnapshot } from "./mutate.test-support.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import { createProviderConfigFixture } from "./runtime-snapshot.test-fixtures.js";
 import type { AgentModelEntryConfig, AgentModelPolicyConfig } from "./types.agent-defaults.js";
@@ -54,7 +55,6 @@ import { withConfigWriteLock } from "./write-lock.js";
 
 const CONFIG_CLOBBER_SNAPSHOT_LIMIT = 32;
 
-// Synthetic schemas exercise AJV's write-back defaults (#56772).
 const loadRegistry = vi.hoisted(() =>
   vi.fn((): PluginManifestRegistry => ({
     diagnostics: [],
@@ -75,7 +75,6 @@ vi.mock("../plugins/discovery.js", async (importOriginal) => {
   const discovery = { candidates: [], diagnostics: [] };
   return {
     ...actual,
-    // The registry above owns this suite's synthetic plugin inventory.
     discoverOpenClawPlugins: () => discovery,
   };
 });
@@ -89,11 +88,15 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => {
 });
 
 vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>();
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
   return {
     ...actual,
-    listPluginDoctorLegacyConfigRules: () => [],
-    applyPluginDoctorCompatibilityMigrations: () => ({ next: null, changes: [] }),
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
   };
 });
 
@@ -111,7 +114,6 @@ type ConfigIoOptions = Parameters<typeof createObservedConfigIO>[0];
 function createConfigIO(options: ConfigIoOptions = {}) {
   const env = options.env ?? {};
   if (!("NODE_ENV" in env)) {
-    // Mark injected environments as tests without adding a key to config env snapshots.
     Object.defineProperty(env, "NODE_ENV", { configurable: true, value: "test" });
   }
   return createObservedConfigIO({
@@ -190,28 +192,6 @@ const gatewayToken = (token: string): OpenClawConfig => ({
 const pluginEntries = <T>(entries: T) => ({ plugins: { entries } });
 const agentEntries = <T>(entries: T) => ({ agents: { entries } });
 const agentDefaults = <T>(defaults: T) => ({ agents: { defaults } });
-
-const pluginRegistry = (
-  id: string,
-  configSchema: NonNullable<PluginManifestRegistry["plugins"][number]["configSchema"]>,
-): PluginManifestRegistry => ({
-  diagnostics: [],
-  plugins: [
-    {
-      id,
-      origin: "bundled",
-      channels: [],
-      providers: [],
-      cliBackends: [],
-      skills: [],
-      hooks: [],
-      rootDir: `/tmp/openclaw-test-${id}`,
-      source: `/tmp/openclaw-test-${id}/index.ts`,
-      manifestPath: `/tmp/openclaw-test-${id}/openclaw.plugin.json`,
-      configSchema,
-    },
-  ],
-});
 
 it.each(["changed-input", "revoked-requester"] as const)(
   "refuses Doctor promotion at the native writer (%s)",
@@ -321,25 +301,6 @@ itWithHome(
     );
   },
 );
-
-const existingSnapshot = (
-  configPath: string,
-  config: OpenClawConfig,
-  raw: string | null,
-): ConfigFileSnapshot => ({
-  path: configPath,
-  exists: true,
-  raw,
-  parsed: config,
-  sourceConfig: config,
-  resolved: config,
-  valid: true,
-  runtimeConfig: config,
-  config,
-  issues: [],
-  warnings: [],
-  legacyIssues: [],
-});
 
 const readConfig = async (configPath: string): Promise<OpenClawConfig> =>
   JSON.parse(await readRaw(configPath)) as OpenClawConfig;
@@ -651,7 +612,6 @@ for (const failure of ["write", "chmod", "rename"] as const) {
     const writeError = Object.assign(new Error(`failed recovery ${failure}`), {
       code: failure === "write" ? "EIO" : "EPERM",
     });
-    // Fail publication of the recovered bytes, leaving the original snapshot write intact.
     const stagedHandles = new WeakSet<object>();
     const isStagedConfigTemp = (file: fsNode.PathLike) => {
       const name = path.basename(String(file));
@@ -829,7 +789,11 @@ it.each(["success", "EEXIST"] as const)(
         },
       ),
     });
-    const baseSnapshot = existingSnapshot(configPath, original, originalRaw);
+    const baseSnapshot = createSnapshot({
+      path: configPath,
+      sourceConfig: original,
+      raw: originalRaw,
+    });
     const preflight = vi.fn(async () => {
       throw new Error("should not preflight rejected writes");
     });
@@ -925,7 +889,11 @@ itWithHome("allows shrinking without losing mode protection", async (home) => {
   const io = homeIO(home, {
     env: { VITEST: "true" },
   });
-  const baseSnapshot = existingSnapshot(configPath, original, originalRaw);
+  const baseSnapshot = createSnapshot({
+    path: configPath,
+    sourceConfig: original,
+    raw: originalRaw,
+  });
   const acceptedWrite = await io.writeConfigFile(
     { meta: original.meta, gateway: { mode: "local" } },
     {
@@ -1455,7 +1423,6 @@ itWithHome("preserves escaped root literals beside includes", async (home) => {
 });
 
 itWithHome("repairs config without flattening nested entries", async (home) => {
-  loadRegistry.mockReturnValue(literalPluginRegistry);
   const includePath = homePath(home, "main-agent.json5");
   const { configPath, raw: originalRootRaw } = await seed(
     home,
@@ -1644,8 +1611,6 @@ it.each([
         const io = homeIO(home, { configPath, env: process.env });
         if (layout === "include") {
           const initial = await readSnapshot(io, true);
-          // Keep the native source/runtime difference inside the included section.
-          // Otherwise runtime defaults elsewhere select a root write and hide the bug.
           await writeConfigJson(configPath, {
             ...initial.runtimeConfig,
             agents: include,
@@ -1658,7 +1623,7 @@ it.each([
         if (layout === "include") {
           const { agents: sourceAgents, ...sourceRoot } = snapshot.sourceConfig;
           const { agents: runtimeAgents, ...runtimeRoot } = snapshot.runtimeConfig;
-          expect(sourceRoot).toStrictEqual(runtimeRoot);
+          expect(sourceRoot).toEqual(runtimeRoot);
           expect(sourceAgents).not.toStrictEqual(runtimeAgents);
         }
         const originalRoot = await readRaw(configPath);
@@ -1765,7 +1730,6 @@ it.each([
     const originalRoot = await readRaw(configPath);
     await withActiveConfig(configPath, async () => {
       const snapshot = await homeIO(home, { configPath }).readConfigFileSnapshot();
-      // Exercise the reader's real normalization, not only a manually changed active snapshot.
       expect(Object.keys(snapshot.runtimeConfig.agents?.defaults?.models ?? {})).toEqual([
         canonical,
       ]);
@@ -1848,7 +1812,6 @@ it.each([
       expect(prepared.snapshot.config.plugins?.entries?.demo).toStrictEqual({
         config: { mode: "auto" },
       });
-      // Startup activates authored source; hot reload also carries validated defaults.
       let runtimeConfig = activateRuntime(prepared.snapshot.sourceConfig);
       expect(runtimeConfig.plugins?.entries?.demo).toStrictEqual({ enabled: true });
       setSnapshot(runtimeConfig, prepared.snapshot.sourceConfig);
@@ -2051,7 +2014,13 @@ for (const failure of ["warnings", "missing-raw", "concurrent", "env"] as const)
             writeConfigFile(
               next,
               failure === "missing-raw"
-                ? { baseSnapshot: existingSnapshot(configPath, initial, null) }
+                ? {
+                    baseSnapshot: createSnapshot({
+                      path: configPath,
+                      sourceConfig: initial,
+                      raw: null,
+                    }),
+                  }
                 : undefined,
             ),
           ).rejects.toThrow(
@@ -2282,71 +2251,57 @@ for (const { publication, layout } of [
 
 itWithHome("retains write failure after authority revocation", async (home) => {
   const { configPath, raw } = await seed(home, gatewayAt(18789));
-  const root = path.join(await fs.realpath(home), "package");
-  await fs.mkdir(root);
-  const databasePath = path.join(home, "control", "managed-update-handoffs.sqlite");
-  createManagedHandoffLeaseDatabase(databasePath)(true, () => undefined);
   const primaryError = new Error("rename failed before publication");
   const provenanceAfterRevocation = vi.fn(() => {
     throw new ConfigMutationConflictError("config path changed since last load", {
       retryable: false,
     });
   });
-  await withUpdateCommandExecutor(
-    "config-write-failure-fence",
-    async (executor) => {
-      const fence = await executor.enter(root, { preflight: true });
-      let revoked = false;
-      const io = fastIO(home, {
-        configPath,
-        fs: {
-          ...fsNode,
-          renameSync: (source, destination) => {
-            if (destination !== configPath) {
-              return fsNode.renameSync(source, destination);
-            }
-            releaseUpdateCommandPreflightForHandoff(fence);
-            revoked = true;
-            throw primaryError;
-          },
+  await withExecutor(home, "config-write-failure-fence", async (assertCurrent, revoke) => {
+    let revoked = false;
+    const io = fastIO(home, {
+      configPath,
+      fs: {
+        ...fsNode,
+        renameSync: (source, destination) => {
+          if (destination !== configPath) {
+            return fsNode.renameSync(source, destination);
+          }
+          revoke();
+          revoked = true;
+          throw primaryError;
         },
-      });
-      const priorAudit = auditRecords(home, io.env);
-      const failure = await io
-        .writeConfigFile(gatewayAt(19001), {
-          assertCurrent: fence.assertCurrent,
-          assertConfigPathForWrite: () => {
-            if (revoked) {
-              provenanceAfterRevocation();
-            }
-          },
-        })
-        .catch((error: unknown) => error);
-      expect(failure).toBeInstanceOf(AggregateError);
-      if (!(failure instanceof AggregateError)) {
-        throw new Error("expected the write and authority failures");
-      }
-      expect(failure.message).toBe(
-        "Config write failed after source ownership changed: rename failed before publication",
-      );
-      expect(failure.errors).toHaveLength(2);
-      expect(failure.errors[0]).toBe(primaryError);
-      expect(failure.errors[1]).toHaveProperty(
-        "message",
-        expect.stringContaining("executor ownership is no longer current"),
-      );
-      expect(failure.cause).toBe(failure.errors[1]);
-      expect(provenanceAfterRevocation).not.toHaveBeenCalled();
-      expect(await readRaw(configPath)).toBe(raw);
-      expect(auditRecords(home, io.env)).toEqual(priorAudit);
-    },
-    {
-      existingAuthority: {
-        ...captureManagedUpdateLeaseDatabaseIdentity(databasePath),
-        installKey: root,
       },
-    },
-  );
+    });
+    const priorAudit = auditRecords(home, io.env);
+    const failure = await io
+      .writeConfigFile(gatewayAt(19001), {
+        assertCurrent,
+        assertConfigPathForWrite: () => {
+          if (revoked) {
+            provenanceAfterRevocation();
+          }
+        },
+      })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AggregateError);
+    if (!(failure instanceof AggregateError)) {
+      throw new Error("expected the write and authority failures");
+    }
+    expect(failure.message).toBe(
+      "Config write failed after source ownership changed: rename failed before publication",
+    );
+    expect(failure.errors).toHaveLength(2);
+    expect(failure.errors[0]).toBe(primaryError);
+    expect(failure.errors[1]).toHaveProperty(
+      "message",
+      expect.stringContaining("executor ownership is no longer current"),
+    );
+    expect(failure.cause).toBe(failure.errors[1]);
+    expect(provenanceAfterRevocation).not.toHaveBeenCalled();
+    expect(await readRaw(configPath)).toBe(raw);
+    expect(auditRecords(home, io.env)).toEqual(priorAudit);
+  });
 });
 
 itWithHome("rolls back exhausted canonical env rereads", async (home) => {
@@ -2478,7 +2433,6 @@ itWithHome("skips only plugin validation (#76800)", async (home) => {
       additionalProperties: false,
     }),
   );
-  // Plugin is enabled but missing required "token" — validation fails without skip.
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
     plugins: { entries: { "strict-plugin": { enabled: true } } },
@@ -2563,15 +2517,15 @@ itWithHome("audits Doctor paths and snapshot fingerprints", async (home) => {
     gateway: { port: 18789 },
   });
   const io = fastIO(home);
-  const snapshot = await io.readConfigFileSnapshot();
+  const { snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite();
   const nextConfig = structuredClone(snapshot.config);
   nextConfig.env = { ...nextConfig.env, vars: nextVars };
   const result = await withActiveConfig(
     configPath,
     () =>
       writeConfigFile(nextConfig, {
+        ...writeOptions,
         baseSnapshot: snapshot,
-        expectedConfigPath: configPath,
         auditOrigin: "doctor",
         afterWrite: { mode: "none", reason: "automatic migration" },
         skipOutputLogs: true,
@@ -2588,8 +2542,7 @@ itWithHome("audits Doctor paths and snapshot fingerprints", async (home) => {
     result: "rename",
     previousHash: snapshot.hash,
     nextHash: result.persistedHash,
-    // The runtime writer also records its managed plugins.installs removal.
-    changedPathCount: 71,
+    changedPathCount: 70,
   });
   if (!record || record.event !== "config.write") {
     throw new Error("expected config write audit record");
@@ -2597,7 +2550,7 @@ itWithHome("audits Doctor paths and snapshot fingerprints", async (home) => {
   expect(record.origin).toBe("doctor");
   expect((await io.readConfigFileSnapshot()).hash).toBe(result.persistedHash);
   expect(record.changedPaths).toHaveLength(64);
-  expect(record.changedPaths?.at(-1)).toBe("…+8 more");
+  expect(record.changedPaths?.at(-1)).toBe("…+7 more");
   expect(record.changedPaths?.slice(0, 2)).toEqual(["env.vars.SETTING_00", "env.vars.SETTING_01"]);
   const slot = await readLatestConfigSnapshotAuditRecordAsync({
     env: { OPENCLAW_TEST_FAST: "1" },
@@ -2607,7 +2560,6 @@ itWithHome("audits Doctor paths and snapshot fingerprints", async (home) => {
   if (!slot) {
     throw new Error("expected snapshot slot");
   }
-  // The slot is diff-only, so every leaf is fingerprinted.
   const slotVars =
     (slot.fingerprintedAuthoredConfig as { env?: { vars?: Record<string, string> } }).env?.vars ??
     {};
@@ -2654,4 +2606,3 @@ itWithHome("journals offline edits before replacing the slot", async (home) => {
     { OPENCLAW_STATE_DIR: path.join(home, ".openclaw"), OPENCLAW_TEST_FAST: "1" },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

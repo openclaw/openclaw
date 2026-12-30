@@ -1,4 +1,5 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { channel } from "node:diagnostics_channel";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -26,6 +27,7 @@ import {
 import { loadSessionTranscriptEvents as loadTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { updateSessionStoreAfterAgentRun } from "./command/session-store.js";
 import { createCliDispatchTranscriptRecorder } from "./embedded-agent-runner/cli-backend-dispatch-transcript.js";
 import {
   createInternalSessionEffectsCleanup,
@@ -73,9 +75,13 @@ afterAll(async () => {
   memorySessionActorOwners.closeDatabase(other);
 });
 
-async function create(name: string, patch: Partial<SessionEntry> = {}, owner = actor) {
+async function create(
+  name: string,
+  patch: Partial<SessionEntry> = {},
+  owner = actor,
+  sessionKey = `agent:main:dashboard:incognito-${name}`,
+) {
   const controller = new AbortController();
-  const sessionKey = `agent:main:dashboard:incognito-${name}`;
   const entry: SessionEntry = {
     sessionId: name,
     lifecycleRevision: "original",
@@ -133,6 +139,48 @@ const patchedModel = {
   },
 } satisfies Partial<SessionEntry>;
 
+it.each(["agent:main:dashboard:incognito-finished", "agent:main:explicit-memory"])(
+  "finishes %s on its memory owner without reserving a database writer",
+  async (key) => {
+    const { target, entry, run, read } = await create(
+      "finished",
+      { lastActivityAt: 50 },
+      actor,
+      key,
+    );
+    const reservations = channel("openclaw.agent-database.reservation");
+    const observe = vi.fn();
+    reservations.subscribe(observe);
+    try {
+      await run(() =>
+        updateSessionStoreAfterAgentRun({
+          ...target,
+          agentDir: path.dirname(target.storePath),
+          cfg: {},
+          sessionStore: { [target.sessionKey]: entry },
+          defaultProvider: "openai",
+          defaultModel: "gpt-4.1",
+          result: {
+            meta: {
+              durationMs: 1,
+              agentMeta: {
+                sessionId: target.sessionId,
+                provider: "openai",
+                model: "gpt-4.1",
+                contextTokens: 8192,
+              },
+            },
+          },
+        }),
+      );
+    } finally {
+      reservations.unsubscribe(observe);
+    }
+    expect(read()).toMatchObject({ lastActivityAt: 50, contextTokens: 8192, incognito: true });
+    expect(observe).not.toHaveBeenCalled();
+  },
+);
+
 it("settles queued CLI records on their captured actor after abort and outside the binding", async () => {
   const { target, run, abort } = await create("cli-records", { activeWriterRunId: "cli-run" });
   const foreign = await create("cli-records", { activeWriterRunId: "cli-run" }, other);
@@ -153,7 +201,6 @@ it("settles queued CLI records on their captured actor after abort and outside t
     recorder.noteToolEvent({ phase: "result", ...tool, result: "private result" });
     recorder.noteAssistantText("partial private reply");
   });
-  // Abort before the recorder's Promise FIFO can start its first append.
   abort("run stopped");
   recorder.flushAssistantSnapshot();
   await recorder.finalize();
@@ -167,50 +214,39 @@ it("settles queued CLI records on their captured actor after abort and outside t
   expect(await messages(foreign.target)).toEqual([]);
 });
 
-it("rolls back a failed model and appends its visible note to the original actor after cancellation", async () => {
-  const { target, run, read, abort } = await create("rollback", patchedModel);
-  const foreign = await create("rollback", patchedModel, other);
-  const onError = vi.fn();
-  const guard = await run(() =>
-    createAgentPatchedSessionModelRunGuard({ ...target, cfg: {}, onError }),
-  );
-  abort("run finished");
-  await foreign.run(() => guard.fail(new Error("model unavailable"), "model_not_found"));
-
-  expect(onError).not.toHaveBeenCalled();
-  const reverted = read();
-  expect(reverted).toMatchObject({ model: "gpt-4o", modelOverride: "gpt-4o" });
-  expect(reverted?.modelFallback).toBeUndefined();
-  expect(await messages(target)).toContainEqual(
-    expect.objectContaining({
-      role: "custom",
-      customType: "openclaw.system-note",
-      display: true,
-      content: "System note: model openai/gpt-4.1 failed; reverted to openai/gpt-4o.",
-    }),
-  );
-  expect(foreign.read()).toMatchObject(patchedModel);
-  expect(await messages(foreign.target)).toEqual([]);
-});
-
-it("does not roll a replacement session back using a previous incarnation's model guard", async () => {
-  const { target, entry, run, read } = await create("rollback-replaced", patchedModel);
-  const onError = vi.fn();
-  const guard = await run(() =>
-    createAgentPatchedSessionModelRunGuard({ ...target, cfg: {}, onError }),
-  );
-  await run(() =>
-    replaceSessionEntry(target, { ...entry, sessionId: "replacement", lifecycleRevision: "next" }),
-  );
-  await guard.fail(new Error("late failed model"), "model_not_found");
-
-  expect(onError).not.toHaveBeenCalled();
-  expect(read()).toMatchObject({
-    sessionId: "replacement",
-    lifecycleRevision: "next",
-    ...patchedModel,
-  });
-});
+it.each(["canceled", "replaced"] as const)(
+  "settles a model guard only on its captured incarnation after it is %s",
+  async (state) => {
+    const { target, entry, run, read, abort } = await create(`rollback-${state}`, patchedModel);
+    const onError = vi.fn();
+    const guard = await run(() =>
+      createAgentPatchedSessionModelRunGuard({ ...target, cfg: {}, onError }),
+    );
+    if (state === "replaced") {
+      const replacement = { ...patchedModel, sessionId: "replacement", lifecycleRevision: "next" };
+      await run(() => replaceSessionEntry(target, { ...entry, ...replacement }));
+      await guard.fail(new Error("late failed model"), "model_not_found");
+      expect(read()).toMatchObject(replacement);
+    } else {
+      const foreign = await create(`rollback-${state}`, patchedModel, other);
+      abort("run finished");
+      await foreign.run(() => guard.fail(new Error("model unavailable"), "model_not_found"));
+      expect(read()).toMatchObject({ model: "gpt-4o", modelOverride: "gpt-4o" });
+      expect(read()?.modelFallback).toBeUndefined();
+      expect(await messages(target)).toContainEqual(
+        expect.objectContaining({
+          role: "custom",
+          customType: "openclaw.system-note",
+          display: true,
+          content: "System note: model openai/gpt-4.1 failed; reverted to openai/gpt-4o.",
+        }),
+      );
+      expect(foreign.read()).toMatchObject(patchedModel);
+      expect(await messages(foreign.target)).toEqual([]);
+    }
+    expect(onError).not.toHaveBeenCalled();
+  },
+);
 
 it("reopens hidden actor effects and deletes only their current owner", async () => {
   const params = { agentId: "main", storePath: actor.path, runId: "hidden-effects" };

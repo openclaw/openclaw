@@ -1,5 +1,4 @@
 import path from "node:path";
-// Session snapshot tests cover runtime skill state captured for agent sessions.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -10,10 +9,7 @@ import type { SkillSnapshot } from "../types.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "./session-snapshot.js";
 import { resolveSkillSnapshotExecutionFileHost } from "./skill-snapshot-provenance.js";
 
-// Start the suite cold so these hoisted mocks also apply after another file loaded the owner.
-vi.hoisted(() => {
-  vi.resetModules();
-});
+vi.hoisted(() => vi.resetModules());
 
 let workspaceSequence = 0;
 let workspaceDir: string;
@@ -43,18 +39,16 @@ const {
   getSkillsSnapshotVersionMock,
   shouldRefreshSnapshotForVersionMock,
 } = vi.hoisted(() => ({
-  buildWorkspaceSkillSnapshotMock: vi.fn<
-    (workspaceDir: string, opts: SnapshotBuildOptions) => SnapshotFixture | Promise<SnapshotFixture>
-  >(() => ({
-    prompt: "",
-    skills: [] as unknown[],
-    resolvedSkills: [] as unknown[],
-  })),
+  buildWorkspaceSkillSnapshotMock:
+    vi.fn<
+      (
+        workspaceDir: string,
+        opts: SnapshotBuildOptions,
+      ) => SnapshotFixture | Promise<SnapshotFixture>
+    >(),
   ensureSkillsWatcherMock: vi.fn(),
-  getSkillsSnapshotVersionMock: vi.fn(() => 1),
-  shouldRefreshSnapshotForVersionMock: vi.fn((cached = 0, next = 0) =>
-    next === 0 ? cached > 0 : cached < next,
-  ),
+  getSkillsSnapshotVersionMock: vi.fn<() => number>(),
+  shouldRefreshSnapshotForVersionMock: vi.fn<(cached?: number, next?: number) => boolean>(),
 }));
 
 vi.mock("../loading/workspace-skill-prompt.js", () => ({
@@ -73,8 +67,6 @@ vi.mock("./refresh-state.js", () => ({
 
 describe("resolveReusableWorkspaceSkillSnapshot", () => {
   beforeEach(() => {
-    // Both owner caches key on workspaceDir; keep reuse within a case without sharing its state.
-    // Loading and watching are mocked, so this identity needs no real directory.
     workspaceDir = path.resolve(`/tmp/session-snapshot-${++workspaceSequence}`);
     vi.clearAllMocks();
     buildWorkspaceSkillSnapshotMock.mockReturnValue({ prompt: "", skills: [], resolvedSkills: [] });
@@ -108,15 +100,24 @@ describe("resolveReusableWorkspaceSkillSnapshot", () => {
     );
     const second = await resolveReusableWorkspaceSkillSnapshot(params);
 
-    expect(second.snapshot).toEqual(first.snapshot);
+    expect(second.snapshot).toBe(first.snapshot);
     expect(second.snapshot.prompt).toBe("cached skills prompt");
     expect(second.snapshot.skills).toEqual([{ name: "cached-skill" }]);
     expect(second.snapshot.resolvedSkills).toEqual([{ name: "cached-skill" }]);
     expect(buildWorkspaceSkillSnapshotMock).toHaveBeenCalledTimes(2);
 
+    buildWorkspaceSkillSnapshotMock.mockReturnValue({
+      prompt: "",
+      skills: [],
+      resolvedSkills: [],
+    });
+    const changed = await resolveReusableWorkspaceSkillSnapshot(params);
+    expect(changed.snapshot.skills).toEqual([]);
+    expect(changed.snapshot).not.toBe(first.snapshot);
+
     getSkillsSnapshotVersionMock.mockReturnValue(2);
     await resolveReusableWorkspaceSkillSnapshot(params);
-    expect(buildWorkspaceSkillSnapshotMock).toHaveBeenCalledTimes(3);
+    expect(buildWorkspaceSkillSnapshotMock).toHaveBeenCalledTimes(4);
   });
 
   it("keeps concurrent builds separate by source host", async () => {
@@ -152,14 +153,17 @@ describe("resolveReusableWorkspaceSkillSnapshot", () => {
     async (changed) => {
       const snapshot = strippedSnapshot();
       const params = { workspaceDir, config: {}, existingSnapshot: snapshot };
-      await resolveReusableWorkspaceSkillSnapshot(params);
+      const first = await resolveReusableWorkspaceSkillSnapshot(params);
       expect(buildWorkspaceSkillSnapshotMock).toHaveBeenCalledTimes(1);
-      await resolveReusableWorkspaceSkillSnapshot({
+      const second = await resolveReusableWorkspaceSkillSnapshot({
         ...params,
         skillFilter: changed ? ["new-filter"] : undefined,
         existingSnapshot: { ...snapshot, skillFilter: changed ? ["old-filter"] : undefined },
       });
       expect(buildWorkspaceSkillSnapshotMock).toHaveBeenCalledTimes(changed ? 2 : 1);
+      if (!changed) {
+        expect(second.snapshot.resolvedSkills).toBe(first.snapshot.resolvedSkills);
+      }
     },
   );
 
@@ -196,7 +200,7 @@ describe("resolveReusableWorkspaceSkillSnapshot", () => {
     } else if (identity === "source path" || identity === "legacy implicit host") {
       replacement.fileHost = "gateway";
     }
-    buildWorkspaceSkillSnapshotMock.mockReturnValue({
+    buildWorkspaceSkillSnapshotMock.mockImplementation((_workspace, options) => ({
       ...original,
       prompt: strippedSnapshot().prompt.replace("/skills/test/SKILL.md", replacement.filePath),
       skills: [
@@ -205,8 +209,11 @@ describe("resolveReusableWorkspaceSkillSnapshot", () => {
           source: { filePath: replacement.filePath, fileHost: replacement.fileHost },
         },
       ],
-      resolvedSkills: [replacement],
-    });
+      resolvedSkills:
+        !options.matchesSnapshotSkill || options.matchesSnapshotSkill(replacement)
+          ? [replacement]
+          : [],
+    }));
     const params = { workspaceDir, config: {}, watch: false };
     await resolveReusableWorkspaceSkillSnapshot(params);
     for (const existingSnapshot of [original, { ...original }]) {

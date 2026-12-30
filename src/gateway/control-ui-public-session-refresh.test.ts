@@ -18,7 +18,7 @@ const messages = [
   },
   message("last"),
 ];
-function render(overrides: Partial<Parameters<typeof renderPublicSessionDocument>[0]> = {}) {
+function render(overrides: Partial<Parameters<typeof renderPublicSessionDocument>[0]>) {
   return renderPublicSessionDocument({
     messages,
     title: "Shared",
@@ -30,6 +30,14 @@ function render(overrides: Partial<Parameters<typeof renderPublicSessionDocument
     ...overrides,
   });
 }
+const preview = {
+  title: "Shared clip",
+  videoUrl: "https://example.test/share/session/clip.mp4?revision=a",
+  posterUrl: "https://example.test/share/session/poster.png?revision=a",
+  playerUrl: "https://example.test/share/session/player.html",
+  width: 1200,
+  height: 630,
+};
 const dispose: (() => void)[] = [];
 afterEach(() => {
   for (const close of dispose.splice(0)) {
@@ -41,12 +49,13 @@ afterEach(() => {
 function fixture(
   overrides: Partial<Parameters<typeof renderPublicSessionDocument>[0]> = {},
   initialRowHeight = 400,
+  playback = { reducedMotion: true, saveData: false },
 ) {
   vi.useFakeTimers();
   const dom = new JSDOM(render(overrides), { url: "https://example.test/chat/main/topic" });
   dispose.push(() => dom.window.close());
   const { document } = dom.window;
-  // The protected login probe is covered separately; exercise the shipped reader lifecycle.
+  const play = vi.spyOn(dom.window.HTMLMediaElement.prototype, "play").mockResolvedValue();
   document.getElementById("session-login")?.remove();
   let hidden = false;
   Object.defineProperty(document, "hidden", { get: () => hidden });
@@ -57,13 +66,13 @@ function fixture(
       window.scrollY = top;
     }),
     addEventListener: dom.window.addEventListener.bind(dom.window),
-    matchMedia: () => ({ matches: true }),
+    matchMedia: () => ({ matches: playback.reducedMotion }),
+    navigator: { connection: { saveData: playback.saveData } },
   };
-  // DOM behavior is real; only browser layout is deterministic in this Node test.
   let rowHeight = initialRowHeight;
   dom.window.Element.prototype.getBoundingClientRect = function () {
-    if (this.matches(".reader-controls")) {
-      return new dom.window.DOMRect(0, 528, 400, 56);
+    if (this.matches(".reader-jump")) {
+      return new dom.window.DOMRect(282, 544, 36, 36);
     }
     const rows = Array.from(document.querySelectorAll(".transcript > *"));
     const index = rows.indexOf(this);
@@ -90,7 +99,7 @@ function fixture(
     );
   fetch.mockResolvedValue(response(200));
   let resized: () => void = () => {};
-  runInNewContext(document.querySelector("script")!.textContent!, {
+  runInNewContext(document.body.querySelector("script")!.textContent!, {
     document,
     window,
     fetch,
@@ -114,6 +123,7 @@ function fixture(
   return {
     document,
     window,
+    play,
     fetch,
     response,
     replaceWith,
@@ -132,6 +142,57 @@ function fixture(
     },
   };
 }
+
+it.each([
+  { reducedMotion: false, saveData: false, starts: 1 },
+  { reducedMotion: true, saveData: false, starts: 0 },
+  { reducedMotion: false, saveData: true, starts: 0 },
+])(
+  "keeps the native preview and respects playback preferences ($reducedMotion/$saveData)",
+  async (prefs) => {
+    const f = fixture({ messages: [], player: preview }, 400, prefs);
+    const video = f.document.querySelector("video")!;
+    expect([video.controls, video.defaultMuted, video.playsInline, video.preload]).toEqual([
+      true,
+      true,
+      true,
+      "none",
+    ]);
+    expect(f.play).toHaveBeenCalledTimes(prefs.starts);
+    video.currentTime = 2;
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.document.querySelector("video")).toBe(video);
+    expect(video.currentTime).toBe(2);
+    expect(f.document.querySelector(".transcript")!.textContent).toContain("updated");
+    const next = {
+      ...preview,
+      videoUrl: "https://example.test/share/session/clip.mp4?revision=b",
+    };
+    f.fetch.mockResolvedValue(new Response(render({ player: next })));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = f.document.querySelector("video")!;
+    expect(replacement).not.toBe(video);
+    expect(replacement.src).toBe(next.videoUrl);
+    const republished = {
+      ...next,
+      videoUrl: next.videoUrl + "&token=new-publication",
+      posterUrl: next.posterUrl + "&token=new-publication",
+    };
+    f.fetch.mockResolvedValue(new Response(render({ player: republished })));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    const renewed = f.document.querySelector("video")!;
+    expect(renewed).not.toBe(replacement);
+    expect([renewed.src, renewed.poster]).toEqual([republished.videoUrl, republished.posterUrl]);
+    expect(f.play).toHaveBeenCalledTimes(prefs.starts);
+    f.fetch.mockResolvedValue(f.response(404, "revoked"));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.document.querySelector("video")).toBeNull();
+  },
+);
 
 it("keeps unchanged widget frames, their state, and measured height on the first refresh", async () => {
   const f = fixture({
@@ -211,7 +272,6 @@ it("replaces surrounding rows and page content without detaching a kept widget",
   expect(f.document.querySelector(".transcript")!.textContent).toContain("new tail");
   expect(f.document.querySelector(".transcript")!.textContent).not.toContain("old");
   expect(f.document.querySelector(".article-head h1")!.textContent).toBe("Earlier conversation");
-  expect(f.document.querySelectorAll(".pagination")).toHaveLength(2);
   expect(f.document.title).toBe("Earlier conversation · OpenClaw");
   await vi.advanceTimersByTimeAsync(60000);
   expect(f.fetch).toHaveBeenCalledTimes(1);
@@ -237,7 +297,7 @@ it("replaces a changed widget row and carries its measured height", async () => 
   expect(f.document.querySelector(".transcript")!.textContent).toContain("Changed");
 });
 
-it.each(["reorder", "duplicate", "unkeyed"])("replaces the document for %s rows", async (mode) => {
+it.each(["reorder", "duplicate"])("replaces the document for %s rows", async (mode) => {
   const f = fixture({ messages: [message("first"), message("second"), message("third")] });
   const original = f.document.querySelector("main");
   const next = new JSDOM(
@@ -246,15 +306,12 @@ it.each(["reorder", "duplicate", "unkeyed"])("replaces the document for %s rows"
   dispose.push(() => next.window.close());
   const transcript = next.window.document.querySelector(".transcript")!;
   if (mode === "reorder") {
-    // Leave the first row unchanged; swapping two continued rows retains their full rendered HTML.
     transcript.insertBefore(transcript.children[2]!, transcript.children[1]!);
-  } else if (mode === "duplicate") {
+  } else {
     transcript.children[1]!.setAttribute(
       "data-public-item",
       transcript.children[0]!.getAttribute("data-public-item")!,
     );
-  } else {
-    transcript.children[1]!.removeAttribute("data-public-item");
   }
   f.fetch.mockResolvedValue(new Response(next.serialize()));
   f.event("online");
@@ -270,6 +327,10 @@ it("jitters conditional reads, retains ETag manually, and catches up only when v
   await vi.advanceTimersByTimeAsync(1500);
   expect(f.fetch).toHaveBeenCalledTimes(1);
   expect(f.document.title).toBe("updated · OpenClaw");
+  expect(f.document.querySelector(".article-head h1")?.textContent).toBe("updated");
+  expect(
+    [...f.document.querySelectorAll("[data-public-title]")].map((node) => node.textContent),
+  ).toEqual(["updated", "updated"]);
   f.fetch.mockResolvedValue(f.response(304));
   await vi.advanceTimersByTimeAsync(16500);
   expect(f.fetch).toHaveBeenLastCalledWith(
@@ -319,6 +380,7 @@ it("honors Retry-After without replacing the readable transcript", async () => {
   await vi.advanceTimersByTimeAsync(60000);
   expect(f.fetch).toHaveBeenCalledTimes(1);
   expect(f.document.title).toBe("Shared · OpenClaw");
+  expect(f.document.querySelector("[data-public-delayed]")).not.toBeNull();
   await vi.advanceTimersByTimeAsync(1500);
   expect(f.fetch).toHaveBeenCalledTimes(2);
 });
@@ -358,13 +420,9 @@ it("keeps the visible message and expanded tools when the latest page rolls forw
   expect(f.window.scrollY).toBe(350);
   expect(f.document.querySelector("details")!.open).toBe(true);
 });
-it("offers top/latest controls and refreshes manually without a navigation", async () => {
+it("offers a latest control and refreshes manually without a navigation", async () => {
   const f = fixture();
   f.scroll(800);
-  const top = f.document.querySelector<HTMLButtonElement>("[data-public-top]");
-  expect(top).not.toBeNull();
-  top!.click();
-  expect(f.window.scrollY).toBe(0);
   f.document.querySelector<HTMLButtonElement>("[data-public-latest]")!.click();
   expect(f.window.scrollY).toBe(1388);
   f.document.querySelector<HTMLAnchorElement>("[data-public-refresh-now]")!.click();
@@ -380,7 +438,7 @@ it("refreshes legacy links in place and clears a plain revoked response", async 
   await vi.advanceTimersByTimeAsync(16500);
   expect(f.document.querySelector(".transcript")).toBeNull();
   expect(f.document.body.textContent).toContain("no longer publicly available");
-  expect(f.document.querySelector(".reader-controls")?.hasAttribute("hidden")).toBe(true);
+  expect(f.document.querySelector(".reader-jump")?.hasAttribute("hidden")).toBe(true);
   await vi.advanceTimersByTimeAsync(60000);
   expect(f.fetch).toHaveBeenCalledTimes(2);
 });

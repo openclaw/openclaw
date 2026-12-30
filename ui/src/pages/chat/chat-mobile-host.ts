@@ -1,12 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import type { ShellViewportSnapshot } from "../../app/shell-viewport.ts";
 import type { SidebarSlotId } from "./sidebar-layout.ts";
 
 export type MobileDetailsRoute =
   | {
       kind:
         | "task-progress"
-        | "context"
         | "pull-requests"
         | "goal"
         | "publication"
@@ -19,10 +17,8 @@ export type MobileDetailsRoute =
     }
   | { kind: "pull-request" | "pull-request-checks" | "pull-request-monitoring"; id: string };
 
-/** Controlled leaves supply content; the pane alone owns navigation and presentation. */
 export type MobileHostDestination = {
   area: "details" | "panels";
-  /** Menu actions are dismissed instead of becoming the next panel reveal target. */
   transient?: boolean;
   slot?: SidebarSlotId;
   page?: {
@@ -35,17 +31,15 @@ export type MobileHostDestination = {
     presentation?: "sheet";
     resizable?: boolean;
     details?: MobileDetailsRoute;
-    /** False disables expansion controls without changing retained geometry or ancestry. */
     expandable?: boolean;
   };
-  /** Explicit ancestry, including entries originating outside Details. */
   backTo?: MobileHostDestination;
 };
 
 export type ChatMobileHost = {
-  /** Existing connection, agent and session identity from the pane owner. */
   scopeKey: string;
   open: boolean;
+  exiting: boolean;
   suspended: boolean;
   mode: "dock" | "expanded";
   height: number | undefined;
@@ -58,9 +52,7 @@ export type ChatMobileHost = {
   close: () => void;
   back: () => void;
   toggleExpanded: (visibleDockHeight: number) => void;
-  resize: (height: number, mode?: "dock" | "expanded", reservedHeight?: number) => void;
-  /** Undefined means the viewport owner has not observed a value. */
+  resize: (height: number, mode: "dock" | "expanded", reservedHeight: number) => void;
   keyboardVisible: boolean | undefined;
   onComposerEditingChange: (editing: boolean) => void;
-  onViewportChange: (viewport: ShellViewportSnapshot | undefined) => void;
 };

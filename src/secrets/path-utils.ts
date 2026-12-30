@@ -1,7 +1,6 @@
-/** Strict dotted-path get/set/delete helpers for secrets migration targets. */
 import { isDeepStrictEqual } from "node:util";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import type { ConcreteConfigPathSegment } from "../shared/dot-path.js";
+import { readObjectPath, type ConcreteConfigPathSegment } from "../shared/dot-path.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import { isRecord } from "./shared.js";
 
@@ -60,7 +59,6 @@ function traverseToLeafParent(params: {
     const segment = params.segments[index] ?? "";
     if (Array.isArray(cursor)) {
       const arrayIndex = requireArrayIndexSegment(segment, params.segments.join("."));
-      // Existing-path mutations must fail before the leaf so callers do not create partial config.
       if (params.requireExistingSegment && (arrayIndex < 0 || arrayIndex >= cursor.length)) {
         throw new Error(
           `Path segment does not exist at ${params.segments.slice(0, index + 1).join(".")}.`,
@@ -85,35 +83,10 @@ function traverseToLeafParent(params: {
   return cursor;
 }
 
-/**
- * Reads a config path from object/array containers.
- * Missing containers, invalid array indexes, and scalar parents resolve to undefined.
- */
 export function getPath(root: unknown, segments: string[]): unknown {
-  if (segments.length === 0) {
-    return undefined;
-  }
-  let cursor: unknown = root;
-  for (const segment of segments) {
-    if (Array.isArray(cursor)) {
-      const arrayIndex = parseConfigPathArrayIndex(segment);
-      if (arrayIndex === undefined) {
-        return undefined;
-      }
-      cursor = cursor[arrayIndex];
-      continue;
-    }
-    if (!isRecord(cursor)) {
-      return undefined;
-    }
-    cursor = cursor[segment];
-  }
-  return cursor;
+  return segments.length === 0 ? undefined : readObjectPath(root, segments, "canonical");
 }
 
-/**
- * Sets a config path using token types as the sole authority for object-versus-array shape.
- */
 export function setPathCreateStrict(
   root: Record<string, unknown>,
   segments: readonly ConcreteConfigPathSegment[],
@@ -170,10 +143,6 @@ export function setPathCreateStrict(
   return setLeafValueIfChanged(cursor, leaf, value) || changed;
 }
 
-/**
- * Sets an existing config path and throws if any parent or leaf segment is missing.
- * Used by runtime resolution paths that must only replace values proven by source discovery.
- */
 export function setPathExistingStrict(
   root: Record<string, unknown>,
   segments: string[],
@@ -198,10 +167,6 @@ export function setPathExistingStrict(
   return setLeafValueIfChanged(cursor, leaf, value);
 }
 
-/**
- * Deletes an existing config path, returning whether anything was removed.
- * Array deletes compact with splice; object deletes remove only the concrete leaf key.
- */
 export function deletePathStrict(root: Record<string, unknown>, segments: string[]): boolean {
   const cursor = traverseToLeafParent({ root, segments, requireExistingSegment: false });
 
@@ -211,7 +176,6 @@ export function deletePathStrict(root: Record<string, unknown>, segments: string
     if (arrayTarget.index < 0 || arrayTarget.index >= arrayTarget.array.length) {
       return false;
     }
-    // Arrays are compacted to preserve predictable index semantics.
     arrayTarget.array.splice(arrayTarget.index, 1);
     return true;
   }

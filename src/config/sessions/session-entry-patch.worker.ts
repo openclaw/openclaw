@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
+import type { Transferable } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { readSqliteDatabaseScopedWriteToken } from "../../infra/sqlite-database-admission.js";
 import { bindSqliteWorkerDatabase } from "../../infra/sqlite-worker-binding.js";
 import type {
   SqliteWorkerBackend,
@@ -15,7 +18,6 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { captureTrajectoryRuntimeRetentionMetadataMutation } from "../../trajectory/runtime-retention.sqlite.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   applySessionEntryPatchInDatabase,
@@ -29,11 +31,14 @@ import {
 import {
   boundSessionEntryReplacementPublication,
   prepareSessionEntryReplacementPublication,
-} from "./session-accessor.sqlite-replacement-state.js";
+} from "./session-accessor.sqlite-replacement-publication.js";
 import { prepareSessionActorEntryPatch } from "./session-actor-entry-publication.worker.js";
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
 import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
-import { projectSessionEntryPatch } from "./session-entry-patch-operation.js";
+import {
+  projectSessionEntryPatch,
+  type SessionEntryPatchWriteIntent,
+} from "./session-entry-patch-operation.js";
 import type {
   SessionEntryPatchCommit,
   SessionEntryPatchCommitted,
@@ -46,14 +51,18 @@ import { assertCapturedSessionEntryReadSource } from "./session-entry-read-sourc
 import { readSessionPendingInputAuthorityFactsInTransaction } from "./session-pending-input-authority.kernel.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
+import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionWorkerDatabaseBinding = {
   database: EngineConnection;
   databasePath: string;
-  admit(stage: "transaction" | "commit", restriction?: AgentDatabaseAdmissionRestriction): void;
+  admit(
+    stage: "prepare" | "transaction" | "commit",
+    restriction?: AgentDatabaseAdmissionRestriction,
+    transferList?: Transferable[],
+  ): void;
 };
 
-/** Private write domains borrow one canonical connection and its admission lifecycle. */
 export function bindSessionWorkerBackend<Operations extends SqliteWorkerOperations>(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,
@@ -79,34 +88,35 @@ export function bindSessionWorkerBackend<Operations extends SqliteWorkerOperatio
   });
 }
 
-/** Connection-bound domains share the executor's transaction and publication grants. */
 function createSessionWorkerOperationContext(
   database: OpenClawAgentDatabase,
   options: AgentWorkerOperationContext["options"],
-  bound: {
-    admit(stage: "transaction" | "commit", restriction?: AgentDatabaseAdmissionRestriction): void;
-  },
+  bound: Pick<SessionWorkerDatabaseBinding, "admit">,
   domain: string,
 ): AgentWorkerOperationContext {
   const native = database.db;
   const context: AgentWorkerOperationContext = {
     options,
     open: () => database,
-    admit(stage, publication) {
-      bound.admit(stage, (request, dispatch) => {
-        if (!isRecord(request.facts)) {
-          throw new Error(`${domain} admission omitted its database identity`);
-        }
-        dispatch({ ...request, facts: { ...request.facts, publication } });
-      });
+    admit(stage, publication, transferList) {
+      bound.admit(
+        stage,
+        (request, dispatch) => {
+          if (!isRecord(request.facts)) {
+            throw new Error(`${domain} admission omitted its database identity`);
+          }
+          dispatch({ ...request, facts: { ...request.facts, publication } });
+        },
+        transferList,
+      );
     },
     writeTransaction(operationLabel, owner, write, diagnosticContext) {
+      context.admit("transaction");
       return runOpenClawAgentWriteTransaction(
         (current) => {
           if (current.db !== native) {
             throw new Error(`${owner} lost its canonical database owner`);
           }
-          context.admit("transaction");
           return write(current);
         },
         options,
@@ -151,6 +161,11 @@ export function commitSessionEntryPatch(
   { writeTransaction, admit }: AgentWorkerOperationContext,
 ): SessionEntryPatchReceipt {
   return writeTransaction(input.operationLabel, "Session patch", (database) => {
+    const reuseEntry =
+      input.retainedEntry &&
+      input.retainedEntry.writeToken ===
+        readSqliteDatabaseScopedWriteToken(database.db, input.retainedEntry.writeScopes);
+    let previousEntry: SessionEntry | undefined;
     if (
       input.ensureIdentitySource &&
       (!("operation" in input) || input.operation.kind !== "ensure-identity")
@@ -169,17 +184,12 @@ export function commitSessionEntryPatch(
       ? actorPatch.readPredicate(input.shouldCommitIf)
       : readSessionEntryPatchPredicate(database, input.sessionKey, input.shouldCommitIf);
     if (!predicate.matches) {
-      // A false predicate precedes CAS and the throwing guard, including for a null patch.
       result = { kind: "session-entry-patch", entry: null, applied: false };
     } else {
-      const publishRetention =
-        "operation" in input || input.next
-          ? captureTrajectoryRuntimeRetentionMetadataMutation(database.db)
-          : undefined;
       const options = {
         consumePendingReset: input.consumePendingReset,
         providerReviewMutation: input.providerReviewMutation,
-        workerGuard: { cliHistory: input.cliHistory, conversation: input.conversation },
+        workerGuard: { conversation: input.conversation },
         assertCommitAllowed: () => {
           const validation = readSessionSourceValidation(database, input.sources);
           const { refusedSource } = validation;
@@ -227,6 +237,9 @@ export function commitSessionEntryPatch(
           );
         }
         const existing = fresh[0]?.entry;
+        if (reuseEntry && fresh[0]?.sessionKey === input.sessionKey) {
+          previousEntry = existing;
+        }
         const writeBase = existing ?? input.fallbackEntry;
         if (!writeBase) {
           result = {
@@ -236,8 +249,10 @@ export function commitSessionEntryPatch(
           };
           return transferSessionEntryWorkerCandidate(database, admit, result);
         }
+        const writeIntent: SessionEntryPatchWriteIntent = {};
         const next = projectSessionEntryPatch({
           ...input,
+          writeIntent,
           existing,
           writeBase,
           operation: input.operation,
@@ -246,6 +261,7 @@ export function commitSessionEntryPatch(
           },
         });
         mutation = writeSessionEntryPatchInDatabase(database, {
+          ...writeIntent,
           sessionKey: input.sessionKey,
           fresh,
           writeBase,
@@ -258,6 +274,9 @@ export function commitSessionEntryPatch(
           readSnapshot: (current) => readSessionEntryPatchSnapshot(current, input.selection, true),
           options,
         });
+        if (reuseEntry && input.prepared[0]?.sessionKey === input.sessionKey) {
+          previousEntry = input.prepared[0].entry;
+        }
       }
       const publication = mutation.identity
         ? prepareSessionEntryReplacementPublication(
@@ -271,10 +290,6 @@ export function commitSessionEntryPatch(
             { captureFullFacts: true, postimages: mutation.postimages },
           )
         : undefined;
-      // Publish after every patch-owned write, including commit-receipt preparation.
-      if (mutation.identity) {
-        publishRetention?.();
-      }
       if (publication && mutation.postimages) {
         actorPatch?.publish(mutation.postimages, publication);
       }
@@ -289,6 +304,31 @@ export function commitSessionEntryPatch(
             ? predicate.transcriptPredicate
             : undefined,
       };
+      const entry = publication?.fullEntries?.get(input.sessionKey);
+      const base = previousEntry;
+      if (base && entry && publication) {
+        result.entryDelta = {
+          sessionKey: input.sessionKey,
+          values: Object.entries(entry).filter(
+            ([key, value]) =>
+              !Object.hasOwn(base, key) || !isDeepStrictEqual(value, Reflect.get(base, key)),
+          ),
+          removed: Object.keys(base).filter((key) => !Object.hasOwn(entry, key)),
+          returnEntry: input.returnEntry !== false,
+        };
+        delete result.entry;
+        publication.current.delete(input.sessionKey);
+        const entries = new Map(publication.fullEntries);
+        entries.delete(input.sessionKey);
+        publication.fullEntries = entries;
+        const actor = publication.actorPostimages?.get(input.sessionKey);
+        if (actor) {
+          publication.actorPostimages = new Map(publication.actorPostimages).set(input.sessionKey, {
+            ...actor,
+            entry: undefined,
+          });
+        }
+      }
     }
     return transferSessionEntryWorkerCandidate(database, admit, result);
   });
@@ -311,14 +351,13 @@ export function transferSessionEntryWorkerCandidate<Receipt extends object>(
   result: { kind: string; publication?: SessionEntryReplacementPublication },
   wrapReceipt?: (receipt: SessionEntryPatchReceipt) => Receipt,
 ): SessionEntryPatchReceipt | Receipt {
-  // Deliver the exact candidate before COMMIT; the small native receipt certifies it afterward.
   const transfer = createSqliteWorkerTransferOwner();
   const transcriptPublication = readStagedSessionTranscriptAuthority(database);
   const candidate = transcriptPublication ? { ...result, transcriptPublication } : result;
   if (result.publication) {
     if (
       result.publication.source &&
-      (result.publication.fullEntries?.size || result.publication.actorPostimages?.size)
+      (result.publication.fullEntries || result.publication.actorPostimages?.size)
     ) {
       sealSessionEntryPublicationSource(result.publication.source);
     }
@@ -348,7 +387,6 @@ export function transferSessionEntryWorkerCandidate<Receipt extends object>(
     };
     const publication = wrapReceipt ? wrapReceipt(receipt) : receipt;
     deferSqliteWorkerCommitReceipt(database.db, publication);
-    // The last data frame and end marker share the final live-authority grant.
     admit("commit", { ...publication, transfer: { handle, frames: finalFrames } });
     return publication;
   } finally {

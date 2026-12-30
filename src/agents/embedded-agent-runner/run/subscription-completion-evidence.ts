@@ -1,3 +1,4 @@
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { replayMetadataFromState } from "../replay-state.js";
 
@@ -22,12 +23,15 @@ export function readSubscriptionCompletionEvidence(subscription: EmbeddedAttempt
     messagingToolSentMediaUrls: subscription.getMessagingToolSentMediaUrls(),
     messagingToolSentTargets: subscription.getMessagingToolSentTargets(),
     messagingToolSourceReplyPayloads: subscription.getMessagingToolSourceReplyPayloads(),
-    heartbeatToolResponse: subscription.getHeartbeatToolResponse(),
     sourceReplyDelivered: subscription.getSourceReplyDelivered(),
     sourceReplyDeliveryState: subscription.getSourceReplyDeliveryState(),
     toolMediaUrls: media?.mediaUrls,
     toolAudioAsVoice: media?.audioAsVoice,
+    toolVoiceMediaUrls: media ? getReplyPayloadMetadata(media)?.toolVoiceMediaUrls : undefined,
     toolTrustedLocalMedia: media?.trustedLocalMedia,
+    toolCreatedMediaUrls: media?.mediaUrls?.filter(
+      (_, index) => media.attachments?.[index]?.trustedLocalMedia,
+    ),
     hasToolMediaBlockReply: subscription.hasToolMediaBlockReply(),
     successfulCronAdds: subscription.getSuccessfulCronAdds(),
     replayMetadata: replayMetadataFromState(subscription.getReplayState()),

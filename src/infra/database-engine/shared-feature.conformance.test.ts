@@ -11,9 +11,16 @@ import {
   configHealthReadOperations,
   patchConfigHealthEntryInDatabase,
 } from "../../config/io.health-state.kernel.js";
+import {
+  finishLocalWorkspaceSweepInDatabase,
+  requestLocalWorkspaceSweepInDatabase,
+} from "../../gateway/worker-environments/local-workspace-cas.kernel.js";
 import { isMissingPluginStateTableError } from "../../plugin-state/plugin-state-store.database.js";
 import { DebugProxyCaptureKernel } from "../../proxy-capture/store.kernel.js";
-import { recordSessionStateEventsInDatabase } from "../../sessions/session-state-events.kernel.js";
+import {
+  pruneSessionStateEventsInDatabase,
+  recordSessionStateEventsInDatabase,
+} from "../../sessions/session-state-events.kernel.js";
 import {
   readAgentProvenanceBatchInDatabase,
   recordAgentProvenanceInDatabase,
@@ -98,7 +105,7 @@ it.skipIf(!connection)(
       using anchor = openNodeSqliteDatabase(":memory:");
       const namespace = `features_${randomUUID().replaceAll("-", "")}`;
       const remote = new PostgresSyncConnection(connection!, namespace, anchor, namespace);
-      // Shared feature signatures retain DatabaseSync until the separate state-owner cutover.
+
       // @ts-expect-error -- The bridge intentionally omits SQLite-only methods.
       const db: DatabaseSync = remote;
       try {
@@ -119,8 +126,6 @@ it.skipIf(!connection)(
         const prepared = new Set<string>();
         vi.spyOn(remote, "query").mockImplementation(
           (sql, parameters = [], readBigInts = false) => {
-            // PREPARE the actual owner statement, then execute it normally with its bound values.
-            // This adds parser/type-inference proof without maintaining a second SQL implementation.
             if (/^(?:insert|select)\b/i.test(sql) && !prepared.has(sql)) {
               query(`PREPARE feature_statement AS ${preparePostgresQuery(sql).sql}`);
               query("DEALLOCATE feature_statement");
@@ -130,7 +135,6 @@ it.skipIf(!connection)(
           },
         );
 
-        // Shared-state opening is a separate cutover: replay this real owner insert only.
         const progressInsert = remote.prepare(progress.sql);
         expect(progressInsert.all(...progress.parameters)).toEqual([{ sequence: 1 }]);
         expect(progressInsert.all(...progress.parameters)).toEqual([]);
@@ -138,22 +142,28 @@ it.skipIf(!connection)(
           remote.query("SELECT count(*) AS count FROM outbound_message_progress").rows,
         ).toEqual([{ count: 1 }]);
 
+        const pendingSweep = remote.prepare(
+          "SELECT value_json FROM config_machine_state WHERE state_key = 'workspace.manifest.pendingSweepEpoch'",
+        );
+        requestLocalWorkspaceSweepInDatabase(remote, 0);
+        requestLocalWorkspaceSweepInDatabase(remote, 0);
+        expect(pendingSweep.get()?.value_json).toBe("2");
+        finishLocalWorkspaceSweepInDatabase(remote, 1);
+        expect(pendingSweep.get()?.value_json).toBe("2");
+        finishLocalWorkspaceSweepInDatabase(remote, 2);
+        expect(pendingSweep.get()?.value_json).toBe("0");
+        requestLocalWorkspaceSweepInDatabase(remote, 2);
+        expect(pendingSweep.get()?.value_json).toBe("4");
+
         const configPath = "/synthetic/openclaw.json";
+        const patchHealth = patchConfigHealthEntryInDatabase.bind(null, remote, configPath);
         const observedJson = '{ "hash": "observed" }';
         const promotedJson = '{"hash":"promoted"}';
         const readHealthBasis = () =>
           configHealthReadOperations["config.health.read"](undefined, remote).snapshot.basis[
             configPath
           ];
-        expect(
-          patchConfigHealthEntryInDatabase(
-            remote,
-            configPath,
-            { last_known_good_json: observedJson },
-            null,
-            100,
-          ),
-        ).toBe(true);
+        expect(patchHealth({ last_known_good_json: observedJson }, null, 100)).toBe(true);
         const observed = readHealthBasis();
         expect(observed).toEqual({
           lastKnownGoodJson: observedJson,
@@ -162,9 +172,7 @@ it.skipIf(!connection)(
           updatedAtMs: 100,
         });
         expect(
-          patchConfigHealthEntryInDatabase(
-            remote,
-            configPath,
+          patchHealth(
             {
               last_promoted_good_json: promotedJson,
               last_observed_suspicious_signature: "observed-signature",
@@ -191,14 +199,10 @@ it.skipIf(!connection)(
           { ...promoted, lastPromotedGoodJson: null },
           { ...promoted, suspiciousSignature: null },
         ]) {
-          expect(
-            patchConfigHealthEntryInDatabase(remote, configPath, clearHealth, stale, 200),
-          ).toBe(false);
+          expect(patchHealth(clearHealth, stale, 200)).toBe(false);
         }
         expect(readHealthBasis()).toEqual(promoted);
-        expect(
-          patchConfigHealthEntryInDatabase(remote, configPath, clearHealth, promoted, 200),
-        ).toBe(true);
+        expect(patchHealth(clearHealth, promoted, 200)).toBe(true);
         const cleared = readHealthBasis();
         expect(cleared).toEqual({
           lastKnownGoodJson: null,
@@ -206,15 +210,7 @@ it.skipIf(!connection)(
           suspiciousSignature: null,
           updatedAtMs: 200,
         });
-        expect(
-          patchConfigHealthEntryInDatabase(
-            remote,
-            configPath,
-            { last_known_good_json: observedJson },
-            cleared,
-            300,
-          ),
-        ).toBe(true);
+        expect(patchHealth({ last_known_good_json: observedJson }, cleared, 300)).toBe(true);
 
         const input = {
           sessionKey: "agent:main:conformance",
@@ -258,6 +254,20 @@ it.skipIf(!connection)(
           { agent_id: "main", last_sequence: batch.rows[2]!.sequence, updated_at: 500 },
           { agent_id: "other", last_sequence: batch.rows[1]!.sequence, updated_at: 400 },
         ]);
+        runSqliteImmediateTransactionSync(db, () =>
+          pruneSessionStateEventsInDatabase(db, 450 + 30 * 24 * 60 * 60_000),
+        );
+        expect(
+          remote.query(
+            "SELECT agent_id, pruned_max_sequence FROM session_state_heads ORDER BY agent_id",
+          ).rows,
+        ).toEqual([
+          { agent_id: "main", pruned_max_sequence: batch.rows[0]!.sequence },
+          { agent_id: "other", pruned_max_sequence: batch.rows[1]!.sequence },
+        ]);
+        expect(
+          remote.query("SELECT sequence FROM session_state_events ORDER BY sequence").rows,
+        ).toEqual([{ sequence: batch.rows[2]!.sequence }]);
 
         for (const agentId of ["alpha", "beta"]) {
           recordAgentProvenanceInDatabase(db, {

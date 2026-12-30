@@ -4,10 +4,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
 import { expect, it, vi } from "vitest";
 import { replaceSessionEntrySync } from "../../../src/config/sessions/session-accessor.ts";
 import { GatewayClient, isGatewayProtocolResponseError } from "../../../src/gateway/client.ts";
+import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.ts";
 import type { GatewayServer } from "../../../src/gateway/server-public.ts";
 import { racePromiseWithAbortSignal } from "../../../src/infra/abort-signal.ts";
@@ -17,12 +18,15 @@ import { readResidentUserProfileId } from "../../../src/state/user-profile-list.
 import { linkEmail, setUserProfileRole } from "../../../src/state/user-profile-writes.worker.ts";
 import { ensureProfileForEmail } from "../../../src/state/user-profiles.ts";
 import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../../../src/test-utils/gateway-scheduler-clock.ts";
+import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../../src/test-utils/openclaw-test-state.ts";
 import { getFreePort } from "../../../src/test-utils/ports.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../lib/session-pull-requests.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import {
@@ -30,6 +34,7 @@ import {
   openDetailsPullRequests,
 } from "./chat-details.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { createGatewayProxy, gatewayProxyRoute } from "./gateway-proxy.test-support.ts";
 
 const sessionKey = "agent:main:pr-reader-lifetime";
 const checksMethod = "controlUi.sessionPullRequests.checks";
@@ -150,6 +155,8 @@ suite.define(() => {
     let proxy: ViteDevServer | undefined;
     let retiringReader: GatewayClient | undefined;
     let restoreFetch: (() => void) | undefined;
+    const refreshClock = createGatewaySchedulerClock(Date.now());
+    const refreshScheduler = createTestGatewayScheduler(refreshClock.clock);
     const providerEntered = createDeferredCore();
     const releaseProvider = createDeferredCore();
     const snapshotEntered = createDeferredCore();
@@ -272,7 +279,6 @@ suite.define(() => {
             return json(pullRequest(repository));
           }
           if (url.pathname.endsWith("/check-runs")) {
-            // CI details read the admitted commit without fetching the mutable PR again.
             if (repository === replacement && holdChecks) {
               holdChecks = false;
               checksEntered.resolve();
@@ -295,42 +301,32 @@ suite.define(() => {
           throw new Error(`Unexpected synthetic GitHub request: ${url.pathname}`);
         });
         restoreFetch = () => transport.mockRestore();
-        const { startGatewayServer } = await import("../../../src/gateway/server.js");
-        gateway = await startGatewayServer(port, {
-          auth: { mode: "trusted-proxy", trustedProxy },
-          bind: "loopback",
-          controlUiEnabled: false,
-          sidecarStartup: "defer",
-        });
-        const forwarded = (email: string) => ({
-          "x-forwarded-for": "192.0.2.10",
-          "x-forwarded-proto": "http",
-          "x-forwarded-user": email,
-        });
-        // Chromium does not consistently apply extraHTTPHeaders to WebSocket upgrades.
-        proxy = await createServer({
-          configFile: false,
-          envFile: false,
-          root: state.workspaceDir,
-          appType: "custom",
-          logLevel: "error",
-          server: {
-            host: "127.0.0.1",
-            port: 0,
-            proxy: {
-              "/retiring": {
-                target: `http://127.0.0.1:${port}`,
-                ws: true,
-                headers: forwarded(retiringEmail),
-                rewrite: () => "/",
-              },
-              "/": {
-                target: `http://127.0.0.1:${port}`,
-                ws: true,
-                headers: forwarded(viewerEmail),
-              },
-            },
+        const subscriptions =
+          await import("../../../src/gateway/control-ui-session-pr-subscriptions.js");
+        const createSubscriptions = subscriptions.createControlUiSessionPullRequestSubscriptions;
+        const subscriptionFactory = vi
+          .spyOn(subscriptions, "createControlUiSessionPullRequestSubscriptions")
+          .mockImplementation((deps) =>
+            createSubscriptions({ ...deps, scheduler: refreshScheduler }),
+          );
+        try {
+          const { startGatewayServer } = await import("../../../src/gateway/server.js");
+          gateway = await startGatewayServer(port, {
+            auth: { mode: "trusted-proxy", trustedProxy },
+            bind: "loopback",
+            controlUiEnabled: false,
+            sidecarStartup: "defer",
+          });
+          expect(subscriptionFactory).toHaveBeenCalledOnce();
+        } finally {
+          subscriptionFactory.mockRestore();
+        }
+        proxy = await createGatewayProxy(state.workspaceDir, {
+          "/retiring": {
+            ...gatewayProxyRoute(port, retiringEmail),
+            rewrite: () => "/",
           },
+          "/": gatewayProxyRoute(port, viewerEmail),
         });
         await proxy.listen();
         const proxyUrl = proxy.resolvedUrls?.local[0];
@@ -385,7 +381,7 @@ suite.define(() => {
           async ({ page }) => {
             await page.addInitScript(() =>
               localStorage.setItem(
-                "openclaw:control-ui:community-invite:v2",
+                "openclaw:control-ui:community-invite:v3",
                 JSON.stringify({ dismissedAtMs: 1770000000000 }),
               ),
             );
@@ -441,7 +437,6 @@ suite.define(() => {
               .locator("openclaw-gateway-url-confirmation")
               .getByRole("button", { name: `Switch to ${browserGatewayUrl.host}`, exact: true })
               .click();
-            // Finish this browser's initial subscription load before timing the rendered PR state.
             expect(await waitFor(initialDelivery)).toEqual(expectedDelivery(original));
             const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
             await openDetailsPullRequests(pane);
@@ -460,9 +455,9 @@ suite.define(() => {
                   pane
                     .locator(".chat-pane__workspace-chip")
                     .filter({ visible: true })
-                    .getAttribute("title"),
+                    .getAttribute("aria-label"),
                 )
-                .toBe(replacement.root);
+                .toBe("Workspace actions for replacement-workspace");
             };
             await expect
               .poll(() => prLink(original).getAttribute("href"))
@@ -477,7 +472,6 @@ suite.define(() => {
             await subscribe();
             await expect.poll(() => retiredDeliveries.length).toBe(1);
 
-            // Change provider facts so settlement is observable even on the unfixed server.
             original.number = 102;
             holdOriginal = true;
             await subscribe([sessionKey], true);
@@ -497,9 +491,7 @@ suite.define(() => {
             expect(await refreshFromBrowser(page)).toEqual(["operator.read"]);
             releaseProvider.resolve();
             const settled = await waitFor(changedDelivery);
-            // PR delivery does not reconcile the pane after the fixture's direct database write.
             await refreshRoster();
-            // A new session incarnation resets the pane-local Details presentation.
             await openDetailsPullRequests(pane);
             await expect
               .poll(() => prLink(replacement).getAttribute("href"))
@@ -516,15 +508,13 @@ suite.define(() => {
             await chip.locator('.chat-pr-menu [data-value="checks"]').waitFor();
             await page.keyboard.press("Escape");
             await chip.locator(".chat-pr-menu").waitFor({ state: "hidden" });
-            // A new PR keeps the details request cold while the real summary is already known.
             replacement.number = 203;
             replacement.checkName = "replacement-workspace current-reader check";
+            await refreshClock.advanceBy(10_000);
             expect(await refreshFromBrowser(page)).toEqual(["operator.read"]);
-            // The subscription acknowledgement precedes the owner's paced refresh.
             expect(await waitFor(replacementSummaryDelivery)).toEqual(
               expectedDelivery(replacement),
             );
-            // A later roster read must not dismiss Details for the already adopted incarnation.
             await refreshRoster();
             await expect
               .poll(() => prLink(replacement).getAttribute("href"))
@@ -564,9 +554,9 @@ suite.define(() => {
               );
             await waitFor(checksEntered);
             holdSnapshot = true;
-            // Change a list-visible metadata field so the shared detail cache admits new facts.
             replacement.title = "Updated replacement workspace review";
             replacement.additions = 5;
+            await refreshClock.advanceBy(10_000);
             await subscribe([sessionKey], true);
             await waitFor(snapshotEntered).catch((cause: unknown) => {
               throw new Error("The held PR snapshot provider was not entered", { cause });
@@ -585,7 +575,6 @@ suite.define(() => {
             await pendingChecks;
             await openDesktopPullRequestPage(chip, "checks");
             await pane.getByText(replacement.checkName, { exact: true }).waitFor();
-            // The response drains earlier frames on this socket after the shared refresh settled.
             await subscribe([]);
             expect(current).toEqual(expectedDelivery(replacement));
             expect(isGatewayProtocolResponseError(rejectedChecks)).toBe(true);
@@ -613,6 +602,7 @@ suite.define(() => {
           async () => retiringReader?.stopAndWait(),
           () => proxy?.close(),
           () => gateway?.close({ reason: "session PR reader proof cleanup" }),
+          () => refreshScheduler.stop(),
           () => restoreFetch?.(),
         );
       },

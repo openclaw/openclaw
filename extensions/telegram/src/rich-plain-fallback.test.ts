@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { isTelegramEmptyContentError, withTelegramPlainFallback } from "./rich-plain-fallback.js";
+import {
+  isTelegramEmptyContentError,
+  splitTelegramPlainTextDeliveryChunks,
+  withTelegramPlainFallback,
+} from "./rich-plain-fallback.js";
 
-// message, rich fallback, HTML fallback
 const fallbackCases = [
   ["Bad Request: RICH_MESSAGE_URL_INVALID", "rich-entity-invalid", undefined],
   ["Bad Request: RICH_MESSAGE_BLOCKS_TOO_MANY", "rich-structure-invalid", undefined],
@@ -34,21 +37,18 @@ function attempt(kind: "rich" | "html", message: string, plainText: string, limi
 describe("withTelegramPlainFallback", () => {
   it.each(
     (["rich", "html"] as const).flatMap((kind) =>
-      fallbackCases.map(([message, richTrigger, htmlTrigger]) => ({
-        kind,
-        message,
-        richTrigger,
-        htmlTrigger,
-      })),
+      fallbackCases.map(
+        ([message, richTrigger, htmlTrigger]) =>
+          [kind, message, kind === "rich" ? richTrigger : htmlTrigger] as const,
+      ),
     ),
-  )("classifies $kind $message consistently", async (testCase) => {
+  )("classifies %s %s consistently", async (kind, message, trigger) => {
     const { error, warn, sendFormatted, sendPlain, run } = attempt(
-      testCase.kind,
-      testCase.message,
+      kind,
+      message,
       "fallback body",
       8,
     );
-    const trigger = testCase.kind === "rich" ? testCase.richTrigger : testCase.htmlTrigger;
     expect(sendFormatted).toHaveBeenCalledTimes(1);
 
     if (!trigger) {
@@ -65,7 +65,7 @@ describe("withTelegramPlainFallback", () => {
     );
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(
-      `telegram test send degrade=plain-fallback:${trigger}: ${testCase.message}`,
+      `telegram test send degrade=plain-fallback:${trigger}: ${message}`,
     );
   });
 
@@ -93,5 +93,15 @@ describe("isTelegramEmptyContentError", () => {
 
   it("does not hide unrelated bad requests", () => {
     expect(isTelegramEmptyContentError(new Error("Bad Request: content rejected"))).toBe(false);
+  });
+});
+
+describe("splitTelegramPlainTextDeliveryChunks", () => {
+  it("retains first-piece indentation and removes blank delivery pieces", () => {
+    expect(splitTelegramPlainTextDeliveryChunks("  ab    cd  ", 4)).toEqual(["  ab", "cd"]);
+  });
+
+  it("returns no delivery pieces for whitespace-only text", () => {
+    expect(splitTelegramPlainTextDeliveryChunks(" \n\t".repeat(10), 4)).toEqual([]);
   });
 });

@@ -62,7 +62,6 @@ graphql_push_to_fork() {
   local branch="$2"
   local expected_oid="$3"
   local pr="$4" observation="$5" prepared_head="$6"
-  local max_blob_bytes=$((5 * 1024 * 1024))
 
   verify_prep_head_extends_hosted_head "$expected_oid" || return 1
 
@@ -74,10 +73,9 @@ graphql_push_to_fork() {
   fi
 
   local additions="[]"
-  local deletions="[]"
 
   local added_files
-  added_files=$(pr_git diff --no-renames --name-only --diff-filter=AM "$expected_oid" HEAD)
+  added_files=$(pr_git diff --no-renames --name-only --diff-filter=AM "$expected_oid" HEAD) || return 1
   if [ -n "$added_files" ]; then
     additions="["
     local first=true
@@ -86,50 +84,28 @@ graphql_push_to_fork() {
 
       local tree_entry
       tree_entry=$(pr_git ls-tree HEAD -- "$fpath")
-      if [ -z "$tree_entry" ]; then
+      if [ -z "$tree_entry" ] || [[ "$tree_entry" == *$'\n'* ]]; then
         echo "GraphQL push could not resolve path in HEAD tree: $fpath" >&2
         return 1
       fi
 
-      local file_mode
-      file_mode=$(printf '%s\n' "$tree_entry" | awk '{print $1}')
-      local file_type
-      file_type=$(printf '%s\n' "$tree_entry" | awk '{print $2}')
-      local file_oid
-      file_oid=$(printf '%s\n' "$tree_entry" | awk '{print $3}')
+      local file_mode file_type file_oid
+      IFS=$' \t' read -r file_mode file_type file_oid _ <<< "$tree_entry" || return 1
 
       if [ "$file_type" != "blob" ] || [ "$file_mode" = "160000" ]; then
         echo "GraphQL push only supports blob files; refusing $fpath (mode=$file_mode type=$file_type)" >&2
         return 1
       fi
 
-      local blob_size
-      blob_size=$(pr_git cat-file -s "$file_oid")
-      if [ "$blob_size" -gt "$max_blob_bytes" ]; then
-        echo "GraphQL push refused large file $fpath (${blob_size} bytes > ${max_blob_bytes})" >&2
-        return 1
-      fi
-
-      local b64
-      b64=$(pr_git cat-file -p "$file_oid" | base64 | tr -d '\n')
       if [ "$first" = true ]; then first=false; else additions+=","; fi
-      additions+="{\"path\":$(printf '%s' "$fpath" | jq -Rs .),\"contents\":$(printf '%s' "$b64" | jq -Rs .)}"
+      additions+=$(pr_git cat-file -p "$file_oid" | base64 | tr -d '\n' |
+        jq -Rsc --arg path "$fpath" '{path: $path, contents: .}') || return 1
     done <<< "$added_files"
     additions+="]"
   fi
 
   local deleted_files
-  deleted_files=$(pr_git diff --no-renames --name-only --diff-filter=D "$expected_oid" HEAD)
-  if [ -n "$deleted_files" ]; then
-    deletions="["
-    local first=true
-    while IFS= read -r fpath; do
-      [ -n "$fpath" ] || continue
-      if [ "$first" = true ]; then first=false; else deletions+=","; fi
-      deletions+="{\"path\":$(printf '%s' "$fpath" | jq -Rs .)}"
-    done <<< "$deleted_files"
-    deletions+="]"
-  fi
+  deleted_files=$(pr_git diff --no-renames --name-only --diff-filter=D "$expected_oid" HEAD) || return 1
 
   local commit_headline
   commit_headline=$(pr_git log -1 --format=%s HEAD)
@@ -146,41 +122,34 @@ mutation($input: CreateCommitOnBranchInput!) {
 GRAPHQL
 )
 
-  local additions_file deletions_file
-  additions_file=$(mktemp)
-  deletions_file=$(mktemp)
-  printf '%s\n' "$additions" >"$additions_file"
-  printf '%s\n' "$deletions" >"$deletions_file"
+  local additions_file
+  additions_file=$(mktemp) || return 1
+  printf '%s\n' "$additions" >"$additions_file" || { rm -f "$additions_file"; return 1; }
 
-  local variables
-  variables=$(jq -n \
+  local payload_file
+  payload_file=$(mktemp) || { rm -f "$additions_file"; return 1; }
+  if ! jq -Rn \
+    --arg query "$query" \
     --arg nwo "$repo_nwo" \
     --arg branch "$branch" \
     --arg oid "$expected_oid" \
     --arg headline "$commit_headline" \
     --arg body "$commit_body" \
     --slurpfile additions "$additions_file" \
-    --slurpfile deletions "$deletions_file" \
-    '{input: {
+    '{query: $query, variables: {input: {
       branch: { repositoryNameWithOwner: $nwo, branchName: $branch },
       message: { headline: $headline, body: $body },
-      fileChanges: { additions: $additions[0], deletions: $deletions[0] },
+      fileChanges: {
+        additions: $additions[0],
+        deletions: [inputs | select(length > 0) | {path: .}]
+      },
       expectedHeadOid: $oid
-    }}')
-  rm -f "$additions_file" "$deletions_file"
+    }}}' <<< "$deleted_files" > "$payload_file"; then
+    rm -f "$additions_file" "$payload_file"
+    return 1
+  fi
+  rm -f "$additions_file"
 
-  local variables_file
-  variables_file=$(mktemp)
-  printf '%s\n' "$variables" >"$variables_file"
-
-  local payload
-  payload=$(jq -n --arg query "$query" --slurpfile variables "$variables_file" \
-    '{query: $query, variables: $variables[0]}')
-  rm -f "$variables_file"
-
-  local payload_file
-  payload_file=$(mktemp) || return 1
-  printf '%s\n' "$payload" > "$payload_file"
   if ! revalidate_pr_publication "$pr" "$observation" "$branch" "$expected_oid" "$prepared_head"; then
     rm -f "$payload_file"
     return 1
@@ -211,7 +180,7 @@ verify_pr_publication_identity() {
   local pr="$1" before="$2" after="$3"
   local identity='{number,url,baseRefName,baseRepository,headRefName,headRepository,headRepositoryOwner,isCrossRepository}'
   if [ "$(printf '%s\n' "$after" | jq -r .state)" != "OPEN" ] ||
-    [ "$(printf '%s\n' "$before" | jq -cS "$identity")" != "$(printf '%s\n' "$after" | jq -cS "$identity")" ]; then
+    [ "$(printf '%s\n' "$before" | pr_identity_json "$identity" -cS)" != "$(printf '%s\n' "$after" | pr_identity_json "$identity" -cS)" ]; then
     echo "PR identity changed before publication verification for #$pr. Re-run review-init and prepare-init." >&2
     return 1
   fi
@@ -247,15 +216,17 @@ setup_prhead_remote() {
 
 resolve_prhead_remote_sha() {
   local pr_head="$1"
+  local remote_status=0
+  PRHEAD_REMOTE_SHA=""
 
-  local remote_sha
-  remote_sha=$(pr_git ls-remote "$PRHEAD_REMOTE_URL" "refs/heads/$pr_head" 2>/dev/null | awk '{print $1}' || true)
-  if [ -z "$remote_sha" ]; then
+  PRHEAD_REMOTE_SHA=$(pr_remote_branch_sha "$PRHEAD_REMOTE_URL" "$pr_head") || remote_status=$?
+  [ "$remote_status" -ne 0 ] || return 0
+  if [ "$remote_status" -eq 2 ]; then
     echo "Remote branch refs/heads/$pr_head not found on prhead" >&2
-    exit 1
+  else
+    echo "Unable to inspect remote branch refs/heads/$pr_head (remote branch probe exited $remote_status)" >&2
   fi
-
-  PRHEAD_REMOTE_SHA="$remote_sha"
+  return "$remote_status"
 }
 
 verify_prep_commit_range_signed() {
@@ -288,14 +259,26 @@ push_prep_head_once() {
 
   local publication_baseline=""
   if [ -n "${PREP_PUBLICATION_REVIEW_SNAPSHOT:-}" ]; then
-    publication_baseline=$(run_prepared_correction_review "$pr" publication-baseline) || return 1
+    if [ "${PREP_PUBLICATION_PURPOSE:-qualified}" = proof ]; then
+      publication_baseline=$(require_proof_publication_review "$pr" proof-publication-baseline) || return 1
+    else
+      publication_baseline=$(run_prepared_correction_review "$pr" publication-baseline) || return 1
+    fi
     if [ -n "$publication_baseline" ] && [[ ! "$publication_baseline" =~ ^[a-f0-9]{40}$ ]]; then
       echo "Invalid authenticated publication baseline; no transport is authorized." >&2
       return 1
     fi
   fi
+  local merge_commit
+  merge_commit=$(pr_git rev-list --min-parents=2 --max-count=1 "$lease_sha..$prep_head_sha") || return 1
   local push_mode="${OPENCLAW_PR_PUSH_MODE:-auto}"
-  if [ "$push_mode" = "auto" ] && verify_prep_commit_range_signed "$lease_sha" "$prep_head_sha" "$publication_baseline"; then
+  if [ "${PREP_PUBLICATION_PURPOSE:-qualified}" = proof ]; then
+    verify_prep_commit_range_signed "$lease_sha" "$prep_head_sha" "$publication_baseline" || return 1
+    push_mode=git
+  fi
+  # GraphQL cannot preserve merge parents; the Git gate below owns unsigned permission.
+  if [ "$push_mode" = "auto" ] && { [ -n "$merge_commit" ] ||
+    verify_prep_commit_range_signed "$lease_sha" "$prep_head_sha" "$publication_baseline"; }; then
     push_mode="git"
   elif [ "$push_mode" = "auto" ]; then
     push_mode="graphql"
@@ -323,9 +306,12 @@ push_prep_head_once() {
   else
     push_status=$?
     printf '%s\n' "$push_output" >&2
-    # Only an actual Git permission failure may change transports. GraphQL
-    # failures and uncertain Git outcomes never authorize another publication.
-    if printf '%s' "$push_output" | grep -qiE '(permission|denied|403|forbidden)' &&
+    # Match refusal diagnostics, not permission words or 403 in progress paths/OIDs.
+    # GraphQL failures and uncertain Git outcomes never authorize another publication.
+    if [ "${PREP_PUBLICATION_PURPOSE:-qualified}" != proof ] && [ -z "$merge_commit" ] && printf '%s\n' "$push_output" | grep -qiE \
+      -e '^(remote: )?(403 (permission denied|forbidden)|permission denied( 403)?|forbidden)[[:space:].]*$' \
+      -e '^remote: Permission to [^[:space:]]+ denied to [^[:space:]]+[[:space:]]*$' \
+      -e '^fatal: unable to access .+: The requested URL returned error: 403[[:space:]]*$' &&
       [ -n "${PR_HEAD_OWNER:-}" ] && [ -n "${PR_HEAD_REPO_NAME:-}" ]; then
       echo "Permission denied on git push; trying GraphQL with the same lease." >&2
       graphql_push_to_fork "${PR_HEAD_OWNER}/${PR_HEAD_REPO_NAME}" "$pr_head" "$lease_sha" "$pr" "$observation" "$prep_head_sha"
@@ -358,7 +344,7 @@ push_prep_head_to_pr_branch() {
   verify_prep_head_extends_hosted_head "$lease_sha" "$prep_head_sha" || return 1
   setup_prhead_remote
 
-  resolve_prhead_remote_sha "$pr_head"
+  resolve_prhead_remote_sha "$pr_head" || return $?
   local remote_sha="$PRHEAD_REMOTE_SHA"
 
   local pushed_from_sha="$lease_sha"
@@ -392,7 +378,9 @@ push_prep_head_to_pr_branch() {
   pr_head_sha_after=$(pr_view_string_field "$PR_OBSERVATION" headRefOid "$pr") || return 1
   verify_pr_publication_identity "$pr" "$observation" "$PR_OBSERVATION" || return 1
 
-  fetch_pr_head "$pr" "$prep_head_sha" "refs/heads/pr-$pr" "$PR_OBSERVATION" || return 1
+  local published_from=""
+  [ "$prep_head_sha" != "$local_prep_head_sha" ] || published_from="$pushed_from_sha"
+  fetch_pr_head "$pr" "$prep_head_sha" "refs/heads/pr-$pr" "$PR_OBSERVATION" "$published_from" || return 1
   local local_prep_tree
   local remote_prep_tree
   local_prep_tree=$(pr_git rev-parse "${local_prep_head_sha}^{tree}")
@@ -401,10 +389,14 @@ push_prep_head_to_pr_branch() {
     echo "Pushed PR head tree differs from the prepared local tree."
     exit 1
   fi
+  if [ "${PREP_PUBLICATION_PURPOSE:-qualified}" = proof ]; then
+    [ "$prep_head_sha" = "$local_prep_head_sha" ] && [ "$pr_head_sha_after" = "$local_prep_head_sha" ] || return 1
+    verify_correction_publication_authority || return 1
+  fi
   local replaced_hosted_ancestry
   replaced_hosted_ancestry=$(classify_replaced_hosted_ancestry "$pushed_from_sha" "$prep_head_sha") || return 1
   if [ -n "${PREP_PUBLICATION_REVIEW_SNAPSHOT:-}" ]; then
-    verify_correction_review_snapshot "$PREP_PUBLICATION_PR" "$PREP_PUBLICATION_REVIEW_SNAPSHOT" || return 1
+    verify_correction_review_snapshot "$PREP_PUBLICATION_PR" "$PREP_PUBLICATION_REVIEW_SNAPSHOT" "${PREP_PUBLICATION_PURPOSE:-qualified}" || return 1
   fi
 
   # A verified retry retains its original publication lease. Another operation
@@ -414,10 +406,18 @@ push_prep_head_to_pr_branch() {
     local PUSH_REPLACED_HOSTED_ANCESTRY="" PR_HEAD_SHA_AFTER_PUSH=""
     read_prep_publication_result "$result_env_path" || return 1
     if [ "$PUSH_PREP_HEAD_SHA" = "$prep_head_sha" ] && [ "$PUSH_LOCAL_PREP_HEAD_SHA" = "$local_prep_head_sha" ]; then
-      if [ -n "$publication_snapshot" ]; then
-        advance_correction_publication_authority "$pr" "$local_prep_head_sha" "$publication_snapshot" || return 1
+      if [ "${PREP_PUBLICATION_PURPOSE:-qualified}" != proof ] ||
+        { [ "$PUSH_PURPOSE" = proof ] && [ "$PUSH_REVIEW_OID" = "$PREP_PROOF_REVIEW_OID" ] &&
+          [ "$PUSH_PENDING_FINDINGS" = "$PREP_PROOF_PENDING_FINDINGS" ]; }; then
+        if [ -n "$publication_snapshot" ]; then
+          advance_correction_publication_authority "$pr" "$local_prep_head_sha" "$publication_snapshot" || return 1
+        fi
+        return 0
       fi
-      return 0
+      # Reauthorize the same publication without losing its original lease.
+      # A matching commit pair alone cannot attest to the current proof review.
+      pushed_from_sha="$PUSHED_FROM_SHA"
+      replaced_hosted_ancestry="$PUSH_REPLACED_HOSTED_ANCESTRY"
     fi
   fi
 
@@ -432,10 +432,18 @@ push_prep_head_to_pr_branch() {
     PUSHED_FROM_SHA "$pushed_from_sha" \
     PUSH_REPLACED_HOSTED_ANCESTRY "$replaced_hosted_ancestry" \
     PR_HEAD_SHA_AFTER_PUSH "$pr_head_sha_after") || return 1
+  if [ "${PREP_PUBLICATION_PURPOSE:-qualified}" = proof ]; then
+    result_env="$result_env"$'\n'"$(printf '%s=%s\n' \
+      PUSH_PURPOSE proof PUSH_REVIEW_OID "$PREP_PROOF_REVIEW_OID" \
+      PUSH_PENDING_FINDINGS "$PREP_PROOF_PENDING_FINDINGS")" || return 1
+  fi
   if [ -n "$publication_snapshot" ]; then
     result_oid=$(printf '%s\n' "$result_env" | pr_git hash-object --stdin) || return 1
     publication_snapshot=$(correction_review_snapshot_with_publication \
       "$publication_snapshot" "$result_env_path" "$result_oid") || return 1
+  fi
+  if [ "${PREP_PUBLICATION_PURPOSE:-qualified}" = proof ]; then
+    require_proof_publication_custody || return 1
   fi
   printf '%s\n' "$result_env" > "$result_env_path" || return 1
   if [ -n "$publication_snapshot" ]; then

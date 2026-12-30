@@ -6,9 +6,11 @@ import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
   mockedResolveModelAsync,
   mockedRunEmbeddedAttempt,
-  resetSharedRunIntegrationHarnessMocks,
 } from "./run.overflow-compaction.harness.js";
-import { loadSharedRunIntegrationHarness } from "./run.shared-integration-harness.test-support.js";
+import {
+  createFreshRunIntegrationState,
+  loadSharedRunIntegrationHarness,
+} from "./run.shared-integration-harness.test-support.js";
 
 let state: OpenClawTestState;
 let runEmbeddedAgent: Awaited<ReturnType<typeof loadSharedRunIntegrationHarness>>;
@@ -37,11 +39,7 @@ describe("runEmbeddedAgent usage reporting", () => {
   });
 
   beforeEach(async () => {
-    resetSharedRunIntegrationHarnessMocks();
-    const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
-    state = await createOpenClawTestState({ label: "usage-reporting" });
-    const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
-    setRuntimeConfigSnapshot({});
+    state = await createFreshRunIntegrationState("usage-reporting");
   });
 
   afterEach(() => state?.cleanup());
@@ -62,7 +60,6 @@ describe("runEmbeddedAgent usage reporting", () => {
           totalTokens: 88_876,
         } as unknown as AssistantMessage["usage"],
       }),
-      // Three model calls in one tool loop; this remains cumulative billing data.
       attemptUsage: { input: 110_337, output: 4_000, cacheRead: 40_000, total: 154_337 },
     });
     expect(result.meta.agentMeta).toMatchObject({

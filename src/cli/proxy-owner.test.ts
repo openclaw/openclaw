@@ -4,7 +4,11 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../test/helpers/gateway-integration-fixtures.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { debugProxyHandlers } from "../gateway/server-methods/debug-proxy.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { acquireDebugProxyCaptureStoreAsync } from "../proxy-capture/store.async.js";
@@ -84,20 +88,16 @@ it.each(["online", "offline"])("retains %s proxy cleanup through a signal", asyn
   if (mode === "online") {
     await startOwner();
   }
-  const stopping = createDeferred();
-  const resume = createDeferred();
-  stopServer.mockImplementation(async () => {
-    stopping.resolve();
-    await resume.promise;
-  });
+  const stoppingGate = createEnteredGate();
+  stopServer.mockImplementation(stoppingGate.wait);
   const command = runProxy();
-  await stopping.promise;
+  await stoppingGate.entered;
   const removeBarrier = registerSignalExitBarrier(async () => {
     expect(await readSessions()).toEqual(endedSession({ mode: "proxy-run", eventCount: 1 }));
   });
   try {
     const drain = waitForSignalExitBarriers("SIGINT");
-    resume.resolve();
+    stoppingGate.release();
     await command;
     await drain;
     if (mode === "online") {
@@ -106,7 +106,7 @@ it.each(["online", "offline"])("retains %s proxy cleanup through a signal", asyn
       ).toEqual(["capture.upsertSession", "capture.recordEvent", "capture.endSession"]);
     }
   } finally {
-    resume.resolve();
+    stoppingGate.release();
     removeBarrier();
     await command.catch(() => {});
   }
@@ -196,23 +196,15 @@ it.each(["online", "offline"])(
           upstream(req.headers);
           res.end("upstream response");
         });
-        await new Promise<void>((resolve) => {
-          origin.listen(0, "127.0.0.1", resolve);
-        });
-        const address = origin.address();
-        if (!address || typeof address === "string") {
-          throw new Error("Fixture origin address unavailable");
-        }
+        const originUrl = await listenLoopback(origin);
         try {
-          await runChild(childEnv, `http://127.0.0.1:${address.port}/upstream`);
+          await runChild(childEnv, `${originUrl}/upstream`);
           expect(upstream).toHaveBeenCalledOnce();
           expect(upstream.mock.calls[0]?.[0]).not.toHaveProperty("authorization");
           expect(upstream.mock.calls[0]?.[0]).not.toHaveProperty("proxy-authorization");
           expect(JSON.stringify(upstream.mock.calls)).not.toContain(token);
         } finally {
-          await new Promise<void>((resolve) => {
-            origin.close(() => resolve());
-          });
+          await closeHttpServer(origin);
         }
         const sessions = await store.listSessions();
         expect(sessions).toEqual(

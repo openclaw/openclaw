@@ -13,7 +13,6 @@ import {
 } from "./official-external-plugin-catalog.js";
 import type { PluginWebSearchProviderEntry } from "./web-provider-types.js";
 
-/** Install catalog entry for an official external web-search provider plugin. */
 export type WebSearchInstallCatalogEntry = {
   pluginId: string;
   label: string;
@@ -126,7 +125,6 @@ function buildProviderEntry(params: {
   };
 }
 
-/** Lists web-search provider install catalog entries from official external plugins. */
 export function resolveWebSearchInstallCatalogEntries(): WebSearchInstallCatalogEntry[] {
   const entries: WebSearchInstallCatalogEntry[] = [];
   for (const entry of listOfficialExternalPluginCatalogEntries()) {
@@ -157,7 +155,6 @@ export function resolveWebSearchInstallCatalogEntries(): WebSearchInstallCatalog
   );
 }
 
-/** Lists credential-backed web provider plugins selected by documented environment variables. */
 export function resolveWebSearchInstallCatalogEntriesForEnv(
   env: NodeJS.ProcessEnv,
 ): WebSearchInstallCatalogEntry[] {
@@ -168,16 +165,11 @@ export function resolveWebSearchInstallCatalogEntriesForEnv(
   );
 }
 
-/** Resolves one web-search install catalog entry by provider id or plugin id. */
 export function resolveWebSearchInstallCatalogEntry(params: {
   providerId?: string;
-  pluginId?: string;
 }): WebSearchInstallCatalogEntry | undefined {
   const providerId = normalizeString(params.providerId);
-  const pluginId = normalizeString(params.pluginId);
   return resolveWebSearchInstallCatalogEntries().find(
-    (entry) =>
-      (!providerId || entry.provider.id === providerId) &&
-      (!pluginId || entry.pluginId === pluginId),
+    (entry) => !providerId || entry.provider.id === providerId,
   );
 }

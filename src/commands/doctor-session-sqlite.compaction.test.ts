@@ -116,7 +116,7 @@ function setSchemaVersions(sqlitePath: string, user: number, metadata: number) {
   db.exec(`PRAGMA user_version = ${user};`);
   sessionSqlFixture(
     db,
-  )`UPDATE schema_meta SET schema_version = ${metadata} WHERE meta_key = 'primary'`.run();
+  )`UPDATE schema_meta SET schema_version = ${metadata}, min_reader = NULL WHERE meta_key = 'primary'`.run();
 }
 
 function failureMarkdown(report: Awaited<ReturnType<typeof runDoctorSessionSqlite>>) {
@@ -140,8 +140,6 @@ it.each(["NONE", "INCREMENTAL"] as const)(
       for (let index = 0; index < 1000; index++) {
         insert.run(index, "x".repeat(1000));
       }
-      // Keep partially filled pages as well as completely freed pages: only full
-      // compaction should repack the former when pointer maps already exist.
       database.exec(`COMMIT; UPDATE cleanup_payload SET body = 'keep';
           INSERT INTO cleanup_discard VALUES (zeroblob(1048576));
           DELETE FROM cleanup_discard; PRAGMA wal_checkpoint(TRUNCATE);`);
@@ -171,16 +169,15 @@ it.each(["NONE", "INCREMENTAL"] as const)(
       expect(packed.dbSizeAfterBytes).toBeLessThan(cleanup.dbSizeAfterBytes);
       expect(compacted.totals.reclaimedBytes).toBeGreaterThan(0);
     }
-    {
-      using after = nodeSqlite.openNodeSqliteDatabase(sqlitePath, { readOnly: true });
-      const afterSql = sessionSqlFixture(after);
-      expect(afterSql`PRAGMA auto_vacuum`.get()).toEqual({ auto_vacuum: 2 });
-      expect(afterSql`PRAGMA integrity_check`.get()).toEqual({ integrity_check: "ok" });
-      expect(afterSql`PRAGMA foreign_key_check`.all()).toEqual([]);
-      expect(afterSql`SELECT id, body FROM cleanup_payload ORDER BY id`.all()).toEqual(
-        Array.from({ length: 1000 }, (_, id) => ({ id, body: "keep" })),
-      );
-    }
+    expectDatabase(sqlitePath, {
+      "PRAGMA auto_vacuum": [{ auto_vacuum: 2 }],
+      "PRAGMA integrity_check": [{ integrity_check: "ok" }],
+      "PRAGMA foreign_key_check": [],
+      "SELECT id, body FROM cleanup_payload ORDER BY id": Array.from({ length: 1000 }, (_, id) => ({
+        id,
+        body: "keep",
+      })),
+    });
     expect(readQuarantine(sqlitePath, { env: store.env })).toBeUndefined();
     if (process.platform !== "win32") {
       expect(fs.statSync(sqlitePath).mode & 0o777).toBe(0o600);
@@ -274,14 +271,12 @@ it("fences quarantine clearing and later recovery targets after an awaited repai
   );
   const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
   const migrate = agentMaintenance.migrateOpenClawAgentDatabaseForMaintenance;
-  // The competitor must not inherit the maintenance authority being revoked.
   const claimCompetingLease = AsyncResource.bind(claimOpenClawAgentDatabaseLease);
   let competingLeaseId: string | undefined;
   const repair = vi
     .spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance")
     .mockImplementationOnce(async (options, maintenance) => {
       await migrate(options, maintenance);
-      // Lose the real owner at the caller's new await boundary, after native repair succeeds.
       const removed = openOpenClawStateDatabase({ env: store.env })
         .db.prepare("DELETE FROM state_leases WHERE scope = ? AND lease_key = ?")
         .run(AGENT_DATABASE_MAINTENANCE_LEASE.scope, AGENT_DATABASE_MAINTENANCE_LEASE.key);
@@ -443,19 +438,15 @@ it("imports zero legacy records without parsing canonical entry JSON", async () 
   agentSql`UPDATE session_nodes SET entry_valid = 1`.run();
   const sqlitePath = database.path;
   closeAgentHandles();
-  const parseSpy = vi.spyOn(JSON, "parse");
-  try {
-    const report = await runDoctorSessionSqlite({ env, mode: "import", store: storePath });
-    expect(report.totals).toMatchObject({
-      importedEntries: 0,
-      issues: 0,
-      legacyEntries: 0,
-      sqliteEntries: 1,
-    });
-    expect(parseSpy.mock.calls.some(([value]) => value === entryJson)).toBe(false);
-  } finally {
-    parseSpy.mockRestore();
-  }
+  using parseSpy = vi.spyOn(JSON, "parse");
+  const report = await runDoctorSessionSqlite({ env, mode: "import", store: storePath });
+  expect(report.totals).toMatchObject({
+    importedEntries: 0,
+    issues: 0,
+    legacyEntries: 0,
+    sqliteEntries: 1,
+  });
+  expect(parseSpy.mock.calls.some(([value]) => value === entryJson)).toBe(false);
   expectDatabase(sqlitePath, {
     "SELECT entry_json FROM session_nodes": [{ entry_json: entryJson }],
   });
@@ -510,7 +501,6 @@ it.each(["dry-run", "sqlite-only", "directory"] as const)(
 it("migrates a dormant historical agent database before all-agent import compaction", async () => {
   const agentIds = ["dormant", "current"];
   const { env } = emptyStores(agentIds);
-  // This migration fixture has known-empty deletion history, not orphaned retained SQLite.
   openOpenClawStateDatabase({ env });
   expect(readAgentDatabaseDeletionSnapshot(env)?.retainedDeletions).toEqual({ status: "empty" });
   const dormantPath = createHistoricalV1({ agentId: "dormant", env });
@@ -581,8 +571,6 @@ it("keeps mismatched older agent schema versions blocking during all-agent impor
     "SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'": [{ schema_version: 2 }],
   });
 });
-// Use the shipped July schema so Doctor owns the upgrade. Empty session tables
-// preserve the dormant-agent case: import has no rows to open before compaction.
 function createHistoricalV1(params: { agentId: string; env: NodeJS.ProcessEnv }): string {
   const sqlitePath = resolveAgentPath(params);
   fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });

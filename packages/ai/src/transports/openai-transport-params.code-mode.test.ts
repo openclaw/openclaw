@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import {
   assertCodeModeResponsesToolSurface as assertSurface,
   enforceCodeModeResponsesToolSurface as enforceSurface,
@@ -18,7 +18,6 @@ const named = (name: string) => ({ name });
 const fn = (name: string) => ({ type: "function", name });
 const nestedFn = (name: string) => ({ type: "function", function: named(name) });
 const hosted = (type: string) => ({ type });
-const grouped = (...names: string[]) => ({ functionDeclarations: names.map(named) });
 const declaration = (name: string) => ({ name, parameters: { type: "object" } });
 const payloadWith = (...tools: unknown[]) => ({ tools });
 const visible = new Set(["exec", "wait", "computer"]);
@@ -82,45 +81,47 @@ it("keeps only explicitly allowed hosted tools alongside visible client function
   expect(() => assertSurface(payload, visible, hostedTypes)).not.toThrow();
 });
 
-it("observes exact final-egress identities without a second payload parser", () => {
-  const observer = vi.fn();
-  const payload = payloadWith(
+it("requires the admitted Anthropic search type and its server tool name", () => {
+  const type = "web_search_20250305";
+  const search = { type, name: "web_search", max_uses: 2 };
+  const tools = [
     fn("exec"),
-    nestedFn("wait"),
-    grouped("computer", "rogue"),
-    hosted("web_search"),
-    hosted("file_search"),
-  );
+    fn("wait"),
+    search,
+    hosted(type),
+    { type, name: "exec" },
+    { ...search, input_schema: { type: "object" } },
+    { ...search, function: named("exec") },
+    { ...search, function_declarations: [named("exec")] },
+    { ...search, type: "web_search_other" },
+    { name: "web_search", input_schema: { type: "object" } },
+  ];
 
-  enforceSurface(payload, visible, hostedTypes, observer);
-
-  expect(observer).toHaveBeenCalledOnce();
-  expect(observer).toHaveBeenCalledWith({
-    beforeToolIdentities: [
-      "client:exec",
-      "client:wait",
-      "client:computer",
-      "client:rogue",
-      "hosted:web_search",
-      "hosted:file_search",
-    ],
-    afterToolIdentities: ["client:exec", "client:wait", "hosted:web_search"],
-  });
+  for (const filter of [filterTools, enforceSurface]) {
+    for (const admitted of [false, true]) {
+      const allowed = admitted ? new Set([type]) : hostedTypes;
+      const payload = payloadWith(...tools);
+      filter(payload, visible, allowed);
+      expect(payload.tools).toEqual([fn("exec"), fn("wait"), ...(admitted ? [search] : [])]);
+      expect(() => assertSurface(payload, visible, allowed)).not.toThrow();
+    }
+  }
 });
 
 it.each(["functionDeclarations", "function_declarations"] as const)(
-  "rejects and removes grouped %s from final OpenAI payloads",
+  "rejects and removes grouped %s from final-egress tools",
   (field) => {
-    const payload = payloadWith(named("exec"), named("wait"), {
-      [field]: [named("exec"), named("computer")],
-    });
-
-    expectViolation(payload);
-
-    enforceSurface(payload, visible);
-
-    expect(payload.tools).toEqual([{ name: "exec" }, { name: "wait" }]);
-    expect(() => assertSurface(payload, visible)).not.toThrow();
+    const payload = payloadWith(
+      fn("exec"),
+      nestedFn("wait"),
+      { [field]: [named("computer"), named("rogue")] },
+      hosted("web_search"),
+      hosted("file_search"),
+    );
+    expectViolation(payload, hostedTypes);
+    enforceSurface(payload, visible, hostedTypes);
+    expect(payload.tools).toEqual([fn("exec"), nestedFn("wait"), hosted("web_search")]);
+    expect(() => assertSurface(payload, visible, hostedTypes)).not.toThrow();
   },
 );
 

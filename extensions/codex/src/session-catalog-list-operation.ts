@@ -1,6 +1,7 @@
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type {
   SessionCatalogEntrySnapshot,
@@ -37,6 +38,18 @@ import type {
   CodexSessionCatalogParams,
 } from "./session-catalog-types.js";
 import { CodexCatalogVisiblePage } from "./session-catalog-visible-page.js";
+
+const loadCatalogAdoption = createLazyRuntimeModule(() => import("./session-catalog-adoption.js"));
+const loadSessionCatalog = createLazyRuntimeModule(async () => {
+  const { sessionCatalogAdoptedSourceKey } = await import("openclaw/plugin-sdk/session-catalog");
+  return { sessionCatalogAdoptedSourceKey };
+});
+const loadNodeAdoption = createLazyRuntimeModule(
+  () => import("./session-catalog-node-adoption.js"),
+);
+const loadNodeContinue = createLazyRuntimeModule(
+  () => import("./session-catalog-node-continue.js"),
+);
 
 type ListParams = {
   agentId?: string;
@@ -87,7 +100,6 @@ function measureNodeHost(
   diagnostics: ReturnType<typeof currentCodexCatalogListDiagnostics>,
   started: number,
 ): Promise<CodexSessionCatalogHost> {
-  // The node can outlive the list; retain diagnostics without the request's lexical context.
   return diagnostics
     ? host.finally(() => {
         if (!diagnostics.closed) {
@@ -123,8 +135,8 @@ async function projectLocalHost(
   page: CodexSessionCatalogPage,
 ): Promise<CodexSessionCatalogHost> {
   params.signal?.throwIfAborted();
-  const { listAdoptedSessionEntries } = await import("./session-catalog-adoption.js");
-  const { sessionCatalogAdoptedSourceKey } = await import("openclaw/plugin-sdk/session-catalog");
+  const { listAdoptedSessionEntries } = await loadCatalogAdoption();
+  const { sessionCatalogAdoptedSourceKey } = await loadSessionCatalog();
   params.signal?.throwIfAborted();
   const finishTiming = startCodexCatalogListTiming("adoptionSumMs", "adoptionCalls");
   let adopted: Awaited<ReturnType<typeof listAdoptedSessionEntries>>;
@@ -228,13 +240,11 @@ function createNodePublicationTracker(
   };
   return (completion: Promise<void>) => {
     publications.pending++;
-    // Keep long-lived node callbacks outside the driver's request scope.
     void completion.then(settled, settled);
     waitUntil?.(completion);
   };
 }
 
-/** Holds only one logical filled list; no native producer is suspended between next calls. */
 class CodexCatalogListDriver {
   private params: ListParams | undefined;
   private prepared: PreparedList | undefined;
@@ -326,7 +336,6 @@ class CodexCatalogListDriver {
         completion: createDeferred<CodexSessionCatalogHost>(),
       };
       this.locals.push(host);
-      // Register before starting any pages; close can settle an inert host if registration fails.
       publishSessionCatalogHost(params, host.completion.promise);
     }
   }
@@ -343,7 +352,6 @@ class CodexCatalogListDriver {
   private async readHost(host: LocalHost): Promise<void> {
     const params = this.request();
     if (params.allowPartialResults === true && params.onHost && params.waitUntil) {
-      // The registered publication owns completion after the foreground driver closes.
       host.background = true;
       const completion = finishLocalHost(params, this.selection().agentId, host);
       void completion.then(host.completion.resolve, host.completion.reject);
@@ -378,7 +386,6 @@ class CodexCatalogListDriver {
       () => {
         host.active = undefined;
         this.active--;
-        // Keep a fast home's original independent progress while any sibling is still active.
         if (!host.value && (!this.canPause() || this.active > 0)) {
           this.startHost(host);
         }
@@ -436,10 +443,8 @@ class CodexCatalogListDriver {
     }
     params.signal?.throwIfAborted();
     this.nodeSnapshots.observe(inventory);
-    const { listNodeAdoptedSessionEntries, nodeAdoptedSourceKey } =
-      await import("./session-catalog-node-adoption.js");
-    const { compareNodeLabels, listPairedNode, nodeLabel } =
-      await import("./session-catalog-node-continue.js");
+    const { listNodeAdoptedSessionEntries, nodeAdoptedSourceKey } = await loadNodeAdoption();
+    const { compareNodeLabels, listPairedNode, nodeLabel } = await loadNodeContinue();
     params.signal?.throwIfAborted();
     const adopted = listNodeAdoptedSessionEntries({
       agentId,
@@ -527,7 +532,6 @@ class CodexCatalogListDriver {
     try {
       return await Promise.all(pendingHosts);
     } catch (error) {
-      // A fatal callback still owns every started node's fail-soft foreground result.
       await Promise.allSettled(pendingHosts);
       throw error;
     }

@@ -5,24 +5,6 @@ import { hasConfiguredMSTeamsCredentials } from "./token-config.js";
 
 type MSTeamsSetupAccountConfig = NonNullable<MSTeamsConfig["accounts"]>[string];
 
-function splitRootIdentity(msteams: MSTeamsConfig): {
-  root: MSTeamsConfig;
-  defaultAccount: MSTeamsSetupAccountConfig;
-} {
-  const { appId, appPassword, ...root } = msteams;
-  return {
-    root,
-    defaultAccount: {
-      ...(msteams.enabled === false &&
-      (appId !== undefined || appPassword !== undefined || hasConfiguredMSTeamsCredentials(msteams))
-        ? { enabled: false }
-        : {}),
-      ...(appId !== undefined ? { appId } : {}),
-      ...(appPassword !== undefined ? { appPassword } : {}),
-    },
-  };
-}
-
 export function patchMSTeamsAccountConfig(params: {
   cfg: OpenClawConfig;
   accountId: string;
@@ -50,8 +32,15 @@ export function patchMSTeamsAccountConfig(params: {
     };
   }
 
-  const { root: baseMsteams, defaultAccount } = splitRootIdentity(msteams);
-  // Opening the channel gate must not re-enable accounts the old gate kept disabled.
+  const { appId, appPassword, ...baseMsteams } = msteams;
+  const defaultAccount: MSTeamsSetupAccountConfig = {
+    ...(msteams.enabled === false &&
+    (appId !== undefined || appPassword !== undefined || hasConfiguredMSTeamsCredentials(msteams))
+      ? { enabled: false }
+      : {}),
+    ...(appId !== undefined ? { appId } : {}),
+    ...(appPassword !== undefined ? { appPassword } : {}),
+  };
   const baseAccounts =
     ensureEnabled && msteams.enabled === false
       ? Object.fromEntries(
@@ -74,7 +63,6 @@ export function patchMSTeamsAccountConfig(params: {
           },
         }
       : baseAccounts;
-  // Preserve the authored key when an existing account normalizes to this ID.
   const rawAccountKey = resolveMSTeamsAccountEntryKey(accounts, accountId) ?? accountId;
   const existing =
     accountId === DEFAULT_ACCOUNT_ID

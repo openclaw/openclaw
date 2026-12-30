@@ -1,43 +1,52 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { stopSubagentsForRequester } from "../../../auto-reply/reply/abort-operation.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
-import { abortControlledSubagents } from "../../../gateway/server-methods/chat-abort-descendants.js";
-import { withExecRequestTurn } from "../../../infra/exec-request-context.js";
+import {
+  captureExecRequestOwners,
+  createExecRequestOwner,
+  withExecRequestOwners,
+  withExecRequestTurn,
+} from "../../../infra/exec-request-context.js";
+import { enqueueSystemEventEntry, peekSystemEventEntries } from "../../../infra/system-events.js";
 import { getProcessSupervisor } from "../../../process/supervisor/index.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import { isPidDefinitelyDead } from "../../../shared/pid-alive.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { captureExecRequestCancellation } from "../../bash-process-control.js";
 import * as commandControl from "../../bash-process-control.js";
+import * as processIds from "../../bash-process-id.js";
 import {
+  addSession,
+  settleExecSessionFinalization,
   deleteSession,
   getFinishedSession,
   getSession,
   waitForExecSession,
   type ProcessSession,
 } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { createLazyExecTool } from "../../lazy-exec-tool.js";
 import { isAgentRunDirectAbortReason } from "../../run-termination.js";
 import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../../subagent-test-fixtures.test-helpers.js";
+import { killSessionSubagentRuns } from "./subagent-control-kill.js";
 import * as killSession from "./subagent-control-session.js";
+import { createControlRunFixture } from "./subagent-control.fixtures.test-support.js";
 import { killAllControlledSubagentRuns, killSubagentRunAdmin } from "./subagent-control.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
-import { registerSubagentRun, startQueuedSubagentRun } from "./subagent-registry.js";
-import { writeSubagentSessionEntry } from "./subagent-registry.persistence.test-support.js";
+import { startQueuedSubagentRun } from "./subagent-registry.js";
 import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
 
 const fixture = useSubagentControlFixture();
+const runs = createControlRunFixture(() => fixture.stateDir);
 
 beforeEach(async () => {
   await captureRuntimeConfigAsyncReader()();
@@ -97,12 +106,9 @@ function controllerFor(controllerSessionKey: string) {
 }
 
 async function writeCommandSession(sessionKey: string, sessionId: string) {
-  return writeSubagentSessionEntry({
-    stateDir: fixture.stateDir,
-    agentId: "main",
+  return runs.writeSession(sessionId, `${sessionId}-revision`, {
     sessionKey,
     defaultSessionId: sessionId,
-    lifecycleRevision: `${sessionId}-revision`,
   });
 }
 
@@ -113,15 +119,204 @@ async function drainCommands(commands: ProcessSession[]) {
   await Promise.all(commands.map(waitForExecSession));
 }
 
+const parentKey = "agent:main:main";
+const identity = (runId: string, sessionKey: string, sessionId: string) => ({
+  runId,
+  sessionKey,
+  sessionId,
+  agentId: "main",
+});
+
+it("matches live cancellation across inherited turns and queued-only custody", async () => {
+  const origin = identity("origin", parentKey, "parent-session");
+  const child = identity("alias", "agent:main:subagent:alias", "child-session");
+  const alias = { ...origin, runId: child.runId };
+  const verify = (active: boolean, queued: boolean) => {
+    const hasOwner = commandControl.captureExecRequestPresence();
+    const targets = [
+      origin,
+      alias,
+      child,
+      { ...alias, sessionId: "rotated" },
+      { ...child, agentId: "other" },
+    ];
+    expect(targets.map(hasOwner)).toEqual([queued, queued, active, false, false]);
+    expect(targets.map(hasOwner)).toEqual(
+      targets.map((target) => captureExecRequestCancellation(target).owners.length > 0),
+    );
+  };
+  const owner = createExecRequestOwner(origin);
+  try {
+    await withExecRequestTurn({ identity: origin, owners: [owner] }, async () => {
+      const owners = expectDefined(captureExecRequestOwners(origin), "origin custody");
+      await withExecRequestTurn({ identity: child, owners }, async () => {
+        verify(true, true);
+        expect(
+          enqueueSystemEventEntry(
+            "pending result",
+            withExecRequestOwners({ sessionKey: parentKey }, owners),
+          ),
+        ).not.toBeNull();
+      });
+    });
+    verify(false, true);
+    expect(captureExecRequestCancellation(alias).cancel()).toBe(true);
+    expect(peekSystemEventEntries(parentKey)).toEqual([]);
+    verify(false, false);
+  } finally {
+    owner.controller.abort();
+    peekSystemEventEntries(parentKey);
+  }
+});
+
+it.each(["event", "detached", "adopted", "cancelled adoption", "service wake"])(
+  "preserves command ownership for %s after the turn exits",
+  async (source) => {
+    const target = identity("detached-origin", "agent:main:subagent:detached", "original");
+    const owner = await withExecRequestTurn({ identity: target }, async () =>
+      expectDefined(captureExecRequestOwners(target)?.[0], "detached exec owner"),
+    );
+    const service = source === "service wake";
+    const command = withExecRequestOwners(
+      createProcessSessionFixture({ id: "detached-child" }),
+      service ? undefined : [owner],
+    );
+    if (service) {
+      command.independentService = true;
+      command.wakeOwners = [owner];
+    }
+    const adopted = source === "adopted" || source === "cancelled adoption";
+    const stop = vi.fn(async () => ({ status: "stopped" as const }));
+    if (source === "event") {
+      expect(
+        enqueueSystemEventEntry(
+          "detached result",
+          withExecRequestOwners({ sessionKey: parentKey }, [owner]),
+        ),
+      ).not.toBeNull();
+    } else {
+      if (adopted) {
+        command.adopted = { stop };
+        command.requestCancelled = source === "cancelled adoption";
+      }
+      addSession(command);
+    }
+    try {
+      const has = commandControl.captureExecRequestPresence();
+      const plan = captureExecRequestCancellation(target);
+      const eligible = source !== "adopted";
+      expect.soft(has(target)).toBe(eligible);
+      expect.soft(plan.owners).toEqual(eligible ? [owner] : []);
+      expect.soft(plan.requestRunIds).toEqual(eligible ? [target.runId] : []);
+      expect(has({ ...target, sessionId: "replacement" })).toBe(false);
+      expect.soft(plan.cancel()).toBe(eligible);
+      expect.soft(owner.signal.aborted).toBe(eligible);
+      if (service) {
+        await plan.settle();
+        expect(command.wakeOwners).toBeUndefined();
+        expect(command.resumesYieldedRun).toBe(false);
+        expectServiceSurvives(command);
+        expect(commandControl.captureExecRequestPresence()(target)).toBe(false);
+      }
+      if (adopted) {
+        await plan.settle();
+        expect.soft(stop).toHaveBeenCalledTimes(eligible ? 1 : 0);
+      }
+      if (source === "event") {
+        expect(peekSystemEventEntries(parentKey)).toEqual([]);
+      }
+    } finally {
+      owner.controller.abort();
+      if (source !== "event") {
+        settleExecSessionFinalization(command);
+        deleteSession(command.id);
+      } else {
+        peekSystemEventEntries(parentKey);
+      }
+    }
+  },
+);
+
+it("stops a completed child's queued command after the turn exits", async () => {
+  const target = identity("queued-owner", "agent:main:subagent:queued-owner", "queued-session");
+  await writeCommandSession(target.sessionKey, target.sessionId);
+  const run = createSubagentRunRecord({
+    runId: target.runId,
+    childSessionKey: target.sessionKey,
+    childAgentId: target.agentId,
+    childSessionIdentity: {
+      sessionId: target.sessionId,
+      lifecycleRevision: target.sessionId + "-revision",
+    },
+    requesterSessionKey: parentKey,
+    controllerSessionKey: parentKey,
+    requesterAgentId: "main",
+    endedAt: Date.now(),
+    outcome: { status: "ok" },
+    expectsCompletionMessage: false,
+  });
+  await mutateSubagentRuns([run.runId], () => ({
+    value: undefined,
+    postimages: new Map([[run.runId, run]]),
+  }));
+  const owner = await withExecRequestTurn({ identity: target }, async () =>
+    expectDefined(captureExecRequestOwners(target)?.[0], "queue custody"),
+  );
+  try {
+    expect(
+      enqueueSystemEventEntry(
+        "late result",
+        withExecRequestOwners({ sessionKey: parentKey }, [owner]),
+      ),
+    ).not.toBeNull();
+    const stopped = await killAllControlledSubagentRuns({
+      cfg: getRuntimeConfig(),
+      controller: controllerFor(parentKey),
+      runs: [subagentRuns.get(run.runId)!],
+      deferInertRoots: true,
+      suppressTaskDelivery: true,
+    });
+    expect(stopped).toMatchObject({ status: "ok", killed: 0, execAborted: true });
+    expect(owner.signal.aborted).toBe(true);
+    expect(peekSystemEventEntries(parentKey)).toEqual([]);
+  } finally {
+    owner.controller.abort();
+    peekSystemEventEntries(parentKey);
+  }
+});
+
+function interceptPreparation(
+  prepareRead: (original: () => Promise<void> | undefined) => Promise<void> | undefined,
+) {
+  const prepare = killSession.prepareSubagentKillSession;
+  vi.spyOn(killSession, "prepareSubagentKillSession").mockImplementation(async (...args) => {
+    const session = await prepare(...args);
+    return { ...session, prepareRead: () => prepareRead(session.prepareRead) };
+  });
+}
+function expectEvicted(command: ProcessSession) {
+  expect(getSession(command.id)).not.toBe(command);
+  expect(getFinishedSession(command.id)).not.toBe(command);
+}
+function expectServiceSurvives(command: ProcessSession) {
+  expect(command.exited).toBe(false);
+  expect(command.cancellationRequested).not.toBe(true);
+}
+function expectRetained(entry: ReturnType<typeof createSubagentRunRecord>) {
+  expect(subagentRuns.get(entry.runId)).toEqual(entry);
+  expect(loadSubagentRegistryFromSqlite().get(entry.runId)).toEqual(entry);
+}
+
+function expectError(result: unknown, message: string) {
+  expect(result).toMatchObject({ error: expect.stringContaining(message) });
+}
+
 it.each([
-  "owned",
   "legacy-owned",
   "other-controller",
   "new-generation",
   "admin-root",
-  "gateway",
-  "gateway-error",
-  "channel",
+  "lifecycle",
   "nested",
   "preaccept-revoked",
   "postaccept-revoked",
@@ -130,7 +325,7 @@ it.each([
 ] as const)(
   "parent Stop drains completed-child commands only for its %s selection",
   async (selection) => {
-    const requesterSessionKey = "agent:main:main";
+    const requesterSessionKey = parentKey;
     const childSessionKey = "agent:main:subagent:completed-command";
     const sessionId = "completed-command-session";
     await writeCommandSession(childSessionKey, sessionId);
@@ -251,74 +446,38 @@ it.each([
         }
         return plan;
       });
-      const prepare = killSession.prepareSubagentKillSession;
-      vi.spyOn(killSession, "prepareSubagentKillSession").mockImplementation(async (...args) => {
-        const session = await prepare(...args);
-        return {
-          ...session,
-          prepareRead: () => {
-            if (captured && !injected && (alternate || selection === "preaccept-revoked")) {
-              injected = true;
-              if (selection === "preaccept-revoked") {
-                authorized = false;
-                throw new Error("Synthetic preaccept authority revoked");
-              }
-              capture({
-                runId: original.runId,
-                sessionKey: childSessionKey,
-                sessionId,
-                agentId: "main",
-              }).cancel();
-              return (async () => {
-                await waitForExecSession(ordinaryCommand);
-                deleteSession(ordinaryCommand.id);
-                if (selection === "alternate-superseded") {
-                  await publish(successor);
-                  successorCommand = (await startCommands(successor.runId, false))[0];
-                  return;
-                }
-                throw new Error("Synthetic freshness read failed after accepted cancellation");
-              })();
+      interceptPreparation((prepareRead) => {
+        if (captured && !injected && (alternate || selection === "preaccept-revoked")) {
+          injected = true;
+          if (selection === "preaccept-revoked") {
+            authorized = false;
+            throw new Error("Synthetic preaccept authority revoked");
+          }
+          capture(identity(original.runId, childSessionKey, sessionId)).cancel();
+          return (async () => {
+            await waitForExecSession(ordinaryCommand);
+            deleteSession(ordinaryCommand.id);
+            if (selection === "alternate-superseded") {
+              await publish(successor);
+              vi.spyOn(processIds, "createProcessSessionId").mockReturnValueOnce(
+                ordinaryCommand.id,
+              );
+              successorCommand = (await startCommands(successor.runId, false))[0];
+              expect(successorCommand?.id).toBe(ordinaryCommand.id);
+              return;
             }
-            return session.prepareRead();
-          },
-        };
+            throw new Error("Synthetic freshness read failed after accepted cancellation");
+          })();
+        }
+        return prepareRead();
       });
-      if (selection === "gateway" || selection === "gateway-error") {
-        const parent = capture({ sessionKey: requesterSessionKey, agentId: "main" });
-        const result = await abortControlledSubagents({
+      if (selection === "lifecycle") {
+        const result = await killSessionSubagentRuns({
           cfg: getRuntimeConfig(),
           sessionKey: requesterSessionKey,
           agentId: "main",
-          execCancellation:
-            selection === "gateway-error"
-              ? {
-                  ...parent,
-                  settle: async () => {
-                    throw new Error("Synthetic parent command cleanup failed");
-                  },
-                }
-              : parent,
         });
-        expect(result).toMatchObject({
-          status: selection === "gateway-error" ? "error" : "ok",
-          killed: 0,
-          labels: [],
-          execAborted: true,
-        });
-        if (selection === "gateway-error") {
-          expect(result).toMatchObject({
-            error: expect.stringContaining("Synthetic parent command cleanup failed"),
-          });
-        }
-        execAborted = result?.execAborted === true;
-      } else if (selection === "channel") {
-        const result = await stopSubagentsForRequester({
-          cfg: getRuntimeConfig(),
-          requesterSessionKey,
-          requesterAgentId: "main",
-        });
-        expect(result).toEqual({ stopped: 0, failed: 0, execAborted: true });
+        expect(result).toMatchObject({ status: "ok", killed: 0, execAborted: true });
         execAborted = result.execAborted === true;
       } else if (selection === "admin-root") {
         const result = await killSubagentRunAdmin({
@@ -347,24 +506,16 @@ it.each([
           },
         });
         expect(result).toMatchObject({
-          status:
-            alternate || selection === "preaccept-revoked" || selection === "postaccept-revoked"
-              ? "error"
-              : "ok",
+          status: alternate || selection === "preaccept-revoked" ? "error" : "ok",
           killed: 0,
           labels: [],
         });
         if (alternate) {
           expect(injected).toBe(true);
-          expect(getSession(ordinaryCommand.id)).toBeUndefined();
-          expect(getFinishedSession(ordinaryCommand.id)).toBeUndefined();
-          expect(result).toMatchObject({
-            error: expect.stringContaining("command cleanup could not be confirmed"),
-          });
+          expectEvicted(ordinaryCommand);
+          expectError(result, "command cleanup could not be confirmed");
           if (selection === "alternate-freshness-failed") {
-            expect(result).toMatchObject({
-              error: expect.stringContaining("Synthetic freshness read failed"),
-            });
+            expectError(result, "Synthetic freshness read failed");
           }
         }
         execAborted = result.execAborted === true;
@@ -375,20 +526,19 @@ it.each([
         expect(ordinaryCommand.exitReason).toBe("manual-cancel");
         expect(ordinaryCommand.finalizationFailed === true).toBe(alternate);
       }
-      expect(independentService.exited).toBe(false);
-      expect(independentService.cancellationRequested).not.toBe(true);
+      expectServiceSurvives(independentService);
       if (nestedReceipt) {
         expect(expectDefined(nestedCommand, "nested command")).toMatchObject({
           exited: true,
           exitReason: "manual-cancel",
         });
-        expect(subagentRuns.get(nestedReceipt.runId)).toEqual(nestedReceipt);
-        expect(loadSubagentRegistryFromSqlite().get(nestedReceipt.runId)).toEqual(nestedReceipt);
+        expectRetained(nestedReceipt);
       }
-      expect(subagentRuns.get(original.runId)).toEqual(receipt);
-      expect(loadSubagentRegistryFromSqlite().get(original.runId)).toEqual(receipt);
+      expectRetained(receipt);
       if (selection === "new-generation" || selection === "alternate-superseded") {
-        expect(expectDefined(successorCommand, "replacement command").exited).toBe(false);
+        const replacement = expectDefined(successorCommand, "replacement command");
+        expect(getSession(replacement.id)).toBe(replacement);
+        expectServiceSurvives(replacement);
         expect(subagentRuns.get(successor.runId)).toEqual(successor);
       }
     } finally {
@@ -401,35 +551,18 @@ it.each([
   },
 );
 
-it.each([
-  "confirmed",
-  "uncertain",
-  "failed",
-  "evicted",
-  "late-evicted",
-  "late-revoked-evicted",
-  "late-owner-evicted",
-] as const)(
-  "parent cancellation reports %s command cleanup and preserves an independent service",
+it.each(["confirmed", "uncertain", "late-revoked-evicted", "late-owner-evicted"] as const)(
+  "parent cancellation reports %s command cleanup; the ended task then stops its service",
   async (cleanup) => {
-    const requesterSessionKey = "agent:main:main";
+    const requesterSessionKey = parentKey;
     const childSessionKey = "agent:main:subagent:active-command";
     const sessionId = "active-command-session";
     const runId = "active-command-run";
     const storePath = await writeCommandSession(childSessionKey, sessionId);
-    await registerSubagentRun({
-      runId,
+    await runs.register(runId, storePath, {
       childSessionKey,
-      childAgentId: "main",
-      sessionEntry: { sessionId, lifecycleRevision: `${sessionId}-revision` },
-      requesterSessionKey,
-      requesterAgentId: "main",
-      requesterDisplayKey: requesterSessionKey,
-      task: "Run an ordinary command and an independent service",
-      cleanup: "keep",
       collect: true,
       queued: true,
-      expectsCompletionMessage: false,
     });
     expect(await startQueuedSubagentRun(runId)).toBe(true);
     const controller = new AbortController();
@@ -439,10 +572,9 @@ it.each([
     const admission = await beginSessionEffect({
       scope: storePath,
       identities: [childSessionKey, sessionId],
-      run: { runId, sessionKey: childSessionKey, sessionId, agentId: "main" },
+      run: identity(runId, childSessionKey, sessionId),
       assertAllowed: () => {},
       onInterrupt: (reason) => {
-        // The native kill owner supplies the reason; the admitted command relays it.
         controller.abort(reason);
         interrupted.resolve();
         if (cleanup === "late-revoked-evicted") {
@@ -452,13 +584,11 @@ it.each([
       },
     });
     const commands: ProcessSession[] = [];
-    const late = cleanup === "late-evicted" || cleanup === "late-revoked-evicted";
+    const late = cleanup === "late-revoked-evicted";
     const lateOwner = cleanup === "late-owner-evicted";
     const order: string[] = [];
-    const lateCommandRequested = createDeferred();
-    const lateCommandReady = createDeferred();
-    const ownerRequested = createDeferred();
-    const ownerCommandsReady = createDeferred();
+    const requested = createDeferred();
+    const registered = createDeferred();
     let captured = false;
     let lateStarted = false;
     const supervisor = getProcessSupervisor();
@@ -502,11 +632,11 @@ it.each([
       .run(async () => {
         if (lateOwner) {
           ready.resolve();
-          await ownerRequested.promise;
+          await requested.promise;
         }
         return withCommands(
           commands,
-          { runId, sessionKey: childSessionKey, sessionId, agentId: "main" },
+          identity(runId, childSessionKey, sessionId),
           async (start) => {
             if (lateOwner) {
               order.push("owner-created");
@@ -517,15 +647,15 @@ it.each([
             if (lateOwner) {
               lateStarted = true;
               order.push("registered");
-              ownerCommandsReady.resolve();
+              registered.resolve();
             }
             ready.resolve();
             if (late) {
-              await lateCommandRequested.promise;
+              await requested.promise;
               lateStarted = true;
               await start(false, "late-ordinary-command");
               order.push("registered");
-              lateCommandReady.resolve();
+              registered.resolve();
             }
             await interrupted.promise;
           },
@@ -533,9 +663,8 @@ it.each([
         );
       })
       .finally(() => {
-        // Result eviction can precede the native kill owner's cleanup verdict.
         const ordinary = commands[late ? 2 : 0];
-        if ((cleanup === "evicted" || late || lateOwner) && ordinary?.exited) {
+        if ((late || lateOwner) && ordinary?.exited) {
           deleteSession(ordinary.id);
           recordEvicted = true;
           order.push("evicted");
@@ -545,11 +674,9 @@ it.each([
       });
     void execution.catch((error: unknown) => {
       ready.reject(error);
-      lateCommandReady.reject(error);
-      ownerCommandsReady.reject(error);
+      registered.reject(error);
     });
-    void lateCommandReady.promise.catch(() => {});
-    void ownerCommandsReady.promise.catch(() => {});
+    void registered.promise.catch(() => {});
     let stopping: ReturnType<typeof killAllControlledSubagentRuns> | undefined;
     try {
       await ready.promise;
@@ -566,23 +693,12 @@ it.each([
           }
           return plan;
         });
-        const prepare = killSession.prepareSubagentKillSession;
-        vi.spyOn(killSession, "prepareSubagentKillSession").mockImplementation(async (...args) => {
-          const session = await prepare(...args);
-          return {
-            ...session,
-            prepareRead: () => {
-              if (captured && !lateStarted) {
-                if (lateOwner) {
-                  ownerRequested.resolve();
-                  return ownerCommandsReady.promise;
-                }
-                lateCommandRequested.resolve();
-                return lateCommandReady.promise;
-              }
-              return session.prepareRead();
-            },
-          };
+        interceptPreparation((prepareRead) => {
+          if (captured && !lateStarted) {
+            requested.resolve();
+            return registered.promise;
+          }
+          return prepareRead();
         });
         controller.signal.addEventListener("abort", () => order.push("cancel-accepted"), {
           once: true,
@@ -590,12 +706,7 @@ it.each([
       }
       const observation =
         cleanup === "uncertain"
-          ? captureExecRequestCancellation({
-              runId,
-              sessionKey: childSessionKey,
-              sessionId,
-              agentId: "main",
-            })
+          ? captureExecRequestCancellation(identity(runId, childSessionKey, sessionId))
           : undefined;
       stopping = killAllControlledSubagentRuns({
         cfg: getRuntimeConfig(),
@@ -633,14 +744,11 @@ it.each([
           : {}),
       });
       if (cleanup === "late-revoked-evicted") {
-        expect(result).toMatchObject({
-          error: expect.stringContaining(
-            "Synthetic caller revoked after native cancellation acceptance",
-          ),
-        });
+        expect(result.status === "error" ? result.error : "").not.toContain(
+          "Synthetic caller revoked after native cancellation acceptance",
+        );
       }
       if (observation) {
-        // This plan never requested cancellation; native Stop accepted it through another owner.
         await expect(observation.settle()).rejects.toThrow(
           "command cleanup could not be confirmed",
         );
@@ -655,19 +763,17 @@ it.each([
       if (cleanup === "uncertain") {
         expect(ordinary.cleanupUncertain).toBe(true);
       }
-      if (cleanup === "evicted" || late || lateOwner) {
+      if (late || lateOwner) {
         expect(recordEvicted).toBe(true);
-        expect(getSession(ordinary.id)).toBeUndefined();
-        expect(getFinishedSession(ordinary.id)).toBeUndefined();
+        expectEvicted(ordinary);
       }
-      expect(service.exited).toBe(false);
-      expect(service.cancellationRequested).not.toBe(true);
       expect(resolveSubagentSessionStatus(subagentRuns.get(runId))).toBe("killed");
+      await waitForExecSession(service);
+      expect(service).toMatchObject({ exited: true, exitReason: "manual-cancel" });
     } finally {
       spawnFault.mockRestore();
       controller.abort();
-      lateCommandRequested.resolve();
-      ownerRequested.resolve();
+      requested.resolve();
       interrupted.resolve();
       await drainCommands(commands);
       await execution.catch(() => {});

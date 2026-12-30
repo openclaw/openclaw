@@ -12,11 +12,6 @@ function isMutatingMethod(method: string): boolean {
   return m === "POST" || m === "PUT" || m === "PATCH" || m === "DELETE";
 }
 
-function isLoopbackUrl(value: string): boolean {
-  return isLoopbackHost(URL.parse(value.trim())?.hostname ?? "");
-}
-
-/** Return true when a request should be rejected as browser-originated CSRF. */
 function shouldRejectBrowserMutation(params: {
   method: string;
   origin?: string;
@@ -27,19 +22,15 @@ function shouldRejectBrowserMutation(params: {
     return false;
   }
 
-  // Strong signal when present: browser says this is cross-site.
-  // Avoid being overly clever with "same-site" since localhost vs 127.0.0.1 may differ.
   const secFetchSite = normalizeLowercaseStringOrEmpty(params.secFetchSite);
   if (secFetchSite === "cross-site") {
     return true;
   }
 
-  // Non-browser clients (curl/undici/Node) typically send no Origin/Referer.
   const source = (params.origin ?? "").trim() || (params.referer ?? "").trim();
-  return source ? !isLoopbackUrl(source) : false;
+  return source ? !isLoopbackHost(URL.parse(source.trim())?.hostname ?? "") : false;
 }
 
-/** Reject browser-control mutation requests from unsafe cross-site contexts. */
 function browserMutationGuardMiddleware(req: Request, res: Response, next: NextFunction): void {
   if (
     shouldRejectBrowserMutation({
@@ -70,8 +61,6 @@ export function installBrowserCommonMiddleware(app: Express) {
         abort();
       }
     });
-    // Node 24.16+'s native request signal aborts when a POST body finishes.
-    // Browser work follows the client/response lifetime instead.
     Object.defineProperty(req, "signal", {
       value: ctrl.signal,
       configurable: true,

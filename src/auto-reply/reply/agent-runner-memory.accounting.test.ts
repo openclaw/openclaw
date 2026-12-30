@@ -1,20 +1,32 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import * as sessionEntryWriter from "../../config/sessions/session-accessor.entry-mutation.js";
-import type { SessionTranscriptAccountingSnapshot } from "../../config/sessions/session-transcript-accounting.types.js";
+import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import type {
+  SessionTranscriptAccountingOptions,
+  SessionTranscriptAccountingSnapshot,
+} from "../../config/sessions/session-transcript-accounting.types.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
 import {
   clearMemoryPluginState,
   registerMemoryCapability,
 } from "../../plugins/memory-state.test-fixtures.js";
-import { runMemoryFlushIfNeeded, runSessionCompactionIfNeeded } from "./agent-runner-memory.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { createModifiedMemoryFlushPlan } from "./agent-runner-memory.test-support.js";
-import { createTestFollowupRun, withTestModelContextTokens } from "./agent-runner.test-fixtures.js";
+import {
+  createTestFollowupRun,
+  withTestModelContextTokens,
+  writeTestSessionStore,
+} from "./agent-runner.test-fixtures.js";
 
 const { accounting, compact, flush, runEntry, increment } = vi.hoisted(() => ({
-  accounting: vi.fn<() => Promise<SessionTranscriptAccountingSnapshot>>(),
+  accounting:
+    vi.fn<
+      (
+        scope: unknown,
+        options: SessionTranscriptAccountingOptions,
+      ) => Promise<SessionTranscriptAccountingSnapshot>
+    >(),
   compact: vi.fn(),
   flush: vi.fn(),
   runEntry: vi.fn(),
@@ -39,16 +51,16 @@ beforeEach(() => {
   });
 });
 afterEach(() => clearMemoryPluginState());
+const storeDirs = useSessionStoreTempDirs(afterEach, "unreadable-history-");
 
-function runAccounting(kind: "memory" | "compaction", assertCurrent?: () => void) {
+function runAccounting(
+  alreadyFlushed: boolean,
+  checkpoint?: Pick<
+    Parameters<typeof runMemoryFlushIfNeeded>[0],
+    "beforeFlush" | "recoveryContextTokenBudget"
+  >,
+) {
   const followupRun = createTestFollowupRun();
-  if (assertCurrent) {
-    followupRun.operatorAuthority = createAdmittedRunOperatorAuthority({
-      profileId: "guest",
-      scopes: ["operator.write"],
-      assertCurrent,
-    });
-  }
   const params = {
     followupRun,
     defaultModel: "anthropic/claude-opus-4-6",
@@ -58,72 +70,104 @@ function runAccounting(kind: "memory" | "compaction", assertCurrent?: () => void
       totalTokens: 10000,
       totalTokensFresh: false,
       totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-      transcriptByteCompactionLatch:
-        kind === "compaction"
-          ? { sessionId: "session", activeBytes: 3000, maxBytes: 1000 }
-          : undefined,
+      memoryFlush: alreadyFlushed ? { kind: "succeeded" as const, compactionCount: 0 } : undefined,
     },
     sessionKey: "main",
     storePath: path.join(followupRun.run.workspaceDir, "sessions.json"),
-    isHeartbeat: false,
+
     cfg: {
       agents: { defaults: { compaction: { maxActiveTranscriptBytes: 1000, memoryFlush: {} } } },
     },
   };
-  const execute = kind === "memory" ? runMemoryFlushIfNeeded : runSessionCompactionIfNeeded;
-  return execute({
+  return runMemoryFlushIfNeeded({
     ...params,
     cfg: withTestModelContextTokens({ ...params, contextTokens: 100000 }),
     resolvedVerboseLevel: "off",
+    ...checkpoint,
   });
 }
 
-it.each(["memory", "compaction"] as const)(
-  "rechecks live authority after delayed %s accounting before effects",
-  async (kind) => {
-    const entered = createDeferred();
-    const release = createDeferred();
-    let current = true;
-    const persist = vi.spyOn(sessionEntryWriter, "updateSessionEntry").mockResolvedValue(null);
-    accounting.mockImplementation(async () => {
-      entered.resolve();
-      await release.promise;
-      return {
-        byteSize: 2000,
-        turnTainted: false,
-        usage: { promptTokens: 90000, outputTokens: 7, trailingMessages: [] },
-      };
-    });
-    const pending = runAccounting(kind, () => {
-      if (!current) {
-        throw new Error("authority retired during accounting");
-      }
-    });
-    try {
-      await awaitGateBeforeSettlement(entered.promise, pending, "accounting was not awaited");
-      for (const effect of [compact, flush, runEntry]) {
-        expect(effect).not.toHaveBeenCalled();
-      }
-      current = false;
-      const rejected = expect(pending).rejects.toThrow("authority retired during accounting");
-      release.resolve();
-      await rejected;
-      for (const effect of [increment, persist, compact, flush, runEntry]) {
-        expect(effect).not.toHaveBeenCalled();
-      }
-    } finally {
-      release.resolve();
-      await Promise.allSettled([pending]);
-      persist.mockRestore();
-    }
-  },
-);
-
-it("keeps failed memory accounting conservative without a native retry", async () => {
+it.each([
+  { state: "unavailable accounting", alreadyFlushed: false },
+  { state: "already flushed", alreadyFlushed: true },
+])("skips memory flush with $state after one read from memory", async ({ alreadyFlushed }) => {
   accounting.mockRejectedValue(new Error("accounting worker unavailable"));
-  const result = await runAccounting("memory");
-  expect(accounting).toHaveBeenCalledOnce();
+  const result = await runAccounting(alreadyFlushed);
+  expect(accounting.mock.calls.map(([, options]) => options.includeContextBoundary)).toEqual([
+    undefined,
+  ]);
   expect(result).toMatchObject({ outcome: "skipped" });
   expect(flush).not.toHaveBeenCalled();
   expect(runEntry).not.toHaveBeenCalled();
 });
+
+it("does not take a failed history read for an already saved cycle", async () => {
+  accounting.mockReset().mockImplementation(async (_scope, options) => {
+    if (options.includeContextBoundary) {
+      throw new Error("accounting worker unavailable");
+    }
+    return {};
+  });
+  const beforeFlush = vi.fn(async () => {});
+  await runAccounting(true, {
+    beforeFlush,
+    recoveryContextTokenBudget: 8_192,
+  });
+  expect(beforeFlush).toHaveBeenCalledOnce();
+});
+
+it.each([
+  {
+    flushes: "succeeds",
+    outcomes: ["completed", "skipped", "skipped", "skipped", "skipped"],
+    runs: 1,
+  },
+  { flushes: "fails", outcomes: ["failed", "failed", "exhausted", "skipped", "skipped"], runs: 3 },
+])(
+  "stops saving across turns with unreadable history when the flush $flushes",
+  async ({ flushes, outcomes, runs }) => {
+    accounting.mockReset().mockRejectedValue(new Error("accounting worker unavailable"));
+    runEntry.mockReset();
+    if (flushes === "fails") {
+      runEntry.mockRejectedValue(new Error("model unavailable"));
+    } else {
+      runEntry.mockResolvedValue({
+        result: { payloads: [], meta: {} },
+        provider: "anthropic",
+        model: "claude-opus-4-6",
+        attempts: [],
+      });
+    }
+    const workspaceDir = storeDirs.make();
+    const storePath = path.join(workspaceDir, "sessions.json");
+    const sessionKey = "agent:main:main";
+    await writeTestSessionStore(storePath, sessionKey, {
+      sessionId: "session",
+      updatedAt: 1,
+      compactionCount: 1,
+    });
+    const defaultModel = "anthropic/claude-opus-4-6";
+    const seen: string[] = [];
+    while (seen.length < outcomes.length) {
+      const followupRun = createTestFollowupRun({ sessionId: "session", sessionKey, workspaceDir });
+      const result = await runMemoryFlushIfNeeded({
+        cfg: withTestModelContextTokens({
+          cfg: {},
+          followupRun,
+          defaultModel,
+          contextTokens: 100_000,
+        }),
+        followupRun,
+        defaultModel,
+        sessionEntry: loadSessionEntry({ sessionKey, storePath }),
+        sessionKey,
+        storePath,
+        resolvedVerboseLevel: "off",
+        recoveryContextTokenBudget: 8_192,
+      });
+      seen.push(result.outcome);
+    }
+    expect(seen).toEqual(outcomes);
+    expect(runEntry).toHaveBeenCalledTimes(runs);
+  },
+);

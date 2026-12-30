@@ -1,4 +1,3 @@
-// Compile together so child processes share Cron's database connection and command queue.
 const currentModuleUrl = import.meta.url;
 
 export const cronOwnerHardeningEntrypoints = {

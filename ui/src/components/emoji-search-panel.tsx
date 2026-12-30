@@ -11,9 +11,7 @@ const choices: readonly EmojiChoice[] = Object.entries(emojiDefinitions).map(([n
 }));
 const MAX_RESULTS = 96;
 
-/** Shortcode search: prefix matches rank first; each emoji appears once under its first alias. */
 function searchEmoji(query: string): EmojiChoice[] {
-  // Accept typed shortcodes such as ":banana:" as well as bare names.
   const search = query.trim().toLowerCase().replace(/^:|:$/gu, "").replaceAll(" ", "_");
   const prefix: EmojiChoice[] = [];
   const other: EmojiChoice[] = [];
@@ -40,13 +38,11 @@ function labelChoices(emojis: readonly string[]): EmojiChoice[] {
   );
 }
 
-type EmojiSearchPanelProps = {
+export function EmojiSearchPanel(props: {
   query: string;
-  /** Receives committed text only; IME candidates wait for compositionend. */
   onQueryChange: (query: string) => void;
   onSelect: (emoji: string) => void;
   isSelected: (emoji: string) => boolean;
-  /** Shown while the query is empty. */
   defaults: readonly string[];
   searchLabel: string;
   gridLabel: string;
@@ -54,9 +50,7 @@ type EmojiSearchPanelProps = {
   inputRef?: (input: HTMLInputElement) => void;
   onInputKeyDown?: (event: KeyboardEvent & { currentTarget: HTMLInputElement }) => void;
   leading?: JSX.Element;
-};
-
-export function EmojiSearchPanel(props: EmojiSearchPanelProps) {
+}) {
   const defaults = createMemo(() => labelChoices(props.defaults));
   const resultsFor = (query: string) => (query.trim() ? searchEmoji(query) : defaults());
   const results = createMemo(() => resultsFor(props.query));
@@ -86,7 +80,6 @@ export function EmojiSearchPanel(props: EmojiSearchPanelProps) {
             if (event.defaultPrevented || event.key !== "Enter") {
               return;
             }
-            // Read the field itself: the query signal may not have flushed since the last input.
             const first = resultsFor(event.currentTarget.value)[0];
             if (first) {
               event.preventDefault();

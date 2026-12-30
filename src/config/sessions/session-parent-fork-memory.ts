@@ -4,10 +4,10 @@ import type {
   ForkSessionEntryFromParentTargetResult,
   ForkSessionFromParentTranscriptParams,
 } from "./session-accessor.types.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import {
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
-  withSessionActorStorage,
   type SessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
 import type { SessionActorStorageAuthority } from "./session-actor-storage-contract.js";
@@ -15,7 +15,6 @@ import { readSessionActorStorageResult } from "./session-actor-storage-result.js
 import type { ParentForkEntryPatch } from "./session-parent-fork.types.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
-/** Read the selected source owner without creating a parent or a staging transcript. */
 export async function readMemoryParentForkSource(
   input: ForkSessionFromParentTranscriptParams,
   binding: SessionActorStorageBinding,

@@ -1,16 +1,24 @@
 import { assert, onTestFinished, vi } from "vitest";
 import { getRuntimeConfig } from "../../../config/config.js";
+import { callGateway } from "../../../gateway/call.js";
 import { WRITE_SCOPE } from "../../../gateway/method-scopes.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { canonicalizeSessionKeyForAgent } from "../../../gateway/session-store-key.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as hookRuntime from "../../../plugins/hook-runner-global.js";
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
+import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import type { runOpenClawStateWorkerOperation as runWorker } from "../../../state/openclaw-state-worker-store.js";
 import type { DomainScope } from "../../../state/openclaw-state-worker-store.types.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
-import type { useSubagentControlFixture } from "./subagent-control.test-support.js";
+import {
+  runSubagentStateWorkerOperation,
+  type useSubagentControlFixture,
+} from "./subagent-control.test-support.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import type { RegisterSubagentRunParams as Registration } from "./subagent-registry-run-launch-record.js";
@@ -19,7 +27,7 @@ import { registerSubagentRun } from "./subagent-registry.js";
 import { writeChildSession } from "./subagent-registry.persistence.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-export const registrationDefaults = {
+const registrationDefaults = {
   childAgentId: "main",
   requesterSessionKey: "agent:main:main",
   requesterAgentId: "main",
@@ -88,17 +96,25 @@ export function announcementFixture(
   return async (
     runId: string,
     options: Partial<
-      Pick<Registration, "cleanup" | "expectsCompletionMessage" | "requesterSessionKey">
+      Pick<
+        Registration,
+        "cleanup" | "expectsCompletionMessage" | "requesterSessionKey" | "childSessionKey"
+      >
     > & { holdForRequester?: boolean } = {},
   ) => {
-    const { holdForRequester, ...overrides } = options;
+    const { holdForRequester, childSessionKey: requestedChildKey, ...overrides } = options;
     const write = writeChildSession.bind(null, fixture.stateDir);
-    const childSessionKey = `agent:main:subagent:${runId}`;
+    const canonicalChildKey = `agent:main:subagent:${runId}`;
+    const childSessionKey = requestedChildKey ?? canonicalChildKey;
     const sessionEntry = {
       sessionId: delivery ? `${runId}-session` : "ordinary-child-session",
       lifecycleRevision: delivery ? "original-child" : "ordinary-child-revision",
     };
-    await write(childSessionKey, sessionEntry.sessionId, sessionEntry.lifecycleRevision);
+    await write(
+      canonicalizeSessionKeyForAgent("main", childSessionKey),
+      sessionEntry.sessionId,
+      sessionEntry.lifecycleRevision,
+    );
     fixture.capture.mockResolvedValue("Synthetic completed result.");
     let gatewayContextResolver: Registration["gatewayContextResolver"];
     if (delivery) {
@@ -108,11 +124,27 @@ export function announcementFixture(
         getRuntimeConfig,
       );
       context.localEmbedded = true;
+      const forward = <T>(request: Parameters<typeof callGateway>[0]) => callGateway<T>(request);
+      context.lifecycleRuntime = {
+        dispatchSessionMethod: (method, params, opts) =>
+          forward({
+            method,
+            params,
+            timeoutMs: opts?.timeoutMs,
+            assertDispatchCurrent: opts?.assertCurrent,
+            onDispatch: opts?.onDispatch,
+            ...(opts?.expectedSessionMutationTarget
+              ? { expectedSessionMutationTarget: opts.expectedSessionMutationTarget }
+              : {}),
+          }),
+        waitForAgent: (params, timeoutMs) => forward({ method: "agent.wait", params, timeoutMs }),
+        dispatchAgent: () => Promise.reject(new Error("fixture dispatches no agent turns")),
+        sendNotice: () => Promise.reject(new Error("fixture sends no notices")),
+      };
       gatewayContextResolver = () => context;
     } else {
       fixture.wake.mockResolvedValue(false);
       if (holdForRequester) {
-        // The session controller owns the spawning requester turn.
         const { holdLiveRequesterTurns } =
           await import("./subagent-requester-turn-liveness.test-support.js");
         onTestFinished(holdLiveRequesterTurns("held-requester-turn").restore);
@@ -140,6 +172,32 @@ export const storedAnnouncement = (
   runId: string,
   database?: Parameters<typeof loadSubagentRegistryFromSqlite>[0],
 ) => loadSubagentRegistryFromSqlite(database).get(runId);
+
+export function holdAnnouncementCommand(
+  select: (command: Parameters<DomainScope["execute"]>[0]) => boolean,
+  afterCommit = false,
+) {
+  const ready = createDeferredCore();
+  const release = createDeferredCore();
+  let held = false;
+  const worker = sqliteWorkerOwnerProbe.command(
+    stateWorker,
+    async (command, options, scope) => {
+      const executed = afterCommit ? scope.execute(command, options) : undefined;
+      if (executed) {
+        await executed;
+      }
+      if (!held && select(command)) {
+        held = true;
+        ready.resolve();
+        await release.promise;
+      }
+      return executed ?? scope.execute(command, options);
+    },
+    { original: runSubagentStateWorkerOperation },
+  );
+  return { ready, release, worker };
+}
 
 export function withUnreadableReceipt<T>(
   run: typeof runWorker,

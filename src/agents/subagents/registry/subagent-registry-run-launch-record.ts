@@ -20,7 +20,6 @@ export function createFailedQueuedRun(
       outcome: { status: "error", error, endedAt: finishedAt },
       ...(!ownedSession ? { suppressSessionEffects: true } : {}),
     },
-    queuedLaunch: undefined,
     collectorLaunchCleanupPending: true,
     completion: { required: false, resultText: error, capturedAt: finishedAt },
   };
@@ -28,7 +27,11 @@ export function createFailedQueuedRun(
 
 export type RegisterSubagentRunParams = {
   runId: string;
+  startedByPluginId?: string;
   requesterTurnRunId?: string;
+  nativePluginOwner?: SubagentRunRecord["nativePluginOwner"];
+  requiresCompletionAuthority?: SubagentRunRecord["requiresCompletionAuthority"];
+  subagentProfile?: SubagentRunRecord["subagentProfile"];
   childSessionKey: string;
   childAgentId: string;
   sessionEntry?: SubagentRunRecord["childSessionIdentity"];
@@ -60,7 +63,6 @@ export type RegisterSubagentRunParams = {
   swarmLaunchRequestFingerprint?: string;
   groupId?: string;
   outputSchema?: Record<string, unknown>;
-  queuedLaunch?: SubagentRunRecord["queuedLaunch"];
   queued?: boolean;
   gatewayContextResolver?: GatewayContextResolver;
 };
@@ -78,6 +80,7 @@ export function createSubagentRegistrationRecord(
   },
 ): SubagentRunRecord {
   const { now, generation, requesterOrigin } = prepared;
+  const { startedByPluginId } = registerParams;
   const runId = registerParams.runId.trim();
   const requesterSessionKey = registerParams.requesterSessionKey.trim();
   const requesterTurnRunId = registerParams.requesterTurnRunId?.trim();
@@ -86,7 +89,14 @@ export function createSubagentRegistrationRecord(
   return normalizeSubagentRunState({
     runId,
     taskRunId: runId,
+    requiresCompletionAuthority: registerParams.requiresCompletionAuthority,
     ...(requesterTurnRunId ? { requesterTurnRunId } : {}),
+    ...(registerParams.nativePluginOwner
+      ? { nativePluginOwner: { ...registerParams.nativePluginOwner } }
+      : {}),
+    ...(registerParams.subagentProfile
+      ? { subagentProfile: { ...registerParams.subagentProfile } }
+      : {}),
     childSessionKey: registerParams.childSessionKey.trim(),
     childAgentId: prepared.childAgentId,
     childSessionIdentity: registerParams.sessionEntry
@@ -125,11 +135,11 @@ export function createSubagentRegistrationRecord(
     swarmLaunchPending: registerParams.collect === true,
     groupId: registerParams.groupId,
     outputSchema: registerParams.outputSchema,
-    queuedLaunch: registerParams.queuedLaunch,
     generation,
     createdAt: now,
     execution: {
       status: queued ? "queued" : "running",
+      ...(startedByPluginId ? { startedByPluginId } : {}),
       startedAt: queued ? undefined : now,
       lifecycleGeneration: prepared.lifecycleGeneration,
     },

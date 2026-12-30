@@ -1,26 +1,59 @@
+import { hkdfSync } from "node:crypto";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runClientCredentialOperationAsync } from "./client-credential-async.js";
 import {
   generateStoredDeviceIdentity,
+  identityFromCredentialResult,
+  type DeviceIdentity,
   storedDeviceIdentityToRow,
 } from "./device-identity-material.js";
 import {
-  cacheProcessDeviceIdentity,
-  getChatRequestIdentityKey,
-  readProcessDeviceIdentity,
-} from "./device-identity-process-cache.js";
-import {
-  identityFromCredentialResult,
   resolveDeviceIdentityEnvironment,
   resolveDeviceIdentityStore,
-  type DeviceIdentity,
   type DeviceIdentityStoreOptions,
-} from "./device-identity-store.js";
+} from "./device-identity-store-options.js";
+import { deriveCanonicalEd25519PrivateKeyRaw } from "./ed25519-signature.js";
+import { pruneMapToMaxSize } from "./map-size.js";
 
 const log = createSubsystemLogger("gateway/chat");
 let warnedUnavailableChatIdentity = false;
 
-/** Resolve private signing material without opening the selected Gateway database. */
+const identities = new Map<string, DeviceIdentity>();
+const chatRequestKeys = new WeakMap<DeviceIdentity, Buffer>();
+const MAX_PROCESS_DEVICE_IDENTITIES = 32;
+
+function readProcessDeviceIdentity(cacheKey: string): DeviceIdentity | undefined {
+  return identities.get(cacheKey);
+}
+
+function getChatRequestIdentityKey(identity: DeviceIdentity): Buffer {
+  const cached = chatRequestKeys.get(identity);
+  if (cached) {
+    return cached;
+  }
+  const key = Buffer.from(
+    hkdfSync(
+      "sha256",
+      deriveCanonicalEd25519PrivateKeyRaw(identity.privateKeyPem),
+      "openclaw.device-identity",
+      "openclaw.chat.request.v1",
+      32,
+    ),
+  );
+  chatRequestKeys.set(identity, key);
+  return key;
+}
+
+function cacheProcessDeviceIdentity(cacheKey: string, identity: DeviceIdentity): DeviceIdentity {
+  const cached = identities.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  pruneMapToMaxSize(identities, MAX_PROCESS_DEVICE_IDENTITIES - 1);
+  identities.set(cacheKey, identity);
+  return identity;
+}
+
 export async function loadOrCreateDeviceIdentityAsync(
   options: DeviceIdentityStoreOptions = {},
 ): Promise<DeviceIdentity> {
@@ -42,7 +75,6 @@ export async function loadOrCreateDeviceIdentityAsync(
   };
 }
 
-/** Keep the existing process-lifetime identity cache without opening SQLite on a warm hit. */
 export async function loadOrCreateProcessDeviceIdentityAsync(
   options: DeviceIdentityStoreOptions = {},
 ): Promise<DeviceIdentity> {
@@ -60,7 +92,6 @@ export async function loadOrCreateProcessDeviceIdentityAsync(
   return cacheProcessDeviceIdentity(cacheKey, identity);
 }
 
-/** Chat admission consumes an existing identity without creating or replacing one. */
 export async function loadChatRequestIdentityKeyAsync(
   options: DeviceIdentityStoreOptions = {},
 ): Promise<Buffer | null> {
@@ -73,9 +104,7 @@ export async function loadChatRequestIdentityKeyAsync(
     if (identity) {
       return getChatRequestIdentityKey(cacheProcessDeviceIdentity(cacheKey, identity));
     }
-  } catch {
-    // Optional retry fingerprints must not turn identity read failures into a chat outage.
-  }
+  } catch {}
   if (!warnedUnavailableChatIdentity) {
     warnedUnavailableChatIdentity = true;
     log.warn(
@@ -85,7 +114,6 @@ export async function loadChatRequestIdentityKeyAsync(
   return null;
 }
 
-/** Existing-only reads never create a local store or a signing identity. */
 export async function loadDeviceIdentityIfPresentAsync(
   options: DeviceIdentityStoreOptions = {},
 ): Promise<DeviceIdentity | null> {

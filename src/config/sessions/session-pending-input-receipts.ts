@@ -4,14 +4,11 @@ import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-stat
 import type { listSessionPendingInputReceipts } from "./session-accessor.sqlite-pending-input-receipts.js";
 import { prepareSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import type { SessionAccessScope } from "./session-accessor.types.js";
-import {
-  captureSessionActorStorageOwner,
-  withSessionActorStorage,
-} from "./session-actor-storage-binding.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
-/** Reconcile exact run receipts without reading pending input payloads on the Gateway. */
 export async function readSessionPendingInputReceiptsInWorker(
   scope: SessionAccessScope & { agentId: string; sessionId: string },
   options: { runIds: readonly string[] },

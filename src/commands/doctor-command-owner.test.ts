@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { withEnv } from "../test-utils/env.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   formatCommandOwnerFromChannelSender,
   formatCommandOwnerHint,
@@ -12,7 +14,6 @@ const owners = (...ownerAllowFrom: string[]) => ({ commands: { ownerAllowFrom } 
 // mock-isolation: Capture command-owner diagnostics without writing to the operator's terminal.
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 
-afterEach(() => vi.unstubAllEnvs());
 beforeEach(() => note.mockClear());
 
 it("formats pairing senders as channel-scoped command owners", () => {
@@ -21,43 +22,78 @@ it("formats pairing senders as channel-scoped command owners", () => {
       formatCommandOwnerFromChannelSender({ channel: "telegram", id }),
     ),
   ).toEqual(["telegram:123", "telegram:123"]);
+  expect(
+    formatCommandOwnerFromChannelSender({
+      channel: "telegram",
+      accountId: "TEAM",
+      id: "telegram:123",
+    }),
+  ).toBe("account:telegram:team:123");
 });
 
-it("explains missing command owners in plain language", () => {
-  const missing = [{}, owners(), owners("*"), owners("telegram:*")];
-  missing.forEach(noteCommandOwnerHealth);
-  expect(note.mock.calls).toEqual(
-    missing.map(() => [
-      [
-        "No command owner is configured.",
-        "A command owner is your trusted human operator account, allowed to update OpenClaw with /update, restart the Gateway, change configuration, and approve commands. Chat allowlists do not grant this authority.",
-        "Run openclaw channels add and complete a channel's setup to choose your operator account, including servers and groups without DM pairing.",
-        "CLI pairing approval records the first command owner. Control UI pairing approval has a separate owner checkbox.",
-        "Fix: set commands.ownerAllowFrom to your channel user id, for example openclaw config set commands.ownerAllowFrom '[\"telegram:123456789\"]'",
-        "Restart the gateway after changing this if it is already running.",
-      ].join("\n"),
-      "Command owner",
-    ]),
-  );
+it.each([{}, { channels: {} }, owners(), owners("*"), owners("telegram:*")])(
+  "explains local administrator recovery without requiring a channel: %j",
+  (cfg) => {
+    noteCommandOwnerHealth(cfg);
+
+    const message = note.mock.calls[0]?.[0];
+    expect(message).toContain("No channel command owner is configured.");
+    expect(message).toContain("operator.admin");
+    expect(message).toContain("no channel is required");
+    expect(message).toContain("openclaw dashboard");
+    expect(message).toContain("Settings > Profile > Your access > Request admin");
+    expect(message).toContain("openclaw devices approve <requestId>");
+    expect(message).toContain("For external channels");
+    expect(message).toContain("commands.ownerAllowFrom");
+  },
+);
+
+it("explains opt-in owner bootstrap and setup for an already-approved sender", () => {
+  withMockedPlatform("linux", () => noteCommandOwnerHealth({}));
+
+  const message = note.mock.calls[0]?.[0];
+  expect(message).toContain("pairing approve <channel> <code> --owner");
+  expect(message).toContain("only when no command owner is configured");
+  expect(message).toContain("Without --owner, approval grants DM access only");
+  expect(message).toContain("For an existing channel sender");
+  expect(message).toContain(`openclaw config set commands.ownerAllowFrom '["telegram:123456789"]'`);
+});
+
+it("shows the Windows owner configuration command", () => {
+  withEnv({ MSYSTEM: undefined }, () => {
+    withMockedPlatform("win32", () => noteCommandOwnerHealth({}));
+  });
+
+  const message = note.mock.calls[0]?.[0];
+  expect(message).toContain(`openclaw config set commands.ownerAllowFrom "['telegram:123456789']"`);
+});
+
+it("shows the Git Bash owner configuration command on Windows", () => {
+  withEnv({ MSYSTEM: "MINGW64" }, () => {
+    withMockedPlatform("win32", () => noteCommandOwnerHealth({}));
+  });
+
+  const message = note.mock.calls[0]?.[0];
+  expect(message).toContain(`openclaw config set commands.ownerAllowFrom '["telegram:123456789"]'`);
 });
 
 it.skipIf(process.platform === "win32")(
   "quotes a sender id without overriding the selected profile",
-  () => {
-    vi.stubEnv("OPENCLAW_PROFILE", "owner-proof");
-    const id = "@o'brien$(printf injected) --profile decoy:example.org";
-    const hint = formatCommandOwnerHint({ cfg: {}, channel: "matrix", id });
-    const command = hint.slice(hint.indexOf("`") + 1, hint.lastIndexOf("`"));
-    const shellCommand = command.replace(/^openclaw /, "printf '%s\\n' ");
-    const args = execFileSync("/bin/sh", ["-c", shellCommand], { encoding: "utf8" })
-      .trim()
-      .split("\n");
-    expect(args).toEqual(
-      "--profile owner-proof config set commands.ownerAllowFrom"
-        .split(" ")
-        .concat(JSON.stringify([`matrix:${id}`])),
-    );
-  },
+  () =>
+    withEnv({ OPENCLAW_PROFILE: "owner-proof" }, () => {
+      const id = "@o'brien$(printf injected) --profile decoy:example.org";
+      const hint = formatCommandOwnerHint({ cfg: {}, channel: "matrix", id });
+      const command = hint.slice(hint.indexOf("`") + 1, hint.lastIndexOf("`"));
+      const shellCommand = command.replace(/^openclaw /, "printf '%s\\n' ");
+      const args = execFileSync("/bin/sh", ["-c", shellCommand], { encoding: "utf8" })
+        .trim()
+        .split("\n");
+      expect(args).toEqual(
+        "--profile owner-proof config set commands.ownerAllowFrom"
+          .split(" ")
+          .concat(JSON.stringify([`matrix:${id}`])),
+      );
+    }),
 );
 
 it.each<[Parameters<typeof formatCommandOwnerHint>[0], string]>([
@@ -80,6 +116,35 @@ it.each<[Parameters<typeof formatCommandOwnerHint>[0], string]>([
 ])("formats owner guidance: %j", (params, expected) =>
   expect(formatCommandOwnerHint(params)).toBe(expected),
 );
+
+it.each([
+  [undefined, "openclaw"],
+  ["work", "openclaw --profile work"],
+  ["default", "openclaw --profile default"],
+])("keeps the selected profile in owner bootstrap commands (%s)", (profile, cli) => {
+  withEnv({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined }, () =>
+    withMockedPlatform("linux", () => noteCommandOwnerHealth({})),
+  );
+
+  const message = note.mock.calls[0]?.[0];
+  expect(message).toContain(`${cli} dashboard`);
+  expect(message).toContain(`${cli} dashboard --json --browser-only`);
+  expect(message).toContain(`${cli} devices approve <requestId>`);
+  expect(message).toContain(`${cli} channels add`);
+  expect(message).toContain(`${cli} pairing approve <channel> <code> --owner`);
+});
+
+it.each([
+  [undefined, "openclaw"],
+  ["work", "openclaw --profile work"],
+  ["default", "openclaw --profile default"],
+])("keeps the selected profile in the chat owner hint (%s)", (profile, cli) => {
+  withEnv({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined }, () => {
+    expect(formatCommandOwnerHint({ cfg: {}, channel: "telegram", id: "123" })).toBe(
+      `Ask the operator to run \`${cli} config set commands.ownerAllowFrom '["telegram:123"]'\` in a terminal to make this sender a command owner.`,
+    );
+  });
+});
 
 it("does not warn when command owners are configured", () => {
   noteCommandOwnerHealth(owners("telegram:123"));

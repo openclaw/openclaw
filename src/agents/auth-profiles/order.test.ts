@@ -8,6 +8,7 @@ import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.
 import { isAmbientCredentialAllowedByProviderAuthPin } from "./ambient-auth.js";
 import {
   createApiKeyCredential,
+  createUnresolvedOAuthCredential,
   createOAuthRefreshCredential as oauth,
 } from "./credential-fixtures.test-support.js";
 import { closeAuthProfileReadPool } from "./sqlite.js";
@@ -97,6 +98,25 @@ describe("resolveAuthProfileOrder", () => {
           includePendingOAuthRefresh,
         }),
       ).toEqual(expected);
+    }
+  });
+
+  it("reports expiry only when all selected profiles are expired", () => {
+    const store = storeWith({
+      "openai:expired": oauth({ refreshExpiresAt: 1 }),
+      "openai:ready": createApiKeyCredential("openai", "test-key"),
+      "openai:missing": { type: "token", provider: "openai", token: "" },
+    });
+    for (const [order, expected] of [
+      [["openai:expired"], "expired"],
+      [["openai:expired", "openai:ready"], undefined],
+      [["openai:expired", "openai:missing"], undefined],
+      [[], undefined],
+    ] as const) {
+      store.order = { openai: [...order] };
+      expect(
+        resolveAuthProfileOrderWithMetadata({ store, provider: "openai" }).unavailableReason,
+      ).toBe(expected);
     }
   });
 
@@ -304,16 +324,7 @@ describe("resolveAuthProfileOrder", () => {
 
   it("keeps unresolved OAuth refs only in read-only profile ordering", () => {
     const store = storeWith({
-      "openai:legacy-ref": oauth({
-        access: "",
-        refresh: "",
-        expires: 0,
-        oauthRef: {
-          source: "openclaw-credentials",
-          provider: "openai-codex",
-          id: "00000000000000000000000000000000",
-        },
-      }),
+      "openai:legacy-ref": createUnresolvedOAuthCredential(),
     });
 
     expect(resolveAuthProfileOrderWithMetadata({ store, provider: "openai" })).toEqual({

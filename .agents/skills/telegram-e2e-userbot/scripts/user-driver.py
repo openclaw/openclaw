@@ -37,9 +37,10 @@ STATE_DIR = Path(
 ).expanduser()
 CONFIG_PATH = STATE_DIR / "config.local.json"
 BOT_CREDENTIALS_PATH = STATE_ROOT / "credentials.local.json"
+TDLIB_CACHE_SUBDIR = Path(".cache/openclaw/telegram-e2e-userbot/tdlib")
 TDLIB_CACHE_ROOT = Path(
     os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR")
-    or (Path.home() / ".cache/openclaw/telegram-e2e-userbot/tdlib")
+    or (Path.home() / TDLIB_CACHE_SUBDIR)
 ).expanduser()
 
 # Propagated across the subprocess boundary so the doctor can distinguish a
@@ -47,14 +48,14 @@ TDLIB_CACHE_ROOT = Path(
 CREDENTIAL_STATE_MISSING_GROUP = "credential_state_missing_group"
 
 
-def remaining_request_timeout(deadline):
+def remaining_request_timeout(deadline, cap=10):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise DriverError(
             "Timed out during Telegram credential readiness",
             tdlib_timed_out=True,
         )
-    return min(10, remaining)
+    return min(cap, remaining)
 
 
 class DriverError(RuntimeError):
@@ -78,6 +79,48 @@ class DriverError(RuntimeError):
 
 class TdRequestError(DriverError):
     pass
+
+
+# TDLib resends a flood-limited query for up to 60 seconds before it answers.
+CREATION_TIMEOUT_SECONDS = 75
+
+
+def creation_refused(error):
+    """Whether Telegram's last answer refused a create request.
+
+    TDLib may have resent the request after a lost answer without saying so, so
+    cleanup must also look for the fixture before it reports that nothing was made.
+    """
+    if not isinstance(error, TdRequestError):
+        return False
+    if error.tdlib_code == 429:
+        # TDLib also reports repeated 5xx answers and lost connections as 429, with its
+        # own backoff (1, 2, 4 ... 64) as the delay. Only another delay is Telegram's.
+        delay = re.search(r"retry after (\d+)$", error.tdlib_message)
+        return bool(delay) and int(delay[1]) not in {1, 2, 4, 8, 16, 32, 64}
+    # TDLib answers these 400s after Telegram has already accepted the creation.
+    return error.tdlib_code in {400, 403} and not re.search(
+        r"Invalid result received|RANDOM_ID_DUPLICATE", error.tdlib_message
+    )
+
+
+def chats_titled(request, title, on_evidence):
+    """Find chats with this exact title.
+
+    on_evidence runs as soon as a chat matches or cannot be read, so the caller can
+    save that a later empty search no longer proves anything.
+    """
+    found = []
+    for chat_id in request({"@type": "searchChatsOnServer", "query": title, "limit": 100})["chat_ids"]:
+        try:
+            chat = request({"@type": "getChat", "chat_id": chat_id})
+        except DriverError:
+            on_evidence()
+            raise
+        if chat.get("title") == title:
+            on_evidence()
+            found.append(chat)
+    return found
 
 
 def read_json(path):
@@ -128,31 +171,31 @@ def valid_base64(value):
         return False
 
 
-# TDLib 1.8.67. Older TDLib (e.g. 1.8.0) reports messageUnsupported for some
-# current OpenClaw message types; keep the pin and hashes in one move.
-TDLIB_PACKAGE_VERSION = "0.1008067.0"
-TDLIB_PREBUILT = {
-    ("darwin", "arm64"): (
-        "darwin-arm64",
-        "libtdjson.dylib",
-        "74579fba6475357d924987fda7a7d7c9e2f1c35f842f4d107bce840aa6ed96559d3f8efa82c79272a537e214b3691e1162c22e4192438da606b75bf662223b1c",
-    ),
-    ("darwin", "x86_64"): (
-        "darwin-x64",
-        "libtdjson.dylib",
-        "b6a49eef1060d7fe51cf34dcecf97360fe392930b473057764abd4a99bc71ce0eb0f3cd69f0aa5b6d790ffedc5be4dfce8d730151238cb98c7a2de97bc21ffdc",
-    ),
-    ("linux", "x86_64"): (
-        "linux-x64-glibc",
-        "libtdjson.so",
-        "20b48d15b8cffe045635cd1b4edc93397d515bce78bda51c4a973a1ad5c9429ec7830afffa6d466f3854e21af2e32791934d847ec9aa0da05055d5d28c15e066",
-    ),
-    ("linux", "aarch64"): (
-        "linux-arm64-glibc",
-        "libtdjson.so",
-        "3106daa8847b270e6479c9855682e9f3665aff970745d8ee8a781086b33593ce584393c2eb63e8bf98bda92901fbd25054df7b7fcf4c31c6d8781b4096204dd5",
-    ),
+# Keep the existing cache layout and supported platforms. The skill lock owns the
+# release and archive digests for the Python driver and the Node pre-lease probe.
+TDLIB_LOCK_PATH = Path(__file__).resolve().parents[1] / "runtime/package-lock.json"
+TDLIB_PLATFORMS = {
+    ("darwin", "arm64"): ("darwin-arm64", "libtdjson.dylib"),
+    ("darwin", "x86_64"): ("darwin-x64", "libtdjson.dylib"),
+    ("linux", "x86_64"): ("linux-x64-glibc", "libtdjson.so"),
+    ("linux", "aarch64"): ("linux-arm64-glibc", "libtdjson.so"),
 }
+
+
+def pinned_tdlib_archive():
+    entry = TDLIB_PLATFORMS.get((platform.system().lower(), platform.machine().lower()))
+    if not entry:
+        return None
+    package, libname = entry
+    packages = json.loads(TDLIB_LOCK_PATH.read_text())["packages"]
+    locked = packages[f"node_modules/@prebuilt-tdlib/{package}"]
+    algorithm, encoded = locked["integrity"].split("-", 1)
+    if algorithm != "sha512":
+        raise DriverError(f"Expected a SHA-512 integrity pin for {package}")
+    digest = base64.b64decode(encoded, validate=True).hex()
+    version = locked["version"]
+    url = f"https://registry.npmjs.org/@prebuilt-tdlib/{package}/-/{package}-{version}.tgz"
+    return url, libname, digest
 
 
 def extract_prebuilt_archive(tar, destination):
@@ -165,23 +208,20 @@ def extract_prebuilt_archive(tar, destination):
     tar.extractall(destination)
 
 
-def ensure_prebuilt_tdjson(*, download=True):
-    entry = TDLIB_PREBUILT.get((platform.system().lower(), platform.machine().lower()))
+def ensure_prebuilt_tdjson(*, download=True, read_only_cache=None):
+    entry = pinned_tdlib_archive()
     if not entry:
         return None
-    package, libname, sha512 = entry
+    url, libname, sha512 = entry
     # Cache key matches the old bootstrap layout so bootstrapped machines reuse
     # their existing extraction.
-    cache_dir = TDLIB_CACHE_ROOT / sha512[:16]
+    root = TDLIB_CACHE_ROOT if read_only_cache is None else read_only_cache
+    cache_dir = root / sha512[:16]
     lib = cache_dir / "package" / libname
     if lib.exists():
         return lib
-    if not download:
+    if read_only_cache is not None or not download:
         return None
-    url = (
-        f"https://registry.npmjs.org/@prebuilt-tdlib/{package}"
-        f"/-/{package}-{TDLIB_PACKAGE_VERSION}.tgz"
-    )
     cache_dir.mkdir(parents=True, exist_ok=True)
     lock_path = cache_dir / ".install.lock"
     with lock_path.open("a+b") as lock:
@@ -198,7 +238,7 @@ def ensure_prebuilt_tdjson(*, download=True):
             digest = hashlib.sha512(archive.read_bytes()).hexdigest()
             if digest != sha512:
                 raise DriverError(
-                    f"libtdjson download checksum mismatch for {package}: got {digest}"
+                    f"libtdjson download checksum mismatch for {libname}: got {digest}"
                 )
             with tempfile.TemporaryDirectory(dir=cache_dir, prefix=".extract-") as temp:
                 with tarfile.open(archive) as tar:
@@ -207,11 +247,22 @@ def ensure_prebuilt_tdjson(*, download=True):
         finally:
             archive.unlink(missing_ok=True)
     if not lib.exists():
-        raise DriverError(f"libtdjson missing from extracted {package} archive")
+        raise DriverError(f"libtdjson missing from extracted {libname} archive")
     return lib
 
 
 def find_tdjson(config):
+    host_cache = os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR")
+    if not host_cache and (host_home := os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_READ_HOME")):
+        host_cache = Path(host_home) / TDLIB_CACHE_SUBDIR
+    if host_cache and not os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_PATH"):
+        try:
+            cached = ensure_prebuilt_tdjson(read_only_cache=Path(host_cache).expanduser())
+        except PermissionError:
+            # Confinement can hide the host cache while allowing the configured or private library.
+            cached = None
+        if cached:
+            return cached
     explicit = env_or_config("TELEGRAM_USER_DRIVER_TDLIB_PATH", config, "tdlibPath")
     if explicit:
         path = Path(explicit).expanduser()
@@ -351,6 +402,8 @@ class TdClient:
         self.lib.td_execute(json.dumps({"@type": "setLogVerbosityLevel", "new_verbosity_level": 0}).encode())
         self.client = self.lib.td_json_client_create()
         self.extra = 0
+        self.startup_phase = None
+        self.connection_state = "unknown"
         self.users = {}
         self.updates = []
         atexit.register(self.destroy)
@@ -395,6 +448,12 @@ class TdClient:
         if not raw:
             return None
         item = json.loads(raw.decode())
+        if item.get("@type") == "updateConnectionState":
+            state = (item.get("state") or {}).get("@type")
+            self.connection_state = state if state in (
+                "connectionStateWaitingForNetwork", "connectionStateConnectingToProxy",
+                "connectionStateConnecting", "connectionStateUpdating", "connectionStateReady",
+            ) else "unknown"
         if item.get("@type") == "updateUser":
             user = item.get("user") or {}
             self.users[int(user["id"])] = user
@@ -407,7 +466,26 @@ class TdClient:
         self.client = None
         self.lib.td_json_client_destroy(client)
 
+    def startup_diagnostic(self, **fields):
+        if getattr(self, "startup_phase", None):
+            # Only fixed phases/methods/classifications, never request or response payloads.
+            # The adapter retains the last 4096 stderr bytes, not an unbounded update log.
+            print(json.dumps({"type": "startup", "phase": self.startup_phase, **fields},
+                             separators=(",", ":")), file=sys.stderr, flush=True)
+
+    def set_startup_phase(self, phase):
+        self.startup_phase = phase
+        self.startup_diagnostic()
+
     def request(self, payload, timeout=20):
+        started = time.monotonic()
+        def diagnose(outcome):
+            if payload["@type"] in ("getChat", "loadChats"):
+                self.startup_diagnostic(
+                    method=payload["@type"], outcome=outcome,
+                    elapsedMs=round((time.monotonic() - started) * 1000),
+                    connectionState=getattr(self, "connection_state", "unknown"),
+                )
         extra = self.send(payload)
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -417,14 +495,21 @@ class TdClient:
             if item.get("@extra") == extra:
                 if item.get("@type") == "error":
                     message = item.get("message") or "TDLib error"
+                    diagnose(
+                        "chat-not-found" if payload["@type"] == "getChat"
+                        and item.get("code") == 400 and message == "Chat not found"
+                        else "error"
+                    )
                     raise TdRequestError(
                         f"{payload['@type']} failed ({item.get('code')}): {message}",
                         tdlib_code=item.get("code"),
                         tdlib_message=message,
                         tdlib_method=payload["@type"],
                     )
+                diagnose("ok")
                 return item
             self.updates.append(item)
+        diagnose("timeout")
         raise DriverError(
             f"Timed out waiting for {payload['@type']}",
             tdlib_method=payload["@type"],
@@ -596,7 +681,7 @@ class UserDriver:
         print(link)
         print("")
 
-    def load_credential_chat(self, chat_id, deadline):
+    def load_credential_chat(self, chat_id, deadline, *, page_timeout):
         for chat_list_type in ("chatListMain", "chatListArchive"):
             while True:
                 try:
@@ -606,7 +691,7 @@ class UserDriver:
                             "chat_list": {"@type": chat_list_type},
                             "limit": 100,
                         },
-                        timeout=remaining_request_timeout(deadline),
+                        timeout=remaining_request_timeout(deadline, page_timeout),
                     )
                 except DriverError as load_error:
                     if load_error.tdlib_method == "loadChats" and load_error.tdlib_code == 404:
@@ -629,7 +714,7 @@ class UserDriver:
             diagnostic_code=CREDENTIAL_STATE_MISSING_GROUP,
         )
 
-    def resolve_chat(self, chat, *, credential_deadline=None):
+    def resolve_chat(self, chat, *, credential_deadline=None, page_timeout=10):
         chat = chat or default_chat(self.config, self.bot_config)
         if not chat:
             raise DriverError("Missing chat. Pass --chat or configure defaultChatId. Run `user-driver.py chats --json` to list chats visible to the tester account.")
@@ -657,7 +742,7 @@ class UserDriver:
                 raise
             chat_id = int(chat)
             if credential_deadline is not None:
-                return self.load_credential_chat(chat_id, credential_deadline)
+                return self.load_credential_chat(chat_id, credential_deadline, page_timeout=page_timeout)
             try:
                 self.client.request(
                     {
@@ -718,7 +803,7 @@ class UserDriver:
                 fail("tester text permission is restricted")
             if (chat.get("permissions") or {}).get("can_send_basic_messages") is True:
                 return True
-            # TDLib 1.8.67 exempts qualifying boosters from default group restrictions.
+            # TDLib 1.8.67+ exempts qualifying boosters from default group restrictions.
             if kind == "chatTypeSupergroup":
                 info = self.client.request({"@type": "getSupergroupFullInfo", "supergroup_id": chat_type["supergroup_id"]})
                 required = info.get("unrestrict_boost_count")
@@ -789,20 +874,40 @@ class UserDriver:
             "has_spoiler": False,
         }
 
-    def message_target(self, chat_id, reply_to, thread_id, forum_topic_id):
+    def message_target(self, chat_id, reply_to, thread_id, forum_topic_id, quote=None):
         if thread_id and forum_topic_id is not None:
             raise DriverError("Choose a message thread or a forum topic, not both.")
         if forum_topic_id is not None and int(forum_topic_id) < 1:
             raise DriverError("Forum topic id must be positive.")
         topic = {"@type": "messageTopicForum", "forum_topic_id": int(forum_topic_id)} if forum_topic_id is not None else ({"@type": "messageTopicThread", "message_thread_id": int(thread_id)} if thread_id else None)
-        return {"chat_id": chat_id, "topic_id": topic, "reply_to": {"@type": "inputMessageReplyToMessage", "message_id": int(reply_to), "quote": None, "checklist_task_id": 0, "poll_option_id": ""} if reply_to else None}
+        input_quote = self.input_text_quote(*quote) if quote else None
+        return {"chat_id": chat_id, "topic_id": topic, "reply_to": {"@type": "inputMessageReplyToMessage", "message_id": int(reply_to), "quote": input_quote, "checklist_task_id": 0, "poll_option_id": ""} if reply_to else None}
 
-    def send_text(self, chat_id, text, reply_to=None, thread_id=0, forum_topic_id=None):
+    @staticmethod
+    def input_text_quote(text, position, bold, rich):
+        """A manual partial quote. Telegram rejects one whose bold spans differ from the
+        source; a rich-message source takes the selection as rich_texts (TDLib 1.8.71+)."""
+        bold = sorted(bold)
+        if not rich:
+            # Python indices in, TDLib UTF-16 units out.
+            entities = [UserDriver.text_entity(None, text, offset, offset + length, "textEntityTypeBold") for offset, length in bold]
+            return {"@type": "inputTextQuote", "text": {"@type": "formattedText", "text": text, "entities": entities}, "position": int(position)}
+        parts, cursor = [], 0
+        for offset, length in bold:
+            if offset > cursor:
+                parts.append({"@type": "richTextPlain", "text": text[cursor:offset]})
+            parts.append({"@type": "richTextBold", "text": {"@type": "richTextPlain", "text": text[offset:offset + length]}})
+            cursor = offset + length
+        if cursor < len(text):
+            parts.append({"@type": "richTextPlain", "text": text[cursor:]})
+        return {"@type": "inputTextQuote", "text": {"@type": "formattedText", "text": "", "entities": []}, "rich_texts": [{"@type": "richTexts", "texts": parts}], "position": int(position)}
+
+    def send_text(self, chat_id, text, reply_to=None, thread_id=0, forum_topic_id=None, quote=None):
         return self.settle_sent_message(
             self.client.request(
                 {
                     "@type": "sendMessage",
-                    **self.message_target(chat_id, reply_to, thread_id, forum_topic_id),
+                    **self.message_target(chat_id, reply_to, thread_id, forum_topic_id, quote),
                     "options": {
                         "@type": "messageSendOptions",
                         "disable_notification": True,
@@ -896,7 +1001,8 @@ class UserDriver:
                 return item["message"]
             if item.get("@type") == "updateMessageSendFailed" and item.get("old_message_id") == pending_id:
                 self.client.updates = deferred + self.client.updates
-                raise DriverError(item.get("error_message") or "Telegram message send failed")
+                error = item.get("error") or {}
+                raise DriverError(item.get("error_message") or error.get("message") or "Telegram message send failed")
             deferred.append(item)
         self.client.updates = deferred + self.client.updates
         raise DriverError("Timed out waiting for Telegram message send confirmation")
@@ -1134,13 +1240,15 @@ def prepare_owned_group(driver, manifest_path, chat_id=None):
     record = {**identity, "status": "creating", "title": f"OpenClaw QA {secrets.token_hex(8)}"}
     write_json_private(manifest_path, record)
     try:
-        # The pinned TDLib 1.8.67 returns CreatedBasicGroupChat, not Chat.
+        # The pinned TDLib (1.8.67+) returns CreatedBasicGroupChat, not Chat.
         created = driver.client.request({
             "@type": "createNewBasicGroupChat", "user_ids": [int(identity["sutBotId"])],
             "title": record["title"], "message_auto_delete_time": 0,
-        })
-    except TdRequestError:
-        record["status"] = "create-failed"
+        }, timeout=CREATION_TIMEOUT_SECONDS)
+    except DriverError as error:
+        record["creationError"] = str(error)
+        if creation_refused(error):
+            record["status"] = "create-refused"
         write_json_private(manifest_path, record)
         raise
     record.update(status="created", groupId=str(created["chat_id"]), creation=created)
@@ -1156,6 +1264,14 @@ def cleanup_owned_group(driver, manifest_path):
     identity = group_identity(driver)
     if any(record[key] != identity[key] for key in ("testerUserId", "sutBotId")):
         raise DriverError("Test group cleanup record belongs to a different lease identity.")
+    if record["status"] == "create-refused":
+        def keep_unconfirmed():
+            record["status"] = "create-unconfirmed"
+            write_json_private(manifest_path, record)
+
+        if not chats_titled(driver.client.request, record["title"], keep_unconfirmed):
+            record["status"] = "create-failed"
+            write_json_private(manifest_path, record)
     if record["status"] in {"create-failed", "deleted", "membership-add-failed", "membership-removed"}:
         return {"ok": True, **record}
     if record["status"] == "membership-added":
@@ -1170,7 +1286,10 @@ def cleanup_owned_group(driver, manifest_path):
         write_json_private(manifest_path, record)
         return {"ok": True, **record}
     if record["status"] != "created":
-        raise DriverError("Test group creation is unconfirmed; preserve the lease for reconciliation.")
+        raise DriverError(
+            "Test group creation is unconfirmed; preserve the lease for reconciliation."
+            + creation_error_suffix(record)
+        )
     chat = driver.client.request({"@type": "getChat", "chat_id": int(record["groupId"])})
     if chat["type"]["@type"] != "chatTypeBasicGroup" or not chat["can_be_deleted_for_all_users"]:
         raise DriverError("The leased QA user cannot delete its test group for all members.")
@@ -1207,8 +1326,12 @@ def forum_identity(driver, test_server):
     }
 
 
+def creation_error_suffix(record):
+    return f" Creation failed with: {record['creationError']}" if record.get("creationError") else ""
+
+
 def public_forum_record(record):
-    keys = ("ok", "status", "groupId", "forumTopicId", "title", "topicTitle")
+    keys = ("ok", "status", "groupId", "forumTopicId", "title", "topicTitle", "creationError")
     if record.get("creationUncertain"):
         keys += ("testerUserId", "createdAt", "error", "deletion", "deletionReadback")
     return {key: record[key] for key in keys if key in record}
@@ -1235,7 +1358,8 @@ def prepare_forum(driver, manifest_path, test_server):
                 "user_ids": [],
                 "title": record["title"],
                 "message_auto_delete_time": 0,
-            }
+            },
+            timeout=CREATION_TIMEOUT_SECONDS,
         )
         record.update(status="basic-group-created", basicGroupId=str(basic["chat_id"]))
         write_json_private(manifest_path, record)
@@ -1243,7 +1367,8 @@ def prepare_forum(driver, manifest_path, test_server):
             {
                 "@type": "upgradeBasicGroupChatToSupergroupChat",
                 "chat_id": int(record["basicGroupId"]),
-            }
+            },
+            timeout=CREATION_TIMEOUT_SECONDS,
         )
         if (
             upgraded["type"].get("@type") != "chatTypeSupergroup"
@@ -1293,7 +1418,8 @@ def prepare_forum(driver, manifest_path, test_server):
                     "color": 0x6FB9F0,
                     "custom_emoji_id": 0,
                 },
-            }
+            },
+            timeout=CREATION_TIMEOUT_SECONDS,
         )
         record.update(status="topic-created", forumTopicId=int(topic["forum_topic_id"]))
         write_json_private(manifest_path, record)
@@ -1313,8 +1439,10 @@ def prepare_forum(driver, manifest_path, test_server):
         record.update(status="ready", ok=True)
         write_json_private(manifest_path, record)
         return public_forum_record(record)
-    except (DriverError, KeyError, TypeError, ValueError):
-        record["status"] = "setup-failed"
+    except (DriverError, KeyError, TypeError, ValueError) as error:
+        record.update(status="setup-failed", creationError=str(error))
+        if not record.get("basicGroupId") and creation_refused(error):
+            record["creationRejected"] = True
         write_json_private(manifest_path, record)
         raise
 
@@ -1356,7 +1484,7 @@ def cleanup_forum(driver, manifest_path, test_server):
     identity = forum_identity(driver, test_server)
     if any(record.get(key) != identity[key] for key in ("testerUserId", "sutBotId")):
         raise DriverError("Forum cleanup record belongs to a different identity.")
-    if record.get("status") == "deleted":
+    if record.get("status") in {"deleted", "not-created"}:
         return public_forum_record(record)
     if record.get("status") == "deletion-pending-verification":
         return verify_forum_deletion(driver, manifest_path, record)
@@ -1365,19 +1493,25 @@ def cleanup_forum(driver, manifest_path, test_server):
     if not group_id:
         record["creationUncertain"] = True
         write_json_private(manifest_path, record)
+        def keep_uncertain():
+            record.pop("creationRejected", None)
+            write_json_private(manifest_path, record)
+
         # A create timeout says nothing about whether Telegram committed it.
         # Search the leased user's server chats, then require exact ownership.
         try:
-            matches = driver.client.request({
-                "@type": "searchChatsOnServer", "query": record["title"], "limit": 100,
-            })
-            chats = [
-                driver.client.request({"@type": "getChat", "chat_id": chat_id})
-                for chat_id in matches["chat_ids"]
-            ]
-            exact = [chat for chat in chats if chat.get("title") == record["title"]]
+            exact = chats_titled(driver.client.request, record["title"], keep_uncertain)
+            if not exact and record.get("creationRejected"):
+                record.pop("creationUncertain")
+                record.pop("error", None)
+                record.update(status="not-created", ok=True)
+                write_json_private(manifest_path, record)
+                return public_forum_record(record)
             if len(exact) != 1:
-                raise DriverError("Creation remains uncertain: exact-title search did not find one chat.")
+                raise DriverError(
+                    "Creation remains uncertain: exact-title search did not find one chat."
+                    + creation_error_suffix(record)
+                )
             group_id = exact[0]["id"]
             record["groupId"] = str(group_id)
             write_json_private(manifest_path, record)
@@ -1429,6 +1563,163 @@ def cleanup_forum(driver, manifest_path, test_server):
     record.update(status="deleted", deletion=deletion, ok=True)
     write_json_private(manifest_path, record)
     return public_forum_record(record)
+
+
+def set_bot_threaded_mode(driver, identity, enabled):
+    botfather = driver.client.request({"@type": "searchPublicChat", "username": "BotFather"})
+    app = driver.client.request({
+        "@type": "getMainWebApp", "chat_id": botfather["id"],
+        "bot_user_id": botfather["type"]["user_id"], "start_parameter": "",
+        "parameters": {
+            "@type": "webAppOpenParameters", "theme": None, "application_name": "android",
+            "mode": {"@type": "webAppOpenModeFullSize"},
+        },
+    })
+    url = app["url"] if isinstance(app["url"], str) else app["url"]["url"]
+    url_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=os.environ.get("TMPDIR"), prefix="botfather-", delete=False) as handle:
+            url_path = Path(handle.name)
+            handle.write(url)
+        result = subprocess.run(
+            ["node", str(Path(__file__).with_name("botfather-threaded-mode.mjs")),
+             str(url_path), identity["sutUsername"], "on" if enabled else "off"],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            # The helper's own line carries no page text or URL; other output might.
+            reason = next((line for line in reversed(result.stderr.splitlines())
+                           if line.startswith("BotFather ")), "")
+            raise DriverError(reason or "BotFather Threaded Mode action failed.")
+        state = json.loads(result.stdout)
+        if state.get("after") is not enabled:
+            raise DriverError("BotFather Threaded Mode was not confirmed.")
+        return state
+    except ValueError:
+        raise DriverError("BotFather Threaded Mode action failed.") from None
+    finally:
+        if url_path is not None:
+            url_path.unlink(missing_ok=True)
+
+
+def public_dm_topic_record(record):
+    return {key: record[key] for key in (
+        "ok", "status", "chatId", "forumTopicId", "topicTitle", "threadedMode",
+        "creationRejected", "creationError",
+    ) if key in record}
+
+
+def resolve_dm_topic_chat(driver, identity):
+    chat_id = driver.resolve_chat(f"@{identity['sutUsername']}")
+    if str(chat_id) != identity["sutBotId"]:
+        raise DriverError("DM topic target is not the leased SUT.")
+    # Refresh native bot capabilities after the Mini App changed them outside TDLib.
+    driver.client.request({"@type": "getUserFullInfo", "user_id": int(identity["sutBotId"])})
+    return chat_id
+
+
+def prepare_dm_topic(driver, manifest_path):
+    identity = forum_identity(driver, True)
+    if manifest_path.exists():
+        raise DriverError("This lease already has a DM topic record; clean it before another creation.")
+    record = {**identity, "status": "enabling", "topicTitle": f"OpenClaw QA DM {secrets.token_hex(6)}"}
+    write_json_private(manifest_path, record)
+    record["threadedMode"] = set_bot_threaded_mode(driver, identity, True)
+    chat_id = resolve_dm_topic_chat(driver, identity)
+    record.update(chatId=str(chat_id), status="creating-topic")
+    write_json_private(manifest_path, record)
+    try:
+        topic = driver.client.request({
+            "@type": "createForumTopic", "chat_id": chat_id, "name": record["topicTitle"],
+            "is_name_implicit": False,
+            "icon": {"@type": "forumTopicIcon", "color": 0x6FB9F0, "custom_emoji_id": 0},
+        }, timeout=CREATION_TIMEOUT_SECONDS)
+    except DriverError as error:
+        record["creationError"] = str(error)
+        if creation_refused(error):
+            if error.tdlib_code == 400:
+                record.update(status="creation-rejected", creationRejected=True)
+            else:
+                record["creationRefused"] = True
+        write_json_private(manifest_path, record)
+        raise
+    record.update(ok=True, status="ready", forumTopicId=int(topic["forum_topic_id"]))
+    write_json_private(manifest_path, record)
+    return public_dm_topic_record(record)
+
+
+def cleanup_dm_topic(driver, manifest_path):
+    record = read_json(manifest_path)
+    if not record:
+        return {"ok": True, "status": "not-created"}
+    identity = forum_identity(driver, True)
+    if any(record.get(key) != identity[key] for key in ("testerUserId", "sutBotId")):
+        raise DriverError("DM topic cleanup record belongs to a different identity.")
+    if record.get("status") == "restored":
+        return public_dm_topic_record(record)
+    resuming = record.get("status") in {"restoring", "mode-disabled"}
+    record.update(ok=False, status="restoring")
+    write_json_private(manifest_path, record)
+    try:
+        if record.get("chatId") and not record.get("topicDeleted") and not record.get("creationRejected"):
+            if resuming:
+                # A previous cleanup can have disabled topics before its deletion was confirmed.
+                record["threadedMode"] = set_bot_threaded_mode(driver, identity, True)
+                write_json_private(manifest_path, record)
+            if str(resolve_dm_topic_chat(driver, identity)) != record["chatId"]:
+                raise DriverError("DM topic target changed during cleanup.")
+            topic_id = record.get("forumTopicId")
+            if topic_id is None:
+                listed = driver.client.request({
+                    "@type": "getForumTopics", "chat_id": int(record["chatId"]),
+                    "query": record["topicTitle"], "offset_date": 0, "offset_message_id": 0,
+                    "offset_forum_topic_id": 0, "limit": 100,
+                })
+                matches = [topic["info"] for topic in listed["topics"]
+                           if topic["info"]["name"] == record["topicTitle"]]
+                if matches:
+                    # A later empty search must not release a topic that was found.
+                    record.pop("creationRefused", None)
+                    if len(matches) == 1:
+                        topic_id = record["forumTopicId"] = int(matches[0]["forum_topic_id"])
+                    write_json_private(manifest_path, record)
+                if topic_id is None and not record.get("creationRefused"):
+                    raise DriverError(
+                        "DM topic creation remains uncertain." + creation_error_suffix(record)
+                    )
+            if topic_id is None:
+                record["creationRejected"] = True
+            else:
+                driver.client.request({
+                    "@type": "deleteForumTopic", "chat_id": int(record["chatId"]),
+                    "forum_topic_id": int(topic_id),
+                })
+                record["topicDeleted"] = True
+            write_json_private(manifest_path, record)
+    finally:
+        # BotFather's server-side switch is authoritative; getMe can lag on the Test Server.
+        record["threadedMode"] = set_bot_threaded_mode(driver, identity, False)
+        record.update(ok=False, status="mode-disabled")
+        write_json_private(manifest_path, record)
+    record.update(ok=True, status="restored")
+    write_json_private(manifest_path, record)
+    return public_dm_topic_record(record)
+
+
+def command_dm_topic(args):
+    if not os.environ.get("TELEGRAM_USER_DRIVER_STATE_DIR"):
+        raise DriverError("DM topic commands require runner-owned leased credential state.")
+    manifest = STATE_DIR / "owned-test-dm-topic.json"
+    if args.command == "cleanup-dm-topic" and not manifest.exists():
+        print_result({"ok": True, "status": "not-created"}, args.json, args.output)
+        return
+    config, bot_config = load_config()
+    driver = UserDriver(config, bot_config)
+    if not driver.authorize(args, need_ready=False):
+        raise DriverError("The leased QA user is not authorized.")
+    result = (prepare_dm_topic(driver, manifest) if args.command == "prepare-dm-topic"
+              else cleanup_dm_topic(driver, manifest))
+    print_result(result, args.json, args.output)
 
 
 def command_forum(args):
@@ -1760,17 +2051,33 @@ def write_ndjson(payload):
 
 
 def command_serve(args):
+    startup_deadline = time.monotonic() + args.timeout_ms / 1000
     config, bot_config = load_config()
     driver = UserDriver(config, bot_config)
+    driver.client.set_startup_phase("authorize")
     driver.authorize(argparse.Namespace(timeout_ms=args.timeout_ms))
+    driver.client.set_startup_phase("selected-chat")
     chat_id = driver.resolve_chat(args.chat)
+    driver.client.set_startup_phase("identity")
     tester = driver.client.request({"@type": "getMe"})
+    driver.client.set_startup_phase("selected-chat-access")
     driver.check_group_write_access(chat_id, tester["id"])
     selected_chats = {chat_id}
     for target in getattr(args, "observe_chat", []):
-        selected = driver.resolve_chat(target)
+        driver.client.set_startup_phase("observer-chat")
+        try:
+            selected = driver.resolve_chat(target, credential_deadline=startup_deadline, page_timeout=30)
+        except DriverError as error:
+            if error.diagnostic_code != CREDENTIAL_STATE_MISSING_GROUP:
+                raise
+            raise DriverError(
+                "Observer chat missing after exhausting main and archived chats. "
+                "Ask the QA pool owner to verify the forum ID and tester membership."
+            ) from error
+        driver.client.set_startup_phase("observer-chat-access")
         driver.check_group_write_access(selected, tester["id"])
         selected_chats.add(selected)
+    driver.client.set_startup_phase(None)
     write_ndjson(
         {
             "type": "ready",
@@ -1889,6 +2196,9 @@ def main():
 
     for name in ("prepare-forum", "cleanup-forum", "prepare-private-forum", "cleanup-private-forum"):
         command_parser(name, command_forum)
+    for name in ("prepare-dm-topic", "cleanup-dm-topic"):
+        command_parser(name, command_dm_topic)
+
 
     confirm_qr = command_parser("confirm-qr", command_confirm_qr)
     confirm_qr.add_argument("--link", required=True)

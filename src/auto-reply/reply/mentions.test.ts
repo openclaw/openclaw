@@ -84,6 +84,27 @@ it.each<MentionCase>([
   }
 });
 
+it("keeps a slash command's line breaks and indentation when it strips mentions", () => {
+  const cfg = { messages: { groupChat: { mentionPatterns: ["@openclaw"] } } };
+  expect(stripMentions("@openclaw /loop 1h check these:\n- CI on main\n  - lint", {}, cfg)).toBe(
+    "/loop 1h check these:\n- CI on main\n  - lint",
+  );
+  expect(stripMentions("@openclaw   what changed\n since   yesterday?", {}, cfg)).toBe(
+    "what changed since yesterday?",
+  );
+});
+
+it("does not turn punctuation attached to a mention into a command prefix", () => {
+  const cfg = { messages: { groupChat: { mentionPatterns: ["\\bSean\\b"] } } };
+  expect(stripMentions("Sean! What happened?", {}, cfg)).toBe("What happened?");
+  expect(stripMentions("Sean ! echo hello", {}, cfg)).toBe("! echo hello");
+  expect(stripMentions("Sean!poll", {}, cfg)).toBe("!poll");
+  const spacedCfg = { messages: { groupChat: { mentionPatterns: ["\\bSean\\b\\s*"] } } };
+  expect(stripMentions("Sean! What happened?", {}, spacedCfg)).toBe("What happened?");
+  expect(stripMentions("Sean ! echo hello", {}, spacedCfg)).toBe("! echo hello");
+  expect(stripMentions("Sean!poll", {}, spacedCfg)).toBe("!poll");
+});
+
 it("keeps explicit configured patterns on their existing regex flags", () => {
   const regexes = buildMentionRegexes({
     messages: { groupChat: { mentionPatterns: ["\\bopenclaw\\b"] } },

@@ -22,10 +22,10 @@ import type {
   ConfigHealthEntryChanges,
   ConfigHealthState,
   ConfigHealthSnapshot,
+  ConfigHealthUpdateResult,
 } from "./io.health-state.types.js";
 import { setBoundedConfigIoWarningEntry } from "./io.state.js";
 
-// Fresh config snapshots share a database; retain failures until a write recovers.
 const loggedHealthWriteFailures = new Map<string, string>();
 const healthSnapshots = new WeakMap<
   OpenClawStateWorkerContext["admission"],
@@ -116,14 +116,16 @@ export function patchConfigHealthEntryToStore(
 type ConfigHealthStateStore = {
   assertCurrent: () => void;
   read(): Promise<ConfigHealthSnapshot>;
-  update(changes: ConfigHealthEntryChanges, previous: ConfigHealthSnapshot): Promise<void>;
+  update(
+    changes: ConfigHealthEntryChanges,
+    previous: ConfigHealthSnapshot,
+  ): Promise<ConfigHealthUpdateResult>;
   updateAfterFileCommit(
     changes: ConfigHealthEntryChanges,
     previous: ConfigHealthSnapshot,
-  ): Promise<void>;
+  ): Promise<ConfigHealthUpdateResult>;
 };
 
-/** Bind one asynchronous observation/recovery to its original shared-state owner. */
 export function captureConfigHealthStateStore(
   deps: ConfigHealthStateDeps,
   configPath: string,
@@ -137,7 +139,6 @@ export function captureConfigHealthStateStore(
   try {
     captured = { context: captureOpenClawStateWorkerContext({ path: databasePath, env }) };
   } catch (error) {
-    // Capture is eager, but failures retain the health owner's read/write policy.
     captured = { error };
   }
   assertAdmissionCurrent?.();
@@ -157,10 +158,16 @@ export function captureConfigHealthStateStore(
         assertCurrent();
         const context = captured.context;
         const options = { path: databasePath, env: context.environment };
+        const sharedOwner = !context.maintenanceScope && !context.existingSchemaPath;
+        const readSource = sharedOwner
+          ? await getActiveOpenClawStateDatabaseReadSnapshotAsync(options)
+          : undefined;
         const receipt =
-          !context.maintenanceScope &&
-          !context.existingSchemaPath &&
-          !(await getActiveOpenClawStateDatabaseReadSnapshotAsync(options))
+          sharedOwner &&
+          (!readSource ||
+            (context.liveStateReads &&
+              context.databaseEngineSelection?.effectiveEngines.state === "sqlite" &&
+              readSource.location === databasePath))
             ? readConfigHealthReceipt(databasePath)
             : undefined;
         const snapshots = healthSnapshots.get(context.admission) ?? new Map();
@@ -171,12 +178,11 @@ export function captureConfigHealthStateStore(
         const reply = await executeExistingOpenClawStateRead(
           options,
           { type: "config.health.read", input: undefined },
-          { context: captured.context },
+          { context: captured.context, snapshotPreparation: "awaited" },
         );
         assertCurrent();
         const snapshot = reply?.snapshot ?? { state: {}, basis: {} };
         if (receipt) {
-          // A concurrent committed write replaces the receipt, retiring this observation.
           snapshots.set(context.databaseEngineSelection, { receipt, snapshot });
           healthSnapshots.set(context.admission, snapshots);
         }
@@ -187,11 +193,11 @@ export function captureConfigHealthStateStore(
         return { state, basis: null };
       }
     },
-    async update(changes: ConfigHealthEntryChanges, previous: ConfigHealthSnapshot): Promise<void> {
+    async update(changes, previous): Promise<ConfigHealthUpdateResult> {
       try {
         const patch = prepareConfigHealthPatch(changes);
         if (Object.keys(patch).length === 0) {
-          return;
+          return { status: "applied" };
         }
         if ("error" in captured) {
           throw captured.error;
@@ -210,7 +216,9 @@ export function captureConfigHealthStateStore(
         );
         if (applied) {
           loggedHealthWriteFailures.delete(databasePath);
+          return { status: "applied" };
         }
+        return { status: expected === undefined ? "unavailable" : "conflict" };
       } catch (error) {
         if (
           error instanceof OpenClawStateOwnershipError ||
@@ -220,14 +228,15 @@ export function captureConfigHealthStateStore(
         }
         assertCurrent();
         handleHealthWriteFailure(deps, databasePath, error);
+        return { status: "unavailable" };
       }
     },
-    async updateAfterFileCommit(changes, previous): Promise<void> {
+    async updateAfterFileCommit(changes, previous): Promise<ConfigHealthUpdateResult> {
       try {
-        await store.update(changes, previous);
+        return await store.update(changes, previous);
       } catch (error) {
-        // Ownership and maintenance refusals still propagate after the file commits.
         handleHealthWriteFailure(deps, databasePath, error);
+        return { status: "unavailable" };
       }
     },
   };

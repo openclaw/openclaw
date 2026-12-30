@@ -11,16 +11,61 @@ import type {
   SkillStatusEntry,
   SkillStatusReport,
 } from "../../api/types.ts";
+import { i18n } from "../../i18n/lib/translate.ts";
+import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import {
   createConfigMutationRunner,
   type ConfigMutationOwner,
 } from "../config/config-mutation-runner.ts";
 import { formatUiError, formatUiExternalText } from "../format-error.ts";
+import { registerEnglishCatalog } from "../reactive/i18n.ts";
 import type { ClawHubSearchResult } from "./clawhub-search.ts";
 import { loadSkillStatusReport } from "./status-report.ts";
 
+registerEnglishCatalog(registerSkillsBrowserEnglish);
+
 export type ClawHubSkillDetail = SkillsDetailResult;
 export type ClawHubSkillSecurityVerdict = SkillsSecurityVerdictsResult["items"][number];
+
+type SkillsReadResult<T> = { value: T; error: string | null };
+type SkillsRead<T> = { completion: Promise<SkillsReadResult<T>> };
+const readRetirements = new WeakMap<object, () => void>();
+
+function createSkillsRead<T>(retiredValue: T) {
+  const { promise, resolve } = Promise.withResolvers<SkillsReadResult<T>>();
+  const read: SkillsRead<T> = { completion: promise };
+  const finish = (result: SkillsReadResult<T>) => {
+    readRetirements.delete(read);
+    resolve(result);
+  };
+  readRetirements.set(read, () => finish({ value: retiredValue, error: null }));
+  return { read, finish };
+}
+
+function retireSkillsRead(read: SkillsRead<unknown> | null | undefined) {
+  if (read) {
+    readRetirements.get(read)?.();
+  }
+}
+
+export function retireSkillsReads(state: SkillsState) {
+  retireSkillsRead(state.skillsRead);
+  retireSkillsRead(state.clawhubVerdictsRead);
+  Object.values(state.skillCardReads).forEach(retireSkillsRead);
+  state.skillsRead = null;
+  state.clawhubVerdictsRead = null;
+  state.skillCardReads = {};
+  activeSkillCardReads.get(state)?.clear();
+  activeSkillCardReads.delete(state);
+}
+
+type SkillCardRead = SkillsRead<string | undefined> & { cacheKey: string };
+type ActiveSkillCardRead = SkillCardRead & {
+  client: GatewayBrowserClient;
+  agentId: string | null;
+  agentRevision: number;
+};
+const activeSkillCardReads = new WeakMap<SkillsState, Map<string, ActiveSkillCardRead>>();
 
 const runSkillConfigMutation = createConfigMutationRunner(
   "Connection changed before the skill update started.",
@@ -34,32 +79,31 @@ export type SkillsState = {
   skillsAgentRevision: number;
   skillsLoading: boolean;
   skillsReport: SkillStatusReport | null;
+  skillsRead: SkillsRead<SkillStatusReport | null> | null;
   skillsError: string | null;
   skillOperation: SkillOperation;
   skillEdits: Record<string, string>;
   skillMessages: Record<string, SkillMessage>;
   clawhubSearchResults: ClawHubSearchResult[] | null;
-  clawhubSearchLoading: boolean;
-  clawhubSearchError: string | null;
   clawhubIconUrls: Record<string, string>;
   clawhubDetail: ClawHubSkillDetail | null;
   clawhubDetailRef: string | null;
-  clawhubDetailLoading: boolean;
   clawhubDetailError: string | null;
   clawhubInstallMessage: {
+    ref: string;
     kind: "success" | "error";
     text: string;
   } | null;
   clawhubVerdicts: Record<string, ClawHubSkillSecurityVerdict>;
-  clawhubVerdictsLoading: boolean;
+  clawhubVerdictsRead: SkillsRead<Record<string, ClawHubSkillSecurityVerdict>> | null;
   clawhubVerdictsError: string | null;
   skillCardContents: Record<string, string>;
   skillCardContentKeys: Record<string, string>;
-  skillCardLoadingKey: string | null;
   skillCardErrors: Record<string, string>;
+  skillCardReads: Record<string, SkillCardRead>;
 };
 
-export type SkillOperation =
+type SkillOperation =
   | { kind: "refresh" }
   | { kind: "skill"; skillKey: string }
   | { kind: "clawhub"; ref: string }
@@ -76,8 +120,6 @@ function ownsSkillOperation(
 }
 
 function releaseSkillOperation(state: SkillsState, operation: ActiveSkillOperation) {
-  // Agent/source changes can outlive an owner request; identity keeps stale
-  // cleanup from releasing a newer connection's operation.
   if (state.skillOperation === operation) {
     state.skillOperation = null;
   }
@@ -146,11 +188,17 @@ function captureSkillsAgentScope(
     state.skillsAgentId === skillsAgentId && state.skillsAgentRevision === skillsAgentRevision;
 }
 
-export function setSkillsAgentId(state: SkillsState, agentId: string | null) {
+export function setSkillsAgentId(
+  state: SkillsState,
+  agentId: string | null,
+  beforeRetarget?: () => void,
+) {
   const nextAgentId = agentId?.trim() || null;
   if (state.skillsAgentId === nextAgentId) {
     return;
   }
+  beforeRetarget?.();
+  retireSkillsReads(state);
   state.skillsAgentId = nextAgentId;
   state.skillsAgentRevision++;
   state.skillsLoading = false;
@@ -160,17 +208,16 @@ export function setSkillsAgentId(state: SkillsState, agentId: string | null) {
   state.skillMessages = {};
   state.clawhubInstallMessage = null;
   state.clawhubVerdicts = {};
-  state.clawhubVerdictsLoading = false;
   state.clawhubVerdictsError = null;
   state.skillCardContents = {};
   state.skillCardContentKeys = {};
-  state.skillCardLoadingKey = null;
   state.skillCardErrors = {};
 }
 
 export function reconcileSkillsAgentId(
   state: SkillsState,
   agentsList: AgentsListResult | null | undefined,
+  beforeRetarget?: () => void,
 ) {
   if (!agentsList) {
     return;
@@ -180,13 +227,14 @@ export function reconcileSkillsAgentId(
     : agentsList.agents.some((agent) => agent.id === agentsList.defaultId)
       ? agentsList.defaultId
       : null;
-  setSkillsAgentId(state, selectedAgentId);
+  setSkillsAgentId(state, selectedAgentId, beforeRetarget);
 }
 
 export async function loadSkills(
   state: SkillsState,
   options?: {
     clearMessages?: boolean;
+    reportRead?: Promise<SkillStatusReport | undefined>;
     operation?: Exclude<SkillOperation, null>;
   },
 ) {
@@ -208,19 +256,22 @@ export async function loadSkills(
   const ownsLoad = () =>
     state.client === client &&
     isCurrentAgent() &&
+    state.skillsRead === read &&
     (!options?.operation || state.skillOperation === options.operation);
   const isCurrent = () => state.connected && ownsLoad();
+  retireSkillsRead(state.skillsRead);
+  const { read, finish } = createSkillsRead(state.skillsReport);
+  state.skillsRead = read;
   state.skillsLoading = true;
   state.skillsError = null;
   try {
-    const res = await loadSkillStatusReport(client, agentId);
+    const res = await (options?.reportRead ??
+      loadSkillStatusReport(client, agentId, options?.operation?.kind === "refresh"));
     if (!isCurrent()) {
       return;
     }
     if (res && Array.isArray(res.skills)) {
-      state.skillsReport = res;
-      pruneSkillCardState(state, res);
-      void loadClawHubSecurityVerdicts(state, res);
+      acceptSkillsReport(state, res);
     }
   } catch (err) {
     if (!isCurrent()) {
@@ -228,12 +279,57 @@ export async function loadSkills(
     }
     state.skillsError = formatUiError(err);
   } finally {
-    // A transient disconnect invalidates the result, not this invocation's
-    // loading ownership. Source/scope identity still protects newer loads.
     if (ownsLoad()) {
       state.skillsLoading = false;
     }
+    finish({
+      value: isCurrent() ? state.skillsReport : null,
+      error: isCurrent() ? state.skillsError : null,
+    });
   }
+}
+
+function acceptSkillsReport(state: SkillsState, report: SkillStatusReport) {
+  state.skillsReport = report;
+  const result = state.clawhubInstallMessage;
+  if (
+    result?.kind === "success" &&
+    !report.skills.some(
+      ({ clawhub }) =>
+        isValidClawHubLink(clawhub) &&
+        (clawhub.requestedReference === result.ref ||
+          clawhub.slug === result.ref ||
+          `@${clawhub.ownerHandle}/${clawhub.slug}` === result.ref),
+    )
+  ) {
+    state.clawhubInstallMessage = null;
+  }
+  pruneSkillCardState(state, report);
+  void loadClawHubSecurityVerdicts(state, report);
+}
+
+export function createSkillsChangeReloader(state: SkillsState) {
+  let queued = false;
+  const reload = () => {
+    if (!state.connected || state.skillsLoading || state.skillOperation) {
+      queued = true;
+      return;
+    }
+    queued = false;
+    void loadSkills(state);
+  };
+  return {
+    onEvent: (event: { event: string }) => {
+      if (event.event === "skills.changed") {
+        reload();
+      }
+    },
+    onStateChange: () => {
+      if (queued) {
+        reload();
+      }
+    },
+  };
 }
 
 export async function refreshSkills(state: SkillsState, loadAgents: () => Promise<void>) {
@@ -242,8 +338,6 @@ export async function refreshSkills(state: SkillsState, loadAgents: () => Promis
     return;
   }
   const operation = { kind: "refresh" } as const;
-  // Reserve one operation across both awaits so a second refresh or write
-  // cannot enter while agent discovery is still pending.
   state.skillOperation = operation;
   try {
     await loadAgents();
@@ -279,16 +373,22 @@ function pruneSkillCardState(state: SkillsState, report: SkillStatusReport) {
   state.skillCardErrors = Object.fromEntries(
     Object.entries(state.skillCardErrors).filter(([key]) => cacheKeys.has(key)),
   );
-  if (state.skillCardLoadingKey && !cacheKeys.has(state.skillCardLoadingKey)) {
-    state.skillCardLoadingKey = null;
-  }
+  state.skillCardReads = Object.fromEntries(
+    Object.entries(state.skillCardReads).filter(([key, read]) => {
+      if (read.cacheKey === cacheKeys.get(key)) {
+        return true;
+      }
+      retireSkillsRead(read);
+      return false;
+    }),
+  );
 }
 
 export async function loadSkillCard(state: SkillsState, skillKey: string) {
+  const client = state.client;
   if (
-    !state.client ||
+    !client ||
     !state.connected ||
-    state.skillCardLoadingKey === skillKey ||
     (state.skillCardContents[skillKey] !== undefined &&
       state.skillCardContentKeys[skillKey] === currentSkillCardCacheKey(state, skillKey))
   ) {
@@ -298,60 +398,93 @@ export async function loadSkillCard(state: SkillsState, skillKey: string) {
   if (!cacheKey) {
     return;
   }
+  let active = activeSkillCardReads.get(state);
+  if (!active) {
+    active = new Map();
+    activeSkillCardReads.set(state, active);
+  }
+  const previous = active.get(skillKey);
+  if (
+    previous?.client === client &&
+    previous.agentId === state.skillsAgentId &&
+    previous.agentRevision === state.skillsAgentRevision &&
+    previous.cacheKey === cacheKey
+  ) {
+    await previous.completion;
+    return;
+  }
+  retireSkillsRead(previous);
+  const receipt = createSkillsRead(state.skillCardContents[skillKey]);
+  const read = Object.assign(receipt.read, {
+    client,
+    agentId: state.skillsAgentId,
+    agentRevision: state.skillsAgentRevision,
+    cacheKey,
+  });
+  active.set(skillKey, read);
+  state.skillCardReads = { ...state.skillCardReads, [skillKey]: read };
   const isCurrentAgent = captureSkillsAgentScope(state);
+  const isCurrent = () =>
+    state.connected &&
+    state.client === client &&
+    isCurrentAgent() &&
+    active.get(skillKey) === read &&
+    currentSkillCardCacheKey(state, skillKey) === cacheKey;
   const requestParams = { ...stateSkillsAgentParams(state), skillKey };
-  state.skillCardLoadingKey = skillKey;
   const { [skillKey]: _previousError, ...nextErrors } = state.skillCardErrors;
   state.skillCardErrors = nextErrors;
   try {
-    const response = await state.client.request<SkillsSkillCardResult>(
-      "skills.skillCard",
-      requestParams,
-    );
-    if (
-      isCurrentAgent() &&
-      response?.skillKey === skillKey &&
-      typeof response.content === "string" &&
-      currentSkillCardCacheKey(state, skillKey) === cacheKey
-    ) {
+    const response = await client.request<SkillsSkillCardResult>("skills.skillCard", requestParams);
+    if (isCurrent() && response?.skillKey === skillKey && typeof response.content === "string") {
       state.skillCardContents = { ...state.skillCardContents, [skillKey]: response.content };
       state.skillCardContentKeys = { ...state.skillCardContentKeys, [skillKey]: cacheKey };
     }
   } catch (err) {
-    if (isCurrentAgent()) {
+    if (isCurrent()) {
       state.skillCardErrors = {
         ...state.skillCardErrors,
         [skillKey]: formatUiError(err),
       };
     }
   } finally {
-    if (isCurrentAgent() && state.skillCardLoadingKey === skillKey) {
-      state.skillCardLoadingKey = null;
+    receipt.finish({
+      value: isCurrent() ? state.skillCardContents[skillKey] : undefined,
+      error: isCurrent() ? (state.skillCardErrors[skillKey] ?? null) : null,
+    });
+    if (active.get(skillKey) === read) {
+      active.delete(skillKey);
     }
   }
 }
 
-export async function loadClawHubSecurityVerdicts(state: SkillsState, report: SkillStatusReport) {
+async function loadClawHubSecurityVerdicts(state: SkillsState, report: SkillStatusReport) {
   const client = state.client;
   const isCurrentAgent = captureSkillsAgentScope(state);
+  retireSkillsRead(state.clawhubVerdictsRead);
   if (
     !client ||
     !state.connected ||
     !report.skills.some((skill) => isValidClawHubLink(skill.clawhub))
   ) {
     state.clawhubVerdicts = {};
-    state.clawhubVerdictsLoading = false;
+    state.clawhubVerdictsRead = null;
     state.clawhubVerdictsError = null;
     return;
   }
-  state.clawhubVerdictsLoading = true;
+  const { read, finish } = createSkillsRead(state.clawhubVerdicts);
+  state.clawhubVerdictsRead = read;
+  const isCurrent = () =>
+    state.connected &&
+    state.client === client &&
+    isCurrentAgent() &&
+    state.clawhubVerdictsRead === read;
   state.clawhubVerdictsError = null;
   try {
     const response = await client.request<SkillsSecurityVerdictsResult>(
       "skills.securityVerdicts",
       stateSkillsAgentParams(state),
     );
-    if (!isCurrentAgent()) {
+    if (!isCurrent()) {
       return;
     }
     state.clawhubVerdicts = Object.fromEntries(
@@ -366,15 +499,16 @@ export async function loadClawHubSecurityVerdicts(state: SkillsState, report: Sk
       ]),
     );
   } catch (err) {
-    if (!isCurrentAgent()) {
+    if (!isCurrent()) {
       return;
     }
     state.clawhubVerdicts = {};
     state.clawhubVerdictsError = formatUiError(err);
   } finally {
-    if (isCurrentAgent()) {
-      state.clawhubVerdictsLoading = false;
-    }
+    finish({
+      value: isCurrent() ? state.clawhubVerdicts : {},
+      error: isCurrent() ? state.clawhubVerdictsError : null,
+    });
   }
 }
 
@@ -396,8 +530,6 @@ async function runSkillMutation(
   }
   const isCurrentAgent = captureSkillsAgentScope(state);
   const isCurrent = () => ownsSkillOperation(state, client, operation) && isCurrentAgent();
-  // All writes share one owner: overlapping refreshes can otherwise publish
-  // a stale snapshot after both Gateway mutations have already succeeded.
   state.skillOperation = operation;
   if (operation.kind === "skill") {
     state.skillsError = null;
@@ -416,7 +548,11 @@ async function runSkillMutation(
     if (operation.kind === "skill") {
       setSkillMessage(state, operation.skillKey, message);
     } else {
-      state.clawhubInstallMessage = { kind: message.kind, text: message.message };
+      state.clawhubInstallMessage = {
+        ref: operation.ref,
+        kind: message.kind,
+        text: message.message,
+      };
     }
   } catch (err) {
     if (!isCurrent()) {
@@ -429,6 +565,7 @@ async function runSkillMutation(
     } else {
       const trustDetails = getClawHubTrustDetailsFromError(err);
       state.clawhubInstallMessage = {
+        ref: operation.ref,
         kind: "error",
         text: formatClawHubInstallMessage(message, trustDetails?.warning),
       };
@@ -451,7 +588,7 @@ export async function updateSkillEnabled(
     state,
     skillKey,
     { enabled },
-    enabled ? "Skill enabled" : "Skill disabled",
+    i18n.t(enabled ? "skillsPage.skillEnabled" : "skillsPage.skillDisabled"),
     canDispatch,
   );
 }
@@ -462,16 +599,15 @@ async function runSkillConfigUpdate(
   patch: { enabled: boolean } | { apiKey: string },
   message: string,
   canDispatch: () => boolean,
+  dispatchError = "Access changed before the skill update started.",
 ) {
   await runSkillMutation(state, { kind: "skill", skillKey }, async (client) => {
     const configPatch = { skillKey, ...patch };
-    // Settings autosave and skills.update persist the same config; one owner
-    // prevents a pending draft from restoring an older skill credential/toggle.
     const { refreshError } = await runSkillConfigMutation(
       state.runtimeConfig,
       client,
       (current) => current.request("skills.update", configPatch),
-      { canDispatch, dispatchError: "Access changed before the skill update started." },
+      { canDispatch, dispatchError },
     );
     return { kind: "success", message: refreshError ? `${message}\n${refreshError}` : message };
   });
@@ -480,11 +616,22 @@ async function runSkillConfigUpdate(
 export async function saveSkillApiKey(
   state: SkillsState,
   skillKey: string,
+  replaceable: () => boolean | undefined,
   canDispatch: () => boolean = () => true,
 ) {
-  // Blank skills.update API keys clear credentials; this UI only replaces them.
   const apiKey = state.skillEdits[skillKey]?.trim();
   if (!apiKey) {
+    return;
+  }
+  const current = replaceable();
+  if (current !== true) {
+    setSkillMessage(state, skillKey, {
+      kind: "error",
+      message:
+        current === undefined
+          ? "API key not saved — the configuration hasn't loaded yet. Reopen the skill and try again."
+          : `API key not saved — skills.entries.${skillKey}.apiKey is set by a SecretRef or environment variable. Change it in Settings Raw mode or openclaw.json.`,
+    });
     return;
   }
   await runSkillConfigUpdate(
@@ -492,7 +639,8 @@ export async function saveSkillApiKey(
     skillKey,
     { apiKey },
     `API key saved — stored in openclaw.json (skills.entries.${skillKey})`,
-    canDispatch,
+    () => canDispatch() && replaceable() === true,
+    "API key not saved — access or the stored key changed while saving. Reopen the skill to see how the key is stored; change a SecretRef or environment key in Settings Raw mode.",
   );
 }
 
@@ -524,7 +672,6 @@ export async function loadClawHubDetail(state: SkillsState, ref: string) {
   const client = state.client;
   const isCurrentAgent = captureSkillsAgentScope(state);
   state.clawhubDetailRef = ref;
-  state.clawhubDetailLoading = true;
   state.clawhubDetailError = null;
   state.clawhubDetail = null;
   const isCurrent = () =>
@@ -544,14 +691,12 @@ export async function loadClawHubDetail(state: SkillsState, ref: string) {
     }
     state.clawhubDetailError = formatUiError(err);
   }
-  state.clawhubDetailLoading = false;
 }
 
 export function closeClawHubDetail(state: SkillsState) {
   state.clawhubDetailRef = null;
   state.clawhubDetail = null;
   state.clawhubDetailError = null;
-  state.clawhubDetailLoading = false;
 }
 
 export async function installFromClawHub(state: SkillsState, ref: string, version?: string) {
@@ -565,7 +710,7 @@ export async function installFromClawHub(state: SkillsState, ref: string, versio
     return {
       kind: "success",
       message: formatClawHubInstallMessage(
-        formatUiExternalText(result?.message, `Installed ${ref}`),
+        formatUiExternalText(result?.message, i18n.t("skillsPage.installedRef", { ref })),
         result?.warning ? formatUiExternalText(result.warning) : undefined,
       ),
     };

@@ -1,3 +1,5 @@
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 
 type SessionState = "active" | "retiring" | "retired" | "failed";
@@ -25,14 +27,11 @@ function retiredError(): DOMException {
 }
 
 function trackTransaction(session: Session, transaction: IDBTransaction): void {
-  let settle!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    settle = resolve;
-  });
-  session.transactions.add(pending);
+  const pending = createDeferred();
+  session.transactions.add(pending.promise);
   const complete = () => {
-    session.transactions.delete(pending);
-    settle();
+    session.transactions.delete(pending.promise);
+    pending.resolve();
   };
   transaction.addEventListener("complete", complete, { once: true });
   transaction.addEventListener("abort", complete, { once: true });
@@ -44,8 +43,6 @@ function admitConnection(session: Session, database: IDBDatabase): void {
   }
   session.connections.add(database);
   const transaction = database.transaction.bind(database);
-  // Wrap only this SDK connection. Snapshot restore/export use independently
-  // opened connections through the original factory and remain available.
   database.transaction = (...args: Parameters<IDBDatabase["transaction"]>) => {
     if (session.state !== "active") {
       throw retiredError();
@@ -66,20 +63,15 @@ function openForSession(
     throw retiredError();
   }
   const request = factory.open(name, version);
-  let settle!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    settle = resolve;
-  });
-  session.pendingOpens.add(pending);
+  const pending = createDeferred();
+  session.pendingOpens.add(pending.promise);
   const complete = () => {
-    session.pendingOpens.delete(pending);
-    settle();
+    session.pendingOpens.delete(pending.promise);
+    pending.resolve();
   };
   request.addEventListener("upgradeneeded", () => {
     admitConnection(session, request.result);
     if (session.state !== "active") {
-      // A blocked open can start its upgrade after retirement. Prevent that
-      // upgrade from publishing state, then join the resulting error event.
       request.transaction?.abort();
     } else if (request.transaction) {
       trackTransaction(session, request.transaction);
@@ -94,6 +86,7 @@ function openForSession(
           request.result.close();
         }
       } catch (error) {
+        materializeErrorStack(error);
         session.failure = { error };
         session.state = "failed";
       } finally {
@@ -128,13 +121,10 @@ function installSdkFactory(): void {
   globalThis.indexedDB = registry.factory;
 }
 
-/** Own SDK connections through stop; the physical store lock owns publication. */
 export function beginMatrixSdkIndexedDbSession(
   databasePrefix = "matrix-js-sdk",
 ): MatrixSdkIndexedDbSession {
   installSdkFactory();
-  // The public SDK's default prefix is matrix-js-sdk. Rust store operations use
-  // their admitted Database connection; they do not reopen it after close.
   const names = [
     `${databasePrefix}::matrix-sdk-crypto`,
     `${databasePrefix}::matrix-sdk-crypto-meta`,
@@ -174,10 +164,9 @@ export function beginMatrixSdkIndexedDbSession(
             throw session.failure.error;
           }
           session.state = "retired";
-          // Native futures can retain connections, so their wrappers keep this
-          // retired session. The registry remains closed until a successor begins.
           session.connections.clear();
         } catch (error) {
+          materializeErrorStack(error);
           session.state = "failed";
           throw error;
         }

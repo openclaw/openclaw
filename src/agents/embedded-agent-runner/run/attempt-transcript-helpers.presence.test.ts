@@ -46,20 +46,16 @@ it("checks bootstrap history without decoding canonical message payloads", async
     ]);
     const parse = JSON.parse;
     let parsedPayloadBytes = 0;
-    const spy = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
+    using _ = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
       if (text.length >= payload.length) {
         parsedPayloadBytes += text.length;
       }
       return parse(text, reviver);
     });
-    try {
-      // The history worker uses this query; caller-only spies cannot observe its decoding.
-      expect(hasSessionTranscriptMessageInDatabase(database, sessionTarget.sessionId)).toBe(true);
-      await expectPresence(true);
-      expect(parsedPayloadBytes).toBe(0);
-    } finally {
-      spy.mockRestore();
-    }
+
+    expect(hasSessionTranscriptMessageInDatabase(database, sessionTarget.sessionId)).toBe(true);
+    await expectPresence(true);
+    expect(parsedPayloadBytes).toBe(0);
   });
 });
 
@@ -85,7 +81,6 @@ it("keeps one presence snapshot while another connection classifies a message", 
       const get = statement.get.bind(statement);
       vi.spyOn(statement, "get").mockImplementation((...params) => {
         const row = get(...params);
-        // Classify between the indexed probe and raw fallback, without removing the message.
         classification.run("message", sessionTarget.sessionId);
         classified = true;
         return row;
@@ -93,7 +88,6 @@ it("keeps one presence snapshot while another connection classifies a message", 
       return statement;
     });
     try {
-      // Inject the concurrent classification into the query that the history worker executes.
       expect(hasSessionTranscriptMessageInDatabase(database, sessionTarget.sessionId)).toBe(true);
       await expectPresence(true);
       expect(classified).toBe(true);
@@ -117,7 +111,6 @@ it.each([
   "preserves bootstrap presence for unclassified %s",
   async (_name, raw, expected, identityId?: string) => {
     await withPresence(async (sessionTarget, database, expectPresence) => {
-      // Imported or malformed raw rows can lack the optional identity projection.
       const insert = createTranscriptEventInserter(database.db, sessionTarget.sessionId);
       insert({ seq: 0, eventJson: raw, createdAt: 1 });
       if (identityId) {

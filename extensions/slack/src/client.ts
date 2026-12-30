@@ -42,7 +42,6 @@ function createSlackClientFactory<Options extends WebClientOptions>(
     new WebClient(token, resolveOptions(options, undefined, assertDirectAdapterHandoff));
 }
 
-// Shared clients stay timeout-free: Slack can commit a mutation before a late response.
 export const createSlackWebClient = createSlackClientFactory(resolveSlackWebClientOptions);
 export const createSlackLookupClient = createSlackClientFactory(resolveSlackLookupClientOptions);
 export const createSlackWriteClient = createSlackClientFactory(resolveSlackWriteClientOptions);
@@ -60,19 +59,17 @@ export function createSlackReadClient(
 }
 
 function createSlackStartupAuthFetch(baseFetch: SlackFetch): SlackFetch {
-  const deadline = Date.now() + SLACK_STARTUP_AUTH_RETRY_BUDGET_MS;
+  const deadline = performance.now() + SLACK_STARTUP_AUTH_RETRY_BUDGET_MS;
   return async (input, init) => {
     const response = await baseFetch(input, init);
     if (response.status !== 429) {
       return response;
     }
     const retryAfter = Number.parseInt(response.headers.get("retry-after") ?? "", 10);
-    const remainingMs = Math.max(0, deadline - Date.now());
+    const remainingMs = Math.max(0, deadline - performance.now());
     if (!Number.isFinite(retryAfter) || retryAfter * 1000 <= remainingMs) {
       return response;
     }
-    // Slack sleeps through Retry-After outside its per-attempt timeout. Wait only
-    // within the startup budget, then let the retry policy terminate the call.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, remainingMs);
     });
@@ -136,8 +133,6 @@ export function getSlackListenerWriteClient(params: {
   }
   const cached = slackListenerWriteClientCache.get(params.listenerClient);
   if (cached) {
-    // Bolt pools listener clients by authorized team. Reusing one for a
-    // different team is invalid scope, not another write-client key.
     if (cached.teamId !== teamId) {
       return undefined;
     }
@@ -148,8 +143,6 @@ export function getSlackListenerWriteClient(params: {
       ([name]) => name.toLowerCase() !== "authorization",
     ),
   );
-  // Stream writes and upload completion are one-shot. Preserve transport and team
-  // scope, but never inherit its retry policy or request deadline.
   const client = new WebClient(
     token,
     resolveSlackWriteClientOptions({

@@ -1,6 +1,6 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import type { ControlUiLinkReaderPreview } from "../../../src/shared/control-ui-link-reader.js";
-import { GatewayRequestError } from "../api/gateway.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { subscribeToSharedRequest } from "../lib/shared-request-subscription.ts";
 import type { HovercardProperties } from "./link-reader-hovercard.types.ts";
 import {
@@ -17,7 +17,6 @@ const SUCCESS_CACHE_MS = 5 * 60_000;
 const FAILURE_CACHE_MS = 30_000;
 const CACHE_LIMIT = 100;
 
-/** Provider-scoped settled metadata and generation-fenced shared requests. */
 export class LinkReaderPreviewCache {
   private readonly entries = new Map<string, CacheEntry>();
 
@@ -74,7 +73,6 @@ export class LinkReaderPreviewCache {
     const previous = this.entries.get(key);
     const cached = this.get(target);
     this.entries.delete(key);
-    // Dismissal invalidates only that request, even before its rejection settles.
     if (
       cached &&
       (!this.host.client?.connected || cached.enrichment !== "needed" || cached.preview?.stale)
@@ -125,7 +123,6 @@ export class LinkReaderPreviewCache {
             client.connected &&
             client.connectionGeneration === entry.generation
           ) {
-            // Explicit reader failures back off; interrupted transport is not missing metadata.
             entry.expiresAt = Date.now() + FAILURE_CACHE_MS;
           } else if (this.entries.get(key) === entry) {
             if (previous?.preview) {
@@ -141,7 +138,6 @@ export class LinkReaderPreviewCache {
     this.entries.set(key, entry);
     this.onChange();
     pruneMapToMaxSize(this.entries, CACHE_LIMIT);
-    // Each visible transcript or popup owns its subscription, not the shared fetch.
     return subscribeToSharedRequest(entry, {}, signal);
   }
 }

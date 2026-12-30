@@ -1,4 +1,3 @@
-// Verifies plugin readonly-scope audit findings.
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
@@ -6,6 +5,7 @@ import type { OpenClawConfig } from "../config/config.js";
 const applyPluginAutoEnableMock = vi.hoisted(() => vi.fn());
 const getActivePluginRegistryMock = vi.hoisted(() => vi.fn());
 const loadPluginMetadataRegistrySnapshotMock = vi.hoisted(() => vi.fn());
+const loadPluginMetadataSnapshotMock = vi.hoisted(() => vi.fn());
 const resolveConfiguredChannelPluginIdsMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../config/plugin-auto-enable.js", () => ({
@@ -31,6 +31,11 @@ vi.mock("../plugins/runtime/metadata-registry-loader.js", () => ({
     loadPluginMetadataRegistrySnapshotMock(...args),
 }));
 
+vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/plugin-metadata-snapshot.js")>()),
+  loadPluginMetadataSnapshot: (...args: unknown[]) => loadPluginMetadataSnapshotMock(...args),
+}));
+
 const { runSecurityAuditCore } = await import("./audit.js");
 
 function createAuditOptions(params: {
@@ -43,7 +48,6 @@ function createAuditOptions(params: {
     env: {},
     platform: process.platform,
     includeFilesystem: false,
-    includeChannelSecurity: true,
     deep: false,
     deepTimeoutMs: 5000,
     stateDir: "/tmp/openclaw-test-state",
@@ -68,6 +72,7 @@ describe("security audit read-only plugin scope", () => {
     applyPluginAutoEnableMock.mockReset();
     getActivePluginRegistryMock.mockReset();
     loadPluginMetadataRegistrySnapshotMock.mockReset();
+    loadPluginMetadataSnapshotMock.mockReset();
     resolveConfiguredChannelPluginIdsMock.mockReset();
     getActivePluginRegistryMock.mockReturnValue(null);
     applyPluginAutoEnableMock.mockImplementation((params: { config: unknown }) => ({
@@ -77,6 +82,16 @@ describe("security audit read-only plugin scope", () => {
     }));
     loadPluginMetadataRegistrySnapshotMock.mockReturnValue({
       securityAuditCollectors: [],
+    });
+    loadPluginMetadataSnapshotMock.mockReturnValue({
+      manifestRegistry: { plugins: [], diagnostics: [] },
+      index: {
+        installRecords: {},
+        plugins: [
+          { pluginId: "external-channel-plugin", enabled: true },
+          { pluginId: "audit-plugin", enabled: true },
+        ],
+      },
     });
     resolveConfiguredChannelPluginIdsMock.mockReturnValue([]);
   });
@@ -115,7 +130,9 @@ describe("security audit read-only plugin scope", () => {
     };
     expect(resolveConfiguredChannelPluginIdsParams.config).toBe(sourceConfig);
     expect(resolveConfiguredChannelPluginIdsParams.activationSourceConfig).toBe(sourceConfig);
-    expect(resolveConfiguredChannelPluginIdsParams.env).toStrictEqual({});
+    expect(resolveConfiguredChannelPluginIdsParams.env).toStrictEqual({
+      OPENCLAW_STATE_DIR: "/tmp/openclaw-test-state",
+    });
 
     const loadSnapshotParams = requireFirstMockArg(
       loadPluginMetadataRegistrySnapshotMock,
@@ -162,6 +179,34 @@ describe("security audit read-only plugin scope", () => {
     expect(loadSnapshotParams.onlyPluginIds).toStrictEqual(["audit-plugin"]);
   });
 
+  it("resolves the audit profile inventory once and hands it to the runtime loader", async () => {
+    const metadataSnapshot = {
+      index: { plugins: [{ pluginId: "audit-plugin", enabled: true }], installRecords: {} },
+      manifestRegistry: { plugins: [], diagnostics: [] },
+    };
+    loadPluginMetadataSnapshotMock.mockReturnValue(metadataSnapshot);
+    const options = createAuditOptions({ sourceConfig: {}, plugins: [] });
+
+    await runSecurityAuditCore({
+      ...options,
+      env: { OPENCLAW_STATE_DIR: "/profile-a" },
+      stateDir: "/profile-b",
+    });
+
+    expect(loadPluginMetadataSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(loadPluginMetadataRegistrySnapshotMock).toHaveBeenCalledTimes(1);
+    const loadOptions = requireFirstMockArg(
+      loadPluginMetadataRegistrySnapshotMock,
+      "plugin metadata registry snapshot",
+    ) as Parameters<
+      typeof import("../plugins/runtime/metadata-registry-loader.js").loadPluginMetadataRegistrySnapshot
+    >[0];
+    expect(loadOptions?.runtimeContext?.metadataSnapshot).toBe(metadataSnapshot);
+    expect(loadPluginMetadataSnapshotMock).toHaveBeenCalledWith(
+      expect.objectContaining({ stateDir: "/profile-b" }),
+    );
+  });
+
   it("skips plugin runtime and collector discovery when collector loading is disabled", async () => {
     const sourceConfig = {
       agents: { entries: { main: {} } },
@@ -181,6 +226,7 @@ describe("security audit read-only plugin scope", () => {
     expect(report.findings.some((finding) => finding.checkId.startsWith("plugins."))).toBe(false);
     expect(getActivePluginRegistryMock).not.toHaveBeenCalled();
     expect(applyPluginAutoEnableMock).not.toHaveBeenCalled();
+    expect(loadPluginMetadataSnapshotMock).not.toHaveBeenCalled();
     expect(loadPluginMetadataRegistrySnapshotMock).not.toHaveBeenCalled();
   });
 
@@ -197,13 +243,14 @@ describe("security audit read-only plugin scope", () => {
       sourceConfig,
       env: {},
       includeFilesystem: false,
-      includeChannelSecurity: false,
+      plugins: [],
       stateDir: "/tmp/openclaw-test-state",
       configPath: "/tmp/openclaw-test-config.json",
     });
 
     expect(getActivePluginRegistryMock).not.toHaveBeenCalled();
     expect(applyPluginAutoEnableMock).not.toHaveBeenCalled();
+    expect(loadPluginMetadataSnapshotMock).not.toHaveBeenCalled();
     expect(loadPluginMetadataRegistrySnapshotMock).not.toHaveBeenCalled();
   });
 });

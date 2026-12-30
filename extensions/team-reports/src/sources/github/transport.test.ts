@@ -3,7 +3,10 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createGithubSource } from "./index.js";
 import { config, logger } from "./responses.fixtures.js";
 
-vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({ fetchWithSsrFGuard: vi.fn() }));
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
+  fetchWithSsrFGuard: vi.fn(),
+}));
 beforeEach(() => vi.clearAllMocks());
 
 it.each([true, false])(

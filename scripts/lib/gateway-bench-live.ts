@@ -50,7 +50,6 @@ export function configureLiveGatewayBenchmark(
       model: { primary: LIVE_GATEWAY_MODEL },
       utilityModel: LIVE_GATEWAY_MODEL,
       thinkingDefault: "off",
-      heartbeat: { every: "0m" },
       models: {
         [LIVE_GATEWAY_MODEL]: {
           agentRuntime: { id: "openclaw" },
@@ -59,6 +58,7 @@ export function configureLiveGatewayBenchmark(
       },
     },
   };
+  config.cron = { enabled: false };
   config.tools = { deny: ["*"] };
 }
 
@@ -95,7 +95,6 @@ type LiveTurn = {
   historyMatches: number;
 };
 
-/** Per-run evidence only. No response bodies or credentials enter the returned proof. */
 export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: number) {
   const turns = new Map<string, LiveTurn>();
   const turnIds = new Set<string>();
@@ -137,18 +136,17 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
       );
       const result = await rpc<{
         config: {
+          cron?: { enabled?: boolean };
           agents?: {
             defaults?: {
               model?: { primary?: string };
               utilityModel?: string;
               maxConcurrent?: number;
               thinkingDefault?: string;
-              heartbeat?: { every?: string };
               models?: Record<string, { params?: { maxTokens?: number } }>;
             };
             entries?: Record<string, { model?: unknown }>;
           };
-          plugins?: { entries?: Record<string, { config?: { dreaming?: { enabled?: boolean } } }> };
           tools?: { deny?: string[] };
         };
       }>("config.get", {});
@@ -156,12 +154,11 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
       const defaults = config.agents?.defaults;
       const entries = config.agents?.entries;
       need(
-        config.plugins?.entries?.["memory-core"]?.config?.dreaming?.enabled === false &&
+        config.cron?.enabled === false &&
           defaults?.model?.primary === LIVE_GATEWAY_MODEL &&
           defaults.utilityModel === LIVE_GATEWAY_MODEL &&
           defaults.maxConcurrent === agentIds.length &&
           defaults.thinkingDefault === "off" &&
-          defaults.heartbeat?.every === "0m" &&
           defaults.models?.[LIVE_GATEWAY_MODEL]?.params?.maxTokens === 128 &&
           config.tools?.deny?.length === 1 &&
           config.tools.deny[0] === "*" &&
@@ -173,10 +170,6 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
           ),
         "Live model, roster, token cap, or fixture configuration mismatch",
       );
-      const heartbeat = await rpc<{ ok: boolean; enabled: boolean }>("set-heartbeats", {
-        enabled: false,
-      });
-      need(heartbeat.ok && !heartbeat.enabled, "Live heartbeat disable failed");
     },
     register(runId: string, sessionKey: string, index: number): string {
       const agentId = sessionKey.split(":")[1] ?? "";
@@ -320,7 +313,6 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
         }
       }
     },
-    // The caller proves the owned Gateway group stopped before opening these databases.
     finish(root: string) {
       const persisted: Array<{
         runId: string;
@@ -396,7 +388,7 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
         provider: "openai",
         model: LIVE_GATEWAY_MODEL,
         credentialSource: "OPENAI_API_KEY environment",
-        dreaming: false,
+
         indexing: "canonical default",
         recaps: "canonical default",
         requestedTurns: expectedTurns,

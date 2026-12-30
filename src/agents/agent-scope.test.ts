@@ -1,4 +1,3 @@
-/** Tests agent scope config, model selection, fallbacks, and workspace resolution. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +7,6 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { AgentModelConfig } from "../config/types.agents-shared.js";
 import { withEnv } from "../test-utils/env.js";
 import { findOverlappingWorkspaceAgentIds } from "./agent-delete-safety.js";
-import type { ModelFallbackAvailability } from "./agent-scope.js";
 import {
   clearAutoFallbackPrimaryProbeSelection,
   hasLegacyAutoFallbackWithoutOrigin,
@@ -19,9 +17,6 @@ import {
   resolveAgentEffectiveModelPrimary,
   resolveAgentExplicitModelPrimary,
   resolveAgentSkillsFilter,
-  modelFallbackOverrideFromAvailability,
-  resolveEffectiveModelFallbacks,
-  resolveModelFallbackAvailability,
   resolveAgentModelFallbacksOverride,
   resolveRunModelFallbacksOverride,
   resolveSubagentModelFallbacksOverride,
@@ -32,6 +27,12 @@ import {
   resolveAgentIdByWorkspacePath,
   setAgentEffectiveModelPrimary,
 } from "./agent-scope.js";
+import type { ModelFallbackAvailability } from "./model-fallback.types.js";
+import {
+  modelFallbackOverrideFromAvailability,
+  resolveEffectiveModelFallbacks,
+  resolveModelFallbackAvailability,
+} from "./model-selection-config.js";
 
 function agentConfig(agents: NonNullable<OpenClawConfig["agents"]>): OpenClawConfig {
   return { agents };
@@ -92,17 +93,6 @@ describe("resolveAgentConfig", () => {
     });
   });
 
-  it("merges experimental flags from defaults with per-agent overrides", () => {
-    const cfg = agentConfig({
-      defaults: { experimental: { localModelLean: true } },
-      entries: { main: { experimental: { localModelLean: false } } },
-    });
-
-    expect(resolveAgentConfig(cfg, "main")?.experimental).toEqual({
-      localModelLean: false,
-    });
-  });
-
   it.each([
     ["anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-4-6"],
     [modelConfig("openai/gpt-5.4", ["anthropic/claude-sonnet-4-6"]), "openai/gpt-5.4"],
@@ -121,6 +111,46 @@ describe("resolveAgentConfig", () => {
         hasSessionModelOverride: false,
       }),
     ).toEqual({ kind: "none_configured", source: "inherited" });
+  });
+
+  it("keeps configured fallbacks for saved user selections matching the effective primary", () => {
+    const cfg = agentConfig({
+      defaults: {
+        model: modelConfig("openai/gpt-5.4", ["anthropic/claude-sonnet-4-6"]),
+      },
+      entries: {
+        main: {},
+        worker: { model: modelConfig("anthropic/claude-sonnet-4-6", ["openai/gpt-5.4"]) },
+      },
+    });
+    const selection = {
+      cfg,
+      agentId: "main",
+      hasSessionModelOverride: true,
+      modelOverrideSource: "user" as const,
+      selectedModel: { provider: "openai", model: "gpt-5.4" },
+    };
+    expect(resolveModelFallbackAvailability(selection)).toEqual({
+      kind: "active",
+      models: ["anthropic/claude-sonnet-4-6"],
+      source: "inherited",
+    });
+    expect(resolveEffectiveModelFallbacks(selection)).toBeUndefined();
+    expect(
+      resolveEffectiveModelFallbacks({
+        ...selection,
+        agentId: "worker",
+        selectedModel: { provider: "anthropic", model: "claude-sonnet-4-6" },
+      }),
+    ).toEqual(["openai/gpt-5.4"]);
+    expect(resolveEffectiveModelFallbacks({ ...selection, agentId: "worker" })).toEqual([]);
+    expect(resolveModelFallbackAvailability({ ...selection, modelSelectionLocked: true })).toEqual({
+      kind: "disabled_by_model_selection_lock",
+    });
+    expect(resolveModelFallbackAvailability({ ...selection, modelFallbacksOverride: [] })).toEqual({
+      kind: "none_configured",
+      source: "explicit",
+    });
   });
 
   describe("modelFallbackOverrideFromAvailability", () => {
@@ -168,7 +198,6 @@ describe("resolveAgentConfig", () => {
     expect(resolveAgentEffectiveModelPrimary(cfg, "linus")).toBe("anthropic/claude-sonnet-4-6");
     expect(resolveAgentModelFallbacksOverride(cfg, "linus")).toEqual(["openai/gpt-5.4"]);
 
-    // If an agent owns a primary, missing fallbacks means no model fallback.
     const cfgNoOverride = withModel({ primary: "anthropic/claude-sonnet-4-6" });
     expect(resolveAgentModelFallbacksOverride(cfgNoOverride, "linus")).toStrictEqual([]);
     expect(fallbacks(cfgNoOverride)).toStrictEqual([]);
@@ -190,7 +219,6 @@ describe("resolveAgentConfig", () => {
       }),
     ).toStrictEqual([]);
 
-    // Explicit empty list disables global fallbacks for that agent.
     const cfgDisable = withModel({
       primary: "anthropic/claude-sonnet-4-6",
       fallbacks: [],

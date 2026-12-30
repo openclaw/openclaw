@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
-  errorShape,
   isReactionEmoji,
   validateSessionReactionsListParams,
   validateSessionReactionsSetParams,
@@ -35,6 +34,7 @@ import {
   readSessionConversationBindingAsync,
 } from "../session-transcript-readers.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
+import { respondError } from "./response.js";
 import { withSessionReactionAccess } from "./sessions-reactions-access.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -43,14 +43,10 @@ function reactionScope(target: SessionSharingTarget) {
   return { agentId: target.agentId, sessionKey: target.storeKey, storePath: target.storePath };
 }
 
-// Mirrors run in local commit order per message and channel reaction slot, so
-// an older add can never land after a newer remove and leave the channel out of
-// step with the store. Single-slot channels share the queue across all emoji.
 const mirrorQueues = new Map<string, Promise<void>>();
 
 type MirrorTransport = { channel: string; conversationRef: string; messageId: string };
 
-/** Commit-time mirror decision; skips never wait behind in-flight dispatches. */
 function resolveMirrorTransport(
   message: Record<string, unknown>,
   remove: boolean,
@@ -72,7 +68,6 @@ function resolveMirrorTransport(
   ) {
     return { skipped: { status: "skipped", reason: "message has no source channel transport" } };
   }
-  // The bot reaction appears with the first reactor and leaves with the last.
   if (remove ? remainingReactors > 0 : remainingReactors > 1) {
     return {
       skipped: { status: "skipped", reason: "channel reaction still stands for other reactors" },
@@ -91,9 +86,9 @@ export const sessionReactionHandlers: GatewayRequestHandlers = {
   "session.reactions.list": defineValidatedGatewayHandler(
     "session.reactions.list",
     validateSessionReactionsListParams,
-    async ({ params, respond, client, context, hasCurrentClientAuthority }) => {
+    async ({ params, respond, client, context }) => {
       await withSessionReactionAccess(
-        { ...params, client, context, respond, hasCurrentClientAuthority, write: false },
+        { ...params, client, context, respond, write: false },
         async ({ target, assertCurrent }) => {
           const reactions = await readSessionReactionsAsync({
             ...reactionScope(target),
@@ -108,25 +103,21 @@ export const sessionReactionHandlers: GatewayRequestHandlers = {
   "session.reactions.set": defineValidatedGatewayHandler(
     "session.reactions.set",
     validateSessionReactionsSetParams,
-    async ({ params, respond, client, context, hasCurrentClientAuthority }) => {
+    async ({ params, respond, client, context }) => {
       await withSessionReactionAccess(
-        { ...params, client, context, respond, hasCurrentClientAuthority, write: true },
+        { ...params, client, context, respond, write: true },
         async ({ target, assertCurrent }) => {
           const actor = gatewayClientSessionCreator(client);
           if (!actor) {
-            respond(
-              false,
-              undefined,
-              errorShape(ErrorCodes.INVALID_REQUEST, "identified reaction author required"),
+            respondError(
+              respond,
+              ErrorCodes.INVALID_REQUEST,
+              "identified reaction author required",
             );
             return;
           }
           if (!isReactionEmoji(params.emoji)) {
-            respond(
-              false,
-              undefined,
-              errorShape(ErrorCodes.INVALID_REQUEST, "one emoji grapheme is required"),
-            );
+            respondError(respond, ErrorCodes.INVALID_REQUEST, "one emoji grapheme is required");
             return;
           }
           const scope = reactionScope(target);
@@ -148,7 +139,7 @@ export const sessionReactionHandlers: GatewayRequestHandlers = {
           );
           assertCurrent();
           if (!message || (message.role !== "user" && message.role !== "assistant")) {
-            respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown message"));
+            respondError(respond, ErrorCodes.INVALID_REQUEST, "unknown message");
             return;
           }
           let write: SessionReactionWrite;
@@ -169,22 +160,18 @@ export const sessionReactionHandlers: GatewayRequestHandlers = {
             });
             assertCurrent();
           } catch (error) {
-            respond(
-              false,
-              undefined,
-              errorShape(
-                ErrorCodes.INVALID_REQUEST,
-                error instanceof SessionReactionLimitError
-                  ? "reaction limit reached"
-                  : error instanceof SessionReactionMessageMissingError
-                    ? "unknown message"
-                    : formatErrorMessage(error),
-              ),
+            respondError(
+              respond,
+              ErrorCodes.INVALID_REQUEST,
+              error instanceof SessionReactionLimitError
+                ? "reaction limit reached"
+                : error instanceof SessionReactionMessageMissingError
+                  ? "unknown message"
+                  : formatErrorMessage(error),
             );
             return;
           }
           const { reactions } = write;
-          // A retry or double click must not announce a change that did not happen.
           if (!write.changed) {
             respond(true, {
               messageId: params.messageId,
@@ -203,9 +190,6 @@ export const sessionReactionHandlers: GatewayRequestHandlers = {
                 ) ?? "user");
           enqueueSystemEvent(
             `Control UI reaction ${action}: ${params.emoji} by ${actor.label ?? actor.id} on msg ${params.messageId} from ${author}`,
-            // Like board notices, let the published store resolver supply the current
-            // physical store path: a logical path here fails the freshness guard on
-            // symlinked state directories and the event is dropped silently.
             withSystemEventOwner(
               {
                 sessionKey: target.canonicalKey,
@@ -219,7 +203,6 @@ export const sessionReactionHandlers: GatewayRequestHandlers = {
             params.remove === true,
             reactions.find((reaction) => reaction.emoji === params.emoji)?.count ?? 0,
           );
-          // Enqueue before any await so queue order is commit order.
           let mirror: SessionReactionMirror;
           if ("skipped" in decision) {
             mirror = decision.skipped;
@@ -234,7 +217,6 @@ export const sessionReactionHandlers: GatewayRequestHandlers = {
               const replacement = singleSlot && remove ? newestRemainingEmoji : undefined;
               const mirrorScope = { ...reactionScope(target), sessionId: target.entry.sessionId };
               const cfg = context.getRuntimeConfig();
-              // Start capture now and reserve commit order before yielding to another mutation.
               const captured = readSessionConversationBindingAsync(
                 mirrorScope,
                 transport.conversationRef,
@@ -269,9 +251,6 @@ export const sessionReactionHandlers: GatewayRequestHandlers = {
                       reason: "source channel is not configured or enabled",
                     };
                   }
-                  // The mirror reacts inside the message's own conversation, so it uses the
-                  // current-channel discovery; the cross-channel schema-safe list excludes
-                  // every channel whose react params are current-channel-only.
                   const discovery = resolveCurrentChannelMessageToolDiscoveryAdapter(channel);
                   if (
                     !discovery ||
@@ -333,8 +312,6 @@ export const sessionReactionHandlers: GatewayRequestHandlers = {
                       agentId: target.agentId,
                       sessionKey: target.canonicalKey,
                       sessionId: target.entry.sessionId,
-                      // A person asked for this reaction from the Control UI; like the CLI it
-                      // is an operator action, not a model-delegated conversation read.
                       conversationReadOrigin: "direct-operator",
                       onPlatformSendDispatch: async () => {
                         const current = await readSessionConversationBindingAsync(

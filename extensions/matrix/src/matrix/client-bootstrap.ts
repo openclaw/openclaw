@@ -65,7 +65,6 @@ export async function resolveRuntimeMatrixClientWithReadiness(
     cfg,
     timeoutMs: opts.timeoutMs,
     accountId: opts.accountId,
-    startClient: false,
     role: "transient",
   });
   try {
@@ -78,8 +77,6 @@ export async function resolveRuntimeMatrixClientWithReadiness(
     });
     assertCurrent?.();
   } catch (err) {
-    // Readiness may have initialized Rust crypto before failing. Publish its final
-    // state before relinquishing custody so a normal retry can acquire the store.
     await lease.release({ mode: "persist" });
     throw err;
   }
@@ -101,7 +98,6 @@ export async function withResolvedRuntimeMatrixClient<T>(
     return await run(resolved.client, resolved.lease?.abortSignal);
   } finally {
     try {
-      // Even diagnostic reads may initialize crypto; publish its final state before release.
       await resolved.lease?.release({ mode: "persist" });
     } finally {
       assertCurrent?.();

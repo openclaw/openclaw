@@ -1,10 +1,16 @@
 import { expect, it, vi } from "vitest";
-import { withinTest } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { getCurrentSessionControllerClaim } from "../../sessions/session-controller.context.js";
 import { resolveSessionStorePathForAcp } from "../runtime/session-meta-store.js";
 import { withAcpCancellationFixture } from "./manager.cancel-session.worker.test-support.js";
-import { createGate, startTurn } from "./manager.cancellation-locator.test-support.js";
+import {
+  createGate,
+  runtimeHandle,
+  startTurn,
+  untilAborted,
+} from "./manager.cancellation-locator.test-support.js";
 import { DEFAULT_DEPS } from "./manager.types.js";
 
 type Fixture = Parameters<Parameters<typeof withAcpCancellationFixture>[0]>[0];
@@ -24,12 +30,6 @@ function invocation(f: Fixture, requestId: string, text = requestId) {
         ...overrides,
       }),
   };
-}
-
-function untilAborted(signal: AbortSignal | undefined) {
-  return new Promise<void>((resolve) => {
-    signal?.addEventListener("abort", () => resolve(), { once: true });
-  });
 }
 
 it.for(["delivered", "failed"] as const)(
@@ -171,11 +171,18 @@ it("cancels the exact queued ACP instance while its parent, active sibling, and 
 it("joins filtered cancellation to backend preparation cleanup", async ({ signal }) => {
   await withAcpCancellationFixture(async (f) => {
     const preparation = createGate("Turn ended before backend preparation");
+    const cancelled = createDeferred();
     const selected = invocation(f, "preparing-id", "must not reach model");
-    const ensureSession = f.ensureSession.getMockImplementation()!;
-    f.ensureSession.mockImplementationOnce(async (input) => {
+    f.ensureSession.mockImplementationOnce(async () => {
+      const claim = getCurrentSessionControllerClaim();
+      if (!claim) {
+        throw new Error("Backend preparation has no controller claim");
+      }
+      claim.abortController.signal.addEventListener("abort", () => cancelled.resolve(), {
+        once: true,
+      });
       await preparation.wait();
-      return await ensureSession(input);
+      return runtimeHandle(f, "retained-runtime");
     });
     const turn = selected.start();
     const turnResult = Promise.allSettled([turn]);
@@ -193,8 +200,7 @@ it("joins filtered cancellation to backend preparation cleanup", async ({ signal
       cancellation = selected.cancel().then(() => {
         settled = true;
       });
-      // The held backend preparation is observable producer work, not a cancellation receipt.
-      await Promise.resolve();
+      await withinTest(cancelled.promise, signal);
       expect(settled).toBe(false);
       expect(f.runTurn).not.toHaveBeenCalled();
       preparation.open();
@@ -253,8 +259,6 @@ it.for(["before-effect", "after-effect"] as const)(
       const turn = selected.start();
       const turnResult = Promise.allSettled([turn]);
       await withinTest(runtimeGate.reached(turn), signal);
-      // Selection is allowed; hold the first current-owner read after this invocation
-      // was aborted, while the backend cancellation effect has not started yet.
       const prepareControl = DEFAULT_DEPS.prepareSessionControlRead;
       let guarded = false;
       const intercepted = vi

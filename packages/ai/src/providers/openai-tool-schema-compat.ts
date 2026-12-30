@@ -4,15 +4,46 @@ import { SCHEMA_MAP_KEYS, SCHEMA_NESTED_KEYS } from "./schema-walk.js";
 import { truncateToolSchemaDepth, wasToolSchemaTruncated } from "./tool-schema-depth.js";
 import { normalizeToolSchema } from "./tool-schema-normalization.js";
 
-/** Repairs recoverable OpenAI tool-schema shapes before canonical normalization. */
-export function normalizeOpenAIStrictCompatSchema(schema: unknown): TSchema {
-  return normalizeToolSchema(schema, "compat") as TSchema;
+export function normalizeOpenAIStrictCompatSchema(schema: unknown, toolName?: string): TSchema {
+  return normalizeToolSchema(schema, "compat", toolName) as TSchema;
 }
 
-/**
- * Returns whether a regex pattern contains a lookahead or lookbehind group.
- * Escaped parentheses, character classes, and named groups are not lookarounds.
- */
+export function findCompatClosedObjectPaths(schema: unknown, path: string): string[] {
+  return collectCompatClosedObjectPaths(truncateToolSchemaDepth(schema), path);
+}
+
+function collectCompatClosedObjectPaths(schema: unknown, path: string, nested = false): string[] {
+  if (Array.isArray(schema)) {
+    return schema.flatMap((entry, index) =>
+      collectCompatClosedObjectPaths(entry, `${path}[${index}]`, true),
+    );
+  }
+  if (!isRecord(schema)) {
+    return [];
+  }
+  const violations =
+    nested &&
+    schema.type === "object" &&
+    !("additionalProperties" in schema) &&
+    (!isRecord(schema.patternProperties) || Object.keys(schema.patternProperties).length === 0) &&
+    (!("properties" in schema) ||
+      (isRecord(schema.properties) && Object.keys(schema.properties).length === 0))
+      ? [path]
+      : [];
+  for (const key of SCHEMA_MAP_KEYS) {
+    const map = schema[key];
+    if (isRecord(map)) {
+      for (const [name, child] of Object.entries(map)) {
+        violations.push(...collectCompatClosedObjectPaths(child, `${path}.${key}.${name}`, true));
+      }
+    }
+  }
+  for (const key of SCHEMA_NESTED_KEYS) {
+    violations.push(...collectCompatClosedObjectPaths(schema[key], `${path}.${key}`, true));
+  }
+  return violations;
+}
+
 function hasRegexLookaround(pattern: string): boolean {
   let inCharacterClass = false;
   for (let index = 0; index < pattern.length; index += 1) {
@@ -30,7 +61,6 @@ function hasRegexLookaround(pattern: string): boolean {
   return false;
 }
 
-/** Finds schema paths that violate OpenAI strict tool-schema requirements. */
 export function findOpenAIStrictSchemaViolations(
   schema: unknown,
   path: string,
@@ -66,7 +96,10 @@ function collectStrictSchemaViolations(
       violations.push(`${path}.${key}`);
     }
   }
-  if (Array.isArray(record.type)) {
+  if (Array.isArray(record.type) && !record.type.every((type) => typeof type === "string")) {
+    violations.push(`${path}.type`);
+  }
+  if (!("type" in record) && !("$ref" in record) && !("enum" in record) && !("const" in record)) {
     violations.push(`${path}.type`);
   }
   if (typeof record.pattern === "string" && hasRegexLookaround(record.pattern)) {
@@ -75,7 +108,11 @@ function collectStrictSchemaViolations(
 
   const properties = isRecord(record.properties) ? record.properties : undefined;
 
-  if (record.type === "object") {
+  if (
+    record.type === "object" ||
+    (Array.isArray(record.type) && record.type.includes("object")) ||
+    (record.type === undefined && properties !== undefined)
+  ) {
     if (record.additionalProperties !== false) {
       violations.push(`${path}.additionalProperties`);
     }
@@ -94,8 +131,6 @@ function collectStrictSchemaViolations(
     }
   }
 
-  // Schema maps contain user-chosen names. Walk their values as schemas, but
-  // never interpret map keys such as `$defs.anyOf` as schema keywords.
   for (const key of SCHEMA_MAP_KEYS) {
     const schemaMap = record[key];
     if (!isRecord(schemaMap)) {
@@ -105,8 +140,6 @@ function collectStrictSchemaViolations(
       violations.push(...collectStrictSchemaViolations(value, `${path}.${key}.${entryKey}`));
     }
   }
-  // Only recurse through JSON Schema applicators. Annotation payloads such as
-  // examples/default may contain arbitrary objects that are not schemas.
   for (const key of SCHEMA_NESTED_KEYS) {
     const value = record[key];
     if (value && typeof value === "object") {

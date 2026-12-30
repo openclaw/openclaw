@@ -16,14 +16,14 @@ Run a persistent OpenClaw Gateway on [Hostinger](https://www.hostinger.com/openc
 
 ## Option A: 1-Click OpenClaw
 
-Hostinger handles infrastructure, Docker, and automatic updates. Fastest path to a running instance.
+Hostinger manages the server, Docker, and updates.
 
 <Steps>
   <Step title="Purchase and launch">
     1. From the [Hostinger OpenClaw page](https://www.hostinger.com/openclaw), choose a Managed OpenClaw plan and complete checkout.
 
     <Note>
-    During checkout you can select **Ready-to-Use AI** credits. These credits are pre-purchased and integrated instantly inside OpenClaw. You need no external accounts or API keys from other providers. You can start chatting right away. Alternatively, provide your own key from Anthropic, OpenAI, Google Gemini, or xAI during setup.
+    With **Ready-to-Use AI** credits, you need no API keys. Otherwise, enter your own key from Anthropic, OpenAI, Google Gemini, or xAI during setup.
     </Note>
 
   </Step>
@@ -44,15 +44,13 @@ Hostinger handles infrastructure, Docker, and automatic updates. Fastest path to
 
 ## Option B: OpenClaw on VPS
 
-More control over the server. Hostinger deploys OpenClaw via Docker on your VPS. You manage it through the **Docker Manager** in hPanel.
+Hostinger deploys OpenClaw with Docker on your VPS. You manage it in **Docker Manager** in hPanel.
 
 <Steps>
   <Step title="Purchase a VPS">
     1. From the [Hostinger OpenClaw page](https://www.hostinger.com/openclaw), choose an OpenClaw on VPS plan and complete checkout.
 
-    <Note>
-    You can select **Ready-to-Use AI** credits during checkout. These credits are pre-purchased and integrated instantly inside OpenClaw. You can start chatting without any external accounts or API keys from other providers.
-    </Note>
+    With **Ready-to-Use AI** credits, you need no API keys.
 
   </Step>
 

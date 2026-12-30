@@ -19,17 +19,12 @@ function contextFixture(scope: "agent" | "global" = "agent") {
     defaultId: "main",
     mainKey: "home",
     scope,
-    agents: [
-      { id: "main", workspace: "/projects/main" },
-      { id: "worker", workspace: "/projects/worker" },
-    ],
+    agents: [{ id: "main" }, { id: "worker" }],
   };
   const sessions = [
     {
       key: scope === "global" ? "global" : "agent:main:home",
       agentId: "main",
-      label: "Personal Home",
-      sessionId: "home-incarnation",
     },
     {
       key: scope === "global" ? "global" : "agent:worker:task",
@@ -47,20 +42,29 @@ function contextFixture(scope: "agent" | "global" = "agent") {
   } as unknown as ApplicationContext;
 }
 
-it.each(["agent", "global"] as const)(
-  "uses the work owner's identity and visible file in %s scope",
-  (scope) => {
+it.each([
+  ["agent", "agent:worker:task", "worker"],
+  ["global", "global", "worker"],
+  ["global", "agent:worker:main", "main"],
+  ["global", "agent:worker:home", "main"],
+] as const)(
+  "uses the work owner and visible file in %s scope via %s",
+  (scope, sessionKey, routeAgentId) => {
     const context = contextFixture(scope);
-    const sessionKey = scope === "global" ? "global" : "agent:worker:task";
+    context.agentSelection.state.selectedId = "main";
+    const canonical = scope === "global" ? "global" : sessionKey;
+    const expected = { page: "chat", ...work, sessionKey: canonical };
+    const read = (page = "chat") => buildHomeWorkContext(context, page, sessionKey, routeAgentId);
+    expect(read()).toEqual(expected);
     const pane = {};
     const changed = vi.fn();
     const unsubscribe = subscribeChatWorkContext(context, changed);
-    const source = { ...owner, sessionKey, file };
+    const source = { ...owner, sessionKey: canonical, file };
     publishChatWorkContext(context, pane, source);
     publishChatWorkContext(context, pane, { ...source });
     expect(changed).toHaveBeenCalledTimes(1);
-    const read = (page = "chat") => buildHomeWorkContext(context, page, sessionKey, "worker");
-    expect(read()).toMatchObject({ ...work, sessionKey, file });
+    expect(read()).toEqual({ ...expected, file });
+    expect(parseContext(formatChatWorkContext(read()))).toEqual({ ...expected, file });
     expect(read("settings")).toEqual({ page: "settings" });
     publishChatWorkContext(context, pane);
     expect(read().file).toBeUndefined();
@@ -70,20 +74,12 @@ it.each(["agent", "global"] as const)(
   },
 );
 
-it.each(["agent:worker:main", "agent:worker:home", "global"])(
-  "keeps the work owner for %s when the sidebar selects another agent",
-  (sessionKey) => {
-    const context = contextFixture("global");
-    context.agentSelection.state.selectedId = "main";
-    const routeAgentId = sessionKey === "global" ? "worker" : "main";
-    const expected = { page: "chat", ...work, sessionKey: "global" };
-    expect(buildHomeWorkContext(context, "chat", sessionKey, routeAgentId)).toEqual(expected);
-    publishChatWorkContext(context, {}, { sessionKey: "global", agentId: "worker", file });
-    const snapshot = buildHomeWorkContext(context, "chat", sessionKey, routeAgentId);
-    expect(snapshot).toEqual({ ...expected, file });
-    expect(parseContext(formatChatWorkContext(snapshot))).toEqual({ ...expected, file });
-  },
-);
+it("names only the page beside an incognito chat", () => {
+  const context = contextFixture();
+  const sessionKey = "agent:worker:dashboard:incognito-notes";
+  publishChatWorkContext(context, {}, { sessionKey, agentId: "worker", file, workspace });
+  expect(buildHomeWorkContext(context, "chat", sessionKey, "worker")).toEqual({ page: "chat" });
+});
 
 it("bounds escaped untrusted fields while keeping valid JSON reference data", () => {
   const text = formatChatWorkContext({

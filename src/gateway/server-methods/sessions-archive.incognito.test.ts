@@ -1,10 +1,10 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import "../../claws/tool-policy-runtime.js";
+import "../../templates/tool-policy-runtime.js";
 import assert from "node:assert/strict";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createDispatchReplyOperationCoordinator } from "../../auto-reply/reply/dispatch-from-config.lifecycle.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { buildTestCtx } from "../../auto-reply/reply/test-ctx.js";
@@ -22,9 +22,10 @@ import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-ag
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
 import {
-  prepareSessionPatchArchive,
+  prepareSessionPatchArchives,
   releaseSessionPatchArchive,
 } from "./sessions-patch-archive.js";
+import type { MutationOutcome, PreparedPatchTarget } from "./sessions-patch-types.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterAll);
 const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
@@ -37,7 +38,6 @@ beforeAll(async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
   setRuntimeConfigSnapshot(cfg);
   storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env });
-  // The Gateway admits shared lifecycle state before serving an actor's human turn.
   await readAgentDeletionJournalStatusInWorker("main");
 });
 beforeEach(() => {
@@ -49,30 +49,42 @@ afterAll(() => {
   vi.unstubAllEnvs();
 });
 
-function archive(key: string, entry: SessionEntry, placement: PlacementContext = {}) {
+async function archive(key: string, entry: SessionEntry, placement: PlacementContext = {}) {
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg, ...placement });
   const scope = { canonicalKey: key, storePath };
-  return prepareSessionPatchArchive({
+  const target: PreparedPatchTarget = {
+    index: 0,
+    targetAgentId: "main",
+    archiveActor: undefined,
+    ...scope,
+    fullPatch: { key, archived: true, expectedSessionId: entry.sessionId },
+    initialEntry: entry,
+    initialTarget: {
+      agentId: "main",
+      ...scope,
+      storeKeys: [key],
+      store: { [key]: entry },
+    },
+    key,
+    lifecycleIdentities: [key, entry.sessionId],
+    requestedAgentId: "main",
+  };
+  const outcomes: (MutationOutcome | undefined)[] = [];
+  await prepareSessionPatchArchives({
     cfg,
     context,
-    commitGuard: () => undefined,
-    loadGatewayModelCatalogSnapshot: () => context.loadGatewayModelCatalogSnapshot(),
-    target: {
-      archiveActor: undefined,
-      ...scope,
-      fullPatch: { key, archived: true, expectedSessionId: entry.sessionId },
-      initialEntry: entry,
-      initialTarget: {
-        agentId: "main",
-        ...scope,
-        storeKeys: [key],
-        store: { [key]: entry },
-      },
-      key,
-      lifecycleIdentities: [key, entry.sessionId],
-      requestedAgentId: "main",
-    },
+    targets: [target],
+    mutationTargets: [{ key, commitGuard: () => undefined }],
+    outcomes,
+    loadCatalog: () => context.loadGatewayModelCatalogSnapshot(),
   });
+  const outcome = outcomes[0];
+  if (outcome) {
+    assert(!outcome.ok);
+    return outcome;
+  }
+  assert(target.archivePreparation);
+  return { ok: true as const, value: target.archivePreparation };
 }
 
 async function restore(key: string, entry: SessionEntry, placement: PlacementContext = {}) {
@@ -132,14 +144,12 @@ it.each(["archive", "restore"] as const)(
   async (operation) => {
     const key = `agent:main:dashboard:incognito-${operation}-replacement`;
     const entry = await seedArchive(key, operation);
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const placement: PlacementContext = {
       workerSessionPlacementService: {
         getMany: () => new Map(),
         getManyAsync: async () => {
-          entered.resolve();
-          await resume.promise;
+          await gate.hold();
           return new Map();
         },
       },
@@ -153,22 +163,26 @@ it.each(["archive", "restore"] as const)(
       (error: unknown) => ({ error }),
     );
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "placement preparation was skipped",
-      );
+      await gate.waitForEntry(pending, "placement preparation was skipped");
       await patchSessionEntryCore({ storePath, sessionKey: key }, () => ({
         lifecycleRevision: "replacement",
       }));
     } finally {
-      resume.resolve();
+      gate.release();
       await settled;
     }
     expect(await settled).toMatchObject(
       operation === "restore"
         ? { error: expect.objectContaining({ message: expect.stringMatching(/is archived/) }) }
-        : { value: { ok: false } },
+        : {
+            value: {
+              ok: false,
+              error: {
+                code: "INVALID_REQUEST",
+                message: `Session ${key} changed before patch. Retry.`,
+              },
+            },
+          },
     );
     expect(loadSessionEntry({ sessionKey: key, storePath })).toMatchObject({
       sessionId: entry.sessionId,

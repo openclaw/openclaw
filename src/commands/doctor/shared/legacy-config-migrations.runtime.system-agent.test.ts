@@ -3,7 +3,8 @@ import { resolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.j
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
 import type { OpenClawConfig } from "../../../config/types.js";
-import { resolveHeartbeatAgents } from "../../../infra/heartbeat-config.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
+import { resolveLegacyHeartbeatAgents } from "../../doctor-heartbeat-legacy.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 import { prepareLegacyConfigMigrationRuntime } from "./legacy-config-migrate.test-support.js";
@@ -18,16 +19,17 @@ beforeAll(async () => {
 });
 afterAll(() => restore?.());
 const migrate = (raw: unknown) =>
-  applyLegacyDoctorMigrations(raw, { sourceConfigBeforeMigrations: raw });
+  applyLegacyDoctorMigrations(raw, {
+    sourceConfigBeforeMigrations: raw,
+    pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+  });
 const config = (agents: NonNullable<OpenClawConfigWithLegacyRoster["agents"]>) => ({ agents });
 const heartbeatIds = (cfg: OpenClawConfigWithLegacyRoster) =>
-  resolveHeartbeatAgents(cfg).map(({ agentId }) => agentId);
+  resolveLegacyHeartbeatAgents(cfg).map(({ agentId }) => agentId);
 function expectOwner(cfg: OpenClawConfig, agentId: string) {
   expect(resolveAmbientOwnerAgentId(cfg)).toBe(agentId);
-  expect([cfg.agents?.defaults?.systemAgent, cfg.agents?.defaults?.heartbeat]).toEqual([
-    { agentId },
-    { agentId },
-  ]);
+  expect(cfg.agents?.defaults?.systemAgent).toEqual({ agentId });
+  expect(cfg).not.toHaveProperty("agents.defaults.heartbeat");
   expect(migrate(cfg)).toEqual({ next: null, changes: [] });
 }
 
@@ -51,7 +53,10 @@ it.each(["entries", "list"])("restores ownership from markerless %s rosters", (s
   expect(findLegacyConfigIssues(raw)).not.toContainEqual(
     expect.objectContaining({ path: "agents" }),
   );
-  const result = migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+  const result = migrateLegacyConfig(raw, {
+    sourceConfigBeforeMigrations: raw,
+    pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+  });
   expect(result.config).not.toBeNull();
   expectOwner(result.config!, "main");
   expect(heartbeatIds(result.config!)).toEqual(["main"]);
@@ -81,7 +86,7 @@ it("preserves per-agent heartbeat enrollment", () => {
   expect(heartbeatIds(raw)).toEqual(["ops"]);
   const migrated: OpenClawConfig = migrate(raw).next ?? {};
   expect(migrated.agents?.defaults?.systemAgent?.agentId).toBe("main");
-  expect(migrated.agents?.defaults?.heartbeat).toBeUndefined();
+  expect(migrated).not.toHaveProperty("agents.defaults.heartbeat");
   expect(heartbeatIds(migrated)).toEqual(["ops"]);
 });
 

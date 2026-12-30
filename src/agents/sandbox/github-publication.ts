@@ -1,6 +1,19 @@
 import type { SandboxFsBridge } from "./fs-bridge.types.js";
 import type { SandboxContext } from "./types.js";
 
+export function canPrepareGitHubPullRequest(
+  sandbox: SandboxContext | null | undefined,
+): sandbox is SandboxContext {
+  return Boolean(
+    sandbox?.enabled &&
+    sandbox.backend &&
+    sandbox.workspaceAccess !== "ro" &&
+    (sandbox.workspaceSource === "managed-worktree" ||
+      sandbox.backendId === "docker" ||
+      sandbox.backendId === "podman"),
+  );
+}
+
 export function canRefreshGitHubPublicationBase(
   sandbox: SandboxContext | null | undefined,
 ): sandbox is SandboxContext {

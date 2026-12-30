@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { HEARTBEAT_RESPONSE_TOOL_NAME } from "../../auto-reply/heartbeat-tool-response.js";
+import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import {
   collectMessagingMediaUrlsFromRecord,
   collectMessagingMediaUrlsFromToolResult,
@@ -94,18 +94,22 @@ it("records messaging tool side effects", () => {
   ]);
 });
 
-it("accepts heartbeat response tool outcomes", () => {
-  const response = {
-    outcome: "needs_attention",
-    notify: true,
-    summary: "Build is blocked.",
-    notificationText: "Build is blocked on missing credentials.",
-    priority: "high",
+it("marks only message-tool progress sends recorded without an extracted target", () => {
+  const send = (toolName: string, final?: boolean) => {
+    const [sent] = recordTelemetry({
+      toolName,
+      result: textToolResult("Sent.", { messageId: "message-1" }),
+      args: { action: "send", provider: "telegram", to: "chat-1", text: "working", final },
+      messagingDelivered: true,
+    }).messagingToolSentTargets;
+    if (!sent) {
+      throw new Error(`no send recorded for ${toolName}`);
+    }
+    return sent;
   };
-  const telemetry = recordTelemetry({
-    toolName: HEARTBEAT_RESPONSE_TOOL_NAME,
-    result: textToolResult("Accepted.", { status: "accepted", ...response }),
-  });
 
-  expect(telemetry.heartbeatToolResponse).toEqual(response);
+  expect(isProgressSend(send("message", false))).toBe(true);
+  expect(isProgressSend(send("message", true))).toBe(false);
+  expect(isProgressSend(send("message"))).toBe(false);
+  expect(isProgressSend(send("plugin_send", false))).toBe(false);
 });

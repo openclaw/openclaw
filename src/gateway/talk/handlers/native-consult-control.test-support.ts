@@ -1,11 +1,11 @@
 import { describe, expect, it, vi, type Mock } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../../../agents/embedded-agent-runner/run/params.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   createEmbeddedRunHandle,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
 } from "../../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint } from "../../../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import {
@@ -41,6 +41,23 @@ type NativeControlHarness = {
   submitProviderResult: ReturnType<typeof vi.fn>;
 };
 
+export async function createNativeTalkCall(
+  dispatch: NativeControlHarness["dispatch"],
+  browser: boolean,
+  params: Record<string, unknown> = {},
+) {
+  const respond = await dispatch(browser ? "talk.client.create" : "talk.session.create", {
+    sessionKey: "main",
+    mode: "realtime",
+    brain: "agent-consult",
+    transport: browser ? "webrtc" : "gateway-relay",
+    ...(browser ? { capabilities: ["gateway-control-v1"] } : {}),
+    ...params,
+  });
+  expect(respond).toHaveBeenCalledWith(true, expect.any(Object), undefined);
+  return respond.mock.calls[0]![1] as { voiceSessionId?: string; sessionId?: string };
+}
+
 export function registerNativeConsultExactControlTests(harness: NativeControlHarness) {
   const cancel = { text: "cancel", mode: "cancel" };
   const success = async (
@@ -61,7 +78,7 @@ export function registerNativeConsultExactControlTests(harness: NativeControlHar
     it.each(replacements)("keeps %s control within its declared scope", async (replacement) => {
       const answer = "Synthetic consult answer";
       harness.getConfig().session = { scope: "global" };
-      const started = createDeferredCore<RunEmbeddedAgentParams>();
+      const started = createTestCheckpoint<RunEmbeddedAgentParams>();
       const finish = createDeferredCore();
       let aborted = false;
       const abortOwned = vi.fn(() => {
@@ -86,15 +103,7 @@ export function registerNativeConsultExactControlTests(harness: NativeControlHar
         }
       });
       const browser = surface !== "relay";
-      const createMethod = browser ? "talk.client.create" : "talk.session.create";
-      const createParams = {
-        sessionKey: "main",
-        mode: "realtime",
-        brain: "agent-consult",
-        transport: browser ? "webrtc" : "gateway-relay",
-        ...(browser ? { capabilities: ["gateway-control-v1"] } : {}),
-      };
-      const result = await success(createMethod, createParams);
+      const result = await createNativeTalkCall(harness.dispatch, browser);
       const voiceId = result.voiceSessionId ?? result.sessionId!;
       let controlSessionId = result.sessionId;
       const cancelsOriginal =
@@ -104,21 +113,18 @@ export function registerNativeConsultExactControlTests(harness: NativeControlHar
       const consult = harness.getCallback()({ prompt: "Keep working" });
       let foreignOperation: ReturnType<typeof createReplyOperation> | undefined;
       try {
-        const active = await awaitGateBeforeSettlement(
-          started.promise,
-          consult,
-          "consult ended before model dispatch",
-        );
+        const active = await started.waitBefore(consult, "consult ended before model dispatch");
         expect(getRpcSourceIdentity(rpcSourceTesting.get(active.runId)!)).toMatchObject({
           agentId: "voice",
           sessionKey: "global",
           sessionId: active.sessionId,
         });
         if (replacement === "other call" || replacement === "same call") {
-          const call = await success(createMethod, {
-            ...createParams,
-            ...(replacement === "same call" ? { voiceSessionId: result.voiceSessionId } : {}),
-          });
+          const call = await createNativeTalkCall(
+            harness.dispatch,
+            browser,
+            replacement === "same call" ? { voiceSessionId: result.voiceSessionId } : {},
+          );
           expect((call.voiceSessionId ?? call.sessionId) === voiceId).toBe(
             replacement === "same call",
           );

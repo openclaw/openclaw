@@ -1,13 +1,18 @@
+import { createRouter } from "@openclaw/uirouter";
 import { flush } from "solid-js";
 import { expect, onTestFinished, vi } from "vitest";
 import type { WebSearchStatusResult } from "../../../../packages/gateway-protocol/src/schema/web-search.ts";
+import { createDeferred } from "../../../../test/helpers/promise.ts";
+import type { ShellViewHost } from "../../app/app-shell-view-state.ts";
 import type {
   ApplicationContext,
   ApplicationGateway,
   ApplicationGatewaySnapshot,
 } from "../../app/context.ts";
+import { ShellSettingsFeedback } from "../../components/settings-sidebar-shell.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
@@ -20,6 +25,12 @@ import { SearchPage } from "./search-page.tsx";
 
 export const searchPath = ["tools", "web", "search"];
 export const providerPath = (id: string) => ["plugins", "entries", id, "config", "webSearch"];
+export function pendingResult<T>(value: T) {
+  const deferred = createDeferred<T>();
+  const complete = () => deferred.resolve(value);
+  onTestFinished(complete);
+  return { ...deferred, complete };
+}
 export function atPath(path: string[], value: unknown): Record<string, unknown> {
   return path.slice(0, -1).reduceRight((node, key) => ({ [key]: node }), { [path.at(-1)!]: value });
 }
@@ -115,8 +126,10 @@ export async function mountSearch<R>(options: {
   }));
   const context = {
     basePath: "",
+    router: createRouter({ routes: [] }),
     gateway: connection.gateway,
     runtimeConfig: runtime,
+    overlays: { snapshot: { updateRunning: false, updateReconciliationPending: false } },
     settingsAgentSelection: { ...selection, set: setAgent },
     navigate,
     agents: {
@@ -134,7 +147,9 @@ export async function mountSearch<R>(options: {
     const control = [...element.querySelectorAll("button")].find(
       (candidate) =>
         (
-          candidate.querySelector(".settings-row__title")?.textContent ?? candidate.textContent
+          candidate.getAttribute("aria-label") ??
+          candidate.querySelector(".settings-row__title")?.textContent ??
+          candidate.textContent
         )?.trim() === text,
     );
     expect(control, text).toBeDefined();
@@ -142,6 +157,10 @@ export async function mountSearch<R>(options: {
   };
   const input = (label: string) =>
     element.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  const expectStatus = (text: string) =>
+    expect(
+      [...element.querySelectorAll('[role="status"]')].map((node) => node.textContent),
+    ).toContainEqual(expect.stringContaining(text));
   onTestFinished(() => {
     view.unmount();
     options.cleanup?.(runtime);
@@ -168,11 +187,33 @@ export async function mountSearch<R>(options: {
   return {
     element,
     runtime,
+    mountSettingsFeedback: () => {
+      const feedback = mountSolid(() => {
+        const host = {
+          context,
+          shellRevision: projectOwner(context.runtimeConfig, (owner) => owner.state).revision,
+        } as ShellViewHost;
+        return <ShellSettingsFeedback host={host} />;
+      });
+      onTestFinished(feedback.unmount);
+      return feedback;
+    },
     navigate,
     snapshot,
     gateway: connection,
     button,
     input,
+    expectStatus,
+    expectText: (...texts: string[]) => {
+      for (const text of texts) {
+        expect(element.textContent).toContain(text);
+      }
+    },
+    expectNoText: (...texts: string[]) => {
+      for (const text of texts) {
+        expect(element.textContent).not.toContain(text);
+      }
+    },
     setAgent,
     settle,
     click: (label: string) => button(label).click(),
@@ -189,8 +230,6 @@ export async function mountSearch<R>(options: {
       field.dispatchEvent(new Event("change", { bubbles: true }));
     },
     calls: (method: string) => request.mock.calls.filter(([name]) => name === method),
-    statuses: () =>
-      [...element.querySelectorAll('[role="status"]')].map((region) => region.textContent),
     dispose: () => view.unmount(),
     replaceConnection: () => {
       client = createTestGatewayClient(request);

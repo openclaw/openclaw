@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayWsSessionEventAttribution } from "../infra/diagnostic-rpc-types.js";
 import type { SessionMessageSubscriberRegistry } from "./server-chat-state.js";
 
-// Producer reasons are open strings; only these fixed operational buckets reach exporters.
 const sessionChangeReasons = new Set([
   "abort",
   "activity-summary",
@@ -17,6 +16,8 @@ const sessionChangeReasons = new Set([
   "compact",
   "create",
   "cron-continuation",
+  "cron-binding",
+  "cron-bindings-loaded",
   "delete",
   "dispatch",
   "fork",
@@ -73,7 +74,6 @@ function gatewaySessionEventReason(event: string, payload: unknown): string | un
     : "other";
 }
 
-/** Resolve label values and subscription sets once; every recipient reuses the same two facts. */
 export function prepareSessionEventMetrics(
   event: string,
   payload: unknown,

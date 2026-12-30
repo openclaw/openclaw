@@ -4,13 +4,19 @@ import {
   readNativeBrowserState,
   subscribeNativeBrowserState,
   type NativeBrowserMessage,
-  type NativeBrowserState,
   type NativeBrowserTab,
 } from "../../app/native-browser-bridge.ts";
+import { isNativeMacWebChromeHost } from "../../app/native-web-chrome.ts";
+import {
+  subscribeNativeOverlayOcclusion,
+  type NativeOverlayOcclusion,
+} from "../../lib/native-overlay-occlusion.ts";
+import { observeDocumentScroll } from "../../lib/reactive/document-scroll.ts";
+import { observeIntersection, observeResize } from "../../lib/reactive/observers.ts";
+import { observeWindowResize } from "../../lib/reactive/window-resize.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { readBrowserInspectedNode, type BrowserPanelTab } from "./browser-client.ts";
 import type { BrowserPanelInputOwner } from "./browser-panel-input-owner.ts";
-import { createBrowserPanelNativePresentation } from "./browser-panel-native-presentation.ts";
 import type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 import type { BrowserPanelPendingInput } from "./browser-panel-pending-input.ts";
 import type { BrowserPanelStateWriter } from "./browser-panel-state.ts";
@@ -51,20 +57,274 @@ interface BrowserPanelNativeHost extends BrowserPanelStateWriter<
   exitCaptureModes(): void;
 }
 
+let presentationOrder = 0;
+
 const presenters = new Set<{
   includesTab(tab: NativeBrowserTab): boolean;
-  presentation: ReturnType<typeof createBrowserPanelNativePresentation>;
+  presentation: BrowserPanelNative["presentation"];
 }>();
 const popupScopes = new Map<string, string>();
 
-/** Project the native owner's retained tabs into this session's panel. */
 export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
-  const presentation = createBrowserPanelNativePresentation(controller);
+  const scope = generateUUID();
+  let presentedTabId: string | null = null;
+  let lastPresented = 0;
+  let presentationStage: HTMLElement | null = null;
+  let intersecting = true;
+  let occlusion: NativeOverlayOcclusion = "live";
+  let backdrop: { tab: NativeBrowserTab; image?: HTMLImageElement } | null = null;
+  let frame: number | null = null;
+  let lastPresentation: { key: string } | null = null;
+  let connected = false;
+
+  function hostElement(): Element | null {
+    const root = controller.host.renderRoot;
+    return root instanceof ShadowRoot ? root.host : root instanceof Element ? root : null;
+  }
+
+  function schedule(): void {
+    if (!connected || frame !== null) {
+      return;
+    }
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      report();
+    });
+  }
+
+  function hasLiveStage(): boolean {
+    return Boolean(
+      connected &&
+      controller.host.isConnected &&
+      controller.host.browserPanelIsOpen() &&
+      controller.native.activeTab &&
+      controller.mode === "interact" &&
+      intersecting,
+    );
+  }
+
+  function clearBackdrop(): void {
+    backdrop?.image?.remove();
+    backdrop = null;
+  }
+
+  async function captureBackdrop(stage: HTMLElement, tab: NativeBrowserTab): Promise<void> {
+    if (
+      backdrop?.image?.parentElement === stage &&
+      backdrop.tab.id === tab.id &&
+      backdrop.tab.url === tab.url
+    ) {
+      return;
+    }
+    clearBackdrop();
+    const capture: NonNullable<typeof backdrop> = { tab };
+    backdrop = capture;
+    const reply = await postNativeBrowserMessage({ type: "snapshot", tabId: tab.id });
+    if (backdrop !== capture || !reply?.ok || !reply.dataUrl) {
+      return;
+    }
+    const image = await loadBrowserPanelImage(reply.dataUrl).catch(() => null);
+    const activeTab = controller.native.activeTab;
+    if (
+      !image ||
+      backdrop !== capture ||
+      (occlusion !== "backdrop" && occlusion !== "hidden-backdrop") ||
+      stage !== presentationStage ||
+      !hasLiveStage() ||
+      activeTab?.id !== tab.id ||
+      activeTab.url !== tab.url
+    ) {
+      return;
+    }
+    image.className = "bp-native-backdrop";
+    image.alt = "";
+    image.draggable = false;
+    image.hidden = occlusion === "hidden-backdrop";
+    stage.append(image);
+    capture.image = image;
+  }
+
+  function report(): void {
+    if (!connected) {
+      return;
+    }
+    if (!presentationStage || !hasLiveStage()) {
+      presentation.hide();
+      return;
+    }
+    if (occlusion !== "live") {
+      return;
+    }
+    const rect = presentationStage.getBoundingClientRect();
+    const host = hostElement();
+    let hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    while (hit?.shadowRoot && typeof hit.shadowRoot.elementFromPoint === "function") {
+      const inner = hit.shadowRoot.elementFromPoint(
+        rect.x + rect.width / 2,
+        rect.y + rect.height / 2,
+      );
+      if (!inner || inner === hit) {
+        break;
+      }
+      hit = inner;
+    }
+    let ancestor: Node | null = hit;
+    while (ancestor && ancestor !== host) {
+      ancestor = ancestor instanceof ShadowRoot ? ancestor.host : ancestor.parentNode;
+    }
+    if (!ancestor || rect.width <= 0 || rect.height <= 0) {
+      presentation.hide();
+      return;
+    }
+    send(controller.activeTargetId, {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+    });
+  }
+
+  function send(
+    tabId: string | null,
+    rect: { x: number; y: number; width: number; height: number } | null,
+  ): void {
+    const payload = {
+      type: "present" as const,
+      scope,
+      tabId,
+      rect,
+      visible: Boolean(tabId),
+    };
+    const presentation = { key: JSON.stringify(payload) };
+    if (presentation.key === lastPresentation?.key) {
+      return;
+    }
+    lastPresentation = presentation;
+    const sessionKey = controller.host.sessionKey;
+    presentedTabId = tabId;
+    if (tabId) {
+      lastPresented = ++presentationOrder;
+    }
+    void postNativeBrowserMessage(payload).then((reply) => {
+      if (lastPresentation === presentation && reply?.ok && tabId && occlusion === "live") {
+        clearBackdrop();
+      }
+      if (
+        reply &&
+        !reply.ok &&
+        connected &&
+        controller.host.sessionKey === sessionKey &&
+        lastPresentation === presentation
+      ) {
+        controller.reportError(reply.error);
+      }
+    });
+  }
+
+  const presentation = {
+    scope,
+    get presentedTabId() {
+      return presentedTabId;
+    },
+    get lastPresented() {
+      return lastPresented;
+    },
+    mount(): () => void {
+      connected = true;
+      hostElement()?.setAttribute("data-native-browser-scope", scope);
+      const stopOcclusion = subscribeNativeOverlayOcclusion(
+        (value) => {
+          occlusion = value;
+          if (value === "hidden") {
+            clearBackdrop();
+          } else if (backdrop?.image) {
+            backdrop.image.hidden = value === "hidden-backdrop";
+          }
+          if (
+            (value === "backdrop" || value === "hidden-backdrop") &&
+            isNativeMacWebChromeHost() &&
+            presentationStage &&
+            presentedTabId
+          ) {
+            const tab = controller.native.activeTab;
+            if (tab?.id === presentedTabId) {
+              void captureBackdrop(presentationStage, tab);
+            }
+          }
+          if (value !== "live") {
+            send(null, null);
+          }
+          schedule();
+        },
+        () => presentationStage?.getBoundingClientRect() ?? null,
+      );
+      presentation.update();
+      return () => {
+        presentation.hide();
+        hostElement()?.removeAttribute("data-native-browser-scope");
+        connected = false;
+        if (frame !== null) {
+          cancelAnimationFrame(frame);
+          frame = null;
+        }
+        stopOcclusion();
+        lastPresentation = null;
+        void postNativeBrowserMessage({ type: "release-scope", scope });
+      };
+    },
+    update(): void {
+      if (!connected) {
+        return;
+      }
+      if (!hasLiveStage()) {
+        presentation.hide();
+      }
+      const tab = controller.native.activeTab;
+      if (backdrop && (backdrop.tab.id !== tab?.id || backdrop.tab.url !== tab.url)) {
+        clearBackdrop();
+      }
+      schedule();
+    },
+    mountStage(element: HTMLElement): () => void {
+      presentationStage = element;
+      intersecting = true;
+      const stopSize =
+        typeof ResizeObserver === "function" ? observeResize([element], schedule) : undefined;
+      const stopIntersection =
+        typeof IntersectionObserver === "function"
+          ? observeIntersection([element], ([entry]) => {
+              intersecting = entry?.isIntersecting ?? intersecting;
+              schedule();
+            })
+          : undefined;
+      const stopScroll = observeDocumentScroll(document, schedule);
+      const stopResize = observeWindowResize(window, schedule);
+      presentation.update();
+      return () => {
+        presentation.hide();
+        presentationStage = null;
+        stopSize?.();
+        stopIntersection?.();
+        stopScroll();
+        stopResize();
+      };
+    },
+    renew(): void {
+      lastPresentation = null;
+      schedule();
+    },
+    hide(): void {
+      clearBackdrop();
+      if (connected) {
+        send(null, null);
+      }
+    },
+  };
+
   const presenterEntry = { includesTab, presentation };
   let allNativeTabs: NativeBrowserTab[] = [];
   let pendingActivation: string | null = null;
   let pendingCommand: NativeBrowserMessage | null = null;
-  /** New-tab request whose address field should be cleared and focused once it is selected. */
   let pendingAddressFocus: string | null = null;
   let captureGeneration = 0;
   let inspectionGeneration = 0;
@@ -80,10 +340,10 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
     return allNativeTabs.filter((tab) => includesTab(tab));
   }
 
-  function acceptState(state: NativeBrowserState, activatePopups: boolean): void {
+  function acceptTabs(tabs: NativeBrowserTab[], activatePopups: boolean): void {
     const previous = new Set(nativeTabs().map((tab) => tab.id));
     const activeBefore = native.activeTab;
-    allNativeTabs = state.tabs;
+    allNativeTabs = tabs;
     controller.setState("tabs", native.mergeRemoteTabs(controller.tabs));
     const view = controller.view;
     if (
@@ -94,7 +354,7 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       controller.setState("view", null);
     }
     for (const id of popupScopes.keys()) {
-      if (!state.tabs.some((tab) => tab.id === id)) {
+      if (!tabs.some((tab) => tab.id === id)) {
         popupScopes.delete(id);
       }
     }
@@ -130,12 +390,9 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       controller.setState("activeTargetId", null);
       controller.setState("view", null);
       controller.exitCaptureModes();
-      // A pending open selects its own tab when its state lands; an automatic
-      // fallback would cancel that activation and strand the newer request.
       if (next && !pendingActivation) {
         void controller.selectTab(next.id);
       } else if (!next) {
-        // The closed tab's address must not linger in the empty panel.
         controller.syncUrlDraft("");
       }
     } else if (!controller.activeTargetId && !pendingActivation && firstNative) {
@@ -179,9 +436,9 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       presenters.add(presenterEntry);
       const initial = readNativeBrowserState();
       if (initial) {
-        acceptState(initial, false);
+        acceptTabs(initial.tabs, false);
       }
-      const stopState = subscribeNativeBrowserState((state) => acceptState(state, true));
+      const stopState = subscribeNativeBrowserState((state) => acceptTabs(state.tabs, true));
       const stopPresentation = presentation.mount();
       return () => {
         stopState();
@@ -215,13 +472,14 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       }
       if (reply && !reply.ok) {
         controller.reportError(reply.error);
+      } else if (reply?.ok && request.type === "close") {
+        acceptTabs(
+          allNativeTabs.filter((tab) => tab.id !== request.tabId),
+          false,
+        );
       }
       return reply?.ok === true;
     },
-    /**
-     * A selection supersedes any in-flight open. Selecting a different tab also
-     * drops a pending address focus; selecting the awaited tab keeps it.
-     */
     cancelPendingActivation(selectedTabId?: string): void {
       pendingActivation = null;
       pendingCommand = null;
@@ -229,11 +487,6 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
         pendingAddressFocus = null;
       }
     },
-    /**
-     * Resolves with the tab this request still owns once it is selected, or null
-     * when the request was superseded, failed, or its activation already landed
-     * through a state push (the push path finishes any pending address focus).
-     */
     async open(url: string, newTab: boolean, focusAfterOpen = false): Promise<string | null> {
       controller.setState("errorText", null);
       controller.setState("pendingNewTab", false);

@@ -7,6 +7,7 @@ import {
   hasCanonicalCronDeliveryMode,
 } from "../store/delivery-codec.js";
 import type {
+  CronCompletionStatus,
   CronJob,
   CronDeliveryTrace,
   CronFailureNotificationDetail,
@@ -15,20 +16,14 @@ import type {
   CronRunStatus,
   CronTriggerEvalOutcome,
 } from "../types.js";
+import { retireRenewalAlert } from "./failure-alert-state.js";
 import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
-  HEARTBEAT_SKIP_DISABLED,
   resolveNextRunAtMsOrDisable,
 } from "./jobs-scheduling.js";
-import type {
-  CronJobPolicyContext,
-  CronServiceState,
-  CronSystemEventEnqueueResult,
-  DeferredCronNotifications,
-} from "./state.js";
+import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
-/** Default max retries for cron jobs on transient errors (#24355). */
 const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 
 type TransientCronRetryDecision = {
@@ -36,30 +31,30 @@ type TransientCronRetryDecision = {
   consecutiveErrors: number;
   retryCategory?: CronRetryOn;
   backoffMs?: number;
-  reason: "transient retry" | "max retries exhausted" | "permanent error" | "aborted";
+  reason:
+    | "transient retry"
+    | "max retries exhausted"
+    | "permanent error"
+    | "aborted"
+    | "possible side effects";
 };
 
-type DisabledHeartbeatOneShotRetryDecision = {
-  retryable: boolean;
-  consecutiveSkipped: number;
-  backoffMs?: number;
-  reason: "disabled heartbeat retry" | "max retries exhausted";
-};
-
-type QueuedSystemEventHandle = {
-  accepted: boolean;
-  remove?: () => boolean | void;
-  adopted?: Promise<boolean>;
-};
-
-/** Persists non-busy trigger evaluation state without touching payload-run history. */
 export function applyTriggerEvaluationState(
   job: CronJob,
   triggerEval: CronTriggerEvalOutcome,
   evaluatedAtMs: number,
+  outcome: "quiet" | "run",
 ): void {
-  if (triggerEval.busy) {
-    return;
+  // A failed check also reports fired=false. Only a quiet check or a firing
+  // proves the condition recovered, independently of an unresolved agent run.
+  if (outcome === "quiet" || triggerEval.fired) {
+    const incident = job.state.failureAlertIncident;
+    delete incident?.renewalOutcomes?.trigger;
+    // The underlying agent can still be blocked. A late trigger rejection
+    // must not post a reminder after the condition has recovered.
+    if (incident?.renewalAlert?.scope === "trigger") {
+      retireRenewalAlert(job);
+    }
   }
   job.state.lastTriggerEvalAtMs = evaluatedAtMs;
   job.state.triggerEvalCount = (job.state.triggerEvalCount ?? 0) + 1;
@@ -71,29 +66,30 @@ export function applyTriggerEvaluationState(
   }
 }
 
-/** Persists fired/error trigger metadata and disarms successful once triggers. */
 export function applyTriggerRunResult(
   job: CronJob,
-  result: { status: CronRunStatus; endedAt: number; triggerEval?: CronTriggerEvalOutcome },
-  opts?: { scheduleOwnership?: "current" | "stale"; triggerOwnership?: "current" | "stale" },
+  result: {
+    completionStatus: CronCompletionStatus;
+    endedAt: number;
+    triggerEval?: CronTriggerEvalOutcome;
+  },
+  opts: { ownsOnceDisarm: boolean; triggerOwnership: "current" | "stale" },
 ): void {
-  if (!result.triggerEval || opts?.triggerOwnership === "stale") {
+  if (!result.triggerEval || opts.triggerOwnership === "stale") {
     return;
   }
-  // Failed payloads keep the old state so the next evaluation re-detects the event.
-  const persistedEval =
-    result.status === "ok"
-      ? result.triggerEval
-      : { ...result.triggerEval, stateChanged: false, state: undefined };
-  applyTriggerEvaluationState(job, persistedEval, result.endedAt);
-  if (
-    opts?.scheduleOwnership !== "stale" &&
-    result.triggerEval.fired &&
-    job.trigger?.once === true &&
-    result.status === "ok"
-  ) {
+  const once = job.trigger?.once === true;
+  const succeeded = result.completionStatus === "succeeded";
+  const persistedEval = succeeded
+    ? result.triggerEval
+    : { ...result.triggerEval, stateChanged: false, state: undefined };
+  applyTriggerEvaluationState(job, persistedEval, result.endedAt, "run");
+  if (opts.ownsOnceDisarm && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
+    }
+    if (job.enabled) {
+      job.state.oneShotEnded = true;
     }
     job.enabled = false;
     job.state.nextRunAtMs = undefined;
@@ -125,17 +121,14 @@ export function resolveCronNextRunWithLowerBound(params: {
   });
 }
 
-/**
- * True when a scheduled quick re-run targets a provider outage, so the failure alert and
- * owner repair wait for it. Provider transport failures (DNS, refused connections, request
- * timeouts) classify as `timeout`. Failures the job owns are not held: its scripts, command
- * payloads, and cron's own execution watchdog usually need the owner repair promptly.
- */
 export function holdsFailureNotificationForRetry(
   job: CronJob,
   result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
   category: CronRetryOn | undefined,
 ): boolean {
+  if (result.failureNotificationDetail?.kind === "human-owner-unavailable") {
+    return result.failureNotificationDetail.catalogUnavailable;
+  }
   if (category === undefined || result.failureNotificationDetail?.kind === "script-failure") {
     return false;
   }
@@ -150,6 +143,7 @@ export function resolveTransientCronRetryDecision(params: {
   errorClassification?: CronRunErrorClassification;
   lastErrorReason?: CronJob["state"]["lastErrorReason"];
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   consecutiveErrors: number | undefined;
 }): TransientCronRetryDecision {
   if (params.errorClassification?.kind === "aborted") {
@@ -159,22 +153,36 @@ export function resolveTransientCronRetryDecision(params: {
       reason: "aborted",
     };
   }
-  if (params.errorClassification?.kind === "permanent") {
+  if (
+    params.errorClassification?.kind === "permanent" ||
+    params.errorClassification?.kind === "missing-creator-channel"
+  ) {
     return {
       retryable: false,
       consecutiveErrors: params.consecutiveErrors ?? 0,
       reason: "permanent error",
     };
   }
-  const retryHint = resolveCronExecutionRetryHint({
-    error: params.error,
-    retryOn: undefined,
-    classifiedReason:
-      params.errorClassification?.kind === "reason"
-        ? params.errorClassification.reason
-        : params.lastErrorReason,
-    executionStarted: params.executionStarted,
-  });
+  if (params.hadPotentialSideEffects) {
+    return {
+      retryable: false,
+      consecutiveErrors: params.consecutiveErrors ?? 0,
+      reason: "possible side effects",
+    };
+  }
+  const retryHint =
+    params.errorClassification?.kind === "session-conflict" ||
+    params.errorClassification?.kind === "transient-preflight"
+      ? { retryable: params.executionStarted !== true, category: undefined }
+      : resolveCronExecutionRetryHint({
+          error: params.error,
+          retryOn: undefined,
+          classifiedReason:
+            params.errorClassification?.kind === "reason"
+              ? params.errorClassification.reason
+              : params.lastErrorReason,
+          executionStarted: params.executionStarted,
+        });
   const consecutiveErrors = params.consecutiveErrors ?? 0;
   if (!retryHint.retryable) {
     return {
@@ -202,75 +210,6 @@ export function resolveTransientCronRetryDecision(params: {
     ),
     reason: "transient retry",
   };
-}
-
-export function resolveDisabledHeartbeatOneShotRetryDecision(params: {
-  consecutiveSkipped: number | undefined;
-}): DisabledHeartbeatOneShotRetryDecision {
-  const consecutiveSkipped = params.consecutiveSkipped ?? 0;
-  if (consecutiveSkipped > DEFAULT_MAX_TRANSIENT_RETRIES) {
-    return {
-      retryable: false,
-      consecutiveSkipped,
-      reason: "max retries exhausted",
-    };
-  }
-  return {
-    retryable: true,
-    consecutiveSkipped,
-    backoffMs: errorBackoffMs(
-      consecutiveSkipped,
-      DEFAULT_ERROR_BACKOFF_SCHEDULE_MS.slice(0, DEFAULT_MAX_TRANSIENT_RETRIES),
-    ),
-    reason: "disabled heartbeat retry",
-  };
-}
-
-export function normalizeQueuedSystemEventHandle(
-  result: CronSystemEventEnqueueResult,
-): QueuedSystemEventHandle {
-  if (typeof result === "boolean") {
-    return { accepted: result };
-  }
-  if (result) {
-    return {
-      accepted: result.accepted !== false,
-      ...(result.remove ? { remove: result.remove } : {}),
-      ...(result.adopted ? { adopted: result.adopted } : {}),
-    };
-  }
-  return { accepted: true };
-}
-
-export function removeQueuedSystemEventHandle(
-  state: CronServiceState,
-  job: CronJob,
-  queued: QueuedSystemEventHandle,
-) {
-  if (!queued.accepted || !queued.remove) {
-    return;
-  }
-  try {
-    queued.remove();
-  } catch (err) {
-    state.deps.log.warn(
-      { jobId: job.id, jobName: job.name, err },
-      "cron: failed to remove undelivered main-session system event",
-    );
-  }
-}
-
-export function shouldRetryDisabledHeartbeatOneShot(
-  job: CronJob,
-  result: { status: CronRunStatus; error?: string },
-): boolean {
-  return (
-    job.schedule.kind === "at" &&
-    job.sessionTarget === "main" &&
-    job.wakeMode === "now" &&
-    result.status === "skipped" &&
-    result.error === HEARTBEAT_SKIP_DISABLED
-  );
 }
 
 export function resolveDeliveryState(params: {
@@ -326,11 +265,7 @@ export function resolveDeliveryState(params: {
         failureNotification: noFailureNotification,
       };
     }
-    return {
-      status: "unknown",
-      error: params.error,
-      failureNotification: noFailureNotification,
-    };
+    return { status: "unknown", failureNotification: noFailureNotification };
   }
   if (params.delivered === false) {
     return {

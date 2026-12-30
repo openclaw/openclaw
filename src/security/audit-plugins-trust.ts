@@ -1,7 +1,6 @@
 import path from "node:path";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
-import type { SandboxToolPolicy } from "../agents/sandbox/types.js";
 import { resolveChannelAccount } from "../channels/account-resolution.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../channels/plugins/read-only.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
@@ -11,9 +10,13 @@ import type { OpenClawConfig } from "../config/config.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
 import type { InstallRecordBase } from "../config/zod-schema.installs.js";
 import { readHookInstalls } from "../hooks/installs.js";
-import { readInstalledPackageVersion } from "../infra/package-update-utils.js";
+import {
+  isPinnedRegistrySpec,
+  readInstalledPackageVersion,
+} from "../infra/package-update-utils.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   createPluginRegistryIdNormalizer,
   loadPluginRegistrySnapshot,
@@ -21,11 +24,7 @@ import {
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { listInstalledPluginDirs } from "./installed-plugin-dirs.js";
 
-function readChannelCommandSetting(
-  cfg: OpenClawConfig,
-  channelId: string,
-  key: "native" | "nativeSkills",
-): unknown {
+function readChannelCommandSetting(cfg: OpenClawConfig, channelId: string): unknown {
   const channelCfg = cfg.channels?.[channelId as keyof NonNullable<OpenClawConfig["channels"]>];
   if (!channelCfg || typeof channelCfg !== "object" || Array.isArray(channelCfg)) {
     return undefined;
@@ -34,7 +33,7 @@ function readChannelCommandSetting(
   if (!commands || typeof commands !== "object" || Array.isArray(commands)) {
     return undefined;
   }
-  return (commands as Record<string, unknown>)[key];
+  return (commands as Record<string, unknown>).nativeSkills;
 }
 
 async function isChannelPluginConfigured(
@@ -133,53 +132,6 @@ function resolveEnabledExtensionPluginIds(params: {
   return enabled;
 }
 
-function collectAllowEntries(config?: { allow?: string[]; alsoAllow?: string[] }): string[] {
-  const out: string[] = [];
-  if (Array.isArray(config?.allow)) {
-    out.push(...config.allow);
-  }
-  if (Array.isArray(config?.alsoAllow)) {
-    out.push(...config.alsoAllow);
-  }
-  return out
-    .map((entry) => normalizeOptionalLowercaseString(entry))
-    .filter((entry): entry is string => Boolean(entry));
-}
-
-function hasExplicitPluginAllow(params: {
-  allowEntries: string[];
-  enabledPluginIds: Set<string>;
-}): boolean {
-  return params.allowEntries.some(
-    (entry) => entry === "group:plugins" || params.enabledPluginIds.has(entry),
-  );
-}
-
-function hasProviderPluginAllow(params: {
-  byProvider?: Record<string, { allow?: string[]; alsoAllow?: string[]; deny?: string[] }>;
-  enabledPluginIds: Set<string>;
-}): boolean {
-  return Object.values(params.byProvider ?? {}).some((policy) =>
-    hasExplicitPluginAllow({
-      allowEntries: collectAllowEntries(policy),
-      enabledPluginIds: params.enabledPluginIds,
-    }),
-  );
-}
-
-function isPinnedRegistrySpec(spec: string): boolean {
-  const value = spec.trim();
-  if (!value) {
-    return false;
-  }
-  const at = value.lastIndexOf("@");
-  if (at <= 0 || at >= value.length - 1) {
-    return false;
-  }
-  const version = value.slice(at + 1).trim();
-  return /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version);
-}
-
 async function collectNpmInstallFindings(
   installs: Array<[string, Omit<InstallRecordBase, "source">]>,
   stateDir: string,
@@ -197,8 +149,6 @@ async function collectNpmInstallFindings(
     if (!recordedVersion) {
       continue;
     }
-    // Installed package.json is the local truth; registry metadata drift means
-    // update/reinstall should refresh the recorded supply-chain evidence.
     const installPath = record.installPath ?? path.join(stateDir, directory, id);
     const installedVersion = await readInstalledPackageVersion(installPath);
     if (!installedVersion || installedVersion === recordedVersion) {
@@ -242,12 +192,13 @@ async function collectNpmInstallFindings(
       ? "Plugin index records drift from installed package versions"
       : "Hook install records drift from installed package versions",
     detail: `Detected ${plugins ? "plugin" : "hook"} install metadata drift`,
-    remediation: `Run \`openclaw ${owner} update --all\` (or reinstall affected ${owner}) to refresh install metadata.`,
+    remediation: plugins
+      ? `${formatOfflinePluginUpdateHint(["--all"], { purpose: "to refresh install metadata" })} Or reinstall the affected plugins.`
+      : `Run \`openclaw ${owner} update --all\` (or reinstall affected ${owner}) to refresh install metadata.`,
   });
   return findings;
 }
 
-/** Collect supply-chain and reachable-tool findings for installed plugins and hook packs. */
 export async function collectPluginsTrustFindings(params: {
   cfg: OpenClawConfig;
   stateDir: string;
@@ -259,16 +210,14 @@ export async function collectPluginsTrustFindings(params: {
   if (pluginDirs.length > 0) {
     const allow = params.cfg.plugins?.allow;
     const allowConfigured = Array.isArray(allow) && allow.length > 0;
+    const pluginIndex = loadPluginRegistrySnapshot({
+      config: params.cfg,
+      stateDir: params.stateDir,
+    });
+    const normalizePluginId = createPluginRegistryIdNormalizer(pluginIndex);
 
     if (allowConfigured) {
       const installedPluginIds = new Set(pluginDirs.map((dir) => path.basename(dir).toLowerCase()));
-      const pluginIndex = loadPluginRegistrySnapshot({
-        config: params.cfg,
-        stateDir: params.stateDir,
-      });
-      // Allowlist entries may use aliases/canonical ids. Normalize against the
-      // current registry before treating an entry as phantom.
-      const normalizePluginId = createPluginRegistryIdNormalizer(pluginIndex);
       const indexedPluginIds = new Set(
         pluginIndex.plugins.map((plugin) => plugin.pluginId.toLowerCase()),
       );
@@ -315,7 +264,7 @@ export async function collectPluginsTrustFindings(params: {
             }
             return resolveNativeSkillsEnabled({
               providerId: plugin.id,
-              providerSetting: readChannelCommandSetting(params.cfg, plugin.id, "nativeSkills") as
+              providerSetting: readChannelCommandSetting(params.cfg, plugin.id) as
                 | "auto"
                 | boolean
                 | undefined,
@@ -336,7 +285,8 @@ export async function collectPluginsTrustFindings(params: {
           (skillCommandsLikelyExposed
             ? "\nNative skill commands are enabled on at least one configured chat surface; treat unpinned/unallowlisted extensions as high risk."
             : ""),
-        remediation: "Set plugins.allow to an explicit list of plugin ids you trust.",
+        remediation:
+          "Set plugins.allow to an explicit list of plugin ids you trust. A non-empty plugins.allow also restricts bundled plugins; run 'openclaw plugins list --enabled --verbose' first and include the bundled plugin ids you want to keep enabled.",
       });
     }
 
@@ -346,19 +296,31 @@ export async function collectPluginsTrustFindings(params: {
     });
     if (enabledExtensionPluginIds.length > 0) {
       const [
+        { resolveConfiguredToolPolicies },
         { resolveSandboxConfigForAgent },
-        { resolveSandboxToolPolicyForAgent },
         { isToolAllowedByPolicies },
-        { resolveToolProfilePolicy },
-        { pickSandboxToolPolicy },
+        { buildPluginToolGroups, expandPolicyWithPluginGroups },
       ] = await Promise.all([
+        import("../agents/agent-tools.policy.js"),
         import("../agents/sandbox/config.js"),
-        import("../agents/sandbox/tool-policy.js"),
         import("../agents/tool-policy-match.js"),
         import("../agents/tool-policy.js"),
-        import("../agents/sandbox-tool-policy.js"),
       ]);
-      const enabledPluginSet = new Set(enabledExtensionPluginIds);
+      const declaredTools = new Map(
+        pluginIndex.plugins.map((plugin) => [
+          normalizePluginId(plugin.pluginId).toLowerCase(),
+          plugin.contributions?.contracts.tools,
+        ]),
+      );
+      const pluginGroups = buildPluginToolGroups({
+        tools: enabledExtensionPluginIds.flatMap((id) => {
+          const pluginId = normalizePluginId(id).toLowerCase();
+          return (declaredTools.get(pluginId) ?? [`__openclaw_plugin_probe_${pluginId}__`]).map(
+            (name) => ({ name, pluginId }),
+          );
+        }),
+        toolMeta: (tool) => ({ pluginId: tool.pluginId }),
+      });
       const contexts: Array<{
         label: string;
         agentId?: string;
@@ -377,41 +339,14 @@ export async function collectPluginsTrustFindings(params: {
 
       const permissiveContexts: string[] = [];
       for (const context of contexts) {
-        const profile = context.tools?.profile ?? params.cfg.tools?.profile;
-        const profilePolicy = resolveToolProfilePolicy(profile);
-        const restrictiveProfile = Boolean(profilePolicy);
         const sandboxMode = resolveSandboxConfigForAgent(params.cfg, context.agentId).mode;
-        // Probe with a synthetic plugin tool id: broad allow policies will allow
-        // it, while restrictive profiles or explicit allowlists should not.
-        const policies: Array<SandboxToolPolicy | undefined> = [
-          profilePolicy,
-          pickSandboxToolPolicy(params.cfg.tools ?? undefined),
-          pickSandboxToolPolicy(context.tools),
-        ];
-        if (sandboxMode === "all") {
-          policies.push(resolveSandboxToolPolicyForAgent(params.cfg, context.agentId));
-        }
-        const broadPolicy = isToolAllowedByPolicies("__openclaw_plugin_probe__", policies);
-        const explicitPluginAllow =
-          !restrictiveProfile &&
-          (hasExplicitPluginAllow({
-            allowEntries: collectAllowEntries(params.cfg.tools),
-            enabledPluginIds: enabledPluginSet,
-          }) ||
-            hasProviderPluginAllow({
-              byProvider: params.cfg.tools?.byProvider,
-              enabledPluginIds: enabledPluginSet,
-            }) ||
-            hasExplicitPluginAllow({
-              allowEntries: collectAllowEntries(context.tools),
-              enabledPluginIds: enabledPluginSet,
-            }) ||
-            hasProviderPluginAllow({
-              byProvider: context.tools?.byProvider,
-              enabledPluginIds: enabledPluginSet,
-            }));
-
-        if (broadPolicy || explicitPluginAllow) {
+        const policies = resolveConfiguredToolPolicies({
+          cfg: params.cfg,
+          agentTools: context.tools,
+          sandboxMode,
+          agentId: context.agentId,
+        }).map((policy) => expandPolicyWithPluginGroups(policy, pluginGroups));
+        if (pluginGroups.all.some((tool) => isToolAllowedByPolicies(tool, policies))) {
           permissiveContexts.push(context.label);
         }
       }

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { readFileRangeAsync } from "../config/sessions/file-range.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   isExternalUserText,
   type SessionUpstreamActivity,
@@ -8,13 +9,12 @@ import {
 } from "./session-catalog.js";
 
 const MAX_UPSTREAM_SCAN_BYTES = 1024 * 1024;
+const log = createSubsystemLogger("plugins/session-catalog");
 
-/** Read one bounded append window; each catalog owns its row and timestamp semantics. */
 export async function readSessionCatalogJsonlActivity(params: {
   probe: SessionUpstreamProbe;
   filePath: string;
   offset: number;
-  /** False stops before an unclassifiable row; undefined skips a non-user row. */
   classifyLine: (
     line: string,
     lineNumber: number,
@@ -25,9 +25,14 @@ export async function readSessionCatalogJsonlActivity(params: {
   try {
     handle = await fs.open(filePath, "r");
   } catch (error) {
-    return hasErrnoCode(error, "ENOENT")
-      ? { kind: "missing", sessionKey: probe.sessionKey }
-      : undefined;
+    if (hasErrnoCode(error, "ENOENT")) {
+      return { kind: "missing", sessionKey: probe.sessionKey };
+    }
+    log.warn(
+      `failed to read session catalog transcript ${filePath}: ${String(error)}. ` +
+        "Check that the transcript path exists and the Gateway can read it; the probe will retry automatically.",
+    );
+    return undefined;
   }
   try {
     const stat = await handle.stat();

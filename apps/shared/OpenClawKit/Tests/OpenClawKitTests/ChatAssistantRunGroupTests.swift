@@ -1,9 +1,29 @@
 import Foundation
+import OpenClawProtocol
 import Testing
 @testable import OpenClawChatUI
 
 @Suite("Assistant run presentation")
 struct ChatAssistantRunGroupTests {
+    @Test
+    func `queued followup leaves the current response in its existing frame`() throws {
+        let user = Self.message("user", at: 1)
+        let narration = Self.message("assistant", at: 2, phase: "commentary")
+        let tool = Self.tool("read", at: 3)
+        let initial = ChatAssistantRunGroup.build(
+            ChatTranscriptRow.build(from: [user, narration]), tools: [tool],
+            liveRunID: "run", hasLiveContent: true, searchActive: false)
+        let activeFrame = try #require(initial.first { $0.includesLive })
+        let followup = Self.message("user", at: 4, run: "followup")
+        let withFollowup = ChatAssistantRunGroup.build(
+            ChatTranscriptRow.build(from: [user, narration, followup]), tools: [tool],
+            liveRunID: "run", hasLiveContent: true, searchActive: false)
+        let continuingFrame = try #require(withFollowup.first { $0.includesLive })
+        #expect(continuingFrame.id == activeFrame.id)
+        #expect(continuingFrame.parts.map(\.id) == activeFrame.parts.map(\.id))
+        #expect(withFollowup.last?.parts.first?.boundaryID == followup.id)
+    }
+
     @Test
     func `one frame survives narration tools and completed work`() throws {
         let user = Self.message("user", at: 1)
@@ -42,9 +62,71 @@ struct ChatAssistantRunGroupTests {
         let frames = groups.filter { $0.runID != nil }
         #expect(frames.count == 2)
         #expect(frames[0].id != frames[1].id)
-        #expect(frames[1].parts.count == 1)
-        #expect(groups.contains { $0.runID == nil && $0.parts.first?.boundaryID == boundary.id })
+        #expect(frames[1].parts.count == (role == "assistant" ? 2 : 1))
+        #expect(groups.filter { $0.parts.first?.boundaryID == boundary.id }.count == 1)
         #expect(frames[1].includesLive)
+    }
+
+    @Test(arguments: [true, false])
+    func `a line inside a turn never joins the next turn`(startsTurn: Bool) {
+        let line = ChatDelegatedActivity(
+            id: UUID(), runID: "run", timestamp: 2, kind: .resumed(yieldedAt: nil, resumedAt: nil), elapsed: nil)
+        func group(_ row: ChatTranscriptRow, run: String?, _ index: Int) -> ChatAssistantRunGroup {
+            ChatAssistantRunGroup(id: .run(run ?? "line", UUID(), index), runID: run, parts: [.row(row)])
+        }
+        let cells = ChatAssistantListCell.cells([
+            group(.message(Self.message("assistant", at: 1)), run: "run", 0),
+            group(.delegatedActivity(line), run: nil, 1),
+            group(.message(Self.message("assistant", at: 3, boundary: startsTurn)), run: "next", 2),
+        ][...])
+        #expect(cells.map(\.joinsAbove) == [false, true, !startsTurn])
+        #expect(cells.map(\.joinsBelow) == [true, !startsTurn, false])
+    }
+
+    @Test
+    func `resumed work shows one frame below the line that says what woke it`() throws {
+        let wire = Data(#"""
+        [
+          {"role":"user","timestamp":1,"content":[{"type":"text","text":"Measure the page"}],
+           "__openclaw":{"id":"ask","runId":"first"}},
+          {"role":"assistant","timestamp":2,"content":[{"type":"text","text":"Waiting for the run"}],
+           "__openclaw":{"id":"wait","runId":"first"}},
+          {"role":"assistant","timestamp":3000,"content":[{"type":"text","text":"The run is back"}],
+           "__openclaw":{"id":"back","runId":"second","turnBoundary":true,"continuation":{"source":"exec"}}},
+          {"role":"assistant","timestamp":3001,"content":[{"type":"toolCall","id":"read","name":"read","arguments":{}}],
+           "__openclaw":{"id":"call","runId":"second"}},
+          {"role":"assistant","timestamp":3002,"content":[{"type":"text","text":"Reading its findings"}],
+           "__openclaw":{"id":"next","runId":"second"}}
+        ]
+        """#.utf8)
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: wire)
+        let rows = ChatDelegatedActivity.inserting(in: ChatTranscriptRow.build(from: messages)) { _ in true }
+        try #require(rows.count == 6)
+        let settled = ChatAssistantRunGroup.build(
+            rows, liveRunID: nil, hasLiveContent: false, searchActive: false)
+        #expect(settled.map(\.runID) == [nil, "first", nil, "second"])
+        #expect(settled.last?.parts.count == 3)
+        guard case .row(.delegatedActivity)? = settled[2].parts.first else {
+            Issue.record("The wake line must stay above the resumed frame")
+            return
+        }
+        let cells = ChatAssistantListCell.cells(settled[...])
+        #expect(cells.map(\.joinsAbove) == [false, false, true, true, true, true])
+        #expect(cells.map(\.joinsBelow) == [false, true, true, true, true, false])
+        let trimmed = ChatAssistantListCell.cells(settled[2...])
+        #expect(trimmed.map(\.joinsAbove) == [false, false, true, true])
+        let live = ChatAssistantRunGroup.build(
+            rows, liveRunID: "second", hasLiveContent: true, searchActive: false)
+        #expect(live.map(\.id) == settled.map(\.id))
+        #expect(live.last?.includesLive == true)
+        let known = try #require(settled.first { $0.runID == "first" })
+        let resumed = try #require(settled.last)
+        #expect(known.parts.allSatisfy { known.desktopActionGroup(for: $0)?.id == known.id })
+        #expect(resumed.parts.allSatisfy { resumed.desktopActionGroup(for: $0) == nil })
+        let earlier = ChatAssistantRunGroup.build(
+            Array(rows.dropFirst()), liveRunID: "first", hasLiveContent: true, searchActive: false)
+        #expect(earlier.map(\.runID) == ["first", nil, "second", nil])
+        #expect(earlier.last?.id == .live)
     }
 
     @Test
@@ -69,7 +151,7 @@ struct ChatAssistantRunGroupTests {
     }
 
     @Test(arguments: [true, false], ["run", "other"])
-    func `overlapping output retains its own input boundary without guessing unknown ownership`(
+    func `overlapping output retains its own input boundary without guessing an unknown one`(
         secondInputHasRun: Bool,
         liveRunID: String) throws
     {
@@ -98,17 +180,13 @@ struct ChatAssistantRunGroupTests {
                 (group.parts.isEmpty && liveRunID == "run")
             let expectedBoundary: UUID? = belongsToFirst ? firstInput.id :
                 (secondInputHasRun ? secondInput.id : nil)
-            if let expectedBoundary {
-                guard case let .run(runID, boundary, _) = group.id else {
-                    Issue.record("Correlated output must retain its actual input boundary")
-                    continue
-                }
-                #expect(boundary == expectedBoundary)
-                #expect(runID == (belongsToFirst ? "run" : "other"))
-            } else {
-                #expect(group.runID == nil)
-                if case .run = group.id { Issue.record("Metadata-free input must not acquire inferred ownership") }
+            if group.id == .live { continue }
+            guard case let .run(runID, boundary, _) = group.id else {
+                Issue.record("Output with a run ID must stay with its run")
+                continue
             }
+            #expect(boundary == expectedBoundary)
+            #expect(runID == (belongsToFirst ? "run" : "other"))
         }
         let liveGroup = groups.first { $0.includesLive }
         let live = try #require(liveGroup)
@@ -143,6 +221,42 @@ struct ChatAssistantRunGroupTests {
             liveRunID: "run", hasLiveContent: true, searchActive: false)
         #expect(persisted.last?.id == live.last?.id)
         #expect(persisted.last?.parts.map(\.id) == ["row:\(narration.id)", "row:\(call.id)", "tool:next"])
+    }
+
+    @Test @MainActor
+    func `Imported tool calls keep their live run`() async throws {
+        let wire = Data(#"""
+        [
+          {"role":"assistant","timestamp":3,"__openclaw":{"id":"shelf-page","importedFrom":"claude-cli","cliSessionId":"library","externalId":"shelf-page"},
+           "content":[{"type":"toolcall","id":"toolu_shelf_a","name":"mcp__openclaw__read","arguments":{"path":"north.txt"}}]},
+          {"role":"user","timestamp":4,"__openclaw":{"id":"shelf-receipt","importedFrom":"claude-cli","cliSessionId":"library","externalId":"shelf-receipt"},
+           "content":[{"type":"tool_result","tool_use_id":"toolu_shelf_a","is_error":false,"content":"north shelf"}]},
+          {"role":"assistant","timestamp":5,"__openclaw":{"id":"shelf-next","importedFrom":"claude-cli","cliSessionId":"library","externalId":"shelf-next"},
+           "content":[{"type":"thinking","thinking":"Checking"},{"type":"toolcall","id":"toolu_shelf_b","name":"mcp__openclaw__read","arguments":{"path":"west.txt"}}]}
+        ]
+        """#.utf8)
+        let decoded = try await OpenClawChatViewModel.decodeMessages(JSONDecoder().decode(
+            [AnyCodable].self,
+            from: wire))
+        #expect(decoded.count == 3)
+        #expect(decoded.allSatisfy { $0.sourceMetadata?.importedFrom == "claude-cli" })
+        #expect(decoded[1].isToolResult)
+        #expect(decoded.allSatisfy { $0.workRunID == nil })
+        var completed = Self.tool("toolu_shelf_a", at: 2)
+        completed.isComplete = true
+        let live = [completed, Self.tool("toolu_shelf_b", at: 4)]
+        let parts = ChatAssistantRunGroup.orderedParts(decoded.map(ChatTranscriptRow.message), tools: live)
+        #expect(parts.count == decoded.count, "A reload must not add a second copy of either tool")
+        let recorded = parts.compactMap { part -> OpenClawChatMessage? in
+            if case let .row(.message(message)) = part { return message }
+            return nil
+        }
+        #expect(recorded.allSatisfy { $0.workRunID == "run" }, "Both calls and their result belong to the live run")
+
+        var other = completed
+        other.runID = "other"
+        let ambiguous = ChatAssistantRunGroup.orderedParts([.message(decoded[0])], tools: [completed, other])
+        #expect(ambiguous.count == 3, "A call ID shared by two runs is not evidence for either")
     }
 
     @Test
@@ -198,6 +312,32 @@ struct ChatAssistantRunGroupTests {
         #expect(results.count == (merges ? 1 : 0))
         if merges { #expect(results.first?.text == "Read complete") }
         if scope != "adjacent-unknown" { #expect(rows[2].id == narration.id) }
+    }
+
+    /// Victor: the working line jumped above a finished command and back below the next one. An imported
+    /// CLI row loses its run once its live call ends and formed a group after the line's frame.
+    @Test
+    func `the working line stays the last item of its turn through every phase`() {
+        let user = Self.message("user", at: 1)
+        let narration = Self.message("assistant", at: 2, phase: "commentary")
+        let running = Self.tool("read", at: 3)
+        let imported = Self.message("assistant", at: 4, run: nil)
+        let followup = Self.message("user", at: 5, run: "followup")
+        let phases: [(rows: [OpenClawChatMessage], tools: [OpenClawChatPendingToolCall])] = [
+            ([user], []),
+            ([user, narration], [running]),
+            ([user, narration, imported], []),
+            ([user, narration, imported, followup], []),
+        ]
+        for phase in phases {
+            let groups = ChatAssistantRunGroup.build(
+                ChatTranscriptRow.build(from: phase.rows), tools: phase.tools,
+                liveRunID: "run", hasLiveContent: true, searchActive: false)
+            let cells = ChatAssistantListCell.cells(groups[...]).map(\.id)
+            let turnEnd = phase.rows.last?.id == followup.id ? cells.count - 2 : cells.count - 1
+            #expect(cells.firstIndex(of: .live) == turnEnd, "rows: \(phase.rows.count), tools: \(phase.tools.count)")
+            #expect(groups.first { $0.includesLive }?.runID == "run")
+        }
     }
 
     private static func message(

@@ -1,19 +1,15 @@
 import type { GatewayEvent } from "./types.js";
 
-// Async event hub with bounded replay for SDK event streams.
 type Listener<T> = (event: T) => void;
 
-/** Replay settings for EventHub streams. */
 type EventHubOptions = {
   replayLimit?: number;
 };
 
-/** Per-stream options for including replayed events. */
 type EventStreamOptions = {
   replay?: boolean;
 };
 
-/** Small publish/subscribe hub used by SDK transports and normalized events. */
 export class EventHub<T> {
   private readonly replayLimit: number;
   private readonly replayEvents: T[] = [];
@@ -68,6 +64,7 @@ export class EventHub<T> {
         let queue: (T | undefined)[] = options.replay ? this.snapshot(filter) : [];
         let queueHead = 0;
         let stopped = false;
+        let returned = false;
         let streamError: unknown;
         let hasStreamError = false;
         type PendingRead = {
@@ -76,7 +73,13 @@ export class EventHub<T> {
           wake: () => void;
         };
         const pendingReads: PendingRead[] = [];
-        const finishPendingReads = () => {
+        const cleanup = () => {
+          if (stopped) {
+            return;
+          }
+          stopped = true;
+          queue.length = 0;
+          this.listeners.delete(listener);
           for (const pending of pendingReads.splice(0)) {
             this.waiters.delete(pending.wake);
             if (hasStreamError) {
@@ -88,27 +91,19 @@ export class EventHub<T> {
             }
           }
         };
-        const cleanup = () => {
-          if (stopped) {
-            return;
-          }
-          stopped = true;
-          // Iterator retirement discards its backlog; hub close alone still permits draining.
-          queue.length = 0;
-          this.listeners.delete(listener);
-          finishPendingReads();
-        };
         const listener = (event: T) => {
           let matches: boolean;
           try {
             matches = !filter || filter(event);
           } catch (error) {
+            if (returned) {
+              return;
+            }
             streamError = error;
             hasStreamError = true;
             cleanup();
             return;
           }
-          // A filter can synchronously return this iterator before publication resumes.
           if (!matches || stopped) {
             return;
           }
@@ -125,10 +120,11 @@ export class EventHub<T> {
 
         return {
           next: async (): Promise<IteratorResult<T>> => {
+            if (returned) {
+              return { done: true, value: undefined };
+            }
             if (!stopped && queueHead < queue.length) {
               const value = queue[queueHead] as T;
-              // Release consumed payloads immediately; lagging consumers compact only
-              // after a substantial prefix reaches half the buffer, amortizing dequeue.
               queue[queueHead++] = undefined;
               if (queueHead >= 1024 && queueHead * 2 >= queue.length) {
                 queue = queue.slice(queueHead);
@@ -157,6 +153,9 @@ export class EventHub<T> {
             return { done: true, value: undefined };
           },
           return: async (): Promise<IteratorResult<T>> => {
+            returned = true;
+            streamError = undefined;
+            hasStreamError = false;
             cleanup();
             return { done: true, value: undefined };
           },

@@ -4,42 +4,40 @@ import { setImmediate as nextFrame } from "node:timers/promises";
 import { createEffect, createMemo, flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
   type ControlUiSessionPullRequest,
   type ControlUiSessionPullRequests,
 } from "../../../../src/gateway/control-ui-contract.js";
-import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ApplicationContext } from "../../app/context.ts";
-import { projectsForGateway } from "../../lib/projects.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-import {
-  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-  sessionPullRequestsForGateway,
-} from "../../lib/session-pull-requests.ts";
-import { createSessionCapability, type SessionCapability } from "../../lib/sessions/index.ts";
-import { createApplicationGateway } from "../../test-helpers/application-context.ts";
+import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
+import type { SessionCapability } from "../../lib/sessions/index.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import {
+  createGatewayBrowserClientFixture,
+  createSessionContext,
+} from "./chat-application-context.test-support.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import {
   account,
   confirmation,
   generation,
+  interrupted,
   options as publicationOptions,
   requestId,
   shared,
 } from "./chat-github-publication.test-support.ts";
 import { resetChatHistoryProjection } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
-import {
-  createGatewayBrowserClientFixture,
-  createInitializationContext,
-  createRenderTestChatPane,
-  createTestChatPane,
-} from "./chat-pane.test-support.ts";
-import { handlePageGatewayEvent } from "./chat-state-events.ts";
+import { createRenderTestChatPane, createTestChatPane } from "./chat-pane.test-support.ts";
+import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
+
+const repository = { owner: "openclaw", repo: "openclaw" };
+const branch = { ...repository, branch: "feature/demo" };
 
 function pullRequest(
   number: number,
@@ -47,9 +45,7 @@ function pullRequest(
 ): ControlUiSessionPullRequest {
   return {
     number,
-    owner: "openclaw",
-    repo: "openclaw",
-    branch: "feature/demo",
+    ...branch,
     title: `Pull request ${number}`,
     url: `https://github.com/openclaw/openclaw/pull/${number}`,
     state,
@@ -115,7 +111,7 @@ function createPublicationPane(
     return response;
   });
   const client = createGatewayBrowserClientFixture({ request });
-  const initial = createInitializationContext();
+  const context = createSessionContext(client);
   const hello = gatewayHelloForMethods(
     [
       "sessions.github.publish",
@@ -134,27 +130,14 @@ function createPublicationPane(
       },
     };
   }
-  const events = createApplicationGateway({
-    ...initial.gateway.snapshot,
-    client,
-    phase: "connected",
+  context.agentSelection.set(agentId);
+  context.publishGatewaySnapshot({
+    ...context.gateway.snapshot,
     hello,
     assistantAgentId: agentId,
     sessionKey,
     selfUser: { id: "publication-person", identity: { type: "profile", id: "publication-person" } },
   });
-  const gateway = { ...initial.gateway, ...events.gateway, connection: initial.gateway.connection };
-  const selection = {
-    ...initial.agentSelection,
-    state: { selectedId: agentId, scopeId: agentId },
-    subscribe: () => () => {},
-  };
-  const context: ApplicationContext = {
-    ...initial,
-    gateway,
-    agentSelection: selection,
-    sessions: createSessionCapability(gateway, selection),
-  };
   const pane = createRenderTestChatPane();
   Object.defineProperties(pane, {
     isConnected: { configurable: true, value: true },
@@ -163,7 +146,6 @@ function createPublicationPane(
   const state = pane.initialize(context);
   onTestFinished(() => {
     pane.presented = false;
-    context.sessions.dispose();
   });
   state.client = client;
   state.connected = true;
@@ -171,12 +153,7 @@ function createPublicationPane(
   state.assistantAgentId = agentId;
   state.sessionsResultAgentId = agentId;
   state.sessionsResult = {
-    ts: 1,
-    path: "",
-    count: 1,
-    defaults: { modelProvider: null, model: null, contextTokens: null },
-    // Scoped lists may carry the owner only at the result/route level.
-    sessions: [
+    ...sessionsResult([
       {
         key: sessionKey,
         sessionId: "publication",
@@ -188,7 +165,8 @@ function createPublicationPane(
         kind: scope ? "global" : "direct",
         updatedAt: 1,
       },
-    ],
+    ]),
+    path: "",
   };
   const settled = async () => {
     await vi.waitFor(() => {
@@ -196,9 +174,6 @@ function createPublicationPane(
       expect(pane.chatProps?.githubPublication?.activity).toBeNull();
     });
     return pane.chatProps!.githubPublication!;
-  };
-  const emitGatewayEvent = (event: string, payload: unknown) => {
-    events.publishEvent({ type: "event", event, payload });
   };
   const publications = () =>
     request.mock.calls.filter(([method]) => method === "sessions.github.publish");
@@ -211,7 +186,6 @@ function createPublicationPane(
     responses,
     publications,
     settled,
-    emitGatewayEvent,
   };
 }
 
@@ -287,12 +261,11 @@ it.each(["unavailable", "rate-limited"] as const)(
   async (status) => {
     const { pane, push, epoch, setPullRequestSummary } = createPullRequestPane();
     const key = "agent:main:current";
-    const repository = { owner: "openclaw", repo: "openclaw" };
     pane.refreshSessionPullRequests();
     await Promise.resolve();
     push({
       repository,
-      branch: { ...repository, branch: "feature/demo" },
+      branch,
       pullRequests: [pullRequest(111532, "open")],
     });
     const failure = { pullRequests: [], rateLimited: status === "rate-limited", status };
@@ -302,53 +275,9 @@ it.each(["unavailable", "rate-limited"] as const)(
 
     const replacement = { owner: "other", repo: "checkout" };
     push({ ...failure, repository: replacement });
-    expect(pane.githubRepo).toEqual(replacement);
     expect(pane.sessionPullRequests).toEqual([]);
     expect(pane.sessionPullRequestsBranch).toBeUndefined();
     expect(setPullRequestSummary).toHaveBeenLastCalledWith(key, undefined, epoch);
-  },
-);
-
-it.each(["ready", "rate-limited"] as const)(
-  "renders repository context only from a settled catalog (%s)",
-  async (status) => {
-    const { pane, request, context, state, emitGatewayEvent } = createPublicationPane();
-    pane.refreshSessionPullRequests();
-    await Promise.resolve();
-    emitSnapshot(emitGatewayEvent, state.sessionKey, {
-      repository: { owner: "openclaw", repo: "openclaw" },
-      pullRequests: [],
-      rateLimited: status === "rate-limited",
-      status,
-    });
-    pane.refreshSessionPullRequests();
-    const catalog = projectsForGateway(context.gateway);
-    if (status === "ready") {
-      const pending = createDeferred<{ projects: [] }>();
-      request.mockReturnValueOnce(pending.promise);
-      const read = catalog.refresh();
-      pane.render();
-      expect(pane.chatProps?.githubRepo).toBeNull();
-      pending.reject(new Error("Project catalog unavailable"));
-      await read;
-      pane.render();
-      expect(pane.chatProps?.githubRepo).toBeNull();
-      request.mockResolvedValueOnce({
-        projects: [{ id: "clawsweeper", displayName: "ClawSweeper", source: "cloned" }],
-      });
-    }
-    await catalog.refresh();
-    pane.render();
-    expect(pane.chatProps?.githubRepo).toEqual({ owner: "openclaw", repo: "openclaw" });
-    expect(pane.chatProps?.pullRequestsStatus).toBe(status);
-    if (status === "ready") {
-      expect(pane.chatProps?.githubRepositories).toEqual([{ aliases: ["ClawSweeper"] }]);
-    }
-    state.sessionKey = "agent:main:another-checkout";
-    pane.refreshSessionPullRequests();
-    pane.render();
-    expect(pane.chatProps?.githubRepo).toBeNull();
-    expect(pane.chatProps?.pullRequestsStatus).toBe("ready");
   },
 );
 
@@ -367,8 +296,8 @@ it.each(["global", "per-sender"] as const)(
     responses.set("sessions.github.confirm", { ...result, status: "published" });
     (await settled()).onSelect?.("personal");
     pane.render();
-    pane.chatProps!.githubPublication!.onPublish?.();
-    (await settled()).onConfirm?.();
+    void pane.chatProps!.githubPublication!.onPublish?.();
+    void (await settled()).onConfirm?.();
     await settled();
     expect(request.mock.calls.filter(([method]) => method.startsWith("sessions.github."))).toEqual(
       ["options", "publish", "status", "confirm"].map((method) => [
@@ -379,13 +308,203 @@ it.each(["global", "per-sender"] as const)(
   },
 );
 
+it("renders an arriving personal confirmation without an unrelated pane redraw", async () => {
+  const { pane, responses } = createPublicationPane();
+  const response = Promise.withResolvers<unknown>();
+  responses.set("sessions.github.options", response.promise);
+  mountSolid(() => {
+    createEffect(
+      () => pane.render(),
+      () => {},
+    );
+    return null;
+  });
+  flush();
+  expect(pane.chatProps?.githubPublication?.activity).toBe("read");
+
+  response.resolve({ ...publicationOptions, pendingPersonal: interrupted });
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublication?.result).toEqual(interrupted.result);
+    expect(pane.chatProps?.githubPublication?.onConfirm).toBeTypeOf("function");
+  });
+});
+
+it("presents each child publication in its originating chat and confirms the selected task", async () => {
+  const { pane, request } = createPublicationPane();
+  const children = Array.from({ length: 4 }, (_, index) => ({
+    key: `agent:main:dashboard:publication-${index}`,
+    sessionId: `publication-${index}`,
+    kind: "direct" as const,
+    createdSurface: "github-publication" as const,
+    parentSessionKey: "agent:main:publication",
+  }));
+  const pending = children.map((_, index) => ({
+    ...interrupted,
+    result: { ...interrupted.result, requestId: `request-${index}` },
+    confirmation: { ...confirmation, branch: `feature/change-${index}` },
+  }));
+  request.mockImplementation(async (method, params) => {
+    // SAFETY: publication RPCs below all carry the same session target contract.
+    const target = params as { sessionKey: string; requestId?: string };
+    const index = children.findIndex((row) => row.key === target.sessionKey);
+    if (method === "sessions.github.options") {
+      return { ...publicationOptions, pendingPersonal: pending[index] ?? null };
+    }
+    if (method === "sessions.github.confirm") {
+      return {
+        ...pending[index]!.result,
+        status: "published",
+        url: "https://github.com/team/demo/pull/1",
+      };
+    }
+    return { subscribed: true };
+  });
+  Reflect.set(pane.swarm, "hydrator", {
+    rows: children,
+    hydrated: true,
+    childrenRead: true,
+    dispose: () => {},
+  });
+  mountSolid(() => {
+    createEffect(
+      () => pane.render(),
+      () => {},
+    );
+    return null;
+  });
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublicationTasks).toHaveLength(4);
+    expect(
+      pane.chatProps?.githubPublicationTasks?.map((view) => view.confirmation?.branch),
+    ).toEqual(["feature/change-0", "feature/change-1", "feature/change-2", "feature/change-3"]);
+  });
+  await pane.chatProps!.githubPublicationTasks![2]!.onConfirm?.();
+  expect(request).toHaveBeenCalledWith("sessions.github.confirm", {
+    sessionKey: children[2]!.key,
+    agentId: "main",
+    requestId: "request-2",
+    account,
+    generation,
+    requestDigest: confirmation.requestDigest,
+  });
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublicationTasks).toHaveLength(3);
+  });
+  Reflect.set(pane.swarm, "hydrator", null);
+});
+
+it("drops published child tasks and names the unfinished ones by branch", async () => {
+  const { pane, request, state } = createPublicationPane();
+  let newRequest: typeof interrupted | null = null;
+  const children = ["published", "failed"].map((status) => ({
+    key: `agent:main:dashboard:${status}`,
+    sessionId: status,
+    kind: "direct" as const,
+    createdSurface: "github-publication" as const,
+    parentSessionKey: "agent:main:publication",
+    worktree: { id: status, branch: `feature/${status}`, repoRoot: "/synthetic/repository" },
+  }));
+  request.mockImplementation(async (method, params) => {
+    if (method !== "sessions.github.options") {
+      return { subscribed: true };
+    }
+    // SAFETY: the options RPC always carries its session target.
+    const { sessionKey } = params as { sessionKey: string };
+    const child = children.find((row) => row.key === sessionKey);
+    return {
+      ...publicationOptions,
+      pendingPersonal: child?.sessionId === "published" ? newRequest : null,
+      latestShared: child
+        ? {
+            result: { requestId: child.sessionId, publisher: shared, status: child.sessionId },
+            confirmation: null,
+          }
+        : null,
+    };
+  });
+  Reflect.set(pane.swarm, "hydrator", {
+    rows: children,
+    hydrated: true,
+    childrenRead: true,
+    dispose: () => {},
+  });
+  mountSolid(() => {
+    createEffect(
+      () => pane.render(),
+      () => {},
+    );
+    return null;
+  });
+  await vi.waitFor(() => {
+    flush();
+    expect(
+      pane.chatProps?.githubPublicationTasks?.map((view) => [view.result?.status, view.branch]),
+    ).toEqual([["failed", "feature/failed"]]);
+  });
+
+  // A later run reuses the task. No session event announces its personal request.
+  state.chatRunId = "run-publish-again";
+  pane.render();
+  newRequest = interrupted;
+  state.chatRunId = null;
+  pane.render();
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublicationTasks?.[0]?.onConfirm).toBeTypeOf("function");
+  });
+  Reflect.set(pane.swarm, "hydrator", null);
+});
+
+it("retires hidden publication feedback while retaining the admitted write and its result", async () => {
+  const { pane, request, responses, publications, settled } = createPublicationPane();
+  const response = Promise.withResolvers<unknown>();
+  responses.set("sessions.github.publish", response.promise);
+  const ready = await settled();
+  let retired = false;
+  void ready.readiness.retired.then(() => {
+    retired = true;
+  });
+  const completion = ready.onPublish?.();
+  let completed = false;
+  void Promise.resolve(completion).then(() => {
+    completed = true;
+  });
+  expect(publications()).toHaveLength(1);
+
+  pane.presented = false;
+  await Promise.resolve();
+  expect(retired).toBe(true);
+  expect(completed).toBe(false);
+
+  const result = {
+    requestId,
+    publisher: shared,
+    status: "published",
+    url: "https://github.com/openclaw/openclaw/pull/111532",
+    repository: "openclaw/openclaw",
+    branch: "feature/publication",
+    headCommit: "a".repeat(40),
+  };
+  response.resolve(result);
+  await completion;
+  pane.presented = true;
+  expect((await settled()).result).toEqual(result);
+  expect(publications()).toHaveLength(1);
+  expect(
+    request.mock.calls.filter(([method]) => method === "sessions.github.options"),
+  ).toHaveLength(1);
+});
+
 it.each(["shared", "personal"] as const)(
   "retains an unknown %s publication across a retained-pane navigation",
   async (source) => {
     const { pane, state, request, options, settled, publications } = createPublicationPane();
     (await settled()).onSelect?.(source);
     pane.render();
-    pane.chatProps!.githubPublication!.onPublish?.();
+    void pane.chatProps!.githubPublication!.onPublish?.();
     let unknown = await settled();
     expect(unknown.locked).toBe(true);
     const first = publications()[0];
@@ -398,7 +517,7 @@ it.each(["shared", "personal"] as const)(
     });
     if (source === "shared") {
       options.shared = null;
-      unknown.onRefresh();
+      void unknown.onRefresh();
       unknown = await settled();
       expect(unknown.onPublish).toBeTypeOf("function");
     }
@@ -407,8 +526,8 @@ it.each(["shared", "personal"] as const)(
     pane.render();
     expect(pane.chatProps?.githubPublication).toBeUndefined();
     const hiddenRequests = request.mock.calls.length;
-    unknown.onPublish?.();
-    unknown.onRefresh();
+    void unknown.onPublish?.();
+    void unknown.onRefresh();
     expect(request).toHaveBeenCalledTimes(hiddenRequests);
     pane.presented = true;
     const returned = await settled();
@@ -417,25 +536,26 @@ it.each(["shared", "personal"] as const)(
     const knownRoster = state.sessionsResult!;
     state.sessionsResult = { ...knownRoster, count: 0, sessions: [] };
     const beforeMissingRow = request.mock.calls.length;
-    returned.onPublish?.();
-    returned.onRefresh();
+    void returned.onPublish?.();
+    void returned.onRefresh();
     expect(request).toHaveBeenCalledTimes(beforeMissingRow);
     pane.render();
     expect(pane.chatProps?.githubPublication).toBeUndefined();
     state.sessionsResult = knownRoster;
     const restored = await settled();
     expect([restored.locked, restored.selection]).toEqual([true, unknown.selection]);
-    restored.onPublish?.();
+    void restored.onPublish?.();
     await settled();
     expect(publications()).toEqual([first, first]);
   },
 );
 
-it.each(["truncated history", "merged", "empty rate-limited"])(
+it.each(["truncated history", "merged", "empty rate-limited", "withdrawn rate-limited"])(
   "publishes pushed PR summaries: %s",
   async (mode) => {
     const refresh = mode === "truncated history";
-    const rateLimited = mode === "empty rate-limited";
+    const discardPrevious = mode === "withdrawn rate-limited";
+    const rateLimited = mode === "empty rate-limited" || discardPrevious;
     const pullRequests = refresh
       ? [
           pullRequest(999, "draft"),
@@ -444,9 +564,11 @@ it.each(["truncated history", "merged", "empty rate-limited"])(
       : rateLimited
         ? []
         : [pullRequest(111532, "merged")];
-    const summary = refresh
-      ? { numbers: [...Array.from({ length: 19 }, (_, i) => i + 1), 999], state: "draft" }
-      : { numbers: [111532], state: "merged" };
+    const summary = discardPrevious
+      ? undefined
+      : refresh
+        ? { numbers: [...Array.from({ length: 19 }, (_, i) => i + 1), 999], state: "draft" }
+        : { numbers: [111532], state: "merged" };
     const { pane, request, push, epoch, setPullRequestSummary } = createPullRequestPane();
     pane.refreshSessionPullRequests({ refresh });
     await Promise.resolve();
@@ -462,9 +584,10 @@ it.each(["truncated history", "merged", "empty rate-limited"])(
       pullRequests,
       rateLimited,
       status: rateLimited ? "rate-limited" : "ready",
+      discardPrevious: discardPrevious ? true : undefined,
     });
     await Promise.resolve();
-    if (rateLimited) {
+    if (rateLimited && !discardPrevious) {
       expect(setPullRequestSummary).not.toHaveBeenCalled();
     } else {
       expect(setPullRequestSummary).toHaveBeenCalledWith("agent:main:current", summary, epoch);
@@ -481,16 +604,13 @@ it.each(["session switch", "disconnect", "branch switch"] as const)(
     await Promise.resolve();
     push({
       branch: {
-        owner: "openclaw",
-        repo: "openclaw",
-        branch: "feature/demo",
+        ...branch,
         createUrl: "https://github.com/openclaw/openclaw/pull/new/feature/demo",
       },
       pullRequests: [pullRequest(111532, "open")],
     });
     await Promise.resolve();
     expect(pane.sessionPullRequests).toHaveLength(1);
-    expect(pane.githubRepo).toEqual({ owner: "openclaw", repo: "openclaw" });
     if (change === "disconnect") {
       pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "reconnecting" });
     } else {
@@ -508,7 +628,6 @@ it.each(["session switch", "disconnect", "branch switch"] as const)(
     }
     expect(pane.sessionPullRequests).toEqual([]);
     expect(pane.sessionPullRequestsBranch).toBeUndefined();
-    expect(pane.githubRepo).toBeNull();
     if (change === "branch switch") {
       expect(setPullRequestSummary).toHaveBeenLastCalledWith(
         "agent:main:current",
@@ -573,7 +692,7 @@ it.each([
     return;
   }
   expect(guest.onPublish).toBeTypeOf("function");
-  guest.onPublish?.();
+  void guest.onPublish?.();
   await settled();
   expect(request).toHaveBeenLastCalledWith("sessions.github.publish", {
     sessionKey: state.sessionKey,
@@ -586,7 +705,7 @@ it.each([
     ["sessions.github.publish", "sessions.github.options"],
     ["operator.sessions.read"],
   );
-  previous.onPublish?.();
+  void previous.onPublish?.();
   expect(publications()).toHaveLength(1);
   expect((await settled()).onPublish).toBeUndefined();
 });
@@ -610,8 +729,7 @@ it.each(["incarnation", "sharing", "archive-projection"] as const)(
     }
     state.sessionsResult = { ...state.sessionsResult!, sessions: [row] };
     context.sessions.reconcile(row);
-    // Invoke the captured action before rendering its replacement.
-    idle.onPublish?.();
+    void idle.onPublish?.();
     expect(publications()).toHaveLength(0);
     pane.render();
   },
@@ -717,7 +835,6 @@ it.each([
     if (index === 0 && mode === "loseWatchBeforeSync") {
       pane.presented = false;
     }
-    // Preserve separate WebSocket deliveries within the debounce window.
     await nextFrame();
     if (mode === "spaced") {
       await vi.advanceTimersByTimeAsync(5_000);

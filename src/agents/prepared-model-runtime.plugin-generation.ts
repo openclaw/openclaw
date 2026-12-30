@@ -11,7 +11,6 @@ import type {
   PreparedMediaCapabilityProviderSource,
 } from "./prepared-model-runtime.types.js";
 
-/** Retains the original source and checks its captured authority only for new admission. */
 export function acquirePreparedMediaCapabilityProviders(
   source: PreparedMediaCapabilityProviderSource,
   providers: PreparedMediaCapabilityProviderAcquisition["providers"],
@@ -29,7 +28,6 @@ export function acquirePreparedMediaCapabilityProviders(
     }
   };
   assertOpen();
-  // Execute through the composed view so nested lookups retain adopted donor registrations.
   const invocations = source.resources.createInvocationScope(registry);
   const claim = source.resources.retain();
   const wrapProvider = <T>(provider: T) => invocations.wrap(provider);
@@ -49,14 +47,15 @@ export function acquirePreparedMediaCapabilityProviders(
   };
 }
 
-// Lineage is cache identity only. Derived generations still require the exact open
-// parent lease at admission; they never become configured publication authority.
 const derivedGenerationBases = new WeakMap<
   PreparedModelRuntimePluginGeneration,
   PreparedModelRuntimePluginGeneration
 >();
+const configuredGenerationBases = new WeakMap<
+  PreparedModelRuntimePluginGeneration,
+  PreparedModelRuntimePluginGeneration
+>();
 
-/** Borrowing may narrow a prepared selection, but cannot acquire a different plugin owner. */
 export function preparedPluginGenerationSupportsSelections(
   generation: PreparedModelRuntimePluginGeneration,
   input: PreparedModelRuntimeInput,
@@ -72,9 +71,6 @@ export function preparedPluginGenerationSupportsSelections(
     selections: input.runtimePluginSelections,
     metadataSnapshot: generation.pluginMetadataSnapshot,
   });
-  // Failed and disabled loads are recorded generation outcomes, not missing owners.
-  // Borrowing preserves those outcomes; downstream model resolution owns availability.
-  // Shared capabilities retain their admitted outcome, including context-engine fallback.
   return (
     registry !== undefined &&
     selection.pluginIds.every(
@@ -95,6 +91,32 @@ export function preparedPluginGenerationReusesBase(
     generation === base ||
     (generation !== undefined && derivedGenerationBases.get(generation) === base)
   );
+}
+
+export function markPreparedPluginGenerationConfigured(
+  generation: PreparedModelRuntimePluginGeneration,
+): void {
+  configuredGenerationBases.set(generation, generation);
+}
+
+export function bindPreparedPluginGenerationConfiguredBase(
+  generation: PreparedModelRuntimePluginGeneration,
+  base: PreparedModelRuntimePluginGeneration,
+): void {
+  const configuredBase = configuredGenerationBases.get(base);
+  if (
+    configuredBase &&
+    preparedPluginGenerationReusesBase(generation, base) &&
+    !configuredGenerationBases.has(generation)
+  ) {
+    configuredGenerationBases.set(generation, configuredBase);
+  }
+}
+
+export function getPreparedPluginGenerationConfiguredBase(
+  generation: PreparedModelRuntimePluginGeneration,
+): PreparedModelRuntimePluginGeneration | undefined {
+  return configuredGenerationBases.get(generation);
 }
 
 export function createPreparedPluginGeneration(params: {

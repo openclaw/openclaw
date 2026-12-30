@@ -11,7 +11,6 @@ import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import { parsePluginCacheJson, readPluginCacheFile } from "./plugin-cache-files.js";
 
-/** Project a selected manifest's summary, never its package-wide consent union. */
 export function projectPluginOverviewCapabilities(
   declared: Pick<PluginDeclaredSurface, "providers" | "channels" | "contracts">,
   uiCapabilities?: unknown,
@@ -33,12 +32,18 @@ export function projectPluginOverviewCapabilities(
   };
 }
 
-/** Read presentation artifacts through the lifecycle-owned, bounded plugin root cache. */
 export function readInstalledPluginOverview(
   manifest:
     | Pick<
         PluginManifestRecord,
-        "rootDir" | "origin" | "providers" | "channels" | "contracts" | "uiCapabilities"
+        | "rootDir"
+        | "origin"
+        | "providers"
+        | "channels"
+        | "contracts"
+        | "uiCapabilities"
+        | "controlUi"
+        | "recommendedPrompts"
       >
     | undefined,
 ): PluginsInspectResult["overview"] {
@@ -62,10 +67,14 @@ export function readInstalledPluginOverview(
   const documentationUrl = normalizeOptionalString(pkg.homepage);
   const publisherName = normalizeOptionalString(asRecord(pkg.author).name);
   return {
+    hasNativeUi: Boolean(manifest.controlUi),
     capabilities: projectPluginOverviewCapabilities(
       buildPluginCapabilitySummary({ manifest, origin: manifest.origin }).declared,
       manifest.uiCapabilities,
     ),
+    ...(manifest.recommendedPrompts !== undefined
+      ? { recommendedPrompts: manifest.recommendedPrompts }
+      : {}),
     ...(readme.ok ? { readme: readme.contents.toString("utf8") } : {}),
     ...(repositoryUrl ? { repositoryUrl } : {}),
     ...(documentationUrl ? { documentationUrl } : {}),

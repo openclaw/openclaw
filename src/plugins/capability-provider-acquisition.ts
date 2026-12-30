@@ -1,4 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { acquireBundledCapabilityRuntimeRegistry } from "./bundled-capability-runtime.js";
@@ -24,7 +25,6 @@ import {
 } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
 
-/** Retains owned registrations while external hosts keep their own custody. */
 export async function acquirePluginCapabilityProviders<
   K extends Parameters<typeof preparePluginCapabilityProviderResolution>[0]["key"],
 >(
@@ -46,18 +46,12 @@ export async function acquirePluginCapabilityProviders<
     }
   };
   const dispose = () => {
-    // Close executable views before releasing the physical claims awaiting their consumers.
     for (const invocations of retained.values()) {
       invocations?.forEach((invocation) => invocation.release());
     }
     return Promise.allSettled(releases.map(async (releaseClaim) => await releaseClaim())).then(
       (results) => {
-        const errors = results.flatMap((result) =>
-          result.status === "rejected" ? [result.reason] : [],
-        );
-        if (errors.length > 0) {
-          throw new AggregateError(errors, "Capability registration cleanup failed");
-        }
+        throwSettledAggregate(results, "Capability registration cleanup failed");
       },
     );
   };
@@ -103,7 +97,6 @@ export async function acquirePluginCapabilityProviders<
     (releaseCompletion ??= Promise.resolve().then(async () => {
       work.beginClose();
       try {
-        // Getters and provider callbacks may admit work beyond their direct return value.
         await work.runWhenIdle(dispose);
       } finally {
         await work.drain();
@@ -219,7 +212,6 @@ export async function finishCapabilityOperation<T>(
   return outcome.value;
 }
 
-/** Keeps callback-shaped operations on the same acquisition and actual-work owner. */
 export async function withAcquiredPluginCapabilityProviders<
   K extends Parameters<typeof preparePluginCapabilityProviderResolution>[0]["key"],
   T,

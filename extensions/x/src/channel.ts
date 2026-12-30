@@ -25,9 +25,14 @@ import { normalizeXReplyTarget } from "./target.js";
 
 const send = async (params: Parameters<typeof sendXDelivery>[0]) =>
   (await import("./send.js")).sendXDelivery(params);
+const sendRouted = async (params: Parameters<typeof sendXDelivery>[0]) =>
+  send({ ...params, routedReply: params.routedReply ?? {} });
 const senderGuidance =
   "X turns come from verified users and guests. Every turn starts with a host-generated sender line. Verified users may request work sessions; guests receive repository answers only.";
-const message = defineChannelMessageAdapter({ id: "x", send: { text: send, media: send } });
+const message = defineChannelMessageAdapter({
+  id: "x",
+  send: { text: sendRouted, media: sendRouted },
+});
 
 export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
   id: "x",
@@ -148,7 +153,6 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
       if (action !== "send") {
         throw new Error(`X does not support ${action}.`);
       }
-      // Message-tool posts are explicit sends; they only refuse declared failures.
       const reply = readXReplyOutcome(readStringParam(params, "message") ?? "");
       if (reply.outcome === "failure") {
         throw new Error("X does not post failure replies; report the failure in this session.");
@@ -172,15 +176,30 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
   message,
   outbound: {
     deliveryMode: "direct",
-    sendText: send,
-    sendMedia: send,
-    // The native sender chunks the complete payload once, preserving its reply chain and signature.
+    normalizePayload: ({ payload }) =>
+      payload.isError || payload.isStatusNotice
+        ? {
+            ...payload,
+            channelData: {
+              ...payload.channelData,
+              x: payload.channelData?.x ?? { preserveReplyMetadata: true },
+            },
+          }
+        : payload,
+    sendPayloadGroupsMedia: true,
+    deliveryCapabilities: { durableFinal: { payload: true } },
+    sendText: sendRouted,
+    sendMedia: sendRouted,
     sendPayload: async (ctx) => {
-      const result = await send({
+      const result = await sendRouted({
         ...ctx,
         text: ctx.payload.text ?? "",
         mediaUrl: ctx.payload.mediaUrl,
         mediaUrls: ctx.payload.mediaUrls,
+        routedReply: {
+          isError: ctx.payload.isError,
+          isStatusNotice: ctx.payload.isStatusNotice,
+        },
       });
       await ctx.onDeliveryResult?.(result);
       return result;

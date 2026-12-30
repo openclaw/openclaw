@@ -4,6 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
+import { isForegroundGatewayRunArgv } from "../gateway-run-argv.mjs";
+import {
+  GATEWAY_SERVICE_STOP_TIMEOUT_MS,
+  GATEWAY_SUPERVISOR_EXIT_MARGIN_MS,
+} from "../gateway-shutdown-budget.mjs";
 import { toErrorObject } from "./lib/error-format.mts";
 import { sleep } from "./lib/sleep.mjs";
 import {
@@ -17,7 +22,6 @@ const WATCH_NODE_RUNNER = "scripts/run-node.mjs";
 const WATCH_RESTART_SIGNAL = "SIGTERM";
 const WATCH_RESTARTABLE_CHILD_EXIT_CODES = new Set([143]);
 const WATCH_IGNORED_PATH_SEGMENTS = new Set([".git", "dist", "node_modules"]);
-const WATCH_LOCK_WAIT_MS = 5_000;
 const WATCH_LOCK_POLL_MS = 100;
 const WATCH_SHUTDOWN_KILL_GRACE_MS = 5_000;
 const WATCH_LOCK_DIR = path.join(".local", "watch-node");
@@ -28,6 +32,11 @@ type ProcessSignal = NodeJS.Signals;
 type WatchExit = number | ProcessSignal;
 type TimerHandle = ReturnType<typeof setTimeout>;
 type WatchPathClassifier = ReturnType<typeof createRunNodePathClassifier>;
+
+const resolveWatchShutdownGraceMs = (args: string[]) =>
+  isForegroundGatewayRunArgv([process.execPath, WATCH_NODE_RUNNER, ...args])
+    ? GATEWAY_SERVICE_STOP_TIMEOUT_MS + GATEWAY_SUPERVISOR_EXIT_MARGIN_MS
+    : WATCH_SHUTDOWN_KILL_GRACE_MS;
 
 type WatchLock = {
   pid: number;
@@ -118,7 +127,6 @@ const isProcessAlive = (pid: unknown) => {
 const createWatchLockKey = (cwd: string, args: string[]) =>
   createHash("sha256").update(cwd).update("\0").update(args.join("\0")).digest("hex").slice(0, 12);
 
-/** Resolves the lock path that prevents duplicate watch-node loops. */
 const resolveWatchLockPath = (cwd: string, args: string[] = []) =>
   path.join(cwd, WATCH_LOCK_DIR, `${createWatchLockKey(cwd, args)}.json`);
 
@@ -182,8 +190,8 @@ const printFriendlyWatchStartupError = (err: unknown) => {
   console.error(err);
 };
 
-const waitForWatcherRelease = async (lockPath: string, pid: number) => {
-  const deadline = Date.now() + WATCH_LOCK_WAIT_MS;
+const waitForWatcherRelease = async (lockPath: string, pid: number, timeoutMs: number) => {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!isProcessAlive(pid)) {
       return true;
@@ -235,7 +243,11 @@ const acquireWatchLock = async (cwd: string, args: string[], watchSession: strin
       }
     }
 
-    const released = await waitForWatcherRelease(lockPath, existingPid);
+    const released = await waitForWatcherRelease(
+      lockPath,
+      existingPid,
+      resolveWatchShutdownGraceMs(args),
+    );
     if (!released) {
       logWatcher(`Timed out waiting for watcher pid ${existingPid} to exit.`);
       return null;
@@ -266,8 +278,6 @@ export async function runWatchMain(): Promise<WatchExit> {
   const useChildProcessGroup = platform !== "win32" && !process.stdin?.isTTY;
   childEnv.OPENCLAW_WATCH_MODE = "1";
   childEnv.OPENCLAW_WATCH_SESSION = watchSession;
-  // The watcher owns process restarts; keep SIGUSR2/config reloads in-process
-  // so inherited launchd/systemd markers do not make the child exit and stall.
   childEnv.OPENCLAW_NO_RESPAWN = "1";
   if (args.length > 0) {
     childEnv.OPENCLAW_WATCH_COMMAND = args.join(" ");
@@ -285,6 +295,7 @@ export async function runWatchMain(): Promise<WatchExit> {
     let autoDoctorAttempted = false;
     let shutdownExitCode: number | null = null;
     let shutdownKillTimer: TimerHandle | null = null;
+    let shutdownGraceMs = WATCH_SHUTDOWN_KILL_GRACE_MS;
     let watcherStartupError: Error | null = null;
 
     const signalWatchProcess = (child: ChildProcess, signal: ProcessSignal) => {
@@ -325,8 +336,6 @@ export async function runWatchMain(): Promise<WatchExit> {
       }
       process.off("SIGINT", onSigInt);
       process.off("SIGTERM", onSigTerm);
-      // Keep ownership until physical observation retires. A replacement must
-      // not acquire the lock while this owner still has live watcher resources.
       void (async () => {
         try {
           await watcher?.close?.();
@@ -349,14 +358,9 @@ export async function runWatchMain(): Promise<WatchExit> {
     };
 
     const settleIfSignaled = (child: ChildProcess | null, signal: ProcessSignal | null) => {
-      // Windows emulates SIGTERM with unconditional termination, including
-      // ordinary requested restarts. It has no Unix completion distinction.
       if (!signal || platform === "win32") {
         return false;
       }
-      // The native implementation normally acknowledges stop with an exit
-      // code. Its signal death cannot prove its detached workers have stopped,
-      // even when we requested a restart or were already shutting down.
       try {
         forceKillWatchProcessGroup(child);
       } catch (error) {
@@ -378,7 +382,7 @@ export async function runWatchMain(): Promise<WatchExit> {
       shutdownKillTimer ??= setTimeout(() => {
         shutdownKillTimer = null;
         signalWatchProcess(shutdownProcess, "SIGKILL");
-      }, WATCH_SHUTDOWN_KILL_GRACE_MS);
+      }, shutdownGraceMs);
     };
 
     const settleIfShuttingDown = (exitedProcess: ChildProcess | null) => {
@@ -400,6 +404,7 @@ export async function runWatchMain(): Promise<WatchExit> {
         exitSignal: ProcessSignal | null,
       ) => void,
     ) => {
+      shutdownGraceMs = resolveWatchShutdownGraceMs(childArgs.slice(1));
       watchProcess = spawn(process.execPath, childArgs, {
         cwd,
         detached: useChildProcessGroup,
@@ -486,8 +491,6 @@ export async function runWatchMain(): Promise<WatchExit> {
       if (settled) {
         return;
       }
-      // Source already started before the asynchronous watcher was loaded.
-      // Keep its exit observable until cleanup acknowledges this startup error.
       watcherStartupError = toErrorObject(err, "Non-Error rejection");
       requestShutdown(1);
     };
@@ -581,8 +584,6 @@ export async function runWatchMain(): Promise<WatchExit> {
       }
       restartRequested = true;
 
-      // A separate build can temporarily remove dist while this healthy child is
-      // still serving. Keep it alive until run-node can take ownership safely.
       if (!hasDistEntry()) {
         if (!deferredRestartActive) {
           deferredRestartActive = true;

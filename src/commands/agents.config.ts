@@ -42,7 +42,7 @@ export type AgentSummary = {
   bindingDetails?: string[];
   routes?: string[];
   providers?: string[];
-  createdVia?: "operator" | "agent" | "claw";
+  createdVia?: "operator" | "agent" | "template";
   creatorAgentId?: string | null;
   createdAt?: number;
   isDefault: boolean;
@@ -52,13 +52,11 @@ type AgentEntry = AgentConfig;
 
 export { listAgentEntries };
 
-/** Find a configured agent entry by normalized id. */
 export function findAgentEntryIndex(list: AgentEntry[], agentId: string): number {
   const id = normalizeAgentId(agentId);
   return list.findIndex((entry) => normalizeAgentId(entry.id) === id);
 }
 
-/** Build config-derived summaries for text/JSON agent listing. */
 export async function buildAgentSummaries(cfg: OpenClawConfig): Promise<AgentSummary[]> {
   const defaultAgentId = tryResolveLegacyCompatibilityAgentId(cfg);
   const configuredAgents = listAgentEntries(cfg);
@@ -89,7 +87,6 @@ export async function buildAgentSummaries(cfg: OpenClawConfig): Promise<AgentSum
         id,
         agentConfig?.identity?.avatar,
       );
-      // Validate each avatar before choosing so a stale path cannot hide the workspace image.
       const identityAvatarUrl =
         configAvatarUrl ?? (await resolveAgentAvatarUrlFromSource(cfg, id, identity?.avatar));
       const identitySource =
@@ -134,10 +131,15 @@ export function applyAgentConfig(
   },
 ): OpenClawConfig {
   const agentId = normalizeAgentId(params.agentId);
-  const name = params.name?.trim();
   const list = listAgentEntries(cfg);
   const index = findAgentEntryIndex(list, agentId);
   const base = (index >= 0 ? list[index] : undefined) ?? { id: agentId };
+  const previousName = normalizeOptionalString(base.name);
+  const name =
+    normalizeOptionalString(params.name) ??
+    (previousName && previousName === normalizeOptionalString(base.identity?.name)
+      ? normalizeOptionalString(params.identity?.name)
+      : undefined);
   const mergedIdentity = params.identity ? { ...base.identity, ...params.identity } : undefined;
   const nextEntry: AgentEntry = {
     ...base,
@@ -146,7 +148,6 @@ export function applyAgentConfig(
     ...(params.agentDir ? { agentDir: params.agentDir } : {}),
     ...(mergedIdentity ? { identity: mergedIdentity } : {}),
   };
-  // Model is tri-state: omission preserves the override, null restores inheritance.
   if (params.model === null) {
     delete nextEntry.model;
   } else if (params.model !== undefined) {
@@ -188,7 +189,6 @@ export function applyAgentConfig(
   return pinLegacyInheritedAuthOwnerForRosterTransition(cfg, transitionedConfig);
 }
 
-/** Remove an agent and any config references that route or allow traffic to it. */
 export function pruneAgentConfig(
   cfg: OpenClawConfig,
   agentId: string,
@@ -236,7 +236,6 @@ export function pruneAgentConfig(
         ...entry.tools,
         agentToAgent: {
           ...entry.tools.agentToAgent,
-          // Preserve []: removing the last destination must not restore inherited access.
           send: pruneAllowAgents(entry.tools.agentToAgent.send),
         },
       };
@@ -260,20 +259,9 @@ export function pruneAgentConfig(
         },
       }
     : cfg.agents?.defaults;
-  const deletedAgentOwnedHeartbeat =
-    normalizeOptionalString(prunedDefaults?.heartbeat?.agentId) !== undefined &&
-    normalizeAgentId(prunedDefaults?.heartbeat?.agentId) === id;
-  const nextHeartbeat =
-    deletedAgentOwnedHeartbeat && nextAgentsList.length > 1
-      ? undefined
-      : clearOwnerRef(prunedDefaults?.heartbeat, "agents.defaults.heartbeat.agentId");
-  if (deletedAgentOwnedHeartbeat && nextAgentsList.length > 1) {
-    clearedOwnerRefs.push("agents.defaults.heartbeat");
-  }
   const nextDefaults = prunedDefaults
     ? {
         ...prunedDefaults,
-        heartbeat: nextHeartbeat,
         systemAgent: clearOwnerRef(
           prunedDefaults.systemAgent,
           "agents.defaults.systemAgent.agentId",

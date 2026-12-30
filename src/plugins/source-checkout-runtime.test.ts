@@ -1,4 +1,3 @@
-/** Verifies source-checkout plugin runtime resolution and dependency diagnostics. */
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadOpenClawPlugins } from "./loader.js";

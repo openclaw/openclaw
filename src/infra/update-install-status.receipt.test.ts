@@ -26,6 +26,31 @@ async function git(root: string, ...args: string[]) {
   return result.stdout.trim();
 }
 
+it.each(["host", "package"] as const)(
+  "skips Git receipt storage for a %s install",
+  async (kind) => {
+    const root = dirs.make("openclaw-non-git-update-");
+    await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
+    if (kind === "host") {
+      await fs.writeFile(
+        path.join(root, "openclaw-install-owner.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          owner: "container-image",
+          displayName: "OpenClaw container image",
+          updateHint: "Pull the new image.",
+        }),
+      );
+    }
+    mocks.root.mockResolvedValue(root);
+
+    const install = await resolveStartupInstallStatus(false, new AbortController().signal);
+    expect(install.status.installKind).toBe(kind);
+    expect(install.installReceipt).toBeNull();
+    expect(mocks.receipt).not.toHaveBeenCalled();
+  },
+);
+
 it("preserves valid legacy sources without letting unusable receipts veto discovery", async () => {
   const base = await fs.realpath(dirs.make("openclaw-receipt-independent-"));
   const source = path.join(base, "source");
@@ -36,14 +61,15 @@ it("preserves valid legacy sources without letting unusable receipts veto discov
   await git(source, "config", "user.name", "OpenClaw Test");
   await git(source, "config", "user.email", "test@openclaw.invalid");
   await git(source, "config", "commit.gpgsign", "false");
-  await git(source, "commit", "--allow-empty", "-m", "installed");
-  const sha = await git(source, "rev-parse", "HEAD");
+  const commit = async (message: string) => {
+    await git(source, "commit", "--allow-empty", "-m", message);
+    return git(source, "rev-parse", "HEAD");
+  };
+  const sha = await commit("installed");
   await git(source, "branch", "old-stream");
-  await git(source, "commit", "--allow-empty", "-m", "available");
-  const customTarget = await git(source, "rev-parse", "HEAD");
+  const customTarget = await commit("available");
   await git(base, "clone", "--quiet", source, custom);
-  await git(source, "commit", "--allow-empty", "-m", "origin advances again");
-  const target = await git(source, "rev-parse", "HEAD");
+  const target = await commit("origin advances again");
   await git(base, "clone", "--quiet", source, root);
   await git(root, "checkout", "--detach", sha);
   await git(root, "branch", "-D", "main");
@@ -51,15 +77,9 @@ it("preserves valid legacy sources without letting unusable receipts veto discov
   await git(root, "fetch", "upstream");
   await git(root, "config", "--add", "remote.upstream.fetch", "+main:refs/status/main");
   await git(root, "config", "--add", "remote.upstream.fetch", "+HEAD:refs/status/head");
-  // Native Git is the source-spelling oracle, independently of update discovery.
   await git(root, "fetch", "--quiet", "--no-tags", "upstream", "main", "HEAD");
   expect(await git(root, "rev-parse", "refs/status/main")).toBe(customTarget);
   expect(await git(root, "rev-parse", "refs/status/head")).toBe(customTarget);
-  const refsOnly = await git(root, "ls-remote", "--refs", "upstream", "HEAD");
-  expect(refsOnly.split("\n").map((line) => line.split("\t")[1])).not.toContain("HEAD");
-  expect((await git(root, "ls-remote", "upstream", "HEAD")).split("\n")).toContain(
-    customTarget + "\tHEAD",
-  );
   const config = await fs.readFile(path.join(root, ".git", "config"), "utf8");
   mocks.root.mockResolvedValue(root);
   const matching = { root, sha, upstreamRef: "upstream/main", installedAtMs: 1234 };
@@ -91,8 +111,9 @@ it("preserves valid legacy sources without letting unusable receipts veto discov
     { name: "different root", receipt: { ...matching, root: source } },
   ];
   for (const { name, receipt, expected } of receipts) {
-    mocks.receipt.mockResolvedValue(receipt);
+    mocks.receipt.mockClear().mockResolvedValue(receipt);
     const install = await resolveStartupInstallStatus(true, new AbortController().signal);
+    expect.soft(mocks.receipt, name).toHaveBeenCalledOnce();
     expect.soft(install.status.git, name).toMatchObject({
       branch: "HEAD",
       sha,
@@ -119,6 +140,18 @@ it("preserves valid legacy sources without letting unusable receipts veto discov
           : undefined,
       ]);
   }
+  mocks.receipt.mockResolvedValue(matching);
+  const discovered = await resolveStartupInstallStatus(true, new AbortController().signal);
+  const currentReceipt = { ...matching, upstreamRef: "origin/main", installedAtMs: 5678 };
+  mocks.receipt.mockResolvedValue(currentReceipt);
+  const refreshed = await resolveStartupInstallStatus(
+    false,
+    new AbortController().signal,
+    discovered,
+  );
+  expect(refreshed.status.git?.upstream).toBe("upstream/main");
+  expect(refreshed.installReceipt).toEqual(currentReceipt);
+
   mocks.receipt.mockResolvedValue({ ...matching, upstreamRef: "refs/remotes/upstream/main" });
   await git(root, "update-ref", "-d", "refs/remotes/upstream/main");
   await git(root, "remote", "set-url", "upstream", path.join(base, "unreachable"));

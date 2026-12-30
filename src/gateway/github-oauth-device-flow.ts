@@ -16,7 +16,6 @@ export type GitHubDeviceFlow = {
 };
 type PollResult = Exclude<ToolsGitHubAuthorizePollResult, { status: "success" }>;
 
-/** Transport and scheduling are shared; the caller owns identity, TTL/CAS, and installation. */
 export async function startGitHubDeviceFlow(signal: AbortSignal): Promise<GitHubDeviceFlow> {
   const startedAt = Date.now();
   const authorization = await requestGitHubOAuthDeviceCode({ signal });

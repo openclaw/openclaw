@@ -1,35 +1,29 @@
-// Covers Moonshot-specific extra-params thinking payload behavior.
-
 import { expectDefined } from "@openclaw/normalization-core";
+import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  createMoonshotThinkingWrapper,
-  resolveMoonshotThinkingKeep,
-  resolveMoonshotThinkingType,
-} from "../llm/providers/stream-wrappers/moonshot-thinking.js";
 import { runExtraParamsPayloadCase } from "./embedded-agent-runner-extraparams.test-support.js";
 import { testing as extraParamsTesting } from "./embedded-agent-runner/extra-params.test-support.js";
+
+function createReadToolCallHistory() {
+  return [
+    {
+      role: "assistant",
+      tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: "{}" } }],
+    },
+  ];
+}
 
 function moonshotConfig(modelId: string, params: Record<string, unknown>) {
   return { agents: { defaults: { models: { [`moonshot/${modelId}`]: { params } } } } };
 }
 
 beforeEach(() => {
-  // Moonshot thinking support lives in its provider wrapper, wired through the
-  // generic extra-params provider-runtime seam here.
   extraParamsTesting.setProviderRuntimeDepsForTest({
     prepareProviderExtraParams: ({ context }) => context.extraParams,
     resolveProviderExtraParamsForTransport: () => undefined,
     wrapProviderStreamFn: (params) => {
       if (params.provider === "moonshot") {
-        const thinkingType = resolveMoonshotThinkingType({
-          configuredThinking: params.context.extraParams?.thinking,
-          thinkingLevel: params.context.thinkingLevel,
-        });
-        const thinkingKeep = resolveMoonshotThinkingKeep({
-          configuredThinking: params.context.extraParams?.thinking,
-        });
-        return createMoonshotThinkingWrapper(params.context.streamFn, thinkingType, thinkingKeep);
+        return buildProviderStreamFamilyHooks("moonshot-thinking").wrapStreamFn?.(params.context);
       }
       return params.context.streamFn;
     },
@@ -54,8 +48,6 @@ describe("applyExtraParamsToAgent Moonshot", () => {
   });
 
   it("disables thinking instead of broadening pinned Moonshot tool_choice", () => {
-    // A pinned tool choice is stricter than thinking. Disable thinking instead
-    // of changing the user's requested tool routing.
     const payload = runExtraParamsPayloadCase({
       provider: "moonshot",
       modelId: "kimi-k2.5",
@@ -81,8 +73,6 @@ describe("applyExtraParamsToAgent Moonshot", () => {
   });
 
   it("forwards thinking.keep=all to kimi-k2.6 requests", () => {
-    // thinking.keep is only supported by kimi-k2.6, so this verifies the
-    // positive allowlist before the negative cases below.
     const payload = runExtraParamsPayloadCase({
       provider: "moonshot",
       modelId: "kimi-k2.6",
@@ -132,14 +122,8 @@ describe("applyExtraParamsToAgent Moonshot", () => {
         thinkingLevel: "off",
         payload: {
           model: modelId,
-          messages: [
-            {
-              role: "assistant",
-              tool_calls: [
-                { id: "call_1", type: "function", function: { name: "read", arguments: "{}" } },
-              ],
-            },
-          ],
+          messages: createReadToolCallHistory(),
+          tools: [{ type: "function", function: { name: "read" } }],
         },
         cfg: moonshotConfig(modelId, {
           thinking: { type: "disabled", keep: "all" },
@@ -177,14 +161,8 @@ describe("applyExtraParamsToAgent Moonshot", () => {
       thinkingLevel: "off",
       payload: {
         model: "kimi-k3",
-        messages: [
-          {
-            role: "assistant",
-            tool_calls: [
-              { id: "call_1", type: "function", function: { name: "read", arguments: "{}" } },
-            ],
-          },
-        ],
+        messages: createReadToolCallHistory(),
+        tools: [{ type: "function", function: { name: "read" } }],
       },
       cfg: moonshotConfig("kimi-k3", {
         thinking: { type: "disabled", keep: "all" },
@@ -258,14 +236,7 @@ describe("applyExtraParamsToAgent Moonshot", () => {
       modelId: "kimi-k2.5",
       thinkingLevel: "off",
       payload: {
-        messages: [
-          {
-            role: "assistant",
-            tool_calls: [
-              { id: "call_1", type: "function", function: { name: "read", arguments: "{}" } },
-            ],
-          },
-        ],
+        messages: createReadToolCallHistory(),
       },
     });
 

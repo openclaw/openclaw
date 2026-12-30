@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { convertPathToPattern } from "tinyglobby";
-import { expect, it, vi, type TestContext } from "vitest";
+import { expect, it, vi, type TestAPI, type TestContext } from "vitest";
+import * as managedChild from "../../scripts/lib/managed-child-process.mts";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 import type { VitestWorkerManifest } from "../../scripts/lib/vitest-worker-artifacts.mts";
 import {
@@ -64,8 +65,6 @@ function createWorkerArtifactFixtures(
     const commandSignal = AbortSignal.any([signal, finished.signal]);
     const commands: Promise<unknown>[] = [];
     commandSignal.throwIfAborted();
-    // All commands retain this body's authority, including native IPC borrowers.
-    // Finishing stops child work; whole-body finally still owns generation disposal.
     onTestFinished(async () => {
       finished.abort();
       await Promise.allSettled(commands);
@@ -144,10 +143,10 @@ function createWorkerArtifactFixtures(
       };
     }
 
-    async function prepareWorkers(owner: VitestWorkerRun): Promise<VitestWorkerManifest> {
+    function startPreparation(owner: VitestWorkerRun, env = testRunnerFixtureEnv()) {
       commandSignal.throwIfAborted();
       const child = spawn(process.execPath, ["--input-type=module", "--eval", preparationClient], {
-        env: testRunnerFixtureEnv(),
+        env,
         detached: process.platform !== "win32",
         stdio: ["ignore", "ignore", "pipe", "ipc"],
       });
@@ -166,14 +165,19 @@ function createWorkerArtifactFixtures(
         ),
       );
       void fixtureLifetime.verifyCleanup(() => completion.then(() => undefined));
-      const result = await completion;
-      expect(result.code, stderr).toBe(0);
+      return { child, completion, stderr: () => stderr };
+    }
+
+    async function prepareWorkers(owner: VitestWorkerRun): Promise<VitestWorkerManifest> {
+      const pending = startPreparation(owner);
+      const result = await pending.completion;
+      expect(result.code, pending.stderr()).toBe(0);
       return JSON.parse(
         fs.readFileSync(path.join(owner.descriptor.directory, "manifest.json"), "utf8"),
       );
     }
 
-    return { node, runtime, startBorrower, prepareWorkers, observeChild };
+    return { node, runtime, startBorrower, startPreparation, prepareWorkers, observeChild };
   }
 
   return {
@@ -191,8 +195,6 @@ export function createWorkerArtifactTest(compilerEnv: CompilerEnv = (env) => env
       await use(createWorkerArtifactFixtures({ signal, onTestFinished }, compilerEnv));
     },
   });
-  // Resolve the case's lifetime before runTest so cleanup follows onTestFinished.
-  // Ordinary fixture teardown runs earlier and can wait on children not yet aborted.
   test.aroundEach(async (runTest, { workerArtifacts }) => {
     try {
       await runTest();
@@ -207,11 +209,47 @@ export function createWorkerArtifactTest(compilerEnv: CompilerEnv = (env) => env
   return test;
 }
 
-/** Reuse the shutdown fixture's executable boundary, keeping real owners and IPC. */
+type WorkerArtifactContext =
+  ReturnType<typeof createWorkerArtifactTest> extends TestAPI<infer Fixtures>
+    ? Fixtures & TestContext
+    : never;
+
+type WorkerArtifactLifetime = Pick<
+  WorkerArtifactContext,
+  "workerArtifacts" | "signal" | "onTestFinished"
+>;
+
+function createWorkerArtifactFixture(context: WorkerArtifactLifetime) {
+  const commands = context.workerArtifacts.createFixtureCommands();
+  const directory = context.workerArtifacts.fixtureDirectory();
+  return {
+    workerArtifacts: context.workerArtifacts,
+    signal: context.signal,
+    onTestFinished: context.onTestFinished,
+    ...commands,
+    directory,
+    write: (name: string, source: string) => writeFixture(directory, name, source),
+    run: (config: string, ...args: string[]) =>
+      commands.node(["scripts/run-vitest.mjs", "run", "--config", config, ...args]),
+    borrow: (owner: VitestWorkerRun, config: string, ...args: string[]) =>
+      commands.startBorrower(owner, ["run", "--config", config, ...args]),
+  };
+}
+
+export function inWorkerArtifactFixture(
+  context: WorkerArtifactLifetime,
+  body: (fixture: ReturnType<typeof createWorkerArtifactFixture>) => Promise<void>,
+) {
+  return context.workerArtifacts.fixtureLifetime.run(() =>
+    body(createWorkerArtifactFixture(context)),
+  );
+}
+
 export function createControlledWorkerCompiler(
   directory: string,
   env: NodeJS.ProcessEnv,
   runtime: "node" | "bun" = "node",
+  declarations: string[] = [],
 ) {
   const input = writeFixture(directory, "worker-input.mjs", "export const fixture = true;\n");
   const receipt = path.join(directory, "fixture-compilers.jsonl");
@@ -227,8 +265,22 @@ export function createControlledWorkerCompiler(
     }
   `,
   );
+  const args = (generation: string) => [compiler, generation, input, receipt, ...declarations];
   return {
-    args: (generation: string) => [compiler, generation, input, receipt],
+    args,
+    intercept(generation: string, onLaunch?: () => void) {
+      const runManaged = managedChild.runManagedCommand;
+      return vi.spyOn(managedChild, "runManagedCommand").mockImplementation((options) => {
+        if (
+          options.args?.[0] === path.join(root, "scripts/lib/vitest-worker-compiler.mts") &&
+          options.args[1] === generation
+        ) {
+          onLaunch?.();
+          return runManaged({ ...options, args: args(generation) });
+        }
+        return runManaged(options);
+      });
+    },
     env: compilerFixtureEnv(preload, env, runtime),
     read: () =>
       readFixtureLines<{
@@ -252,7 +304,6 @@ export function writeFixture(directory: string, name: string, source: string) {
 const ownerPath = "scripts/lib/vitest-worker-run.mts";
 let ownerInputs: string[] | undefined;
 
-/** Copy the real owner and its imports; each subprocess still gets isolated state. */
 export function copyWorkerRunFixture(directory: string) {
   const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
   ownerInputs ??= collectRuntimeImportClosure(repoRoot, [ownerPath], {
@@ -271,7 +322,6 @@ export function copyWorkerRunFixture(directory: string) {
   return pathToFileURL(path.join(directory, ownerPath)).href;
 }
 
-// Fixture records precede receipts and child completion; separate pipes can deliver them out of order.
 export function fixtureFileBeforeSettlement(
   receipts: FixtureReceiptChannel,
   filename: string,
@@ -300,7 +350,12 @@ export function fixtureFileBeforeSettlement(
   return Promise.race([receipts.waitFor(filename, expected ?? "written"), settled]);
 }
 
-function writeWorkerProbe(directory: string, source: string, provide = "") {
+export function writeWorkerProbe(
+  directory: string,
+  source: string,
+  provide = "",
+  recordDependencies = false,
+) {
   writeFixture(directory, "value.ts", 'export const value: string = "first";');
   const test = writeFixture(directory, "child.test.ts", source);
   return {
@@ -309,17 +364,22 @@ function writeWorkerProbe(directory: string, source: string, provide = "") {
       "vitest.config.mts",
       `
     import {sharedVitestConfig as shared} from ${JSON.stringify(pathToFileURL(path.join(root, "test/vitest/vitest.shared.config.ts")).href)};
-    const project = name => ({extends:false,plugins:shared.plugins,resolve:{...shared.resolve,alias:[{find:'#fixture-value',replacement:${JSON.stringify(path.join(directory, "value.ts"))}},...shared.resolve.alias]},test:{name,environment:shared.test.environment,include:[${JSON.stringify(convertPathToPattern(test))}],pool:'forks',maxWorkers:1,testTimeout:shared.test.testTimeout,provide:{launcherArgv:process.argv${provide}}}});
-    export default async () => ({root:${JSON.stringify(root)},plugins:shared.plugins,test:{projects:[project('first'),project('second')]}});
+    const project = name => ({extends:false,plugins:shared.plugins,resolve:{...shared.resolve,alias:[{find:'#fixture-value',replacement:${JSON.stringify(path.join(directory, "value.ts"))}},...shared.resolve.alias]},test:{name,experimental:{recordDependencies:${recordDependencies}},environment:shared.test.environment,include:[${JSON.stringify(convertPathToPattern(test))}],pool:'forks',maxWorkers:1,testTimeout:shared.test.testTimeout,provide:{launcherArgv:process.argv${provide}}}});
+    export default async () => ({root:${JSON.stringify(root)},${recordDependencies ? `cacheDir:${JSON.stringify(path.join(directory, "vite"))},` : ""}plugins:shared.plugins,test:{projects:[project('first'),project('second')]}});
   `,
     ),
   };
 }
 
-export function workerBorrowingProbe(directory: string) {
+export function workerBorrowingProbe(
+  directory: string,
+  hold?: Pick<FixtureReceiptChannel, "endpoint">,
+  recordDependencies = false,
+) {
   return writeWorkerProbe(
     directory,
     `
+    ${hold ? fixtureReceiptClientSource(hold.endpoint) : ""}
     import fs from 'node:fs';
     import path from 'node:path';
     import {it,expect,inject} from 'vitest';
@@ -336,8 +396,11 @@ export function workerBorrowingProbe(directory: string) {
       expect(preparedAtCollection).toBe(true);
       expect(value).toBe('first');
       fs.appendFileSync(${JSON.stringify(path.join(directory, "generations.jsonl"))},JSON.stringify(generation.href)+'\\n');
+      ${hold ? `sendReceipt(${JSON.stringify(path.join(directory, "generations.jsonl"))},'written'); await awaitRelease(${JSON.stringify(path.join(directory, "generations.jsonl"))},'finish');` : ""}
     });
   `,
+    "",
+    recordDependencies,
   );
 }
 
@@ -351,7 +414,7 @@ export function workerProbe(
     directory,
     `
     ${receiptEndpoint ? fixtureReceiptClientSource(receiptEndpoint) : ""}
-    import * as cp from 'node:child_process';
+    import cp from 'node:child_process';
     import fs from 'node:fs';
     import path from 'node:path';
     import { fileURLToPath } from 'node:url';
@@ -378,7 +441,8 @@ export function workerProbe(
     const entriesPresentAtCollection = [...tuiUrls,...setupUrls,retentionUrl,scriptUrl].every(url => fs.existsSync(new URL(url)));
     vi.mock('node:child_process', async (original) => {
       const actual = await original();
-      return {...actual, execFile: vi.fn(actual.execFile)};
+      const execFile = vi.fn(actual.execFile);
+      return {...actual, execFile, default: {...actual.default, execFile}};
     });
     vi.mock('node:worker_threads', async (original) => {
       const actual = await original();
@@ -391,7 +455,7 @@ export function workerProbe(
       expect(Object.values(runtimeProcessBuildEntries)).toHaveLength(runtimeProcessBuildEntrypoints.length);
       for (const source of Object.values(runtimeProcessBuildEntries)) {
         expect(source).not.toContain('/dist/');
-        expect(source).toMatch(/\\.m?ts$/);
+        expect(source).toMatch(/\\.m?[jt]s$/);
         expect(fs.existsSync(source)).toBe(true);
       }
       expect(entriesPresentAtCollection).toBe(true);
@@ -420,7 +484,7 @@ export function workerProbe(
           const [archiveUrl] = Worker.mock.calls.at(-1);
           expect(archiveUrl.href.endsWith(sourceMode ? '.ts' : '.js')).toBe(true);
           if (!sourceMode) expect(fileURLToPath(archiveUrl).startsWith(fileURLToPath(new URL('../', generation)))).toBe(true);
-          expect(tuiUrls).toHaveLength(5);
+          expect(tuiUrls).toHaveLength(7);
           expect(setupUrls).toHaveLength(2);
           expect(scriptUrl.endsWith(sourceMode ? '.mts' : '.js')).toBe(true);
           for (const url of [...tuiUrls,...setupUrls,retentionUrl]) {

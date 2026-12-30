@@ -8,14 +8,8 @@ import {
 } from "openclaw/plugin-sdk/text-chunking";
 import { extractMarkdownFormatRuns } from "../markdown-format.js";
 
-/**
- * Patterns that indicate assistant-internal metadata leaked into text.
- * These must never reach a user-facing channel.
- */
 const INTERNAL_SEPARATOR_RE = /(?:#\+){2,}#?/g;
 const ASSISTANT_ROLE_MARKER_RE = /\bassistant\s+to\s*=\s*\w+/gi;
-// Blockquote prefixes are stripped by the iMessage Markdown formatter, so a
-// quoted standalone role marker is just as unsafe as an unquoted turn boundary.
 const ROLE_TURN_MARKER_RE = /^[ \t]*(?:>[ \t]*)*(?:user|system|assistant)[ \t]*:[ \t]*(?=\r?$)/gim;
 const FENCED_ROLE_MARKER_RE = /^[ \t]*(user|system|assistant)[ \t]*:[ \t]*(?=\r?$)/gim;
 const FINAL_PRIVATE_MARKER_RE =
@@ -23,7 +17,6 @@ const FINAL_PRIVATE_MARKER_RE =
 const PRIVATE_USE_START = 0xe000;
 const PRIVATE_USE_END = 0xf8ff;
 const MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES = 32;
-// Mirror the private shared plain-text HTML grammar to inspect every destructive removal stage.
 const PLAIN_TEXT_HTML_TAG_RE = /<\/?[a-z][a-z0-9_.:-]*(?=[\s/>])[^>]*>/gi;
 const PRIVATE_PROVIDER_TAG_NAMES = [
   "think",
@@ -54,7 +47,6 @@ const PRIVATE_PROVIDER_TAG_NAMES = [
   "parameter",
 ] as const;
 const PRIVATE_PROVIDER_TAG_NAME_SET = new Set<string>(PRIVATE_PROVIDER_TAG_NAMES);
-// The canonical private runtime context block can erase an inline hidden-tag name fragment.
 const OPAQUE_PRIVATE_RUNTIME_CONTEXT_BLOCK_RE =
   /^<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>(?:(?!<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>)[\s\S])*<<<END_OPENCLAW_INTERNAL_CONTEXT>>>/;
 const PRIVATE_RUNTIME_CONTEXT_BLOCK_RE =
@@ -66,7 +58,6 @@ const OPAQUE_PRIVATE_MARKUP_BLOCK_RE =
   /^<\s*(system-reminder|previous_response|details|summary)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/i;
 const REMOVABLE_PRIVATE_MARKUP_TAG_RE = /^<\s*\/?\s*[a-z][a-z0-9_.:-]*(?=\s|\/?>)[^>]*>/i;
 const PRIVATE_PROVIDER_TAG_FRAGMENT_RE = /^[a-z0-9_.:-]*/i;
-// Classify the private producer's names before lexing quoted HTML attributes safely.
 const PRIVATE_RUNTIME_SCAFFOLDING_TAG_TOKEN_RE =
   /<\s*(\/?)\s*(system-reminder|previous_response)\b/gi;
 
@@ -90,7 +81,6 @@ function assertSafeIMessageOutboundMarkup(text: string): void {
     let cursor = nestedStart;
     for (let depth = 0; depth < MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES; depth += 1) {
       const remaining = text.slice(cursor);
-      // Runtime scaffolding erases whole blocks; ordinary HTML erases just its tag.
       const removed =
         OPAQUE_PRIVATE_RUNTIME_CONTEXT_BLOCK_RE.exec(remaining)?.[0] ??
         OPAQUE_PRIVATE_MARKUP_BLOCK_RE.exec(remaining)?.[0] ??
@@ -236,7 +226,6 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
         start + 2 < text.length &&
         !/[A-Za-z>]/.test(text[start + 2] ?? ""))
     ) {
-      // HTML's bogus-comment state consumes malformed declarations through their first `>`.
       end = text.indexOf(">", start + 2);
       delimiterLength = 1;
     } else {
@@ -308,7 +297,6 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
         }
       }
 
-      // Reparse only the owning wrapper's contents so a nested literal tag cannot close it.
       if (isInsideCode(start - enclosingBlock.end, enclosingBlock.nestedCodeRegions)) {
         enclosingBlock.sawNested = true;
         continue;
@@ -413,8 +401,6 @@ function stripIMessagePrivateRuntimeScaffolding(
   throw new Error("iMessage outbound runtime markup exceeded its limit");
 }
 
-// Delivery owns the complete assistant-scaffolding policy, but its final trim is not a raw
-// iMessage wire contract. Restore only the original outer whitespace around surviving prose.
 function sanitizeIMessageAssistantVisibleText(
   text: string,
   verifyProtectedRoles?: (visible: string) => void,
@@ -433,8 +419,6 @@ function sanitizeIMessageAssistantVisibleText(
   return visible ? `${leadingWhitespace}${visible}${trailingWhitespace}` : "";
 }
 
-// SDK regions merge fenced, inline, indented, and unterminated code. Only a
-// closed fence on its own physical lines may preserve YAML role mapping keys.
 function isClosedFencedCodeRegion(text: string, region: CodeRegion): boolean {
   const lineStart = text.lastIndexOf("\n", region.start - 1) + 1;
   if (!/^ {0,3}$/.test(text.slice(lineStart, region.start))) {
@@ -459,17 +443,9 @@ function isClosedFencedCodeRegion(text: string, region: CodeRegion): boolean {
 
 type OutboundFormattingRange = { start: number; length: number };
 
-type ProtectedOutboundText = {
-  text: string;
-  verifyProtectedRoles: (visible: string) => void;
-  sanitizeFormatted: <T extends OutboundFormattingRange>(formatted: {
-    text: string;
-    ranges: T[];
-  }) => { text: string; ranges: T[] };
-};
+type ProtectedOutboundText = ReturnType<typeof protectIMessageFencedRoleMarkers>;
 
-/** Preserve authenticated fenced role mappings through the final native-render scrub. */
-export function protectIMessageFencedRoleMarkers(text: string): ProtectedOutboundText {
+export function protectIMessageFencedRoleMarkers(text: string) {
   const source = stripIMessagePrivateRuntimeScaffolding(text);
   const closedFencedRegions = findCodeRegions(source).filter((region) =>
     isClosedFencedCodeRegion(source, region),
@@ -533,7 +509,6 @@ export function protectIMessageFencedRoleMarkers(text: string): ProtectedOutboun
         );
         const assistantTextChanged = assistantVisible !== visible;
         if (assistantTextChanged) {
-          // SDK cleanup can insert separators, so stale attributed offsets must never reach imsg.
           visible = assistantVisible;
           ranges = [];
           verifyProtectedRoles(visible);
@@ -561,8 +536,6 @@ export function protectIMessageFencedRoleMarkers(text: string): ProtectedOutboun
         }
 
         if (removed.length === 0) {
-          // Nested fences can reveal one protected layer per render. Never mutate the raw wire
-          // payload; recursively inspect bounded projections until no hidden layer remains.
           let projection = visible;
           for (let depth = 0; ; depth += 1) {
             verifyProtectedRoles(projection);
@@ -621,7 +594,6 @@ export function protectIMessageFencedRoleMarkers(text: string): ProtectedOutboun
   };
 }
 
-/** Keep each transport's existing rendered or raw wire contract behind one final security gate. */
 export function sanitizeIMessageFinalOutboundText(
   text: string,
   options: { formatMarkdown?: boolean; protection?: ProtectedOutboundText } = {},
@@ -641,11 +613,6 @@ export function sanitizeIMessageFinalOutboundText(
   return protection.sanitizeFormatted(formatted);
 }
 
-/**
- * Strip all assistant-internal scaffolding from outbound text before delivery.
- * Applies reasoning/thinking tag removal, memory tag removal, and
- * model-specific internal separator stripping.
- */
 export function sanitizeOutboundText(text: string): string {
   if (!text) {
     return text;

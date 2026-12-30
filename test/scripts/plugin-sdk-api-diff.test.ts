@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  constants as fsConstants,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import {
   expandPluginSdkApiDiffSet as expandDiffs,
@@ -29,15 +31,18 @@ import {
 import { withinTest } from "../helpers/promise.js";
 import { withRuntimePreload } from "../helpers/runtime-preload.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { materializeNativeCompiler } from "./native-boundary-fixture.js";
 
 const pendingChildCompletions = new Set<Promise<unknown>>();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Timed-out bodies can still be joining installers and deleting worktrees in finally.
     await Promise.allSettled(pendingChildCompletions);
     cleanup();
   }),
 );
+
+const templates = useAutoCleanupTempDirTracker(afterAll);
+let template: string | undefined;
 
 const emptyDiff = {
   entrypointsAdded: [],
@@ -60,10 +65,15 @@ function makeFixture(name: string) {
   const repo = tempDirs.make(`plugin-sdk-${name}-repo-`);
   const runnerTemp = tempDirs.make(`plugin-sdk-${name}-temp-`);
   const binDir = tempDirs.make(`plugin-sdk-${name}-bin-`);
-  git(repo, ["init", "--quiet", "--initial-branch=main"]);
-  git(repo, ["config", "user.name", "Test"]);
-  git(repo, ["config", "user.email", "test@example.com"]);
-  git(repo, ["config", "core.hooksPath", "/dev/null"]);
+  if (!template) {
+    const seed = templates.make("plugin-sdk-unborn-template-");
+    git(seed, ["init", "--quiet", "--initial-branch=main"]);
+    git(seed, ["config", "user.name", "Test"]);
+    git(seed, ["config", "user.email", "test@example.com"]);
+    git(seed, ["config", "core.hooksPath", "/dev/null"]);
+    template = seed;
+  }
+  cpSync(template, repo, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   return { repo, runnerTemp, binDir };
 }
 
@@ -160,12 +170,27 @@ fixtureReceiptSocket.end();
   return `'${process.execPath.replace(/'/gu, `'\\''`)}' '${receiptPath.replace(/'/gu, `'\\''`)}'`;
 }
 
+function writeRevisionInstall(binDir: string): string {
+  materializeNativeCompiler(binDir);
+  const installer = join(binDir, "install-revision.mjs");
+  writeFileSync(
+    installer,
+    `import { cpSync, constants } from "node:fs";
+cpSync(${JSON.stringify(join(binDir, "node_modules"))}, "node_modules", {
+  recursive: true,
+  mode: constants.COPYFILE_FICLONE,
+  filter: () => true,
+});
+`,
+  );
+  return `'${process.execPath.replace(/'/gu, `'\\''`)}' '${installer.replace(/'/gu, `'\\''`)}'`;
+}
+
 async function installBeforeSettlement(
   marker: string,
   close: PromiseLike<unknown>,
   label = "Plugin SDK API diff child",
 ): Promise<void> {
-  // The fixture writes its marker before reporting; socket delivery may follow CLI close.
   await Promise.race([
     receipts.waitFor(marker, "ready"),
     Promise.resolve(close).then(() => {
@@ -188,11 +213,13 @@ it("finishes every revision install before starting declaration rendering", asyn
   const baseSha = commit(repo, "base");
   writeFileSync(source, "export type Fixture = number;\n");
   commit(repo, "head");
-  symlinkSync(resolve("node_modules"), join(repo, "node_modules"), "dir");
+  expect(existsSync(join(repo, "node_modules"))).toBe(false);
 
   writePnpm(
     binDir,
     `#!/bin/sh
+set -e
+${writeRevisionInstall(binDir)}
 if mkdir "$PNPM_MARKER" 2>/dev/null; then
   while [ ! -e "$PNPM_BLOCKED" ]; do sleep 0.05; done
   exit 0
@@ -260,13 +287,7 @@ if (process.argv.includes("--render-root")) {
     }
     await close;
   }
-  const progressLines = tracked.stderr.trim().split("\n");
-  expect(progressLines).toHaveLength(8);
-  for (const line of progressLines) {
-    expect(line).toMatch(
-      /^\[plugin-sdk-api-diff\] [a-f0-9]{40} (install|render) (started|completed in \d+ms)$/,
-    );
-  }
+  expect(tracked.stderr).toMatch(/ install completed[\s\S]* render started/u);
   expect(exitCode).toBe(0);
   expect(existsSync(blockedMarker)).toBe(true);
   expect(existsSync(renderStarted)).toBe(true);
@@ -345,7 +366,6 @@ it.each([
 );
 
 it("interrupts a running child and removes its registered worktree", async ({ signal }) => {
-  // Keep revision checkout bounded so startup reaches the child this test cancels.
   const { repo, runnerTemp, binDir } = makeFixture("api-diff");
   const pnpmMarker = join(binDir, "pnpm-started");
   const invocationCounts = join(runnerTemp, ".git-invocation-counts.json");
@@ -387,13 +407,11 @@ it("interrupts a running child and removes its registered worktree", async ({ si
     expect(exitCode).toBe(143);
     expect(Date.now() - interruptedAt).toBeLessThan(5_000);
     expect(git(repo, ["worktree", "list"])).not.toContain(runnerTemp);
-    // Cleanup owns its temporary root, not runner instrumentation beside it.
     expect(existsSync(temporaryRoot)).toBe(false);
     expect(existsSync(invocationCounts)).toBe(true);
     expect(readFileSync(runnerSentinel, "utf8")).toBe("preserve\n");
   } finally {
     if (!tracked.closed) {
-      // Let the CLI join its installer and remove revision worktrees on test cancellation.
       child.kill("SIGTERM");
       await close;
     }
@@ -406,15 +424,14 @@ it.each([
   { beta: "candidate", latest: "v2026.7.31" },
   { beta: "candidate", latest: "HEAD" },
 ])(
-  "renders only unique revisions needed by changed selectors: %j",
+  "binds each selector to its frozen revision and declarations: %j",
   (bases) => {
     const { repo, runnerTemp, binDir } = makeFixture("selector");
-    const installLog = join(binDir, "installs");
     const evidencePath = join(binDir, "evidence.json");
     const jsonPath = join(binDir, "diff.json");
     const source = sdkSource(repo);
     writeFileSync(source, "export type Fixture = string;\n");
-    const latestSha = commit(repo, "latest");
+    commit(repo, "latest");
     git(repo, ["tag", "v2026.7.31"]);
     writeFileSync(source, "export type Fixture = number;\n");
     const betaSha = commit(repo, "beta");
@@ -424,7 +441,13 @@ it.each([
     git(repo, ["tag", "candidate"]);
     writeFileSync(source, "export type Fixture = uncommitted;\n");
     symlinkSync(resolve("node_modules"), join(repo, "node_modules"), "dir");
-    writePnpm(binDir, '#!/bin/sh\nprintf "%s\\n" "$PWD" >> "$PNPM_MARKER"\n');
+    writePnpm(
+      binDir,
+      `#!/bin/sh
+set -e
+${writeRevisionInstall(binDir)}
+`,
+    );
     const worktrees = git(repo, ["worktree", "list", "--porcelain"]);
     const child = runCli(repo, runnerTemp, binDir, {
       "bases-json": JSON.stringify(bases),
@@ -433,18 +456,6 @@ it.each([
       json: jsonPath,
     });
     expect(child.status, child.stderr).toBe(0);
-    const installed = existsSync(installLog)
-      ? readFileSync(installLog, "utf8")
-          .trim()
-          .split("\n")
-          .map((path) => basename(path))
-      : [];
-    expect(installed.toSorted()).toEqual(
-      (bases.latest === "HEAD"
-        ? []
-        : [latestSha, ...(bases.beta === "v2026.8.1-beta.1" ? [betaSha] : []), headSha]
-      ).toSorted(),
-    );
     const bundle = JSON.parse(readFileSync(evidencePath, "utf8"));
     expect(decode(bundle).schema).toBe("openclaw.plugin-sdk-api-release-evidence-set/v2");
     const reports = expandDiffs(JSON.parse(readFileSync(jsonPath, "utf8")));

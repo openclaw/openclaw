@@ -9,7 +9,11 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
-import { readSessionSqliteMigrationWarnings } from "./doctor-session-sqlite-warnings.js";
+import {
+  collectSessionSqliteMigrationFindings,
+  formatSessionSqliteMigrationWarnings,
+  readSessionSqliteMigrationStatus,
+} from "./doctor-session-sqlite-warnings.js";
 import { useDoctorSessionSqliteTestFixture } from "./doctor-session-sqlite.test-support.js";
 
 const { createVerifiedRecoveryStore } = useDoctorSessionSqliteTestFixture();
@@ -77,7 +81,7 @@ it("revalidates completed migration findings without changing recovery evidence"
     Object.assign(manifest.targets[0]!, { issues, validationBeforeArchive: "passed" });
     fs.writeFileSync(manifestPath, JSON.stringify(manifest));
     const original = fs.readFileSync(manifestPath);
-    const warnings = readSessionSqliteMigrationWarnings(state.env);
+    const warnings = readSessionSqliteMigrationStatus(state.env).warnings;
     expect(warnings).toEqual(
       [
         {
@@ -91,12 +95,69 @@ it("revalidates completed migration findings without changing recovery evidence"
 
     await closeOpenClawAgentDatabasesAsync();
     fs.renameSync(sqlitePath, `${sqlitePath}.saved`);
-    const missingStoreWarnings = readSessionSqliteMigrationWarnings(state.env);
+    const missingStoreWarnings = readSessionSqliteMigrationStatus(state.env).warnings;
     expect(missingStoreWarnings).toHaveLength(issues.length);
     expect(missingStoreWarnings.join("\n")).not.toContain("Gateway stopped");
     fs.writeFileSync(sqlitePath, "not a database");
-    expect(readSessionSqliteMigrationWarnings(state.env)).toHaveLength(issues.length);
+    expect(readSessionSqliteMigrationStatus(state.env).warnings).toHaveLength(issues.length);
     expect(fs.readFileSync(manifestPath)).toEqual(original);
+  });
+});
+
+it("retains large diagnostic inventories in both status categories", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const { manifest, manifestPath } = createSessionSqliteMigrationRun(state.env, [
+      { agentId: "main", storePath, sqlitePath: state.path("agent.sqlite") },
+    ]);
+    manifest.completedAt = manifest.startedAt;
+    Object.assign(manifest.targets[0]!, {
+      validationBeforeArchive: "passed",
+      issues: Array.from({ length: 150_000 }, () => ({
+        code: "entry_invalid",
+        message: "Missing sessionId.",
+      })),
+    });
+    const diagnostic = `${storePath}: [entry_invalid] Missing sessionId.`;
+    for (const failed of [false, true]) {
+      if (failed) {
+        manifest.failedAt = manifest.startedAt;
+      }
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+      const original = fs.readFileSync(manifestPath);
+      const { warnings, historicalNotices } = readSessionSqliteMigrationStatus(state.env);
+      const retained = failed ? warnings : historicalNotices;
+      expect(retained).toHaveLength(150_000);
+      expect(retained[0]).toBe(diagnostic);
+      expect(retained.at(-1)).toBe(diagnostic);
+      expect(failed ? historicalNotices : warnings).toEqual([]);
+      expect(fs.readFileSync(manifestPath)).toEqual(original);
+    }
+  });
+});
+
+it("reports header-identity imports as historical once the migration validated", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const { manifest, manifestPath } = createSessionSqliteMigrationRun(state.env, [
+      { agentId: "main", storePath, sqlitePath: state.path("agent.sqlite") },
+    ]);
+    const message = `${path.join(state.sessionsDir(), "old.jsonl")}: Header session ID new differs from filename ID old; using the header identity and preserving the original.`;
+    manifest.completedAt = manifest.startedAt;
+    Object.assign(manifest.targets[0]!, {
+      validationBeforeArchive: "passed",
+      issues: [{ code: "transcript_filename_mismatch", message }],
+    });
+    const notice = `${storePath}: [transcript_filename_mismatch] ${message}`;
+    for (const failed of [false, true]) {
+      if (failed) {
+        manifest.failedAt = manifest.startedAt;
+      }
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+      const { warnings, historicalNotices } = readSessionSqliteMigrationStatus(state.env);
+      expect(failed ? warnings : historicalNotices).toEqual([notice]);
+      expect(failed ? historicalNotices : warnings).toEqual([]);
+    }
   });
 });
 
@@ -105,9 +166,51 @@ it("keeps cleanup import proof after resolved warnings disappear", async () => {
   manifest.targets[0]!.issues.push(active(store.transcriptPath, "agent:main:main"));
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
   const original = fs.readFileSync(manifestPath);
-  const before = inspectSessionSqliteRecovery({ cfg: {}, env: store.env });
+  const before = await inspectSessionSqliteRecovery({ cfg: {}, env: store.env });
   expect(before.totals.candidateBytes).toBeGreaterThan(0);
-  expect(readSessionSqliteMigrationWarnings(store.env)).toEqual([]);
-  expect(inspectSessionSqliteRecovery({ cfg: {}, env: store.env })).toEqual(before);
+  expect(readSessionSqliteMigrationStatus(store.env).warnings).toEqual([]);
+  expect(await inspectSessionSqliteRecovery({ cfg: {}, env: store.env })).toEqual(before);
   expect(fs.readFileSync(manifestPath)).toEqual(original);
+});
+
+it("bounds historical examples without presenting them as current failures or losing retained warning evidence", () => {
+  const currentMessages = [
+    "Current transcript is missing.",
+    ...Array.from({ length: 6 }, (_, index) => `Current transcript ${index + 2} is missing.`),
+  ];
+  const targets = [
+    {
+      storePath: "/example/sessions.json",
+      issues: [
+        ...Array.from({ length: 7 }, (_, index) => ({
+          code: "historical_transcript_deferred",
+          message: `Historical claim ${index + 1} retained.`,
+        })),
+        ...currentMessages.map((message) => ({ code: "transcript_missing", message })),
+      ],
+    },
+    {
+      storePath: "/example/other-sessions.json",
+      issues: [{ code: "historical_transcript_deferred", message: "Other store claim retained." }],
+    },
+  ];
+  const findings = collectSessionSqliteMigrationFindings(targets, {});
+  const historical = findings.filter((finding) => finding.category === "historical");
+  const current = findings.filter((finding) => finding.category === "fix-now");
+  expect(historical).toHaveLength(1);
+  const summary = historical[0]!;
+  expect(summary.message).toContain(
+    "8 historical recovery notice(s); showing 5 example(s), 3 omitted",
+  );
+  expect(summary.message).not.toContain("Historical claim 6 retained.");
+  expect(summary.message).not.toContain("Other store claim retained.");
+  expect(summary.fixHint).toContain("--session-sqlite-all-agents --json");
+  expect(summary.fixHint).toContain("No action needed if expected conversations are visible");
+  expect(current.map((finding) => [finding.errorCode, finding.message])).toEqual(
+    currentMessages.map((message) => ["transcript_missing", message]),
+  );
+  expect(formatSessionSqliteMigrationWarnings(targets, {}).join("\n")).toContain(
+    "historical_transcript_deferred",
+  );
+  expect(targets[0]?.issues).toHaveLength(14);
 });

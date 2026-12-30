@@ -1,6 +1,3 @@
-// Public embedding input contract for text and inline multimodal parts.
-
-/** Provider-facing input while preserving the plain text fallback. */
 export type EmbeddingInput = {
   text: string;
   parts?: Array<
@@ -22,57 +19,78 @@ export function formatEmbeddingTaskText(text: string, taskType: string): string 
   return `${EMBEDDING_TASK_PREFIXES[taskType]} ${text}`;
 }
 
-/** Advance the model's revision when its input format changes, for index and cache upgrades. */
+type EmbeddingInputFormat = { query: string; document: string };
+
+const MODEL_INPUT_FORMATS = [
+  {
+    pattern: /(?:^|[/\\])(?:text-embedding-)?embeddinggemma(?:[-:._]|$)/iu,
+    query: formatEmbeddingTaskText("", "RETRIEVAL_QUERY"),
+    document: formatEmbeddingTaskText("", "RETRIEVAL_DOCUMENT"),
+    version: 1,
+  },
+  {
+    pattern: /(?:^|[/\\])nemotron-3(?:\.5)?-embed(?:[-:._]|$)/iu,
+    query: "query: ",
+    document: "passage: ",
+    version: 1,
+  },
+];
+
+function resolveModelInputFormat(model: string) {
+  return MODEL_INPUT_FORMATS.find(({ pattern }) => pattern.test(model.trim()));
+}
+
 export function resolveEmbeddingInputFormatVersion(model: string): number {
-  return /(?:^|[/\\])(?:text-embedding-)?embeddinggemma(?:[-:._]|$)/iu.test(model.trim()) ? 1 : 0;
+  return resolveModelInputFormat(model)?.version ?? 0;
 }
 
 export function formatEmbeddingModelInput(
   input: string,
   model: string,
   role: "query" | "document",
+  inputFormat?: EmbeddingInputFormat,
 ): string;
 export function formatEmbeddingModelInput(
   input: EmbeddingInput,
   model: string,
   role: "query" | "document",
+  inputFormat?: EmbeddingInputFormat,
 ): EmbeddingInput;
 export function formatEmbeddingModelInput(
   input: string | EmbeddingInput,
   model: string,
   role: "query" | "document",
+  inputFormat?: EmbeddingInputFormat,
 ): string | EmbeddingInput;
 export function formatEmbeddingModelInput(
   input: string | EmbeddingInput,
   model: string,
   role: "query" | "document",
+  inputFormat?: EmbeddingInputFormat,
 ): string | EmbeddingInput {
-  if (!resolveEmbeddingInputFormatVersion(model)) {
+  const prefix = (inputFormat ?? resolveModelInputFormat(model))?.[role];
+  if (prefix === undefined) {
     return input;
   }
-  const taskType = role === "query" ? "RETRIEVAL_QUERY" : "RETRIEVAL_DOCUMENT";
   if (typeof input === "string") {
-    return formatEmbeddingTaskText(input, taskType);
+    return `${prefix}${input}`;
   }
   if (hasNonTextEmbeddingParts(input)) {
     return input;
   }
   return {
     ...input,
-    text: formatEmbeddingTaskText(input.text, taskType),
+    text: `${prefix}${input.text}`,
     ...(input.parts
       ? {
           parts: input.parts.map((part, index) =>
-            part.type === "text" && index === 0
-              ? { ...part, text: formatEmbeddingTaskText(part.text, taskType) }
-              : part,
+            part.type === "text" && index === 0 ? { ...part, text: `${prefix}${part.text}` } : part,
           ),
         }
       : {}),
   };
 }
 
-/** Return true when a chunk needs structured provider handling, not text splitting. */
 export function hasNonTextEmbeddingParts(input: EmbeddingInput | undefined): boolean {
   return input?.parts?.some((part) => part.type === "inline-data") ?? false;
 }

@@ -18,8 +18,14 @@ const SESSION_KEY = "agent:main:move-source";
 const CODEX_COMMAND = "codex.exec-server.stdio.v1";
 const DEVICE_REQUIREMENT = { requiredNodeCommands: [CODEX_COMMAND], consumesWorkerSlot: false };
 const DEVICE_TARGET = { kind: "device", deviceId: "paired-build-mac" } as const;
+const OPENCLAW_REQUIREMENT = {
+  requiredNodeCommands: [],
+  consumesWorkerSlot: false,
+  sandboxExec: true,
+};
+const WORKER_INFERENCE = { kind: "profile", profileId: "worker-inference" } as const;
 
-it.each<[WorkerPlacementMoveTarget, boolean, string]>([
+it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
   [DEVICE_TARGET, true, "source placement barrier started"],
   [DEVICE_TARGET, false, "runtime codex does not support paired-device placement"],
   [
@@ -32,9 +38,33 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
     true,
     "source placement barrier started",
   ],
+  [WORKER_INFERENCE, false, "uses worker-local inference", OPENCLAW_REQUIREMENT],
+  [WORKER_INFERENCE, true, "source placement barrier started"],
+  [
+    { kind: "profile", profileId: "windows-cloud", os: "windows/normal" },
+    false,
+    "targets native Windows",
+    OPENCLAW_REQUIREMENT,
+  ],
+  [
+    { kind: "profile", profileId: "windows-cloud", os: "windows/normal" },
+    true,
+    "source placement barrier started",
+  ],
+  [
+    { kind: "profile", profileId: "blank-device" },
+    false,
+    "device worker profile requires a device setting",
+  ],
+  [
+    { kind: "profile", profileId: "gateway-device" },
+    false,
+    'nodeHost.workerRuns.isolation="filesystem"',
+    OPENCLAW_REQUIREMENT,
+  ],
 ])(
   "validates worker move destination %j (device-capable runtime: %s)",
-  (target, supported, expectedError) =>
+  (target, supported, expectedError, requirement = DEVICE_REQUIREMENT) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const sessionId = "session-move-source";
       const source = { generation: 4, environmentId: "environment-source", ownerEpoch: 2 };
@@ -48,7 +78,17 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
         cloudWorkers: {
           profiles: {
             compatible: { provider: "multimode-cloud" },
+            "windows-cloud": { provider: "multimode-cloud" },
             incompatible: { provider: "worker-only" },
+            "blank-device": { provider: "device", settings: { device: " " } },
+            "gateway-device": {
+              provider: "device",
+              settings: { device: "paired-build-mac", inference: "gateway" },
+            },
+            "worker-inference": {
+              provider: "device",
+              settings: { device: "paired-build-mac", inference: "worker" },
+            },
           },
         },
         gateway: { nodes: { commands: { allow: [CODEX_COMMAND] } } },
@@ -58,14 +98,30 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
         { agentId: "main", sessionKey: SESSION_KEY, storePath: config.session.store },
         entry,
       );
-      const supportsExecutionMode = vi.fn((profileId: string) => profileId === "compatible");
-      const environments = { supportsExecutionMode };
+      const environments = {
+        supportsExecutionMode: (profileId: string) =>
+          [
+            "compatible",
+            "worker-inference",
+            "gateway-device",
+            "blank-device",
+            "windows-cloud",
+          ].includes(profileId),
+        sandboxExecTargetError: (profileId: string, _machineClass?: string, os?: string) =>
+          profileId === "windows-cloud" && os === "windows/normal"
+            ? `Worker profile ${profileId} targets native Windows, which can't host OpenClaw sessions yet.`
+            : undefined,
+      };
       bindDeviceWorkerAvailability(environments, async (deviceId) => ({
         available: true,
         node: {
           ...createNodeWorkerBundleTestNode(),
           nodeId: deviceId,
-          workerHost: { enabled: true, capacity: { total: 2, available: 0 } },
+          workerHost: {
+            enabled: true,
+            capacity: { total: 2, available: 0 },
+            sandboxExecIsolation: "filesystem",
+          },
           commands: [CODEX_COMMAND],
         },
       }));
@@ -83,7 +139,9 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
               resolveWorkerPlacementSessionRuntimeAsync: async () => "codex",
               resolveWorkerPlacementCapabilities: () => ({
                 executionMode: "remote-exec",
-                ...(supported ? { devicePlacement: DEVICE_REQUIREMENT } : {}),
+                ...(supported || requirement !== DEVICE_REQUIREMENT
+                  ? { devicePlacement: requirement }
+                  : {}),
               }),
             }) as never,
         }),
@@ -91,21 +149,16 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
       const runMoveBarrier = vi.fn(async () => {
         throw new Error("source placement barrier started");
       });
-      const mutations = {
-        reclaimSource: vi.fn(),
-        dispatch: vi.fn(),
-        beginPlacementMove: vi.fn(),
-        destroy: vi.fn(),
-      };
+      const mutate = vi.fn();
       const moves = createWorkerPlacementMoveService({
         placements: {
           getPlacementMoveAsync: async () => undefined,
-          beginPlacementMove: mutations.beginPlacementMove,
+          beginPlacementMove: mutate,
         } as never,
-        environments: { get: () => undefined, destroy: mutations.destroy } as never,
+        environments: { get: () => undefined, destroy: mutate } as never,
         runMoveBarrier,
-        dispatch: mutations.dispatch,
-        reclaimSource: mutations.reclaimSource,
+        dispatch: mutate,
+        reclaimSource: mutate,
         validateAbandonSource: vi.fn(),
         abandonSource: vi.fn(),
         resolveDestination,
@@ -122,20 +175,15 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
       ).rejects.toThrow(expectedError);
 
       expect(runMoveBarrier).toHaveBeenCalledTimes(Number(supported));
-      for (const mutation of Object.values(mutations)) {
-        expect(mutation).not.toHaveBeenCalled();
-      }
+      expect(mutate).not.toHaveBeenCalled();
       if (supported) {
         await expect(resolveDestination.mock.results[0]?.value).resolves.toMatchObject({
           executionMode: "remote-exec",
-          devicePlacement: DEVICE_REQUIREMENT,
-          ...(target.kind === "profile"
+          devicePlacement: requirement,
+          ...(target.kind === "profile" && target.machineClass
             ? { machineClass: target.machineClass, os: target.os }
             : {}),
         });
-      }
-      if (target.kind === "profile") {
-        expect(supportsExecutionMode).toHaveBeenCalledWith(target.profileId, "remote-exec");
       }
     }),
 );

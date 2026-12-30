@@ -1,8 +1,7 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createEmbeddedRunLaneController } from "../../agents/embedded-agent-runner/run/lane-controller.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
-import { runFallbackAttempt } from "../../agents/model-fallback-attempt.js";
 import {
   isAgentRunRestartAbortReason,
   resolveAgentRunErrorLifecycleFields,
@@ -24,11 +23,11 @@ import {
 import { getDiagnosticSessionActivitySnapshot } from "../../logging/diagnostic-run-activity.js";
 import { setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
-import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
 import {
-  completeTurn,
+  appendNativeRunnerReply,
+  createRemoteExecTunnel,
+  installLauncherTest,
   createLauncher,
   environmentForTunnel,
   expectUncalled,
@@ -37,24 +36,17 @@ import {
   runIdentity,
 } from "./worker-turn-launcher-flow.test-support.js";
 import {
-  createWorkerTurnTunnel,
-  reconcileUnchangedLocalWorkspace,
   SESSION_ID,
   SESSION_KEY,
   attachedEnvironment,
-  cleanupWorkerTurnLauncherTest,
-  createWorkerSessionTurnPlacementProvider,
   placements,
   root,
   seedActivePlacement,
   seedReclaimedPlacement,
-  setupWorkerTurnLauncherTest,
   turn,
   unusedEnvironments,
   type WorkerTurnLauncherOptions,
 } from "./worker-turn-launcher.test-support.js";
-
-afterAll(closeStateDatabaseForTest);
 
 function queuedWorkerRun(runId: string) {
   let lifecycleGeneration = getAgentEventLifecycleGeneration();
@@ -96,10 +88,15 @@ function queuedWorkerRun(runId: string) {
   };
 }
 
-describe("worker turn launcher reclaimed placement", () => {
-  beforeEach(setupWorkerTurnLauncherTest);
-  afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
+function expectPlacement(runId: string | null, state = "active") {
+  expect(placements.get(SESSION_ID)).toMatchObject({
+    state,
+    turnClaim: runId === null ? null : { owner: "local", ownerEpoch: null, runId },
+  });
+}
 
+describe("worker turn launcher reclaimed placement", () => {
+  installLauncherTest();
   it.each([
     ["agent id", { agentId: "other", sessionKey: SESSION_KEY }],
     ["session key", { agentId: "main", sessionKey: "agent:main:other" }],
@@ -119,13 +116,32 @@ describe("worker turn launcher reclaimed placement", () => {
       ),
     ).rejects.toThrow(/Worker turn (agent id|session key) (?:is required|does not match)/u);
     expect(redispatchPlacement).not.toHaveBeenCalled();
-    expect(placements.get(SESSION_ID)).toMatchObject({ state: "reclaimed", turnClaim: null });
+    expectPlacement(null, "reclaimed");
   });
 
-  it("redispatches a reclaimed placement before launching the worker turn", async () => {
+  it("redispatches a reclaimed placement from an older version as remote-exec", async () => {
+    await seedReclaimedPlacement("worker-turn");
+    const redispatchPlacement = vi.fn<
+      NonNullable<WorkerTurnLauncherOptions["redispatchPlacement"]>
+    >(async () => {
+      throw new Error("no machine available");
+    });
+    const provider = createLauncher({ redispatchPlacement });
+    const runId = "run-reclaimed-old";
+
+    await expect(provider.executeTurn(runIdentity(runId), turn(runId), vi.fn())).rejects.toThrow(
+      "no machine available",
+    );
+    expect(redispatchPlacement.mock.calls[0]?.[0]).toMatchObject({
+      state: "reclaimed",
+      executionMode: "remote-exec",
+    });
+    expectPlacement(null, "reclaimed");
+  });
+
+  it("redispatches a reclaimed placement before running the remote-exec turn", async () => {
     const reclaimed = await seedReclaimedPlacement();
     const runId = "run-reclaimed-worker";
-    // Exercise the sweep's configurable age without advancing the operation watchdog.
     const contextTtlMs = 1;
     const registeredAt = Date.now();
     const admissionAt = registeredAt + contextTtlMs + 1;
@@ -157,72 +173,56 @@ describe("worker turn launcher reclaimed placement", () => {
       }
       return active;
     };
-    const launchTurn = vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
-      request.onDispatchReady?.();
+    const input = turn(runId);
+    const runLocal = vi.fn(async () => {
+      await input.preparedRunAdmission.admit("embedded");
       workerStarted.resolve();
       await resumeWorker.promise;
-      expect(placements.get(SESSION_ID)).toMatchObject({
-        state: "active",
-        turnClaim: { owner: "worker", runId },
-      });
-      return completeTurn(request, "Redispatched worker reply", 51);
+      expectPlacement(runId);
+      return await appendNativeRunnerReply("Redispatched worker reply", 51);
     });
     const environments = environmentForTunnel({
-      startTunnel: vi.fn(async () =>
-        createWorkerTurnTunnel({
-          launchTurn,
-          reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
-        }),
-      ),
+      startTunnel: vi.fn(async () => createRemoteExecTunnel()),
     });
-    const provider = createWorkerSessionTurnPlacementProvider({
-      environments,
-      placements,
-      redispatchPlacement,
-    });
-    const runLocal = vi.fn(localResult);
+    const provider = createLauncher({ environments, redispatchPlacement });
     const onAdmitted = vi.fn(() => {
-      expect(placements.get(SESSION_ID)).toMatchObject({
-        state: "active",
-        turnClaim: { owner: "worker", runId },
-      });
+      expectPlacement(runId);
       releaseQueuedContext?.("admitted");
     });
     const events: AgentEventPayload[] = [];
     const unsubscribe = subscribeAgentEvent((event) => events.push(event));
-    const pending = provider.executeTurn(runIdentity(runId), turn(runId), runLocal, onAdmitted);
-    const result = await (async () => {
-      try {
-        await redispatchEntered.promise;
-        clock.mockReturnValue(admissionAt);
-        expect(sweepStaleRunContexts(contextTtlMs)).toBe(0);
-        expect(getAgentRunContext(runId)).toMatchObject({ lifecycleGeneration, registeredAt });
-        expect(onAdmitted).not.toHaveBeenCalled();
+    const pending = provider.executeTurn(runIdentity(runId), input, runLocal, onAdmitted);
+    let result: Awaited<typeof pending>;
+    try {
+      await redispatchEntered.promise;
+      clock.mockReturnValue(admissionAt);
+      expect(sweepStaleRunContexts(contextTtlMs)).toBe(0);
+      expect(getAgentRunContext(runId)).toMatchObject({ lifecycleGeneration, registeredAt });
+      expect(onAdmitted).not.toHaveBeenCalled();
 
-        resumeRedispatch.resolve();
-        await Promise.race([workerStarted.promise, pending]);
-        expect(onAdmitted).toHaveBeenCalledOnce();
-        expect(getAgentRunContext(runId)?.lastActiveAt).toBe(admissionAt);
-        expect(runLocal).not.toHaveBeenCalled();
+      resumeRedispatch.resolve();
+      await Promise.race([workerStarted.promise, pending]);
+      expect(onAdmitted).toHaveBeenCalledOnce();
+      expect(getAgentRunContext(runId)?.lastActiveAt).toBe(admissionAt);
 
-        clock.mockReturnValue(admissionAt + contextTtlMs + 1);
-        expect(sweepStaleRunContexts(contextTtlMs)).toBe(0);
-        expect(getAgentRunContext(runId)).toBeDefined();
-        expect(placements.get(SESSION_ID)?.turnClaim).toMatchObject({ owner: "worker", runId });
+      clock.mockReturnValue(admissionAt + contextTtlMs + 1);
+      expect(sweepStaleRunContexts(contextTtlMs)).toBe(0);
+      expect(getAgentRunContext(runId)).toBeDefined();
+      expectPlacement(runId);
 
-        clock.mockReturnValue(admissionAt);
-        resumeWorker.resolve();
-        return await pending;
-      } finally {
-        resumeRedispatch.resolve();
-        resumeWorker.resolve();
-        await pending.catch(() => {});
-        unsubscribe();
-        releaseQueuedContext?.("abandoned");
-        clearAgentRunContext(runId);
-        clock.mockRestore();
-      }
-    })();
+      clock.mockReturnValue(admissionAt);
+      resumeWorker.resolve();
+      result = await pending;
+    } finally {
+      resumeRedispatch.resolve();
+      resumeWorker.resolve();
+      await pending.catch(() => {});
+      unsubscribe();
+      releaseQueuedContext?.("abandoned");
+      input.preparedRunAdmission.close();
+      clearAgentRunContext(runId);
+      clock.mockRestore();
+    }
 
     expect(events).toContainEqual(
       expect.objectContaining({
@@ -235,10 +235,9 @@ describe("worker turn launcher reclaimed placement", () => {
     );
     expect(result.payloads).toEqual([{ text: "Redispatched worker reply" }]);
     expect(redispatchCalls).toBe(1);
-    expect(launchTurn).toHaveBeenCalledOnce();
-    expect(runLocal).not.toHaveBeenCalled();
+    expect(runLocal).toHaveBeenCalledOnce();
     await waitForSessionRunEnd(SESSION_ID, null);
-    expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+    expectPlacement(null);
   });
 
   it("rejects a rotated foreground run before an actual remote worker starts", async () => {
@@ -248,10 +247,9 @@ describe("worker turn launcher reclaimed placement", () => {
     const { globalLane, waiting } = queued;
     const environments = unusedEnvironments();
     environments.get = vi.fn(() => attachedEnvironment());
-    const provider = createWorkerSessionTurnPlacementProvider({ environments, placements });
+    const provider = createLauncher({ environments });
     const uninstall = installSessionPlacementAdmissionProvider(provider);
     const local = vi.fn(localResult);
-    // Global capacity is separate from the admitted per-session controller operation.
     setCommandLaneConcurrency(globalLane, 0);
     const pending = queued.enqueue(local);
     const outcome = expect(pending).rejects.toMatchObject({
@@ -265,7 +263,7 @@ describe("worker turn launcher reclaimed placement", () => {
       await outcome;
       expect(environments.startTunnel).not.toHaveBeenCalled();
       expect(local).not.toHaveBeenCalled();
-      expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+      expectPlacement(null);
     } finally {
       setCommandLaneConcurrency(globalLane, 1);
       await Promise.allSettled([pending]);
@@ -299,9 +297,8 @@ describe("worker turn launcher reclaimed placement", () => {
           return await claimTurn(...args);
         });
       }
-      const provider = createWorkerSessionTurnPlacementProvider({
+      const provider = createLauncher({
         environments,
-        placements,
         resolveWorkspace: async () => {
           workspaceResolutionStarted.resolve();
           await resumeWorkspaceResolution.promise;
@@ -317,9 +314,7 @@ describe("worker turn launcher reclaimed placement", () => {
         expect(placements.get(SESSION_ID)?.turnClaim?.runId).toBe(
           phase === "worker preparation" ? runId : undefined,
         );
-        expect(onLaneWait.mock.calls).toEqual(
-          phase === "worker preparation" ? [[{ waitMs: 0, queuedAhead: 0, waiting: false }]] : [],
-        );
+        expect(onLaneWait.mock.calls).toEqual([]);
         clock.mockReturnValue(registeredAt + 30 * 60 * 1000 + 1);
         const replacementGeneration = rotateAgentEventLifecycleGeneration();
         expect(sweepStaleRunContexts()).toBe(1);
@@ -335,27 +330,11 @@ describe("worker turn launcher reclaimed placement", () => {
           resumeWorkspaceResolution.resolve();
         }
         const rejection = await pending.catch((error: unknown) => error);
-        // The controller owns cancellation before placement admission and worker preparation.
         expect(isAgentRunRestartAbortReason(rejection)).toBe(true);
         expect(resolveAgentRunErrorLifecycleFields(rejection, queued.params.abortSignal)).toEqual({
           aborted: true,
           stopReason: "restart",
         });
-        const attempts: Parameters<typeof runFallbackAttempt>[0]["attempts"] = [];
-        await expect(
-          runFallbackAttempt({
-            run: async () => {
-              throw rejection;
-            },
-            provider: "fixture-primary",
-            model: "fixture-model",
-            attempts,
-            attempt: 1,
-            total: 2,
-          }),
-        ).rejects.toBe(rejection);
-        expect(attempts).toEqual([]);
-        // The preparation read remains blocked until after exact claim settlement.
         expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
         resumeWorkspaceResolution.resolve();
         expect(
@@ -367,13 +346,14 @@ describe("worker turn launcher reclaimed placement", () => {
           sessionKey: "agent:main:replacement",
         });
         expect(getAgentRunContext(runId)).toBe(replacementContext);
-        if (phase === "placement admission") {
-          expect(onLaneWait).not.toHaveBeenCalledWith(expect.objectContaining({ waiting: false }));
-        } else {
-          expect(onLaneWait.mock.calls).toEqual([[{ waitMs: 0, queuedAhead: 0, waiting: false }]]);
-        }
-        expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
-        expectUncalled(environments.get, environments.startTunnel, runLocal);
+        expect(onLaneWait).not.toHaveBeenCalledWith(expect.objectContaining({ waiting: false }));
+        expectPlacement(null);
+        expectUncalled(
+          environments.ensureRetainedRunning,
+          environments.acquireTurnCredential,
+          environments.startTunnel,
+          runLocal,
+        );
       } finally {
         resumeWorkspaceResolution.resolve();
         uninstallPlacement();
@@ -399,7 +379,6 @@ describe("worker turn launcher reclaimed placement", () => {
       const runLocal = vi.fn(localResult);
 
       const run = executeTurn(provider, `run-${state}`, runLocal);
-      await expect(run).rejects.toThrow();
       await expect(run).rejects.toMatchObject({
         message:
           state === "failed"

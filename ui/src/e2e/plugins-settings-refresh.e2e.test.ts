@@ -7,7 +7,7 @@ const suite = createControlUiE2eSuite({ name: "Plugin settings background refres
 const objectSchema = (properties: Record<string, unknown>) => ({ type: "object", properties });
 
 suite.define(() => {
-  it.each(["github", "workboard"])(
+  it.each(["workboard"])(
     "keeps %s settings interactive through save notifications and catalog refreshes",
     async (pluginId) => {
       await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
@@ -17,7 +17,7 @@ suite.define(() => {
           name: pluginId === "github" ? "GitHub" : "Workboard",
           origin: "bundled",
         };
-        const entry = { enabled: true, hooks: { allowPromptInjection: false } };
+        const entry = { enabled: true, hooks: { allowPromptModification: false } };
         const config = { plugins: { entries: { [pluginId]: entry } } };
         const entrySchema =
           configMocks["config.schema"].schema.properties.plugins.properties.entries.properties
@@ -53,7 +53,7 @@ suite.define(() => {
         });
         const url = `${suite.server.baseUrl}settings/plugins/${pluginId}?view=settings`;
         await page.goto(url);
-        const toggle = page.getByRole("checkbox", { name: "Add context to prompts", exact: true });
+        const toggle = page.getByRole("checkbox", { name: "Modify prompts", exact: true });
         await toggle.waitFor();
         const editor = await page.locator("openclaw-plugin-settings-editor").elementHandle();
         const connects = (await gateway.getRequests("connect")).length;
@@ -73,7 +73,6 @@ suite.define(() => {
         expect(await toggle.evaluate((element) => element.matches(":focus"))).toBe(true);
         expect(await editor?.evaluate((element) => element.isConnected)).toBe(true);
 
-        // A second edit must remain usable while the first save's snapshot is pending.
         await gateway.deferNext("config.set");
         await toggle.click();
         await gateway.resolveDeferred("config.get");

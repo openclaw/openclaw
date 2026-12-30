@@ -3,9 +3,12 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { showToast } from "../../lib/toast.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
+
+registerChatSessionEnglish();
 
 type ProgressActionContext = {
   state: () => ChatPageHost | undefined;
@@ -17,7 +20,6 @@ type ProgressActionContext = {
   openSettings: () => void;
 };
 
-/** Captures the native session scope before exposing progress controls. */
 export function captureProgressActions(context: ProgressActionContext, canWrite: boolean) {
   const state = context.state();
   if (!state) {
@@ -47,6 +49,7 @@ export function captureProgressActions(context: ProgressActionContext, canWrite:
       }
       state.settings = patchSettings({ chatShowTaskProgress: false });
       showToast({
+        severity: "success",
         message: t("chat.sessionDetails.progressHidden"),
         actionLabel: t("common.undo"),
         onAction: () => {

@@ -2,6 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { onTestFinished, beforeEach, describe, expect, it } from "vitest";
+import { mergeAttemptToolMediaPayloads } from "../../agents/embedded-agent-runner/run/tool-media-payloads.js";
+import { consumePendingToolMediaIntoReply } from "../../agents/embedded-agent-subscribe.handlers.messages.replies.js";
+import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -21,6 +24,7 @@ import {
 import {
   getWebchatReplyMediaLocalRoots,
   normalizeWebchatReplyMediaPathsForDisplay,
+  type WebchatReplyMediaRequesterContext,
 } from "./chat-reply-media.js";
 import { seedWebchatReplyMediaScope } from "./chat-reply-media.test-support.js";
 
@@ -50,9 +54,14 @@ describe("WebChat reply media workspace ownership", () => {
     return { cfg, workspaceDir };
   }
 
-  async function seedScope(cfg: OpenClawConfig, entry: Partial<SessionEntry>) {
+  async function seedScope(
+    cfg: OpenClawConfig,
+    entry: Partial<SessionEntry>,
+    requesterContext?: WebchatReplyMediaRequesterContext,
+  ) {
     const scope = await seedWebchatReplyMediaScope({
       cfg,
+      requesterContext,
       agentId: "main",
       sessionKey: TEST_SESSION_KEY,
       sessionEntry: { sessionId: "media-session", updatedAt: 1, ...entry },
@@ -185,7 +194,6 @@ describe("WebChat reply media workspace ownership", () => {
         }
       }
       const assistantContent = await content(scope, await normalize(scope, audioPaths, true));
-      // Trusted playback keeps established agent access in full mode, never source-parent expansion.
       expect(assistantContent?.map((block) => block.type)).toEqual(
         confined
           ? ["audio", "attachment_error", "attachment_error", "attachment_error"]
@@ -321,6 +329,69 @@ describe("WebChat reply media workspace ownership", () => {
         "audio",
         "audio",
         "audio",
+      ]);
+    },
+  );
+
+  it.each([undefined, ["sessions_history"]])(
+    "gives a participant files made for the reply but not ones it only names",
+    async (tools) => {
+      const { cfg, workspaceDir } = createMediaTestContext({ allowRead: true });
+      const participant = await seedScope(
+        cfg,
+        {},
+        {
+          participationCeiling: createParticipationTestAuthority({
+            kind: "send",
+            profileId: "participant",
+            sessionKey: TEST_SESSION_KEY,
+            tools,
+            source: {
+              agentId: "main",
+              sessionId: "media-session",
+              lifecycleRevision: null,
+              creatorProfileId: "creator",
+              root: workspaceDir,
+            },
+          }).participationCeiling,
+        },
+      );
+      const file = testState.statePath("media", "tool-image-generation", "chart.png");
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, PNG_BYTES);
+      const upload = testState.statePath("media", "inbound", "upload.png");
+      await fs.mkdir(path.dirname(upload), { recursive: true });
+      await fs.writeFile(upload, PNG_BYTES);
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.writeFile(path.join(workspaceDir, "report.png"), PNG_BYTES);
+      const [created] = await normalize(participant, [file], true);
+      const [named] = await normalize(participant, [file]);
+      const reply = { text: "Ready.", mediaUrls: ["./report.png", upload] };
+      const mixed = await normalizeWebchatReplyMediaPathsForDisplay({
+        ...participant,
+        payloads: [
+          ...(mergeAttemptToolMediaPayloads({
+            payloads: [reply],
+            toolMediaUrls: [file],
+            toolTrustedLocalMedia: true,
+          }) ?? []),
+          consumePendingToolMediaIntoReply(
+            {
+              pendingToolMediaUrls: [file],
+              pendingToolMediaAttachments: [{ trustedLocalMedia: true }],
+              pendingToolMediaTrustByUrl: new Map([[file, true]]),
+              pendingToolAudioAsVoice: false,
+            },
+            { ...reply, mediaUrls: [...reply.mediaUrls, file] },
+          ),
+        ],
+      });
+      expect(created?.mediaUrls).toHaveLength(1);
+      expect(named?.mediaUrls).toBeUndefined();
+      const visible = tools ? ["chart.png"] : ["report.png", "chart.png"];
+      expect(mixed.map((payload) => payload.attachments?.map(({ name }) => name))).toEqual([
+        visible,
+        visible,
       ]);
     },
   );

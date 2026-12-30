@@ -4,8 +4,6 @@ import type { InternalHookEvent } from "../hooks/internal-hooks.js";
 type TriggerInternalHookMock = (event: InternalHookEvent) => Promise<void>;
 
 const mocks = vi.hoisted(() => ({
-  logInfo: vi.fn(),
-  logWarn: vi.fn(),
   listChannelPlugins: vi.fn((): Array<{ id: "telegram" | "discord" }> => []),
   disposeAllCodeModeRuns: vi.fn(),
   disposeAgentHarnesses: vi.fn<() => Promise<void>>(async () => undefined),
@@ -87,13 +85,3 @@ vi.mock("../agents/session-suspension.js", () => ({
 vi.mock("../acp/control-plane/manager.js", () => ({
   disposeAcpSessionManager: mocks.disposeAcpSessionManager,
 }));
-
-vi.mock("../logging/subsystem.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
-  const { createMockSubsystemLogger } = await import("../../test/helpers/mock-subsystem-logger.js");
-  return {
-    ...actual,
-    createSubsystemLogger: (subsystem: string) =>
-      createMockSubsystemLogger(subsystem, { info: mocks.logInfo, warn: mocks.logWarn }),
-  };
-});

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OAuthProviderId } from "../../llm/utils/oauth/types.js";
 import { OAUTH_REFRESH_CALL_TIMEOUT_MS } from "../auth-profiles/constants.js";
 import {
@@ -49,6 +50,7 @@ export function isAuthStorageOAuthRefreshFence(
 
 export async function refreshAuthStorageOAuthCredential(params: {
   authStorage: object;
+  config?: OpenClawConfig;
   storage: {
     withLock<T>(fn: (current: string | undefined) => LockResult<T>): T | Promise<T>;
   };
@@ -77,7 +79,8 @@ export async function refreshAuthStorageOAuthCredential(params: {
       [params.providerId]: credential,
     }),
     canRefresh: async () =>
-      Boolean(provider) || (await canResolveAuthStoragePluginOAuthRefresh(params.providerId)),
+      Boolean(provider) ||
+      (await canResolveAuthStoragePluginOAuthRefresh(params.providerId, params.config)),
     commit: async (data) => {
       const expected = params.parse(JSON.stringify(data));
       const current = await params.storage.withLock((raw) => {
@@ -90,7 +93,6 @@ export async function refreshAuthStorageOAuthCredential(params: {
         }
         return { result: authoritative };
       });
-      // Backend completion captures credential sources before runtime publication.
       params.commit(current);
     },
     refresh: async (credential, data) => {
@@ -104,7 +106,12 @@ export async function refreshAuthStorageOAuthCredential(params: {
             params.providerId,
             oauthCredentials,
           )
-        : await resolveAuthStoragePluginOAuthCredential(params.providerId, credential, true);
+        : await resolveAuthStoragePluginOAuthCredential(
+            params.providerId,
+            credential,
+            true,
+            params.config,
+          );
       return mergeResolvedOAuthCredential(credential, refreshed);
     },
     resolve: async (credential) => {
@@ -115,6 +122,7 @@ export async function refreshAuthStorageOAuthCredential(params: {
         params.providerId,
         credential,
         false,
+        params.config,
       );
       return mergeResolvedOAuthCredential(credential, resolved);
     },

@@ -1,4 +1,3 @@
-// Shared fixtures for the control-ui session PR tests; test-only module.
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, vi } from "vitest";
 import { getRuntimeConfig } from "../config/io.js";
@@ -9,6 +8,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GitCheckoutContext } from "../infra/git-read-operations.js";
+import { runGitWorkerOperation } from "../infra/git-worker.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import {
   createOpenClawTestState,
@@ -80,7 +80,53 @@ export const testGitContext = {
   branch: "claude/browser-tabs-tighter-header",
 };
 
-/** Direct loader tests supply real target facts; registered callers use the row projection. */
+export function localPrGitReads(type?: string) {
+  return vi
+    .mocked(runGitWorkerOperation)
+    .mock.calls.filter(
+      ([operation]) =>
+        (!type || operation.type === type) &&
+        operation.type !== "checkout.revision" &&
+        operation.type !== "pull-request.branch-comparison",
+    );
+}
+
+export function mockPrCheckout(options: {
+  revision: () => string | null;
+  resolve?: (root: string) => GitCheckoutContext | null;
+  additions?: (root: string) => number;
+  emptyFacts?: boolean;
+}) {
+  vi.mocked(runGitWorkerOperation).mockImplementation(async (operation) => {
+    switch (operation.type) {
+      case "pull-request.branch-comparison":
+        return { statsBase: null, creatable: false, equalPushedTips: false, complete: true };
+      case "checkout.revision": {
+        const key = options.revision();
+        return key === null ? null : { key };
+      }
+      case "checkout.context":
+        if (options.resolve) {
+          return options.resolve(operation.input.root);
+        }
+        break;
+      case "pull-request.branch-facts": {
+        if (options.emptyFacts && !options.additions) {
+          return undefined;
+        }
+        const additions = options.additions?.(operation.input.root);
+        return {
+          creatable: true,
+          stats: additions === undefined ? null : { additions, deletions: 0, changedFiles: 1 },
+        };
+      }
+      default:
+        break;
+    }
+    throw new Error("Unexpected local Git operation");
+  });
+}
+
 export async function loadTestSessionPullRequests(
   params: PrRequest,
   deps: PrDeps = {},
@@ -121,11 +167,7 @@ export async function loadTestSessionPullRequests(
         assertCurrent();
         return loadPrs(params, {
           ...ownerDeps,
-          read: {
-            target: { ...target, source },
-            sourceIdentity,
-            assertCurrent,
-          },
+          read: { target: { ...target, source }, sourceIdentity, assertCurrent },
         });
       },
     );
@@ -149,10 +191,10 @@ async function prepareTestSessionPrTarget(params: { sessionKey: string; agentId?
       repository.sessionKey === selected.canonicalKey
       ? repository
       : null,
+    { includeBoundPullRequest: true },
   );
 }
 
-/** Git/network fixtures still select real sessions; each test owns its cache namespace. */
 export function createSessionPullRequestsFixture() {
   let state: OpenClawTestState | undefined;
   let cfg: OpenClawConfig;
@@ -163,10 +205,9 @@ export function createSessionPullRequestsFixture() {
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     seeded.clear();
-    // Prepare the canonical store before tests install fake clocks or concurrent reads.
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey: "agent:main:main" },
-      { sessionId: randomUUID(), updatedAt: 1 },
+      { sessionId: randomUUID(), updatedAt: Date.now() },
     );
     seeded.add("agent:main:main");
   });
@@ -186,7 +227,10 @@ export function createSessionPullRequestsFixture() {
       storeAgentId: agentId,
     });
     if (!seeded.has(sessionKey)) {
-      replaceSessionEntrySync({ agentId, sessionKey }, { sessionId: randomUUID(), updatedAt: 1 });
+      replaceSessionEntrySync(
+        { agentId, sessionKey },
+        { sessionId: randomUUID(), updatedAt: Date.now() },
+      );
       seeded.add(sessionKey);
     }
     return { sessionKey, agentId };

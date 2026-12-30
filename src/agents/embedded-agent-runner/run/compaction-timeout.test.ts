@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { castAgentMessage } from "../../test-helpers/agent-message-fixtures.js";
-import {
-  resolveRunTimeoutDuringCompaction,
-  selectCompactionTimeoutSnapshot,
-  shouldFlagCompactionTimeout,
-  trimToContinuableTail,
-} from "./compaction-timeout.js";
+import { selectCompactionTimeoutSnapshot, trimToContinuableTail } from "./compaction-timeout.js";
 
 type Snapshot = Parameters<typeof selectCompactionTimeoutSnapshot>[0]["currentSnapshot"];
 
@@ -32,33 +27,6 @@ function expectSelectedSnapshot(
 }
 
 describe("compaction-timeout helpers", () => {
-  it("flags a timeout while compaction is pending", () => {
-    expect(
-      shouldFlagCompactionTimeout({
-        isTimeout: true,
-        isCompactionPendingOrRetrying: true,
-        isCompactionInFlight: false,
-      }),
-    ).toBe(true);
-  });
-
-  it.each([
-    ["extends the first compaction timeout", false, true, false, "extend"],
-    ["aborts after compaction grace", true, false, true, "abort"],
-    ["aborts without active compaction", false, false, false, "abort"],
-  ] as const)(
-    "%s",
-    (_name, isCompactionPendingOrRetrying, isCompactionInFlight, graceAlreadyUsed, expected) => {
-      expect(
-        resolveRunTimeoutDuringCompaction({
-          isCompactionPendingOrRetrying,
-          isCompactionInFlight,
-          graceAlreadyUsed,
-        }),
-      ).toBe(expected);
-    },
-  );
-
   it("keeps tool-result tails continuable after compaction timeout", () => {
     const pre = [
       castAgentMessage({ role: "user", content: "pre-user" }),

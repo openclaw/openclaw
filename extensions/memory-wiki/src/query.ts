@@ -54,41 +54,14 @@ type WikiQueryParams = Omit<SharedMemorySearchParams, "query"> &
     config: ResolvedMemoryWikiConfig;
   };
 
-function mergeWikiSearchCorpusResults(params: {
-  wikiResults: WikiSearchResult[];
-  memoryResults: WikiSearchResult[];
-  maxResults: number;
-  balanceCorpora: boolean;
-}): WikiSearchResult[] {
-  const wikiResults = sortWikiSearchResults(params.wikiResults);
-  const memoryResults = sortWikiSearchResults(params.memoryResults);
-  if (!params.balanceCorpora || wikiResults.length === 0 || memoryResults.length === 0) {
-    return sortWikiSearchResults([...wikiResults, ...memoryResults]).slice(0, params.maxResults);
-  }
-
-  const perCorpusCap = Math.ceil(params.maxResults / 2);
-  const selectedWiki = wikiResults.slice(0, perCorpusCap);
-  const selectedMemory = memoryResults.slice(0, perCorpusCap);
-  const selected = [...selectedWiki, ...selectedMemory];
-  if (selected.length < params.maxResults) {
-    selected.push(
-      ...sortWikiSearchResults([
-        ...wikiResults.slice(selectedWiki.length),
-        ...memoryResults.slice(selectedMemory.length),
-      ]).slice(0, params.maxResults - selected.length),
-    );
-  }
-
-  return sortWikiSearchResults(selected).slice(0, params.maxResults);
-}
-
 function resolveWikiPageVisibility(params: {
+  config: ResolvedMemoryWikiConfig;
   appConfig?: OpenClawConfig;
   agentId?: string;
   agentSessionKey?: string;
   sandboxed?: boolean;
 }): WikiPageVisibility | null {
-  if (params.sandboxed !== true) {
+  if (params.sandboxed !== true && params.config.bridge.ownership !== "owner") {
     return null;
   }
   const sessionKey = params.agentSessionKey?.trim();
@@ -154,58 +127,12 @@ function applySearchOverrides(
   };
 }
 
-async function searchWikiCorpus(params: {
-  config: ResolvedMemoryWikiConfig;
-  query: string;
-  maxResults: number;
-  mode: WikiSearchMode;
-  visibility: WikiPageVisibility | null;
-  signal?: AbortSignal;
-}): Promise<WikiSearchResult[]> {
-  params.signal?.throwIfAborted();
-  const snapshot = await loadMemoryWikiCompiledCache(params.config);
-  const rootDir = params.config.vault.path;
-  const candidatePaths = snapshot
-    ? buildDigestCandidatePaths({
-        snapshot,
-        query: params.query,
-        maxResults: params.maxResults,
-        mode: params.mode,
-      })
-    : [];
-  const search = (scope: Partial<Pick<WikiPageReadScope, "relativePaths" | "excludePaths">>) =>
-    readMemoryWikiPages(
-      {
-        rootDir,
-        visibility: params.visibility,
-        select: "search",
-        query: params.query,
-        mode: params.mode,
-        maxResults: params.maxResults,
-        ...scope,
-      },
-      params.signal ? { signal: params.signal } : {},
-    );
-  // Each read returns its top maxResults; the merge below only ever consumes that many.
-  const { results } = await search(
-    candidatePaths.length > 0 ? { relativePaths: candidatePaths } : {},
-  );
-  if (candidatePaths.length === 0 || results.length >= params.maxResults) {
-    return results;
-  }
-
-  const remaining = await search({ excludePaths: candidatePaths });
-  return [...results, ...remaining.results];
-}
-
 async function readWikiPage(
   rootDir: string,
   relativePath: string,
   visibility: WikiPageVisibility | null,
   signal?: AbortSignal,
 ): Promise<QueryableWikiPage | null> {
-  // One page is read on the calling thread with the reader the worker runs, so an
-  // exact-path wiki_get or a digest claim read never waits behind a whole-vault scan.
   const { page } = await readWikiPagesTask(
     { rootDir, relativePaths: [relativePath], visibility, select: "page" },
     signal,
@@ -213,18 +140,15 @@ async function readWikiPage(
   return page;
 }
 
-/** The vault listing is a directory walk, so it stays on the calling thread like one-page reads. */
 async function listWikiPages(rootDir: string, signal?: AbortSignal): Promise<string[]> {
   return (await readWikiPagesTask({ select: "list", rootDir }, signal)).relativePaths;
 }
 
-/** Resolve one page by path, basename or id over the page keys the reader pool reads. */
 export async function readMemoryWikiPageByLookup(
   rootDir: string,
   lookup: string,
   options: {
     visibility?: WikiPageVisibility | null;
-    /** The pages to resolve over; the whole vault when absent. */
     relativePaths?: string[];
     signal?: AbortSignal;
   } = {},
@@ -253,7 +177,6 @@ export async function searchMemoryWiki(
   const agentId = resolveActiveMemoryAgentId(input);
   const params = agentId ? { ...input, agentId } : input;
   const protectedSessionRecall = params.conversationRecall?.corpus === "sessions";
-  // Recall scope is runtime-owned; model corpus/backend overrides cannot widen it.
   const effectiveConfig = applySearchOverrides(
     params.config,
     protectedSessionRecall
@@ -272,15 +195,47 @@ export async function searchMemoryWiki(
   const maxResults = resolveIntegerOption(params.maxResults, 10, { min: 1 });
   const mode = params.mode ?? "auto";
 
+  async function searchWikiCorpus(
+    visibility: WikiPageVisibility | null,
+  ): Promise<WikiSearchResult[]> {
+    const { query, signal } = params;
+    signal?.throwIfAborted();
+    const snapshot = await loadMemoryWikiCompiledCache(effectiveConfig);
+    const rootDir = effectiveConfig.vault.path;
+    const candidatePaths = snapshot
+      ? buildDigestCandidatePaths({
+          snapshot,
+          query,
+          maxResults,
+          mode,
+        })
+      : [];
+    const search = (scope: Partial<Pick<WikiPageReadScope, "relativePaths" | "excludePaths">>) =>
+      readMemoryWikiPages(
+        {
+          rootDir,
+          visibility,
+          select: "search",
+          query,
+          mode,
+          maxResults,
+          ...scope,
+        },
+        signal ? { signal } : {},
+      );
+    const { results } = await search(
+      candidatePaths.length > 0 ? { relativePaths: candidatePaths } : {},
+    );
+    if (candidatePaths.length === 0 || results.length >= maxResults) {
+      return results;
+    }
+
+    const remaining = await search({ excludePaths: candidatePaths });
+    return [...results, ...remaining.results];
+  }
+
   const wikiResults = shouldSearchWiki(effectiveConfig)
-    ? await searchWikiCorpus({
-        config: effectiveConfig,
-        query: params.query,
-        maxResults,
-        mode,
-        visibility: resolveWikiPageVisibility(params),
-        ...(params.signal ? { signal: params.signal } : {}),
-      })
+    ? await searchWikiCorpus(resolveWikiPageVisibility(params))
     : [];
   params.signal?.throwIfAborted();
 
@@ -288,12 +243,27 @@ export async function searchMemoryWiki(
     ? await searchSharedMemory(params, { maxResults, mode, protectedSessionRecall })
     : [];
 
-  return mergeWikiSearchCorpusResults({
-    wikiResults,
-    memoryResults,
-    maxResults,
-    balanceCorpora: effectiveConfig.search.corpus === "all",
-  });
+  const balanceCorpora = effectiveConfig.search.corpus === "all";
+  const sortedWiki = sortWikiSearchResults(wikiResults);
+  const sortedMemory = sortWikiSearchResults(memoryResults);
+  if (!balanceCorpora || sortedWiki.length === 0 || sortedMemory.length === 0) {
+    return sortWikiSearchResults([...sortedWiki, ...sortedMemory]).slice(0, maxResults);
+  }
+
+  const perCorpusCap = Math.ceil(maxResults / 2);
+  const selectedWiki = sortedWiki.slice(0, perCorpusCap);
+  const selectedMemory = sortedMemory.slice(0, perCorpusCap);
+  const selected = [...selectedWiki, ...selectedMemory];
+  if (selected.length < maxResults) {
+    selected.push(
+      ...sortWikiSearchResults([
+        ...sortedWiki.slice(selectedWiki.length),
+        ...sortedMemory.slice(selectedMemory.length),
+      ]).slice(0, maxResults - selected.length),
+    );
+  }
+
+  return sortWikiSearchResults(selected).slice(0, maxResults);
 }
 
 export async function getMemoryWikiPage(
@@ -315,7 +285,6 @@ export async function getMemoryWikiPage(
   const fromLine = resolveIntegerOption(params.fromLine, 1, { min: 1 });
   const lineCount = resolveIntegerOption(params.lineCount, 200, { min: 1 });
   const sharedMemory = shouldSearchSharedMemory(effectiveConfig, params.appConfig);
-  // Only native providers issue reference lookups; legacy owners resolve every lookup as a path.
   const reference =
     sharedMemory &&
     isMemoryReferenceLookup(params.lookup) &&
@@ -332,18 +301,11 @@ export async function getMemoryWikiPage(
     const digestLookupPage = digestClaimPagePath
       ? await readWikiPage(rootDir, digestClaimPagePath, visibility, params.signal)
       : null;
-    // Claim IDs may themselves be paths; preserve their established lookup priority.
     const page =
       digestLookupPage ??
       (await resolveQueryableWikiPageForLookup({
         lookup: params.lookup,
         listFiles: () => listWikiPages(rootDir, params.signal),
-        // The owner reads the exact path and each path-tier candidate one page at a time,
-        // and the full read as one call over the listing. A one-page read runs on the
-        // calling thread; the full read is a worker scan over those pages that returns the
-        // page the lookup resolves to, or none. That is enough for the owner because its
-        // final resolve runs the same lookup over whatever this returns, so the result is
-        // the page a read of every listed page would pick.
         readPages: async (relativePaths) => {
           const [onlyPath] = relativePaths;
           if (onlyPath === undefined) {
@@ -359,11 +321,13 @@ export async function getMemoryWikiPage(
                 });
           return candidate ? [candidate] : [];
         },
-        // The reader already applies the session scope; this keeps the owner's contract whole.
         canReadPage: (candidate) => isWikiPageVisible(candidate, visibility),
       }));
     if (page) {
       const lines = page.parsed.body.split(/\r?\n/);
+      if (lines.at(-1) === "") {
+        lines.pop();
+      }
       const totalLines = lines.length;
       const slice = lines.slice(fromLine - 1, fromLine - 1 + lineCount).join("\n");
       const truncated = fromLine - 1 + lineCount < totalLines;

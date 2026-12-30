@@ -8,6 +8,7 @@ import {
 import type { DiscordConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeAtHashSlug as normalizeDiscordSlug } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveDiscordAccountConfig } from "./accounts.js";
 import {
   findDiscordChannelPolicyKey,
   findDiscordGuildPolicyKey,
@@ -45,25 +46,18 @@ function resolveDiscordGuildKey(
   return guilds["*"] ? "*" : undefined;
 }
 
-function resolveDiscordChannelKey(
+function resolveDiscordChannelNameKey(
   channelEntries: NonNullable<DiscordConfig["guilds"]>[string]["channels"],
-  params: { groupId?: string | null; groupChannel?: string | null },
+  groupChannel?: string | null,
 ): string | undefined {
-  if (!channelEntries || Object.keys(channelEntries).length === 0) {
+  const channelSlug = normalizeDiscordSlug(groupChannel);
+  if (!channelEntries || !channelSlug) {
     return undefined;
   }
-  const groupChannel = params.groupChannel;
-  const channelSlug = normalizeDiscordSlug(groupChannel);
-  if (params.groupId && channelEntries[params.groupId]) {
-    return params.groupId;
-  }
-  if (channelSlug && channelEntries[channelSlug]) {
+  if (channelEntries[channelSlug]) {
     return channelSlug;
   }
-  if (channelSlug && channelEntries[`#${channelSlug}`]) {
-    return `#${channelSlug}`;
-  }
-  return groupChannel && channelEntries[channelSlug] ? channelSlug : undefined;
+  return channelEntries[`#${channelSlug}`] ? `#${channelSlug}` : undefined;
 }
 
 function resolveDiscordPolicyScope(params: ChannelGroupContext): {
@@ -72,31 +66,33 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
 } {
   const guilds =
     (params.accountId
-      ? params.cfg.channels?.discord?.accounts?.[params.accountId]?.guilds
+      ? resolveDiscordAccountConfig(params.cfg, params.accountId)?.guilds
       : undefined) ?? params.cfg.channels?.discord?.guilds;
-  // Guild "*" is selected only after every guild candidate misses; matched guilds hide it.
-  // Within the selected guild, channel fields still cascade to guild fields.
   const guildKey = resolveDiscordGuildKey(guilds, params.groupSpace, params.accountId);
   const guild = guildKey ? guilds?.[guildKey] : undefined;
   if (!guildKey || !guild) {
     return { tree: { scopes: {} }, path: [] };
   }
   const channels = guild.channels;
-  let channelKey = resolveDiscordChannelKey(channels, params);
-  if (channelKey !== params.groupId) {
-    // Resolved name keys bind to their channel id: the bound channel keeps its entry after a
-    // rename, and threads or other channels that share the name never select it.
-    const boundKey = params.groupId
-      ? findDiscordChannelPolicyKey(params.accountId, guildKey, params.groupId)
-      : undefined;
-    if (boundKey !== undefined && channels?.[boundKey]) {
-      channelKey = boundKey;
-    } else if (
-      channelKey !== undefined &&
-      getDiscordChannelPolicyBinding(params.accountId, guildKey, channelKey) !== undefined
-    ) {
-      channelKey = undefined;
+  const findIdKey = (id?: string | null) => {
+    if (!id) {
+      return undefined;
     }
+    if (channels?.[id]) {
+      return id;
+    }
+    const boundKey = findDiscordChannelPolicyKey(params.accountId, guildKey, id);
+    return boundKey !== undefined && channels?.[boundKey] ? boundKey : undefined;
+  };
+  // A thread's own entry wins, then its parent channel's, then an unresolved name key.
+  let channelKey = findIdKey(params.groupId) ?? findIdKey(params.groupParentId);
+  if (channelKey === undefined) {
+    const nameKey = resolveDiscordChannelNameKey(channels, params.groupChannel);
+    channelKey =
+      nameKey !== undefined &&
+      getDiscordChannelPolicyBinding(params.accountId, guildKey, nameKey) === undefined
+        ? nameKey
+        : undefined;
   }
   const channel = channelKey !== undefined ? channels?.[channelKey] : undefined;
   return {
@@ -113,7 +109,6 @@ export function resolveDiscordGroupToolPolicy(
   params: ChannelGroupContext,
 ): GroupToolPolicyConfig | undefined {
   const scope = resolveDiscordPolicyScope(params);
-  // No messageProvider: channel-prefixed sender keys were historically dead here.
   return resolveScopeToolsPolicy({
     ...scope,
     senderPolicyMode: params.senderPolicyMode,

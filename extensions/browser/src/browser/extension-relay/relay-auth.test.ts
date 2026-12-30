@@ -58,7 +58,6 @@ it.each([
   try {
     const before = fd === undefined ? undefined : fs.fstatSync(fd);
     const tokens = Promise.all([ensureToken(), ensureToken()]);
-    // Hold the first writer's empty file until both callers have started.
     if (fd !== undefined) {
       fs.writeFileSync(fd, `${writerToken}\n`);
     }
@@ -92,15 +91,54 @@ it("rejects creating a missing key through a symlinked credential directory", as
 });
 
 it.each([
-  ["empty", ""],
-  ["malformed", "not-a-relay-token\n"],
-])("rejects a persistent %s secret without replacing it", async (_name, content) => {
+  ["empty", "", "is empty"],
+  ["malformed", "not-a-relay-token\n", "does not contain a 64-character lowercase hex token"],
+  ["uppercase", `${"A".repeat(64)}\n`, "does not contain a 64-character lowercase hex token"],
+])("rejects a persistent %s secret without replacing it", async (_name, content, problem) => {
   fs.mkdirSync(credentials, { mode: 0o700 });
   fs.writeFileSync(secretPath, content, { flag: "wx", mode: 0o600 });
   const { dev, ino } = fs.statSync(secretPath);
-  await expect(ensureToken()).rejects.toMatchObject({ cause: expect.any(Error) });
+  await expect(ensureToken()).rejects.toThrow(
+    `Browser extension relay secret ${secretPath} ${problem}. Move it aside, then run`,
+  );
   expect(fs.readFileSync(secretPath, "utf8")).toBe(content);
   expect(fs.statSync(secretPath)).toMatchObject({ dev, ino });
+});
+
+describe.runIf(process.platform !== "win32")("rejected secret files", () => {
+  it.each([
+    [
+      "a symlink",
+      "is a symlink",
+      () => {
+        const target = path.join(stateDir, "elsewhere.secret");
+        fs.writeFileSync(target, `${"a".repeat(64)}\n`, { mode: 0o600 });
+        fs.symlinkSync(target, secretPath);
+      },
+    ],
+    ["a directory", "is not a regular file", () => fs.mkdirSync(secretPath)],
+    [
+      "hard-linked",
+      "has 2 hard links",
+      () => {
+        fs.writeFileSync(secretPath, `${"a".repeat(64)}\n`, { mode: 0o600 });
+        fs.linkSync(secretPath, path.join(stateDir, "backup.secret"));
+      },
+    ],
+  ])("fails without waiting or replacing when the secret is %s", async (_name, problem, setup) => {
+    fs.mkdirSync(credentials, { mode: 0o700 });
+    setup();
+    const before = fs.lstatSync(secretPath);
+    vi.useFakeTimers();
+    try {
+      const error = await ensureToken().catch((err: unknown) => err);
+      expect(String(error)).toContain(`${secretPath} ${problem}.`);
+      expect(String(error)).toContain("browser extension pair");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fs.lstatSync(secretPath)).toMatchObject({ dev: before.dev, ino: before.ino });
+  });
 });
 
 describe.runIf(process.platform !== "win32")("POSIX secret protection", () => {
@@ -124,7 +162,7 @@ describe.runIf(process.platform !== "win32")("POSIX secret protection", () => {
     const owner = fs.statSync(secretPath).uid;
     vi.spyOn(process, "getuid").mockReturnValue(owner + 1);
     expect(readToken()).toBeNull();
-    await expect(ensureToken()).rejects.toThrow("unreadable/malformed");
+    await expect(ensureToken()).rejects.toThrow(`is owned by another user (uid ${owner})`);
     expect(fs.readFileSync(secretPath, "utf8").trim()).toBe(token);
   });
 
@@ -133,7 +171,6 @@ describe.runIf(process.platform !== "win32")("POSIX secret protection", () => {
     fs.chmodSync(secretPath, 0o644);
     const replacement = path.join(stateDir, "replacement");
     fs.writeFileSync(replacement, "b2".repeat(32), { mode: 0o644 });
-    // Creation modes are masked by umask; the replacement must start broad.
     fs.chmodSync(replacement, 0o644);
     const inspected = fs.lstatSync(secretPath);
     vi.spyOn(fs, "lstatSync").mockImplementationOnce(() => {

@@ -1,4 +1,3 @@
-// Prompt template tests cover markdown discovery and fallback metadata.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,11 +17,12 @@ describe("loadPromptTemplates", () => {
     const templates = loadPromptTemplates({
       cwd: root,
       agentDir: join(root, "agent"),
-      promptPaths: [promptsDir],
+      promptPaths: [join(root, "missing"), join(promptsDir, "emoji.md", "child"), promptsDir],
     });
 
     expect(templates).toHaveLength(1);
     expect(templates[0]?.description).toBe(`${"a".repeat(59)}...`);
+    expect(templates[0]?.sourceInfo.baseDir).toBe(promptsDir);
   });
 
   it("preserves dash-prefixed Markdown as prompt content", async () => {

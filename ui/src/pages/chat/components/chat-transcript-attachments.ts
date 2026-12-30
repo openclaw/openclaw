@@ -1,23 +1,66 @@
+import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
+import { isSameOriginMediaRoute, labelForMediaPath } from "../../../lib/media-file-extension.ts";
 import type { readChatTranscriptAttachmentSource } from "../chat-history-state.ts";
 import { resolveCappedMessageId } from "../chat-message-recovery.ts";
-import { buildMessageItems } from "../chat-thread-items.ts";
+import { buildMessageItems, rawMessageTimestamp } from "../chat-thread-items.ts";
+import { imageTitle } from "./chat-image-presentation.ts";
 import {
   createMessageMediaOptions,
   type MessageMediaOptions,
 } from "./chat-message-bubble-presentation.ts";
-import { imageTitle } from "./chat-message-image-open.ts";
-import { projectMessageMedia } from "./chat-message-media.ts";
+import { projectMessageMedia } from "./chat-message-media-projection.ts";
+import type { ImageBlock } from "./chat-message-media.ts";
 import type {
   TranscriptAttachmentEntry,
   TranscriptAttachments,
   SidebarContent,
 } from "./chat-sidebar-content-types.ts";
 
-/** Projects only the adopted window, preserving message and media slot identities. */
+function sourceName({ url }: ImageBlock): string | undefined {
+  if (!url || /^(?:data|blob):/i.test(url)) {
+    return undefined;
+  }
+  const source =
+    url.startsWith("/media/") || isSameOriginMediaRoute(url)
+      ? `https://openclaw.invalid${url}`
+      : url;
+  const name = labelForMediaPath(source);
+  const stem = /^(.+)\.[a-z\d]{1,8}$/i.exec(name)?.[1];
+  return stem && !/^[\da-f-]{16,}$/i.test(stem) && name !== URL.parse(source)?.hostname
+    ? name
+    : undefined;
+}
+
+export function transcriptImageName(image: ImageBlock): string | undefined {
+  return image.fileName?.trim() || image.alt?.trim() || sourceName(image);
+}
+
+export function representedArtifactIds(
+  entries: readonly TranscriptAttachmentEntry[] | undefined,
+  query?: string,
+) {
+  const ids = new Set<string>();
+  for (const entry of entries ?? []) {
+    if (query !== undefined && !transcriptAttachmentMatches(entry, query)) {
+      continue;
+    }
+    const id =
+      entry.kind === "image"
+        ? entry.image.artifactId
+        : entry.item.type === "attachment"
+          ? entry.item.attachment.artifactId
+          : undefined;
+    if (id) {
+      ids.add(id);
+    }
+  }
+  return ids;
+}
+
 export function projectTranscriptAttachments(
   source: ReturnType<typeof readChatTranscriptAttachmentSource>,
-  options: MessageMediaOptions,
+  options: MessageMediaOptions & { showMessage?: (id: string) => void },
   onOpenSidebar: (content: SidebarContent) => void,
 ): TranscriptAttachments {
   const entries: TranscriptAttachmentEntry[] = [];
@@ -29,6 +72,7 @@ export function projectTranscriptAttachments(
       normalized.content.some((item) => item.type === "omitted_media") ||
       Boolean(resolveCappedMessageId(row.message, normalized.role));
     const media = projectMessageMedia(row.message, normalized.content);
+    const timestamp = rawMessageTimestamp(row.message) ?? undefined;
     if (media.nextPairingQrExpiresAt !== undefined) {
       pairingQrExpirations.push({
         messageKey: row.key,
@@ -42,12 +86,23 @@ export function projectTranscriptAttachments(
         ...options,
         sessionKey: source.sessionKey,
         connectionEpoch: source.connectionEpoch,
+        onFindWorkspaceFile:
+          normalized.senderSession &&
+          (normalized.senderSession.sessionKey !== source.sessionKey ||
+            (normalized.senderSession.agentId &&
+              normalized.senderSession.agentId !== options.agentId))
+            ? undefined
+            : options.onFindWorkspaceFile,
       },
       media,
     );
+    const id = nativeOptions.messageId;
+    const showMessage = options.showMessage;
+    const onShowMessage = id && showMessage ? () => showMessage(id) : undefined;
     for (const [index, image] of media.images.entries()) {
       entries.push({
         kind: "image",
+        onShowMessage,
         image,
         options: nativeOptions,
         onOpenSidebar,
@@ -59,13 +114,15 @@ export function projectTranscriptAttachments(
           image.factIndex === undefined ? "slot" : "fact",
           image.factIndex ?? index,
         ]),
-        label: imageTitle(image),
+        label: transcriptImageName(image) ?? imageTitle(image),
         mimeType: image.mimeType,
+        timestamp,
       });
     }
     for (const [index, item] of media.attachments.entries()) {
       entries.push({
         kind: "attachment",
+        onShowMessage,
         item,
         options: nativeOptions,
         onOpenSidebar,
@@ -78,7 +135,22 @@ export function projectTranscriptAttachments(
         ]),
         label: item.attachment.label,
         mimeType: item.attachment.mimeType,
+        timestamp,
       });
+    }
+  }
+  const groups = new Map<string, TranscriptAttachmentEntry[]>();
+  for (const entry of entries) {
+    const key = entry.label.normalize("NFC");
+    const group = groups.get(key) ?? [];
+    group.push(entry);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    for (const [index, entry] of group.entries()) {
+      if (group.length > 1) {
+        entry.occurrence = { index: index + 1, count: group.length };
+      }
     }
   }
   return {
@@ -94,7 +166,9 @@ export function projectTranscriptAttachments(
 }
 
 export function transcriptAttachmentMatches(entry: TranscriptAttachmentEntry, query: string) {
-  return entry.label.toLowerCase().includes(query.trim().toLowerCase());
+  const needle = foldSearchCase(query.trim()).normalize("NFC");
+  const texts = entry.kind === "image" ? [entry.label, imageTitle(entry.image)] : [entry.label];
+  return texts.some((text) => foldSearchCase(text).normalize("NFC").includes(needle));
 }
 
 export function hasTranscriptAttachments(source: TranscriptAttachments | undefined, query = "") {

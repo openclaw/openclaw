@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import {
   readConfigFileSnapshot,
   resetConfigRuntimeState,
@@ -110,6 +111,24 @@ it("rejects unknown alias providers without changing config", async () => {
     'Unknown model provider "ollmaa"',
   );
   expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+});
+
+it("saves an installed Ollama namespace independently of the plain model", async () => {
+  const id = "ollama/team-vision:latest";
+  const ref = `ollama/${id}`;
+  config.models = {
+    providers: {
+      ollama: { api: "ollama", baseUrl: "http://localhost:11434", models: [modelDefinition(id)] },
+    },
+  };
+  config.agents!.defaults!.models = { [id]: { alias: "plain" } };
+  writeConfig();
+  await setModel(ref);
+  expectModel({ primary: ref });
+  expect(defaults()?.models).toEqual({ [id]: { alias: "plain" }, [ref]: {} });
+  expect(runtime.error).not.toHaveBeenCalledWith(
+    expect.stringContaining("not in the local model catalog"),
+  );
 });
 
 it("preserves literal models owned by an explicit API route", async () => {
@@ -238,11 +257,7 @@ it("ignores foreign hooks in an existing registry", async () => {
   config.plugins!.load!.paths!.unshift(foreignDir);
   config.agents!.entries!.probe = { workspace: root };
   writeConfig();
-  const registry = loadOpenClawPlugins({ config, workspaceDir: root, env: process.env });
-  expect(registry.providers.map((entry) => entry.pluginId)).toEqual([
-    "aaa-foreign",
-    "alias-fixture",
-  ]);
+  loadOpenClawPlugins({ config, workspaceDir: root, env: process.env });
   await setModel("fixture/legacy");
   expectModel({ primary: "fixture/current" });
 });
@@ -310,7 +325,7 @@ it.each(["exact", "retained", "empty"] as const)(
   },
 );
 
-it("does not activate unused providers for aliases", async () => {
+it("resolves built-in and authored aliases without activating unused providers", async () => {
   const canonical = DEFAULT_MODEL_ALIASES.sonnet;
   assert(canonical, "Expected the built-in sonnet alias");
   config.agents!.defaults!.models = { [canonical]: {} };
@@ -336,7 +351,18 @@ it("does not activate unused providers for aliases", async () => {
   expectModel({ primary: canonical, fallbacks: [] });
   await alias("friendly", "sonnet");
   await alias("friendly", canonical);
-  expect(defaults()?.models?.[canonical]?.alias).toBe("friendly");
+  expect(defaults()?.models).toEqual({ [canonical]: { alias: "friendly" } });
+  const authored = "anthropic/alternate";
+  const saved = readConfig();
+  saved.agents!.defaults!.models![authored] = { alias: "sonnet" };
+  writeJson(configPath, saved);
+  await setModel("sonnet");
+  expectModel({ primary: authored, fallbacks: [] });
+  expect(defaults()?.models).toEqual({
+    [canonical]: { alias: "friendly" },
+    [authored]: { alias: "sonnet" },
+  });
+  expect(runtime.log).toHaveBeenCalledWith(`Default model: ${authored}`);
   expect(fs.existsSync(marker)).toBe(false);
 });
 

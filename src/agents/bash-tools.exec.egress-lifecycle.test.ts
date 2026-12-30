@@ -4,7 +4,6 @@ import { request as httpRequest } from "node:http";
 import { createServer, type Server } from "node:https";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { dispatchInboundMessageWithRoutedChannelDispatcher } from "../auto-reply/dispatch.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -14,6 +13,7 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { drainSystemEvents, peekSystemEventEntries } from "../infra/system-events.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
+import { stopReleasedProcesses } from "../process/supervisor/released-processes.js";
 import { generateLocalProxyLeaf } from "../proxy-capture/ca.js";
 import {
   startSecretEgressProxyServer,
@@ -32,10 +32,17 @@ import {
   prepareAgentRunAdmission,
   type PreparedAgentRunAdmission,
 } from "./admitted-run-context.js";
-import { deleteSession, getFinishedSession } from "./bash-process-registry.js";
+import {
+  deleteSession,
+  getFinishedSession,
+  getSession,
+  processSessionInstanceId,
+  listRunningSessions,
+} from "./bash-process-registry.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { fullGatewayExec, runningSession } from "./bash-tools.lifecycle.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { createExecSchema } from "./bash-tools.schemas.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import * as sessionSlug from "./session-slug.js";
 import {
@@ -44,31 +51,11 @@ import {
 } from "./tools/gateway-caller-context.js";
 
 // mock-isolation: Keep completion admission deferred while the real process and egress owners settle.
-vi.mock("../auto-reply/dispatch.js", () => ({
-  dispatchInboundMessageWithRoutedChannelDispatcher: vi.fn<
-    typeof dispatchInboundMessageWithRoutedChannelDispatcher
-  >(async ({ replyOptions }) => {
-    const lifecycle = expectDefined(replyOptions?.turnAdoptionLifecycle, "completion lifecycle");
-    const signal = expectDefined(lifecycle.abortSignal, "completion cancellation");
-    lifecycle.onDeferred?.();
-    const onAbort = async () => {
-      try {
-        await lifecycle.onAbandoned?.();
-      } finally {
-        await lifecycle.onSettled?.();
-      }
-    };
-    signal.addEventListener("abort", () => void onAbort(), { once: true });
-    if (signal.aborted) {
-      await onAbort();
-    }
-    return {
-      deferredToActiveRun: "followup",
-      queuedFinal: false,
-      counts: { tool: 0, block: 0, final: 0 },
-    };
-  }),
-}));
+vi.mock("../auto-reply/dispatch.js", async () => {
+  const { createDeferredExecDispatchMock } =
+    await import("./bash-tools.exec-runtime.test-support.js");
+  return createDeferredExecDispatchMock("completion");
+});
 
 const sessionKey = "agent:probe:egress-lifecycle";
 let state: OpenClawTestState;
@@ -85,8 +72,12 @@ function quote(value: string) {
 }
 
 async function requestWithGrant(proxyUrl: string): Promise<number> {
+  return (await readWithGrant(proxyUrl)).status;
+}
+
+async function readWithGrant(proxyUrl: string): Promise<{ status: number; body: string }> {
   const url = new URL(proxyUrl);
-  return await new Promise<number>((resolve, reject) => {
+  return await new Promise((resolve, reject) => {
     const request = httpRequest(
       {
         hostname: url.hostname,
@@ -98,8 +89,10 @@ async function requestWithGrant(proxyUrl: string): Promise<number> {
         },
       },
       (response) => {
-        response.resume();
-        response.once("end", () => resolve(response.statusCode ?? 0));
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => (body += chunk));
+        response.once("end", () => resolve({ status: response.statusCode ?? 0, body }));
       },
     );
     request.once("error", reject);
@@ -154,10 +147,8 @@ async function createInvocation(runId: string) {
 
 type Invocation = Awaited<ReturnType<typeof createInvocation>>;
 
-function hasExitEvent(sessionId: string): boolean {
-  return peekSystemEventEntries(sessionKey).some(
-    (event) => event.contextKey === `exec:${sessionId}`,
-  );
+function hasExitEvent(contextKey: string): boolean {
+  return peekSystemEventEntries(sessionKey).some((event) => event.contextKey === contextKey);
 }
 
 async function waitForOutput(owner: Invocation, sessionId: string, text: string) {
@@ -183,6 +174,7 @@ async function startWatcher(owner: Invocation, label: string, timeoutSeconds = 3
   await waitForOutput(owner, sessionId, "READY");
   return {
     sessionId,
+    contextKey: `exec:${processSessionInstanceId(expectDefined(getSession(sessionId), "running process"))}`,
     grant: await fs.readFile(grantPath, "utf8"),
     request: async (observer: Invocation, marker: string) => {
       await fs.writeFile(controlPath, marker);
@@ -246,7 +238,6 @@ beforeEach(async () => {
     completions.push(receipt);
     return receipt;
   });
-  // A real child retains its inherited proxy environment across caller turns.
   await state.writeText(
     "watcher.cjs",
     `
@@ -285,12 +276,14 @@ afterEach(async () => {
   const join = supervisor.acquireScopeCleanup(sessionKey, { processTree: "required-all" });
   supervisor.cancelScope(sessionKey);
   await join();
+  await stopReleasedProcesses();
   for (const sessionId of processIds.splice(0)) {
     deleteSession(sessionId);
   }
   drainSystemEvents(sessionKey);
   await Promise.all(completions.splice(0).map((receipt) => receipt.settled));
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   clearRuntimeConfigSnapshot();
   if (proxy) {
     clearSecretEgressProxy(proxy);
@@ -334,13 +327,12 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
         }),
       { timeout: 10_000 },
     );
-    // Observe settlement before polling can acknowledge an unwanted notification.
-    expect(hasExitEvent(killed.sessionId)).toBe(false);
+    expect(hasExitEvent(killed.contextKey)).toBe(false);
     const running = await later.process({ action: "poll", sessionId: survivor.sessionId });
     expect(running.details).toMatchObject({ status: "running" });
-    expect(hasExitEvent(survivor.sessionId)).toBe(false);
+    expect(hasExitEvent(survivor.contextKey)).toBe(false);
     await survivor.exit();
-    await vi.waitFor(() => expect(hasExitEvent(survivor.sessionId)).toBe(true), {
+    await vi.waitFor(() => expect(hasExitEvent(survivor.contextKey)).toBe(true), {
       timeout: 10_000,
     });
     const exited = await later.process({ action: "poll", sessionId: survivor.sessionId });
@@ -348,11 +340,114 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
     await expect(requestWithGrant(survivor.grant)).resolves.toBe(407);
   });
 
+  it("keeps access for adopted processes until the last one stops", async () => {
+    const owner = await createInvocation("egress-adopted");
+    const watchers = ["killed", "exiting"].map((label) => ({
+      control: state.path(`${label}.command`),
+      grant: state.path(`${label}.grant`),
+      log: state.path(`${label}.log`),
+      pid: state.path(`${label}.pid`),
+    }));
+    const launches = watchers.map(
+      ({ control, grant, log, pid }) =>
+        `nohup ${[process.execPath, state.statePath("watcher.cjs"), control, grant, target].map(quote).join(" ")} > ${quote(log)} 2>&1 < /dev/null & echo $! > ${quote(pid)}`,
+    );
+    const ready = watchers.map(({ log }) => `grep -q READY ${quote(log)}`).join(" && ");
+    const result = await owner.exec({
+      command: `${launches.join("\n")}\nuntil ${ready}; do sleep 0.1; done`,
+      timeoutSeconds: 30,
+      yieldMs: 30_000,
+    });
+    expect(result.details).toMatchObject({ status: "completed" });
+    const text = collectTextContentBlocks(result.content).join("\n");
+    const sessionIds = await Promise.all(
+      watchers.map(async (watcher) => {
+        const pid = Number(await fs.readFile(watcher.pid, "utf8"));
+        const session = listRunningSessions().find((entry) => entry.pid === pid);
+        return expectDefined(session, "adopted process").id;
+      }),
+    );
+    processIds.push(...sessionIds);
+    for (const sessionId of sessionIds) {
+      expect(text).toContain(sessionId);
+    }
+    const [killed, exiting] = watchers;
+    const grant = await fs.readFile(killed!.grant, "utf8");
+    expect(await fs.readFile(exiting!.grant, "utf8")).toBe(grant);
+    await fs.writeFile(killed!.control, "after-launcher");
+    await vi.waitFor(
+      async () =>
+        expect(await fs.readFile(killed!.log, "utf8")).toContain("RESULT after-launcher 200"),
+      { timeout: 10_000 },
+    );
+
+    await owner.process({ action: "kill", sessionId: sessionIds[0]! });
+    await vi.waitFor(() => expect(getSession(sessionIds[0]!)).toBeUndefined(), {
+      timeout: 10_000,
+    });
+    await expect(requestWithGrant(grant)).resolves.toBe(200);
+
+    await fs.writeFile(exiting!.control, "exit");
+    await vi.waitFor(
+      async () =>
+        expect(await readWithGrant(grant)).toEqual({
+          status: 407,
+          body: expect.stringContaining("access ended"),
+        }),
+      { timeout: 15_000 },
+    );
+    const wrong = new URL(grant);
+    wrong.password = Buffer.alloc(32).toString("base64url");
+    await expect(readWithGrant(wrong.href)).resolves.toEqual({
+      status: 407,
+      body: "Secret egress proxy refused the request.\n",
+    });
+  }, 60_000);
+
+  it("runs without the proxy only when it does not limit traffic", async () => {
+    const owner = await createInvocation("egress-opt-out");
+    const proxiedArgs = {
+      command: 'printf "proxy=%s ca=%s" "${HTTPS_PROXY:-none}" "${NODE_EXTRA_CA_CERTS:-none}"',
+      yieldMs: 30_000,
+    };
+    const args = { ...proxiedArgs, secretProxy: false };
+    await expect(owner.exec(args)).rejects.toThrow("secrets.egressProxy.allowedHosts");
+    expect(createExecSchema({ host: "gateway" }).properties).not.toHaveProperty("secretProxy");
+
+    clearSecretEgressProxy(proxy);
+    await proxy.stop();
+    proxy = await startSecretEgressProxyServer({
+      caDir: state.path("open-proxy-ca"),
+      onAudit: () => {},
+    });
+    publishSecretEgressProxy(proxy);
+    expect(createExecSchema({ host: "gateway" }).properties).toHaveProperty("secretProxy");
+    const sandbox = { containerName: "test", workspaceDir: "/w", containerWorkdir: "/w" };
+    const elevated = { enabled: true, allowed: true, defaultLevel: "off" as const };
+    for (const [defaults, offered] of [
+      [{ host: "sandbox", sandbox, elevated }, true],
+      [{ host: "sandbox", sandbox, elevated, sandboxRequired: true }, false],
+      [{ sandbox: { ...sandbox, placement: true as const }, elevated }, false],
+      [{ sandbox }, false],
+      [{ sandbox, elevated }, true],
+      [{ host: "node" }, false],
+    ] satisfies Array<[Parameters<typeof createExecSchema>[0], boolean]>) {
+      expect("secretProxy" in createExecSchema(defaults).properties).toBe(offered);
+    }
+    vi.stubEnv("HTTPS_PROXY", "http://operator.example:8080");
+    vi.stubEnv("NODE_EXTRA_CA_CERTS", undefined);
+    const text = collectTextContentBlocks((await owner.exec(args)).content).join("\n");
+    expect(text).toContain("proxy=http://operator.example:8080 ca=none");
+    expect(text).toContain("Secret proxy off for this command");
+    const proxied = await owner.exec(proxiedArgs);
+    expect(collectTextContentBlocks(proxied.content).join("\n")).toContain("@127.0.0.1:");
+  });
+
   it("revokes a timed-out command before publishing its terminal result", async () => {
     const owner = await createInvocation("egress-timeout");
     const watcher = await startWatcher(owner, "timeout", 3);
     await watcher.request(owner, "before-timeout");
-    await vi.waitFor(() => expect(hasExitEvent(watcher.sessionId)).toBe(true), {
+    await vi.waitFor(() => expect(hasExitEvent(watcher.contextKey)).toBe(true), {
       timeout: 10_000,
     });
     const result = await owner.process({ action: "poll", sessionId: watcher.sessionId });

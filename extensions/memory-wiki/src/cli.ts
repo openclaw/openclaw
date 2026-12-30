@@ -1,13 +1,19 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import type { Command } from "commander";
+import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/memory-host-core";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { normalizeAgentIdStrict } from "openclaw/plugin-sdk/routing";
 import {
   isRecord,
   normalizeStringEntries,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { sanitizeTerminalText, terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenClawConfig } from "../api.js";
 import { applyMemoryWikiMutation } from "./apply.js";
@@ -24,6 +30,8 @@ import {
   WIKI_SEARCH_CORPORA,
   type MemoryWikiConfigResolver,
   type ResolvedMemoryWikiConfig,
+  type WikiSearchBackend,
+  type WikiSearchCorpus,
 } from "./config.js";
 import { ingestMemoryWikiSource } from "./ingest.js";
 import { lintMemoryWikiVault } from "./lint.js";
@@ -243,30 +251,17 @@ function isMemoryWikiImportResult(value: unknown): value is MemoryWikiImportedSo
   );
 }
 
-async function callWikiGateway(method: "wiki.status", agentId?: string): Promise<MemoryWikiStatus>;
-async function callWikiGateway(
-  method: "wiki.doctor",
-  agentId?: string,
-): Promise<MemoryWikiDoctorReport>;
-async function callWikiGateway(
-  method: "wiki.bridge.import",
-  agentId?: string,
-): Promise<MemoryWikiImportedSourceSyncResult>;
-async function callWikiGateway(
+async function callWikiGateway<T>(
   method: "wiki.status" | "wiki.doctor" | "wiki.bridge.import",
+  isResult: (value: unknown) => value is T,
   agentId?: string,
-) {
-  const result = await callGatewayFromCli(
-    method,
-    { timeout: WIKI_GATEWAY_TIMEOUT_MS },
-    agentId ? { agentId } : undefined,
-    { progress: false },
-  );
-  if (
-    (method === "wiki.status" && isMemoryWikiStatus(result)) ||
-    (method === "wiki.doctor" && isMemoryWikiDoctorReport(result)) ||
-    (method === "wiki.bridge.import" && isMemoryWikiImportResult(result))
-  ) {
+  signal?: AbortSignal,
+): Promise<T> {
+  const options = { timeout: WIKI_GATEWAY_TIMEOUT_MS };
+  const params = agentId ? { agentId } : undefined;
+  const result = await callGatewayFromCli(method, options, params, { progress: false, signal });
+  signal?.throwIfAborted();
+  if (isResult(result)) {
     return result;
   }
   throw new Error(`Invalid Gateway response for ${method}.`);
@@ -310,7 +305,29 @@ async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }
     return params.body;
   }
   if (params.bodyFile?.trim()) {
-    return await fs.readFile(params.bodyFile, "utf8");
+    const { buffer: bytes } = await readRegularFile({
+      filePath: await fs.realpath(params.bodyFile),
+    }).catch((error: unknown) => {
+      if (!(error instanceof Error) || "code" in error) {
+        throw error;
+      }
+      throw new Error(
+        `wiki apply synthesis --body-file could not be read: ${params.bodyFile}. ${error.message}. Supply a regular UTF-8 file (or use --body), then retry.`,
+        { cause: error },
+      );
+    });
+    if (!isUtf8(bytes)) {
+      throw new Error(
+        `wiki apply synthesis --body-file must be valid UTF-8: ${params.bodyFile}. Save the file as UTF-8, then retry.`,
+      );
+    }
+    const text = bytes.toString("utf8");
+    if (!text.trim()) {
+      throw new Error(
+        `wiki apply synthesis --body-file is empty: ${params.bodyFile}. Supply nonempty UTF-8 text (or use --body), then retry.`,
+      );
+    }
+    return text;
   }
   throw new Error("wiki apply synthesis requires --body or --body-file.");
 }
@@ -318,9 +335,9 @@ async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }
 function formatJsonOrText<T>(
   result: T,
   json: boolean | undefined,
-  render: (result: T) => string,
+  render: (result: T, text: (value: string) => string) => string,
 ): string {
-  return json ? JSON.stringify(result, null, 2) : render(result);
+  return json ? JSON.stringify(result, null, 2) : render(result, sanitizeTerminalText);
 }
 
 function formatGatewayJsonOrText<T>(
@@ -357,7 +374,6 @@ function addWikiSearchConfigOptions<T extends Command>(command: T): T {
 }
 
 function invalidCliArgument(message: string): Error & { code: string; exitCode: number } {
-  // Commander recognizes parser failures by code; keep the import type-only for bundled plugin deps.
   return Object.assign(new Error(message), {
     name: "InvalidArgumentError",
     code: "commander.invalidArgument",
@@ -405,19 +421,27 @@ async function runWikiStatus(params: {
     localStatus = await resolveMemoryWikiStatus(params.config, { appConfig: params.appConfig });
   }
   const format = routeThroughGateway ? formatGatewayJsonOrText : formatJsonOrText;
-  if (params.doctor) {
-    const report = localStatus
-      ? buildMemoryWikiDoctorReport(localStatus)
-      : await callWikiGateway("wiki.doctor", params.agentId);
-    if (!report.healthy) {
-      process.exitCode = 1;
+  const signal = routeThroughGateway ? getAsyncWorkSignal() : undefined;
+  try {
+    if (params.doctor) {
+      const report = localStatus
+        ? buildMemoryWikiDoctorReport(localStatus)
+        : await callWikiGateway("wiki.doctor", isMemoryWikiDoctorReport, params.agentId, signal);
+      if (!report.healthy) {
+        process.exitCode = 1;
+      }
+      writeOutput(format(report, params.json, renderMemoryWikiDoctor));
+      return;
     }
-    writeOutput(format(report, params.json, renderMemoryWikiDoctor));
-    return report;
+    const status =
+      localStatus ??
+      (await callWikiGateway("wiki.status", isMemoryWikiStatus, params.agentId, signal));
+    writeOutput(format(status, params.json, renderMemoryWikiStatus));
+  } catch (error) {
+    if (!signal?.aborted) {
+      throw error;
+    }
   }
-  const status = localStatus ?? (await callWikiGateway("wiki.status", params.agentId));
-  writeOutput(format(status, params.json, renderMemoryWikiStatus));
-  return status;
 }
 
 async function runWikiBridgeImport(params: {
@@ -427,9 +451,13 @@ async function runWikiBridgeImport(params: {
   json?: boolean;
 }) {
   const render = (value: MemoryWikiImportedSourceSyncResult) =>
-    `Bridge import synced ${value.artifactCount} artifacts across ${value.workspaces} workspaces (${value.importedCount} new, ${value.updatedCount} updated, ${value.skippedCount} unchanged, ${value.removedCount} removed). Indexes ${value.indexesRefreshed ? `refreshed (${value.indexUpdatedFiles.length} files)` : `not refreshed (${value.indexRefreshReason})`}.`;
+    terminalText`Bridge import synced ${value.artifactCount} artifacts across ${value.workspaces} workspaces (${value.importedCount} new, ${value.updatedCount} updated, ${value.skippedCount} unchanged, ${value.removedCount} removed). Indexes ${value.indexesRefreshed ? `refreshed (${value.indexUpdatedFiles.length} files)` : `not refreshed (${value.indexRefreshReason})`}.`;
   if (shouldRouteBridgeRuntimeThroughGateway(params.config)) {
-    const result = await callWikiGateway("wiki.bridge.import", params.agentId);
+    const result = await callWikiGateway(
+      "wiki.bridge.import",
+      isMemoryWikiImportResult,
+      params.agentId,
+    );
     writeOutput(formatGatewayJsonOrText(result, params.json, render));
     return result;
   }
@@ -442,21 +470,31 @@ async function runWikiBridgeImport(params: {
 
 function formatChatGptImportSummary(result: ChatGptImportResult): string {
   if (result.dryRun) {
-    return `ChatGPT import dry run scanned ${result.conversationCount} conversations (${result.createdCount} new, ${result.updatedCount} updated, ${result.skippedCount} unchanged).`;
+    return terminalText`ChatGPT import dry run scanned ${result.conversationCount} conversations (${result.createdCount} new, ${result.updatedCount} updated, ${result.skippedCount} unchanged).`;
   }
-  const runSuffix = result.runId ? ` Run id: ${result.runId}.` : "";
-  return `ChatGPT import applied ${result.conversationCount} conversations (${result.createdCount} new, ${result.updatedCount} updated, ${result.skippedCount} unchanged). Refreshed ${result.indexUpdatedFiles.length} index file${result.indexUpdatedFiles.length === 1 ? "" : "s"}.${runSuffix}`;
+  const runSuffix = result.runId ? terminalText` Run id: ${result.runId}.` : "";
+  return terminalText`ChatGPT import applied ${result.conversationCount} conversations (${result.createdCount} new, ${result.updatedCount} updated, ${result.skippedCount} unchanged). Refreshed ${result.indexUpdatedFiles.length} index file${result.indexUpdatedFiles.length === 1 ? "" : "s"}.${runSuffix}`;
 }
 
 function formatChatGptRollbackSummary(result: ChatGptRollbackResult): string {
   const preservedNote =
     result.preservedPaths.length > 0
-      ? ` Preserved ${result.preservedPaths.length} page${result.preservedPaths.length === 1 ? "" : "s"} edited after import: ${result.preservedPaths.map((entry) => entry.recoveryPath).join(", ")}.`
+      ? terminalText` Preserved ${result.preservedPaths.length} page${result.preservedPaths.length === 1 ? "" : "s"} edited after import: ${result.preservedPaths.map((entry) => entry.recoveryPath).join(", ")}.`
       : "";
   if (result.alreadyRolledBack) {
-    return `ChatGPT import run ${result.runId} was already rolled back.${preservedNote}`;
+    return terminalText`ChatGPT import run ${result.runId} was already rolled back.${preservedNote}`;
   }
-  return `Rolled back ChatGPT import run ${result.runId} (${result.removedCount} removed, ${result.restoredCount} restored).${preservedNote} Refreshed ${result.indexUpdatedFiles.length} index file${result.indexUpdatedFiles.length === 1 ? "" : "s"}.`;
+  return terminalText`Rolled back ChatGPT import run ${result.runId} (${result.removedCount} removed, ${result.restoredCount} restored).${preservedNote} Refreshed ${result.indexUpdatedFiles.length} index file${result.indexUpdatedFiles.length === 1 ? "" : "s"}.`;
+}
+
+function isWikiAgentSelector(value: string, appConfig: OpenClawConfig | undefined): boolean {
+  const asciiLowercase = (text: string) => text.replace(/[A-Z]/g, (char) => char.toLowerCase());
+  const selector = asciiLowercase(value);
+  const normalized = normalizeAgentIdStrict(value);
+  return (
+    (normalized.ok && normalized.value === selector) ||
+    Object.keys(appConfig?.agents?.entries ?? {}).some((key) => asciiLowercase(key) === selector)
+  );
 }
 
 export function registerWikiCli(program: Command, registration: MemoryWikiCliRegistration) {
@@ -469,7 +507,12 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         ...(agentId ? { agentId } : {}),
       }));
   let commandContext:
-    | { agentId?: string; appConfig?: OpenClawConfig; config: ResolvedMemoryWikiConfig }
+    | {
+        agentId?: string;
+        agentSelectorError?: Error;
+        appConfig?: OpenClawConfig;
+        config: ResolvedMemoryWikiConfig;
+      }
     | undefined;
   const requireCommandContext = () => {
     if (!commandContext) {
@@ -477,6 +520,22 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     }
     return commandContext;
   };
+  const requireAgentCommandContext = (usesAgent: (config: ResolvedMemoryWikiConfig) => boolean) => {
+    const context = requireCommandContext();
+    if (context.agentSelectorError && usesAgent(context.config)) {
+      throw context.agentSelectorError;
+    }
+    return context;
+  };
+  const queryUsesAgent =
+    (opts: { backend?: WikiSearchBackend; corpus?: WikiSearchCorpus }) =>
+    (config: ResolvedMemoryWikiConfig) => {
+      const corpus = opts.corpus ?? config.search.corpus;
+      return (
+        (config.bridge.ownership === "owner" && corpus !== "memory") ||
+        ((opts.backend ?? config.search.backend) === "shared" && corpus !== "wiki")
+      );
+    };
   const wiki = program
     .command("wiki")
     .description("Inspect and initialize the memory wiki vault")
@@ -488,6 +547,15 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       wiki.opts<WikiCommandOptions>().agent?.trim() ||
       undefined;
     const currentAppConfig = registration.getAppConfig?.();
+    const agentSelectorError =
+      requestedAgentId && !isWikiAgentSelector(requestedAgentId, currentAppConfig)
+        ? new Error(
+            `Invalid --agent id "${sanitizeTerminalText(requestedAgentId)}". Use \`openclaw agents list\` to see configured agents.`,
+          )
+        : undefined;
+    if (agentSelectorError && needsAgent && registration.config.vault.scope === "agent") {
+      throw agentSelectorError;
+    }
     let agentId = requestedAgentId;
     if (
       needsAgent &&
@@ -508,6 +576,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       config,
       ...(currentAppConfig ? { appConfig: currentAppConfig } : {}),
       ...(agentId ? { agentId } : {}),
+      ...(agentSelectorError ? { agentSelectorError } : {}),
     };
   });
 
@@ -540,7 +609,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         await initializeMemoryWikiVault(config),
         opts.json,
         (value) =>
-          `Initialized wiki vault at ${value.rootDir} (${value.createdDirectories.length} dirs, ${value.createdFiles.length} files).`,
+          terminalText`Initialized wiki vault at ${value.rootDir} (${value.createdDirectories.length} dirs, ${value.createdFiles.length} files).`,
       );
     });
 
@@ -553,7 +622,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         await compileMemoryWikiVault(config),
         opts.json,
         (value) =>
-          `Compiled wiki vault at ${value.vaultRoot} (${value.pages.length} pages, ${value.updatedFiles.length} indexes updated).`,
+          terminalText`Compiled wiki vault at ${value.vaultRoot} (${value.pages.length} pages, ${value.updatedFiles.length} indexes updated).`,
       );
     });
 
@@ -566,7 +635,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         await lintMemoryWikiVault(config),
         opts.json,
         (value) =>
-          `Linted wiki vault at ${value.vaultRoot} (${value.issueCount} issues, report: ${value.reportPath}).`,
+          terminalText`Linted wiki vault at ${value.vaultRoot} (${value.issueCount} issues, report: ${value.reportPath}).`,
       );
     });
 
@@ -580,7 +649,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         await ingestMemoryWikiSource({ config, inputPath, title: opts.title }),
         opts.json,
         (value) =>
-          `Ingested ${value.sourcePath} into ${value.pagePath}. Refreshed ${value.indexUpdatedFiles.length} index file${value.indexUpdatedFiles.length === 1 ? "" : "s"}.`,
+          terminalText`Ingested ${value.sourcePath} into ${value.pagePath}. Refreshed ${value.indexUpdatedFiles.length} index file${value.indexUpdatedFiles.length === 1 ? "" : "s"}.`,
       );
     });
 
@@ -607,7 +676,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   )
     .option("--json", "Print JSON")
     .action(async (query: string, opts: WikiSearchCommandOptions) => {
-      const { agentId, appConfig, config } = requireCommandContext();
+      const { agentId, appConfig, config } = requireAgentCommandContext(queryUsesAgent(opts));
       if (opts.mode && !(WIKI_SEARCH_MODES as readonly string[]).includes(opts.mode)) {
         throw new Error(`wiki search --mode must be one of: ${WIKI_SEARCH_MODES.join(", ")}.`);
       }
@@ -621,6 +690,9 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         searchBackend: opts.backend,
         searchCorpus: opts.corpus,
         mode: opts.mode,
+        onUnavailable: (message) => {
+          process.stderr.write(terminalText`${formatErrorMessage(message)}\n`);
+        },
       });
       writeOutput(formatJsonOrText(results, opts.json, renderWikiSearchResults));
     });
@@ -641,7 +713,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   )
     .option("--json", "Print JSON")
     .action(async (lookup: string, opts: WikiGetCommandOptions) => {
-      const { agentId, appConfig, config } = requireCommandContext();
+      const { agentId, appConfig, config } = requireAgentCommandContext(queryUsesAgent(opts));
       await syncMemoryWikiImportedSources({ config, appConfig });
       const result = await getMemoryWikiPage({
         config,
@@ -655,7 +727,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       });
       const summary = opts.json
         ? JSON.stringify(result, null, 2)
-        : (result?.content ?? `Wiki page not found: ${lookup}`);
+        : (result?.content ?? terminalText`Wiki page not found: ${lookup}`);
       writeOutput(summary);
     });
 
@@ -746,7 +818,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         await syncMemoryWikiImportedSources({ config, appConfig }),
         opts.json,
         (value) =>
-          `Unsafe-local import synced ${value.artifactCount} artifacts (${value.importedCount} new, ${value.updatedCount} updated, ${value.skippedCount} unchanged, ${value.removedCount} removed). Indexes ${value.indexesRefreshed ? `refreshed (${value.indexUpdatedFiles.length} files)` : `not refreshed (${value.indexRefreshReason})`}.`,
+          terminalText`Unsafe-local import synced ${value.artifactCount} artifacts (${value.importedCount} new, ${value.updatedCount} updated, ${value.skippedCount} unchanged, ${value.removedCount} removed). Indexes ${value.indexesRefreshed ? `refreshed (${value.indexUpdatedFiles.length} files)` : `not refreshed (${value.indexRefreshReason})`}.`,
       );
     });
 
@@ -793,7 +865,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       requireCommandContext();
       printWikiResult(await probeObsidianCli(), opts.json, (value) =>
         value.available
-          ? `Obsidian CLI available at ${value.command}`
+          ? terminalText`Obsidian CLI available at ${value.command}`
           : "Obsidian CLI is not available on PATH.",
       );
     });
@@ -806,10 +878,9 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     const run = async (value: string | undefined, opts: WikiJsonOptions) => {
       const { config } = requireCommandContext();
       assertOfficialObsidianCliSupported(config);
-      printWikiResult(
-        await runObsidianAction({ config, action, value }),
-        opts.json,
-        (result) => result.stdout.trim() || action.success,
+      const result = await runObsidianAction({ config, action, value });
+      writeOutput(
+        opts.json ? JSON.stringify(result, null, 2) : result.stdout.trim() || action.success,
       );
     };
     if (action.argument) {
@@ -819,4 +890,3 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

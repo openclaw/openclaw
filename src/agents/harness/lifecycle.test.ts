@@ -1,11 +1,10 @@
-// Verifies harness lifecycle capability checks, diagnostics, and trace scoping.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
-import type { ContextEngine } from "../../context-engine/types.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
 import {
   resetDiagnosticEventsForTest,
+  waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import {
@@ -20,6 +19,7 @@ import {
   markCoreTtsAttemptResult,
 } from "../tools/tts-tool-result-provenance.js";
 import { createOpenClawAgentHarness } from "./builtin-openclaw.js";
+import { createContextEngineRequiringAssembly } from "./context-engine-lifecycle.test-support.js";
 import { AgentHarnessPreflightError, resolveAgentHarnessPreflightOwner } from "./errors.js";
 import {
   runAgentHarnessLifecycleAttempt,
@@ -32,35 +32,10 @@ import {
   createDiagnosticTrace,
   createFinalAssistant,
   createFinalizationParams,
-  flushDiagnosticEvents,
+  createLifecycleHarness,
 } from "./lifecycle.test-support.js";
 import { EmptySettledTurnFinalizationError } from "./settled-turn-finalization-outcome.js";
 import type { AgentHarness, AgentHarnessAttemptResult } from "./types.js";
-
-function createContextEngineRequiringAssembly(): ContextEngine {
-  // Requires the harness to advertise assemble-before-prompt. Tests use this
-  // to prove context-engine capabilities are enforced before runAttempt.
-  return {
-    info: {
-      id: "lossless-claw",
-      name: "Lossless",
-      hostRequirements: {
-        "agent-run": {
-          requiredCapabilities: ["assemble-before-prompt"],
-        },
-      },
-    },
-    async ingest() {
-      return { ingested: true };
-    },
-    async assemble({ messages }) {
-      return { messages, estimatedTokens: 0 };
-    },
-    async compact() {
-      return { ok: true, compacted: false };
-    },
-  };
-}
 
 describe("AgentHarness lifecycle runner", () => {
   afterEach(() => {
@@ -82,12 +57,11 @@ describe("AgentHarness lifecycle runner", () => {
       const emit = (data: Record<string, unknown>, runId = params.runId) =>
         emitAgentEvent({ runId, stream: "item", data });
       const preamble = { kind: "preamble", itemId: "item-1", progressText: text };
-      const harness: AgentHarness = {
+      const harness = createLifecycleHarness({
         id,
         label: id,
         supports: () => ({ supported: true, priority: 100 }),
         runAttempt: async () => {
-          // Native transports can notify from an unrelated async scope.
           runWithDiagnosticTraceContext(undefined, () => {
             emit({ ...preamble, phase: "update" });
             emit({ ...preamble, phase: "end" }, "another-run");
@@ -96,13 +70,13 @@ describe("AgentHarness lifecycle runner", () => {
           });
           return createAttemptResult();
         },
-      };
+      });
       try {
         await runWithDiagnosticTraceContext(createDiagnosticTrace(), () =>
           runAgentHarnessLifecycleAttempt(harness, params),
         );
         emit({ ...preamble, itemId: "after-completion", phase: "end" });
-        await flushDiagnosticEvents();
+        await waitForDiagnosticEventsDrained();
         expect(diagnostics.events).toHaveLength(1);
         const captured = diagnostics.events[0];
         expect(captured?.event).toMatchObject({
@@ -147,12 +121,10 @@ describe("AgentHarness lifecycle runner", () => {
         emit("during-run");
         throw new Error("failed turn");
       };
-      const harness: AgentHarness = {
-        id: "codex",
-        label: "Codex",
+      const harness = createLifecycleHarness({
         supports: () => ({ supported: true, priority: 100 }),
         runAttempt: execute,
-      };
+      });
       try {
         await expect(
           runWithDiagnosticTraceContext(createDiagnosticTrace(), () =>
@@ -162,7 +134,7 @@ describe("AgentHarness lifecycle runner", () => {
           ),
         ).rejects.toThrow("failed turn");
         emit("after-error");
-        await flushDiagnosticEvents();
+        await waitForDiagnosticEventsDrained();
         expect(diagnostics.events).toHaveLength(1);
       } finally {
         diagnostics.unsubscribe();
@@ -176,13 +148,11 @@ describe("AgentHarness lifecycle runner", () => {
     const result = createAttemptResult();
     result.toolMediaUrls = ["/tmp/reply.opus"];
     markCoreTtsAttemptResult(result, ["/tmp/reply.opus"], operationalRunInstance);
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
+    const harness = createLifecycleHarness({
       pluginId: "codex-plugin",
       supports: () => ({ supported: true, priority: 100 }),
       runAttempt: async () => result,
-    };
+    });
 
     const normalized = await runAgentHarnessLifecycleAttempt(harness, params);
 
@@ -198,12 +168,11 @@ describe("AgentHarness lifecycle runner", () => {
   it("backfills omitted current-attempt provenance from the harness assistant", async () => {
     const assistant = createFinalAssistant();
     const result = { ...createAttemptResult(), lastAssistant: assistant };
-    const harness: AgentHarness = {
+    const harness = createLifecycleHarness({
       id: "legacy-harness",
       label: "Legacy Harness",
-      supports: () => ({ supported: true }),
       runAttempt: async () => result,
-    };
+    });
 
     const attemptResult = await runAgentHarnessLifecycleAttempt(harness, createAttemptParams());
 
@@ -217,51 +186,68 @@ describe("AgentHarness lifecycle runner", () => {
       lastAssistant: assistant,
       currentAttemptAssistant: undefined,
     };
-    const harness: AgentHarness = {
+    const harness = createLifecycleHarness({
       id: "current-harness",
       label: "Current Harness",
-      supports: () => ({ supported: true }),
       runAttempt: async () => result,
-    };
+    });
 
     const attemptResult = await runAgentHarnessLifecycleAttempt(harness, createAttemptParams());
 
     expect(attemptResult).toHaveProperty("currentAttemptAssistant", undefined);
   });
 
-  it("records the selected harness for harness-scoped preflight failures", async () => {
-    const params = createAttemptParams();
-    const preflightError = new AgentHarnessPreflightError("Codex preflight failed", {
-      scope: "harness",
-    });
-    const harness: AgentHarness = {
-      id: "custom-codex",
-      label: "Custom Codex",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => {
-        throw preflightError;
-      },
-    };
+  it.each([
+    ["thrown", "harness", { replaySafe: true, hadPotentialSideEffects: false }, true],
+    ["returned", "harness", { replaySafe: true, hadPotentialSideEffects: false }, true],
+    ["returned", undefined, { replaySafe: true, hadPotentialSideEffects: false }, false],
+    ["returned", "harness", { replaySafe: false, hadPotentialSideEffects: false }, false],
+    ["returned", "harness", { replaySafe: true, hadPotentialSideEffects: true }, false],
+  ] as const)(
+    "records only eligible preflight owners (%s, scope=%s, replay=%j)",
+    async (delivery, scope, replayMetadata, owned) => {
+      const params = createAttemptParams();
+      const preflightError = new AgentHarnessPreflightError("Native preflight failed", { scope });
+      const harness = createLifecycleHarness({
+        id: "custom-native",
+        label: "Custom Native",
+        runAttempt: async () => {
+          if (delivery === "thrown") {
+            throw preflightError;
+          }
+          return {
+            ...createAttemptResult(),
+            terminal: { kind: "failed", source: "prompt", error: preflightError },
+            replayMetadata,
+          };
+        },
+      });
 
-    await expect(runAgentHarnessLifecycleAttempt(harness, params)).rejects.toBe(preflightError);
-    expect(resolveAgentHarnessPreflightOwner(preflightError)).toBe("custom-codex");
-    expect(preflightError).not.toHaveProperty("harnessId");
-  });
+      const attempt = runAgentHarnessLifecycleAttempt(harness, params);
+      if (delivery === "thrown") {
+        await expect(attempt).rejects.toBe(preflightError);
+      } else {
+        const result = await attempt;
+        expect(result.terminal.kind).toBe("failed");
+        if (result.terminal.kind === "failed") {
+          expect(result.terminal.error).toBe(preflightError);
+        }
+      }
+      expect(resolveAgentHarnessPreflightOwner(preflightError)).toBe(
+        owned ? "custom-native" : undefined,
+      );
+      expect(preflightError).not.toHaveProperty("harnessId");
+    },
+  );
 
   it("runs isolated finalization through the narrow lifecycle contract", async () => {
     const params = createFinalizationParams();
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      pluginId: "codex-plugin",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => createAttemptResult(),
-    };
+    const harness = createLifecycleHarness({ pluginId: "codex-plugin" });
     const diagnostics = captureDiagnosticEvents();
     const result = await runAgentHarnessLifecycleFinalization(harness, params, async () => ({
       assistant: createFinalAssistant(),
     }));
-    await flushDiagnosticEvents();
+    await waitForDiagnosticEventsDrained();
     diagnostics.unsubscribe();
 
     expect(result.outcome).toBe("answered");
@@ -276,13 +262,7 @@ describe("AgentHarness lifecycle runner", () => {
 
   it("records a normally completed empty finalization without emitting an error", async () => {
     const params = createFinalizationParams();
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      pluginId: "codex-plugin",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => createAttemptResult(),
-    };
+    const harness = createLifecycleHarness({ pluginId: "codex-plugin" });
     const diagnostics = captureDiagnosticEvents();
     const emptyAssistant = { ...createFinalAssistant(), content: [] };
 
@@ -290,7 +270,7 @@ describe("AgentHarness lifecycle runner", () => {
       assistant: emptyAssistant,
       usage: { input: 1, output: 0, total: 1 },
     }));
-    await flushDiagnosticEvents();
+    await waitForDiagnosticEventsDrained();
     diagnostics.unsubscribe();
 
     expect(result).toMatchObject({
@@ -305,13 +285,7 @@ describe("AgentHarness lifecycle runner", () => {
 
   it("records an empty finalization already validated by the harness owner", async () => {
     const params = createFinalizationParams();
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      pluginId: "codex-plugin",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => createAttemptResult(),
-    };
+    const harness = createLifecycleHarness({ pluginId: "codex-plugin" });
     const diagnostics = captureDiagnosticEvents();
     const result = {
       assistant: { ...createFinalAssistant(), content: [] },
@@ -324,7 +298,7 @@ describe("AgentHarness lifecycle runner", () => {
         throw new EmptySettledTurnFinalizationError(result);
       }),
     ).resolves.toMatchObject({ outcome: "empty", result });
-    await flushDiagnosticEvents();
+    await waitForDiagnosticEventsDrained();
     diagnostics.unsubscribe();
 
     expect(diagnostics.events.map(({ event }) => event.type)).toEqual([
@@ -335,12 +309,7 @@ describe("AgentHarness lifecycle runner", () => {
 
   it("reports narrow finalization validation failures in the resolve phase", async () => {
     const params = createFinalizationParams();
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => createAttemptResult(),
-    };
+    const harness = createLifecycleHarness();
     const diagnostics = captureDiagnosticEvents();
     await expect(
       runAgentHarnessLifecycleFinalization(harness, params, async () => ({
@@ -348,7 +317,7 @@ describe("AgentHarness lifecycle runner", () => {
         toolMetas: [],
       })),
     ).rejects.toThrow("unsupported result field: toolMetas");
-    await flushDiagnosticEvents();
+    await waitForDiagnosticEventsDrained();
     diagnostics.unsubscribe();
 
     const error = diagnostics.events[1]?.event as
@@ -362,12 +331,11 @@ describe("AgentHarness lifecycle runner", () => {
     const params = createAttemptParams();
     params.contextEngine = createContextEngineRequiringAssembly();
     const runAttempt = vi.fn(async () => createAttemptResult());
-    const harness: AgentHarness = {
+    const harness = createLifecycleHarness({
       id: "custom",
       label: "Custom",
-      supports: () => ({ supported: true }),
       runAttempt,
-    };
+    });
 
     await expect(runAgentHarnessLifecycleAttempt(harness, params)).rejects.toThrow(
       'Context engine "lossless-claw" cannot run operation "agent-run" on agent harness "custom".',
@@ -392,23 +360,18 @@ describe("AgentHarness lifecycle runner", () => {
       yieldDetected: true,
       itemLifecycle: { startedCount: 3, completedCount: 2, activeCount: 1 },
     } as EmbeddedRunAttemptResult;
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
+    const harness = createLifecycleHarness({
       pluginId: "codex-plugin",
-      supports: () => ({ supported: true }),
       runAttempt: async () => result,
-    };
+    });
     const diagnostics = captureDiagnosticEvents();
     try {
       await runAgentHarnessLifecycleAttempt(harness, params);
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
 
-    // Harness diagnostics are internal lifecycle facts, so metadata must stay
-    // trusted while the payload preserves enough fields for downstream traces.
     expect(diagnostics.events.map(({ event }) => event.type)).toEqual([
       "harness.run.started",
       "harness.run.completed",
@@ -428,6 +391,7 @@ describe("AgentHarness lifecycle runner", () => {
     expect(completedEvent?.harnessId).toBe("codex");
     expect(completedEvent?.pluginId).toBe("codex-plugin");
     expect(completedEvent?.outcome).toBe("completed");
+    expect(completedEvent).not.toHaveProperty("errorCategory");
     expect(completedEvent?.resultClassification).toBe("reasoning-only");
     expect(completedEvent?.yieldDetected).toBe(true);
     expect(completedEvent?.itemLifecycle).toEqual({
@@ -450,16 +414,11 @@ describe("AgentHarness lifecycle runner", () => {
         failure: { source: "prompt", error: new Error("request timed out") },
       },
     } as EmbeddedRunAttemptResult;
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => result,
-    };
+    const harness = createLifecycleHarness({ runAttempt: async () => result });
     const diagnostics = captureDiagnosticEvents();
     try {
       await runAgentHarnessLifecycleAttempt(harness, params);
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -468,6 +427,7 @@ describe("AgentHarness lifecycle runner", () => {
       type: "harness.run.completed",
       outcome: "timed_out",
     });
+    expect(diagnostics.events[1]?.event).not.toHaveProperty("errorCategory");
   });
 
   it("reports failed terminals with falsy errors as errors", async () => {
@@ -477,16 +437,11 @@ describe("AgentHarness lifecycle runner", () => {
       ...createAttemptResult(),
       terminal: { kind: "failed", source: "prompt", error: "" },
     } as EmbeddedRunAttemptResult;
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => result,
-    };
+    const harness = createLifecycleHarness({ runAttempt: async () => result });
     const diagnostics = captureDiagnosticEvents();
     try {
       await runAgentHarnessLifecycleAttempt(harness, params);
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -494,6 +449,7 @@ describe("AgentHarness lifecycle runner", () => {
     expect(diagnostics.events[1]?.event).toMatchObject({
       type: "harness.run.completed",
       outcome: "error",
+      errorCategory: "string",
     });
   });
 
@@ -513,17 +469,14 @@ describe("AgentHarness lifecycle runner", () => {
       classifyTrace = getActiveDiagnosticTraceContext();
       return "ok";
     });
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
+    const harness = createLifecycleHarness({
       pluginId: "codex-plugin",
-      supports: () => ({ supported: true }),
       runAttempt: async () => {
         runAttemptTrace = getActiveDiagnosticTraceContext();
         return result;
       },
       classify,
-    };
+    });
     const diagnostics = captureDiagnosticEvents(
       (event) =>
         event.type === "harness.run.started" ||
@@ -535,7 +488,7 @@ describe("AgentHarness lifecycle runner", () => {
       attemptResult = await runWithDiagnosticTraceContext(harnessTrace, () =>
         runAgentHarnessLifecycleAttempt(harness, params),
       );
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -580,12 +533,7 @@ describe("AgentHarness lifecycle runner", () => {
       ...createAttemptResult(),
       terminal: { kind: "failed", source: "prompt", error: new Error("provider stream failed") },
     } as EmbeddedRunAttemptResult;
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => result,
-    };
+    const harness = createLifecycleHarness({ runAttempt: async () => result });
     const diagnostics = captureDiagnosticEvents(
       (event) => event.type === "run.completed" || event.type === "harness.run.completed",
     );
@@ -593,7 +541,7 @@ describe("AgentHarness lifecycle runner", () => {
       await runWithDiagnosticTraceContext(harnessTrace, () =>
         runAgentHarnessLifecycleAttempt(harness, params),
       );
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -603,7 +551,9 @@ describe("AgentHarness lifecycle runner", () => {
       "harness.run.completed",
     ]);
     for (const { event, privateData } of diagnostics.events) {
+      expect(event).toMatchObject({ errorCategory: "Error" });
       expect(event).not.toHaveProperty("error");
+      expect(event).not.toHaveProperty("errorMessage");
       expect(privateData.errorMessage).toBe("provider stream failed");
     }
   });
@@ -620,18 +570,15 @@ describe("AgentHarness lifecycle runner", () => {
         error: new Error("blocked by policy"),
       },
     } as EmbeddedRunAttemptResult;
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => result,
-    };
-    const diagnostics = captureDiagnosticEvents((event) => event.type === "run.completed");
+    const harness = createLifecycleHarness({ runAttempt: async () => result });
+    const diagnostics = captureDiagnosticEvents(
+      (event) => event.type === "run.completed" || event.type === "harness.run.completed",
+    );
     try {
       await runWithDiagnosticTraceContext(harnessTrace, () =>
         runAgentHarnessLifecycleAttempt(harness, params),
       );
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -646,6 +593,11 @@ describe("AgentHarness lifecycle runner", () => {
     expect(completed?.outcome).toBe("blocked");
     expect(completed?.blockedBy).toBe("before_agent_run");
     expect(completed?.errorCategory).toBeUndefined();
+    expect(diagnostics.events[1]?.event).toMatchObject({
+      type: "harness.run.completed",
+      outcome: "error",
+      errorCategory: "hook_block",
+    });
   });
 
   it("classifies the shipped legacy result before normalizing its terminal", async () => {
@@ -665,13 +617,12 @@ describe("AgentHarness lifecycle runner", () => {
     const classify = vi.fn<NonNullable<AgentHarness["classify"]>>((raw) =>
       "promptError" in raw && raw.promptError ? "empty" : "ok",
     );
-    const harness: AgentHarness = {
+    const harness = createLifecycleHarness({
       id: "legacy",
       label: "Legacy",
-      supports: () => ({ supported: true }),
       runAttempt: vi.fn(async () => result),
       classify,
-    };
+    });
 
     const outcome = await runAgentHarnessLifecycleAttempt(harness, params);
 

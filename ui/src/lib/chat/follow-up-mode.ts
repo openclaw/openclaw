@@ -6,21 +6,18 @@ import { normalizeChatFollowUpModeOverride, type ChatFollowUpMode } from "../../
 
 export type ControlUiFollowUpMode = ChatFollowUpMode | Exclude<QueueMode, "steer">;
 
-type ServerQueueModeSources = {
-  configNeedsApply?: boolean;
-  effectiveMode?: unknown;
-  sessionMetadataLoaded?: boolean;
-  sessionMode?: unknown;
-};
-
 function normalizedQueueMode(value: unknown): QueueMode | undefined {
   return typeof value === "string" ? normalizeQueueMode(value) : undefined;
 }
 
-/** Matches resolveQueueSettings precedence for the current Control UI session. */
 export function resolveControlUiServerQueueMode(
   runtimeConfig: unknown,
-  sources: ServerQueueModeSources = {},
+  sources: {
+    configNeedsApply?: boolean;
+    effectiveMode?: unknown;
+    sessionMetadataLoaded?: boolean;
+    sessionMode?: unknown;
+  } = {},
 ): QueueMode | undefined {
   const config = record(runtimeConfig);
   const messages = record(config?.messages);
@@ -33,8 +30,6 @@ export function resolveControlUiServerQueueMode(
   if (sessionMode) {
     return sessionMode;
   }
-  // A saved-but-unapplied snapshot is not runtime truth. Until the Gateway's
-  // effective projection arrives, omit queueMode and let chat.send resolve it.
   if (sources.configNeedsApply) {
     return effectiveMode;
   }
@@ -44,7 +39,6 @@ export function resolveControlUiServerQueueMode(
   return configuredMode ?? effectiveMode ?? "steer";
 }
 
-/** Explicit browser choice wins; otherwise preserve the Gateway's full queue semantics. */
 export function resolveControlUiFollowUpMode(
   override: unknown,
   serverMode: QueueMode | undefined,

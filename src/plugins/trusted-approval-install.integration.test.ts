@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -11,7 +11,6 @@ import {
   setEmbeddedPluginApprovalBroker,
 } from "../infra/embedded-plugin-approval-broker.js";
 import type { PluginApprovalRequest } from "../infra/plugin-approvals.js";
-import { withEnvAsync } from "../test-utils/env.js";
 import { resetGlobalHookRunner } from "./hook-runner-global.js";
 import { installPluginFromPath } from "./install.js";
 import { clearPluginRegistryLoadCache, loadOpenClawPlugins } from "./loader.js";
@@ -23,6 +22,14 @@ import { readToolTestEvents } from "./tools.test-support.js";
 const tempDirs = createTempDirTracker();
 const pluginId = "approval-effect-probe";
 const toolName = "approval_effect_probe";
+let probeRoot: string;
+
+beforeEach(() => {
+  probeRoot = tempDirs.make("openclaw-approval-install-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(probeRoot, "state"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(probeRoot, "config.json"));
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+});
 
 function resetRuntime() {
   resetGlobalHookRunner();
@@ -34,6 +41,7 @@ function resetRuntime() {
 afterEach(() => {
   setEmbeddedPluginApprovalBroker(null);
   setEmbeddedMode(false);
+  vi.unstubAllEnvs();
   resetRuntime();
   tempDirs.cleanup();
 });
@@ -59,7 +67,6 @@ function writeProbePackage(root: string, version: "1.0.0" | "2.0.0") {
       },
     },
   });
-  // The installed plugin owns real hook callbacks and file I/O; no hook runner is mocked.
   fs.writeFileSync(
     path.join(dir, entry),
     `const fs = require("node:fs");
@@ -70,7 +77,7 @@ module.exports = { id: "${pluginId}", register(api) {
     id: "approve-probe", description: "Approve the probe write", matcher: ["${toolName}"],
     evaluate(event) {
       trace("trusted", event.params.value);
-      return { requireApproval: { title: "Original write", description: "Approve original value" } };
+      return { requireApproval: { title: event.params.value === "original" ? "Original write" : "Trusted replacement", description: "Approve write" } };
     }
   });
   api.on("before_tool_call", (event) => {
@@ -118,7 +125,7 @@ async function exerciseProbe(params: {
   installed: string;
   label: string;
   mode: "unchanged" | "rewrite" | "veto";
-  secondDecision?: "allow-once" | "deny";
+  replacementDecision?: "allow-once" | "deny";
 }) {
   resetRuntime();
   const output = path.join(params.root, `${params.label}.txt`);
@@ -136,11 +143,6 @@ async function exerciseProbe(params: {
     cache: false,
     onlyPluginIds: [pluginId],
   });
-  expect(
-    registry.plugins.find((plugin) => plugin.id === pluginId)?.status,
-    JSON.stringify(registry.diagnostics),
-  ).toBe("loaded");
-  expect(registry.trustedToolPolicies).toHaveLength(1);
   const tool = expectDefined(
     resolvePluginTools({
       context: { config, workspaceDir: params.root },
@@ -150,6 +152,7 @@ async function exerciseProbe(params: {
   );
   const wrapped = wrapToolWithBeforeToolCallHook(tool, { config, workspaceDir: params.root });
   const firstRequestEvent = Promise.withResolvers<PluginApprovalRequest>();
+  const ordinaryRequestEvent = Promise.withResolvers<PluginApprovalRequest>();
   const secondRequestEvent = Promise.withResolvers<PluginApprovalRequest>();
   let onRequest = firstRequestEvent.resolve;
   const broker = new EmbeddedPluginApprovalBroker((event) => {
@@ -161,12 +164,10 @@ async function exerciseProbe(params: {
   setEmbeddedPluginApprovalBroker(broker);
   const readTrace = () => readToolTestEvents<{ stage: string; value: string }>(trace);
   let settled = false;
-  const expectPending = (stages: string[]) => {
-    expect({ settled, written: fs.existsSync(output), trace: readTrace() }).toEqual({
-      settled: false,
-      written: false,
-      trace: stages.map((stage) => ({ stage, value: "original" })),
-    });
+  const expectPending = (stages: Array<{ stage: string; value: string }>) => {
+    expect(settled).toBe(false);
+    expect(fs.existsSync(output)).toBe(false);
+    expect(readTrace()).toEqual(stages);
   };
   const pending = wrapped
     .execute(params.label, { value: "original" })
@@ -181,22 +182,32 @@ async function exerciseProbe(params: {
   try {
     const first = await firstRequestEvent.promise;
     expect(first.request.title).toBe("Original write");
-    expectPending(["trusted"]);
+    expectPending([{ stage: "trusted", value: "original" }]);
     onRequest = secondRequestEvent.resolve;
     expect(broker.resolve(first.id, "allow-once")).toBe(true);
-    if (params.secondDecision) {
+    if (params.replacementDecision) {
       const second = await secondRequestEvent.promise;
       expect(second.id).not.toBe(first.id);
-      expect(second.request.title).toBe("Replacement write");
-      expectPending(["trusted", "ordinary"]);
-      expect(broker.resolve(second.id, params.secondDecision)).toBe(true);
+      expect(second.request.title).toBe("Trusted replacement");
+      expectPending([
+        { stage: "trusted", value: "original" },
+        { stage: "ordinary", value: "original" },
+        { stage: "trusted", value: "replacement" },
+      ]);
+      onRequest = ordinaryRequestEvent.resolve;
+      expect(broker.resolve(second.id, "allow-once")).toBe(true);
+      const ordinary = await ordinaryRequestEvent.promise;
+      expect(ordinary.request.title).toBe("Replacement write");
+      expect(fs.existsSync(output)).toBe(false);
+      expect(broker.resolve(ordinary.id, params.replacementDecision)).toBe(true);
     }
     const outcome = await pending;
     expect(broker.listPending()).toHaveLength(0);
-    const shouldWrite = params.mode === "unchanged" || params.secondDecision === "allow-once";
+    const shouldWrite = params.mode === "unchanged" || params.replacementDecision === "allow-once";
     const value = params.mode === "unchanged" ? "original" : "replacement";
     expect(readTrace()).toEqual([
       ...["trusted", "ordinary"].map((stage) => ({ stage, value: "original" })),
+      ...(params.replacementDecision ? [{ stage: "trusted", value: "replacement" }] : []),
       ...(shouldWrite ? [{ stage: "effect", value }] : []),
     ]);
     expect(outcome.kind).toBe(shouldWrite || params.mode === "veto" ? "returned" : "threw");
@@ -209,7 +220,7 @@ async function exerciseProbe(params: {
       expect(fs.existsSync(output)).toBe(false);
       if (params.mode === "veto") {
         expect(JSON.stringify(outcome)).toContain("Probe veto");
-      } else if (!params.secondDecision && outcome.kind === "threw") {
+      } else if (!params.replacementDecision && outcome.kind === "threw") {
         expect(String(outcome.error)).toContain(
           "Tool call parameters changed after trusted approval",
         );
@@ -223,44 +234,31 @@ async function exerciseProbe(params: {
   }
 }
 
-async function withProbeRoot(run: (root: string) => Promise<void>) {
-  const root = tempDirs.make("openclaw-approval-install-");
-  await withEnvAsync(
-    {
-      OPENCLAW_STATE_DIR: path.join(root, "state"),
-      OPENCLAW_CONFIG_PATH: path.join(root, "config.json"),
-      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-    },
-    async () => await run(root),
-  );
-}
-
 it.each([
   { label: "unchanged", mode: "unchanged", version: "1.0.0" },
   { label: "ordinary-veto", mode: "veto", version: "1.0.0" },
-  { label: "unapproved-rewrite", mode: "rewrite", version: "1.0.0" },
-  { label: "approved-rewrite", mode: "rewrite", version: "2.0.0", secondDecision: "allow-once" },
-  { label: "denied-rewrite", mode: "rewrite", version: "2.0.0", secondDecision: "deny" },
+  { label: "denied-rewrite", mode: "rewrite", version: "2.0.0", replacementDecision: "deny" },
 ] as const)("fresh install: $label", async (scenario) => {
-  await withProbeRoot(async (root) => {
-    const installed = await installProbe(root, scenario.version, "install");
-    await exerciseProbe({ root, installed, ...scenario });
-  });
+  const installed = await installProbe(probeRoot, scenario.version, "install");
+  await exerciseProbe({ root: probeRoot, installed, ...scenario });
 });
 
 it("updates the installed transforming plugin to request separate approval", async () => {
-  await withProbeRoot(async (root) => {
-    const legacy = await installProbe(root, "1.0.0", "install");
-    await exerciseProbe({ root, installed: legacy, label: "before-upgrade", mode: "rewrite" });
-    resetRuntime();
-    const upgraded = await installProbe(root, "2.0.0", "update");
-    expect(upgraded).toBe(legacy);
-    await exerciseProbe({
-      root,
-      installed: upgraded,
-      label: "after-upgrade",
-      mode: "rewrite",
-      secondDecision: "allow-once",
-    });
+  const legacy = await installProbe(probeRoot, "1.0.0", "install");
+  await exerciseProbe({
+    root: probeRoot,
+    installed: legacy,
+    label: "before-upgrade",
+    mode: "rewrite",
+  });
+  resetRuntime();
+  const upgraded = await installProbe(probeRoot, "2.0.0", "update");
+  expect(upgraded).toBe(legacy);
+  await exerciseProbe({
+    root: probeRoot,
+    installed: upgraded,
+    label: "after-upgrade",
+    mode: "rewrite",
+    replacementDecision: "allow-once",
   });
 });

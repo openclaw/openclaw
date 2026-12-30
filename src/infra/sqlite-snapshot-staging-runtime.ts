@@ -1,3 +1,4 @@
+import { createAsyncLock } from "@openclaw/fs-safe/advanced";
 import {
   createSqliteLifecycleAggregateError,
   throwSqliteLifecycleErrors,
@@ -10,20 +11,11 @@ import type { SqliteSnapshotStagingLaunch } from "./sqlite-snapshot-staging.type
 
 type StagingSession = { worker: SqliteNativeStagingSession; directories: number };
 
-/** Private token connections share a process per launch context, never a copy/read permit. */
 export function createSqliteSnapshotStagingRuntime(
   createSession: (launch: SqliteNativeSessionLaunch) => SqliteNativeStagingSession,
 ) {
   const sessions = new Set<StagingSession>();
-  let pending = Promise.resolve();
-  function run<T>(operation: () => Promise<T>): Promise<T> {
-    const result = pending.then(operation);
-    pending = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
-  }
+  const run = createAsyncLock();
   async function closeSession(current: StagingSession) {
     await current.worker.close();
     sessions.delete(current);
@@ -34,7 +26,6 @@ export function createSqliteSnapshotStagingRuntime(
         return current;
       }
     }
-    // Doctor can retain its report image while inspecting a second private state root.
     const current = {
       worker: createSession({
         ...launch,
@@ -73,7 +64,6 @@ export function createSqliteSnapshotStagingRuntime(
         const current = session(launch);
         let directory: string;
         try {
-          // Once dispatched, join the shared child without aborting sibling tokens.
           directory = await current.worker.run(root, {
             mode: allowLegacyWorker ? "staging-create-legacy" : "staging-create",
             preparationId,

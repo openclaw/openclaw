@@ -3,12 +3,12 @@ import path from "node:path";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   archiveLegacyStateSource,
+  decodeUtf8Input,
+  Utf8InputError,
   type PluginDoctorStateMigration,
   type PluginDoctorStateMigrationContext,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-// Import from defining modules, not the protocol barrel: index.js re-exports
-// guard-adapters, whose provider-http graph doctor enumeration must not cold-load.
 import { verifyChain, type AuditEntry } from "../protocol/audit.js";
 import { parseVerdict } from "../protocol/guard.js";
 import type { ReviewRequest } from "../protocol/pipeline.js";
@@ -87,7 +87,7 @@ function openReefAuditMigrationStore(context: PluginDoctorStateMigrationContext)
 }
 
 async function readLegacyReefAudit(filePath: string): Promise<AuditEntry[]> {
-  const raw = await fs.readFile(filePath, "utf8");
+  const raw = decodeUtf8Input(await fs.readFile(filePath), "Legacy Reef audit trail");
   const entries = raw
     .split("\n")
     .filter((line) => line.length > 0)
@@ -214,7 +214,7 @@ function parseLegacyReefReplayLine(value: unknown): LegacyReefReplayLogRecord {
 }
 
 async function readLegacyReefReplay(filePath: string): Promise<ReefReplayRecord[]> {
-  const raw = await fs.readFile(filePath, "utf8");
+  const raw = decodeUtf8Input(await fs.readFile(filePath), "Legacy Reef replay state");
   const lines = raw.split("\n").filter((line) => line.length > 0);
   const records = new Map<string, ReefReplayRecord>();
   for (const [index, line] of lines.entries()) {
@@ -222,7 +222,6 @@ async function readLegacyReefReplay(filePath: string): Promise<ReefReplayRecord[
     try {
       log = parseLegacyReefReplayLine(JSON.parse(line) as unknown);
     } catch (error) {
-      // The old append-only store tolerated only a torn final write.
       if (index === lines.length - 1 && !raw.endsWith("\n")) {
         break;
       }
@@ -270,7 +269,9 @@ async function readLegacyReefReplay(filePath: string): Promise<ReefReplayRecord[
 }
 
 async function readLegacyReefReviews(filePath: string): Promise<Map<string, ReefReviewRecord>> {
-  const value = JSON.parse(await fs.readFile(filePath, "utf8")) as unknown;
+  const value = JSON.parse(
+    decodeUtf8Input(await fs.readFile(filePath), "Legacy Reef reviews"),
+  ) as unknown;
   if (!isRecord(value)) {
     throw new Error("invalid Reef reviews file");
   }
@@ -295,7 +296,9 @@ async function readLegacyReefReviews(filePath: string): Promise<Map<string, Reef
 }
 
 async function readLegacyReefDelivered(filePath: string): Promise<string[]> {
-  const value = JSON.parse(await fs.readFile(filePath, "utf8")) as unknown;
+  const value = JSON.parse(
+    decodeUtf8Input(await fs.readFile(filePath), "Legacy Reef delivered markers"),
+  ) as unknown;
   if (!Array.isArray(value) || value.some((id) => typeof id !== "string" || id.length === 0)) {
     throw new Error("invalid Reef delivered file");
   }
@@ -407,7 +410,11 @@ export const reefAuditStateMigration: PluginDoctorStateMigration = {
         return { changes, warnings };
       }
       warnings.push(`Failed importing Reef audit trail: ${String(error)}; left source in place`);
-      return { changes, warnings };
+      return {
+        changes,
+        warnings,
+        ...(error instanceof Utf8InputError ? { warningDisposition: "recoverable" as const } : {}),
+      };
     }
     let canonical: AuditEntry[];
     try {
@@ -464,8 +471,6 @@ export const reefAuditStateMigration: PluginDoctorStateMigration = {
     changes.push(
       `Migrated ${legacy.length} Reef audit ${legacy.length === 1 ? "entry" : "entries"} -> plugin state`,
     );
-    // Persist the verified cardinality before archiving. A rerun can then
-    // distinguish an interrupted empty import from a missing legacy source.
     await migrationStore.register(REEF_AUDIT_MIGRATION_KEY, {
       pending: true,
       expectedEntries: retained.length,
@@ -515,6 +520,8 @@ export const reefRuntimeStateMigration: PluginDoctorStateMigration = {
   async migrateLegacyState(params) {
     const changes: string[] = [];
     const warnings: string[] = [];
+    const notices: string[] = [];
+    let utf8Warnings = 0;
     const stateDir = resolveLegacyReefStateDir(params);
     const durableMigrationStore = openReefDurableMigrationStore(params.context);
     const durablePending = await durableMigrationStore.lookup(REEF_DURABLE_MIGRATION_KEY);
@@ -537,6 +544,9 @@ export const reefRuntimeStateMigration: PluginDoctorStateMigration = {
         await archiveLegacyStateSource({ filePath, label, changes, warnings });
       } catch (error) {
         warnings.push(`Failed importing ${label}: ${String(error)}; left source in place`);
+        if (error instanceof Utf8InputError) {
+          utf8Warnings++;
+        }
       }
     };
     await migrateFile("replay.jsonl", "Reef replay state", async (replayPath) => {
@@ -621,10 +631,17 @@ export const reefRuntimeStateMigration: PluginDoctorStateMigration = {
         changes.push("Verified all Reef durable state; cleared migration barrier");
       }
     } else if (await durableMigrationStore.lookup(REEF_DURABLE_MIGRATION_KEY)) {
-      warnings.push(
+      notices.push(
         `Reef durable state migration is incomplete; left migration blocker in place${remainingSources.length > 0 ? ` (${remainingSources.join(", ")})` : ""}`,
       );
     }
-    return { changes, warnings };
+    return {
+      changes,
+      warnings,
+      ...(notices.length > 0 ? { notices } : {}),
+      ...(utf8Warnings > 0 && utf8Warnings === warnings.length
+        ? { warningDisposition: "recoverable" as const }
+        : {}),
+    };
   },
 };

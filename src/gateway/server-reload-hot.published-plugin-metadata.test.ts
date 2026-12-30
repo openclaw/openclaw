@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -15,10 +14,13 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as cronRuntime from "./server-cron.js";
 import {
   createDefaultGatewayReloadState,
+  createHotReloadHandlerTestParams,
   createHotTailPlan,
   createTestCronState,
+  makePluginReloadResult,
 } from "./server-reload-handlers.config.test-support.js";
 import { createGatewayReloadHandlers } from "./server-reload-hot.js";
 
@@ -29,63 +31,62 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
-it("cron reconciliation after a reload commit reads the published plugin inventory", async () => {
+it("uses published plugin metadata when restarting cron", async () => {
   setActivePluginRegistry(registry);
   using loadMetadata = vi.spyOn(pluginMetadata, "loadPluginMetadataSnapshot");
   await withOpenClawTestState({ label: "post-commit-plugin-metadata" }, async () => {
-    const config = {};
+    const owner = "memory-owner";
+    const config = { plugins: { slots: { memory: owner } } };
     setRuntimeConfigSnapshot(config);
-    setGatewayPluginMetadataSnapshot(
-      createPluginMetadataSnapshotFixture({
-        plugins: [{ id: "fixture", providerAuthAliases: { "fixture-alias": "fixture" } }],
-      }),
-      { config },
-    );
+    const metadata = createPluginMetadataSnapshotFixture({
+      plugins: [
+        { id: "fixture", providerAuthAliases: { "fixture-alias": "fixture" } },
+        { id: owner, kind: "memory" },
+        { id: "memory-core", kind: "memory" },
+      ],
+    });
+    setGatewayPluginMetadataSnapshot(metadata, { config });
     const resolvedProviders: string[] = [];
-    const cronState = createTestCronState({
-      // Cron job loading resolves auth aliases through describeCronInferenceMigration.
-      reconcileSystemJobs: vi.fn(async () => {
-        resolvedProviders.push(resolveProviderIdForAuth("fixture-alias", { config }));
-        return "converged" as const;
-      }),
+    const cronState = createTestCronState();
+    cronState.cron.start = vi.fn(async () => {
+      resolvedProviders.push(resolveProviderIdForAuth("fixture-alias", { config }));
     });
-    let state = createDefaultGatewayReloadState({ cronState });
-    const handlers = createGatewayReloadHandlers({
-      scheduler: createTestGatewayScheduler("fake-timers"),
-      getPluginRegistry: () => registry,
-      deps: {} as never,
-      broadcast: vi.fn(),
-      getState: () => state,
-      setState: (nextState) => {
-        state = nextState;
-      },
-      startChannel: vi.fn(async () => new Map()),
-      stopChannel: vi.fn(async () => {}),
-      releaseChannelRouteHandoffs: vi.fn(),
-      pruneInactiveChannelAccountState: vi.fn(),
-      reloadPlugins: vi.fn(),
-      logHooks: createInfoWarnErrorLogger(),
-      logChannels: { info: vi.fn(), error: vi.fn() },
-      logCron: { error: vi.fn() },
-      logReload: { info: vi.fn(), warn: vi.fn() },
-      cronReconciliation: { invalidate: vi.fn() } as never,
-    });
-    let commitCacheKind: string | undefined;
-
-    await withPluginLifecycleLease({}, () =>
-      handlers.applyHotReload(createHotTailPlan({ reconcileSystemJobs: true }), config, {
-        sourceConfig: config,
-        isCurrent: () => true,
-        publish: async (commit) => {
-          // Management before and at the commit keeps the lease's fresh operation cache.
-          commitCacheKind = getPluginCache().kind;
-          await commit();
+    using _ = vi.spyOn(cronRuntime, "buildGatewayCronService").mockReturnValue(cronState);
+    const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
+    const handlers = createGatewayReloadHandlers(
+      createHotReloadHandlerTestParams(
+        {
+          scheduler: createTestGatewayScheduler("fake-timers"),
+          getPluginRegistry: () => registry,
+          getPluginMetadataSnapshot: () => metadata,
+          deps: {} as never,
+          reloadPlugins: vi.fn(async ({ commitRuntime }) => {
+            await commitRuntime();
+            return makePluginReloadResult();
+          }),
+          requestRecoveryRestart,
         },
-      }),
+        createDefaultGatewayReloadState({ cronState }),
+      ),
     );
-
+    let commitCacheKind: string | undefined;
+    await withPluginLifecycleLease({}, () =>
+      handlers.applyHotReload(
+        createHotTailPlan({ restartCron: true, reloadPlugins: true }),
+        config,
+        {
+          sourceConfig: config,
+          isCurrent: () => true,
+          publish: async (commit) => {
+            commitCacheKind = getPluginCache().kind;
+            await commit();
+          },
+        },
+      ),
+    );
     expect(commitCacheKind).toBe("operation");
     expect(resolvedProviders).toEqual(["fixture"]);
     expect(loadMetadata).not.toHaveBeenCalled();
+    expect(requestRecoveryRestart).not.toHaveBeenCalled();
   });
 });

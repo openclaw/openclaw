@@ -1,14 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { installedPluginRoot } from "../plugin-sdk/test-helpers/bundled-plugin-paths.js";
 import { recordInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
+import * as mcpAuthStatus from "../plugins/mcp-auth-status.js";
 import type { PluginRecord } from "../plugins/registry.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { captureEnv } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
+import { createPluginCliConfigSnapshot } from "./plugins-cli-config.test-support.js";
 import * as cli from "./plugins-cli-test-helpers.js";
+import { expectInstallRecordsWrittenWithLease } from "./plugins-cli.update.test-support.js";
 
 const {
   applyPluginUninstallDirectoryRemovalMock: removeDirectoryMock,
@@ -16,20 +18,15 @@ const {
   createTestInstalledPluginIndex: createIndex,
   restorePersistedInstalledPluginIndexIfCurrentMock: restoreIndexMock,
   writePersistedInstalledPluginIndexInstallRecordsWithLeaseMock: writeRecordsMock,
+  expectNoPluginCliCalls: expectNoCalls,
 } = cli;
 
 let alphaInstallPath: string;
 let actual: typeof import("../plugins/uninstall.js");
 let readInstallRecords: (typeof import("../plugins/installed-plugin-index-record-reader.js"))["loadInstalledPluginIndexInstallRecordsSync"];
 const originalEnv = captureEnv(["OPENCLAW_NIX_MODE"]);
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const uninstall = (...args: string[]) => cli.runPluginsCommand(["plugins", "uninstall", ...args]);
-
-function expectNoCalls(...mocks: Array<{ mock: { calls: unknown[][] } }>) {
-  for (const mock of mocks) {
-    expect(mock).not.toHaveBeenCalled();
-  }
-}
+const tempDirs = useStateDatabaseTempDirs();
+const uninstall = (...args: string[]) => cli.runPluginCli("uninstall", ...args);
 
 function setPluginSnapshot(
   ...plugins: Array<
@@ -64,17 +61,6 @@ function expectRuntimeLogIncludes(fragment: string) {
   expect(cli.pluginsCliRuntimeLogs.join("\n")).toContain(fragment);
 }
 
-function expectRecords(records: unknown, config: unknown) {
-  expect(writeRecordsMock).toHaveBeenCalledWith(
-    records,
-    expect.objectContaining({
-      config,
-      filePath: expect.any(String),
-      lease: expect.anything(),
-    }),
-  );
-}
-
 function configureAlphaInstall() {
   const installRecords = {
     alpha: { source: "path" as const, sourcePath: alphaInstallPath, installPath: alphaInstallPath },
@@ -103,6 +89,11 @@ function indexEntry(pluginId: string, rootDir: string, enabled = true) {
 
 beforeEach(async () => {
   cli.resetPluginsCliTestState();
+  const configPath = path.join(tempDirs.make("openclaw-cli-uninstall-config-"), "openclaw.json");
+  cli.readConfigFileSnapshotMock.mockImplementation(async () => ({
+    ...createPluginCliConfigSnapshot(cli.pluginCliConfigMock()),
+    path: configPath,
+  }));
   ({ loadInstalledPluginIndexInstallRecordsSync: readInstallRecords } =
     await import("../plugins/installed-plugin-index-record-reader.js"));
   alphaInstallPath = installedPluginRoot(tempDirs.make("openclaw-cli-uninstall-owned-"), "alpha");
@@ -120,7 +111,6 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
   originalEnv.restore();
 });
 
@@ -140,6 +130,36 @@ it("shows uninstall dry-run preview without mutating config or acquiring write m
   expectNoCalls(cli.configWriteMock, cli.refreshPluginRegistryMock);
   expectRuntimeLogIncludes("Dry run, no changes made.");
   expectRuntimeLogIncludes("context engine slot");
+});
+
+it.each([false, true])(
+  "previews saved MCP sign-in removal when declared (%s)",
+  async (declared) => {
+    configureAlphaInstall();
+    const endpoints = vi
+      .spyOn(mcpAuthStatus, "listPluginMcpOAuthEndpoints")
+      .mockReturnValue(declared ? [{ serverName: "docs", url: "http://127.0.0.1:1/mcp" }] : []);
+    try {
+      await uninstall("alpha", "--dry-run");
+
+      expect(cli.pluginsCliRuntimeLogs.join("\n").includes("saved sign-ins")).toBe(declared);
+      expectNoCalls(cli.configWriteMock, cli.refreshPluginRegistryMock);
+      await expectFilesKept();
+    } finally {
+      endpoints.mockRestore();
+    }
+  },
+);
+
+it("escapes terminal controls from the installed manifest name in the preview", async () => {
+  configureAlphaInstall();
+  setPluginSnapshot({ id: "alpha", name: "alpha\u001b[31m\nforged-row" });
+
+  await uninstall("alpha", "--dry-run");
+
+  const output = cli.pluginsCliRuntimeLogs.join("\n");
+  expect(output).not.toContain("\u001b");
+  expect(output).toContain("Plugin: alpha\\nforged-row (alpha)");
 });
 
 it("forwards online --keep-files without deleting files or writing config locally", async () => {
@@ -173,7 +193,15 @@ it("keeps files with the deprecated alias and retains an inherited lease through
     expect(cli.pluginCliConfigMock()).toEqual(nextConfig);
     expect(writeRecordsMock).toHaveBeenCalledWith(
       {},
-      expect.objectContaining({ lease, config: nextConfig }),
+      expect.objectContaining({
+        lease: {
+          databasePath,
+          stateLease: expect.toSatisfy((stateLease: unknown) => stateLease === lease.stateLease),
+          assertCurrent: expect.any(Function),
+          assertOwned: expect.any(Function),
+        },
+        config: nextConfig,
+      }),
     );
     expect(cli.refreshPluginRegistryMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -208,7 +236,7 @@ it("uninstalls the exact plugin id when an earlier plugin uses it as a display n
   ]);
   await uninstall("calendar", "--force", "--keep-files");
 
-  expectRecords(
+  expectInstallRecordsWrittenWithLease(
     {
       "unrelated-plugin": { source: "npm", spec: "unrelated-plugin@1.0.0" },
     },
@@ -227,7 +255,9 @@ it("rejects an ambiguous display name before planning or mutating installed plug
   ]);
   await expect(uninstall("calendar", "--force")).rejects.toThrow("__exit__:1");
 
-  expect(cli.runtimeErrors.at(-1)).toContain('Plugin uninstall target "calendar" is ambiguous');
+  expect(cli.runtimeErrors.at(-1)).toContain(
+    'Plugin uninstall target "calendar" is ambiguous; matches: calendar-one, calendar-two. Use an exact plugin id.',
+  );
 
   expectNoCalls(
     cli.promptYesNoMock,
@@ -237,6 +267,100 @@ it("rejects an ambiguous display name before planning or mutating installed plug
     cli.refreshPluginRegistryMock,
   );
 });
+
+function configureManagedAlphaInstall() {
+  const records = {
+    alpha: { source: "npm" as const, spec: "alpha@1.0.0", installPath: alphaInstallPath },
+  };
+  const config: OpenClawConfig = { plugins: { entries: { alpha: { enabled: true } } } };
+  cli.pluginCliConfigMock.mockReturnValue(config);
+  cli.setInstalledPluginIndexInstallRecords(records);
+  readIndexMock.mockResolvedValue(
+    createIndex({
+      policyHash: "before-uninstall",
+      installRecords: records,
+    }),
+  );
+  setPluginSnapshot({ id: "alpha", name: "alpha" });
+  return records;
+}
+
+async function approvedUninstall(pluginId: string) {
+  const { executeSystemAgentOperation } = await import("../system-agent/operations.js");
+  const { createSystemAgentTestRuntime } =
+    await import("../system-agent/system-agent.runtime.test-support.js");
+  cli.promptYesNoMock.mockRejectedValueOnce(new cli.PromptInputClosedError());
+  return executeSystemAgentOperation(
+    { kind: "plugin-uninstall", pluginId },
+    createSystemAgentTestRuntime().runtime,
+    { approved: true },
+  );
+}
+
+it("removes the approved system-agent plugin without a second prompt", async () => {
+  configureManagedAlphaInstall();
+  await expect(approvedUninstall("alpha")).resolves.toMatchObject({ applied: true });
+  expect(cli.promptYesNoMock).not.toHaveBeenCalled();
+  expect(readInstallRecords()).toEqual({});
+  await expect(fs.stat(alphaInstallPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("sends the approved ID to the running Gateway without prompting or writing locally", async () => {
+  configureManagedAlphaInstall();
+  cli.resolvePluginLifecycleGatewayMock.mockResolvedValue(cli.pluginLifecycleGatewayMock);
+  cli.pluginLifecycleGatewayMock.mockResolvedValue({ pluginId: "alpha", removed: ["directory"] });
+  await expect(approvedUninstall("alpha")).resolves.toMatchObject({ applied: true });
+  expect(cli.pluginLifecycleGatewayMock).toHaveBeenCalledWith("plugins.uninstall", {
+    pluginId: "alpha",
+    keepFiles: false,
+    exactOnly: true,
+  });
+  expectNoCalls(cli.promptYesNoMock, cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
+  await expectFilesKept();
+});
+
+it("does not treat an approved id as another plugin's display name", async () => {
+  configureAlphaInstall();
+  setPluginSnapshot({ id: "alpha", name: "calendar" });
+  await expect(approvedUninstall("calendar")).rejects.toThrow(
+    "openclaw plugins uninstall alpha --dry-run",
+  );
+  expectNoCalls(cli.promptYesNoMock, cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
+  await expectFilesKept();
+});
+
+it("rejects approved uninstall when only the install record identifies another child", async () => {
+  const { installRecords } = configureAlphaInstall();
+  cli.setInstalledPluginIndexInstallRecords({
+    alpha: { ...installRecords.alpha, contextEngineIdsByPlugin: { sibling: ["engine"] } },
+  });
+  setPluginSnapshot();
+  await expect(approvedUninstall("alpha")).rejects.toThrow("outside the approved target");
+  expectNoCalls(cli.promptYesNoMock, cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
+  await expectFilesKept();
+});
+
+it.each(["alpha", "sibling"])(
+  "does not expand system-agent approval for %s to a package",
+  async (id) => {
+    const { installRecords } = configureAlphaInstall();
+    setPluginSnapshot({ id: "alpha", name: "alpha" }, { id: "sibling", name: "sibling" });
+    const installedIndex = await import("../plugins/installed-plugin-index.js");
+    using indexSpy = vi.spyOn(installedIndex, "loadInstalledPluginIndex").mockReturnValue(
+      createIndex({
+        policyHash: "package",
+        installRecords,
+        plugins: ["alpha", "sibling"].map((entry) =>
+          recordInstalledPluginIndexInstallOwner(indexEntry(entry, alphaInstallPath), "alpha"),
+        ),
+      }),
+    );
+    await expect(approvedUninstall(id)).rejects.toThrow("outside the approved target");
+    expect(indexSpy).toHaveBeenCalled();
+    expectNoCalls(cli.promptYesNoMock, cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
+    await expectFilesKept();
+  },
+);
 
 it.each(["closed", "declined", "accepted after config edit"])(
   "handles confirmation that is %s without stale mutations",
@@ -289,7 +413,7 @@ it("restores install records when the config write rejects during uninstall", as
 
   await expect(uninstall("alpha", "--force", "--keep-files")).rejects.toThrow("config changed");
 
-  expectRecords({}, { plugins: { entries: { alpha: { enabled: false } } } });
+  expectInstallRecordsWrittenWithLease({}, { plugins: { entries: { alpha: { enabled: false } } } });
   expect(restoreIndexMock).toHaveBeenCalledWith(
     previousPersistedIndex,
     expect.any(Number),
@@ -304,19 +428,7 @@ it("restores install records when the config write rejects during uninstall", as
 it.each(["disable", "delete", "final commit"])(
   "rechecks persistent authority before %s",
   async (stopAt) => {
-    const records = {
-      alpha: { source: "npm" as const, spec: "alpha@1.0.0", installPath: alphaInstallPath },
-    };
-    const config: OpenClawConfig = { plugins: { entries: { alpha: { enabled: true } } } };
-    cli.pluginCliConfigMock.mockReturnValue(config);
-    cli.setInstalledPluginIndexInstallRecords(records);
-    readIndexMock.mockResolvedValue(
-      createIndex({
-        policyHash: "before-uninstall",
-        installRecords: records,
-      }),
-    );
-    setPluginSnapshot({ id: "alpha", name: "alpha" });
+    const records = configureManagedAlphaInstall();
     const failure = new Error("persistent authority closed");
     let removed = false;
     removeDirectoryMock.mockImplementation(async (removal, assertCurrent) => {
@@ -419,7 +531,7 @@ it("removes owned aliases before deletion and preserves later edits on retry", a
   expect(currentConfig.plugins?.entries?.alpha).toEqual({ enabled: false });
   expect((await fs.stat(sourcePath)).isDirectory()).toBe(true);
   await expect(fs.stat(installPath)).rejects.toMatchObject({ code: "ENOENT" });
-  expectRecords({}, currentConfig);
+  expectInstallRecordsWrittenWithLease({}, currentConfig);
 });
 
 it.each(["orphan with another channel owner", "disabled singleton with namesake channel"])(
@@ -457,7 +569,7 @@ it.each(["orphan with another channel owner", "disabled singleton with namesake 
     );
     await uninstall(pluginId, "--force", "--keep-files");
     expect(indexSpy).toHaveBeenCalled();
-    expectRecords(
+    expectInstallRecordsWrittenWithLease(
       {},
       {
         channels: orphan ? channels : { [pluginId]: { enabled: true } },

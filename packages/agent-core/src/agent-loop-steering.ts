@@ -1,5 +1,59 @@
-import { getInternalSyncSteeringGetter } from "./internal-hooks.js";
-import type { AgentLoopConfig, AgentMessage } from "./types.js";
+import type { AgentEventSink } from "./agent-stream-response.js";
+import {
+  attachInternalSteeringQueueObserver,
+  commitInternalToolTurnInput,
+  getInternalSteeringQueueObserver,
+  getInternalSyncSteeringGetter,
+  hasInternalSteeringPreparation,
+  prepareInternalSteeringMessage,
+} from "./internal-hooks.js";
+import { isOpenClawSystemUpdateMessage, orderSystemUpdateMessages } from "./operator-messages.js";
+import type { AgentContext, AgentLoopConfig, AgentMessage } from "./types.js";
+
+export async function commitInputMessages(
+  messages: AgentMessage[],
+  context: AgentContext,
+  config: AgentLoopConfig,
+  emit: AgentEventSink,
+  newMessages: AgentMessage[],
+  signal: AbortSignal | undefined,
+  onUserMessage: () => void,
+): Promise<boolean> {
+  let injectedMessage = false;
+  let batchStartedAt: number | undefined;
+  for (const message of orderSystemUpdateMessages(messages)) {
+    if (config.consumeQueuedMessageCancellation?.(message)) {
+      continue;
+    }
+    if (signal && hasInternalSteeringPreparation(message)) {
+      batchStartedAt ??= performance.now();
+      const finish = await prepareInternalSteeringMessage(message, signal, batchStartedAt);
+      const cancelled = config.consumeQueuedMessageCancellation?.(message);
+      finish?.(!signal.aborted && !cancelled);
+      if (signal.aborted) {
+        break;
+      }
+      if (cancelled) {
+        continue;
+      }
+    }
+    await emit({ type: "message_start", message });
+    if (config.consumeQueuedMessageCancellation?.(message)) {
+      continue;
+    }
+    if (message.role === "user") {
+      onUserMessage();
+    }
+    context.messages.push(message);
+    newMessages.push(message);
+    if (!isOpenClawSystemUpdateMessage(message)) {
+      commitInternalToolTurnInput(config.completesToolTurn);
+    }
+    await emit({ type: "message_end", message });
+    injectedMessage = true;
+  }
+  return injectedMessage;
+}
 
 export function getSteeringAtCheckpoint(
   config: AgentLoopConfig,
@@ -11,6 +65,14 @@ export function getSteeringAtCheckpoint(
   return getInternalSyncSteeringGetter(callback)?.() ?? callback.call(config);
 }
 
+/** Between the tools of one batch, only input that may skip the remaining calls is taken. */
+export function getSteeringBetweenTools(
+  config: AgentLoopConfig,
+): AgentMessage[] | Promise<AgentMessage[]> {
+  const queue = getInternalSteeringQueueObserver(config.getSteeringMessages);
+  return queue?.interruptsStep?.() === false ? [] : getSteeringAtCheckpoint(config);
+}
+
 export function createStreamedSteeringConfig(config: AgentLoopConfig) {
   let streamedSteering: Promise<AgentMessage[]> | undefined;
   const streamedConfig: AgentLoopConfig = {
@@ -19,9 +81,7 @@ export function createStreamedSteeringConfig(config: AgentLoopConfig) {
       if (streamedSteering) {
         return streamedSteering;
       }
-      // Batches retain a drained FIFO batch until injection; empty sync drains stay uncached
-      // so an overlapping checkpoint drains again instead of reusing a stale empty snapshot.
-      const steering = getSteeringAtCheckpoint(config);
+      const steering = getSteeringBetweenTools(config);
       if (Array.isArray(steering)) {
         if (steering.length > 0) {
           streamedSteering = Promise.resolve(steering);
@@ -36,6 +96,12 @@ export function createStreamedSteeringConfig(config: AgentLoopConfig) {
       return messages;
     },
   };
+  if (streamedConfig.getSteeringMessages) {
+    attachInternalSteeringQueueObserver(
+      streamedConfig.getSteeringMessages,
+      getInternalSteeringQueueObserver(config.getSteeringMessages),
+    );
+  }
   return {
     config: streamedConfig,
     getTerminalConfig: () => (streamedSteering ? streamedConfig : config),

@@ -23,9 +23,9 @@ export { DiscordError, isUnknownDiscordVoiceStateError, RateLimitError } from ".
 
 export type RequestClientOptions = {
   baseUrl?: string;
-  /** Complete versioned REST base supplied by the Discord endpoint override. */
   apiBaseUrl?: string;
   signal?: AbortSignal;
+  callerSignal?: AbortSignal;
   timeout?: number;
   queueRequests?: boolean;
   fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -50,9 +50,6 @@ const defaultOptions = {
   queueRequests: true,
 };
 
-// Cap the REST response body well above any legitimate Discord JSON payload
-// (bulk message/member fetches stay in the low hundreds of KB) so a controlled
-// or hijacked endpoint cannot flood the body into an unbounded buffer (OOM).
 const DISCORD_REST_RESPONSE_BODY_MAX_BYTES = 8 * 1024 * 1024;
 const GZIP_MAGIC = [0x1f, 0x8b] as const;
 
@@ -157,8 +154,6 @@ export class RequestClient {
     params: { data?: RequestData; query?: RequestQuery },
   ): Promise<unknown> {
     const routeKey = createRouteKey(method, path);
-    // A shared scheduler can drain under another caller's async context. Capture
-    // both host action and read authority before queueing or rate-limit retries.
     const assertActionAuthority = captureDiscordRequestAuthority();
     const assertReadAuthority = captureChannelReadAuthority();
     const effect = captureEffectAuthority();
@@ -168,6 +163,8 @@ export class RequestClient {
           assertReadAuthority?.();
         }
       : assertReadAuthority;
+    const callerSignal = this.options.callerSignal;
+    callerSignal?.throwIfAborted();
     assertCurrent?.();
     if (!this.options.queueRequests) {
       return await this.executeRequest(method, path, params, routeKey, assertCurrent, effect);
@@ -178,6 +175,7 @@ export class RequestClient {
       priority: getRequestPriority(method, path),
       query: params.query,
       data: { data: params.data, assertCurrent, effect },
+      ...(callerSignal ? { signal: callerSignal } : {}),
     });
   }
 
@@ -198,8 +196,7 @@ export class RequestClient {
     }
     const body = serializeRequestBody(params.data, headers);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), this.options.timeout);
-    timeout.unref?.();
+    const timeout = setTimeout(() => controller.abort(), this.options.timeout).unref();
     const signal = this.options.signal
       ? AbortSignal.any([this.options.signal, controller.signal])
       : controller.signal;
@@ -232,7 +229,7 @@ export class RequestClient {
         const rateLimitBody = isDiscordRateLimitBody(parsed) ? parsed : undefined;
         throw new RateLimitError(response, {
           message: readDiscordMessage(rateLimitBody, "Rate limited"),
-          retry_after: readRetryAfter(rateLimitBody, response, 1),
+          retry_after: readRetryAfter(rateLimitBody, response),
           code: readDiscordCode(rateLimitBody),
           global: Boolean(rateLimitBody?.global),
         });

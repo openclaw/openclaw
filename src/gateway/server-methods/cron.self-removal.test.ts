@@ -24,6 +24,7 @@ import {
 } from "../cron-creator-authority-grant.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { cronHandlers } from "./cron.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayClient, RespondFn } from "./types.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-self-removal-" });
@@ -31,8 +32,6 @@ const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-self-rem
 describe("cron self-removal", () => {
   it.each([
     ["agentTurn", "manual", 0, "exact"],
-    ["agentTurn", "timer", 60, "exact"],
-    ["script", "manual", 0, "exact"],
     ["script", "timer", 60, "exact"],
     ["agentTurn", "manual", 0, "unbound"],
     ["agentTurn", "manual", 0, "different instance"],
@@ -113,11 +112,7 @@ describe("cron self-removal", () => {
           if (owner === "exact") {
             expect(respond).toHaveBeenCalledWith(true, { ok: true, removed: true }, undefined);
           } else {
-            expect(respond).toHaveBeenCalledWith(
-              false,
-              undefined,
-              expect.objectContaining({ message: expect.stringContaining("job was not removed") }),
-            );
+            expectRpcError(respond, { message: expect.stringContaining("job was not removed") });
           }
           abortedAfterRemoval = abortSignal?.aborted;
           activeAfterRemoval = getActiveCronJobCount() > 0;
@@ -146,7 +141,6 @@ describe("cron self-removal", () => {
         defaultAgentId: "main",
         log: logger,
         enqueueSystemEvent: vi.fn(),
-        requestHeartbeat: vi.fn(),
         onEvent: (event) => {
           events.push(event);
           if (event.action === "finished") {

@@ -3,7 +3,6 @@ import type {
   GitHubPublicationInsert,
   PersonalPublicationMutation,
   PublicationMaintenanceMutation,
-  PublicationMutationReceipt,
   RepositoryPublicationMutation,
   SharedPublicationMutation,
 } from "./github-publication-worker.types.js";
@@ -14,9 +13,13 @@ type MutationInput<Input> = Input & {
 };
 
 export type PublicationWorkerOperations = {
+  "githubPublications.personalRestart": {
+    input: { operation: "restart"; instanceId: string; operationId: string };
+    output: void;
+  };
   "githubPublications.maintenance": {
     input: PublicationMaintenanceMutation & { operationId: string };
-    output: PublicationMutationReceipt;
+    output: void;
   };
   "githubPublications.insert": {
     input: GitHubPublicationInsert & {
@@ -24,18 +27,18 @@ export type PublicationWorkerOperations = {
       operationId: string;
       source: GitHubPublicationSourcePredicate;
     };
-    output: PublicationMutationReceipt;
+    output: void;
   };
   "githubPublications.shared": {
     input: MutationInput<SharedPublicationMutation>;
-    output: PublicationMutationReceipt;
+    output: void;
   };
   "githubPublications.personal": {
     input: MutationInput<PersonalPublicationMutation>;
-    output: PublicationMutationReceipt;
+    output: void;
   };
   "githubPublications.repository": {
     input: MutationInput<RepositoryPublicationMutation>;
-    output: PublicationMutationReceipt;
+    output: void;
   };
 };

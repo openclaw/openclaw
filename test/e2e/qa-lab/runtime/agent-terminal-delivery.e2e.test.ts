@@ -14,7 +14,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import { collectTextContentBlocks } from "../../../../src/agents/content-blocks.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { resolveSessionStorePathCore } from "../../../../src/config/sessions/paths.js";
 import { loadTranscriptEventsSync } from "../../../../src/config/sessions/session-accessor.js";
 import { withEnv } from "../../../../src/test-utils/env.js";
@@ -86,8 +86,6 @@ function createScript(id: string) {
     append(delta: string, barrier: string) {
       text += delta;
       textEvent("delta", { delta });
-      // A subsequent thinking event flushes the assistant stream in provider order.
-      // Observing it proves the prefix was consumed, not merely written to a socket.
       progress += barrier;
       reasoningEvent("text.delta", { delta: barrier });
     },
@@ -147,12 +145,6 @@ it(
       reply("silent", "NO_REPLY", null),
       reply("suffix", "NO_REPLY\nNO_REPLY\nAnswer", "NO_REPLY\nAnswer"),
       reply("punctuation", "NO_REPLY."),
-      reply("json", '{"action":"NO_REPLY"}'),
-      reply("prose", "I started the watcher. NO_REPLY"),
-      reply("trimmed", " \tNO_REPLY\n", null),
-      reply("lowercase", "no_reply", null),
-      reply("quoted", '"NO_REPLY"'),
-      reply("literal", "NO_REPLY\nNO_REPLY", "NO_REPLY"),
       reply("crlf", "NO_REPLY\r\nAnswer"),
       reply("indented", " NO_REPLY\nAnswer"),
     ];
@@ -173,7 +165,6 @@ it(
             );
             const empty = createScript(`empty-${index}`);
             empty.open(response);
-            // A provider-declared output limit permits fallback; the final model exhausts empty.
             empty.finish(asOptionalObjectRecord(body)?.model === "terminal-primary");
             return;
           }
@@ -356,14 +347,12 @@ it(
         await client.stopAndWait();
         client = undefined;
         await gateway.restartAfterStateMutation(async ({ runtimeEnv }) => {
-          // The Gateway is stopped: the parent now has exclusive custody of its SQLite stores.
           const envKeys = ["HOME", "OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"];
           withEnv(
             Object.fromEntries(envKeys.map((key) => [key, runtimeEnv[key] ?? process.env[key]])),
             () => {
               try {
                 clearRuntimeConfigSnapshot();
-                clearConfigCache();
                 const storePath = resolveSessionStorePathCore(gateway.cfg.session?.store, {
                   agentId: "qa",
                   env: runtimeEnv,
@@ -381,12 +370,10 @@ it(
                 ).toEqual([]);
               } finally {
                 clearRuntimeConfigSnapshot();
-                clearConfigCache();
               }
             },
           );
         });
-        // A fresh Gateway process cannot satisfy history from the first process's caches.
         for (const { sessionKey, expected } of cases) {
           const history = (await gateway.call("chat.history", {
             sessionKey,

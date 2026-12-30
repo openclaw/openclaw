@@ -6,6 +6,22 @@ import Testing
 @Suite("Chat message metadata")
 struct ChatMessageMetadataTests {
     @Test
+    func `only copied messages keep the context marker through cache encoding`() throws {
+        let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data("""
+        {"sessionKey":"agent:main:review","messages":[
+          {"role":"user","content":"Same","__openclaw":{"transcriptPosition":{"rawSeq":1,"inherited":true}}},
+          {"role":"user","content":"Same","__openclaw":{"transcriptPosition":{"rawSeq":2}}}
+        ]}
+        """.utf8))
+        let rows = try #require(history.messages)
+        let messages = try rows.map { try GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
+        #expect(messages.map(\.isInheritedContext) == [true, false])
+        let encoded = try JSONEncoder().encode(messages)
+        let restored = try JSONDecoder().decode([OpenClawChatMessage].self, from: encoded)
+        #expect(restored.map(\.isInheritedContext) == [true, false])
+    }
+
+    @Test
     func `history and final events retain the originating model through cache encoding`() throws {
         let raw = """
         {"role":"assistant","content":"Reply","timestamp":1780000000000,"model":"provider/model-a"}
@@ -33,11 +49,15 @@ struct ChatMessageMetadataTests {
         #expect(self.footers([message])[message.id]?.model == nil)
     }
 
-    @Test
-    func `one footer uses first time and last recorded model without splitting on model changes`() throws {
+    @Test(arguments: [
+        ("gateway-injected", ""),
+        ("delivery-mirror", #""provider":"openclaw""#),
+        ("command", #""provider":"openclaw""#),
+    ])
+    func `one footer uses first time and the last model that answered`(notice: String, fields: String) throws {
         let first = try self.message(timestamp: 1000, model: "\"provider/model-a\"")
         let second = try self.message(timestamp: 2000, model: "\"provider/model-b\"")
-        let last = try self.message(timestamp: 3000, model: "\"gateway-injected\"")
+        let last = try self.message(timestamp: 3000, model: "\"\(notice)\"", fields: fields)
         let metadata = self.footers([first, second, last])
         #expect(metadata.count == 1)
         #expect(metadata[last.id] == ChatMessageMetadata(timestamp: 1000, model: "provider/model-b"))
@@ -96,6 +116,16 @@ struct ChatMessageMetadataTests {
         let answer = try self.message()
         let metadata = self.footers([first, tool, commentary, marker, answer])
         #expect(Set(metadata.keys) == [first.id, answer.id])
+    }
+
+    @Test
+    func `a step that stopped for tools has no footer and the reply it leads to does`() throws {
+        for reason in ["toolUse", "tool_use", "tool_calls"] {
+            let step = try self.message(fields: #""stopReason":"\#(reason)""#)
+            let tool = try self.message(role: "toolResult")
+            let answer = try self.message(fields: #""stopReason":"stop""#)
+            #expect(Set(self.footers([step, tool, answer]).keys) == [answer.id])
+        }
     }
 
     @Test
@@ -188,6 +218,18 @@ struct ChatMessageMetadataTests {
         #expect(repeated == display)
         #expect(ChatMessageTimestampPresentation.make(timestamp: nil) == nil)
         #expect(ChatMessageTimestampPresentation.make(timestamp: .infinity) == nil)
+    }
+
+    @Test
+    func `a completed reply footer carries the working time of its own run`() throws {
+        let reply = try self.message(fields: #""__openclaw":{"runId":"run-1"}"#)
+        let metadata = ChatTranscriptRow.footerMetadata(
+            in: ChatTranscriptRow.build(from: [reply]),
+            activeRunIDs: [],
+            runWorking: false,
+            runDurations: ["run-1": 91000, "run-2": 5000],
+            isMessageVisible: { _ in true })
+        #expect(metadata[reply.id]?.durationMilliseconds == 91000)
     }
 
     private func footers(

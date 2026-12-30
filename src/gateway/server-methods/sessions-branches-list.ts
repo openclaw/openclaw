@@ -4,14 +4,13 @@ import {
   type SessionsBranchesListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { listSessionBranches } from "../../config/sessions/session-accessor.js";
-import {
-  getSessionActorStorageBinding,
-  withSessionActorStorage,
-} from "../../config/sessions/session-actor-storage-binding.js";
+import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
+import { getSessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import {
   captureSessionUpstreamLinkReadSource,
   prepareSessionUpstreamLink,
 } from "../../sessions/session-upstream-links-runtime.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-request-agent.js";
 import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
@@ -23,12 +22,11 @@ export async function listSessionBranchesForGateway(
   const { params, respond, context } = options;
   const sessionKey = params.sessionKey.trim();
   const cfg = context.getRuntimeConfig();
-  const requestedAgent = resolveRequestedGlobalAgentId(cfg, sessionKey, params.agentId);
+  const requestedAgent = resolveRequestedGlobalAgentId(cfg, sessionKey, params.agentId, "read");
   if (!requestedAgent.ok) {
     respond(false, undefined, requestedAgent.error);
     return;
   }
-  // Branches depend on transcript/lifecycle state, not a label or activity update during I/O.
   const read = await retainSessionScopedRead(options, sessionKey, requestedAgent.agentId, {
     allowMetadataChanges: true,
   });
@@ -53,8 +51,6 @@ export async function listSessionBranchesForGateway(
         assertCurrent();
         read?.assertCurrent();
         if (!current.entry?.sessionId || upstreamLink) {
-          // Fresh and upstream-owned sessions have no local branches. Only the
-          // mutating siblings treat those states as errors.
           respond(true, { branches: [] }, undefined);
           return;
         }
@@ -73,6 +69,7 @@ export async function listSessionBranchesForGateway(
               sessionKey: current.canonicalKey,
               sessionStoreKey: current.canonicalKey,
               storePath: current.storePath,
+              signal: getAsyncWorkSignal(),
             });
         assertCurrent();
         read?.assertCurrent();
@@ -84,7 +81,7 @@ export async function listSessionBranchesForGateway(
               result.status === "failed" ? ErrorCodes.UNAVAILABLE : ErrorCodes.INVALID_REQUEST,
               {
                 "missing-session": "session not found",
-                "unsupported-storage": "session transcript storage does not support branch listing",
+                "unsupported-storage": "chat history storage does not support branch listing",
                 failed: "failed to list session branches",
               }[result.status],
             ),

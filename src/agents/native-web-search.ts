@@ -10,13 +10,15 @@ import {
 export type NativeWebSearchRoute =
   | { kind: "native"; provider: string; transport: string }
   | { kind: "managed" }
+  | { kind: "unavailable"; reason: "model_tools_disabled" }
   | { kind: "disabled"; reason: "globally_disabled" | "tool_policy_denied" };
 
-/** Resolves embedded hosted search before tools enter discovery or Code Mode. */
 export function resolveNativeWebSearchRoute(
   params: WebSearchToolPolicyParams & {
     modelApi?: string;
+    modelSupportsTools?: boolean;
     modelBaseUrl?: string;
+    modelParams?: Record<string, unknown>;
     agentDir?: string;
     authStore?: AuthProfileStore;
     pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "manifestRegistry">;
@@ -27,6 +29,9 @@ export function resolveNativeWebSearchRoute(
   }
   if (!resolveWebSearchToolPolicy(params).allowed) {
     return { kind: "disabled", reason: "tool_policy_denied" };
+  }
+  if (params.modelSupportsTools === false) {
+    return { kind: "unavailable", reason: "model_tools_disabled" };
   }
   const provider = params.modelProvider;
   if (
@@ -41,6 +46,7 @@ export function resolveNativeWebSearchRoute(
       modelId: params.modelId,
       api: params.modelApi,
       baseUrl: params.modelBaseUrl ?? params.config?.models?.providers?.[provider]?.baseUrl,
+      modelParams: params.modelParams,
     })
   ) {
     return { kind: "native", provider, transport: params.modelApi };

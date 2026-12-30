@@ -4,57 +4,19 @@ import {
   buildAssistantFailoverSignal,
   classifyAssistantFailoverReason,
 } from "./embedded-agent-helpers/assistant-message-failures.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import type { UsageLike } from "./usage.js";
 
 export type IsolatedCompletionResult = {
+  truncated?: true;
   text: string;
   provider: string;
   model: string;
   owner: { kind: "cli" | "harness"; id: string };
-  /** CLI runtimes may not report token usage; absence must not be projected as zero. */
   usage?: UsageLike;
-  /** Terminal cumulative CLI turn usage; diagnostics prefer it over `usage`. */
   diagnosticUsage?: UsageLike;
 };
-
-type IsolatedCompletionErrorCode =
-  | "unsupported"
-  | "runtime-unavailable"
-  | "input-rejected"
-  | "output-rejected";
-
-export class IsolatedCompletionError extends Error {
-  readonly code: IsolatedCompletionErrorCode;
-
-  constructor(code: IsolatedCompletionErrorCode, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "IsolatedCompletionError";
-    this.code = code;
-  }
-}
-
-export function hasCliSideEffectEvidence(result: {
-  didSendViaMessagingTool?: boolean;
-  didDeliverSourceReplyViaMessageTool?: boolean;
-  messagingToolSentTexts?: unknown[];
-  messagingToolSentMediaUrls?: unknown[];
-  messagingToolSentTargets?: unknown[];
-  messagingToolSourceReplyPayloads?: unknown[];
-  acceptedSessionSpawns?: unknown[];
-  successfulCronAdds?: number;
-}): boolean {
-  return Boolean(
-    result.didSendViaMessagingTool ||
-    result.didDeliverSourceReplyViaMessageTool ||
-    result.messagingToolSentTexts?.length ||
-    result.messagingToolSentMediaUrls?.length ||
-    result.messagingToolSentTargets?.length ||
-    result.messagingToolSourceReplyPayloads?.length ||
-    result.acceptedSessionSpawns?.length ||
-    result.successfulCronAdds,
-  );
-}
 
 export function requireIsolatedAssistantText(assistant: AssistantMessage): string {
   if (assistant.stopReason !== "stop" && assistant.stopReason !== "length") {
@@ -64,7 +26,10 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
         `Isolated completion failed with stop reason ${assistant.stopReason}.`,
       (assistant.stopReason === "error" && !isTerminalAssistantError(assistant)) ||
         assistant.stopReason === "aborted"
-        ? { cause: buildAssistantFailoverSignal(assistant) }
+        ? {
+            cause: buildAssistantFailoverSignal(assistant),
+            retryableRateLimit: resolveRetryableQuotaReason(assistant) === "rate_limit",
+          }
         : undefined,
     );
     if (isTerminalAssistantError(assistant)) {
@@ -89,11 +54,16 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
   return textParts.join("").trim();
 }
 
-/** Account quota failures can rotate; terminal or tool-bearing output cannot be replayed. */
-export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): boolean {
+function resolveRetryableQuotaReason(
+  assistant: AssistantMessage,
+): "rate_limit" | "billing" | undefined {
   const reason = classifyAssistantFailoverReason(assistant);
-  return (
-    (reason === "rate_limit" || reason === "billing") &&
+  return (reason === "rate_limit" || reason === "billing") &&
     assistant.content.every((block) => block.type === "text" || block.type === "thinking")
-  );
+    ? reason
+    : undefined;
+}
+
+export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): boolean {
+  return resolveRetryableQuotaReason(assistant) !== undefined;
 }

@@ -2,10 +2,6 @@ import { isRouteId, type RouteId } from "../app-routes.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import { isNativeWebChromeHost } from "./native-web-chrome.ts";
 
-// localStorage is per-origin: a remote tunnel recreated on a new ephemeral
-// port cannot read routes stored by the old origin and falls back to the
-// default route. Accepted — local gateways (the common case) have stable
-// origins, and the degraded path matches pre-route-memory behavior.
 const NATIVE_LAST_ROUTE_KEY = "openclaw.native.lastRoute";
 
 type StoredNativeRoute = {
@@ -37,20 +33,9 @@ function readStoredRoute(storage?: Storage): StoredNativeRoute | null {
   } catch {
     try {
       store.removeItem(NATIVE_LAST_ROUTE_KEY);
-    } catch {
-      // Storage may be unavailable for this origin; route memory stays optional.
-    }
+    } catch {}
   }
   return null;
-}
-
-// One-shot action params (palette slash-command drafts) must not replay on a
-// later launch; the pathname now owns session identity.
-function restorableSearch(search: string): string {
-  const params = new URLSearchParams(search);
-  params.delete("draft");
-  const filtered = params.toString();
-  return filtered ? `?${filtered}` : "";
 }
 
 export function persistRoute(
@@ -65,13 +50,14 @@ export function persistRoute(
     return;
   }
   try {
+    const params = new URLSearchParams(search);
+    params.delete("draft");
+    const filtered = params.toString();
     store.setItem(
       NATIVE_LAST_ROUTE_KEY,
-      JSON.stringify({ routeId, pathname, search: restorableSearch(search) }),
+      JSON.stringify({ routeId, pathname, search: filtered ? `?${filtered}` : "" }),
     );
-  } catch {
-    // Storage may be unavailable for this origin; navigation must still work.
-  }
+  } catch {}
 }
 
 export function considerRouteRestore(

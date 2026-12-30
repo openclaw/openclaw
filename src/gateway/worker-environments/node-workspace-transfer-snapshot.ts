@@ -14,8 +14,8 @@ const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 
 export type NodeWorkspaceTransferSnapshot = Awaited<ReturnType<typeof captureWorkspaceSnapshot>> & {
   root: string;
-  /** Sparse checkpoint payloads contain only these paths from the complete manifest. */
   blobPaths?: ReadonlySet<string>;
+  gitPackPath?: string;
 };
 
 export async function prepareNodeWorkspaceTransferSnapshot(params: {

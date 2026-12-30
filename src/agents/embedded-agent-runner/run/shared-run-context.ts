@@ -1,11 +1,14 @@
 import type { EmbeddedForegroundPromptContext } from "./params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-export function projectEmbeddedMessageContext(run: Partial<EmbeddedForegroundPromptContext>) {
+export function projectEmbeddedMessageContext(
+  run: Partial<Omit<EmbeddedForegroundPromptContext, "toolsAllow">>,
+) {
   return {
     requesterOrigin: run.requesterOrigin,
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
+    sessionPromptDelivery: run.sessionPromptDelivery,
     senderId: run.senderId,
     senderName: run.senderName,
     senderUsername: run.senderUsername,

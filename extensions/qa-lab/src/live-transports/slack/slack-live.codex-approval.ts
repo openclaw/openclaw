@@ -1,4 +1,3 @@
-// QA Lab Slack Codex approval helpers and transcript validation.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +7,7 @@ import { extractGatewayMessageText } from "../../gateway-log-sentinel.js";
 import { formatApprovalResultValue } from "../shared/live-approval-result.js";
 import {
   SLACK_QA_APPROVAL_DECISION_TIMEOUT_MS,
+  SLACK_QA_REACTION_VERIFY_TIMEOUT_MS,
   type SlackQaCodexApprovalMethod,
   type SlackQaCodexApprovalScenarioRun,
   type SlackQaApprovalContext,
@@ -28,7 +28,8 @@ function buildCodexApprovalInstruction(params: {
     return [
       "Slack QA Codex command approval scenario.",
       `Marker: ${params.token}`,
-      "Use the shell tool exactly once and request approval before running it.",
+      "Invoke the shell tool exactly once with a native approval request for this command.",
+      "Do not ask for approval in chat; the harness will resolve the native tool approval.",
       `Run exactly: printf '${params.token}\\n'`,
       `After the command succeeds, reply exactly ${params.token} and nothing else.`,
     ].join("\n");
@@ -72,20 +73,17 @@ function readAgentWaitStatus(result: unknown) {
 export async function waitForSlackReaction(params: {
   channelId: string;
   client: WebClient;
-  expectedReactionName: string;
   messageId: string;
   sutUserId: string;
-  timeoutMs: number;
 }) {
   const { listSlackReactions } = loadSlackQaRuntime();
-  const deadline = Date.now() + params.timeoutMs;
+  const deadline = Date.now() + SLACK_QA_REACTION_VERIFY_TIMEOUT_MS;
   while (true) {
     const reactions = await listSlackReactions(params.channelId, params.messageId, {
       client: params.client,
     });
     const reaction = reactions?.find(
-      (entry) =>
-        entry.name === params.expectedReactionName && entry.users?.includes(params.sutUserId),
+      (entry) => entry.name === "white_check_mark" && entry.users?.includes(params.sutUserId),
     );
     if (reaction) {
       return reaction;
@@ -96,7 +94,7 @@ export async function waitForSlackReaction(params: {
     await sleep(1_000);
   }
   throw new Error(
-    `Slack message ${params.messageId} did not receive ${params.expectedReactionName} from ${params.sutUserId}`,
+    `Slack message ${params.messageId} did not receive white_check_mark from ${params.sutUserId}`,
   );
 }
 
@@ -295,17 +293,13 @@ export async function quiesceCodexApprovalAgentRun(params: {
       { runId: params.runId, sessionKey: params.sessionKey },
       { timeoutMs: 10_000 },
     );
-  } catch {
-    // The bounded terminal wait and gateway process-group teardown do not depend on this ack.
-  }
+  } catch {}
   try {
     await params.context.gateway.call(
       "agent.wait",
       { runId: params.runId, timeoutMs: 10_000 },
       { timeoutMs: 15_000 },
     );
-  } catch {
-    // QA-owned Codex app-server processes inherit the gateway cleanup process group.
-  }
+  } catch {}
   await params.stopGateway(params.preserveDebugArtifacts);
 }

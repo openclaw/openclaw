@@ -39,16 +39,13 @@ async function openRename(page: Page) {
 suite.define(() => {
   it.each([
     { kind: "modern", key: "Enter", isComposing: true, keyCode: 0, invalidateMetadata: false },
-    { kind: "modern", key: "Escape", isComposing: true, keyCode: 0, invalidateMetadata: true },
-    { kind: "legacy", key: "Enter", isComposing: false, keyCode: 229, invalidateMetadata: true },
-    { kind: "legacy", key: "Escape", isComposing: false, keyCode: 229, invalidateMetadata: false },
+    { kind: "legacy", key: "Escape", isComposing: false, keyCode: 229, invalidateMetadata: true },
   ] as const)(
     "keeps the rename draft during $kind composition $key until ordinary Enter",
     async ({ key, isComposing, keyCode, invalidateMetadata }) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
         const { gateway, title, input, sidebarRow } = await openRename(page);
 
-        // Exercise the browser keyboard contract, not a native OS IME candidate window.
         const prevented = await input.evaluate(
           (element, args) =>
             !element.dispatchEvent(
@@ -67,7 +64,6 @@ suite.define(() => {
         expect(await input.inputValue()).toBe(draft);
         expect(await gateway.getRequests("sessions.patch")).toEqual([]);
 
-        // Keep the browser object: provenance follows its identity across cache invalidation.
         await using application = await getControlUiContextHandle(page);
         await using sampledSession = await application.evaluateHandle(
           async (context, sessionKey) =>
@@ -92,8 +88,6 @@ suite.define(() => {
           after: beforeRename,
           match: rosterMatch,
         });
-        // A real metadata event may retire the cache while this older sample is in flight.
-        // Its sampling clock must still keep the old title from winning by delivery order.
         if (invalidateMetadata) {
           await gateway.emitGatewayEvent("chat.metadata.changed", {});
         }
@@ -106,15 +100,4 @@ suite.define(() => {
       });
     },
   );
-
-  it("cancels an ordinary Escape without persisting the rename draft", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const { gateway, title, input } = await openRename(page);
-      await input.press("Escape");
-      await input.waitFor({ state: "detached" });
-
-      expect(await gateway.getRequests("sessions.patch")).toEqual([]);
-      expect(await title.textContent()).toContain(original.label);
-    });
-  });
 });

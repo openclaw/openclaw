@@ -7,7 +7,6 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../infra/kysely-sync.js";
-// Approval creation and bounded query transactions, executed in workers.
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
@@ -15,7 +14,10 @@ import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-co
 import { ensureStatePostgresFragment } from "../state/openclaw-state-db-engine.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
-import { matchesOperatorApprovalReviewerBinding } from "./operator-approval-reviewer-binding.js";
+import {
+  matchesOperatorApprovalSelection,
+  type OperatorApprovalExecSelection,
+} from "./operator-approval-reviewer-binding.js";
 import { operatorApprovalPublication } from "./operator-approval-store.publication.js";
 import {
   OPERATOR_APPROVAL_TERMINAL_RETENTION_MS,
@@ -132,6 +134,7 @@ export function insertOperatorApprovalInDatabase(params: {
           kind: input.kind,
           status: "pending",
           presentation_json: presentationJson,
+          requested_by_profile_id: normalizeNullableString(input.requester?.profileId),
           requested_by_device_id: normalizeNullableString(input.requester?.deviceId),
           requested_by_client_id: normalizeNullableString(input.requester?.clientId),
           requested_by_device_token_auth: input.requester?.deviceTokenAuth === true ? 1 : 0,
@@ -254,9 +257,37 @@ type PendingApprovalInput = {
   sourceSessionKey?: string;
   audienceSessionKey?: string;
   reviewerDeviceId?: string;
+  execApprovalSelection?: OperatorApprovalExecSelection;
   limit?: number;
   nowMs?: number;
 };
+
+export function readOperatorApprovalPendingSnapshotInDatabase(
+  params: { cursor?: string },
+  db: EngineConnection,
+) {
+  let query = getNodeSqliteKysely<OperatorApprovalDatabase>(db)
+    .selectFrom("operator_approvals")
+    .selectAll()
+    .where("status", "=", "pending")
+    .orderBy("approval_id", "asc")
+    .limit(256);
+  if (params.cursor !== undefined) {
+    query = query.where("approval_id", ">", params.cursor);
+  }
+  const { rows } = executeSqliteQuerySync(db, query);
+  const records: OperatorApprovalRecord[] = [];
+  const corrupt: { id: string; createdAtMs: number }[] = [];
+  for (const row of rows) {
+    const record = decodeOperatorApprovalRow(row);
+    if (record) {
+      records.push(record);
+    } else {
+      corrupt.push({ id: row.approval_id, createdAtMs: row.created_at_ms });
+    }
+  }
+  return { records, corrupt, cursor: rows.length === 256 ? rows.at(-1)!.approval_id : undefined };
+}
 
 export function readPendingOperatorApprovalsInDatabase(
   params: PendingApprovalInput,
@@ -273,7 +304,9 @@ export function readPendingOperatorApprovalsInDatabase(
       ? undefined
       : requireString(params.audienceSessionKey, "operator approval audience session key");
   const requiresPostFilter =
-    audienceSessionKey !== undefined || params.reviewerDeviceId !== undefined;
+    audienceSessionKey !== undefined ||
+    params.reviewerDeviceId !== undefined ||
+    params.execApprovalSelection !== undefined;
   const records: OperatorApprovalRecord[] = [];
   let query = stateDb
     .selectFrom("operator_approvals")
@@ -292,7 +325,6 @@ export function readPendingOperatorApprovalsInDatabase(
     query = query.limit(resultLimit);
   }
   const corrupt: { id: string; createdAtMs: number }[] = [];
-  // Filter one ordered scan before limiting; unrelated approvals must not starve replay.
   for (const row of iterateSqliteQuerySync(db, query)) {
     const record = decodeOperatorApprovalRow(row);
     if (!record) {
@@ -301,9 +333,11 @@ export function readPendingOperatorApprovalsInDatabase(
     }
     const matchesAudience =
       !audienceSessionKey || record.audienceSessionKeys.includes(audienceSessionKey);
-    const matchesReviewer =
-      params.reviewerDeviceId === undefined ||
-      matchesOperatorApprovalReviewerBinding(record, params.reviewerDeviceId);
+    const matchesReviewer = matchesOperatorApprovalSelection(
+      record,
+      params.reviewerDeviceId,
+      params.execApprovalSelection,
+    );
     if (matchesAudience && matchesReviewer) {
       records.push(record);
       if (records.length === resultLimit) {
@@ -349,7 +383,6 @@ export function listPendingOperatorApprovalsInDatabase(
       { ...params, nowMs },
       database.db,
     );
-    // Close the iterator before repairing its source table in the same transaction.
     for (const row of corrupt) {
       denyCorruptPendingRow({ database, nowMs, ...row });
     }
@@ -361,7 +394,6 @@ export function listTerminalOperatorApprovalsInDatabase(
   params: ListTerminalOperatorApprovalsInput,
   db: EngineConnection,
 ): ListTerminalOperatorApprovalsResult {
-  // Metadata selection and payload hydration must observe the same durable snapshot.
   return runSqliteReadSnapshotSync(db, () => readTerminalOperatorApprovals(params, db));
 }
 
@@ -373,8 +405,6 @@ function readTerminalOperatorApprovals(
     ? (params.limit ?? OPERATOR_APPROVAL_HISTORY_DEFAULT_LIMIT)
     : OPERATOR_APPROVAL_HISTORY_DEFAULT_LIMIT;
   const resultLimit = Math.max(1, Math.min(requestedLimit, OPERATOR_APPROVAL_HISTORY_MAX_LIMIT));
-  // Enforce the same 30-day retention the UI promises, independent of whether a
-  // prune has run recently, so history can never surface rows past the window.
   const retentionCutoffMs = (params.nowMs ?? Date.now()) - OPERATOR_APPROVAL_TERMINAL_RETENTION_MS;
   let cursor =
     params.cursor === undefined ? undefined : decodeOperatorApprovalHistoryCursor(params.cursor);
@@ -389,9 +419,6 @@ function readTerminalOperatorApprovals(
       }
     : undefined;
 
-  // Corrupt rows are skipped through the same decode-and-validate path used by
-  // point lookups. Continue the keyset scan so one bad row cannot hide later
-  // valid history.
   while (records.length < pageSize) {
     const batchLimit = pageSize - records.length;
     let query = stateDb
@@ -418,8 +445,6 @@ function readTerminalOperatorApprovals(
     }
     if (cursor) {
       const pageCursor = cursor;
-      // The explicit upper bound keeps the resolved-time index range bounded;
-      // the tie-aware predicate alone can rescan the preceding range each page.
       query = query
         .where("resolved_at_ms", "<=", pageCursor.resolvedAtMs)
         .where((eb) =>

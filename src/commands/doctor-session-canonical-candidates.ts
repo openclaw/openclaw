@@ -24,8 +24,8 @@ import {
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
+import { matrixDmThreadEventId } from "../sessions/session-key-utils.js";
 import { createOpenClawAgentDatabasePathMatcher } from "../state/openclaw-agent-db.paths.js";
-import { applyCanonicalOwnerEvidence } from "./doctor-session-canonical-owner-evidence.js";
 
 export type CanonicalSessionCandidate = {
   agentId: string;
@@ -53,6 +53,7 @@ export type CanonicalSessionCandidateFact = Omit<
 };
 
 type CanonicalSessionRepairGroup = {
+  groupKey: string;
   candidates: CanonicalSessionCandidateFact[];
   removedRows: number;
 };
@@ -75,7 +76,6 @@ function collectCanonicalSessionCandidateFacts(
       cfg: params.cfg,
       agentId,
       sessionKey,
-      // Only Doctor moves a removed default-agent head into its recorded store owner.
       preserveQualifiedAddress: !repairLegacyMainHead,
     });
   };
@@ -98,7 +98,52 @@ function collectCanonicalSessionCandidateFacts(
       };
     }),
   );
-  const canonicalKeysByStoredKey = applyCanonicalOwnerEvidence(inventory);
+  type CanonicalOwnerEvidenceItem = (typeof inventory)[number];
+  const bySessionKey = new Map(
+    inventory.map((item) => [`${item.target.sqlitePath}\0${item.sessionKey}`, item] as const),
+  );
+  const resolved = new Map<CanonicalOwnerEvidenceItem, string>();
+  const resolveCanonicalKey = (item: CanonicalOwnerEvidenceItem): string => {
+    const seen = new Set<CanonicalOwnerEvidenceItem>();
+    let current = item;
+    let canonicalKey: string;
+    for (;;) {
+      const cached = resolved.get(current);
+      if (cached !== undefined) {
+        canonicalKey = cached;
+        break;
+      }
+      if (seen.has(current)) {
+        return current.canonicalKey;
+      }
+      seen.add(current);
+      const owner = current.canonicalOwnerSessionKey
+        ? bySessionKey.get(`${current.target.sqlitePath}\0${current.canonicalOwnerSessionKey}`)
+        : undefined;
+      if (!owner) {
+        canonicalKey = current.canonicalKey;
+        break;
+      }
+      current = owner;
+    }
+    for (const visited of seen) {
+      resolved.set(visited, canonicalKey);
+    }
+    return canonicalKey;
+  };
+  const canonicalKeysByStoredKey = new Map<string, Set<string>>();
+  for (const item of inventory) {
+    item.canonicalKey = resolveCanonicalKey(item);
+    const ownerAgentId = parseAgentSessionKey(item.storedKey)?.agentId ?? item.target.agentId;
+    for (const key of [item.sessionKey, item.storedKey]) {
+      for (const sqlitePath of [item.target.sqlitePath, "*"]) {
+        const mappingKey = `${sqlitePath}\0${ownerAgentId}\0${key}`;
+        const mapped = canonicalKeysByStoredKey.get(mappingKey) ?? new Set<string>();
+        mapped.add(item.canonicalKey);
+        canonicalKeysByStoredKey.set(mappingKey, mapped);
+      }
+    }
+  }
   return inventory.map(
     ({ canonicalKey, canonicalOwnerSessionKey, inventoryFact, sessionKey, target }) => {
       const canonicalAgentId =
@@ -169,10 +214,12 @@ export function resolveCanonicalSessionDestination(params: {
   };
 }
 
-export function collectCanonicalSessionRepairGroups(
+export type CanonicalPlacementKey = { agentId: string; foldedKey: string; canonicalKey: string };
+
+export function collectCanonicalSessionRepairPlan(
   params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
   stores: readonly ExistingAgentDatabaseTarget[],
-): CanonicalSessionRepairGroup[] {
+) {
   const candidates = collectCanonicalSessionCandidateFacts(params, stores);
   const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
   const byCanonicalKey = groupRecords(candidates, (candidate) => {
@@ -182,7 +229,8 @@ export function collectCanonicalSessionRepairGroups(
         : "";
     return `${candidate.canonicalKey}\0${sentinelOwner}`;
   });
-  return [...byCanonicalKey.values()].flatMap((group) => {
+  const placementKeys = new Map<string, CanonicalPlacementKey | null>();
+  const groups: CanonicalSessionRepairGroup[] = [...byCanonicalKey].flatMap(([groupKey, group]) => {
     const first = group[0]!;
     const destination = resolveCanonicalSessionDestination({
       canonicalKey: first.canonicalKey,
@@ -190,6 +238,23 @@ export function collectCanonicalSessionRepairGroups(
       env: params.env,
       sourceAgentId: first.agentId,
     });
+    const { agentId, canonicalKey, sessionKey, inventoryFact } = first;
+    const id = inventoryFact.ownedSessionId;
+    if (
+      group.length === 1 &&
+      id &&
+      agentId === destination.agentId &&
+      matrixDmThreadEventId(canonicalKey)
+    ) {
+      const foldedKey = canonicalKey.toLowerCase();
+      if (
+        canonicalKey !== foldedKey &&
+        (sessionKey === canonicalKey || sessionKey === foldedKey) &&
+        resolveDeliveryProvenCanonicalSessionKey(foldedKey, inventoryFact) === canonicalKey
+      ) {
+        placementKeys.set(id, placementKeys.has(id) ? null : { agentId, canonicalKey, foldedKey });
+      }
+    }
     const repairRequired =
       group.length > 1 ||
       group.some(
@@ -207,6 +272,9 @@ export function collectCanonicalSessionRepairGroups(
         isSameDatabasePath(candidate.sqlitePath, destination.sqlitePath) &&
         candidate.sessionKey === candidate.canonicalKey,
     );
-    return [{ candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) }];
+    return [
+      { groupKey, candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) },
+    ];
   });
+  return { groups, placementKeys };
 }

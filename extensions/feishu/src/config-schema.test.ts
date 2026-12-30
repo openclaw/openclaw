@@ -1,22 +1,14 @@
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { describe, expect, it } from "vitest";
-import { FeishuChannelConfigSchema, FeishuConfigSchema } from "./config-schema.js";
+import { feishuPlugin } from "../channel-plugin-api.js";
+import { FeishuConfigSchema } from "./config-schema.js";
 
-// The NEGATIVE webhook fixtures below spread these bases and add
-// verificationToken separately so the GHSA-G353-MGV3-8PCJ opengrep pattern —
-// which matches `connectionMode: "webhook"` next to `verificationToken` in
-// one object literal (including via constant propagation) — does not flag the
-// fixtures that prove the schema rejects them. Positive fixtures stay literal.
 const topLevelWebhookBase = {
   connectionMode: "webhook",
   appId: "cli_top",
   appSecret: "secret_top", // pragma: allowlist secret
 };
-const accountWebhookBase = {
-  connectionMode: "webhook",
-  appId: "cli_main",
-  appSecret: "secret_main", // pragma: allowlist secret
-};
+const accountWebhookBase = { ...topLevelWebhookBase, appId: "cli_main" };
 
 function expectSchemaIssue(value: unknown, issuePath: string) {
   const result = FeishuConfigSchema.safeParse(value);
@@ -26,7 +18,7 @@ function expectSchemaIssue(value: unknown, issuePath: string) {
   }
 }
 
-describe("FeishuConfigSchema webhook validation", () => {
+describe("FeishuConfigSchema", () => {
   it("normalizes legacy groupPolicy allowall to open", () => {
     expect(FeishuConfigSchema.parse({ groupPolicy: "allowall" }).groupPolicy).toBe("open");
   });
@@ -54,15 +46,12 @@ describe("FeishuConfigSchema webhook validation", () => {
 
     expect(result.success).toBe(true);
   });
-});
-
-describe("FeishuConfigSchema stickerSets", () => {
   const entry = { file_received: ["thumbs up", "赞", "👍"] };
 
   function expectCatalogValidation(value: Record<string, unknown>, accepted: boolean) {
     expect(FeishuConfigSchema.safeParse(value).success, "Zod validation").toBe(accepted);
     const result = validateJsonSchemaValue({
-      schema: FeishuChannelConfigSchema.schema,
+      schema: feishuPlugin.configSchema!.schema,
       cacheKey: "feishu-sticker-catalog-test",
       value,
       applyDefaults: true,
@@ -89,9 +78,6 @@ describe("FeishuConfigSchema stickerSets", () => {
     expect(FeishuConfigSchema.parse({}).stickerSets).toBeUndefined();
     expectCatalogValidation({ accounts: { work: { stickerSets } } }, false);
   });
-});
-
-describe("FeishuConfigSchema defaultAccount", () => {
   it("rejects defaultAccount when it does not match an account key", () => {
     expectSchemaIssue(
       {

@@ -8,6 +8,7 @@ import {
   type MockGatewayControls,
   type MockGatewayRequest,
 } from "../test-helpers/control-ui-e2e.ts";
+import { requireRecord, waitForRequestCount } from "./appearance-prefs.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -29,13 +30,6 @@ function configResponse(prefs: Record<string, unknown>, hash: string) {
     raw: JSON.stringify(config),
     valid: true,
   };
-}
-
-function requireRecord(value: unknown, label: string): Record<string, unknown> {
-  expect(value, label).toBeTruthy();
-  expect(typeof value, label).toBe("object");
-  expect(Array.isArray(value), label).toBe(false);
-  return value as Record<string, unknown>;
 }
 
 function patchPrefs(request: MockGatewayRequest): Record<string, unknown> {
@@ -124,16 +118,6 @@ async function expectLightTheme(page: Page) {
 
 async function expectMirror(page: Page, prefs: Record<string, unknown>) {
   await expect.poll(() => readSettingsMirror(page)).toMatchObject(prefs);
-}
-
-async function waitForRequestCount(
-  gateway: MockGatewayControls,
-  method: string,
-  count: number,
-): Promise<void> {
-  await expect
-    .poll(async () => (await gateway.getRequests(method)).length, { timeout: 10_000 })
-    .toBe(count);
 }
 
 async function proxyReconnect(
@@ -249,8 +233,6 @@ suite.define(() => {
       expect(reads).toEqual([]);
 
       const otherTab = await context.newPage();
-      // An inert same-origin document produces a real cross-tab storage event,
-      // without a second app racing to write server preferences.
       await otherTab.route("**/preference-writer", (request) =>
         request.fulfill({
           contentType: "text/html",
@@ -299,14 +281,14 @@ suite.define(() => {
     expect(response?.status()).toBe(200);
     await gateway.waitForRequest("config.get");
     await gateway.waitForRequest("users.prefs.get");
-    await gateway.waitForRequest("chat.startup");
+    await gateway.waitForRequest("sessions.messages.subscribe");
     await expectLightTheme(page);
 
     await gateway.setOnline(false);
     const identity = page.locator("openclaw-app-sidebar .sidebar-identity-card");
     await expect.poll(() => identity.getAttribute("data-connection-status")).toBe("reconnecting");
-    expect(await identity.getAttribute("aria-label")).toContain("Reconnecting…");
-    expect(await identity.getAttribute("title")).toBe(await identity.getAttribute("aria-label"));
+    expect(await identity.getAttribute("aria-label")).toContain("Reconnecting");
+    expect(await identity.getAttribute("title")).toBe("Reconnecting");
     await page.locator(".agent-chat__input--offline").waitFor();
 
     await expectLightTheme(page);
@@ -328,7 +310,6 @@ suite.define(() => {
       );
     });
 
-    // Reconnect owns one authoritative read even while the pending LWW preference shadows it.
     await waitForRequestCount(gateway, "config.get", configGetsBeforeEdit + 1);
     const patch = await gateway.waitForRequest("config.patch");
     expect(patchPrefs(patch)).toEqual(themePatch);
@@ -389,7 +370,6 @@ suite.define(() => {
       await gatewayB.setOperatorScopes(["operator.read"]);
     });
 
-    // Interacted tabs need foreground animation frames for click actionability.
     await pageA.bringToFront();
     await proxyReconnect(pageA, gatewayA, async () => {
       await themeCard(pageA, "knot").click();

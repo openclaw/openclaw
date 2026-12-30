@@ -3,6 +3,7 @@ import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { dispatchReplyWithBufferedBlockDispatcher as dispatchThroughSharedOwner } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -284,11 +285,12 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
     },
   );
 
-  it.each(["recording", "replacement", "second"] as const)(
+  it.each(["recording", "replacement", "edit", "second"] as const)(
     "preserves the accepted answer across a %s failure",
     async (failure) => {
       const { bot, messages, sendMessage, editMessageText } = await observeTransport();
       const status = createReactions();
+      const previewFailure = failure === "replacement" || failure === "edit";
       const first = "First accepted answer";
       const preview = "Answer in progress while checking the completed result";
       const final = "Complete answer already accepted by Telegram";
@@ -297,9 +299,23 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
       });
       resolveReply(
         async (_ctx, options) => {
-          if (failure === "replacement") {
-            sendMessage.mockRejectedValueOnce(new Error("replacement preview rejected"));
+          if (previewFailure) {
+            const [previewId] = messages.keys();
+            if (failure === "replacement") {
+              sendMessage.mockRejectedValueOnce(new Error("replacement preview rejected"));
+            } else {
+              editMessageText.mockRejectedValueOnce(new Error("preview edit rejected"));
+            }
             await toolStart(options, "read", "read-1");
+            await createDraftStream.mock.results[0]?.value?.flush();
+            expect([...messages.entries()]).toEqual([[previewId, preview]]);
+            if (failure === "edit") {
+              expect(editMessageText.mock.calls.map(([, id, text]) => [id, text])).toEqual([
+                [previewId, expect.stringContaining("Read")],
+              ]);
+            } else {
+              expect(sendMessage.mock.calls[1]?.[1]).toContain("Read");
+            }
           }
           return { text: final };
         },
@@ -321,12 +337,13 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
       );
       const result = await dispatchTurn(bot, {
         status,
-        cfg:
-          failure === "replacement"
-            ? undefined
-            : { channels: { telegram: { botToken: "synthetic-test-token" } } },
-        retryDispatchErrors: failure === "replacement" ? undefined : true,
-        suppressFailureFallback: failure === "replacement" ? undefined : true,
+        // Partial progress edits the live answer. Block previews still rotate to a new message.
+        streamMode: failure === "replacement" ? "block" : "partial",
+        cfg: previewFailure
+          ? undefined
+          : { channels: { telegram: { botToken: "synthetic-test-token" } } },
+        retryDispatchErrors: previewFailure ? undefined : true,
+        suppressFailureFallback: previewFailure ? undefined : true,
         moduleMocks:
           failure === "recording"
             ? {
@@ -335,7 +352,7 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
               }
             : undefined,
       });
-      await vi.advanceTimersByTimeAsync(failure === "replacement" ? 10_000 : 5_000);
+      await vi.advanceTimersByTimeAsync(previewFailure ? 10_000 : 5_000);
       if (failure === "second") {
         const visible = [...messages.entries()];
         expect(visible[0]?.[1]).toBe(first);
@@ -352,6 +369,8 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
           expect(recordContext).toHaveBeenCalledWith(
             expect.objectContaining({ text: final, messageId: [...messages.keys()][0] }),
           );
+        } else if (failure === "edit") {
+          expect(sendMessage.mock.calls.map(([, text]) => text)).toEqual([preview, final]);
         } else {
           expect(sendMessage.mock.calls.map(([, text]) => text)).toEqual([
             preview,
@@ -406,6 +425,85 @@ const buttons = [[{ text: "Continue", callback_data: "ask:continue" }]];
 const settled = "The question has settled.";
 
 describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
+  it("delivers a question once while an in-flight progress draft is retired", async () => {
+    vi.useFakeTimers();
+    const editStarted = createDeferred<void>();
+    const releaseEdit = createDeferred<void>();
+    let questionDelivery: unknown;
+    const register = vi
+      .spyOn(questionGatewayRuntime, "registerChannelDelivery")
+      .mockImplementation(() => {});
+    try {
+      const { bot, messages, sendMessage, editMessageText, deleteMessage } =
+        await observeTransport();
+      dispatchReplyMock.mockImplementationOnce(async ({ dispatcherOptions, replyOptions }) => {
+        await replyOptions?.onPlanUpdate?.({
+          phase: "update",
+          steps: [{ step: "Check the workspace before asking the user", status: "in_progress" }],
+        });
+        const draftResult = createDraftStream.mock.results[0];
+        if (draftResult?.type !== "return") {
+          throw new Error("Expected the Telegram draft factory to return a stream");
+        }
+        const draft: TelegramDraftStream = draftResult.value;
+        await draft.flush();
+        expect(sendMessage).toHaveBeenCalledOnce();
+
+        const edit = editMessageText.getMockImplementation()!;
+        editMessageText.mockImplementationOnce(async (...args) => {
+          editStarted.resolve();
+          await releaseEdit.promise;
+          return edit(...args);
+        });
+        await replyOptions?.onPlanUpdate?.({
+          phase: "update",
+          steps: [{ step: "Verify the workspace before asking the user", status: "in_progress" }],
+        });
+        const flushing = draft.flush();
+        await editStarted.promise;
+        const retirement = replyOptions?.onPlanUpdate?.({ phase: "update", steps: [] });
+        const delivery = dispatcherOptions.deliver(
+          { ...question, channelData: { ...question.channelData, telegram: { buttons } } },
+          { kind: "tool" },
+        );
+        releaseEdit.resolve();
+        await Promise.all([flushing, retirement]);
+        questionDelivery = await delivery;
+        return { queuedFinal: true };
+      });
+
+      await dispatchTurn(bot, {
+        streamMode: "progress",
+        cfg: { channels: { telegram: { botToken: "123456:question-fixture" } } },
+      });
+      await vi.runOnlyPendingTimersAsync();
+      expect(questionDelivery).toMatchObject({ visibleReplySent: true });
+      expect(sendMessage.mock.calls.filter(([, text]) => text === question.text)).toHaveLength(1);
+      expect([...messages.values()]).toEqual([question.text]);
+      const [messageId] = messages.keys();
+      expect(editMessageText).toHaveBeenCalledWith(
+        "123",
+        messageId,
+        question.text,
+        expect.objectContaining({ reply_markup: { inline_keyboard: buttons } }),
+      );
+      expect(register).toHaveBeenCalledOnce();
+      expect(register).toHaveBeenCalledWith(
+        expect.objectContaining({
+          questionId: question.channelData.askUser.questionId,
+          deliveryId: `telegram:default:123:${messageId}`,
+        }),
+      );
+      expect(deleteMessage).toHaveBeenCalledWith(123, 1001);
+      expect(deleteMessage).not.toHaveBeenCalledWith(123, messageId);
+    } finally {
+      releaseEdit.resolve();
+      register.mockRestore();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { streamMode: "progress", controls: "buttonless", rejectControls: false },
     { streamMode: "partial", controls: "buttons", rejectControls: true },
@@ -468,6 +566,8 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           visible.set(messageId, payload.text);
           if (payload.reply_markup !== undefined) {
             keyboards.set(messageId, payload.reply_markup);
+          } else {
+            keyboards.delete(messageId);
           }
           return ok(telegramMessage(messageId, payload.text));
         };
@@ -537,7 +637,7 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           });
           await registration?.finalize("Answered: continue");
           expect(visible.get(questionMessageId ?? -1)).toContain("Answered: continue");
-          expect(keyboards.get(questionMessageId ?? -1)).toEqual({ inline_keyboard: [] });
+          expect(keyboards.has(questionMessageId ?? -1)).toBe(false);
           expect([...visible.values()]).toContain(settled);
         }
       } finally {

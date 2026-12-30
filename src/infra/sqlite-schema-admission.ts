@@ -7,24 +7,17 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "./sqlite-database-admission.js";
-import { runSqliteSchemaReadSnapshotSync } from "./sqlite-pinned-read-snapshot.js";
+import {
+  readSqliteSnapshotSchemaVersion,
+  runSqliteSchemaReadSnapshotSync,
+} from "./sqlite-pinned-read-snapshot.js";
+import type { SqliteSchemaFacts } from "./sqlite-schema-scope.js";
 
-export type SqliteSchemaFacts = {
-  readonly admissionId: string;
-  readonly revision: number;
-  readonly userVersion: number;
-  readonly textEncoding: string;
-  readonly schemaVersion: number;
-  readonly tables: ReadonlySet<string>;
-  readonly views: ReadonlySet<string>;
-  readonly tableSql: ReadonlyMap<string, string | null>;
-  readonly indexes: ReadonlySet<string>;
-  readonly indexDefinitions: ReadonlyMap<string, { table: string; sql: string | null }>;
-  readonly triggers: ReadonlyMap<string, { table: string; sql: string | null }>;
-};
+export type { SqliteSchemaFacts } from "./sqlite-schema-scope.js";
 
 export const schemaAdmission: SqliteDatabaseAdmissionKey<SqliteSchemaFacts> = {
   name: "sqlite-schema",
+  writer: "connection",
   lifetime: "process",
   schemaDependent: true,
   read: (value) => {
@@ -35,11 +28,11 @@ export const schemaAdmission: SqliteDatabaseAdmissionKey<SqliteSchemaFacts> = {
 
 const textEncodingAdmission: SqliteDatabaseAdmissionKey<string> = {
   name: "sqlite-text-encoding",
+  writer: "connection",
   lifetime: "process",
   read: (value) => (typeof value === "string" ? value : undefined),
 };
 
-/** Native metadata read shared by admission and pre-admission migrations. */
 export function readSqliteTextEncoding(database: DatabaseSync): string {
   const retained = getSqliteDatabaseAdmission(database, textEncodingAdmission);
   if (retained !== undefined) {
@@ -52,7 +45,6 @@ export function readSqliteTextEncoding(database: DatabaseSync): string {
   return encoding.encoding;
 }
 
-/** Native catalog projection shared by admission and maintenance. */
 export function readSqliteSchemaObjects(database: DatabaseSync) {
   return executeWithCachedStatement(
     database,
@@ -62,64 +54,79 @@ export function readSqliteSchemaObjects(database: DatabaseSync) {
   );
 }
 
-/** Capture the physical catalog for admission or pre-admission schema maintenance. */
+function readAdmissionUserVersion(database: DatabaseSync): number {
+  const row = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
+  return Number(row?.user_version ?? 0);
+}
+
 export function captureSqliteSchemaFacts(
   database: DatabaseSync,
   revision = 0,
   validateUserVersion?: (userVersion: number) => void,
 ): SqliteSchemaFacts {
   const retainedTextEncoding = getSqliteDatabaseAdmission(database, textEncodingAdmission);
-  const captured = runSqliteSchemaReadSnapshotSync(database, (schemaVersion) => {
-    const version = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
-    const userVersion = Number(version?.user_version ?? 0);
-    // Validate the captured header before catalog errors can mask its refusal.
-    validateUserVersion?.(userVersion);
-    const textEncoding = retainedTextEncoding ?? readSqliteTextEncoding(database);
-    const objects = readSqliteSchemaObjects(database);
-    const facts = {
-      admissionId: randomUUID(),
-      revision,
-      userVersion,
-      textEncoding,
-      schemaVersion,
-      tables: new Set<string>(),
-      views: new Set<string>(),
-      tableSql: new Map<string, string | null>(),
-      indexes: new Set<string>(),
-      indexDefinitions: new Map<string, { table: string; sql: string | null }>(),
-      triggers: new Map<string, { table: string; sql: string | null }>(),
-    };
-    for (const row of objects) {
-      if (typeof row.name !== "string") {
-        continue;
-      }
-      const sql = typeof row.sql === "string" ? row.sql : null;
-      switch (row.type) {
-        case "table":
-          facts.tables.add(row.name);
-          facts.tableSql.set(row.name, sql);
-          break;
-        case "view":
-          facts.views.add(row.name);
-          break;
-        case "index":
-          facts.indexes.add(row.name);
-          if (typeof row.tbl_name === "string") {
-            facts.indexDefinitions.set(row.name, { table: row.tbl_name, sql });
-          }
-          break;
-        case "trigger":
-          if (typeof row.tbl_name === "string") {
-            facts.triggers.set(row.name, { table: row.tbl_name, sql });
-          }
-          break;
-        default:
-          break;
-      }
+  let captured: SqliteSchemaFacts;
+  let headerChecked = false;
+  try {
+    captured = captureSnapshot();
+  } catch (error) {
+    if (validateUserVersion && !headerChecked && !database.isTransaction) {
+      validateUserVersion(readAdmissionUserVersion(database));
     }
-    return facts;
-  });
-  // SQLite may still change an empty database's encoding before its first schema object.
+    throw error;
+  }
+  function captureSnapshot(): SqliteSchemaFacts {
+    return runSqliteSchemaReadSnapshotSync(database, (pinnedSchemaVersion) => {
+      const schemaVersion = pinnedSchemaVersion ?? readSqliteSnapshotSchemaVersion(database);
+      const userVersion = readAdmissionUserVersion(database);
+      headerChecked = true;
+      validateUserVersion?.(userVersion);
+      const textEncoding = retainedTextEncoding ?? readSqliteTextEncoding(database);
+      const objects = readSqliteSchemaObjects(database);
+      const facts = {
+        admissionId: randomUUID(),
+        revision,
+        userVersion,
+        textEncoding,
+        schemaVersion,
+        tables: new Set<string>(),
+        views: new Set<string>(),
+        tableSql: new Map<string, string | null>(),
+        indexes: new Set<string>(),
+        indexDefinitions: new Map<string, { table: string; sql: string | null }>(),
+        triggers: new Map<string, { table: string; sql: string | null }>(),
+      };
+      for (const row of objects) {
+        if (typeof row.name !== "string") {
+          continue;
+        }
+        const sql = typeof row.sql === "string" ? row.sql : null;
+        switch (row.type) {
+          case "table":
+            facts.tables.add(row.name);
+            facts.tableSql.set(row.name, sql);
+            break;
+          case "view":
+            facts.views.add(row.name);
+            break;
+          case "index":
+            facts.indexes.add(row.name);
+            if (typeof row.tbl_name === "string") {
+              facts.indexDefinitions.set(row.name, { table: row.tbl_name, sql });
+            }
+            break;
+          case "trigger":
+            if (typeof row.tbl_name === "string") {
+              facts.triggers.set(row.name, { table: row.tbl_name, sql });
+            }
+            break;
+          default:
+            break;
+        }
+      }
+      return facts;
+    });
+  }
   if (retainedTextEncoding === undefined && (captured.tables.size > 0 || captured.views.size > 0)) {
     publishSqliteDatabaseAdmission(database, textEncodingAdmission, captured.textEncoding);
   }

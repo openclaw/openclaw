@@ -1,14 +1,13 @@
-// Zalouser tests share isolated durable-ingress state and raw zca-js envelopes.
 import {
   createChannelIngressQueueForTests,
   observeChannelIngressQueueWrite,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import {
   createOpenClawTestState,
   withOpenClawTestState,
   type OpenClawTestState,
 } from "openclaw/plugin-sdk/test-state";
-import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { afterAll, beforeAll, expect } from "vitest";
 import type { createZalouserIngressMonitor } from "./ingress.js";
 import type { ZaloInboundMessage } from "./types.js";
@@ -49,13 +48,8 @@ export function createRawZalouserMessage(params?: {
 
 export function createRawZalouserMessageFromNormalized(message: ZaloInboundMessage): Message {
   const raw = createRawZalouserMessage({
-    msgId: message.msgId,
-    cliMsgId: message.cliMsgId,
-    senderId: message.senderId,
-    threadId: message.threadId,
-    content: message.content,
+    ...message,
     timestamp: String(message.timestampMs),
-    isGroup: message.isGroup,
   });
   raw.data.testNormalizedMessage = message;
   return raw;
@@ -78,8 +72,6 @@ export async function withZalouserIngressTestQueue<T>(
   );
 }
 
-// Policy fixtures start no external processes; lifecycle/credential tests keep callback-owned state.
-// Each callback must stop its monitor before returning so purge cannot race a producer.
 export function useZalouserMonitorTestQueue() {
   let state: OpenClawTestState | undefined;
   beforeAll(async () => {
@@ -104,33 +96,26 @@ export function useZalouserMonitorTestQueue() {
     try {
       return await fn(queue);
     } finally {
-      // Keep exact account identity and remove every row kind, including tombstones.
       await purge();
     }
   };
 }
 
-// Register before admitting or recovering the event so a fast commit cannot be missed.
 export async function observeZalouserIngressVerdict(
   queue: ZalouserTestQueue,
   eventId: string,
   expected: "completed" | "failed",
+  signal: AbortSignal,
 ): Promise<void> {
-  await expect(
-    withTimeout(
-      observeChannelIngressQueueWrite(
-        queue,
-        expected === "completed" ? "complete" : "fail",
-        eventId,
-      ),
-      5_000,
-      `Zalouser ${expected} verdict for ${eventId}`,
-    ),
-  ).resolves.toBe(true);
-  const verdict = await queue.enqueue(eventId, {
-    version: 1,
-    receivedAt: 0,
-    rawMessage: "{}",
-  });
+  const write = observeChannelIngressQueueWrite(
+    queue,
+    expected === "completed" ? "complete" : "fail",
+    eventId,
+  );
+  expect(await withinTest(write, signal), `Zalouser ${expected} verdict for ${eventId}`).toBe(true);
+  const verdict = await withinTest(
+    queue.enqueue(eventId, { version: 1, receivedAt: 0, rawMessage: "{}" }),
+    signal,
+  );
   expect(verdict.kind).toBe(expected);
 }

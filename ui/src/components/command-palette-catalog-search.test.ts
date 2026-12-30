@@ -1,10 +1,9 @@
-import { expect, it, vi } from "vitest";
-import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { expect, it } from "vitest";
 import {
   type CommandPaletteItem,
   filterCommandPaletteItems,
   getStaticCommandPaletteCatalogItems,
-  loadCommandPaletteCatalogItems,
+  mergeCommandPaletteItems,
 } from "./command-palette-catalog-search.ts";
 
 function expectItem(items: CommandPaletteItem[], expected: Partial<CommandPaletteItem>) {
@@ -12,14 +11,14 @@ function expectItem(items: CommandPaletteItem[], expected: Partial<CommandPalett
 }
 
 it("opens meeting transcripts from search without querying agent chat history", () => {
-  const items = filterCommandPaletteItems({
+  const commands = filterCommandPaletteItems({
     query: "meeting",
     includeSlashCommands: false,
-    sessionItems: [],
     catalogItems: [],
     desktopAvailable: false,
     custodianAvailable: false,
   });
+  const items = mergeCommandPaletteItems(commands, []);
   expectItem(items, { label: "Meetings", action: "nav:meetings" });
 });
 it("exposes app cards and permission-filtered settings sections without RPCs", () => {
@@ -38,47 +37,75 @@ it("exposes app cards and permission-filtered settings sections without RPCs", (
   });
 });
 
-it("loads bounded name and description catalogs in parallel", async () => {
-  const skill = { skillKey: "forecast-brief", name: "Forecast", description: "Weather" };
-  const plugin = { id: "weather-helper", name: "Weather", description: "Tools" };
-  const catalogs: Record<string, unknown> = {
-    "cron.list": { jobs: [{ id: "nightly", name: "Nightly invoices" }] },
-    "skills.status": { skills: [skill] },
-    "plugins.list": { plugins: [plugin] },
-  };
-  const request = vi.fn(async (method: string) => {
-    if (!Object.hasOwn(catalogs, method)) {
-      throw new Error(`Unexpected method: ${method}`);
-    }
-    return catalogs[method];
+it("lists named commands, sessions, archived sessions, loose matches, then message hits", () => {
+  const session = (label: string, category: CommandPaletteItem["category"]) => ({
+    id: `session-${label}`,
+    label,
+    icon: "messageSquare" as const,
+    category,
+    action: `session:${label}`,
+    session: { key: label, kind: "direct" as const, updatedAt: 1 },
   });
+  const setting = (label: string, description?: string): CommandPaletteItem => ({
+    id: `settings-${label}`,
+    label,
+    icon: "settings",
+    category: "settings",
+    action: "nav:appearance",
+    description,
+  });
+  const commands = filterCommandPaletteItems({
+    query: "voice",
+    includeSlashCommands: false,
+    catalogItems: [
+      setting("Talk", "Wake word and voice replies"),
+      setting("Talk voice"),
+      setting("Voice"),
+    ],
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  const items = mergeCommandPaletteItems(commands, [
+    session("Fix voice notes", "chats"),
+    session("Voice", "chats"),
+    session("Old voice notes", "archived"),
+    session("message hit", "messages"),
+  ]);
+  expect(items.map((item) => `${item.category}:${item.label}`)).toEqual([
+    "settings:Voice",
+    "settings:Talk voice",
+    "chats:Fix voice notes",
+    "chats:Voice",
+    "archived:Old voice notes",
+    "more:Talk",
+    "messages:message hit",
+  ]);
+});
 
-  const items = await loadCommandPaletteCatalogItems({
-    client: createTestGatewayClient(request),
-    agentId: "main",
-    agents: async () => ({
-      defaultId: "main",
-      mainKey: "main",
-      scope: "global",
-      agents: [{ id: "main", name: "Main assistant" }],
-    }),
-    methodAvailable: () => true,
+it("keeps a named setting before the catalog cap excludes loose matches", () => {
+  const catalogItems: CommandPaletteItem[] = Array.from({ length: 10 }, (_, index) => ({
+    id: `loose-${index}`,
+    label: `A setting ${index}`,
+    description: "voice",
+    icon: "settings",
+    category: "settings",
+    action: "nav:appearance",
+  }));
+  catalogItems.push({
+    id: "named",
+    label: "Talk voice",
+    icon: "settings",
+    category: "settings",
+    action: "nav:appearance",
   });
-
-  expectItem(items, { category: "agents", label: "Main assistant" });
-  expectItem(items, { category: "automations", label: "Nightly invoices" });
-  expectItem(items, { category: "skills", label: "Forecast", description: "Weather" });
-  expectItem(items, {
-    category: "plugins",
-    label: "Weather",
-    description: "Tools",
-    icon: "plug",
+  const commands = filterCommandPaletteItems({
+    query: "voice",
+    includeSlashCommands: false,
+    catalogItems,
+    desktopAvailable: false,
+    custodianAvailable: false,
   });
-  expect(request).toHaveBeenCalledWith(
-    "cron.list",
-    expect.objectContaining({ includeDisabled: true, limit: 200, offset: 0, compact: true }),
-  );
-  expect(request).toHaveBeenCalledWith("skills.status", { agentId: "main" });
-  expect(request).toHaveBeenCalledWith("plugins.list", {});
-  expect(request).not.toHaveBeenCalledWith("models.list", expect.anything());
+  const items = mergeCommandPaletteItems(commands, []);
+  expect(items[0]?.id).toBe("named");
+  expect(items.filter((item) => catalogItems.some(({ id }) => id === item.id))).toHaveLength(10);
 });

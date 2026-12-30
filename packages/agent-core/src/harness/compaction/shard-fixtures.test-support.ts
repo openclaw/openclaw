@@ -1,9 +1,8 @@
 import { vi } from "vitest";
+import { createZeroUsage } from "../../../../ai/src/usage.test-support.js";
 import { createAssistantMessageEventStream } from "../../llm.js";
-import type { AssistantMessage, Message, Model, StreamFn } from "../../llm.js";
+import type { AssistantMessage, Message, StreamFn } from "../../llm.js";
 import type { AgentMessage } from "../../types.js";
-import { compact, generateSummary } from "./compaction.js";
-import type { SummarizationCompletionParams } from "./summarization-completion.js";
 
 export const text = (value: string) => ({ type: "text" as const, text: value });
 
@@ -26,14 +25,7 @@ export function assistant(
     api: "test-api",
     provider: "test-provider",
     model: "test-model",
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
+    usage: createZeroUsage(),
     stopReason: "stop",
     timestamp: 1,
     ...overrides,
@@ -107,44 +99,4 @@ export function decoratedResponse(message: AssistantMessage) {
     },
   }));
   return { streamFn, consumed: () => consumed };
-}
-
-type SummaryOptions = Partial<
-  Pick<
-    SummarizationCompletionParams,
-    "previousSummary" | "thinkingLevel" | "signal" | "streamFn" | "runtime"
-  >
-> & { reserveTokens?: number };
-export function summarize(messages: AgentMessage[], model: Model, options: SummaryOptions = {}) {
-  return generateSummary(
-    messages,
-    model,
-    options.reserveTokens ?? 1_000,
-    undefined,
-    undefined,
-    options.signal,
-    undefined,
-    options.previousSummary,
-    options.thinkingLevel,
-    options.streamFn,
-    options.runtime,
-  );
-}
-
-export function compactWith(
-  preparation: Parameters<typeof compact>[0],
-  model: Model,
-  options: Pick<SummarizationCompletionParams, "runtime" | "streamFn" | "customInstructions"> = {},
-) {
-  return compact(
-    preparation,
-    model,
-    undefined,
-    undefined,
-    options.customInstructions,
-    undefined,
-    undefined,
-    options.streamFn,
-    options.runtime,
-  );
 }

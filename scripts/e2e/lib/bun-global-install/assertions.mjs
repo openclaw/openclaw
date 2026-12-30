@@ -100,8 +100,6 @@ const runWithTimeout = async (timeout, command, commandArgs) => {
   let killDeadlineAt = 0;
   let forceKillIssued = false;
   const forceKill = () => {
-    // The timer and post-close drain can race while a killed group is exiting.
-    // Share the successful signal so neither path tries to kill it twice.
     if (!forceKillIssued) {
       signalChild(child, "SIGKILL");
       forceKillIssued = true;
@@ -209,8 +207,8 @@ if (mode === "assert-bun-version") {
   const major = Number(match[1]);
   const minor = Number(match[2]);
   const patch = Number(match[3]);
-  if (major < 1 || (major === 1 && (minor < 4 || (minor === 4 && patch < 3)))) {
-    throw new Error(`Bun 1.4.3 or newer is required; found ${version}`);
+  if (major < 1 || (major === 1 && (minor < 4 || (minor === 4 && patch < 4)))) {
+    throw new Error(`Bun 1.4.4 or newer is required; found ${version}`);
   }
   process.exit(0);
 }

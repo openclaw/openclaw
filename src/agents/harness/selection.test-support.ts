@@ -7,17 +7,29 @@ import {
   type AdmittedRunContext,
 } from "../admitted-run-context.js";
 import { createModelGenerationFixture } from "../embedded-agent-runner/model.generation-scope.test-support.js";
-import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import type {
+  EmbeddedRunAttemptParams,
+  EmbeddedRunAttemptResult,
+} from "../embedded-agent-runner/run/types.js";
 import { retainPreparedPluginRegistry } from "../prepared-model-runtime.plugin-lifetime.js";
 import { maybeCompactAgentHarnessSession as compactSession } from "./compaction.js";
-import { createBaseAttemptParams } from "./lifecycle.test-support.js";
+import * as lifecycle from "./lifecycle.test-support.js";
+
+export function createAttemptResult(sessionIdUsed: string): EmbeddedRunAttemptResult {
+  const { diagnosticTrace: _trace, ...result } = lifecycle.createAttemptResult();
+  return {
+    ...result,
+    sessionIdUsed,
+    assistantTexts: [`${sessionIdUsed} ok`],
+  };
+}
 
 export const createHarnessAttemptParams = (
   admittedRunContext: AdmittedRunContext,
   config?: OpenClawConfig,
 ): EmbeddedRunAttemptParams =>
   ({
-    ...createBaseAttemptParams(),
+    ...lifecycle.createBaseAttemptParams(),
     admittedRunContext,
     agentId: "main",
     runId: admittedRunContext.operationalRunInstance.runId,
@@ -66,7 +78,6 @@ export async function withOwnedHarnessGeneration<Registered, Result>(
   }
   try {
     const registered = withPluginRuntimeGenerationScope(generation.preparedModelRuntime, register);
-    // The caller stays outside registration scope to exercise production generation binding.
     return await run(registered);
   } finally {
     await release();
@@ -74,6 +85,7 @@ export async function withOwnedHarnessGeneration<Registered, Result>(
 }
 
 export const privateHarnessParamCases = [
+  { field: "fullAccessConsentSessionId", value: "host-only-session" },
   { field: "thinkingExplicit", value: false },
   {
     field: "runtimePluginToolGrant",
@@ -81,9 +93,11 @@ export const privateHarnessParamCases = [
   },
   { field: "__openclawSourceReplyDeliveryRuntime", value: { currentMode: "automatic" } },
   { field: "compactionCountOwner", value: "caller" },
-  { field: "completionCheck", value: { unfinishedPlan: true, checked: false } },
+  { field: "completionCheck", value: { unfinishedPlan: true } },
   { field: "preparedSessionTarget", value: { target: {}, assertCurrent: () => undefined } },
   { field: "bindWatchdogAttempt", value: () => undefined },
+  { field: "onMemoryFlushModelProgress", value: () => undefined },
+  { field: "onReplyUsage", value: () => undefined },
   { field: "onContextAccountingEvent", value: () => undefined },
   { field: "onCompactionRequestBudget", value: () => undefined },
   { field: "prepareContinuationRetryCount", value: () => undefined },
