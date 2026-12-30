@@ -134,22 +134,24 @@ export async function buildSkillItems(params: {
   return items;
 }
 
-async function stageLinkedSkill(root: string, dir: string, stagedDir: string): Promise<void> {
+async function stageLinkedSkill(
+  root: string,
+  dir: string,
+  stagedDir: string,
+  parents: readonly string[] = [root],
+): Promise<void> {
   await fs.mkdir(stagedDir, { recursive: true });
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
     const entryPath = path.join(dir, entry.name);
     const stagedPath = path.join(stagedDir, entry.name);
     const source = await fs.realpath(entryPath);
-    if (
-      !isPathInside(root, source) ||
-      (entry.isSymbolicLink() && isPathInside(source, entryPath))
-    ) {
+    if (!isPathInside(root, source) || parents.includes(source)) {
       throw new Error(
         `${path.relative(root, entryPath)} links outside the skill folder or back to a parent folder. Replace the link with a copy, then rerun the migration.`,
       );
     }
     if (await isDirectory(source)) {
-      await stageLinkedSkill(root, entryPath, stagedPath);
+      await stageLinkedSkill(root, entryPath, stagedPath, [...parents, source]);
     } else if (await isFile(source)) {
       await fs.copyFile(source, stagedPath);
     } else {
@@ -168,6 +170,7 @@ export async function copySkillItem(
   if (!item.source || !item.target) {
     return markMigrationItemError(item, MIGRATION_REASON_MISSING_SOURCE_OR_TARGET);
   }
+  let result: MigrationItem;
   let staging: Awaited<ReturnType<typeof tempWorkspace>> | undefined;
   try {
     if (!(await isFile(path.join(item.source, "SKILL.md")))) {
@@ -178,20 +181,29 @@ export async function copySkillItem(
     if (!(await fs.lstat(item.source)).isSymbolicLink()) {
       return await copyMigrationFileItem(item, reportDir, opts);
     }
+    const root = await fs.realpath(item.source);
+    const target = (await exists(item.target)) ? await fs.realpath(item.target) : item.target;
+    if (isPathInside(root, target) || isPathInside(target, root)) {
+      throw new Error("This skill links to the workspace copy, so there is nothing to import.");
+    }
     staging = await tempWorkspace({
       rootDir: resolvePreferredOpenClawTmpDir(),
       prefix: "openclaw-claude-skill-",
     });
-    const root = await fs.realpath(item.source);
     const staged = path.join(staging.dir, "skill");
     await stageLinkedSkill(root, root, staged);
     const copied = await copyMigrationFileItem({ ...item, source: staged }, reportDir, opts);
-    return { ...copied, source: item.source };
+    result = { ...copied, source: item.source };
   } catch (err) {
-    return markMigrationItemError(item, err instanceof Error ? err.message : String(err));
-  } finally {
-    await staging?.cleanup();
+    result = markMigrationItemError(item, err instanceof Error ? err.message : String(err));
   }
+  try {
+    await staging?.cleanup();
+  } catch (err) {
+    const message = `Could not remove temporary folder ${staging?.dir}: ${String(err)}`;
+    result = { ...result, message };
+  }
+  return result;
 }
 
 export async function applyGeneratedSkillItem(

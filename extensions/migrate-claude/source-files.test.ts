@@ -174,13 +174,16 @@ posixIt("writes nothing for a linked skill that cannot be copied whole", async (
   const skills = at("project", ".claude/skills");
   await fs.mkdir(skills, { recursive: true });
   const outside = await workspace.write("private.md", "private\n");
-  for (const name of ["outside", "loop", "changed", "replaced"]) {
+  for (const name of ["outside", "loop", "alias", "changed", "replaced"]) {
     await writeFile(at("shared", name, "SKILL.md"), "# Skill\n");
     await fs.symlink(at("shared", name), path.join(skills, name));
   }
   await fs.symlink(outside, at("shared/outside/notes.md"));
   await fs.symlink("..", at("shared/loop/parent"));
-  await fs.symlink(".", at("shared/loop/self"));
+  await writeFile(at("shared/alias/one/notes.md"), "notes\n");
+  await writeFile(at("shared/alias/two/notes.md"), "notes\n");
+  await fs.symlink("../two", at("shared/alias/one/next"));
+  await fs.symlink("../one", at("shared/alias/two/next"));
   const plan = await provider.plan(ctx);
   await fs.rm(at("shared/changed/SKILL.md"));
   await fs.mkdir(at("shared/changed/SKILL.md"));
@@ -189,6 +192,24 @@ posixIt("writes nothing for a linked skill that cannot be copied whole", async (
 
   const result = await provider.apply(ctx, plan);
 
-  expect(result.items.map((item) => item.status)).toEqual(["error", "error", "error", "error"]);
+  expect(result.items.map((item) => item.status)).toEqual(Array(5).fill("error"));
+  const reasons = new Map(result.items.map((item) => [item.id, item.reason]));
+  expect(reasons.get("skill:outside")).toMatch(/^notes\.md links outside/u);
+  expect(reasons.get("skill:loop")).toMatch(/^parent links outside/u);
+  expect(reasons.get("skill:alias")).toMatch(/next links outside/u);
   await expect(fs.lstat(at("target", "skills"))).rejects.toThrow("ENOENT");
+});
+
+posixIt("leaves a Claude skill alone when it links to the workspace copy", async () => {
+  const hosted = at("target", "skills/review");
+  await writeFile(path.join(hosted, "docs.md"), "# Hosted\n");
+  await fs.symlink("docs.md", path.join(hosted, "SKILL.md"));
+  const skills = at("project", ".claude/skills");
+  await fs.mkdir(skills, { recursive: true });
+  await fs.symlink(hosted, path.join(skills, "review"));
+
+  const result = await provider.apply({ ...ctx, overwrite: true });
+
+  expect(result.items[0]?.status).toBe("error");
+  expect(await fs.readlink(path.join(hosted, "SKILL.md"))).toBe("docs.md");
 });
