@@ -927,8 +927,9 @@ fn saved_registration(
                 let lists = |group| lists_handler(&entry, group, mime, generated);
                 // GIO can still select a desktop default from a lower
                 // directory. Resolve it before applying a shared removal.
-                removed = lists("Removed Associations");
-                check_association = !removed && !lists("Added Associations");
+                let added = lists("Added Associations");
+                removed = !added && lists("Removed Associations");
+                check_association = !removed && !added;
             }
             if removed && selected.is_some() {
                 break 'preferences;
@@ -1465,7 +1466,7 @@ pub(crate) fn register_linux(
         // nested or system launcher can legitimately share this ID.
         let orphan = current.is_some()
             && prior_order.first() == Some(&generated)
-            && default.as_deref().is_ok_and(|id| id == generated);
+            && default.as_deref().map_or(true, |id| id == generated);
         if (removed || orphan) && cached && owns_entry(&generated, None, None)? {
             set_position(None)?;
         }
@@ -1481,6 +1482,13 @@ pub(crate) fn register_linux(
         && match action {
             Registration::Offer { protect_backup, .. } => protect_backup,
             Registration::Selected { .. } => default.as_deref().map_or(true, |id| {
+                // The query saw the old executable. A move into a
+                // directory with spaces can expose the cached router.
+                let id = if id == generated {
+                    prior_order.first().map_or(id, String::as_str)
+                } else {
+                    id
+                };
                 !id.is_empty()
                     && id != generated
                     && (id != launcher || !drops_url)
@@ -1594,7 +1602,7 @@ pub(crate) fn register_linux(
         // Neither resolver has to select a backup during its upgrade.
         // Record a verified in-place launch without rewriting its Exec.
         let repair = stock
-            && (!preserve_discovery || appimage.is_some())
+            && (!preserve_discovery || appimage.is_some() || registered.is_some())
             && !custom_launch(&entry)?
             && command.as_deref().is_some_and(|command| {
                 let Some(previous) =

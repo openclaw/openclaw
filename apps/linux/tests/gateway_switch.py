@@ -646,6 +646,12 @@ class GatewaySwitchFixture(GatewayFixture):
         app = restart_for_registration()
         if generated.read_bytes() != partial or cache.exists() or preferences.exists() or attempted.exists():
             raise RuntimeError("A partial installation displaced a cacheless router")
+        generated.write_text(old_entry)
+        app = restart_for_registration()
+        if not any(line in generated.read_text().splitlines() for line in (f'Exec="{binary}" %u', f"Exec={binary} %u")):
+            raise RuntimeError("The moved native handler kept its missing executable")
+        if cache.exists() or preferences.exists() or attempted.exists():
+            raise RuntimeError("Repairing a recorded native command displaced the cacheless router")
         generated.unlink()
         unindexed.unlink()
         app = restart_for_registration()
