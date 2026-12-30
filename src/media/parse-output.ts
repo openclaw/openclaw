@@ -471,9 +471,10 @@ function parseMediaReferences(
     if (onReference) {
       const start = payload.indexOf(part, cursor);
       cursor = start + part.length;
+      const reference = quotedList ? part : candidate;
       onReference(
-        candidate,
-        offset + start + part.indexOf(candidate),
+        reference,
+        offset + start + part.indexOf(reference),
         unwrapped !== undefined || quotedPart !== undefined,
       );
     }

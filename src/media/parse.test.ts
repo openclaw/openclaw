@@ -374,6 +374,17 @@ describe("splitMediaFromOutput", () => {
     ]);
   });
 
+  it.each([
+    "MEDIA:`/tmp/a`b.png` 'chart.png'",
+    "MEDIA:'/tmp/a`b.png' `chart.png`",
+    "MEDIA:`/tmp/a`b.png` `chart.png`",
+  ])("keeps the next attachment and inline code after %s", (first) => {
+    expectParsedMediaOutputCase(`${first}\nMEDIA:/tmp/after.png\nUse \`example\`.`, {
+      text: "Use `example`.",
+      mediaUrls: ["/tmp/a`b.png", "chart.png", "/tmp/after.png"],
+    });
+  });
+
   it("keeps filename backticks that close an earlier code example", () => {
     expectUnrecognizedMediaTextCase('Use `example\nMEDIA:"/tmp/a`b.png"');
     expectUnrecognizedMediaTextCase("MEDIA: `example\nMEDIA:/tmp/foo`");
