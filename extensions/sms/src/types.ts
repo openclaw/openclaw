@@ -14,6 +14,7 @@ export type SmsChannelConfig = Omit<z.input<typeof SmsConfigSchema>, "accounts" 
 
 export interface ResolvedSmsAccount {
   accountId: string;
+  name?: string;
   enabled: boolean;
   accountSid: string;
   authToken: string;

@@ -86,6 +86,19 @@ describe("unread steers", () => {
     expect(steers.every((steer) => steer.steering)).toBe(true);
   });
 
+  it("keeps a steer the Gateway has not confirmed last when the browser clock is behind", () => {
+    const steers = collectUnreadSteers(
+      new Map([
+        ["second", sending("second")],
+        ["third", sending("third")],
+      ]),
+      [input("first", { acceptedAt: 5_000, steerNow: available })],
+      "run",
+    );
+    const rows = buildPendingInputQueueItems(steers);
+    expect(rows.map((row) => row.pendingRunId)).toEqual(["first", "second", "third"]);
+  });
+
   it.each([
     { queued: undefined, actionable: false },
     { queued: true as const, actionable: true },
