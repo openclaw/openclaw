@@ -899,6 +899,7 @@ async function summarizeIdleSession(params: {
   /** The session's transcript binding, under which the summary request rebuilds its view. */
   target: SessionTranscriptTargetBinding;
   model: { provider: string; model: string; authProfileId?: string };
+  onlyModelAccount?: boolean;
   requester: SessionForkRequester;
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
@@ -1010,6 +1011,7 @@ async function summarizeIdleSession(params: {
           requester: params.requester,
           timeoutMs: compactionDeadlineAt(resolveCompactionTimeoutMs(cfg)) - Date.now(),
           cachedReply: true,
+          onlyModelAccount: params.onlyModelAccount,
           sourceTarget: params.target,
           abortSignal: AbortSignal.any([requestSignal, stall.signal]),
           assertCallerCurrent: guard.assertCallerCurrent,
@@ -1690,6 +1692,7 @@ async function writeEarlySummary(
     source,
     target,
     model,
+    onlyModelAccount: previous !== undefined,
     requester,
     workspaceDir,
     compaction: compaction!,

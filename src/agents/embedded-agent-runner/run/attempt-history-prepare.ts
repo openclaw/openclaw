@@ -604,22 +604,30 @@ export async function prepareEmbeddedAttemptHistory(
           retention: transport.effectivePromptCacheRetention,
           promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
         });
+      const served = sessionKey
+        ? promptCacheKeepWarmState.served.get(
+            promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
+          )
+        : undefined;
       const switching =
         wholeOnSwitch && !cacheReadFork
-          ? readModelSwitch({ recorded: replaySource, route, now: Date.now(), cacheLifetimeMs })
+          ? readModelSwitch({
+              recorded: replaySource,
+              route,
+              // Another account has none of this history cached.
+              sameAccount:
+                served?.accounts.has(route) === true &&
+                served.accounts.get(route) === attempt.runtimePlan?.auth.forwardedAuthProfileId,
+              now: Date.now(),
+              cacheLifetimeMs,
+            })
           : undefined;
       if (switching) {
         const selected = resolveSessionModelRef(attempt.config ?? {}, sessionEntry, sessionAgentId);
-        const served =
-          sessionKey &&
-          promptCacheKeepWarmState.served.get(
-            promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
-          )?.route;
         const previous =
-          served &&
-          served.provider === switching.previous.provider &&
-          served.model === switching.previous.model
-            ? served
+          served?.route.provider === switching.previous.provider &&
+          served.route.model === switching.previous.model
+            ? served.route
             : undefined;
         modelSwitch = {
           ...switching,

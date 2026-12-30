@@ -497,6 +497,8 @@ export type ModelSwitch = {
 export function readModelSwitch(params: {
   recorded: readonly AgentMessage[];
   route: string;
+  /** Whether this request uses the account that filled the route's cache. */
+  sameAccount: boolean;
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
 }): ModelSwitch | undefined {
@@ -519,7 +521,12 @@ export function readModelSwitch(params: {
   );
   const own = recorded[ownIndex];
   let cachedTokens = 0;
-  if (own?.role === "assistant" && own.timestamp > compactedAt && !recordsContextHandoff(own)) {
+  if (
+    params.sameAccount &&
+    own?.role === "assistant" &&
+    own.timestamp > compactedAt &&
+    !recordsContextHandoff(own)
+  ) {
     const lifetimeMs = params.cacheLifetimeMs(recorded.slice(0, ownIndex + 1));
     if (lifetimeMs !== undefined && params.now - own.timestamp <= lifetimeMs) {
       cachedTokens = deriveContextPromptTokens({ lastCallUsage: normalizeUsage(own.usage) }) ?? 0;

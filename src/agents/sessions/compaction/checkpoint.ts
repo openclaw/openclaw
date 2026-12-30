@@ -52,6 +52,7 @@ import {
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   isImageMediaFact,
@@ -159,6 +160,21 @@ export type CheckpointRequest = (
   onProgress?: () => void,
 ) => Promise<CheckpointReply>;
 
+/** What the assistant told the user in this message: its text, or what it sent to this chat. */
+function readAssistantReply(message: AssistantMessage): string {
+  const sent = (Array.isArray(message.content) ? message.content : []).flatMap((block) => {
+    if (block.type !== "toolCall" || block.name !== "message") {
+      return [];
+    }
+    const { action, target, message: text } = block.arguments;
+    return action === "send" && !target && typeof text === "string" ? [text] : [];
+  });
+  const text = extractCompactionMessageText(
+    sent.length > 0 ? { ...message, content: [{ type: "text", text: sent.join("\n") }] } : message,
+  ).trim();
+  return isSilentReplyText(text) ? "" : text;
+}
+
 export function collectCheckpointMessages(
   pathEntries: readonly { id: string }[],
   preparation: Pick<CompactionPreparation, "messagesToSummarize" | "turnPrefixMessages">,
@@ -169,7 +185,7 @@ export function collectCheckpointMessages(
   let answered = "";
   for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
     if (message.role === "assistant") {
-      answered = extractCompactionMessageText(message).trim() || answered;
+      answered = readAssistantReply(message) || answered;
     }
     if (message.role !== "user") {
       continue;

@@ -1769,6 +1769,21 @@ describe("checkpoint inputs", () => {
       },
       { role: "user", content: "Agreed, from now on.", timestamp: 3 },
       { role: "user", content: "Next one.", timestamp: 4 },
+      { role: "assistant", content: [{ type: "text", text: "Checking." }], timestamp: 5 },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "ask",
+            name: "message",
+            arguments: { action: "send", message: "Delete the logs?" },
+          },
+        ],
+        timestamp: 6,
+      },
+      { role: "assistant", content: [{ type: "text", text: "NO_REPLY" }], timestamp: 7 },
+      { role: "user", content: "Yes", timestamp: 8 },
     ] as AgentMessage[];
     const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
 
@@ -1782,6 +1797,7 @@ describe("checkpoint inputs", () => {
       [1, undefined],
       [3, "Shall I put env=staging in each file?"],
       [4, undefined],
+      [8, "Delete the logs?"],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
