@@ -726,6 +726,37 @@ test.each(["completed", "error"] as const)(
   30_000,
 );
 
+test("keeps request IDs on warnings when the sampler drops background spans", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+    logs: true,
+    configure(fixture) {
+      fixture.config.diagnostics!.otel!.sampleRate = 0;
+    },
+  });
+  const request = createDiagnosticTraceContext();
+  const warn = async () => {
+    emit({ type: "log.record", level: "WARN", message: "Synthetic completion failed" });
+  };
+  await runWithDiagnosticTraceContext(request, async () => {
+    await runOtelBackgroundCompletion("conversation-label", warn);
+    await runWithWorkshopTrace({}, "skill-diet", warn);
+    await runWithWorkshopTrace({}, "skill-workshop-review", warn);
+  });
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  expect(receiver.capturedSpans).toEqual([]);
+  expect(receiver.capturedLogRecords).toHaveLength(3);
+  for (const record of receiver.capturedLogRecords) {
+    expect(record).toMatchObject({ traceId: request.traceId, spanId: request.spanId });
+  }
+});
+
 test("exports background attempts under their run and cron delivery under its ended harness", async () => {
   const receiver = startLocalOtlpReceiver();
   const port = await receiver.listen();
