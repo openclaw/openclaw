@@ -143,10 +143,14 @@ export async function processGatewayAllowlist(
     platform: process.platform,
     trustedSafeBinDirs: params.trustedSafeBinDirs,
   });
+  const requiresInlineEvalApproval = inlineEvalFact(params, allowlistEval) !== null;
   const inspectionSegments = segmentsForInspection(allowlistEval.segments);
   const startup = inspectionSegments.filter((segment) => hasPosixLoginStartup(segment.argv));
   const login =
-    shell && startup.length && cwdAuthorizationBound && hostSecurity !== "deny"
+    shell &&
+    startup.length &&
+    (cwdAuthorizationBound || requiresInlineEvalApproval) &&
+    hostSecurity !== "deny"
       ? await prepareLoginOperation({
           host: "gateway",
           payload: allowlistEval.analysisOk
@@ -267,7 +271,6 @@ export async function processGatewayAllowlist(
       },
     });
   }
-  const inlineEvalHit = inlineEvalFact(params, allowlistEval);
   const allowAlwaysPersistence = await resolveAllowAlwaysPersistenceDecision({
     loginOperation: login?.operation,
     agentId: params.agentId,
@@ -279,7 +282,7 @@ export async function processGatewayAllowlist(
     strictInlineEval: params.strictInlineEval === true,
     authorizationPlan: allowlistEval.authorizationPlan,
     uncertainCwd: allowlistEval.uncertainCwd,
-    runtimePayload: inlineEvalHit !== null,
+    runtimePayload: requiresInlineEvalApproval,
   });
   const exactCommandDurableApprovalSatisfied = login
     ? Boolean(savedLogin)
@@ -383,7 +386,6 @@ export async function processGatewayAllowlist(
   const requiresHeredocApproval = hasHeredocSegment && allowlistSatisfied;
   const timedOutFallbackRequiresHeredocApproval =
     hasHeredocSegment && fallbackAllowlistAuthorizationSatisfied;
-  const requiresInlineEvalApproval = inlineEvalHit !== null;
   const requiresOpaqueProgramApproval =
     !durableApprovalSatisfied &&
     (await opaqueProgramAsk(params, allowlistEval, hostSecurity, hostAsk));

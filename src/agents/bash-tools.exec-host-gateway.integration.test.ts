@@ -76,11 +76,12 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function makeTool(mode: "auto" | "ask") {
+  function makeTool(mode: "auto" | "ask" | "full", strictInlineEval = false) {
     return createExecTool({
       agentId: "main",
       host: "gateway",
       mode,
+      strictInlineEval,
       safeBins: [],
       autoReviewer,
       cwd: root,
@@ -92,12 +93,24 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   }
 
   it.each(
-    ["/bin/sh ./direct.sh && /bin/sh -lc '/bin/echo ok'", "/bin/bash -l ./direct.sh"].flatMap(
-      (command) => [true, false].map((changed) => ({ command, changed })),
+    [
+      { command: "/bin/sh ./direct.sh && /bin/sh -lc '/bin/echo ok'" },
+      { command: "/bin/bash -l ./direct.sh" },
+      { command: "node -p 17 && /bin/bash -l ./direct.sh", strict: true },
+    ].flatMap(({ command, strict = false }) =>
+      [true, false].map((changed) => ({ command, strict, changed })),
     ),
   )(
     "keeps direct script protection for $command (changed=$changed)",
-    async ({ command, changed }) => {
+    async ({ command, changed, strict }) => {
+      if (strict) {
+        fs.symlinkSync(process.execPath, path.join(binDir, "node"));
+        saveExecApprovals({
+          version: 1,
+          defaults: { security: "full", ask: "off", askFallback: "deny" },
+          agents: {},
+        });
+      }
       const script = path.join(root, "direct.sh");
       fs.writeFileSync(script, "echo original");
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {
@@ -109,12 +122,16 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         }
         return { decision: "allow-once" };
       });
-      const result = await makeTool("ask").execute("mixed-login-call", { command });
+      const result = await makeTool(strict ? "full" : "ask", strict).execute("mixed-login-call", {
+        command,
+      });
       expect(callGatewayTool).toHaveBeenCalledWith(
         "exec.approval.request",
         expect.anything(),
         expect.objectContaining({
           command,
+          host: "gateway",
+          loginOperation: expect.stringMatching(/^[a-f0-9]{64}$/u),
           warningText: expect.stringContaining("agent can edit"),
         }),
         { expectFinal: false },

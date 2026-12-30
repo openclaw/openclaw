@@ -362,26 +362,27 @@ Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory cha
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-Linux devices run `host=node` text through a login shell. Startup files and helpers the agent can edit
-can change the directory, environment, arguments and code, even for absolute paths.
-An executable rule alone doesn't cover startup. Review the whole operation interactively.
-**Always allow here** covers that exact command, agent, device, initial directory and explicit environment.
+On Linux, `host=node` runs text through a login shell. Startup files and helpers the agent can edit
+can change directories, environment, arguments, and code, even with absolute paths.
+Executable rules alone don't authorize startup. Review the whole operation interactively.
+**Always allow here** covers the exact command, agent, device, initial directory, and explicit environment.
 Changed startup code can run unattended. Verify before resuming jobs.
 
-Review varying arguments on an existing executable rule without running the example.
+Review variable arguments without running the example.
 
 ```bash
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --cwd /work --example "/bin/echo ok"
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --revoke
 ```
 
-Choose an example that matches only one rule for that path. Confirm to enable or renew.
-Use `--env KEY=VALUE` for overrides and
-`--expires-in-days 7` to limit reuse. Keep the same context, shell and executable spelling.
-Use plain words separated by single spaces within the displayed rule. Quotes and expansions need separate review.
-Revoking keeps the executable rule. If several rules for that path have login permission,
-`--revoke` stops without changing any of them. Use [approvals get and set](/cli/approvals#replace-approvals-from-a-file)
-to remove `loginStartup` from just the intended rule in the current Node policy.
+Match one existing rule for that path. Confirm to enable or renew.
+Use `--env KEY=VALUE` for overrides and `--expires-in-days 7` for expiry.
+Keep the context, shell, and executable spelling. Use plain words with single spaces
+within the rule. Review quotes and expansions separately.
+
+`--revoke` keeps the executable rule. With multiple login permissions for one path, it changes nothing.
+Use [approvals get and set](/cli/approvals#replace-approvals-from-a-file) to remove `loginStartup`
+only from the intended rule in current Node policy.
 
 Direct integrations can skip login startup. Prepare exact argv and cwd with `system.run.prepare`,
 then pass the approved plan to `system.run`. Absolute paths can change `$0`.
@@ -517,11 +518,11 @@ grant in its native config; remove that separately.
 
 ## Standing grants for automations
 
-For Gateway cron jobs, connect a reviewer through the Control UI, macOS, iOS, Android or an API client
+For Gateway cron jobs, connect a reviewer via Control UI, macOS, iOS, Android, or an API client
 with `approvals` or `exec-approvals`. The TUI and chat channels don't receive these requests.
-Without a reviewer, OpenClaw denies the run. Devices can't prompt during automation.
+Without a reviewer, OpenClaw denies execution. Devices can't prompt during automation.
 
-Rerun the unchanged job. **Always allow** saves that exact command for that job.
+Rerun the unchanged job. **Always allow** saves that job's exact command.
 
 ### What a grant covers, and when it stops
 
@@ -531,8 +532,8 @@ A grant stops working when:
 - the command, working directory, or environment changes in any way
 - you revoke it, or it expires
 
-Pausing keeps the grant. Heredocs, mutable direct scripts and strict inline evaluation require fresh approval.
-For login shells, review startup before saving a grant. Earlier script permission alone no longer covers it.
+Pausing keeps the grant. Heredocs, mutable direct scripts, and strict inline evaluation require fresh approval.
+Review login startup before saving. Earlier script permissions don't cover it.
 
 ### Grant lifetime
 
@@ -568,7 +569,7 @@ A **Full** setting on the host does not allow what the Gateway config denies.
 
 1. The Gateway sends `exec.approval.requested` to operators.
 2. Choose **Allow once**, **Deny** or an available permanent option.
-3. OpenClaw rechecks policy and revocation before launch and returns the result or denial to the agent.
+3. OpenClaw rechecks policy and revocation before launch, then reports the outcome to the agent.
 
 Requests expire after 30 minutes by default. Late decisions can't restart ended turns. `SYSTEM_RUN_DENIED` means the device refused.
 **Request details** lists environment variable names only.
