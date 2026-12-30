@@ -231,6 +231,42 @@ it("prunes other expired entries without rewriting a wide cron start timestamp",
   expect(row.get(retained)).toEqual({ entry_json: json, session_started_at: start });
 });
 
+it.each(["UTF-16le", "UTF-16be"])(
+  "rebuilds a spaced cron deadline in a retained %s store",
+  (encoding) => {
+    const storePath = path.join(tempDirs.make("session-maintenance-cadence-"), "agent.sqlite");
+    {
+      using seed = new DatabaseSync(storePath);
+      seed.exec(
+        `PRAGMA encoding = '${encoding}'; CREATE TABLE seed (id INTEGER); DROP TABLE seed;`,
+      );
+    }
+    const options = { agentId: "main", path: storePath };
+    const now = Date.now();
+    const sessionKey = "agent:main:\u3000cron:daily";
+    const maintenance = resolveMaintenanceConfigFromInput({
+      pruneAfter: "30d",
+      archiveDashboardAfter: false,
+    });
+    runOpenClawAgentWriteTransaction((database) => {
+      const db = requireNativeSqliteDatabase(database.db);
+      expect(db.prepare("PRAGMA encoding").get()?.encoding).toBe(encoding);
+      writeSessionEntry(database, sessionKey, {
+        sessionId: "daily",
+        updatedAt: now - 31 * DAY_MS,
+        lastActivityAt: now - 30 * DAY_MS,
+      });
+      expect(
+        db
+          .prepare("SELECT 1 FROM session_canonical_validation_pending WHERE session_key = ?")
+          .get(sessionKey),
+      ).toBeUndefined();
+      const fact = ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now);
+      expect(fact.next.at).toBe(now + 1);
+    }, options);
+  },
+);
+
 it.each([
   ["agent:main:cron:daily", 30],
   ["agent:main: cron:daily", 30],

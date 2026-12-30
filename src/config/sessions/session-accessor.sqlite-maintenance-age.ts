@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import {
   deferSqlitePostCommitPublication,
   stageSqliteTransactionState,
 } from "../../infra/sqlite-post-commit.js";
+import { readSqliteTextEncoding } from "../../infra/sqlite-schema-admission.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -385,7 +386,12 @@ export function recordSessionEntryMaintenanceAgeFact(
       continue;
     }
     const maximum = activityUpdatedAtBefore(next.at, age);
-    const rows = hasCanonicalSessionValidationProjection(database)
+    const useNamespace =
+      hasCanonicalSessionValidationProjection(database) &&
+      (kind !== "cron" ||
+        isPostgresSqlConnection(database.db) ||
+        readSqliteTextEncoding(database.db) === "UTF-8");
+    const rows = useNamespace
       ? maximum === undefined
         ? queries[kind].all(undefined)
         : queries[kind].before(maximum)
