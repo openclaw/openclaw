@@ -469,10 +469,7 @@ export function resolveParentForkContextSource(
   snapshot: SessionTranscriptBoundedActiveContext,
   labels?: Iterable<TranscriptEvent>,
 ): ParentForkSourceTranscript | null {
-  const context =
-    snapshot.requiresFullFork || snapshot.firstKeptEventIndexes
-      ? null
-      : readForkContextEvents(snapshot);
+  const context = snapshot.requiresFullFork ? null : readForkContextEvents(snapshot);
   const source = context && resolveParentForkSourceTranscript(context.events, undefined, labels);
   return source && { ...source, contextOnly: true, storedFields: context.storedFields };
 }
