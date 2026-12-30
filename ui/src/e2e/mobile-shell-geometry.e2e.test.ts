@@ -109,7 +109,7 @@ async function expectReachableAction(
   const point = { x: bounds!.x + bounds!.width / 2, y: bounds!.y + bounds!.height / 2 };
   if (mobile) {
     const compact = await page
-      .locator(".agent-chat__composer-shell")
+      .locator(".agent-chat__composer-shell:visible")
       .evaluate((element) => element.getBoundingClientRect().width <= 560);
     expect(Math.min(bounds!.width, bounds!.height)).toBeGreaterThanOrEqual(32);
     for (const picker of await page
@@ -204,7 +204,9 @@ async function geometry(page: Page) {
   );
   return page.evaluate(() => {
     const rect = (selector: string) => {
-      const el = document.querySelector(selector);
+      const el = Array.from(document.querySelectorAll(selector)).find(
+        (node) => node.getClientRects().length > 0,
+      );
       if (!el) {
         return null;
       }
