@@ -48,10 +48,10 @@ import {
   classifyToolPairingFacts,
   resolveLegacyToolResultId,
 } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
-import { isSyntheticMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
   collectToolPairingMessageFact,
   isPlaceholderToolResult,
+  isSyntheticMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
