@@ -17,14 +17,16 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal fun speechPlaybackAttributes(): AudioAttributes =
+internal fun speechPlaybackAttributes(): AudioAttributes = playbackAttributes(AudioAttributes.CONTENT_TYPE_SPEECH)
+
+/** Android lowers players automatically for navigation prompts and alerts, except [AudioAttributes.CONTENT_TYPE_SPEECH]. */
+internal fun playbackAttributes(contentType: Int): AudioAttributes =
   AudioAttributes
     .Builder()
     .setUsage(AudioAttributes.USAGE_MEDIA)
-    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .setContentType(contentType)
     .build()
 
-/** Speech lets other audio duck, and must end when a call or another player takes over. */
 internal fun speechAudioFocusRequest(onLost: () -> Unit): AudioFocusRequest =
   AudioFocusRequest
     .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -33,7 +35,6 @@ internal fun speechAudioFocusRequest(onLost: () -> Unit): AudioFocusRequest =
       if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) onLost()
     }.build()
 
-/** Returns the release action, or null when Android refuses focus, for example during a call. */
 internal fun requestSpeechAudioFocus(
   context: Context,
   onLost: () -> Unit,
@@ -42,7 +43,6 @@ internal fun requestSpeechAudioFocus(
   val request = speechAudioFocusRequest(onLost)
   val release: () -> Unit = { audioManager.abandonAudioFocusRequest(request) }
   if (audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return release
-  // Android keeps the listener registered even when it refuses the request.
   release()
   return null
 }
@@ -58,6 +58,7 @@ internal interface TalkAudioPlaying {
 /** Android playback adapter for remote talk.speak audio payloads. */
 internal class TalkAudioPlayer(
   private val context: Context,
+  private val attributes: AudioAttributes = speechPlaybackAttributes(),
 ) : TalkAudioPlaying {
   private val lock = Any()
   private var active: (() -> Unit)? = null
@@ -147,7 +148,7 @@ internal class TalkAudioPlayer(
       val track =
         AudioTrack
           .Builder()
-          .setAudioAttributes(speechPlaybackAttributes())
+          .setAudioAttributes(attributes)
           .setAudioFormat(
             AudioFormat
               .Builder()
@@ -211,7 +212,7 @@ internal class TalkAudioPlayer(
         val player =
           withContext(Dispatchers.Main) {
             MediaPlayer().also { mediaPlayer = it }.apply {
-              setAudioAttributes(speechPlaybackAttributes())
+              setAudioAttributes(attributes)
               setDataSource(audioFile.absolutePath)
               setOnCompletionListener {
                 finished.complete(Unit)

@@ -254,18 +254,26 @@ class MessageSpeechControllerTest {
     }
 
   @Test
-  fun deniedAudioFocusFailsWithoutSpeaking() =
+  fun deniedAudioFocusStaysRetryableWithoutSpeaking() =
     runTest {
       val player = FakePlayer()
       val local = FakeLocalSpeech()
-      val controller = controller(player = player, local = local, requestAudioFocus = { null })
+      var audioInUse = true
+      val controller = controller(player = player, local = local, requestAudioFocus = { if (audioInUse) null else ({}) })
 
       controller.toggle(messageId = "m1", text = "Read me aloud")
       advanceUntilIdle()
 
-      assertEquals(MessageSpeechPhase.Failed, controller.state.value?.phase)
+      assertEquals(MessageSpeechPhase.AudioInUse, controller.state.value?.phase)
       assertTrue(player.played.isEmpty())
       assertTrue(local.spoken.isEmpty())
+
+      audioInUse = false
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      advanceUntilIdle()
+
+      assertNull(controller.state.value)
+      assertEquals(1, player.played.size)
     }
 
   @Test

@@ -2750,6 +2750,7 @@ private fun FullChatSpeechIndicator(
       MessageSpeechPhase.Preparing -> Icons.Default.HourglassEmpty to nativeString("Preparing audio…")
       MessageSpeechPhase.Speaking -> Icons.AutoMirrored.Filled.VolumeUp to nativeString("Speaking…")
       MessageSpeechPhase.Failed -> Icons.Default.Refresh to nativeString("Audio error · Retry")
+      MessageSpeechPhase.AudioInUse -> Icons.Default.Refresh to nativeString("Another app is using audio · Retry when it ends")
     }
   Surface(
     onClick = onToggle,

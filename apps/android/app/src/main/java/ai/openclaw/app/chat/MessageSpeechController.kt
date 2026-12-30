@@ -24,15 +24,16 @@ internal enum class MessageSpeechPhase {
   Preparing,
   Speaking,
   Failed,
+  AudioInUse,
 }
 
-/** Listen state; a failed request remains retryable without claiming audio or microphone use. */
+/** Listen state; a failed or refused request remains retryable without claiming audio or microphone use. */
 internal data class MessageSpeechState(
   val messageId: String,
   val phase: MessageSpeechPhase,
 ) {
   val isActive: Boolean
-    get() = phase != MessageSpeechPhase.Failed
+    get() = phase == MessageSpeechPhase.Preparing || phase == MessageSpeechPhase.Speaking
 }
 
 /** Renders message text to an audio clip; null means fall back to local TTS. */
@@ -101,7 +102,6 @@ internal class MessageSpeechController(
   private val synthesizer: MessageSpeechSynthesizing,
   private val player: TalkAudioPlaying,
   private val localSpeech: LocalSpeechSpeaking,
-  /** Returns the release action, or null when another app holds audio exclusively. */
   private val requestAudioFocus: (onLost: () -> Unit) -> (() -> Unit)?,
 ) {
   private val _state = MutableStateFlow<MessageSpeechState?>(null)
@@ -130,9 +130,11 @@ internal class MessageSpeechController(
           val clip = synthesizer.synthesize(spoken)
           if (generation.get() != token) return@launch
           _state.value = MessageSpeechState(messageId = messageId, phase = MessageSpeechPhase.Speaking)
-          // Playback outlives the visible app, so a call or another player must be able to end it.
-          val releaseAudioFocus =
-            requestAudioFocus { if (generation.get() == token) stop() } ?: error("audio focus unavailable")
+          val releaseAudioFocus = requestAudioFocus { if (generation.get() == token) stop() }
+          if (releaseAudioFocus == null) {
+            _state.value = MessageSpeechState(messageId, MessageSpeechPhase.AudioInUse)
+            return@launch
+          }
           try {
             if (!playClip(clip) && generation.get() == token) {
               localSpeech.speak(spoken)

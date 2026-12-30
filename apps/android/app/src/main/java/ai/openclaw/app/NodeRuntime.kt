@@ -127,6 +127,7 @@ import ai.openclaw.app.voice.VoiceWakeManager
 import ai.openclaw.app.voice.VoiceWakeMatch
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.VoiceWakeSuppressionReason
+import ai.openclaw.app.voice.playbackAttributes
 import ai.openclaw.app.voice.requestSpeechAudioFocus
 import ai.openclaw.app.wear.WearProxyBridge
 import ai.openclaw.app.wear.WearProxyController
@@ -147,6 +148,7 @@ import ai.openclaw.wear.shared.isWearNotificationReplyTerminal
 import ai.openclaw.wear.shared.wearSha256Hex
 import android.Manifest
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
@@ -2103,7 +2105,7 @@ class NodeRuntime internal constructor(
       MessageSpeechController(
         scope = scope,
         synthesizer = MessageSpeechClient(requestDetailed = operatorSession::requestDetailed, json = json),
-        player = TalkAudioPlayer(appContext),
+        player = TalkAudioPlayer(appContext, playbackAttributes(AudioAttributes.CONTENT_TYPE_UNKNOWN)),
         localSpeech = SystemSpeechSpeaker(appContext),
         requestAudioFocus = { onLost -> requestSpeechAudioFocus(appContext, onLost) },
       ).also { controller ->
@@ -3231,7 +3233,6 @@ class NodeRuntime internal constructor(
         refreshExecApprovalsFromGateway()
       }
     } else {
-      // Stop speaking lives in the connection notification; without it, Listen ends with the visible app.
       if (!NodeForegroundService.isNotificationShown(appContext)) stopMessageSpeech()
       stopActiveVoiceSession()
       publishNodePresenceAliveBeacon(NodePresenceAliveBeacon.Trigger.Background, throttleRecentSuccess = true)

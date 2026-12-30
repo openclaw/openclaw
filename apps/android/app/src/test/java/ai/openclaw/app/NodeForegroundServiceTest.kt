@@ -177,6 +177,7 @@ class NodeForegroundServiceTest {
         withTimeout(5_000) { while (stopSpeaking() == null) yield() }
       }
       assertEquals("m1", runtime.messageSpeechState.value?.messageId)
+      assertTrue(service.foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK != 0)
 
       val stopIntent = checkNotNull(stopSpeaking()).actionIntent
       assertEquals(stopIntent, Shadows.shadowOf(service).lastForegroundNotification.deleteIntent)
@@ -186,6 +187,23 @@ class NodeForegroundServiceTest {
       drainWithMainLooper {
         withTimeout(5_000) { while (stopSpeaking() != null) yield() }
       }
+      assertEquals(0, service.foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+
+      fun blockChannel(channelId: String) {
+        app.sendBroadcast(
+          Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+            .putExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID, channelId)
+            .putExtra(NotificationManager.EXTRA_BLOCKED_STATE, true),
+        )
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+      }
+      runtime.setForeground(true)
+      runtime.toggleMessageSpeech(messageId = "m1", text = "Read me aloud")
+      runtime.setForeground(false)
+      blockChannel("another-channel")
+      assertEquals("m1", runtime.messageSpeechState.value?.messageId)
+      blockChannel("connection")
+      assertNull(runtime.messageSpeechState.value)
 
       app.getSystemService(NotificationManager::class.java).cancelAll()
       runtime.setForeground(true)
@@ -2470,17 +2488,17 @@ class NodeForegroundServiceTest {
   fun foregroundServiceTypes_addsOnlyActiveSensitiveTypes() {
     assertEquals(
       ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-      foregroundServiceTypes(VoiceCaptureMode.Off, backgroundLocationActive = false),
+      foregroundServiceTypes(VoiceCaptureMode.Off, backgroundLocationActive = false, messageSpeechActive = false),
     )
     assertEquals(
       ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-      foregroundServiceTypes(VoiceCaptureMode.ManualMic, backgroundLocationActive = false),
+      foregroundServiceTypes(VoiceCaptureMode.ManualMic, backgroundLocationActive = false, messageSpeechActive = false),
     )
     assertEquals(
       ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
         ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
-      foregroundServiceTypes(VoiceCaptureMode.TalkMode, backgroundLocationActive = true),
+      foregroundServiceTypes(VoiceCaptureMode.TalkMode, backgroundLocationActive = true, messageSpeechActive = false),
     )
   }
 

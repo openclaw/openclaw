@@ -405,11 +405,11 @@ android {
   productFlavors {
     create("play") {
       dimension = "store"
-      manifestPlaceholders["nodeForegroundServiceType"] = "connectedDevice|microphone"
+      manifestPlaceholders["nodeForegroundServiceType"] = "connectedDevice|microphone|mediaPlayback"
     }
     create("thirdParty") {
       dimension = "store"
-      manifestPlaceholders["nodeForegroundServiceType"] = "connectedDevice|microphone|location"
+      manifestPlaceholders["nodeForegroundServiceType"] = "connectedDevice|microphone|mediaPlayback|location"
     }
   }
 
