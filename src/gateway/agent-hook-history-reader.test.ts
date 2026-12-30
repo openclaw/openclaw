@@ -109,6 +109,19 @@ it("keeps pages in order across an append and flags only the oversized message",
   });
 });
 
+it("exports fitting messages across a same-session clear on command reset", async () => {
+  await withStoredChat(
+    [
+      messageEvent("first", { role: "user", content: "before" }),
+      { type: "reset", id: "clear", parentId: "first", reason: "reset" },
+      messageEvent("next", { role: "user", content: "after" }, "clear"),
+    ],
+    async (target) => {
+      expect(contents(await readCommandResetMessages(target))).toEqual(["before", "after"]);
+    },
+  );
+});
+
 it("reads the active branch tail and keeps a newest message larger than the hook limit", async () => {
   const huge = "y".repeat(6 * 1024 * 1024);
   await withStoredChat(

@@ -26,7 +26,7 @@ export type BoundedMessageRangeOptions = {
   maxMessages: number;
   offset: number;
   endExclusive?: number;
-  fallback?: { maxMessages: number; maxBytes: number };
+  commandResetFallback?: { maxMessages: number; maxBytes: number };
 };
 
 function fittingMessageRangeBytes(
@@ -69,7 +69,7 @@ export function resolveBoundedMessageRange(
     max: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
   });
   const maxBytes = resolveIntegerOption(options.maxBytes, 0, { min: 0 });
-  const fallback = options.fallback;
+  const fallback = options.commandResetFallback;
   if (fallback) {
     const fullBytes =
       totalMessages <= maxMessages

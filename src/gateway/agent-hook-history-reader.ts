@@ -186,7 +186,7 @@ export async function readCommandResetMessages(target: AgentHookHistoryTarget): 
   const page = await readHistoryWindow(resolved, {
     ...AGENT_HOOK_HISTORY_LIMITS,
     offset: 0,
-    fallback: {
+    commandResetFallback: {
       maxMessages: MAX_AGENT_HOOK_HISTORY_MESSAGES,
       maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES,
     },

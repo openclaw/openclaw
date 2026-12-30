@@ -86,7 +86,10 @@ export function readSessionActorMemoryBoundedTail(
   navigation: Navigation,
   options: SessionTranscriptBoundedMessageTailOptions,
 ): SessionTranscriptBoundedMessageTailPage {
-  const { visibleMessages } = navigation;
+  const visibleMessages =
+    options.commandResetFallback && navigation.latestResetRawSeq !== null
+      ? navigation.active.filter((row) => row.messagePosition !== null)
+      : navigation.visibleMessages;
   const totalMessages = visibleMessages.length;
   function* messageSizes() {
     for (const row of visibleMessages) {
@@ -122,7 +125,7 @@ export function readSessionActorMemoryBoundedTail(
       const row = visibleMessages[index]!;
       const keepNewest =
         index === end - 1 &&
-        (options.fallback || row.serializedBytes <= (options.maxNewestBytes ?? 0));
+        (options.commandResetFallback || row.serializedBytes <= (options.maxNewestBytes ?? 0));
       if (!keepNewest && serializedBytes + row.serializedBytes > maxBytes) {
         newestContiguousEventCount ??= selected.length;
         continue;

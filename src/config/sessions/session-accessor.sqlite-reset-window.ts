@@ -491,8 +491,8 @@ export function resolveTranscriptBoundaryWindow(
 
 export function resolveVisibleMessagePositions(
   projection: CurrentTranscriptProjection,
+  window = resolveTranscriptBoundaryWindow(projection),
 ): VisibleMessagePositions {
-  const window = resolveTranscriptBoundaryWindow(projection);
   if (!window) {
     return { kept: [], postStart: 0, total: projection.state.activeMessageCount };
   }
@@ -510,12 +510,12 @@ export function selectVisibleMessageRanges(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
+  visible = resolveVisibleMessagePositions(projection),
 ) {
   const ranges: VisibleMessageRange[] = [];
   if (endExclusive <= start) {
     return ranges;
   }
-  const visible = resolveVisibleMessagePositions(projection);
   const boundedStart = Math.min(Math.max(0, start), visible.total);
   const boundedEnd = Math.min(Math.max(boundedStart, endExclusive), visible.total);
   const keptEnd = Math.min(boundedEnd, visible.kept.length);
@@ -553,8 +553,9 @@ export function* iterateVisibleMessageRange(
   start: number,
   endExclusive: number,
   standInAboveBytes?: number,
+  visible?: VisibleMessagePositions,
 ): IterableIterator<SessionTranscriptMessageEvent> {
-  for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
+  for (const range of selectVisibleMessageRanges(projection, start, endExclusive, visible)) {
     const rows =
       standInAboveBytes !== undefined
         ? iterateSqliteQuerySync(
@@ -633,6 +634,7 @@ export function* iterateVisibleMessageMetadata(
   start: number,
   endExclusive: number,
   direction: "asc" | "desc" = "asc",
+  visible?: VisibleMessagePositions,
 ): IterableIterator<{
   active_position: number;
   event_seq: number;
@@ -640,7 +642,7 @@ export function* iterateVisibleMessageMetadata(
   serialized_bytes: number;
   logicalPosition: number;
 }> {
-  const ranges = selectVisibleMessageRanges(projection, start, endExclusive);
+  const ranges = selectVisibleMessageRanges(projection, start, endExclusive, visible);
   for (const range of direction === "desc" ? ranges.toReversed() : ranges) {
     const rows =
       "positions" in range
@@ -681,10 +683,11 @@ export function* iterateBoundedVisibleMessageMetadata(
   start: number,
   endExclusive: number,
   maxBytes: number,
+  visible: VisibleMessagePositions,
 ) {
   const { database, resolved } = projection;
   const maxRowBytes = Math.floor(maxBytes / (endExclusive - start));
-  for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
+  for (const range of selectVisibleMessageRanges(projection, start, endExclusive, visible)) {
     const rows =
       "positions" in range
         ? iterateSqliteQuerySync(
