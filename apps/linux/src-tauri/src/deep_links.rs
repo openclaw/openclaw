@@ -667,6 +667,7 @@ fn declared_backup(
             if !visited.insert((metadata.dev(), metadata.ino())) {
                 continue;
             }
+            let at_root = dir == root;
             for item in std::fs::read_dir(dir)? {
                 let item = item?;
                 count += 1;
@@ -684,7 +685,7 @@ fn declared_backup(
                 }
                 // Generic XDG also tries menu-prefixed indexes. A cache
                 // can supply a URL even when MimeType has no delimiter.
-                let index = dir == root
+                let index = at_root
                     && item
                         .file_name()
                         .as_encoded_bytes()
