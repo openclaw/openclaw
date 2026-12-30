@@ -320,7 +320,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
             <Show when={session().titlePending && !rename()}>
               <span class="sidebar-recent-session__title-skeleton" aria-hidden="true" />
             </Show>
-            <SessionSourceIcon sessionKey={session().key} channel={session().channelPresentation} />
+            <SessionSourceIcon
+              sessionKey={session().key}
+              channel={session().channelPresentation}
+              catalog={display()?.catalog}
+            />
             <Show when={rename()} fallback={marqueeLabel()}>
               {(target) => (
                 <Loading>

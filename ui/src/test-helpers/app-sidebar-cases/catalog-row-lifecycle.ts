@@ -107,6 +107,52 @@ describe("AppSidebar catalog row lifecycle", () => {
     },
   );
 
+  it("keeps one Beam source and the focused link through adoption and release", async () => {
+    const continuation = "agent:main:dashboard:continued";
+    const { sessions } = createSessionsHarness("main", ["agent:main:main", continuation]);
+    const { sidebar } = await mountSidebar(createGateway({} as GatewayBrowserClient), sessions);
+    const [catalog] = catalogPage(
+      [{ threadId: "snapshot", name: "Review" }],
+      undefined,
+      "beam",
+    ).catalogs;
+    catalog!.label = "Beam";
+    const snapshot = catalog!.hosts[0]!.sessions[0]!;
+    snapshot.canContinue = false;
+    snapshot.canArchive = false;
+    const snapshotHref = "/chat/main?catalog=beam&host=gateway%3Alocal&thread=snapshot";
+    const render = async (sessionKey?: string) => {
+      snapshot.sessionKey = sessionKey;
+      await publish(sidebar, [structuredClone(catalog!)]);
+      const rows = sidebar.querySelectorAll("[data-catalog-session-key]");
+      expect(rows).toHaveLength(1);
+      const row = rows[0]!;
+      expect(row.getAttribute("data-catalog-session-key")).toBe(
+        "catalog:beam:gateway%3Alocal:snapshot",
+      );
+      const link = row.querySelector<HTMLAnchorElement>(".sidebar-recent-session__link")!;
+      expect(link.getAttribute("href")).toBe(
+        sessionKey ? "/chat/main/dashboard/continued" : snapshotHref,
+      );
+      const icons = link.querySelectorAll(".session-source-icon");
+      expect(icons).toHaveLength(1);
+      expect(icons[0]?.getAttribute("aria-label")).toBe("Beam");
+      expect(icons[0]?.querySelector(".session-source-icon__art")).not.toBeNull();
+      expect(row.querySelector("[data-catalog-session-menu]") !== null).toBe(!sessionKey);
+      expect(row.querySelector("[data-sidebar-session-archive]") !== null).toBe(
+        Boolean(sessionKey),
+      );
+      return link;
+    };
+    const link = await render();
+    link.focus();
+    const adopted = await render(continuation);
+    expect(sidebar.querySelectorAll(`[data-session-key="${continuation}"]`)).toHaveLength(1);
+    expect(document.activeElement).toBe(adopted);
+    const released = await render();
+    expect(document.activeElement).toBe(released);
+  });
+
   it("uses catalog colors only until the live session owns the row", async () => {
     const { query, update } = await fixture({ sessionKey: undefined, color: "cyan" });
     const row = () => query<HTMLElement>("[data-catalog-session-key]");

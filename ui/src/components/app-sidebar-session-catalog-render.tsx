@@ -38,6 +38,7 @@ import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
 import { SessionGlyph, SessionRowBadges } from "./solid/session-presentation.tsx";
+import { SessionSourceIcon } from "./solid/session-source-icon.tsx";
 export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
@@ -232,7 +233,10 @@ function renderCatalogHostGroup(
               {running() ? <SessionGlyph content={undefined} running={running()} /> : undefined}
             </span>
             <span class="sidebar-recent-session__text">
-              <span class="sidebar-recent-session__title-row"> {marqueeLabel} </span>
+              <span class="sidebar-recent-session__title-row">
+                <SessionSourceIcon sessionKey={key()} catalog={readCatalog()} />
+                {marqueeLabel}
+              </span>
               <span class="sidebar-recent-session__details">
                 <span class="sidebar-recent-session__details-endcap">
                   {<SessionRowBadges pullRequest={readSession().pullRequest} />}
@@ -271,6 +275,7 @@ function renderCatalogHostGroup(
             host={params.host}
             session={liveRow()}
             display={{
+              catalog: readCatalog(),
               catalogIdentityKey: identityKey(),
               rowRef,
               pullRequest: readSession().pullRequest,

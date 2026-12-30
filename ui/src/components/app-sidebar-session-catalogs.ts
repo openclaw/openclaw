@@ -173,6 +173,7 @@ export type CatalogRowControls = Partial<
 >;
 
 export type CatalogBackingSessionDisplay = {
+  catalog: Pick<SessionCatalog, "id" | "label">;
   catalogIdentityKey: string;
   rowRef?: (
     element: HTMLElement,
