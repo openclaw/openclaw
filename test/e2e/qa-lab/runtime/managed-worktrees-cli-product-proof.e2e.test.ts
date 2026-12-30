@@ -1,4 +1,3 @@
-// QA Lab product proof for the managed-worktree child CLI lifecycle.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";

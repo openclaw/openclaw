@@ -233,8 +233,6 @@ function npmPack(spec: string, destinationDir: string) {
     "pack",
     spec,
     "--ignore-scripts",
-    // Publication readback must include fresh releases; this downloads only the
-    // requested artifact and does not change the dependency-install age policy.
     "--min-release-age=0",
     "--pack-destination",
     destinationDir,
@@ -313,7 +311,7 @@ function listFiles(rootDir: string, prefix = ""): string[] {
 }
 
 function readPackedPackage(tarballPath: string, extractDir: string) {
-  tar.x({ file: tarballPath, cwd: extractDir, sync: true });
+  tar.extractSync({ file: tarballPath, cwd: extractDir });
   const packageDir = path.join(extractDir, "package");
   const packageJson: unknown = JSON.parse(
     fs.readFileSync(path.join(packageDir, "package.json"), "utf8"),

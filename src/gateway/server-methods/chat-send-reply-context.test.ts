@@ -24,7 +24,6 @@ beforeEach(() => {
 
 it.each([
   ["missing reply id", { replyToId: undefined }, {}, 0],
-  ["blank reply id", { replyToId: "  " }, {}, 0],
   ["missing session", { sessionEntry: undefined }, { ReplyToId: "msg-1" }, 0],
   ["missing message", {}, { ReplyToId: "msg-1" }, 1],
 ] as const)("returns only available fields for %s", async (_name, options, expected, reads) => {

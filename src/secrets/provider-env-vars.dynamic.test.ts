@@ -1,4 +1,3 @@
-/** Tests dynamic provider env-var discovery from plugin metadata. */
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeEnvVars } from "../agents/sandbox/sanitize-env-vars.js";
@@ -335,13 +334,11 @@ describe("provider env vars dynamic manifest metadata", () => {
       resolveProviderAuthLookupMaps({ config: frozen }),
     );
 
-    // A mutable config can change in place, so every read recomputes its maps.
     const mutable: OpenClawConfig = { plugins: {} };
     expect(resolveProviderAuthLookupMaps({ config: mutable })).not.toBe(
       resolveProviderAuthLookupMaps({ config: mutable }),
     );
 
-    // The live runtime snapshot is mutable, but each publication advances its revision key.
     try {
       setRuntimeConfigSnapshot(mutable);
       const published = resolveProviderAuthLookupMaps({ config: mutable });

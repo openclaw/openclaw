@@ -21,7 +21,6 @@ type ConversationRouteFingerprintInput = Pick<
   routeContextObserved?: true;
 };
 
-/** Binds queued authority to the exact route facts admitted by the Gateway. */
 export function resolveConversationRouteFingerprint(
   route: ConversationRouteFingerprintInput,
 ): string {

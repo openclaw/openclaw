@@ -32,7 +32,6 @@ import type { MediaGenerateActionResult } from "./media-generate-tool-actions-sh
 
 const REVIEW_CANDIDATE_PAGE_SIZE = 8;
 
-/** Decisions stay scoped to one original task, never the newest job in a conversation. */
 export async function createImageGenerateReviewActionResult(params: {
   action: "review" | "deliver" | "supersede";
   taskId?: string;
@@ -146,7 +145,6 @@ export async function createImageGenerateReviewActionResult(params: {
   );
   const candidate = candidates[0];
   if (action === "review") {
-    // Task IDs are stable cursors even after a preceding candidate is approved.
     const remaining = candidates
       .filter((entry) => entry?.kind === "mediaCandidate")
       .filter((entry) => taskId || !params.cursor || entry.taskId.localeCompare(params.cursor) > 0)
@@ -158,8 +156,6 @@ export async function createImageGenerateReviewActionResult(params: {
     for (const entry of page) {
       const inspectionFiles: string[] = [];
       if (taskId) {
-        // Reuse the generated-media owner instead of granting workspace-only
-        // readers access to the queue spool. These private copies keep its normal TTL.
         const maxBytes = resolveGeneratedMediaMaxBytes(cfg, "image");
         for (const url of entry.expectedMediaUrls ?? []) {
           const { buffer } = await readLocalFileSafely({ filePath: url, maxBytes });

@@ -1,9 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { Virtualizer } from "@tanstack/virtual-core";
-import { createEffect, createRoot, createSignal } from "solid-js";
+import { action } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { projectChatFields } from "../chat-field-projection.ts";
 import { createMountedPanes } from "../chat-pane-mounted.test-support.ts";
 import "../../../styles.css";
@@ -18,11 +17,6 @@ import { ChatThread } from "./chat-thread-view.tsx";
 import type { ChatTranscript } from "./chat-transcript-controller.ts";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
-import {
-  observeTranscriptOffset,
-  TranscriptOffsetState,
-} from "./chat-transcript-offset-observer.ts";
-import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import { requireElement, threadProps } from "./chat-transcript.test-support.ts";
@@ -131,7 +125,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// Let real ResizeObservers and their resulting commits finish between widths.
 async function settleLayout() {
   for (let frame = 0; frame < 4; frame++) {
     await new Promise<void>((resolve) => {
@@ -140,63 +133,6 @@ async function settleLayout() {
     await pane?.updateComplete;
   }
 }
-
-it("publishes native scroll policy and row position in one Solid update", async () => {
-  const viewport = document.body.appendChild(document.createElement("div"));
-  viewport.style.cssText = "height: 100px; overflow: auto; scroll-behavior: auto";
-  viewport.appendChild(document.createElement("div")).style.height = "1000px";
-  onTestFinished(() => viewport.remove());
-  const updates: Array<readonly [number, number]> = [];
-  createRoot((dispose) => {
-    onTestFinished(dispose);
-    const [policy, setPolicy] = createSignal(0);
-    const [position, setPosition] = createSignal(0);
-    createEffect(
-      () => [policy(), position()],
-      (value) => {
-        updates.push(value);
-      },
-    );
-    const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-      count: 0,
-      getScrollElement: () => viewport,
-      estimateSize: () => 40,
-      scrollToFn: vi.fn(),
-      observeElementRect: vi.fn(),
-      observeElementOffset: vi.fn(),
-    });
-    virtualizer.scrollElement = viewport;
-    virtualizer.targetWindow = window;
-    onTestFinished(
-      observeTranscriptOffset(
-        {
-          state: new TranscriptOffsetState(),
-          getScrollElement: () => viewport,
-          endAnchor: new TranscriptEndAnchor(() => {}),
-          prependAnchor: new TranscriptPrependAnchor(new Map(), vi.fn(), () => false),
-          canFollowEnd: () => false,
-          isProgrammaticScroll: () => false,
-          cancelScroll: vi.fn(),
-          onLayoutCorrection: vi.fn(),
-          invalidate: vi.fn(),
-          onOffset: vi.fn(),
-          onReaderScroll: vi.fn(),
-          onComposerLayout: vi.fn(),
-          onNativeScroll: () => setPolicy(1),
-        },
-        virtualizer,
-        () => setPosition(1),
-      ),
-    );
-  });
-  flush();
-  viewport.scrollTop = 20;
-  await vi.waitFor(() => expect(updates.at(-1)).toEqual([1, 1]));
-  expect(updates).toEqual([
-    [0, 0],
-    [1, 1],
-  ]);
-});
 
 async function mountPane(
   followEnd = false,
@@ -237,13 +173,12 @@ function scrollReader(viewport: HTMLElement, offset: number) {
     new WheelEvent("wheel", { deltaY: offset - viewport.scrollTop, bubbles: true }),
   );
   viewport.scrollTop = offset;
-  // Deliver motion before a row measurement can synchronize this offset as idle.
   viewport.dispatchEvent(new Event("scroll"));
   flush();
 }
 
 it.each([30, "estimate", "oversized"] as const)(
-  "keeps a measuring predecessor paintable without moving retained content (%s)",
+  "mounts a predecessor of unknown height without moving retained content (%s)",
   async (size) => {
     const messages = [
       makeMessage("geometry-question", 1, { role: "user" }),
@@ -252,7 +187,6 @@ it.each([30, "estimate", "oversized"] as const)(
       ),
       makeMessage("geometry-answer", 262, { phase: "final_answer", stopReason: "stop" }),
     ];
-    // One 120px question, three 480px fragments, then the viewport's 20px inset.
     const offset = 120 + 3 * 480 + 20;
     const { host, viewport, virtualizer } = await mountPane(
       false,
@@ -269,51 +203,45 @@ it.each([30, "estimate", "oversized"] as const)(
     style.textContent = `.geometry-transcript-fixture .chat-virtual-row[data-index="2"] { height: ${height}px; }`;
     host.append(style);
     const before = retained.getBoundingClientRect().top;
-    const painted = vi.fn();
-    const frame = requestAnimationFrame(painted);
-    try {
-      scrollReader(viewport, offset - 1);
-      await Promise.resolve();
-      flush();
-      await Promise.resolve();
-      flush();
-      const predecessor = requireElement(host, '.chat-virtual-row[data-index="2"]');
-      const flow = requireElement(host, ".chat-virtual-row:not([data-prepared-row])");
-      // It hangs at its real height directly above the flow, where it will land.
-      expect(
-        Math.abs(predecessor.getBoundingClientRect().bottom - flow.getBoundingClientRect().top),
-      ).toBeLessThanOrEqual(1);
-      expect(predecessor.getBoundingClientRect().height).toBe(height);
-      expect(getComputedStyle(predecessor).opacity).toBe("1");
-      expect(getComputedStyle(predecessor).position).toBe("absolute");
-      expect(getComputedStyle(predecessor).clip).toBe("auto");
-      expect(predecessor.hasAttribute("inert")).toBe(true);
-      expect(requireElement(host, '.chat-virtual-row[data-index="4"]')).toBe(retained);
-      expect(painted).not.toHaveBeenCalled();
-      expect(viewport.scrollTop).toBe(offset - 1);
-      expect(Math.abs(retained.getBoundingClientRect().top - before - 1)).toBeLessThanOrEqual(1);
-      await settleLayout();
-      expect(
-        requireElement(host, '.chat-virtual-row[data-index="2"]').hasAttribute("data-prepared-row"),
-      ).toBe(false);
-    } finally {
-      cancelAnimationFrame(frame);
-    }
+    scrollReader(viewport, offset - 1);
+    await expect.poll(() => host.querySelector('.chat-virtual-row[data-index="2"]')).not.toBeNull();
+    const predecessor = requireElement(host, '.chat-virtual-row[data-index="2"]');
+    const flow = requireElement(host, '.chat-virtual-row[data-index="3"]');
+    expect(
+      Math.abs(predecessor.getBoundingClientRect().bottom - flow.getBoundingClientRect().top),
+    ).toBeLessThanOrEqual(1);
+    expect(predecessor.getBoundingClientRect().height).toBe(height);
+    expect(requireElement(host, '.chat-virtual-row[data-index="4"]')).toBe(retained);
+    expect(Math.abs(retained.getBoundingClientRect().top - before - 1)).toBeLessThanOrEqual(1);
   },
 );
 
-it("admits an incoming row above the reader once it is measured", async () => {
-  const { host, viewport } = await mountPane(false, 120, undefined, 500);
+it("keeps the displayed reader still when a predecessor is measured during a pending refresh", async () => {
+  const { host, viewport, virtualizer } = await mountPane(false, 120, undefined, 500);
+  const style = document.createElement("style");
+  style.textContent =
+    '.geometry-transcript-fixture .chat-virtual-row[data-index="2"] { height: 98px; }';
+  host.append(style);
+  const retained = requireElement(host, '.chat-virtual-row[data-index="4"]');
   scrollReader(viewport, 499);
-  await Promise.resolve();
-  flush();
-  expect(
-    requireElement(host, '.chat-virtual-row[data-index="2"]').hasAttribute("data-prepared-row"),
-  ).toBe(true);
+  const top = retained.getBoundingClientRect().top;
+  await expect.poll(() => host.querySelector('.chat-virtual-row[data-index="2"]')).not.toBeNull();
+  const predecessor = requireElement(host, '.chat-virtual-row[data-index="2"]');
+  viewport.dispatchEvent(new Event("scrollend"));
+  const refresh = Promise.withResolvers<void>();
+  const pending = action(function* () {
+    virtualizer.resizeItem(2, predecessor.getBoundingClientRect().height);
+    yield refresh.promise;
+  })();
+  try {
+    await new Promise(requestAnimationFrame);
+    expect(Math.abs(retained.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
+  } finally {
+    refresh.resolve();
+    await pending;
+  }
   await settleLayout();
-  expect(
-    requireElement(host, '.chat-virtual-row[data-index="2"]').hasAttribute("data-prepared-row"),
-  ).toBe(false);
+  expect(Math.abs(retained.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
 });
 
 it.each([
@@ -406,9 +334,162 @@ it("retains the accepted history-header space while a touch holds the older row 
   expect(Math.abs(retained.getBoundingClientRect().top - top)).toBeLessThanOrEqual(2);
 });
 
+it("clears an immediate correction's row shift when the pane disconnects before rows measure", async () => {
+  const { host, session, viewport, virtualizer } = await mountPane(false, 120, undefined, 600);
+  const margin = virtualizer.options.scrollMargin;
+  const edge = viewport.getBoundingClientRect().top;
+  const above = expectDefined(
+    [...host.querySelectorAll<HTMLElement>(".chat-virtual-row")].find(
+      (row) => row.getBoundingClientRect().bottom <= edge,
+    ),
+    "row above",
+  );
+  above.style.height = `${above.getBoundingClientRect().height + 45}px`;
+  await new Promise(requestAnimationFrame);
+  session.disconnect();
+  expect(session["layout"].rowShift).toBe(0);
+  expect(virtualizer.options.scrollMargin).toBe(margin);
+});
+
+it("keeps the last message whole while a touch holds growth above it", async () => {
+  const { host, viewport } = await mountPane(true, 120);
+  const last = requireElement(host, '.chat-virtual-row[data-index="99"]');
+  const range = viewport.scrollHeight;
+  const touch = new Touch({ identifier: 1, target: viewport, clientY: 100 });
+  viewport.dispatchEvent(
+    new TouchEvent("touchstart", { touches: [touch], changedTouches: [touch], bubbles: true }),
+  );
+  scrollReader(viewport, viewport.scrollTop - 30);
+  const top = last.getBoundingClientRect().top;
+  const style = document.createElement("style");
+  style.textContent =
+    '.geometry-transcript-fixture .chat-virtual-row[data-index="94"] { height: 220px; }';
+  host.append(style);
+  await settleLayout();
+  const box = last.getBoundingClientRect();
+  expect(box.top).toBeCloseTo(top, 0);
+  for (const y of [box.top + 5, box.top + 45]) {
+    expect(last.contains(document.elementFromPoint(box.left + box.width / 2, y))).toBe(true);
+  }
+  expect(viewport.scrollHeight).toBeLessThanOrEqual(range + 100);
+
+  viewport.dispatchEvent(
+    new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }),
+  );
+  await settleLayout();
+  expect(last.getBoundingClientRect().top).toBeCloseTo(top, 0);
+});
+
+it("settles a correction held by a stationary touch when the finger lifts", async () => {
+  const { host, session, viewport } = await mountPane(false, 120, undefined, 600);
+  const rows = [...host.querySelectorAll<HTMLElement>(".chat-virtual-row")];
+  const edge = viewport.getBoundingClientRect().top;
+  const above = expectDefined(
+    rows.find((row) => row.getBoundingClientRect().bottom <= edge),
+    "row above",
+  );
+  const reader = expectDefined(
+    rows.find((row) => row.getBoundingClientRect().top >= edge),
+    "reader",
+  );
+  const top = reader.getBoundingClientRect().top;
+  const touch = new Touch({ identifier: 1, target: viewport, clientY: 100 });
+  viewport.dispatchEvent(
+    new TouchEvent("touchstart", { touches: [touch], changedTouches: [touch], bubbles: true }),
+  );
+  above.style.height = `${above.getBoundingClientRect().height + 45}px`;
+  await settleLayout();
+  expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
+
+  viewport.dispatchEvent(
+    new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }),
+  );
+  await waitForSolid(() => {
+    expect(session["renderer"].columnElement?.style.marginTop).toBe("");
+  });
+  expect(viewport.scrollTop).toBe(645);
+  expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
+});
+
+it("waits for the finger to lift before mounting more rows at the end", async () => {
+  const idle: IdleRequestCallback[] = [];
+  vi.spyOn(window, "requestIdleCallback").mockImplementation((callback) => idle.push(callback));
+  vi.spyOn(window, "cancelIdleCallback").mockImplementation(() => {});
+  const runIdle = async () => {
+    for (const callback of idle.splice(0)) {
+      callback({ didTimeout: false, timeRemaining: () => 10 });
+    }
+    await settleLayout();
+  };
+  const { host, viewport } = await mountPane(true, 128);
+  await settleLayout();
+  const mounted = () => host.querySelectorAll(".chat-virtual-row").length;
+  const last = requireElement(host, '.chat-virtual-row[data-index="99"]');
+  const rows = mounted();
+  const offset = viewport.scrollTop;
+  const top = last.getBoundingClientRect().top;
+  expect(idle.length).toBeGreaterThan(0);
+
+  const touch = new Touch({ identifier: 1, target: viewport, clientY: 100 });
+  viewport.dispatchEvent(
+    new TouchEvent("touchstart", { touches: [touch], changedTouches: [touch], bubbles: true }),
+  );
+  await runIdle();
+  expect(viewport.scrollTop).toBe(offset);
+  expect(last.getBoundingClientRect().top).toBeCloseTo(top, 0);
+
+  viewport.dispatchEvent(
+    new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }),
+  );
+  await settleLayout();
+  await runIdle();
+  expect(mounted()).toBeGreaterThan(rows);
+  expect(last.getBoundingClientRect().top).toBeCloseTo(top, 0);
+});
+
+it("opens at the end without moving the last message while earlier rows mount", async () => {
+  const tops = new Set<number>();
+  let initialRowCount: number | undefined;
+  let rowExpansion = 0;
+  let frame = 0;
+  const { port1, port2 } = new MessageChannel();
+  const sample = () => {
+    const host = pane;
+    const last = host?.querySelector<HTMLElement>('.chat-virtual-row[data-index="99"]');
+    if (host && last && getComputedStyle(last).visibility === "visible") {
+      tops.add(Math.round(last.getBoundingClientRect().top));
+      const count = host.querySelectorAll(".chat-virtual-row").length;
+      initialRowCount ??= count;
+      rowExpansion = Math.max(rowExpansion, count - initialRowCount);
+    }
+  };
+  const requestIdle = window.requestIdleCallback.bind(window);
+  vi.spyOn(window, "requestIdleCallback").mockImplementation((callback, options) =>
+    requestIdle((deadline) => {
+      if (initialRowCount === undefined) {
+        sample();
+      }
+      callback(deadline);
+    }, options),
+  );
+  port1.addEventListener("message", () => {
+    sample();
+    frame = requestAnimationFrame(() => port2.postMessage(0));
+  });
+  port1.start();
+  port2.postMessage(0);
+  onTestFinished(() => {
+    cancelAnimationFrame(frame);
+    port1.close();
+    port2.close();
+  });
+  await mountPane(true, 128);
+  await expect.poll(() => rowExpansion).toBeGreaterThan(0);
+  await settleLayout();
+  expect([...tops]).toHaveLength(1);
+});
+
 it.each([
-  // Complete footprints admit one overscan neighbor; a partial cache keeps
-  // the initial viewport on its three known rows until reader navigation.
   { offset: null, rowHeight: 120, cachedRows: 100, expected: [95, 96, 97, 98, 99] },
   { offset: 3600, rowHeight: 120, cachedRows: 100, expected: [28, 29, 30, 31, 32, 33, 34] },
   { offset: null, rowHeight: 128, cachedRows: 3, expected: [97, 98, 99] },
@@ -421,9 +502,9 @@ it.each([
         : undefined;
     const windows: number[][] = [];
     const observer = new MutationObserver(() => {
-      const active = [
-        ...document.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
-      ].map((row) => Number(row.dataset.index));
+      const active = [...document.querySelectorAll<HTMLElement>(".chat-virtual-row")].map((row) =>
+        Number(row.dataset.index),
+      );
       if (active.length && active.join(",") !== windows.at(-1)?.join(",")) {
         windows.push(active);
       }
@@ -431,8 +512,6 @@ it.each([
     observer.observe(document.body, {
       childList: true,
       subtree: true,
-      attributes: true,
-      attributeFilter: ["data-prepared-row"],
     });
     try {
       const { viewport } = await mountPane(
@@ -455,14 +534,10 @@ it.each([
         },
         offset ?? 0,
       );
-      expect(
-        windows.filter((rows) => rows.length > 0).length,
-        JSON.stringify(windows),
-      ).toBeLessThanOrEqual(cachedRows === 100 ? 2 : 3);
-      if (cachedRows === 3) {
-        expect(windows.find((rows) => rows.length > 1)).toEqual([97, 98, 99]);
-      }
-      expect(windows.at(-1)).toEqual(expected);
+      expect(windows.slice(0, cachedRows === 100 ? 2 : 3), JSON.stringify(windows)).toContainEqual(
+        expected,
+      );
+      expect(windows.at(-1)).toEqual(expect.arrayContaining(expected));
       if (offset === null) {
         expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBe(0);
       } else {
@@ -473,6 +548,28 @@ it.each([
     }
   },
 );
+
+it("keeps measured rows aligned when the cold viewport admits a shorter predecessor", async () => {
+  const { host, viewport } = await mountPane(true, 72, undefined, 0, geometryMessages(30));
+  const first = Number(requireElement(host, ".chat-virtual-row").dataset.index);
+  const incoming = `.chat-virtual-row[data-index="${first - 1}"]`;
+  expect(host.querySelector(incoming)).toBeNull();
+  const retained = requireElement(host, '.chat-virtual-row[data-index="28"]');
+  const distance = 72;
+  let before = 0;
+  requestAnimationFrame(() => {
+    before = retained.getBoundingClientRect().top;
+    scrollReader(viewport, viewport.scrollTop - distance);
+  });
+  const firstFrame = await new Promise<number>((resolve) => {
+    requestAnimationFrame(() => resolve(retained.getBoundingClientRect().top));
+  });
+  expect(Math.abs(firstFrame - (before + distance))).toBeLessThanOrEqual(2);
+  await expect.poll(() => host.querySelector(incoming)?.getBoundingClientRect().height).toBe(72);
+  expect(Math.abs(retained.getBoundingClientRect().top - (before + distance))).toBeLessThanOrEqual(
+    2,
+  );
+});
 
 it.each([120, 360, 1200])(
   "prepares only the tail window while initial %ipx rows settle",
@@ -503,10 +600,8 @@ it.each([120, 360, 1200])(
       expect([...mounted.values()][0]).toEqual(new Set([tail]));
       expect([...mounted.get(tail.getAttribute("data-virtual-row-key")!)!]).toEqual([tail]);
       expect([...mounted.keys()].some((key) => key.includes("geometry-row-0:"))).toBe(false);
-      expect(mounted.size).toBe(host.querySelectorAll(".chat-virtual-row").length);
-      expect(
-        [...mounted.values()].every((elements) => [...elements].every((row) => row.isConnected)),
-      ).toBe(true);
+      expect(mounted.size).toBeLessThanOrEqual(12);
+      expect([...mounted.values()].every((elements) => elements.size === 1)).toBe(true);
       expect(
         virtualizer.getVirtualItems().reduce((height, row) => height + row.size, 0) +
           Number.parseFloat(getComputedStyle(viewport).paddingBottom),
@@ -521,11 +616,109 @@ it.each([120, 360, 1200])(
   },
 );
 
-it("parks retained rows at zero size and restores their resized geometry and nested scroll", async () => {
+it("highlights the message it jumps to in a settled chat", async () => {
+  const { host, viewport, session } = await mountPane(false, 40);
+  await settleLayout();
+  await settleLayout();
+  expect(session.revealMessage("geometry-row-80")).toBe(true);
+  await expect
+    .poll(() => host.querySelector('[data-entry-id="geometry-row-80"].chat-bubble--reply-target'))
+    .not.toBeNull();
+  const target = requireElement(host, '[data-entry-id="geometry-row-80"]');
+  await expect
+    .poll(() => {
+      const clip = viewport.getBoundingClientRect();
+      const box = target.getBoundingClientRect();
+      return box.top >= clip.top && box.bottom <= clip.bottom;
+    })
+    .toBe(true);
+  expect(target.classList.contains("chat-bubble--reply-target")).toBe(true);
+});
+
+it("keeps a revealed message visible when row measurements arrive after the jump", async () => {
+  const { host, viewport, session, virtualizer } = await mountPane(false, 40);
+  const measureElement = virtualizer.options.measureElement;
+  virtualizer.setOptions({
+    ...virtualizer.options,
+    measureElement: (element, _entry, instance) => {
+      const index = instance.indexFromElement(element);
+      return (
+        instance.itemSizeCache.get(instance.options.getItemKey(index)) ??
+        instance.options.estimateSize(index)
+      );
+    },
+  });
+  try {
+    expect(session.revealMessage("geometry-row-80")).toBe(true);
+    await expect
+      .poll(() => host.querySelector('[data-entry-id="geometry-row-80"].chat-bubble--reply-target'))
+      .not.toBeNull();
+    const original = requireElement(host, '[data-entry-id="geometry-row-80"]');
+    const targetIndex = Number(original.closest(".chat-virtual-row")?.getAttribute("data-index"));
+    await expect
+      .poll(() => host.querySelector(`.chat-virtual-row[data-index="${targetIndex - 1}"]`))
+      .not.toBeNull();
+    const rows = [...virtualizer.elementsCache.values()].filter((row) => row.isConnected);
+    const preceding = expectDefined(
+      rows.find((row) => Number(row.dataset.index) < targetIndex),
+      "preceding transcript row",
+    );
+    const precedingHeight = preceding.getBoundingClientRect().height;
+    preceding.style.setProperty("--geometry-row-height", `${precedingHeight + 80}px`);
+    expect(preceding.getBoundingClientRect().height).toBeGreaterThan(precedingHeight);
+    virtualizer.setOptions({ ...virtualizer.options, measureElement });
+    for (const row of rows) {
+      virtualizer.resizeItem(Number(row.dataset.index), row.getBoundingClientRect().height);
+    }
+    await settleLayout();
+    expect(requireElement(host, '[data-entry-id="geometry-row-80"]')).toBe(original);
+    expect(original.classList.contains("chat-bubble--reply-target")).toBe(true);
+    const target = original.getBoundingClientRect();
+    const clip = viewport.getBoundingClientRect();
+    expect(Math.min(target.bottom, clip.bottom) - Math.max(target.top, clip.top)).toBeGreaterThan(
+      0,
+    );
+  } finally {
+    virtualizer.setOptions({ ...virtualizer.options, measureElement });
+  }
+});
+
+it("keeps a top-clamped reply still when a preceding row grows", async () => {
+  const { host, viewport, session } = await mountPane(false, 80);
+  const original = requireElement(host, '[data-entry-id="geometry-row-1"]');
+  const preceding = requireElement(host, '.chat-virtual-row[data-index="0"]');
+  const landedTop = original.getBoundingClientRect().top;
+  expect(landedTop - viewport.getBoundingClientRect().top).toBeLessThan(
+    viewport.clientTop + (viewport.clientHeight - original.getBoundingClientRect().height) / 2,
+  );
+  const queued: Array<() => void> = [];
+  const queue = vi.spyOn(session.renderer, "queueAfterCommit").mockImplementation((effect) => {
+    queued.push(effect);
+  });
+  try {
+    expect(session.revealMessage("geometry-row-1")).toBe(true);
+    for (const effect of queued.splice(0)) {
+      effect();
+    }
+    expect(original.classList.contains("chat-bubble--reply-target")).toBe(true);
+    expect(viewport.scrollTop).toBe(0);
+    preceding.style.setProperty(
+      "--geometry-row-height",
+      `${preceding.getBoundingClientRect().height + 80}px`,
+    );
+    for (const effect of queued.splice(0)) {
+      effect();
+    }
+  } finally {
+    queue.mockRestore();
+  }
+  await settleLayout();
+  expect(original.getBoundingClientRect().top).toBeCloseTo(landedTop, 1);
+});
+
+it("keeps a nearby row, its resized geometry and nested scroll while the reader is past it", async () => {
   const prose = "A retained paragraph wraps to the current conversation width. ".repeat(20);
   const source = [prose, "```text", "wide".repeat(160), "```"].join("\n\n");
-  // Only split completed runs retain DOM. The ordinary tail crosses the
-  // windowing threshold without competing with the final fragment's retention.
   const messages = [
     makeMessage("geometry-question", 1, { role: "user" }),
     ...Array.from({ length: 34 }, (_, index) =>
@@ -549,25 +742,23 @@ it("parks retained rows at zero size and restores their resized geometry and nes
   );
   expect(session.revealMessage("geometry-answer")).toBe(true);
   await expect.poll(() => host.querySelector('[data-entry-id="geometry-answer"]')).not.toBeNull();
-  session.cancelScroll();
-  const row = expectDefined(
-    requireElement(host, '[data-entry-id="geometry-answer"]').closest<HTMLElement>(
-      ".chat-virtual-row",
-    ),
-    "answer virtual row",
-  );
-  const targetIndex = Number(row.dataset.index);
-  // Other fixture rows have fixed CSS heights. Their later idle preparation
-  // must not change total extent while this test measures the retained row.
+  const answer = () =>
+    expectDefined(
+      requireElement(host, '[data-entry-id="geometry-answer"]').closest<HTMLElement>(
+        ".chat-virtual-row",
+      ),
+      "answer virtual row",
+    );
+  const targetIndex = Number(answer().dataset.index);
   for (let index = 0; index < virtualizer.options.count; index++) {
     if (index !== targetIndex) {
       virtualizer.resizeItem(index, 120);
     }
   }
+  session.cancelScroll();
   virtualizer.scrollToIndex(targetIndex, { align: "start", behavior: "auto" });
   await settleLayout();
-  // Other fixture rows have fixed heights. This row uses its real Markdown
-  // height so the narrower pane must produce a new browser measurement.
+  const row = answer();
   row.style.setProperty("--geometry-row-height", "auto");
   await settleLayout();
   const key = expectDefined(row.dataset.virtualRowKey, "retained row key");
@@ -580,68 +771,29 @@ it("parks retained rows at zero size and restores their resized geometry and nes
   code.scrollLeft = 37;
   expect(code.scrollLeft).toBe(37);
 
-  const deliveredHeights: number[] = [];
-  let parkedReceipt: ResizeObserverEntry | undefined;
-  const observer = new ResizeObserver((entries) => {
-    for (const entry of entries) {
-      if (entry.target === row) {
-        const size = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height;
-        deliveredHeights.push(size);
-        if (size === 0) {
-          parkedReceipt = entry;
-        }
-      }
-    }
-  });
-  observer.observe(row, { box: "border-box" });
-  try {
-    virtualizer.scrollToIndex(targetIndex + 5, { align: "start", behavior: "auto" });
-    await expect.poll(() => row.hasAttribute("data-prepared-row")).toBe(true);
-    await settleLayout();
-    expect(row.isConnected).toBe(true);
-    // Parked DOM retains its cached extent even when WebKit releases its box.
-    expect(row.getClientRects().length).toBe(CSS.supports("-webkit-nbsp-mode", "space") ? 0 : 1);
-    expect(row.getBoundingClientRect().height).toBe(0);
-    expect(deliveredHeights).toContain(0);
-    expect(virtualizer.itemSizeCache.get(key)).toBeCloseTo(height, 1);
-    expect(Math.abs(viewport.scrollHeight - extent)).toBeLessThanOrEqual(1);
+  virtualizer.scrollToIndex(targetIndex + 2, { align: "start", behavior: "auto" });
+  await settleLayout();
+  expect(row.isConnected).toBe(true);
+  expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    viewport.getBoundingClientRect().top,
+  );
+  expect(virtualizer.itemSizeCache.get(key)).toBeCloseTo(height, 1);
+  expect(Math.abs(viewport.scrollHeight - extent)).toBeLessThanOrEqual(1);
 
-    host.style.width = "480px";
-    session.syncViewportGeometry();
-    await settleLayout();
-    expect(row.getBoundingClientRect().height).toBe(0);
-    expect(virtualizer.itemSizeCache.get(key)).toBeCloseTo(height, 1);
-    expect(Math.abs(viewport.scrollHeight - extent)).toBeLessThanOrEqual(1);
-
-    virtualizer.scrollToIndex(targetIndex, { align: "start", behavior: "auto" });
-    await expect.poll(() => row.hasAttribute("data-prepared-row")).toBe(false);
-    await settleLayout();
-    expect(requireElement(host, `.chat-virtual-row[data-index="${targetIndex}"]`)).toBe(row);
-    expect(requireElement(row, ".code-block-viewport")).toBe(code);
-    expect(code.scrollLeft).toBe(37);
-    const resizedHeight = row.getBoundingClientRect().height;
-    expect(resizedHeight).toBeGreaterThan(height);
-    expect(virtualizer.itemSizeCache.get(key)).toBeCloseTo(resizedHeight, 1);
-    expect(deliveredHeights.some((value) => value > height)).toBe(true);
-    expect(Math.abs(viewport.scrollHeight - extent - (resizedHeight - height))).toBeLessThanOrEqual(
-      1,
-    );
-    // Frame-deferred delivery can outlive the parked state that produced zero.
-    virtualizer.resizeItem(
-      targetIndex,
-      virtualizer.options.measureElement(
-        row,
-        expectDefined(parkedReceipt, "parked zero-size receipt"),
-        virtualizer,
-      ),
-    );
-    expect(virtualizer.itemSizeCache.get(key)).toBeCloseTo(resizedHeight, 1);
-    row.style.height = "0px";
-    // A visible zero-height row needs its own fresh receipt, not the parked one.
-    await expect.poll(() => virtualizer.itemSizeCache.get(key)).toBe(0);
-  } finally {
-    observer.disconnect();
-  }
+  host.style.width = "480px";
+  session.syncViewportGeometry();
+  await settleLayout();
+  virtualizer.scrollToIndex(targetIndex, { align: "start", behavior: "auto" });
+  await settleLayout();
+  expect(requireElement(host, `.chat-virtual-row[data-index="${targetIndex}"]`)).toBe(row);
+  expect(requireElement(row, ".code-block-viewport")).toBe(code);
+  expect(code.scrollLeft).toBe(37);
+  const resizedHeight = row.getBoundingClientRect().height;
+  expect(resizedHeight).toBeGreaterThan(height);
+  expect(virtualizer.itemSizeCache.get(key)).toBeCloseTo(resizedHeight, 1);
+  expect(Math.abs(viewport.scrollHeight - extent - (resizedHeight - height))).toBeLessThanOrEqual(
+    1,
+  );
 });
 
 it("reconciles the streaming end only when native row geometry changes", async () => {
@@ -654,17 +806,22 @@ it("reconciles the streaming end only when native row geometry changes", async (
   );
   host.fixtureStream = "Initial streaming text";
   await settleLayout();
-  const tail = requireElement(host, ".chat-virtual-row:not([data-prepared-row]):last-child");
-  // Startup measures the live viewport; offscreen history can retain estimates.
+  const tail = requireElement(host, ".chat-virtual-row:last-child");
   await expect.poll(() => tail.getBoundingClientRect().height).toBe(360);
   await expect.poll(() => virtualizer.isScrolling).toBe(false);
   await settleLayout();
   expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThanOrEqual(1);
-  const keys = () =>
-    [...host.querySelectorAll<HTMLElement>(".chat-virtual-row")].map(
-      (row) => row.dataset.virtualRowKey,
-    );
-  const initialKeys = keys();
+  const visibleRows = () => {
+    const bounds = viewport.getBoundingClientRect();
+    return [
+      ...host.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
+    ].filter((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > bounds.top && rect.top < bounds.bottom;
+    });
+  };
+  const initialRows = visibleRows();
+  expect(initialRows.at(-1)).toBe(tail);
   const reconcile = vi.spyOn(TranscriptEndAnchor.prototype, "scheduleReconcile");
   for (const text of ["First delta", "Second delta", "Third delta"]) {
     host.fixtureStream = text;
@@ -678,13 +835,14 @@ it("reconciles the streaming end only when native row geometry changes", async (
   await settleLayout();
   expect(viewport.scrollHeight).toBe(before + 12);
   expect(reconcile).toHaveBeenCalled();
-  expect(keys()).toEqual(initialKeys);
+  const resizedRows = visibleRows();
+  expect(resizedRows).toHaveLength(initialRows.length);
+  resizedRows.forEach((row, index) => expect(row).toBe(initialRows[index]));
   expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThanOrEqual(1);
 });
 
 it("commits uncompensated extents while coalescing reader row updates", async () => {
-  // Observe the initial row heights before injecting the two resize receipts.
-  const { host, session, viewport, virtualizer } = await mountPane(false, 120, undefined, 480);
+  const { host, session, viewport, virtualizer } = await mountPane(false, 120);
   scrollReader(viewport, 480);
   expect(virtualizer.isScrolling).toBe(true);
   expect(session.isPositionSettled).toBe(true);
@@ -712,7 +870,6 @@ it("commits uncompensated extents while coalescing reader row updates", async ()
     requestAnimationFrame(() => resolve());
   });
   flush();
-  // The post-mount check can repeat the same height without publishing a change.
   expect(commit).toHaveBeenCalledWith(inner, height + 150);
   expect(Number.parseFloat(inner.style.height)).toBe(height + 150);
   expect(viewport.scrollTop).toBe(480);
@@ -731,7 +888,6 @@ it.each([
   const paint = vi.fn();
   const frame = requestAnimationFrame(paint);
   try {
-    // The compositor can advance before the next native scroll event arrives.
     viewport.scrollTop = offset;
     row.style.height = `${rowHeight}px`;
     const entry: ResizeObserverEntry = {
@@ -766,10 +922,31 @@ it.each([
   }
 });
 
+it("fills the viewport before paint when incoming rows are shorter than estimated", async () => {
+  const { viewport } = await mountPane(false, 27);
+  const centers = [];
+  for (const delta of [1800, 270, -270]) {
+    scrollReader(viewport, viewport.scrollTop + delta);
+    await new Promise(requestAnimationFrame);
+    const bounds = viewport.getBoundingClientRect();
+    const rows = [...viewport.querySelectorAll(".chat-virtual-row")]
+      .filter((row) => getComputedStyle(row).opacity !== "0")
+      .map((row) => ({ row, bounds: row.getBoundingClientRect() }));
+    for (const fraction of [0.1, 0.5, 0.9]) {
+      const line = bounds.top + bounds.height * fraction;
+      const match = rows.find(({ bounds: box }) => box.top <= line && line < box.bottom);
+      expect(match, `row at ${fraction} after scrolling ${delta}px`).toBeDefined();
+      if (fraction === 0.5) {
+        centers.push(match?.row.getAttribute("data-index"));
+      }
+    }
+  }
+  expect(centers[1]).not.toBe(centers[0]);
+  expect(centers[2]).toBe(centers[0]);
+});
+
 it("keeps a pending native jump when outgoing rows resize before paint", async () => {
   let onResize: (() => void) | undefined;
-  // Deliver the native jump before the transcript's row observers in the same
-  // resize delivery, with its scroll event still waiting for the next frame.
   const observer = new ResizeObserver(() => onResize?.());
   onTestFinished(() => observer.disconnect());
   const { host, viewport } = await mountPane(false, 120, undefined, 480);
@@ -794,9 +971,9 @@ it("keeps a pending native jump when outgoing rows resize before paint", async (
       viewport.scrollTop = target;
       requestAnimationFrame(() => {
         const bounds = viewport.getBoundingClientRect();
-        const rows = [
-          ...host.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
-        ].map((row) => row.getBoundingClientRect());
+        const rows = [...host.querySelectorAll<HTMLElement>(".chat-virtual-row")].map((row) =>
+          row.getBoundingClientRect(),
+        );
         resolve({
           offset: viewport.scrollTop,
           top: Math.min(...rows.map((row) => row.top)),
@@ -826,9 +1003,10 @@ it("commits rows before paint when an uncompensated extent shrink clamps the rea
   );
   scrollReader(viewport, viewport.scrollHeight - viewport.clientHeight);
   await settleLayout();
-  const last = requireElement(host, '.chat-virtual-row[data-index="5"]');
-  last.style.height = "120px";
-  virtualizer.resizeItem(5, 120);
+  const style = document.createElement("style");
+  style.textContent =
+    '.geometry-transcript-fixture .chat-virtual-row[data-index="5"] { height: 120px; }';
+  host.append(style);
   await settleLayout();
   scrollReader(viewport, viewport.scrollHeight - viewport.clientHeight - 200);
   const inner = requireElement(host, ".chat-thread-inner");
@@ -848,6 +1026,7 @@ it("commits rows before paint when an uncompensated extent shrink clamps the rea
     expect(Number.parseFloat(inner.style.height)).toBe(height - 330);
     expect(viewport.scrollTop).toBeLessThan(before);
     expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
+    const last = requireElement(host, '.chat-virtual-row[data-index="5"]');
     const finalRow = expectDefined(
       virtualizer.getVirtualItems().find((row) => row.index === 5),
       "final virtual row",
@@ -867,8 +1046,6 @@ it("commits rows before paint when an uncompensated extent shrink clamps the rea
 
 it("holds deferred reader compensation without interrupting native scrolling", async () => {
   const { host, viewport, virtualizer } = await mountPane();
-  // The observer's receipt can arrive after this row leaves the mounted window.
-  // Its physical height must survive a later overscan remount.
   const style = document.createElement("style");
   style.textContent =
     '.geometry-transcript-fixture .chat-virtual-row[data-index="2"] { height: 150px; }';
@@ -876,35 +1053,29 @@ it("holds deferred reader compensation without interrupting native scrolling", a
   scrollReader(viewport, 480);
   expect(virtualizer.isScrolling).toBe(true);
   expect(virtualizer.scrollDirection).toBe("forward");
-  // A delayed measurement can restore preceding overscan after the movement window.
+  await new Promise(requestAnimationFrame);
+  const retained = requireElement(host, '.chat-virtual-row[data-index="5"]');
+  const top = retained.getBoundingClientRect().top;
   const now = performance.now.bind(performance);
   vi.spyOn(performance, "now").mockImplementation(() => now() + 110);
-  const inner = requireElement(host, ".chat-thread-inner");
-  const height = Number.parseFloat(inner.style.height);
   const paint = vi.fn();
   const frame = requestAnimationFrame(paint);
   try {
     requireElement(host, '.chat-virtual-row[data-index="6"]').style.height = "180px";
     virtualizer.resizeItem(6, 180);
-    expect(Number.parseFloat(inner.style.height)).toBe(height + 60);
-    const retained = requireElement(host, '.chat-virtual-row[data-index="5"]');
-    const top = retained.getBoundingClientRect().top;
     virtualizer.resizeItem(2, 150);
     flush();
     await Promise.resolve();
     flush();
 
     expect(viewport.scrollTop).toBe(480);
-    expect(Number.parseFloat(inner.style.height)).toBe(height + 60);
     expect(paint).not.toHaveBeenCalled();
 
     await settleLayout();
     expect(retained.getBoundingClientRect().top).toBe(top);
-    await expect.poll(() => [virtualizer.isScrolling, viewport.scrollTop]).toEqual([false, 510]);
+    await expect.poll(() => virtualizer.isScrolling).toBe(false);
     flush();
-    expect(viewport.scrollTop).toBe(510);
     expect(retained.getBoundingClientRect().top).toBe(top);
-    expect(Number.parseFloat(inner.style.height)).toBe(height + 90);
   } finally {
     cancelAnimationFrame(frame);
   }

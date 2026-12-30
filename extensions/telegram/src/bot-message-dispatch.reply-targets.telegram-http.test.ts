@@ -224,7 +224,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
             progressText: "Checking the requested result.",
           });
           await waitForBotApiCall((call) => call.method === "sendMessage");
-          // Wait for receipt adoption, not just the server accepting the card.
           await Promise.all(draftStreams.map((stream) => stream.waitForInFlight()));
           expect(draftStreams.some((stream) => stream.hasConsumedReplyTarget())).toBe(true);
           expect(acceptedCalls.find((call) => call.method === "sendMessage")?.fields).toMatchObject(
@@ -248,7 +247,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           cfg: { messages: { groupChat: { visibleReplies: "automatic" } } },
           finalReply: {
             text: finalText,
-            // The synthetic resolver supplies the target normally added by applyReplyTagsToPayload.
             replyToId: String(finalTarget),
           },
         },
@@ -265,6 +263,25 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
       expect([...visibleMessages.values()]).toEqual([finalText]);
     },
   );
+
+  it("replies to a game without quoting the generated label", async () => {
+    const context = createContext();
+    Object.assign(context.msg, {
+      text: undefined,
+      game: { title: "Pairs", description: "Match cards", photo: [] },
+    });
+    await dispatchProgressTurn(async () => {}, {
+      mode: "partial",
+      toolProgress: false,
+      context,
+      replyToMode: "first",
+      finalReply: { text: "The score." },
+    });
+    const reply = acceptedCalls.find((call) => call.method === "sendMessage")?.fields
+      .reply_parameters;
+    expect(reply).toMatchObject({ message_id: context.msg.message_id });
+    expect(reply).not.toHaveProperty("quote");
+  });
 
   it.each(["bot-reply", "older-source"] as const)(
     "selects the native reply target from %s context",
@@ -323,7 +340,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           quote_entities: [{ type: "bold", offset: 2, length: 5 }],
         });
         expect(sends.filter((call) => call.fields.text === "The selected answer.")).toHaveLength(1);
-        // Changing the target retires the old preview after its minimum visible dwell.
         await vi.advanceTimersByTimeAsync(4_000);
         await waitForBotApiCall(
           (call) => call.method === "deleteMessage" && Number(call.fields.message_id) === 1,
@@ -427,66 +443,83 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     expect(calls.some((call) => call.method === "deleteMessage")).toBe(false);
   });
 
-  it("replies to the inbound message after a first-mode preview releases its target", async () => {
-    const draftStreams: TelegramDraftStream[] = [];
-    observers.draftStream.mockImplementation((stream) => {
-      draftStreams.push(stream);
-    });
-    const context = createContext();
-    const inboundId = context.msg.message_id;
-    const preview = "The requested result is ready, and I am completing the final explanation.";
-    const finalText = `${preview} Done.`;
-    await dispatchProgressTurn(
-      async (options) => {
-        await emitToolStart(options, { name: "exec", phase: "start", toolCallId: "first" });
-        await waitForBotApiCall(
-          (call) => call.method === "sendMessage" && String(call.fields.text).includes("Exec"),
-        );
-        // Exercise target reuse after receipt adoption, not rotation during an unresolved send.
-        await Promise.all(draftStreams.map((stream) => stream.waitForInFlight()));
-        await options?.onAssistantMessageStart?.();
-        await options?.onPartialReply?.({ text: preview, delta: preview });
-        await waitForBotApiCall(
-          (call) => call.method === "sendMessage" && call.fields.text === preview,
-        );
-        const sends = calls.filter((call) => call.method === "sendMessage");
-        expect(sends).toHaveLength(2);
-        expect(sends[0]?.fields.reply_parameters).toMatchObject({ message_id: inboundId });
-        expect(sends[1]?.fields).not.toHaveProperty("reply_parameters");
-        expect(sends[1]?.fields).not.toHaveProperty("reply_to_message_id");
-        await expect
-          .poll(
-            () => draftStreams.find((stream) => stream.messageId() === 2)?.hasConsumedReplyTarget(),
-            { timeout: 5_000 },
-          )
-          .toBe(false);
-        expect(
-          calls.some((call) => call.method === "deleteMessage" && call.fields.message_id === 1),
-        ).toBe(true);
-      },
-      {
-        mode: "partial",
-        toolProgress: true,
-        replyToMode: "first",
-        accountId: "sut",
-        context,
-        finalReply: { text: finalText, replyToCurrent: true },
-      },
-    );
-    await expect.poll(() => [...visibleMessages.values()], { timeout: 5_000 }).toEqual([finalText]);
-    const finalSend = calls.find(
-      (call) => call.method === "sendMessage" && call.fields.text === finalText,
-    );
-    expect(
-      finalSend?.fields.reply_parameters,
-      JSON.stringify({ calls, visibleMessages: [...visibleMessages] }),
-    ).toMatchObject({
-      message_id: inboundId,
-      quote: "Run the failing command.",
-      quote_position: 0,
-    });
-    expect([...visibleMessages.keys()]).toEqual([3]);
-  });
+  it.each(["partial", "block"] as const)(
+    "keeps the inbound reply target across %s previews in first mode",
+    async (mode) => {
+      const draftStreams: TelegramDraftStream[] = [];
+      observers.draftStream.mockImplementation((stream) => {
+        draftStreams.push(stream);
+      });
+      const context = createContext();
+      const quote = {
+        message_id: context.msg.message_id,
+        quote: "Run the failing command.",
+        quote_position: 0,
+      };
+      const preview = "The requested result is ready, and I am completing the final explanation.";
+      const finalText = `${preview} Done.`;
+      await dispatchProgressTurn(
+        async (options) => {
+          await emitToolStart(options, { name: "exec", phase: "start", toolCallId: "first" });
+          await Promise.all(draftStreams.map((stream) => stream.flush()));
+          const first = calls.find((call) => call.method === "sendMessage");
+          expect(first?.fields.text).toContain("Exec");
+          expect(first?.fields.reply_parameters).toMatchObject(quote);
+          await options?.onAssistantMessageStart?.();
+          await options?.onPartialReply?.({ text: preview, delta: preview });
+          await Promise.all(draftStreams.map((stream) => stream.flush()));
+          if (mode === "partial") {
+            expect([...visibleMessages]).toEqual([[1, preview]]);
+            expect(
+              draftStreams.find((stream) => stream.messageId() === 1)?.hasConsumedReplyTarget(),
+            ).toBe(true);
+            return;
+          }
+          const sends = calls.filter((call) => call.method === "sendMessage");
+          expect(sends).toHaveLength(2);
+          expect(sends[1]?.fields.text).toBe(preview);
+          expect(sends[1]?.fields).not.toHaveProperty("reply_parameters");
+          expect(sends[1]?.fields).not.toHaveProperty("reply_to_message_id");
+          await vi.advanceTimersByTimeAsync(4_000);
+          await expect
+            .poll(
+              () =>
+                draftStreams.find((stream) => stream.messageId() === 2)?.hasConsumedReplyTarget(),
+              { timeout: 5_000 },
+            )
+            .toBe(false);
+          expect(
+            calls.some((call) => call.method === "deleteMessage" && call.fields.message_id === 1),
+          ).toBe(true);
+        },
+        {
+          mode,
+          toolProgress: true,
+          replyToMode: "first",
+          accountId: "sut",
+          context,
+          finalReply: { text: finalText, replyToCurrent: true },
+        },
+      );
+      await expect
+        .poll(() => [...visibleMessages.values()], { timeout: 5_000 })
+        .toEqual([finalText]);
+      if (mode === "partial") {
+        expect(calls.filter((call) => call.method === "sendMessage")).toHaveLength(1);
+        expect(calls.some((call) => call.method === "deleteMessage")).toBe(false);
+        expect([...visibleMessages.keys()]).toEqual([1]);
+        return;
+      }
+      const finalSend = calls.find(
+        (call) => call.method === "sendMessage" && call.fields.text === finalText,
+      );
+      expect(
+        finalSend?.fields.reply_parameters,
+        JSON.stringify({ calls, visibleMessages: [...visibleMessages] }),
+      ).toMatchObject(quote);
+      expect([...visibleMessages.keys()]).toEqual([3]);
+    },
+  );
   it("retains provider time and General-topic provenance in accepted transcript projections", async () => {
     await withOpenClawTestState({ prefix: "telegram-general-projection-" }, async (state) => {
       const context = createContext();
@@ -898,7 +931,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
             expect(ref).toBe(channelOptions?.hasRepliedRef);
             expect(ref).not.toBe(previousRef);
 
-            // The shared message-tool resolver owns consumption; dispatch owns reset.
             ref.value = true;
             expect(channelOptions?.hasRepliedRef?.value).toBe(true);
 

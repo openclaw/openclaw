@@ -28,7 +28,6 @@ suite.define(() => {
         ];
         const initial = models.map(({ provider, id }) => provider + "/" + id);
         const [first, second, third] = initial;
-        // An unavailable model ref must not disappear from the saved preference.
         const missing = "test/unlisted";
         const gateway = await installMockGateway(page, {
           agentModel: first,
@@ -52,7 +51,13 @@ suite.define(() => {
             .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-chat-model-option")));
         const row = (model: string) => list.locator('[data-chat-model-option="' + model + '"]');
         const handle = (model: string) => row(model).getByRole("button", { name: /^Reorder/ });
+        const providerColors = () =>
+          picker
+            .locator(".chat-controls__model-option-provider .provider-brand-icon:visible")
+            .evaluateAll((icons) => icons.map((icon) => getComputedStyle(icon).color).toSorted());
+        const brandColors = ["rgb(16, 163, 127)", "rgb(217, 119, 87)", "rgb(66, 133, 244)"];
         await expect.poll(order).toEqual(initial);
+        await expect.poll(providerColors).toEqual(brandColors);
         expect(await handle(third!).count()).toBe(0);
         const firstRow = row(first!);
         const source = await row(third!).getByText("Example Flash", { exact: true }).boundingBox();
@@ -87,6 +92,7 @@ suite.define(() => {
           }),
         ).toHaveLength(1);
         await search.fill("example");
+        await expect.poll(providerColors).toEqual(brandColors);
         await expect
           .poll(() => picker.locator('[data-chat-model-option][draggable="true"]:visible').count())
           .toBe(0);
@@ -204,8 +210,6 @@ suite.define(() => {
         await expect.poll(() => list.getAttribute("data-at-start")).toBe("false");
         await expect.poll(() => list.getAttribute("data-at-end")).toBe("false");
         await page.mouse.wheel(0, 2000);
-        // Newly mounted rows replace size estimates; finish the native scroll
-        // after the final row has been measured instead of assuming a wheel delta is an edge.
         const last = picker.locator('[data-chat-model-option="openai/model-23"]');
         await last.waitFor();
         await expect.poll(() => last.evaluate((el) => el.getBoundingClientRect().height)).toBe(36);
@@ -233,7 +237,7 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           agentModel: "openai/gpt-4o",
-          sessionInfo: { model: "gpt-4o-mini", modelProvider: "openai" },
+          sessions: [{ key: "agent:main:main", model: "gpt-4o-mini", modelProvider: "openai" }],
           models: [
             { provider: "openai", id: "gpt-4o", name: "GPT-4o" },
             { provider: "openai", id: "gpt-4o-mini", name: "GPT-4o mini" },
@@ -305,7 +309,6 @@ suite.define(() => {
             return first && second ? second.y - first.y - first.height : null;
           })
           .toBe(1);
-        // The saved, non-selected model remains identifiable without hover.
         const opacity = () =>
           picker
             .locator("[data-chat-model-favorite]:visible")
@@ -334,7 +337,6 @@ suite.define(() => {
         await expect.poll(() => selectedStar.getAttribute("aria-pressed")).toBe("false");
         await page.mouse.move(0, 0);
         expect.soft(await opacity()).toEqual(["0", "0", "1"]);
-        // Keyboard users see the active control, including when it replaces the selection check.
         await selected.focus();
         await page.keyboard.press("Tab");
         await expect
@@ -576,11 +578,9 @@ suite.define(() => {
           });
         }
         await expect.poll(() => star.isEnabled()).toBe(true);
-        await expect
-          .poll(() => picker.locator('[role="alert"]').textContent())
-          .toContain(
-            outcome === "conflict" ? "Favorites changed" : "Synthetic favorite save rejected",
-          );
+        const notice = page.locator("openclaw-toast-host").getByRole("alert");
+        await expect.poll(() => notice.textContent()).toContain("Couldn’t save favorites.");
+        expect(await picker.getByRole("alert").count()).toBe(0);
         const settledActiveTag = await page.evaluate(() => document.activeElement?.tagName);
         expect({ pendingActiveTag, settledActiveTag }).toEqual({
           pendingActiveTag: "INPUT",

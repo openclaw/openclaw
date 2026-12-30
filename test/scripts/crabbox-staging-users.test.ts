@@ -1,6 +1,6 @@
 import { ChildProcess } from "node:child_process";
 import { lstatSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { verifyNoStagingUsers } from "../../scripts/crabbox-staging-users.mts";
@@ -81,6 +81,23 @@ function fileRecord(path: string) {
   return `f11\nD0x${stat.dev.toString(16)}\ni${stat.ino}\n`;
 }
 
+function mountWarning(path: string) {
+  return `lsof: WARNING: can't stat() tmpfs file system ${path}\n      Output information may be incomplete.\n`;
+}
+
+it.each([
+  { kind: "unrelated", mount: slot, ok: true },
+  { kind: "prefix sibling", mount: stage + "-other", ok: true },
+  { kind: "staging", mount: stage, ok: false },
+  { kind: "containing filesystem", mount: dirname(stage), ok: false },
+  { kind: "root filesystem", mount: "/", ok: false },
+  { kind: "nested mount", mount: join(stage, "mount"), ok: false },
+  { kind: "noncanonical mount", mount: join(stage, "..") + "/./mount", ok: false },
+])("only tolerates unrelated mount warnings ($kind)", async ({ mount, ok }) => {
+  response({ stderr: mountWarning(mount) });
+  await expect(verify()).resolves.toMatchObject({ ok });
+});
+
 it.each(["own", "extra", "foreign"])(
   "exempts only its own exact lock without disclosing paths (%s)",
   async (user) => {
@@ -88,6 +105,7 @@ it.each(["own", "extra", "foreign"])(
     const pid = process.pid + Number(user === "foreign");
     response({
       stdout: `p${pid}\n${fileRecord(lock)}${extra ? fileRecord(stage) : ""}`,
+      stderr: mountWarning(stage + "-unrelated"),
       code: user === "own" ? 0 : 1,
     });
     await expect(verify(extra ? [stage, slot] : [slot], [lock])).resolves.toEqual(

@@ -88,12 +88,15 @@ class ChatMediaTranscriptLayoutTest {
         ClawDesignTheme {
           Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).testTag("full-chat")) {
             CompositionLocalProvider(LocalChatImageDecodeDispatcher provides imageDecodeDispatcher) {
-              ChatScreen(model, false, true, {}, {}, {}, {})
+              ChatScreen(model, false, true, {}, {}, {}, {}, offlineNotice = ChatOfflineNoticeKind.None)
             }
           }
         }
       }
-      composeRule.waitUntil { model.chatMessages.value.isNotEmpty() && !model.chatHistoryLoading.value }
+      // History loads on the runtime's IO scope and reaches the ViewModel through Android Main.
+      composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.runOnIdle { model.chatMessages.value.isNotEmpty() && !model.chatHistoryLoading.value }
+      }
       val controller =
         ChatController::class.java.cast(
           NodeRuntime::class.java

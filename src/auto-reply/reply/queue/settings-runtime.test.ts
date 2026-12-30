@@ -1,4 +1,3 @@
-// Tests runtime queue settings with mocked provider fallback state.
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveQueueSettings } from "./settings-runtime.js";

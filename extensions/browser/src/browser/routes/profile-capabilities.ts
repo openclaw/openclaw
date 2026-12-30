@@ -19,10 +19,6 @@ const PROFILE_MANAGEMENT_ROUTES = new Set([
   "/system-profile-import/dismiss",
 ]);
 
-/**
- * Enforce the selected engine and operator take-over at the shared HTTP/in-process route
- * boundary, so every caller (agent tools, CLI, node proxy, Control UI) meets the same checks.
- */
 export function withBrowserProfileCapabilities(
   app: BrowserRouteRegistrar,
   ctx: BrowserRouteContext,

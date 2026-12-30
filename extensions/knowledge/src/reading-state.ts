@@ -1,4 +1,3 @@
-/** Restore reading state by record/source identity, never by row position. */
 function key(node: Element): string {
   const owner = node.closest<HTMLElement>("[data-reading-key]");
   const own = owner?.dataset.readingKey ?? "view";

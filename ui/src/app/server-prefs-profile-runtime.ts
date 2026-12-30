@@ -30,8 +30,6 @@ import { rebaseSidebarEntries } from "./server-prefs-write-batch.ts";
 import { invalidateUserPreferences, saveUserPreferences } from "./user-prefs-cache.ts";
 import { loadUserPreferences } from "./user-prefs-request.ts";
 
-/** Presentation uses the same profile-only descriptors as the write owner. */
-
 export function canSyncAppearancePreference(
   context: Pick<ApplicationContext, "gateway" | "runtimeConfig">,
   key?: keyof typeof UI_APPEARANCE_PREFERENCE_KEYS,
@@ -76,8 +74,6 @@ export async function writeProfileAppearancePrefs(
   }
   const writesTheme = batch.theme !== undefined || batch.themeMode !== undefined;
   if (writesTheme) {
-    // themes.set owns the atomic theme/accent/font mutation, not other profile
-    // values. Leave those pending for a separately authorized users.prefs.set.
     batch = Object.fromEntries(
       Object.entries(batch).filter(([key]) =>
         ["theme", "themeMode", "accent", "fontUi", "fontChat"].includes(key),
@@ -103,7 +99,6 @@ export async function writeProfileAppearancePrefs(
       const snapshot = await loadUserPreferences(client, profileId, {
         keys: keys.map((key) => UI_NAVIGATION_PREFERENCE_KEYS[key]),
       });
-      // A read without complete coverage is never absence and must not seed a write.
       if (!canDispatch() || snapshot.status !== "ok") {
         return failure("Navigation preferences are unavailable.");
       }
@@ -206,7 +201,6 @@ export async function readProfileAppearancePrefs(
   return extractProfileUiPrefs(result.entries);
 }
 
-/** Called only after the existing async reader boundary, with the profile owner held by reference. */
 export async function loadProfileAppearancePrefs(
   client: GatewayBrowserClient,
   profileId: string,

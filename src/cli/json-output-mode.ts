@@ -1,4 +1,3 @@
-// Early JSON-output detection and console-log routing for parseable CLI stdout.
 import { withNoteOutput } from "../../packages/terminal-core/src/note-output.js";
 import { loggingState } from "../logging/state.js";
 import { isConfigSetJsonParseOnly } from "./config-output-mode.js";
@@ -15,11 +14,9 @@ function setConsoleRouting(stderr: boolean): void {
   loggingState.forceConsoleToStderr = stderr || stderrRoutingScopes > 0;
 }
 
-// Read at write time so preaction refinement and later routeLogsToStderr() calls also move notes.
 const noteOutputForConsoleRouting = () =>
   loggingState.forceConsoleToStderr ? process.stderr : process.stdout;
 
-/** Detects CLI JSON mode before Commander parses options, stopping at the argv sentinel. */
 export function hasJsonOutputFlag(argv: readonly string[]): boolean {
   for (const arg of argv) {
     if (arg === "--") {
@@ -32,7 +29,6 @@ export function hasJsonOutputFlag(argv: readonly string[]): boolean {
   return false;
 }
 
-/** Uses Commander-resolved output ownership when available, then falls back to argv. */
 export function isJsonOutputModeActive(argv: readonly string[]): boolean {
   return (
     resolvedJsonOutputMode ??
@@ -43,7 +39,6 @@ export function isJsonOutputModeActive(argv: readonly string[]): boolean {
   );
 }
 
-/** Keeps structured JSON stdout clean by routing incidental console logs and notes to stderr. */
 export async function withConsoleLogsRoutedToStderrForJson<T>(
   argv: readonly string[],
   run: () => Promise<T>,
@@ -70,7 +65,6 @@ export async function withConsoleLogsRoutedToStderrForJson<T>(
     return await withNoteOutput(noteOutputForConsoleRouting, run);
   } finally {
     if (!options.retainRoutingUntilProcessExit) {
-      // Restore the process-wide logging switch so nested/serial CLI calls keep their own output mode.
       setConsoleRouting(previousForceStderr);
       loggingState.earlyConsoleRoutingRestore = previousEarlyRestore;
       resolvedJsonOutputMode = previousJsonOutputMode;
@@ -78,7 +72,6 @@ export async function withConsoleLogsRoutedToStderrForJson<T>(
   }
 }
 
-/** Let resolved command metadata override conservative early literal-flag routing. */
 export function applyResolvedCommandOutputMode(
   jsonOutputMode: boolean,
   machineOutputMode = jsonOutputMode,
@@ -90,7 +83,6 @@ export function applyResolvedCommandOutputMode(
   }
 }
 
-/** Route startup diagnostics to stderr while a command's output mode is still being discovered. */
 export async function withConsoleLogsRoutedToStderr<T>(run: () => Promise<T>): Promise<T> {
   if (stderrRoutingScopes++ === 0) {
     stderrRoutingAfterScopes = loggingState.forceConsoleToStderr;
@@ -99,7 +91,6 @@ export async function withConsoleLogsRoutedToStderr<T>(run: () => Promise<T>): P
   try {
     return await run();
   } finally {
-    // Overlapping loads can finish in either order; only the last releases temporary routing.
     if (--stderrRoutingScopes === 0) {
       loggingState.forceConsoleToStderr = stderrRoutingAfterScopes;
     }

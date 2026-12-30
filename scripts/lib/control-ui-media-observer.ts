@@ -54,7 +54,6 @@ declare global {
   }
 }
 
-// Serialized into each benchmark document; all runtime dependencies stay inside this function.
 export function installControlUiMediaObserver(): void {
   const sources = new WeakMap<Blob, string>();
   const blobs = new Map<string, { source: string; revoked: boolean }>();
@@ -270,7 +269,6 @@ export function installControlUiMediaObserver(): void {
     startGeometry: () => {
       beforeGeometry = capture();
       sampleGeometry();
-      // Initial geometry establishes the baseline; it is not a change.
       geometryChanges = [];
       frameCount = 0;
       geometryFrame = requestAnimationFrame(sampleFrame);

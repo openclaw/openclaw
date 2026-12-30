@@ -1,4 +1,3 @@
-// Metadata-only operator audit queries over the canonical shared SQLite ledger.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -52,7 +51,6 @@ function isOwnerDecisionCursor(value: string): boolean {
   return parsePositiveAuditCursor(value) === null && isExecutionDecisionCursor(value);
 }
 
-/** Preserve the shipped audit.list result shape for run/tool-only clients. */
 function mapLegacyAuditEvent(event: AuditEventRecord): AuditEvent {
   if (event.kind === "message") {
     throw new Error("legacy audit.list cannot project message records");

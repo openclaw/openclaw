@@ -1,10 +1,11 @@
-// Doctor channel capability tests cover channel capability inspection and diagnostics.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { collectChannelDmPolicyDependencyWarnings } from "../../config/validation-channel-rules.js";
 import {
   getDoctorChannelCapabilities,
   resolveDoctorChannelAccountIds,
 } from "./channel-capabilities.js";
+import { scanEmptyAllowlistPolicyWarnings } from "./shared/empty-allowlist-scan.js";
+import { maybeRepairOpenPolicyAllowFrom } from "./shared/open-policy-allowfrom.js";
 
 const channelPluginMocks = vi.hoisted(() => ({
   getBundledChannelPlugin: vi.fn(() => undefined),
@@ -26,6 +27,7 @@ function expectCapabilities(
     groupModel: string,
     groupAllowFromFallbackToAllowFrom: boolean,
     warnOnEmptyGroupSenderAllowlist: boolean,
+    dmSupportsPairing?: boolean,
   ],
 ) {
   const [
@@ -33,16 +35,64 @@ function expectCapabilities(
     groupModel,
     groupAllowFromFallbackToAllowFrom,
     warnOnEmptyGroupSenderAllowlist,
+    dmSupportsPairing,
   ] = expected;
   expect(getDoctorChannelCapabilities(channelId)).toEqual({
     dmAllowFromMode,
     groupModel,
     groupAllowFromFallbackToAllowFrom,
     warnOnEmptyGroupSenderAllowlist,
+    dmSupportsPairing,
   });
 }
 
 describe("doctor channel capabilities", () => {
+  it("checks Synology sender IDs without suggesting pairing or adding allowFrom", async () => {
+    const cfg = {
+      channels: {
+        "synology-chat": {
+          dmPolicy: "allowlist",
+          allowedUserIds: ["42"],
+          accounts: {
+            inherited: {},
+            work: { allowedUserIds: "12,34" },
+            empty: { allowedUserIds: [] },
+            public: { dmPolicy: "open", allowedUserIds: ["*"] },
+          },
+        },
+      },
+    };
+    const warnings = await scanEmptyAllowlistPolicyWarnings(cfg, {
+      doctorFixCommand: "openclaw doctor --fix",
+    });
+    expect(warnings).toEqual([
+      expect.stringContaining("channels.synology-chat.accounts.empty.allowedUserIds"),
+    ]);
+    expect(warnings[0]).not.toContain("pairing");
+    expect(maybeRepairOpenPolicyAllowFrom(cfg).config).toEqual(cfg);
+  });
+
+  it("leaves omitted Synology IDs to account resolution while checking explicit empty overrides", async () => {
+    const id = "synology-chat";
+    const cfg = {
+      channels: {
+        [id]: {
+          dmPolicy: "allowlist",
+          accounts: { work: { allowedUserIds: ["42"] }, empty: { allowedUserIds: [] } },
+        },
+      },
+    };
+    const warnings = await scanEmptyAllowlistPolicyWarnings(cfg, {
+      doctorFixCommand: "openclaw doctor --fix",
+    });
+    const path = "channels.synology-chat.accounts.empty.allowedUserIds";
+    expect(warnings).toEqual([expect.stringContaining(path)]);
+    const issues = collectChannelDmPolicyDependencyWarnings(cfg, {
+      dmPolicyMetadata: new Map([[id, { id, ...getDoctorChannelCapabilities(id) }]]),
+    });
+    expect(issues.map((issue) => issue.path)).toEqual([path]);
+  });
+
   beforeEach(() => {
     channelPluginMocks.getBundledChannelPlugin.mockReset().mockReturnValue(undefined);
     channelPluginMocks.getChannelPlugin.mockReset().mockReturnValue(undefined);
@@ -109,7 +159,7 @@ describe("doctor channel capabilities", () => {
   it.each(["telegram"])(
     "returns %s sender semantics without loading its channel plugin",
     (channelId) => {
-      expectCapabilities(channelId, ["topOnly", "sender", true, true]);
+      expectCapabilities(channelId, ["topOnly", "sender", true, true, true]);
       expect(channelPluginMocks.getChannelPlugin).not.toHaveBeenCalled();
       expect(channelPluginMocks.getBundledChannelPlugin).not.toHaveBeenCalled();
     },

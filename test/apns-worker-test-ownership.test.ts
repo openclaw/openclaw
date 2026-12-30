@@ -74,13 +74,13 @@ it.each(consumers)("runs the real APNs reader $file in one fork owner", ({ file,
 
 it("preserves mixed watch selection when device pairing leaves the fast thread pool", () => {
   const pairing = "src/infra/device-pairing.test.ts";
-  const ordinary = "src/plugin-sdk/text-chunking.test.ts";
+  const ordinary = "src/plugin-sdk/allow-from.test.ts";
   expect(buildVitestRunPlans(["--watch", pairing, ordinary])).toEqual([
     {
       config: "test/vitest/vitest.database-worker-watch.config.ts",
       databaseWorkerWatchOwner: "test/vitest/vitest.unit-fast.config.ts",
       databaseWorkerWatchTests: [pairing],
-      forwardedArgs: [],
+      forwardedArgs: ["--watch"],
       includePatterns: [pairing, ordinary],
       watchMode: true,
     },

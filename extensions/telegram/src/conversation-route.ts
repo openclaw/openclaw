@@ -87,8 +87,6 @@ function prepareTelegramConversationRoute(params: ResolveTelegramConversationRou
 
   const rawTopicAgentId = params.topicAgentId?.trim();
   if (rawTopicAgentId) {
-    // Preserve the configured topic agent ID so topic-bound sessions stay stable
-    // even when that agent is not present in the current config snapshot.
     const topicAgentId = sanitizeAgentId(rawTopicAgentId);
     const sessionKey = normalizeLowercaseStringOrEmpty(
       buildAgentSessionKey({
@@ -183,13 +181,18 @@ export async function resolveTelegramConversationRoute(
   );
 }
 
-/** Prepare route policy once; the supplied binding facts are checked at the effect. */
 export function prepareTelegramConversationRouteInspection(
   params: ResolveTelegramConversationRouteParams,
 ) {
   const prepared = prepareTelegramConversationRoute(params);
   return {
     conversation: prepared.conversation,
+    explicitlyBound:
+      prepared.bindingMode.kind === "configured" ||
+      Boolean(params.topicAgentId?.trim()) ||
+      prepared.route.matchedBy === "binding.peer" ||
+      prepared.route.matchedBy === "binding.peer.parent" ||
+      prepared.route.matchedBy === "binding.peer.wildcard",
     resolve(inspection: ConversationBindingInspection) {
       return applyTelegramRuntimeRoute(
         prepared,
@@ -209,7 +212,6 @@ export async function inspectTelegramConversationRouteAsync(
   );
 }
 
-/** Extend only the inspected binding after native command authorization. */
 export async function touchTelegramConversationRoute(
   inspected: TelegramConversationRouteResult,
 ): Promise<void> {
@@ -221,7 +223,6 @@ export async function touchTelegramConversationRoute(
   await bindings.touchAsync(captured.bindingId, undefined, captured.conversation);
 }
 
-/** Outbound DMs reuse inbound binding facts: only an unbound named account is a fallback. */
 export function resolveTelegramOutboundDirectBaseSessionKey(params: {
   cfg: OpenClawConfig;
   route: Pick<TelegramResolvedRoute, "agentId" | "accountId" | "sessionKey">;
@@ -230,7 +231,6 @@ export function resolveTelegramOutboundDirectBaseSessionKey(params: {
   const resolvedRoute = resolveAgentRoute({
     cfg: params.cfg,
     channel: "telegram",
-    // Unbound destinations keep the caller's agent instead of requiring a fleet default.
     defaultAgentId: params.route.agentId,
     accountId: params.route.accountId,
     peer: { kind: "direct", id: params.chatId },
@@ -245,6 +245,18 @@ export function resolveTelegramOutboundDirectBaseSessionKey(params: {
   });
 }
 
+export function hasTelegramDmThreadSession(params: {
+  bindingMode: TelegramConversationBindingMode;
+  dmThreadId?: number;
+  botHasTopicsEnabled?: boolean;
+}): boolean {
+  return (
+    params.bindingMode.kind !== "runtime-bound" &&
+    params.bindingMode.kind !== "configured" &&
+    shouldUseTelegramDmThreadSession(params)
+  );
+}
+
 export function resolveTelegramTargetSession(params: {
   cfg: OpenClawConfig;
   route: TelegramResolvedRoute;
@@ -256,14 +268,13 @@ export function resolveTelegramTargetSession(params: {
   botHasTopicsEnabled?: boolean;
 }): string {
   if (params.bindingMode.kind === "runtime-bound" || params.bindingMode.kind === "configured") {
-    // Bindings select a complete session key, including any target thread.
     return params.bindingMode.sessionKey;
   }
   const baseSessionKey = resolveTelegramNamedAccountBaseSessionKey(
     resolveDefaultTelegramAccountId(params.cfg),
     params,
   );
-  return shouldUseTelegramDmThreadSession(params) && params.dmThreadId != null
+  return hasTelegramDmThreadSession(params) && params.dmThreadId != null
     ? resolveThreadSessionKeys({
         baseSessionKey,
         threadId: `${params.chatId}:${params.dmThreadId}`,
@@ -271,7 +282,6 @@ export function resolveTelegramTargetSession(params: {
     : baseSessionKey;
 }
 
-/** Route inbound DM-topic and named-account traffic to the same session as its messages. */
 export function applyTelegramTargetSession(
   params: Parameters<typeof resolveTelegramTargetSession>[0],
 ): TelegramResolvedRoute {

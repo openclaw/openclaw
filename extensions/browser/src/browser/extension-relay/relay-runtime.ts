@@ -12,12 +12,9 @@ type BindingOwner = {
   retired: boolean;
 };
 
-/** One physical Runtime, subscribed by the same exact logical owners as Fetch. */
 export class RelayRuntime {
   private readonly contexts = new Map<number, unknown>();
   private readonly subscribers = new Map<object, Subscription>();
-  // Context selectors still share the native Runtime; callback ownership is by
-  // registered name and does not depend on Runtime.enable subscriptions.
   private readonly bindings = new Map<object, BindingOwner>();
   private bindingQueue: Promise<unknown> = Promise.resolve();
 
@@ -54,8 +51,6 @@ export class RelayRuntime {
       }
       const result = await this.sendBinding(method, params);
       this.active.throwIfAborted();
-      // A successful native add must remain owned until queued detach cleanup,
-      // even when the logical session closes while worker admission awaits.
       binding.names.add(name);
       if (binding.retired) {
         throw new Error("Runtime session detached");
@@ -78,8 +73,6 @@ export class RelayRuntime {
       return {};
     }
     let result: unknown = {};
-    // Native removal affects every logical session on the physical debugger.
-    // Retired peers still own their native registrations until their cleanup runs.
     if (![...this.bindings.values()].some((peer) => peer !== binding && peer.names.has(name))) {
       result = await this.sendBinding("Runtime.removeBinding", { name });
       this.active.throwIfAborted();
@@ -122,8 +115,6 @@ export class RelayRuntime {
     }
     subscription.pending++;
     try {
-      // Each enable must pass the worker's current access gate, even when native
-      // Runtime is already enabled and no longer emits its existing contexts.
       await admit();
       this.active.throwIfAborted();
       if (this.subscribers.get(owner) !== subscription) {
@@ -151,8 +142,6 @@ export class RelayRuntime {
 
   disable(owner: object): void {
     this.subscribers.delete(owner);
-    // Keep the physical subscription until debugger detach: disabling it can
-    // lose context destruction events and reset another subscriber's Runtime.
   }
 
   event(method: string, params: unknown): void {
@@ -180,8 +169,6 @@ export class RelayRuntime {
       this.contexts.clear();
     }
     for (const subscription of this.subscribers.values()) {
-      // Producer-authorized events stay live while admission awaits. Remember
-      // only current context IDs until initial replay, so that replay cannot duplicate them.
       if (method === "Runtime.executionContextCreated" && typeof createdId === "number") {
         subscription.delivered?.add(createdId);
       } else if (

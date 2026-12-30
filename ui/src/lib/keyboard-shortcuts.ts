@@ -18,7 +18,6 @@ export function handleContextMenuEvent(
   if (!trigger && !(event.target instanceof HTMLElement)) {
     return;
   }
-  // Prevent the shortcut default so macOS Chromium does not synthesize a second context menu.
   event.preventDefault();
   event.stopPropagation();
   const resolvedTrigger = trigger ?? (event.target as HTMLElement);

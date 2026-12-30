@@ -29,7 +29,6 @@ export function isCodeModeControlTool(tool: object): boolean {
   return codeModeControlTools.has(tool);
 }
 
-/** Return whether a tool is the marked Code Mode `exec` control tool (not a plain shell exec). */
 export function isCodeModeExecTool(tool: AnyAgentTool): boolean {
   return (
     isCodeModeControlTool(tool) && normalizeToolPolicyName(tool.name) === CODE_MODE_EXEC_TOOL_NAME
@@ -50,8 +49,6 @@ function normalizeCodeModeExecParams(params: unknown): unknown {
   const code = readNonBlankString(params.code);
   const command = readNonBlankString(params.command);
   if (code !== undefined && command === undefined) {
-    // Code-mode accepts both `code` and generic exec `command`; keep them paired
-    // so downstream hooks can read either shape.
     return { ...params, command: code };
   }
   if (command !== undefined && code === undefined) {
@@ -99,7 +96,6 @@ export function normalizeCodeModeExecBeforeHookParams(params: {
 
 type CodeModeExecReconcileOwner = { tool: AnyAgentTool } | { toolKind: unknown };
 
-/** Reconcile policy- or hook-adjusted aliases after raw-input normalization. */
 export function reconcileCodeModeExecBeforeHookParams(params: {
   owner: CodeModeExecReconcileOwner;
   originalParams: unknown;
@@ -130,8 +126,6 @@ export function reconcileCodeModeExecBeforeHookParams(params: {
     Object.hasOwn(params.adjustedParams, "code") && adjustedCode !== hookCode;
   const adjustedCommandChanged =
     Object.hasOwn(params.adjustedParams, "command") && adjustedCommand !== hookCode;
-  // Invalidation must dominate a simultaneous valid rewrite; otherwise runtime
-  // ignores the invalid alias and executes the other one.
   if (adjustedCodeChanged && readNonBlankString(adjustedCode) === undefined) {
     return { ...params.adjustedParams, command: adjustedCode };
   }

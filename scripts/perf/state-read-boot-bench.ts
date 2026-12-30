@@ -1,20 +1,3 @@
-/**
- * Synthetic startup reads through an already-built state-read owner:
- * node --expose-gc --import ./scripts/perf/team-shape-stress-loader.mjs \
- *   scripts/perf/state-read-boot-bench.ts \
- *   --build-root /path/to/revision --iterations 1000
- * Repeat with --allocations for sampled MAIN-ISOLATE allocation, including GC'd
- * objects. Compare timing only in untraced passes; alternate base/candidate runs.
- *
- * Four sequential awaited reads precede two concurrent retained reads, followed
- * by a separate warm phase. This deliberately exercises pool handoff; it is not
- * a recorded Gateway boot. Physical worker starts come from runtime telemetry,
- * including nested native workers. Process CPU includes all isolates; sampled
- * allocation does not. Whole-Gateway readiness/RSS proof remains separate.
- * Fixture creation/imports and final cleanup are outside both measured phases.
- * The fixture has 10,000 unrelated machine-state rows and 40 plugin descriptors.
- * All runtime functions load from the selected dist; generated files are untouched.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -31,7 +14,7 @@ import type * as MachineState from "../../src/state/config-machine-state-write.j
 import type * as Reads from "../../src/state/openclaw-state-db-readonly.js";
 import type * as State from "../../src/state/openclaw-state-db.js";
 import type { OpenClawStateReadCommand } from "../../src/state/openclaw-state-read.types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -53,15 +36,12 @@ const iterations = parseStrictIntegerOption({
 });
 const modules: Record<string, { file: string; sha256: string }> = {};
 
-// tsdown exposes internal chunks with short aliases; resolve the explicit export,
-// never infer an alias from a prior build or rewrite the generated module.
 async function built<T>(prefix: string, name: string): Promise<T> {
   for (const file of readdirSync(dist)
     .filter((entry) => entry.startsWith(`${prefix}-`) && entry.endsWith(".mjs"))
     .toSorted()) {
     const source = readFileSync(path.join(dist, file), "utf8");
     for (const block of source.matchAll(/export\s*\{([^}]+)\};/g)) {
-      // The matched export expression always includes its nonempty capture.
       const exported = block[1]!.split(",").map((part) => part.trim());
       const selected = exported.find((part) => part === name || part.startsWith(`${name} as `));
       if (!selected) {
@@ -129,12 +109,7 @@ async function measure(run: () => Promise<void>, operations: number) {
   await nextTurn();
   const inspector = new Session();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   try {
     const workersBefore = lifecycle().workerLifecycle;

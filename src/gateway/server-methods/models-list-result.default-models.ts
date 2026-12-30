@@ -12,10 +12,6 @@ import {
 import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { resolveAgentModelPrimaryValue } from "../../config/model-input.js";
 
-/**
- * Auto utility preview from agents.defaults.model, plus the route the utility
- * model in effect (automatic or explicit) runs on.
- */
 export async function resolveDefaultModelsPreview(
   params: UtilityCompletionRuntimeParams & {
     request: ModelsListParams;
@@ -40,33 +36,36 @@ export async function resolveDefaultModelsPreview(
   const includeAgentUtilityModel =
     request.includeDefaultModels === true && !request.sessionKey && !request.authProfileId;
   const { cfg, metadataSnapshot, snapshot: catalog } = params;
+  const selection = resolveUtilityModelSelectionForAgent({
+    cfg,
+    agentId: params.agentId,
+    catalog,
+    metadataSnapshot,
+  });
   const utilityModel: NonNullable<ModelsListResult["utilityModel"]> =
-    resolveUtilityModelSelectionForAgent({
-      cfg,
-      agentId: params.agentId,
-      catalog,
-      metadataSnapshot,
-    }) ?? {
-      modelRef: null,
-      source:
-        readUtilityModelSetting(cfg, params.agentId).kind === "disabled" ? "disabled" : "none",
-    };
+    "modelRef" in selection
+      ? selection
+      : {
+          modelRef: null,
+          source:
+            readUtilityModelSetting(cfg, params.agentId).kind === "disabled" ? "disabled" : "none",
+        };
   const primary = resolveDefaultModelForAgent({
     cfg,
     manifestPlugins: metadataSnapshot,
     allowPluginNormalization: false,
   });
   const automaticUtilityModel =
-    resolveAutomaticUtilityModelRef({
-      cfg,
-      primaryProvider: primary.provider,
-      primaryModelRef: resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model),
-      primaryModelId: primary.model,
-      catalog,
-      metadataSnapshot,
-    }) ?? null;
-  // The picker shows the defaults for all agents, so report a route only for a sole
-  // agent that runs exactly that setting: its own override would describe another model.
+    (primary &&
+      resolveAutomaticUtilityModelRef({
+        cfg,
+        primaryProvider: primary.provider,
+        primaryModelRef: resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model),
+        primaryModelId: primary.model,
+        catalog,
+        metadataSnapshot,
+      })) ??
+    null;
   const agentId = tryResolveLegacyCompatibilityAgentId(cfg);
   const defaults = readUtilityModelSetting(cfg);
   const effective = agentId ? readUtilityModelSetting(cfg, agentId) : undefined;

@@ -6,8 +6,6 @@ type UpdateStartupTiming = {
   migrationLeaseMs: number;
 };
 
-// Service activation precedes cold-start loading and the authenticated handshake.
-// Setup and update observers share the Windows cold-boot allowance.
 export function resolveGatewayStartupTiming(platform?: NodeJS.Platform): GatewayStartupTiming;
 export function resolveGatewayStartupTiming(
   platform: NodeJS.Platform,
@@ -19,15 +17,12 @@ export function resolveGatewayStartupTiming(
 ) {
   const windows = platform === "win32";
   const timing = {
-    // Windows cold boots with large agent databases can take tens of minutes.
-    // Allow activation, cold loading, and readiness one normal update step each.
     deadlineMs: windows ? 3 * DEFAULT_UPDATE_STEP_TIMEOUT_MS : 45_000,
     probeTimeoutMs: windows ? 15_000 : 10_000,
   };
   if (!update) {
     return timing;
   }
-  // Keep the state/SQLite lease owner out of setup's eager import graph.
   const floorMs = Math.max(update.migrationLeaseMs, windows ? timing.deadlineMs : 0);
   return {
     ...timing,

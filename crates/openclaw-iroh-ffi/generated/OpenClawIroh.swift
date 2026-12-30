@@ -435,6 +435,22 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+    typealias FfiType = UInt64
+    typealias SwiftType = UInt64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
     typealias FfiType = Int64
     typealias SwiftType = Int64
@@ -691,9 +707,16 @@ public protocol ConnectionProtocol: AnyObject, Sendable {
      */
     func openBi(cancel: CancelToken?) async throws  -> BiStream
 
+    /**
+     * UDP datagrams received on this connection, including keep-alive acknowledgements.
+     */
+    func receivedDatagrams()  -> UInt64
+
     func remoteId()  -> String
 
     func setMaxConcurrentBiStreams(count: UInt32)
+
+    func tlsExporterBinding() throws  -> Data
 
 }
 open class Connection: ConnectionProtocol, @unchecked Sendable {
@@ -816,6 +839,17 @@ open func openBi(cancel: CancelToken? = nil)async throws  -> BiStream  {
         )
 }
 
+    /**
+     * UDP datagrams received on this connection, including keep-alive acknowledgements.
+     */
+open func receivedDatagrams() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+    uniffi_openclaw_iroh_ffi_fn_method_connection_received_datagrams(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
 open func remoteId() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
     uniffi_openclaw_iroh_ffi_fn_method_connection_remote_id(
@@ -830,6 +864,14 @@ open func setMaxConcurrentBiStreams(count: UInt32)  {try! rustCall() {
         FfiConverterUInt32.lower(count),$0
     )
 }
+}
+
+open func tlsExporterBinding()throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeIrohError_lift) {
+    uniffi_openclaw_iroh_ffi_fn_method_connection_tls_exporter_binding(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
 
 
@@ -2214,10 +2256,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_openclaw_iroh_ffi_checksum_method_connection_open_bi() != 13239) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_openclaw_iroh_ffi_checksum_method_connection_received_datagrams() != 10563) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_openclaw_iroh_ffi_checksum_method_connection_remote_id() != 34609) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_openclaw_iroh_ffi_checksum_method_connection_set_max_concurrent_bi_streams() != 56518) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_openclaw_iroh_ffi_checksum_method_connection_tls_exporter_binding() != 30068) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_openclaw_iroh_ffi_checksum_method_endpoint_accept() != 57964) {

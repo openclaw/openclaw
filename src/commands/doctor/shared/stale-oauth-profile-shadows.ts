@@ -1,4 +1,3 @@
-// Doctor cleanup for per-agent OAuth profiles shadowing fresher main-agent credentials.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -51,7 +50,6 @@ async function loadRawAuthProfileStore(authPath: string): Promise<Record<string,
 
 function hasLegacyOAuthSidecarRef(raw: Record<string, unknown> | null, profileId: string): boolean {
   const profile = raw && isRecord(raw.profiles) ? raw.profiles[profileId] : undefined;
-  // Sidecar-backed profiles need legacy migration, never shadow cleanup.
   return (
     isRecord(profile) &&
     profile.type === "oauth" &&
@@ -116,7 +114,6 @@ function shouldRemoveLocalOAuthShadow(params: {
   return mainExpires >= localExpires;
 }
 
-/** Find local OAuth profiles that safely inherit fresher main-agent credentials instead. */
 export async function scanStaleOAuthProfileShadows(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -210,7 +207,6 @@ function removeStaleProfilesFromStore(params: {
   return removedProfileIds;
 }
 
-/** Format warnings for stale per-agent OAuth profile shadows. */
 export function collectStaleOAuthProfileShadowWarnings(params: {
   hits: StaleOAuthProfileShadow[];
   doctorFixCommand: string;
@@ -221,7 +217,6 @@ export function collectStaleOAuthProfileShadowWarnings(params: {
   );
 }
 
-/** Remove stale per-agent OAuth profile shadows after rechecking each locked store. */
 export async function repairStaleOAuthProfileShadows(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

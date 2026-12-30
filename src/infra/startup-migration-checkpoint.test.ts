@@ -1,7 +1,6 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { seedNativeVersionZeroState } from "../state/native-version-zero.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
@@ -13,22 +12,17 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
 import { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { runClientCredentialOperation } from "./client-credential-store.js";
 import { generateStoredDeviceIdentity } from "./device-identity-material.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { OpenClawStateOwnershipError } from "./sqlite-lifecycle-errors.js";
 import {
   acquireStartupMigrationLeaseWithWait,
-  hasActiveStartupMigrationLease,
   STARTUP_MIGRATION_LEASE_TTL_MS,
 } from "./startup-migration-checkpoint.js";
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-});
-
-const startupMigrationTempDirs = useAutoCleanupTempDirTracker(afterEach);
+const startupMigrationTempDirs = useStateDatabaseTempDirs();
 
 const { DatabaseSync } = requireNodeSqlite();
 let env: NodeJS.ProcessEnv;
@@ -67,17 +61,12 @@ function waitClock(initialNowMs = 1001, onSleep = () => {}) {
     },
   };
 }
-function isActive(nowMs: number) {
-  return hasActiveStartupMigrationLease({ env, nowMs });
-}
 async function assertReclaimed(stale: Lease, timeoutMs = 0) {
-  expect(isActive(1001)).toBe(false);
   using _ = await acquireLease({ owner: "replacement", now: () => 1001, timeoutMs });
   stale.release();
-  expect(isActive(1002)).toBe(true);
+  expect(readRow("SELECT owner FROM state_leases")).toEqual({ owner: "replacement" });
 }
 
-/** Models a prior host or recycled PID without replacing the real lease store. */
 function overwriteStartupMigrationLeaseOwner(changes: { host?: string; startedAt?: number }): void {
   withOpenClawStateStartupMigrationCheckpointDatabase(
     (db) => {
@@ -157,11 +146,8 @@ describe("startup migration lease", () => {
       if (!admittedOwner) {
         closeOpenClawStateDatabaseForTest();
       }
-      // Enter before the cached handle's native observer, not from its callback scope.
       const execTarget = admittedOwner ? database : DatabaseSync.prototype;
       const originalExec = execTarget.exec;
-      // Closing a handle leaves process admission warm. The real claim owner must
-      // publish its committed authority before this transaction can write.
       let claimed = false;
       const exec = vi.spyOn(execTarget, "exec").mockImplementation(function (
         this: import("node:sqlite").DatabaseSync,
@@ -232,16 +218,14 @@ describe("startup migration lease", () => {
         `OpenClaw startup migrations are already running for this state directory; retry after the other OpenClaw process finishes or after 1970-01-01T00:05:01.000Z. (held by pid ${process.pid})`,
       );
       expect(clock.monotonicNow()).toBe(500);
-      expect(isActive(clock.now())).toBe(true);
+      expect(readRow("SELECT owner FROM state_leases")).toEqual({ owner: "first" });
     },
   );
 
   it("waits for an unknown prior-host owner to expire before acquiring its lease", async () => {
     const prior = await acquireLease({ now: () => 1000, owner: "prior" });
     overwriteStartupMigrationLeaseOwner({ host: "previous-pod" });
-    const clock = waitClock(1000 + STARTUP_MIGRATION_LEASE_TTL_MS - 1, () => {
-      expect(isActive(clock.now())).toBe(true);
-    });
+    const clock = waitClock(1000 + STARTUP_MIGRATION_LEASE_TTL_MS - 1);
     using _ = await acquireLease({
       owner: "replacement",
       timeoutMs: 500,
@@ -250,7 +234,7 @@ describe("startup migration lease", () => {
     });
     expect(clock.monotonicNow()).toBe(250);
     prior.release();
-    expect(isActive(clock.now())).toBe(true);
+    expect(readRow("SELECT owner FROM state_leases")).toEqual({ owner: "replacement" });
   });
 
   it("reclaims an active startup migration lease whose owner process is gone", async () => {
@@ -259,14 +243,11 @@ describe("startup migration lease", () => {
     await assertReclaimed(stale, STARTUP_MIGRATION_LEASE_TTL_MS);
   });
 
-  // PID numbers are recycled by the OS. Without the start-time guard a stale lease whose PID was
-  // reassigned to an unrelated live process would block startup for the full TTL.
   it.skipIf(process.platform === "win32")(
     "reclaims a startup migration lease whose owner PID was recycled",
     async () => {
       const stale = await acquireLease({ now: () => 1000, owner: "stale" });
 
-      // The owner PID is this live test process; only the recorded start identity is stale.
       overwriteStartupMigrationLeaseOwner({ startedAt: 1 });
 
       await assertReclaimed(stale);
@@ -281,16 +262,15 @@ describe("startup migration lease", () => {
       }
       const lease = await acquireLease({ now: () => 1000, owner: "first" });
 
-      expect(hasActiveStartupMigrationLease({ env, nowMs: 1001 })).toBe(true);
       lease.heartbeat({ nowMs: 300_000 });
-      expect(hasActiveStartupMigrationLease({ env, nowMs: 301_001 })).toBe(true);
+      expect(readRow("SELECT expires_at FROM state_leases")).toEqual({ expires_at: 600_000 });
 
       await expect(acquireLease({ now: () => 301_001, owner: "second" })).rejects.toThrow(
         "OpenClaw startup migrations are already running",
       );
 
       lease.release();
-      expect(hasActiveStartupMigrationLease({ env, nowMs: 301_002 })).toBe(false);
+      expect(readRow("SELECT owner FROM state_leases")).toBeUndefined();
     },
   );
 

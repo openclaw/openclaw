@@ -7,6 +7,7 @@ import {
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { prepareAgentRunUserTurn } from "./agent-run-user-turn.js";
 import type { AgentTurnContext } from "./types.js";
 
@@ -48,7 +49,7 @@ vi.mock(
 
 type TurnParams = Parameters<typeof prepareAgentRunUserTurn>[0];
 const sessionEntry: SessionEntry = { sessionId: "admitted-session", updatedAt: 1 };
-function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams> = {}) {
+function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams>) {
   const message = "user input";
   const runId = `${entry.sessionId}-run`;
   return prepareAgentRunUserTurn({
@@ -62,6 +63,7 @@ function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams> = {}) {
     activeSessionAgentId: "main",
     cfg: {},
     client: null,
+    senderIsOwner: false,
     images: [],
     offloadedRefs: [],
     suppressVisibleSessionEffects: false,
@@ -211,7 +213,7 @@ it.each([
         }
         if (stopReason) {
           abort.abort(
-            stopReason === "user-stop" ? createAgentRunDirectAbortError(true) : undefined,
+            stopReason === "user-stop" ? createAgentRunDirectAbortError("user-stop") : undefined,
           );
         }
         throw failure;
@@ -250,3 +252,37 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["a peer request", "agent:main:requester", true],
+  ["a self-send", "agent:main:worker-child", false],
+])("records whether %s returns its reply to the source session", async (_case, source, records) => {
+  const recipient = { agentId: "main", sessionKey: source };
+  await withSessionSendDelivery(
+    {
+      delivery: {
+        version: 1,
+        runId: "admitted-session-run",
+        source: { ...recipient, sessionId: "source-session" },
+        target: {
+          agentId: "main",
+          sessionKey: "agent:main:worker-child",
+          sessionId: "admitted-session",
+        },
+        sandboxed: false,
+        message: "Check the release notes draft.",
+      },
+    },
+    () => prepareTurn(sessionEntry, {}),
+  );
+  expect(mocks.persistedMessages).toHaveLength(1);
+  expect(mocks.persistedMessages[0]).toEqual(
+    records
+      ? expect.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: recipient }),
+        })
+      : expect.not.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: expect.anything() }),
+        }),
+  );
+});

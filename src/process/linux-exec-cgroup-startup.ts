@@ -4,8 +4,10 @@ import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveExecIoDevices } from "./linux-exec-cgroup-device.js";
 import {
+  hasAgentExecCgroupPolicy,
   prepareAgentExecCgroupScope,
-  resolveGatewayServiceCgroupDirectory,
+  reloadGatewayExecCgroup,
+  resolveGatewayServiceCgroup,
 } from "./linux-exec-cgroup.js";
 
 const cgroupMount = "/sys/fs/cgroup";
@@ -44,8 +46,6 @@ function ioBudget(root: string, device: string, budget: IoBudget): IoBudget {
 }
 
 function resolveIoLimits(stateDir: string, root: string): string[] {
-  // IO sizing retains the original quarter-RAM policy; the larger memory budget
-  // must not silently increase a rotational disk's throughput ceiling.
   const constrained = process.constrainedMemory();
   const physical = constrained > 0 ? Math.min(os.totalmem(), constrained) : os.totalmem();
   const ioSizingBytes = Math.max(
@@ -55,8 +55,6 @@ function resolveIoLimits(stateDir: string, root: string): string[] {
   const devices = resolveExecIoDevices(stateDir);
   return devices.map((device) => {
     const nonRotational = readOptional(`/sys/dev/block/${device}/queue/rotational`) === "0";
-    // Btrfs measurements (2026-10-31): 250 MiB/s at 40,960 IOPS avoided
-    // multi-second Gateway WAL stalls observed at 400 MiB/s.
     const bytesPerSecond = nonRotational
       ? 250 * 1024 ** 2
       : Math.max(1, Math.floor(ioSizingBytes / 600 / devices.length));
@@ -70,35 +68,87 @@ function resolveIoLimits(stateDir: string, root: string): string[] {
   });
 }
 
-/** Keep working delegated IO in its original service envelope; memory uses the sampler. */
-function initializeDelegatedExecIo(root: string, limits: string[]): string {
+function missingIoDirections(existing: string[], limits: string[]): string {
+  const rows = limits.length
+    ? limits.map((limit) => {
+        const device = limit.split(" ", 1)[0];
+        return existing.find((line) => line.startsWith(`${device} `)) ?? "";
+      })
+    : existing;
+  const missing = [];
+  if (rows.some((row) => !/\sr(?:bps|iops)=[1-9]\d*(?:\s|$)/u.test(row))) {
+    missing.push("reads");
+  }
+  if (rows.some((row) => !/\sw(?:bps|iops)=[1-9]\d*(?:\s|$)/u.test(row))) {
+    missing.push("writes");
+  }
+  return missing.join(" or ");
+}
+
+function initializeDelegatedExecCgroup(
+  root: string,
+  controllers: readonly string[],
+  limits: string[],
+  ioFailure: string,
+  retainingCpu: boolean,
+): string {
   const leaf = path.join(root, "agent-exec");
+  const skippedIo = (reason: string) => `IO ceiling skipped: ${reason}.`;
   if (readOptional(path.join(leaf, "cgroup.procs"))) {
-    return "Existing commands retain their shared exec IO policy; memory protection uses the shared sampler.";
+    const retained =
+      "Existing commands retain their shared exec cgroup policy; memory protection uses the shared sampler.";
+    if (!retainingCpu) {
+      const warning =
+        "New commands will run outside the retained exec cgroup without its IO limits. Check CPU delegation and cpu.weight=10.";
+      process.emitWarning(`Agent exec: ${warning}`);
+      return `${retained} ${warning}`;
+    }
+    let reason = ioFailure;
+    if (limits.length > 0) {
+      const rows = readOptional(path.join(leaf, "io.max")).split("\n");
+      const missing = missingIoDirections(rows, limits);
+      if (!missing) {
+        return retained;
+      }
+      reason = `the Gateway exec cgroup has no IO limit for ${missing} on at least one state device`;
+    }
+    const warning = skippedIo(reason);
+    process.emitWarning(`Agent exec ${warning}`);
+    return `${retained} ${warning}`;
   }
-  if (!limits.length) {
-    throw new Error("the state-device IO budget is unavailable");
-  }
-  fs.writeFileSync(path.join(root, "cgroup.subtree_control"), "+cpu +io +memory");
+  const subtree = controllers.map((controller) => `+${controller}`).join(" ");
+  fs.writeFileSync(path.join(root, "cgroup.subtree_control"), subtree);
   fs.mkdirSync(leaf, { recursive: true });
-  fs.writeFileSync(path.join(leaf, "memory.high"), "max");
-  // Publish the low CPU weight last, after the entire IO hierarchy is ready.
-  fs.writeFileSync(path.join(leaf, "cpu.weight"), "100");
+  if (controllers.includes("memory")) {
+    fs.writeFileSync(path.join(leaf, "memory.high"), "max");
+  }
+  // Keep a verified CPU policy in force while refreshing optional controllers.
+  if (!retainingCpu) {
+    fs.writeFileSync(path.join(leaf, "cpu.weight"), "100");
+  }
   for (const line of limits) {
     fs.writeFileSync(path.join(leaf, "io.max"), line);
   }
-  fs.writeFileSync(path.join(leaf, "cgroup.subtree_control"), "+cpu +io +memory");
+  fs.writeFileSync(path.join(leaf, "cgroup.subtree_control"), subtree);
   prepareAgentExecCgroupScope(leaf);
-  fs.writeFileSync(path.join(leaf, "cpu.weight"), "10");
+  if (!retainingCpu) {
+    fs.writeFileSync(path.join(leaf, "cpu.weight"), "10");
+  }
+  if (!limits.length) {
+    const warning = skippedIo(ioFailure);
+    process.emitWarning(`Agent exec ${warning} CPU weight and memory protection remain active.`);
+    return `Agent exec isolation active: cpu.weight=10. ${warning} Memory protection uses the shared sampler.`;
+  }
   return `Agent exec IO isolation active: cpu.weight=10; io.max: ${limits.join("; ")}. Each session shares half the aggregate IO ceiling. Memory protection uses the shared sampler.`;
 }
 
-/** One startup owner lifts the old throttle and retains delegated IO isolation. */
 export async function initializeGatewayExecCgroup(stateDir: string): Promise<string> {
   if (process.platform !== "linux") {
     return "Agent exec cgroup isolation is only available on Linux.";
   }
+  reloadGatewayExecCgroup();
   let throttleFailure = "";
+  let retainingCpu = false;
   try {
     const relative = /^0::(.+)$/mu.exec(fs.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
     const service = relative && /^(.*\.service)(?:\/.*)?$/u.exec(relative)?.[1];
@@ -106,11 +156,8 @@ export async function initializeGatewayExecCgroup(stateDir: string): Promise<str
     let existingIo = "";
     const inAgentExec =
       relative === `${service}/agent-exec` || relative?.startsWith(`${service}/agent-exec/`);
-    // A test Gateway launched by exec cannot lift its parent's active cache policy.
     if (legacy && !inAgentExec) {
       existingIo = readOptional(path.join(legacy, "io.max"));
-      // Lift our former quarter-RAM throttle even when delegation cannot be
-      // refreshed. Existing commands and operator memory.max policy stay in place.
       try {
         const high = Number(readOptional(path.join(legacy, "memory.high")));
         if (high > 0 && Number.isFinite(high)) {
@@ -120,10 +167,11 @@ export async function initializeGatewayExecCgroup(stateDir: string): Promise<str
         throttleFailure = ` The earlier memory.high throttle could not be removed: ${String(error)}.`;
       }
     }
-    const root = resolveGatewayServiceCgroupDirectory();
-    if (!root || path.basename(relative ?? "") !== "gateway") {
+    const delegation = resolveGatewayServiceCgroup();
+    if (!delegation || path.basename(relative ?? "") !== "gateway") {
       throw new Error("requires Delegate=yes and DelegateSubgroup=gateway (systemd 254+)");
     }
+    const { root, controllers } = delegation;
     const leaf = path.join(root, "agent-exec");
     try {
       fs.accessSync(leaf, fs.constants.W_OK | fs.constants.X_OK);
@@ -133,26 +181,51 @@ export async function initializeGatewayExecCgroup(stateDir: string): Promise<str
         throw error;
       }
     }
-    const workingIo =
-      /(?:rbps|wbps|riops|wiops)=[1-9]\d*/u.test(existingIo) &&
-      readOptional(path.join(leaf, "cpu.weight")) === "10";
-    if (workingIo && throttleFailure) {
-      return `Agent exec IO isolation active: retaining existing aggregate and session IO policies. Memory protection uses the shared sampler.${throttleFailure}`;
-    }
-    let limits: string[];
-    try {
-      limits = resolveIoLimits(stateDir, root);
-      if (!limits.length) {
-        throw new Error("the state-device IO budget is unavailable");
+    const retainedRows = existingIo
+      .split("\n")
+      .filter((line) => /(?:rbps|wbps|riops|wiops)=[1-9]\d*/u.test(line));
+    let limits: string[] = [];
+    let ioFailure = "the state-device IO budget is unavailable";
+    if (controllers.includes("io")) {
+      try {
+        limits = resolveIoLimits(stateDir, root);
+      } catch (error) {
+        ioFailure = String(error);
       }
-    } catch (error) {
-      if (!workingIo) {
-        throw error;
-      }
-      return `Agent exec IO isolation active: retaining existing aggregate and session IO policies because refresh is unavailable (${String(error)}). Memory protection uses the shared sampler.${throttleFailure}`;
+    } else {
+      ioFailure = "IO controller unavailable";
     }
-    return `${initializeDelegatedExecIo(root, limits)}${throttleFailure}`;
+    const keepPolicy = throttleFailure !== "" || (retainedRows.length > 0 && !limits.length);
+    retainingCpu = hasAgentExecCgroupPolicy();
+    if (keepPolicy && retainingCpu) {
+      if (!retainedRows.length) {
+        const reason = limits.length ? "the earlier memory throttle could not be reset" : ioFailure;
+        const warning = `IO ceiling skipped: ${reason}.`;
+        process.emitWarning(`Agent exec ${warning}${throttleFailure}`);
+        return `Agent exec isolation active: retaining cpu.weight=10. ${warning} Memory protection uses the shared sampler.${throttleFailure}`;
+      }
+      const coverage = limits.length
+        ? ""
+        : ` The Gateway cannot verify IO coverage for the current state directory (${ioFailure}).`;
+      const missing = missingIoDirections(retainedRows, limits);
+      const warning =
+        coverage +
+        (missing
+          ? ` The Gateway exec cgroup has no IO limit for ${missing} on at least one ${limits.length ? "state" : "retained"} device.`
+          : "");
+      if (warning) {
+        process.emitWarning(`Agent exec:${warning}`);
+      }
+      return `Agent exec isolation active: retaining existing aggregate IO limits. Memory protection uses the shared sampler.${warning}${throttleFailure}`;
+    }
+    // The IO ceiling depends on a state block device; CPU weight and memory.high do not.
+    return `${initializeDelegatedExecCgroup(root, controllers, limits, ioFailure, retainingCpu)}${throttleFailure}`;
   } catch (error) {
+    if (retainingCpu && hasAgentExecCgroupPolicy()) {
+      const warning = `Could not refresh the exec cgroup: ${String(error)}. Check IO limits and controller delegation.`;
+      process.emitWarning(`Agent exec: ${warning}`);
+      return `Agent exec isolation active: retaining cpu.weight=10. ${warning} Memory protection uses the shared sampler.${throttleFailure}`;
+    }
     return `Agent exec isolation unavailable: ${String(error)}. Continuing with shared sampled memory protection. Check Gateway service delegation with openclaw doctor.${throttleFailure}`;
   }
 }

@@ -62,35 +62,9 @@ SHA, preserve required reviews/checks, and check stack membership first: submitt
 a stacked PR also merges or queues its open downstack PRs, which need their own
 review and authorization.
 
-```bash
-gh api -H 'X-Octopool-Require: merge-async-v1' \
-  --method PUT repos/owner/repo/pulls/55/merge-async \
-  -H 'X-GitHub-Api-Version: 2026-03-10' \
-  -f sha=REVIEWED_HEAD_SHA -f merge_method=squash -f merge_action=direct_merge
-gh api -H 'X-Octopool-Require: merge-async-v1' \
-  repos/owner/repo/pulls/55/merge-async/REQUEST_UUID \
-  -H 'X-GitHub-Api-Version: 2026-03-10' -H 'Cache-Control: max-age=0'
-```
-
-Keep the Octopool guard header first after `api`. Protected older wrappers reject
-it before they can rewrite merge authority; use an Octopool build containing
-[the async guard](https://github.com/openclaw/octopool/pull/231) if it is refused.
-The supported wrapper preserves SHA/method/action/bypass and only rewrites commit
-text. Native `gh` can pass the header through. Do not remove it, disable policy,
-or select a raw binary to work around a rejection.
-
-Retain `details.uuid` from a `202` response before polling. `pending` means wait;
-`merged` includes `details.sha`, which still needs final PR/head verification.
-`enqueued` means queued, not merged: monitor the PR itself. To honor a configured
-queue, use `merge_action=default` (or `merge_queue` to explicitly enqueue), omitting
-direct-only method/title/message fields. Never enable `bypass_rules` without authorization.
-
-On `failed`, report `details.message`. A `409` identifies an existing request;
-inspect its UUID and options without resubmitting. Lost replies, polling errors,
-and result expiry after 24 hours require reconciliation, never a blind retry or
-synchronous fallback. Poll with bounded waits and fresh reads. Async processing
-does not arm auto-merge for unmet checks; use the native workflow or `gh pr merge
---auto` when that behavior is authorized.
+Before submitting, read [async merge requests](references/async-merges.md)
+for the guarded commands, queue options, polling and recovery. Never bypass
+rules without authorization or resubmit an uncertain request.
 
 ### Landing ownership
 
@@ -131,26 +105,30 @@ gh run rerun <run-id> --repo owner/repo --failed
 
 ### Wait for CI
 
-Run the waiter below as a single background `exec` (`background: true`, `timeoutSeconds` above the expected CI time). When its running result says the exit wakes this conversation, end the turn: the wake carries the exit code and the output tail. Otherwise, collect it with `process poll`. Do not start a second waiter for the same checks. Polling loops and one-shot automations cost a model turn per check ([#199122](https://github.com/openclaw/openclaw/pull/199122)).
+Run the waiter below as a single background `exec` (`background: true`, `timeoutSeconds` above the expected CI time). If only waiting remains, follow the running result: end the turn for an exit wake, or collect it as directed. Do not start a second waiter for the same checks. Polling loops and one-shot automations cost a model turn per check.
 
-Pin the commit you pushed. A waiter that reads the PR head live can see the old head as settled right after a push and exit at once; `gh pr checks --watch` has this race ([#199663](https://github.com/openclaw/openclaw/pull/199663)).
+Pin the commit you pushed. A waiter that reads the PR head live can see the old head as settled right after a push and exit at once; `gh pr checks --watch` has this race.
 
 ```bash
 # Exit 0: every check passed. 1: a check failed. 11: the PR head moved. 12: no check ran.
 # 2: GitHub API reads failed 5 times in a row.
 pr=55 repo=owner/repo sha=$(git rev-parse HEAD) # the exact commit you pushed
 seen=0 n=0 e=0
+failed_poll() {
+  e=$((e + 1)); [ "$e" -ge 5 ] && { echo "API-ERROR $sha"; exit 2; }
+  n=$((n + 1)); sleep 30
+}
 while :; do
-  head=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid)
+  if ! head=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid) || [ -z "$head" ]; then
+    failed_poll; continue
+  fi
   if [ "$head" = "$sha" ]; then
     seen=1
     if ! runs=$(gh api --paginate "repos/$repo/commits/$sha/check-runs" \
       --jq '.check_runs[] | "\(.status) \(.conclusion) \(.name)"') ||
       ! st=$(gh api "repos/$repo/commits/$sha/status" --jq 'select(.total_count > 0) | .state'); then
-      e=$((e + 1)); [ "$e" -ge 5 ] && { echo "API-ERROR $sha"; exit 2; }
-      n=$((n + 1)); sleep 30; continue
+      failed_poll; continue
     fi
-    e=0
     bad=$(printf '%s\n' "$runs" | grep -E '^completed (failure|timed_out|action_required|startup_failure) ')
     [ -n "$bad" ] && { echo "FAIL $sha"; echo "$bad"; exit 1; }
     case "$st" in failure | error) echo "FAIL $sha commit status: $st"; exit 1 ;; esac
@@ -160,9 +138,10 @@ while :; do
         { echo "PASS $sha"; exit 0; }
       [ "$n" -ge 4 ] && { echo "NO-RUN $sha"; exit 12; }
     fi
-  elif [ -n "$head" ] && { [ "$seen" = 1 ] || [ "$n" -ge 4 ]; }; then
+  elif [ "$seen" = 1 ] || [ "$n" -ge 4 ]; then
     echo "HEAD-MOVED expected=$sha actual=$head"; exit 11
   fi
+  e=0
   n=$((n + 1)); sleep 30
 done
 ```

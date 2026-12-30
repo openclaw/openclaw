@@ -75,7 +75,6 @@ it.skipIf(process.platform === "win32").each([
             .run("replacement", change === "A-revoked" ? serviceRoot : root);
           expect(changed.changes).toBe(1);
         }
-        // The native child settled; only the negative cleanup classification is injected.
         return change === "cleanup-uncertain" ? { ...result, cleanup: "uncertain" } : result;
       });
       const nativeRead = async () => {

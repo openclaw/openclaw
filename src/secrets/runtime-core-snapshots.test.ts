@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureAuthProfileStore } from "../agents/auth-profiles.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveConfigForRead } from "../config/io.read-helpers.js";
 import {
   getAuthoredConfigSecretRef,
@@ -34,8 +34,9 @@ const { resolveExternalAuthProfilesWithPluginsMock, resolvePluginWebSearchProvid
     resolvePluginWebSearchProvidersMock: vi.fn(() => buildTestWebSearchProviders()),
   }));
 
+// mock-isolation: Exercise snapshot selection with the fixture's web provider contracts.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
-  resolvePluginWebSearchProviders: resolvePluginWebSearchProvidersMock,
+  resolvePluginWebSearchProvidersAsync: async () => resolvePluginWebSearchProvidersMock(),
 }));
 
 // mock-isolation: Secret snapshot fixtures supply external-profile results and must not read real provider credentials.
@@ -95,7 +96,6 @@ describe("secrets runtime snapshot core lanes", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
     clearSecretsRuntimeSnapshot();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   });
 
   it("materializes number TTS refs and preserves strict startup and reload failures", async () => {

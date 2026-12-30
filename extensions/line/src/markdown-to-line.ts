@@ -1,5 +1,8 @@
 import type { messagingApi } from "@line/bot-sdk";
 import {
+  chunkTextRanges,
+  findCodeRegions,
+  isInsideCode,
   markdownToIRWithMeta,
   stripMarkdown,
   type MarkdownIR,
@@ -17,7 +20,120 @@ type FlexMessage = messagingApi.FlexMessage;
 type FlexComponent = messagingApi.FlexComponent;
 type FlexSpan = messagingApi.FlexSpan;
 
-type LineMessageSegment = { type: "text"; text: string } | { type: "flex"; message: FlexMessage };
+type LineTextPart = { text: string; literal?: boolean };
+type LineTextSegment = { type: "text"; text: string; parts?: LineTextPart[] };
+type LineMessageSegment = LineTextSegment | { type: "flex"; message: FlexMessage };
+
+function linePushText(text: string, firstLiteral = text.length, lastLiteral = 0): string {
+  const start = Math.min(text.length - text.replace(/^[ \t\r\n]+/u, "").length, firstLiteral);
+  const end = Math.max(text.replace(/[ \t\r\n]+$/u, "").length, lastLiteral);
+  return text.slice(start, end);
+}
+
+function chunkRenderedParagraphs(segment: LineTextSegment, limit: number) {
+  const groups: Array<{ start: number; end: number }> = [];
+  const literals: Array<{ start: number; end: number }> = [];
+  let paragraphStart = 0;
+  let offset = 0;
+  const packParagraph = (end: number) => {
+    if (end <= paragraphStart) {
+      return;
+    }
+    const previous = groups.at(-1);
+    if (previous && end - previous.start <= limit) {
+      previous.end = end;
+    } else {
+      groups.push({ start: paragraphStart, end });
+    }
+  };
+  for (const part of segment.parts ?? [{ text: segment.text }]) {
+    if (part.literal) {
+      literals.push({ start: offset, end: offset + part.text.length });
+    } else {
+      for (const match of part.text.matchAll(/\n[\t ]*\n+/gu)) {
+        const end = offset + match.index;
+        packParagraph(end);
+        paragraphStart = end + match[0].length;
+      }
+    }
+    offset += part.text.length;
+  }
+  packParagraph(offset);
+
+  let literalIndex = 0;
+  return groups.flatMap((group) => {
+    const paragraph = segment.text.slice(group.start, group.end);
+    return chunkTextRanges(paragraph, { limit, mode: "preferred" }).map(({ start, end }) => {
+      const text = paragraph.slice(start, end);
+      const lo = group.start + start;
+      const hi = group.start + end;
+      let first = text.length;
+      let last = 0;
+      while (literalIndex < literals.length) {
+        const span = literals[literalIndex]!;
+        if (span.start >= hi) {
+          break;
+        }
+        if (span.end > lo) {
+          first = Math.min(first, Math.max(0, span.start - lo));
+          last = Math.min(text.length, span.end - lo);
+        }
+        if (span.end > hi) {
+          break;
+        }
+        literalIndex++;
+      }
+      return { text, pushText: linePushText(text, first, last) };
+    });
+  });
+}
+
+export function chunkLineText(
+  segment: LineTextSegment,
+  limit: number,
+  chunkPlainText: (text: string, limit: number) => string[],
+  mode: "length" | "newline" = "length",
+): Array<{ text: string; pushText: string }> {
+  if (mode === "newline") {
+    return chunkRenderedParagraphs(segment, limit);
+  }
+  if (!segment.parts) {
+    return chunkPlainText(segment.text, limit).map((text) => ({
+      text,
+      pushText: linePushText(text),
+    }));
+  }
+  const chunks: Array<{ text: string; pushText: string }> = [];
+  let text = "";
+  let firstLiteral = Infinity;
+  let lastLiteral = 0;
+  const flush = () => {
+    const pushText = linePushText(text, firstLiteral, lastLiteral);
+    if (pushText) {
+      chunks.push({ text, pushText });
+    }
+    text = "";
+    firstLiteral = Infinity;
+    lastLiteral = 0;
+  };
+  for (const part of segment.parts) {
+    const pieces = chunkTextRanges(part.text, { limit, mode: "preferred" }).map(({ start, end }) =>
+      part.text.slice(start, end),
+    );
+    for (const [index, piece] of pieces.entries()) {
+      if ((!part.literal && index > 0) || (limit > 0 && text.length + piece.length > limit)) {
+        flush();
+      }
+      if (part.literal) {
+        firstLiteral = Math.min(firstLiteral, text.length);
+        lastLiteral = text.length + piece.length;
+      }
+      text += piece;
+    }
+  }
+  flush();
+  return chunks;
+}
 
 const LINE_MARKDOWN_OPTIONS = {
   assistantTranscriptRoleHeaders: true,
@@ -29,9 +145,6 @@ const LINE_MARKDOWN_OPTIONS = {
   preserveSourceBlockSpacing: true,
 } as const;
 const TRANSCRIPT_ROLE_PREFIX = "[assistant-authored transcript] ";
-// How much code one Flex card shows. Nothing in LINE caps a Flex text this low —
-// it is the card's own readable budget — so a longer block is delivered as text
-// rather than cut down to it.
 const LINE_FLEX_CODE_CARD_MAX_CHARS = 2000;
 
 function parseLineMarkdown(text: string, tableMode: "block" | "bullets" = "block") {
@@ -40,6 +153,8 @@ function parseLineMarkdown(text: string, tableMode: "block" | "bullets" = "block
 
 type PlainTextInsertion =
   | { position: number; text: string }
+  | { position: number; blockText: string; literal: boolean; sourceEnd?: number }
+  | { position: number; literalText: string }
   | { position: number; message: FlexMessage };
 
 function rangesOverlap(
@@ -49,10 +164,26 @@ function rangesOverlap(
   return left.start < right.end && right.start < left.end;
 }
 
-/** A link shows its href after the label unless the label already is that address. */
 function linkAddsHref(rawLabel: string, href: string): boolean {
   const label = rawLabel.trim();
   return Boolean(href && label && label !== href && `mailto:${label}` !== href);
+}
+
+function trimOutsideInlineCode(
+  text: string,
+  ir: MarkdownIR,
+  codeSpans: MarkdownStyleSpan[],
+): string {
+  const first = codeSpans[0];
+  const last = codeSpans.at(-1);
+  if (!first || !last) {
+    return text.trim();
+  }
+  const before = ir.text.slice(0, first.start).replace(/<\/?u>/gi, "");
+  const after = ir.text.slice(last.end).replace(/<\/?u>/gi, "");
+  const start = Math.min(before.length, text.length - text.trimStart().length);
+  const end = text.length - Math.min(after.length, text.length - text.trimEnd().length);
+  return text.slice(start, end);
 }
 
 function projectPlainText(
@@ -95,6 +226,12 @@ function projectPlainText(
       insertions.push({ position: span.start, text: TRANSCRIPT_ROLE_PREFIX });
     }
   }
+  const literalSpans = onSegment
+    ? inlineCodeSpans.filter(({ start, end }) => /\s/u.test(ir.text.slice(start, end)))
+    : [];
+  for (const span of literalSpans) {
+    insertions.push({ position: span.start, literalText: ir.text.slice(span.start, span.end) });
+  }
   insertions.sort((left, right) => left.position - right.position);
 
   const underlineTags = [...ir.text.matchAll(/<\/?u>/gi)]
@@ -104,12 +241,24 @@ function projectPlainText(
         !inlineCodeSpans.some((span) => rangesOverlap(tag, span)) &&
         !omitted.some((span) => rangesOverlap(tag, span)),
     );
-  const removed = [...omitted, ...underlineTags].toSorted(
+  const removed = [...omitted, ...literalSpans, ...underlineTags].toSorted(
     (left, right) => left.start - right.start,
   );
 
   let output = "";
-  let segmentStart = 0;
+  let parts: LineTextPart[] = [];
+  const flushText = () => {
+    const tail = parts.length ? output.trimEnd() : output.trim();
+    if (parts.length && tail) {
+      parts.push({ text: tail });
+    }
+    const text = parts.length ? parts.map((part) => part.text).join("") : tail;
+    if (text) {
+      onSegment?.({ type: "text", text, ...(parts.some((part) => part.literal) ? { parts } : {}) });
+    }
+    output = "";
+    parts = [];
+  };
   let cursor = 0;
   let insertionIndex = 0;
   const appendRange = (end: number) => {
@@ -122,13 +271,25 @@ function projectPlainText(
         output += ir.text.slice(cursor, insertion.position);
         if ("text" in insertion) {
           output += insertion.text;
-        } else if (onSegment) {
-          const precedingText = output.slice(segmentStart).trim();
-          if (precedingText) {
-            onSegment({ type: "text", text: precedingText });
+        } else if ("blockText" in insertion || "literalText" in insertion) {
+          const block = "blockText" in insertion;
+          const padding = block ? "\n\n" : "";
+          const prefix = output + padding;
+          const preceding = parts.length ? prefix : prefix.trimStart();
+          if (preceding) {
+            parts.push({ text: preceding });
           }
+          const value = block ? insertion.blockText : insertion.literalText;
+          if (value) {
+            parts.push({ text: value, literal: !block || insertion.literal });
+          }
+          output =
+            block && insertion.sourceEnd !== undefined && ir.text[insertion.sourceEnd] === "\n"
+              ? "\n"
+              : padding;
+        } else if (onSegment) {
+          flushText();
           onSegment({ type: "flex", message: insertion.message });
-          segmentStart = output.length;
         }
         cursor = insertion.position;
       }
@@ -150,12 +311,10 @@ function projectPlainText(
   }
   appendRange(ir.text.length);
   if (onSegment) {
-    const trailingText = output.slice(segmentStart).trim();
-    if (trailingText) {
-      onSegment({ type: "text", text: trailingText });
-    }
+    flushText();
+    return "";
   }
-  return output.trim();
+  return trimOutsideInlineCode(output, ir, inlineCodeSpans);
 }
 
 type RenderedCell = {
@@ -165,7 +324,7 @@ type RenderedCell = {
 };
 
 function renderTableCell(cell: MarkdownTableCell): RenderedCell {
-  if (!cell.text.trim()) {
+  if (!cell.text) {
     return { text: "-", hasMarkup: false };
   }
 
@@ -246,20 +405,19 @@ function renderTableCell(cell: MarkdownTableCell): RenderedCell {
     }
   }
 
-  const renderedText =
-    spans
-      .map((span) => span.text ?? "")
-      .join("")
-      .trim() || "-";
+  const renderedText = trimOutsideInlineCode(
+    spans.map((span) => span.text ?? "").join(""),
+    cell,
+    codeSpans,
+  );
   return {
-    text: renderedText,
+    text: renderedText || "-",
     ...(hasMarkup ? { contents: spans } : {}),
     hasMarkup,
   };
 }
 
 function convertTableToFlexBubble(table: MarkdownTableMeta): FlexBubble | undefined {
-  // Receipt cards keep 12 plain rows; generic and styled layouts keep only 10.
   const requiresPlainCells = table.rowCells.length > 10;
   if (requiresPlainCells && (table.headers.length !== 2 || table.rowCells.length > 12)) {
     return undefined;
@@ -339,19 +497,42 @@ function convertTableToFlexBubble(table: MarkdownTableMeta): FlexBubble | undefi
   };
 }
 
-/** Parse once, route existing block surfaces to Flex, and project the remainder as plain text. */
-export function processLineMessage(text: string): LineMessageSegment[] {
-  const { ir, tables } = parseLineMarkdown(text);
+function normalizeLineParagraphSeparators(text: string): string {
+  if (!/[\u2028\u2029]/u.test(text)) {
+    return text;
+  }
+  const code = findCodeRegions(text);
+  return text.replace(/[\u2028\u2029]/gu, (separator, index: number) =>
+    isInsideCode(index, code) ? separator : separator === "\u2029" ? "\n\n" : "\n",
+  );
+}
+
+export function processLineMessage(
+  text: string,
+  mode: "length" | "newline" = "length",
+): LineMessageSegment[] {
+  const { ir, tables } = parseLineMarkdown(
+    mode === "newline" ? normalizeLineParagraphSeparators(text) : text,
+  );
   const codeSpans = ir.styles.filter((span) => span.style === "code_block");
   const plainTextInsertions: PlainTextInsertion[] = [];
 
   for (const table of tables) {
     const bubble = convertTableToFlexBubble(table);
     if (!bubble || !fitsLineFlexBubble(bubble)) {
+      const hasPaddedCode = (cell: MarkdownTableCell) =>
+        cell.styles.some(
+          ({ style, start, end }) =>
+            style === "code" && /^\s|\s$/u.test(cell.text.slice(start, end)),
+        );
       const markdownCell = (cell: MarkdownTableCell) =>
         projectPlainText(cell)
           .replace(/[\\|`*_[\]~<>&]/gu, "\\$&")
-          .replace(/\r?\n/gu, " ");
+          .replace(/\r?\n/gu, " ")
+          .replace(
+            /^\s+|(?<=\S)\s+$/gu,
+            (edge) => "`" + (/[^ ]/u.test(edge) ? ` ${edge} ` : edge) + "`",
+          );
       const markdownRow = (cells: MarkdownTableCell[]) =>
         `| ${cells.map(markdownCell).join(" | ")} |`;
       const markdown = [
@@ -362,7 +543,10 @@ export function processLineMessage(text: string): LineMessageSegment[] {
 
       plainTextInsertions.push({
         position: table.placeholderOffset,
-        text: `\n\n${projectPlainText(parseLineMarkdown(markdown, "bullets").ir)}\n\n`,
+        blockText: projectPlainText(parseLineMarkdown(markdown, "bullets").ir),
+        literal:
+          table.headerCells.some(hasPaddedCode) ||
+          table.rowCells.some((row) => row.some(hasPaddedCode)),
       });
       continue;
     }
@@ -371,23 +555,21 @@ export function processLineMessage(text: string): LineMessageSegment[] {
   }
 
   for (const span of codeSpans) {
-    const block = {
-      ...(span.language ? { language: span.language } : {}),
-      code: ir.text.slice(span.start, span.end).trimEnd(),
-    };
-    // An empty fence has no code to show, and LINE rejects the whole push when a
-    // Flex text is blank, so it drops out instead of costing the reply.
-    if (!block.code.trim()) {
+    const code = ir.text.slice(span.start, span.end);
+    const cardCode = code.trimEnd();
+    if (!cardCode) {
       continue;
     }
-    // A block the card would have to cut is delivered as the text it was written
-    // as, the same way an oversized table is: the reader gets all of it, chunked
-    // by the ordinary text limit, instead of a card ending in an ellipsis.
-    if (block.code.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
-      plainTextInsertions.push({ position: span.start, text: `\n\n${block.code}\n\n` });
+    if (cardCode.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
+      plainTextInsertions.push({
+        position: span.start,
+        sourceEnd: span.end,
+        blockText: code.replace(/\n$/u, ""),
+        literal: true,
+      });
       continue;
     }
-    const titleText = block.language ? `Code (${block.language})` : "Code";
+    const titleText = span.language ? `Code (${span.language})` : "Code";
     plainTextInsertions.push({
       position: span.start,
       message: toFlexMessage("Code", {
@@ -398,7 +580,7 @@ export function processLineMessage(text: string): LineMessageSegment[] {
             cardText(titleText, { weight: "bold", size: "sm", color: "#666666" }),
             cardBox(
               "vertical",
-              [cardText(block.code, { size: "xs", color: "#333333", wrap: true })],
+              [cardText(cardCode, { size: "xs", color: "#333333", wrap: true })],
               {
                 backgroundColor: "#F5F5F5",
                 paddingAll: "md",

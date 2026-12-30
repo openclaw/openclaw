@@ -1,4 +1,3 @@
-// Reset preempts a running ACP turn through Stop before it cleans up the ACP runtime.
 import { expect, it } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withAcpCancellationFixture } from "../acp/control-plane/manager.cancel-session.worker.test-support.js";
@@ -44,7 +43,6 @@ it("reset preempts a running ACP turn through Stop, then cancels its idle runtim
       expect(reset).toMatchObject({ ok: true });
       await turn;
       expect(events.at(-1)).toMatchObject({ type: "done", status: "cancelled" });
-      // The mutation's Stop cancels the running turn; reset cleanup then cancels the idle backend.
       expect(f.cancel).toHaveBeenCalledTimes(2);
       expect((await readAcpSessionMetaAsync(f.target))?.state).toBe("idle");
     } finally {

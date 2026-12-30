@@ -1,4 +1,3 @@
-// Register closed mocks before runtime imports; keep the shared row fixtures real.
 import "./sessions-list.mocks.test-support.js";
 import { Value } from "typebox/value";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -350,6 +349,23 @@ describe("sessions-list inventory queries", () => {
     expectExhausted(resumed, 2);
   });
 
+  it("advertises the effective preview limit per session", async () => {
+    const tool = createTool();
+    mocks.gatewayCall.mockImplementation(async ({ method }: { method: string }) =>
+      method === "sessions.list"
+        ? { sessions: [sessionRow("agent:main:main", "main")] }
+        : { messages: [] },
+    );
+    await tool.execute("preview-limit", { messageLimit: 21 });
+    expect(mocks.gatewayCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "chat.history",
+        params: expect.objectContaining({ limit: 20 }),
+      }),
+    );
+    expect(tool.description).toContain("messageLimit (up to 20 per session)");
+  });
+
   it("returns metadata instead of failing an oversized inline-preview request", async () => {
     const entry = {
       ...sessionRow("agent:main:main", "main"),
@@ -400,8 +416,9 @@ describe("sessions-list inventory queries", () => {
   });
 
   it("does not advertise or silently ignore live-activity filtering in embedded mode", async () => {
-    const tool = createSessionsListTool({ config: VALID_CONFIG, supportsActiveOnly: false });
+    const tool = createSessionsListTool({ config: VALID_CONFIG, gatewayBacked: false });
     expect(tool.parameters).not.toHaveProperty("properties.activeOnly");
+    expect(tool.parameters).not.toHaveProperty("properties.pinned");
     await expect(tool.execute("embedded-activity", { activeOnly: true })).rejects.toThrow(
       "activeOnly requires a Gateway-backed inventory",
     );

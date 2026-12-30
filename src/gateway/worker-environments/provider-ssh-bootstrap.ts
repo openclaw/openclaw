@@ -8,7 +8,6 @@ import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecy
 import type { createWorkerProvisionCancellation } from "./provider-provisioning-cancellation.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 
-/** SSH bootstrap uses the same environment credential and teardown owners as node provisioning. */
 export function createWorkerSshBootstrap(
   options: Pick<
     WorkerProviderLifecycleOptions,
@@ -60,7 +59,6 @@ export function createWorkerSshBootstrap(
     } catch (error) {
       await cancellation?.settleStopIntent();
       if (options.ownerSignal.aborted) {
-        // Owner shutdown leaves this allocation for restart recovery.
         throw error;
       }
       return await failBootstrap(record, leaseId, provider, error);

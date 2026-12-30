@@ -118,8 +118,6 @@ md.renderer.rules.html_inline = (tokens, idx) => escapeHtml(tokens[idx]?.content
 md.renderer.rules.text_special = (tokens, idx) => escapeHtml(tokens[idx]?.content ?? "");
 md.renderer.rules.matrix_escaped_mention = () => "@";
 md.core.ruler.before("text_join", "matrix_escaped_mentions", (state) => {
-  // Preserve the parser's escape decision before text_join erases it; otherwise
-  // literal IDs become mentions when their surrounding Markdown is incomplete.
   preserveEscapedMentionTokens(state.tokens);
 });
 md.renderer.rules.link_open = (tokens, idx, _options, _env, self) =>
@@ -289,16 +287,9 @@ function normalizeMatrixSpoilerNesting(tokens: MarkdownInlineToken[]): MarkdownI
   return result;
 }
 
-// Compact loose lists by hiding a list item's single wrapper paragraph,
-// mirroring what markdown-it already does for tight lists. Without this
-// Element renders <p> margins inside <li>, splitting numbers from content.
-//
-// Keep multi-paragraph items visible so separate paragraphs do not collapse
-// together inside the same list item.
 function compactLooseListTokens(tokens: MarkdownToken[]): void {
   const listItemStack: Array<{
     level: number;
-    // null keeps multi-paragraph items visible, including after later paragraphs.
     paragraphIndex: number | null | undefined;
   }> = [];
 
@@ -314,7 +305,6 @@ function compactLooseListTokens(tokens: MarkdownToken[]): void {
     if (token.type === "list_item_close") {
       const item = listItemStack.pop();
       if (typeof item?.paragraphIndex === "number") {
-        // markdown-it emits each paragraph as open, inline, close tokens.
         const openToken = tokens[item.paragraphIndex];
         const closeToken = tokens[item.paragraphIndex + 2];
         if (openToken && closeToken) {

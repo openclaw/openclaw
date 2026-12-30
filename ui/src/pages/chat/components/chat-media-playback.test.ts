@@ -13,6 +13,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function startPlayback(fetchMock: typeof fetch, authToken?: string) {
+  vi.stubGlobal("fetch", fetchMock);
+  return waitForChatMediaPlayback({
+    source: "/media?playback=1",
+    authToken,
+    signal: new AbortController().signal,
+  });
+}
+
 describe("chat media playback renditions", () => {
   it("appends playback=1 without dropping assistant or managed media tickets", () => {
     expect(
@@ -43,12 +52,7 @@ describe("chat media playback renditions", () => {
       .mockResolvedValueOnce(new Response(null, { status: 202 }))
       .mockResolvedValueOnce(new Response(null, { status: 202 }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const pending = waitForChatMediaPlayback({
-      source: "/media?playback=1",
-      authToken: "secret-token",
-      signal: new AbortController().signal,
-    });
+    const pending = startPlayback(fetchMock, "secret-token");
 
     await vi.advanceTimersByTimeAsync(1_999);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -70,11 +74,7 @@ describe("chat media playback renditions", () => {
 
   it("stops after the bounded two-minute retry schedule", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 202 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const pending = waitForChatMediaPlayback({
-      source: "/media?playback=1",
-      signal: new AbortController().signal,
-    });
+    const pending = startPlayback(fetchMock);
 
     for (const [attempt, delay] of EXPECTED_RETRY_DELAYS_MS.entries()) {
       await vi.advanceTimersByTimeAsync(delay - 1);
@@ -92,11 +92,7 @@ describe("chat media playback renditions", () => {
       fetchMock.mockResolvedValueOnce(new Response(null, { status: 202 }));
     }
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const pending = waitForChatMediaPlayback({
-      source: "/media?playback=1",
-      signal: new AbortController().signal,
-    });
+    const pending = startPlayback(fetchMock);
 
     await vi.runAllTimersAsync();
     await expect(pending).resolves.toBe("ready");
@@ -105,11 +101,7 @@ describe("chat media playback renditions", () => {
 
   it("fails a stalled readiness request at its request deadline", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => await new Promise<Response>(() => {}));
-    vi.stubGlobal("fetch", fetchMock);
-    const pending = waitForChatMediaPlayback({
-      source: "/media?playback=1",
-      signal: new AbortController().signal,
-    });
+    const pending = startPlayback(fetchMock);
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(pending).resolves.toBe("unavailable");
     expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
@@ -120,11 +112,7 @@ describe("chat media playback renditions", () => {
       vi.setSystemTime(new Date(119_000));
       return new Response(null, { status: 202 });
     });
-    vi.stubGlobal("fetch", fetchMock);
-    const pending = waitForChatMediaPlayback({
-      source: "/media?playback=1",
-      signal: new AbortController().signal,
-    });
+    const pending = startPlayback(fetchMock);
     let settled = false;
     void pending.then(() => (settled = true));
 

@@ -18,7 +18,6 @@ function expectTheme(post: ReturnType<typeof vi.fn>, theme: object, origin = "*"
 }
 
 beforeEach(() => {
-  // Other UI files can leave observers attached to the shared jsdom root.
   document.documentElement.replaceWith(document.documentElement.cloneNode(true));
 });
 
@@ -90,7 +89,6 @@ it("refreshes loaded or replaced stylesheets without a root attribute change", a
     link.href = `/themes/${color.slice(1)}.css`;
     await Promise.resolve();
     values["--bg"] = color;
-    // Resource load events do not bubble.
     link.dispatchEvent(new Event("load"));
     expectTheme(post, { tokens: { surface: color } }, "https://widget.example");
   }
@@ -175,7 +173,6 @@ it("shares one token sample across frames and refreshes mounted widgets on root 
 
   values["--bg"] = "#101010";
   document.documentElement.dataset.themeMode = "dark";
-  // A newly loaded frame must see the new palette before observer delivery.
   postWidgetTheme(chatFrame);
   const darkTheme = { mode: "dark", tokens: { surface: "#101010", accent: "#c41e30" } };
   expectTheme(chatPost, darkTheme);

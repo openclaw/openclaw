@@ -1,17 +1,12 @@
-/**
- * Measure managed sandbox mount preparation on synthetic workspace roots.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sandbox-mount-preparation-measure.ts --owner .
- * Alternate baseline/candidate after A/A controls. Counts are JS calls, not syscalls.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import v8 from "node:v8";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { countSyncFsCalls } from "../lib/sync-fs-counters.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -87,38 +82,17 @@ try {
   }
   authorityChecks = 0;
   const calls: Record<string, number> = {};
-  const restore: Array<() => void> = [];
-  for (const name of ["existsSync", "statSync", "lstatSync", "realpathSync"] as const) {
-    const original = fs[name];
-    const native = fs.realpathSync.native;
-    const wrapped = new Proxy(original, {
-      apply(fn, self, args) {
-        calls[name] = (calls[name] ?? 0) + 1;
-        return Reflect.apply(fn, self, args);
-      },
-    });
-    Object.assign(fs, { [name]: wrapped });
-    if (name === "realpathSync") {
-      fs.realpathSync.native = new Proxy(native, {
-        apply(fn, self, args) {
-          calls.realpathNative = (calls.realpathNative ?? 0) + 1;
-          return Reflect.apply(fn, self, args);
-        },
-      });
-    }
-    restore.push(() => {
-      Object.assign(fs, { [name]: original });
-      fs.realpathSync.native = native;
-    });
-  }
-  syncBuiltinESMExports();
+  const restore = countSyncFsCalls(
+    ["existsSync", "statSync", "lstatSync", "realpathSync"],
+    (name: string) => {
+      const key = name === "realpathSync.native" ? "realpathNative" : name;
+      calls[key] = (calls[key] ?? 0) + 1;
+    },
+  );
   try {
     await run();
   } finally {
-    for (const reset of restore.toReversed()) {
-      reset();
-    }
-    syncBuiltinESMExports();
+    restore();
   }
   const checksPerRun = authorityChecks;
   global.gc?.();

@@ -40,7 +40,6 @@ async function renderQrPngBuffer(
   });
 }
 
-/** Renders QR text as raw PNG base64 after validating bounded renderer options. */
 export async function renderQrPngBase64(
   input: string,
   opts: QrPngRenderOptions = {},
@@ -55,10 +54,8 @@ export async function renderQrPngDataUrl(
   return `${QR_PNG_DATA_URL_PREFIX}${await renderQrPngBase64(input, opts)}`;
 }
 
-/** Writes QR PNG output into a scoped temp directory and returns that directory as a media root. */
 export async function writeQrPngTempFile(
   input: string,
-  /** Temp-file write options kept to filename segments so callers cannot choose parent paths. */
   opts: QrPngRenderOptions & {
     tmpRoot: string;
     dirPrefix: string;

@@ -9,9 +9,6 @@ import { connectProofClient } from "./helpers/gateway-integration-fixtures.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-// The user-visible regression lives past the recorder: an older transcript keeps only the
-// error code, the failure is recorded, and only then does the published history show it.
-// All three steps run against a Gateway started as its own process.
 const SESSION_KEY = "agent:main:legacy-misalignment";
 const SESSION_ID = "legacy-misalignment";
 const RUN_ID = "legacy-misalignment-run";
@@ -31,8 +28,6 @@ it(
           sessionId: SESSION_ID,
           storePath: path.join(instance.state.sessionsDir("main"), "sessions.json"),
         };
-        // Seed the pre-Gateway state: the transcript retains only the error code, so the
-        // shipped producer renders the legacy explanation without refusal diagnostics.
         await replaceSessionEntry(scope, { sessionId: SESSION_ID, updatedAt: 1 });
         const error = formatProviderRefusalText({ errorCode: "misalignment_policy_violation" });
         expect(error).toBe(LEGACY_NOTICE);

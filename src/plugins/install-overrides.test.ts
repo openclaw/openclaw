@@ -1,4 +1,3 @@
-// Verifies plugin install override config and path behavior.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {

@@ -1,4 +1,3 @@
-/** Package metadata and assets without runtime configuration dependencies. */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -7,14 +6,12 @@ import { fileURLToPath } from "node:url";
 const currentDir = dirname(fileURLToPath(import.meta.url));
 declare const WORKER_DEPLOY_VERSION: string | undefined;
 
-/** Bun compiled binaries use virtual filesystem URLs. */
 const isBunBinary =
   import.meta.url.includes("$bunfs") ||
   import.meta.url.includes("~BUN") ||
   import.meta.url.includes("%7EBUN");
 
 function getPackageDir(): string {
-  // Allow override via environment variable (useful for Nix/Guix where store paths tokenize poorly)
   const envDir = process.env.OPENCLAW_PACKAGE_DIR;
   if (envDir) {
     if (envDir === "~") {

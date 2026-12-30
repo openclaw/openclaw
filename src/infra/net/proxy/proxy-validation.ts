@@ -76,7 +76,6 @@ function validateProxyUrl(value: string | undefined): string[] {
   return [];
 }
 
-/** Resolves validation config precedence: explicit override, config, then env. */
 function resolveProxyValidationConfig(
   options: ResolveProxyValidationConfigOptions,
 ): ProxyValidationResolvedConfig {
@@ -168,7 +167,6 @@ type LoopbackValidationCanary = Awaited<ReturnType<typeof createLoopbackValidati
 
 async function createLoopbackValidationCanary() {
   const token = randomUUID();
-  // Only the per-probe token distinguishes our listener from a proxy response.
   const server = createServer((_request, response) => {
     response.writeHead(204, {
       [DENIED_CANARY_HEADER]: token,
@@ -192,7 +190,6 @@ async function createLoopbackValidationCanary() {
   };
 }
 
-/** Probes the active runtime route, independently of explicit proxy-denial checks. */
 export async function probeManagedProxyLoopback(
   options: ResolveProxyValidationConfigOptions,
 ): Promise<boolean | null> {
@@ -287,7 +284,6 @@ export async function runProxyValidation(options: RunProxyValidationOptions) {
           target.expectedCanaryToken !== undefined &&
           result.deniedCanaryToken !== target.expectedCanaryToken
         ) {
-          // Only the token proves forwarding; an unverified success is not a denial.
           return result.ok
             ? {
                 ok: false,
@@ -334,7 +330,6 @@ export async function runProxyValidation(options: RunProxyValidationOptions) {
             authority: apnsAuthority,
             timeoutMs,
           });
-          // The invalid-token response proves the tunnel reached Apple without an apns-id header.
           return result.responseHeaders["apns-id"] ||
             (result.status === 403 &&
               parseApnsErrorReason(result.body) === APNS_REACHABILITY_REASON)
