@@ -142,7 +142,6 @@ export function createTelegramApi(options: {
   chatDetails?: Record<string, unknown>;
   messageId?: (callCount: number) => number;
   now?: () => number;
-  /** Returns a Bot API 400 description to refuse a call the way Telegram would. */
   refuse?: (method: string, body: Record<string, unknown>) => string | undefined;
 }) {
   const calls: Array<{ method: string; body: Record<string, unknown> }> = [];

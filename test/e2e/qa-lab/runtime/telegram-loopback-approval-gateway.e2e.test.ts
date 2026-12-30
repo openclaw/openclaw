@@ -1,5 +1,3 @@
-// Runs a real Gateway child from this tree's dist against a fake Telegram Bot API and a scripted
-// Responses provider, all on loopback.
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -58,7 +56,6 @@ function inlineButtons(body: Record<string, unknown>): Button[] {
 const callbackData = (button: Button) =>
   typeof button.callback_data === "string" ? button.callback_data : "";
 
-// Telegram drops the whole message when a button links to loopback ("Wrong HTTP URL").
 function refuseLoopbackButtonUrl(body: Record<string, unknown>): string | undefined {
   for (const button of inlineButtons(body)) {
     if (typeof button.url !== "string") {
@@ -153,7 +150,6 @@ test("delivers system-agent approvals to Telegram when the public origin is loop
     const delegating =
       isRecord(parameters) && isRecord(parameters.properties) && "message" in parameters.properties;
     const input = (Array.isArray(request.input) ? request.input : []).filter(isRecord);
-    // The DM session keeps earlier turns, so only items after the newest operator message count.
     const start = input.findLastIndex(
       (item) =>
         item.role === "user" && TURNS.some(({ marker }) => JSON.stringify(item).includes(marker)),
@@ -230,7 +226,6 @@ test("delivers system-agent approvals to Telegram when the public origin is loop
                 publicOrigin: PUBLIC_ORIGIN,
                 controlUi: { ...cfg.gateway?.controlUi, enabled: true },
               };
-              // The operator owns the Gateway, so the delegated change can be proposed.
               cfg.commands = { ...cfg.commands, ownerAllowFrom: [`telegram:${OPERATOR_ID}`] };
               const qa = cfg.agents?.entries?.qa;
               if (qa) {
@@ -263,7 +258,6 @@ test("delivers system-agent approvals to Telegram when the public origin is loop
             .poll(() => approvalPrompts().length > index || refused.size > 0, { timeout: 90_000 })
             .toBe(true);
           if (refused.size > 0) {
-            // Record the Gateway's own delivery outcome before the assertion below reports it.
             await expect
               .poll(() => gateway?.logs() ?? "", { timeout: 15_000 })
               .toContain("approvals: failed to send request");
