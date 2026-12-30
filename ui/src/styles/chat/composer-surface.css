@@ -77,14 +77,14 @@
       > .chat-composer-lit-content > openclaw-chat-outbox-recovery > *,
       > openclaw-plugin-contributions > *,
       > openclaw-chat-outbox-recovery > *,
-      > .chat-queue-live > .chat-queue
+      > .chat-queue-live > *
     )
   ) {
     display: contents;
   }
 
   & > *,
-  & > .chat-queue-live > .chat-queue {
+  & > .chat-queue-live > * {
     flex-shrink: 0;
   }
 }
