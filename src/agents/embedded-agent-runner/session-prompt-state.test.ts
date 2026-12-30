@@ -906,6 +906,21 @@ describe("session tool surface", () => {
     expect(definitions(surface([listed]))).toEqual(definitions([listed]));
   });
 
+  it("appends Android UI control after pairing without changing pinned definitions", async () => {
+    const entries: SessionEntry[] = [];
+    const nodes = tool("nodes", "Discover nodes.");
+    const mobileUi = tool("mobile_ui", "Control a paired Android device.");
+    expect(surface([nodes], entries).map(({ name }) => name)).toEqual(["nodes"]);
+    await persist(entries);
+    fixture.reload();
+
+    const next = surface([tool("nodes", "Changed discovery."), mobileUi], entries);
+    expect(next.map(({ name, description }) => ({ name, description }))).toEqual([
+      { name: nodes.name, description: nodes.description },
+      { name: mobileUi.name, description: mobileUi.description },
+    ]);
+  });
+
   it("checks a guest's message call against the full schema behind a saved short one", async () => {
     const entries: SessionEntry[] = [];
     const schema = buildMessageToolSchemaFromActions(["send"], {

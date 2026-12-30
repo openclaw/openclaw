@@ -126,7 +126,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
   it("omits an absent local mobile UI route without narrowing inherited tools", async () => {
     const inherited = ["mobile_ui", "nodes"];
     const input = createInput(inherited, ["nodes", "mobile_ui"].map(createStubTool));
-    const context = createSessionMutationTestContext(input.attempt.config);
+    const context = createSessionMutationTestContext(input.attempt.config ?? {});
     context.nodeRegistry = new NodeRegistry();
     using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog");
     const list = () =>
@@ -144,6 +144,9 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       caps: ["mobileUI"],
       commands: ["mobile.ui.observe", "mobile.ui.act"],
       connected: false,
+    };
+    input.attempt.config = {
+      gateway: { mode: "local", remote: { url: "wss://remote.example.test" } },
     };
     catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
     expect(await list()).toEqual(["nodes"]);
@@ -165,7 +168,15 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(await list()).toEqual(["nodes", "mobile_ui"]);
 
     catalog.mockClear();
-    input.attempt.config = { gateway: { remote: { url: "wss://remote.example.test" } } };
+    input.attempt.config = {
+      gateway: { mode: "remote", remote: { url: "wss://remote.example.test" } },
+    };
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+    expect(catalog).not.toHaveBeenCalled();
+
+    input.attempt.config = {};
+    input.preparedToolBase.toolsRaw.splice(1, 1, pluginTool("mobile_ui", "fixture"));
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
     expect(await list()).toEqual(["nodes", "mobile_ui"]);
     expect(catalog).not.toHaveBeenCalled();
   });

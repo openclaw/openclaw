@@ -14,7 +14,10 @@ import {
   sanitizeNodeIdFragment,
   TOOL_NAME_SEPARATOR,
 } from "../agent-bundle-mcp-names.js";
-import { gateAgentToolExecution } from "../agent-tool-availability.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+} from "../agent-tool-availability.js";
 import {
   copyAgentToolMetadata,
   getAgentToolListingScope,
@@ -29,6 +32,7 @@ import {
   type ToolUsageRankingSnapshot,
 } from "../tool-usage-ranking.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import { isBuiltInMobileUiTool } from "../tools/mobile-ui-tool.js";
 import {
   prepareCacheTtlCheckpoint,
   serializeCacheTtlToolResultProjections,
@@ -623,7 +627,17 @@ export function prepareSessionToolSurface(
       }
     }
   }
-  if (pinned && !legacy && (unverified || params.legacyRefusalAliases?.size || pending?.size)) {
+  const mobileUi = built.get("mobile_ui");
+  const appendMobileUi =
+    mobileUi !== undefined &&
+    isBuiltInMobileUiTool(mobileUi) &&
+    isAgentToolExecutionAvailable(mobileUi) &&
+    !pinned?.some(({ name }) => name === mobileUi.name);
+  if (
+    pinned &&
+    !legacy &&
+    (unverified || params.legacyRefusalAliases?.size || pending?.size || appendMobileUi)
+  ) {
     const listed = new Set((recovered ?? pinned).map((tool) => tool.mcpIdentity ?? tool.name));
     for (const [identity, tool] of built) {
       if (listed.has(identity)) {
@@ -645,7 +659,7 @@ export function prepareSessionToolSurface(
           })
         : params.legacyRefusalAliases?.has(tool.name) ||
           (pending?.has(tool.name) && !isUnverifiedMcpName(tool.name));
-      if (returning) {
+      if (returning || (appendMobileUi && tool === mobileUi)) {
         (additions ??= []).push(tool);
       }
     }

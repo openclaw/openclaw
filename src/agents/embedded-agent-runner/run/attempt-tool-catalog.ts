@@ -46,6 +46,7 @@ import {
 import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { listMessageToolBriefly } from "../../tools/message-tool-listing.js";
+import { isBuiltInMobileUiTool } from "../../tools/mobile-ui-tool.js";
 import { log } from "../logger.js";
 import {
   indexSessionTools,
@@ -66,7 +67,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   attempt: EmbeddedRunAttemptParams;
   setup: EmbeddedAttemptSetup;
   preparedToolBase: PreparedToolBase;
-  bundleTools: Pick<PreparedBundleTools, "clientTools" | "uncompactedEffectiveTools">;
+  bundleTools: Pick<
+    PreparedBundleTools,
+    "clientTools" | "uncompactedEffectiveTools" | "mobileUiUnavailable"
+  >;
   abortSignal: AbortSignal;
   executeCodeModeTool: ToolSearchCatalogToolExecutor;
 }) {
@@ -167,15 +171,22 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       toolSearchControlsEnabledForRun,
       toolsEnabled,
     } = preparedToolBase;
-    const { clientTools, uncompactedEffectiveTools: currentTools } = input.bundleTools;
+    const {
+      clientTools,
+      uncompactedEffectiveTools: currentTools,
+      mobileUiUnavailable,
+    } = input.bundleTools;
     if (refreshListing && readToolPin) {
       const { names } = restorePinPlacement(currentTools);
       if (catalogRef && names) {
         catalogRef.sessionPinnedToolNames = names;
       }
     }
+    const listedTools = pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const uncompactedEffectiveTools =
-      pinToolListing?.(currentTools, refreshListing) ?? currentTools;
+      mobileUiUnavailable && listedTools !== currentTools
+        ? listedTools.filter((tool) => !isBuiltInMobileUiTool(tool))
+        : listedTools;
     const abortSignal = preparedToolBase.toolAbortSignal ?? input.abortSignal;
     let effectiveTools = attempt.toolExecutionAllow
       ? gateToolExecution(

@@ -38,7 +38,7 @@ import {
 } from "../../tool-schema-quarantine.js";
 import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-tool-creator-cap.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
-import { hasMobileUiNodeCapabilities } from "../../tools/mobile-ui-tool.js";
+import { hasMobileUiNodeCapabilities, isBuiltInMobileUiTool } from "../../tools/mobile-ui-tool.js";
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -55,11 +55,7 @@ type PreparedToolBase = Awaited<ReturnType<typeof prepareEmbeddedAttemptToolBase
 
 async function localCatalogRulesOutMobileUi(config: EmbeddedRunAttemptParams["config"]) {
   const gateway = config?.gateway;
-  if (
-    gateway?.mode === "remote" ||
-    gateway?.remote?.url?.trim() ||
-    process.env.OPENCLAW_GATEWAY_URL?.trim()
-  ) {
+  if (gateway?.mode === "remote" || process.env.OPENCLAW_GATEWAY_URL?.trim()) {
     return false;
   }
   const context = getGatewayToolCallerIdentity()?.gatewayContextResolver?.();
@@ -121,7 +117,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     normalizeTools(toolsEnabled ? toolsRaw : [], record),
   );
   const hideMobileUi =
-    tools.some((tool) => tool.name === "mobile_ui" && isAgentToolExecutionAvailable(tool)) &&
+    tools.some((tool) => isBuiltInMobileUiTool(tool) && isAgentToolExecutionAvailable(tool)) &&
     (await localCatalogRulesOutMobileUi(params.attempt.config));
   phases.mark("attempt.bundle-tools.mcp-config");
   const auxiliaryToolsEnabled =
@@ -397,7 +393,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         : schemaProjection.tools.filter(
             (tool) =>
               (params.preparedToolBase.messageToolAvailable || tool.name !== "message") &&
-              (!hideMobileUi || tool.name !== "mobile_ui"),
+              (!hideMobileUi || !isBuiltInMobileUiTool(tool)),
           );
     };
     phases.mark("attempt.bundle-tools.project");
@@ -407,6 +403,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     return {
       bundleLspRuntime,
       bundleMcpRuntime,
+      ...(hideMobileUi ? { mobileUiUnavailable: true as const } : {}),
       requesterMcpListingKey: bundleMcpAcquisition?.runtime.requesterConnect?.requesterListingKey,
       clientTools,
       tools,
