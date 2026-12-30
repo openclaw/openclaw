@@ -5,6 +5,7 @@ import {
   NODE_MCP_TOOL_CALL_TIMEOUT_MS,
   NODE_MCP_TOOLS_CALL_COMMAND,
 } from "../infra/node-commands.js";
+import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 
 export function buildNodeInvokeRequest(params: {
   id: string;
@@ -40,5 +41,18 @@ export function prepareNodeInvokeRequest(params: Parameters<typeof buildNodeInvo
 }
 
 export function serializeNodeEvent(event: string, payload: unknown): string {
-  return JSON.stringify({ type: "event", event, payload });
+  const frame = JSON.stringify({ type: "event", event, payload });
+  if (
+    event === "node.invoke.request" &&
+    isRecord(payload) &&
+    typeof payload.traceparent === "string" &&
+    Buffer.byteLength(frame) > MAX_PAYLOAD_BYTES
+  ) {
+    return JSON.stringify({
+      type: "event",
+      event,
+      payload: { ...payload, traceparent: undefined },
+    });
+  }
+  return frame;
 }

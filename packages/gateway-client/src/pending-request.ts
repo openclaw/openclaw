@@ -313,9 +313,10 @@ export class GatewayPendingRequests {
           });
         }
         const traceparent = options?.traceparent ?? pending.trace?.traceparent;
-        // Accepted edge case: a request within ~70 bytes of the payload limit can exceed it
-        // only because traceparent was added; it fails visibly with GatewayPayloadLimitError.
-        const frame = JSON.stringify({ type: "req", id, method, params, traceparent });
+        const frame = JSON.stringify({ type: "req", id, method, params });
+        const tracedFrame = traceparent
+          ? `${frame.slice(0, -1)},"traceparent":${JSON.stringify(traceparent)}}`
+          : frame;
         let startOnSend = deferUntilHello === true ? Boolean(mode) : !deferUntilHello && split;
         const send = () => {
           if (
@@ -337,7 +338,19 @@ export class GatewayPendingRequests {
           }
           try {
             const limit = this.maxPayloadBytes;
-            const bytes = new TextEncoder().encode(frame).byteLength;
+            let outgoing = tracedFrame;
+            let bytes = new TextEncoder().encode(outgoing).byteLength;
+            if (
+              limit !== undefined &&
+              bytes > limit &&
+              traceparent &&
+              (method === "node.invoke" ||
+                method === "node.invoke.progress" ||
+                method === "node.invoke.result")
+            ) {
+              outgoing = frame;
+              bytes = new TextEncoder().encode(outgoing).byteLength;
+            }
             if (limit !== undefined && bytes > limit) {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
@@ -349,7 +362,7 @@ export class GatewayPendingRequests {
               return;
             }
             inFlight = true;
-            sender.send(frame);
+            sender.send(outgoing);
             if (!isPending()) {
               return;
             }

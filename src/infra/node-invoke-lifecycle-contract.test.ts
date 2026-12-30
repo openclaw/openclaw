@@ -7,7 +7,8 @@ import {
   validateNodeInvokeResultParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import type fixtureData from "../../test/fixtures/node-invoke-lifecycle-contract.json";
-import { buildNodeInvokeRequest } from "../gateway/node-invoke-request.js";
+import { buildNodeInvokeRequest, serializeNodeEvent } from "../gateway/node-invoke-request.js";
+import { MAX_PAYLOAD_BYTES } from "../gateway/payload-limits.js";
 import { createNodeInvokeResponder, type NodeHostClient } from "../node-host/client.js";
 import {
   coerceNodeInvokeCancelPayload,
@@ -29,6 +30,18 @@ const fixture: typeof fixtureData = JSON.parse(
 );
 
 describe("node invocation lifecycle contract", () => {
+  it("delivers a full-size invocation even when its trace parent cannot fit", () => {
+    const event = "node.invoke.request";
+    const payload = { ...fixture.request.canonical, paramsJSON: JSON.stringify("é") };
+    const padding =
+      MAX_PAYLOAD_BYTES - Buffer.byteLength(JSON.stringify({ type: "event", event, payload }));
+    payload.paramsJSON = JSON.stringify("é" + "x".repeat(padding));
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const serialized = serializeNodeEvent(event, { ...payload, traceparent });
+    expect(Buffer.byteLength(serialized)).toBe(MAX_PAYLOAD_BYTES);
+    expect(JSON.parse(serialized).payload).toEqual(payload);
+  });
+
   it("returns the exported caller on progress and result frames, not in command parameters", async () => {
     const caller = createDiagnosticTraceContext();
     const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -79,6 +92,16 @@ describe("node invocation lifecycle contract", () => {
     ]);
     expect(validateNodeInvokeProgressParams(frames[0]?.params)).toBe(true);
     expect(validateNodeInvokeResultParams(frames[2]?.params)).toBe(true);
+    const result = {
+      id: frame.id,
+      nodeId: frame.nodeId,
+      ok: true,
+      payloadJSON: JSON.stringify("é"),
+    };
+    const reply = { type: "req", id: "4:reply", method: "node.invoke.result", params: result };
+    pending.maxPayloadBytes = Buffer.byteLength(JSON.stringify(reply));
+    await createNodeInvokeResponder(client, frame).json("é");
+    expect(frames[3]).toEqual(reply);
   });
 
   it("matches the Gateway request producer and node-host consumer", () => {
