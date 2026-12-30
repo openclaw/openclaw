@@ -995,9 +995,9 @@ const compactedReplies: CompactedReply[] = [
     timing: boundedTiming(20),
   },
   {
-    name: "exact compacted part beats an earlier substring before projection",
+    name: "exact compacted part beats a superseded seed and substring before projection",
     boundary: "response",
-    seed: compactSeed(),
+    seed: compactSeed("Status: ready"),
     frames: [
       [20, compactPartDone(0, "ready")],
       [40, compactPartDone(1, "Status: ready")],
@@ -2886,34 +2886,41 @@ it.each(["name", "id"])("SDK retained preview: replaced %s before error", async 
   });
 });
 
-async function sdkArgumentStream() {
+async function sdkArgumentStream(deltaPartial?: Pick<ToolCall, "partialJson">) {
   const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const stream = await observeStream(() => source, openRouterModel, "sdk", "model-call");
   const tool: ToolCall = { type: "toolCall", id: "call", name: "read", arguments: { q: "ready" } };
-  const partial = makeAssistantMessageFixture({ content: [tool] });
+  const partial = makeAssistantMessageFixture({
+    content: [deltaPartial ? { ...tool, ...deltaPartial } : tool],
+  });
   return {
     tool,
     seed(patch: Partial<ToolCall>, buffered = false) {
       clock.mockReturnValue(start + 40);
-      partial.content[0] = { ...tool, ...patch };
       source.push({
         type: "toolcall_start",
         contentIndex: 0,
-        partial,
+        partial: makeAssistantMessageFixture({ content: [{ ...tool, ...patch }] }),
         ...(buffered ? { buffered: true as const } : {}),
       });
     },
-    append(at: number, delta: string, snapshotAt?: number) {
+    append(at: number, delta: string, stamp?: { snapshotAt: number; provisional?: true }) {
       clock.mockReturnValue(start + at);
-      source.push(
-        { type: "toolcall_delta", partial, contentIndex: 0, delta },
-        snapshotAt === undefined ? undefined : { snapshotAt: start + snapshotAt },
-      );
+      source.push({ type: "toolcall_delta", partial, contentIndex: 0, delta }, stamp);
     },
-    end(at: number, stamp?: { snapshotAt: number; provisional?: true }) {
+    end(at: number, stamp?: { snapshotAt: number; provisional?: true }, toolCall = tool) {
       clock.mockReturnValue(start + at);
-      source.push({ type: "toolcall_end", partial, contentIndex: 0, toolCall: tool }, stamp);
+      source.push({ type: "toolcall_end", partial, contentIndex: 0, toolCall }, stamp);
+    },
+    text(buffered = false) {
+      clock.mockReturnValue(start + 80);
+      source.push({
+        type: "text_delta",
+        contentIndex: 1,
+        delta: "ready",
+        ...(buffered ? { buffered: true as const } : {}),
+      });
     },
     async finish(
       accepted: ToolCall | null,
@@ -2922,20 +2929,12 @@ async function sdkArgumentStream() {
       options?: {
         reason?: "toolUse" | "stop" | "length";
         resultOnly?: boolean;
-        bufferedText?: boolean;
       },
     ) {
       const reason = options?.reason ?? "length";
       const content = [...(accepted ? [accepted] : []), { type: "text" as const, text: "ready" }];
       const expectedContent = structuredClone(content);
       const message = makeAssistantMessageFixture({ stopReason: reason, content });
-      clock.mockReturnValue(start + 80);
-      source.push({
-        type: "text_delta",
-        contentIndex: 1,
-        delta: "ready",
-        ...(options?.bufferedText ? { buffered: true as const } : {}),
-      });
       clock.mockReturnValue(start + 100);
       if (!options?.resultOnly) {
         source.push({ type: "done", reason, message });
@@ -2972,7 +2971,6 @@ const sharedArgs = { arguments: { q: "read later" } };
 const signedArgs = { argumentsSignature: { value: '{"q":"ready"}', raw: '{"q": "ready"}' } };
 const argumentFragments: ArgumentFragmentProof[] = [
   ["equivalent formatted JSON", "", ['{ "q":', '"ready" }'], {}, liveTiming(60, 40)],
-  ["same raw seed and delta", '{"q":"ready"}', ['{"q":"ready"}'], {}, liveTiming(60, 40)],
   [
     "nested value under retained key",
     '{"filters":',
@@ -3042,6 +3040,15 @@ const argumentFragments: ArgumentFragmentProof[] = [
     2,
   ],
 ];
+it("SDK retains argument bytes: same raw seed and delta", async () => {
+  const raw = '{"q":"ready"}';
+  const call = await sdkArgumentStream({ partialJson: raw });
+  call.seed({ partialJson: raw });
+  call.append(60, raw);
+  call.text();
+  await call.finish({ ...call.tool, async: true }, [raw], liveTiming(60, 40));
+});
+
 it.each(argumentFragments.map((history) => ({ name: history[0], history })))(
   "SDK retains argument bytes: $name",
   async ({ history: [, prefix, parts, retained, timing, snapshotPart] }) => {
@@ -3050,8 +3057,13 @@ it.each(argumentFragments.map((history) => ({ name: history[0], history })))(
       call.seed({ partialJson: prefix });
     }
     for (const [index, part] of parts.entries()) {
-      call.append(index ? 70 : 60, part, index === snapshotPart ? 40 : undefined);
+      call.append(
+        index ? 70 : 60,
+        part,
+        index === snapshotPart ? { snapshotAt: start + 40 } : undefined,
+      );
     }
+    call.text();
     await call.finish({ ...call.tool, async: true, ...retained }, [...parts], timing);
   },
 );
@@ -3080,6 +3092,7 @@ it.each([
     if (!resultOnly) {
       call.end(70);
     }
+    call.text();
     await call.finish(retained ? { ...call.tool, ...retained } : null, [delta], timing, {
       reason,
       resultOnly,
@@ -3107,14 +3120,32 @@ it.each([
         ...(provisional ? { provisional: true as const } : {}),
       });
     }
+    call.text(bufferedText);
     await call.finish(
       { ...call.tool, async: true, ...(revised ? revisedArgs : {}) },
       seed ? [] : [delta],
       timing,
-      { bufferedText },
     );
   },
 );
+
+it("SDK orders a backdated async tool end after buffered text", async () => {
+  const call = await sdkArgumentStream();
+  const retained = { ...call.tool, async: true as const };
+  call.text(true);
+  call.end(90, { snapshotAt: start + 40 }, retained);
+  await call.finish(retained, [], boundedTiming(40));
+});
+
+it("SDK retained argument delta stays exact despite provisional snapshot times", async () => {
+  const call = await sdkArgumentStream();
+  const retained = { ...call.tool, async: true as const };
+  const delta = '{"q":"ready"}';
+  call.append(60, delta, { snapshotAt: start + 55, provisional: true });
+  call.end(70, { snapshotAt: start + 70, provisional: true }, retained);
+  call.text();
+  await call.finish(retained, [delta], liveTiming(60, 40));
+});
 
 it.each(
   caseProduct({
@@ -4103,7 +4134,7 @@ it.each([false, true])(
       },
       async (queue, clock, model) => {
         const source = createAssistantMessageEventStream();
-        const inner = await textPipeline(source, [[replace("\\n\\n", "<br>")]])(model, {
+        const inner = await textPipeline(source, [[replace("\n\n", "<br>")]])(model, {
           messages: [],
         });
         appendFrames(
@@ -4111,10 +4142,10 @@ it.each([false, true])(
           clock,
           split
             ? [
-                [10, "\\n"],
-                [40, "\\n"],
+                [10, "\n"],
+                [40, "\n"],
               ]
-            : [[10, "\\n\\n"]],
+            : [[10, "\n\n"]],
         );
         queue.push(await nextTextDelta(inner, "missing replacement"));
       },
@@ -5261,32 +5292,38 @@ it.each(
 it.each(
   caseProduct({
     capture: [replace(/^<(\w+)>/u, "$&$1"), replace(/^<(?<word>\w+)>/u, "$&$<word>")],
-    stacked: [false, true],
     delivery: ["live", "buffered", "head held", "tail held", "replay"],
   }),
 )(
-  "completed capture survives a second rule: $capture.to / $delivery / stacked=$stacked",
-  async ({ capture, stacked, delivery }) => {
+  "completed capture survives a second rule: $capture.to / $delivery",
+  async ({ capture, delivery }) => {
     const removeOriginal = drop("<name>");
-    await runTextQueue(
-      {
-        layers: stacked ? [[capture], [removeOriginal]] : [[capture, removeOriginal]],
-        raw: "<name>!",
-        expected: "name!",
-        timing: delivery === "live" ? liveTiming(40, 60) : boundedTiming(40),
-      },
-      async (queue, clock, model) => {
-        const source = delivery === "replay" ? createAssistantMessageEventStream() : queue;
-        appendFrames(source, clock, [
-          [20, "<name", delivery === "head held" || delivery === "buffered", trackedText],
-          [40, ">", delivery === "tail held" || delivery === "buffered", trackedText],
-        ]);
-        if (source !== queue) {
-          await forwardText(source, queue, model, undefined, true);
-        }
-        appendFrames(queue, clock, [[60, "!", delivery === "buffered", trackedText]]);
-      },
-    );
+    const clock = producerClock(),
+      model = makeCompletionsModel(),
+      nextSpan = spanSeries();
+    async function readChain(id: string, layers: TextRules[]) {
+      clock.mockReturnValue(start);
+      const queue = createAssistantMessageEventStream();
+      const stream = await observeStream(textPipeline(queue, layers), model, id);
+      const source = delivery === "replay" ? createAssistantMessageEventStream() : queue;
+      appendFrames(source, clock, [
+        [20, "<name", delivery === "head held" || delivery === "buffered", trackedText],
+        [40, ">", delivery === "tail held" || delivery === "buffered", trackedText],
+      ]);
+      if (source !== queue) {
+        await forwardText(source, queue, model, undefined, true);
+      }
+      appendFrames(queue, clock, [[60, "!", delivery === "buffered", trackedText]]);
+      clock.mockReturnValue(start + 100);
+      finishText(queue, model, "<name>!");
+      const seen = await collectTextDelivery(stream);
+      expect(seen.map(([delta]) => delta)).toEqual(["name!"]);
+      expect((await stream.result()).content).toMatchObject([textBlock("name!")]);
+      await nextSpan(delivery === "live" ? liveTiming(40, 60) : boundedTiming(40), delivery);
+      return seen;
+    }
+    const single = await readChain("single", [[capture, removeOriginal]]);
+    expect(await readChain("stacked", [[capture], [removeOriginal]])).toEqual(single);
   },
 );
 
@@ -7784,12 +7821,13 @@ const runnerLimit: RunnerWireExit = {
   frames: incompleteExit("max_output_tokens"),
 };
 const rejectedWire = { code: "server_error", message: "explicit rejection" };
+const runnerRejected: RunnerWireExit = {
+  ending: "failed",
+  frames: () => [failedResponse("response", "rejected response")],
+  expectedError: "rejected response",
+};
 const runnerFailures: RunnerWireExit[] = [
-  {
-    ending: "failed",
-    frames: () => [failedResponse("response", "rejected response")],
-    expectedError: "rejected response",
-  },
+  runnerRejected,
   {
     ending: "provider frame",
     frames: () => [{ type: "error", ...rejectedWire }],
@@ -7854,6 +7892,7 @@ type RunnerScenario = {
 };
 const runnerScenarios: RunnerScenario[] = [
   { name: "ordinary call has no authority" },
+  { name: "failed response with only an ordinary call", exit: runnerRejected },
   { name: "validated async call", asyncTool: true },
   { name: "seeded async call", asyncTool: true, seeded: true },
   { name: "live text before async validation", asyncTool: true, before: true, text: "live" },
@@ -8088,7 +8127,7 @@ it.each(runnerScenarios)(
     );
     const delivered: ToolCall[] = [];
     const committed: AssistantHistoryMessage[] = [];
-    const admitted: string[] = [];
+    const executions: string[][] = [];
     const run = streamAgentResponse(
       { systemPrompt: "", messages: [] },
       {
@@ -8117,7 +8156,7 @@ it.each(runnerScenarios)(
         if (alias) {
           expect(calls.map((call) => call.name)).toEqual(["web_search"]);
         }
-        admitted.push(...calls.map((call) => call.id));
+        executions.push(calls.map((call) => call.id));
         return { messages: [], terminalToolCallIds: [], steeringMessages: [], terminate: false };
       },
       (fragment) => fragment,
@@ -8145,7 +8184,7 @@ it.each(runnerScenarios)(
       expect(delivered[0]?.name).toBe("read");
       expect(prior.id).toBe("call|t");
     }
-    expect(admitted).toEqual(asyncTool && !undelivered && !failedDelivery ? [expectedId] : []);
+    expect(executions).toEqual(asyncTool && !undelivered && !failedDelivery ? [[expectedId]] : []);
     if (duplicate) {
       expect(delivered.map((call) => [call.id, call.arguments])).toEqual([
         ["call|t", { q: "first" }],
@@ -8371,6 +8410,38 @@ const rawReplies: RawReply[] = [
     timing: boundedTiming(20),
   },
   {
+    name: "sparse content part completion timestamps its own text",
+    frames: [
+      initialText(),
+      [
+        60,
+        {
+          type: "response.content_part.done",
+          output_index: 0,
+          item_id: "m",
+          content_index: 1,
+          part: outputText("answer"),
+        },
+      ],
+    ],
+    settled: textReply("header", "answer"),
+    rules: [drop("header")],
+    boundary: "item",
+    delivery: "",
+    text: "answer",
+    timing: boundedTiming(60),
+  },
+  {
+    name: "delta to an earlier part leaves the visible sibling's time intact",
+    frames: [initialText("draft"), rawPart(40, 1, "footer"), rawDelta(":internal", 0)],
+    settled: textReply(publicDraft, withheld, "footer"),
+    rules: [drop(withheld)],
+    boundary: "item",
+    delivery: ":internal",
+    text: "draft public\nfooter",
+    timing: boundedTiming(40),
+  },
+  {
     name: "revision replacing the seed owns only its own raw bytes",
     frames: [initialText(withheld), revisedPart("draft:int")],
     settled: textReply("draft:int", withheld),
@@ -8548,6 +8619,17 @@ const replayReplies: ReplayReply[] = [
     timing: liveTiming(60, 40),
   },
   {
+    name: "queued reader receives the draft despite the replaced final item",
+    reader: "queued",
+    boundary: "item",
+    appends: [[60, "Ready"]],
+    rules: [],
+    accepted: "Ready",
+    text: "Ready",
+    delivery: draftReady,
+    timing: liveTiming(60, 40),
+  },
+  {
     name: "hiding the complete replay and live reply yields no timing",
     reader: "queued",
     boundary: "item",
@@ -8633,6 +8715,7 @@ type SnapshotReply = {
   name: string;
   frames: TimedResponse[];
   expected: Array<{ type: "text"; text: string } | { type: "thinking"; thinking: string }>;
+  nonemptyThinking?: string[];
   timing: Timing;
 };
 const rawReason = (id: string, text: string) => responseSeed("reasoning", id, text);
@@ -8691,16 +8774,24 @@ const ordinarySeed: SnapshotReply[] = [
       [100, completedResponse([rawReason("m", "draft")])],
     ],
     expected: [thoughtBlock("")],
+    nonemptyThinking: [],
     timing: boundedTiming(undefined),
   },
 ];
 it.each(ordinarySeed)(
   "Responses snapshot identity: $name",
-  async ({ frames, expected, timing }) => {
+  async ({ frames, expected, nonemptyThinking, timing }) => {
     const clock = producerClock(),
       response = await observePreview();
     await finishResponses(wireAt(clock, frames), response);
-    for await (const _ of response.stream) {
+    const thoughts = [];
+    for await (const event of response.stream) {
+      if (event.type === "thinking_delta" && event.delta) {
+        thoughts.push(event.delta);
+      }
+    }
+    if (nonemptyThinking) {
+      expect(thoughts).toEqual(nonemptyThinking);
     }
     const reply = await response.stream.result();
     expect(reply.stopReason).toBe("stop");
@@ -9101,3 +9192,34 @@ it.each([
     expect(await exportedTiming()).toEqual(boundedTiming(snapshotAt));
   },
 );
+
+it("live Responses delta takes its preview from the second item, not the earlier open draft", async () => {
+  const clock = producerClock(),
+    response = await observePreview("draft");
+  const prior = responseMessage("prior", "draft"),
+    final = textReply("ready!");
+  await finishResponses(
+    wireAt(clock, [
+      [20, responseItem("added", responseMessage("prior", "draft"))],
+      [30, responseText("delta", "prior", "draft")],
+      [60, responseItem("added", textReply("ready"), 1)],
+      [80, responseText("delta", "m", "!", 0, 1)],
+      [100, responseItem("done", prior)],
+      [100, responseItem("done", final, 1)],
+      [100, completedResponse([prior, final])],
+    ]),
+    response,
+  );
+  const delivered = [];
+  for await (const event of response.stream) {
+    if (event.type === "text_delta" && event.delta) {
+      delivered.push([event.contentIndex, event.delta, getAssistantEventTimes(event)?.snapshotAt]);
+    }
+  }
+  expect(delivered).toEqual([[1, "!", start + 60]]);
+  expect((await response.stream.result()).content).toMatchObject([
+    textBlock(""),
+    textBlock("ready!"),
+  ]);
+  expect(await exportedTiming()).toEqual(boundedTiming(60));
+});

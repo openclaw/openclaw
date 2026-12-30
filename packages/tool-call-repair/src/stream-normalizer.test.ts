@@ -376,8 +376,15 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
         delta: index === 1 ? "visible" : "",
         partial: { marker: index },
       }));
-      const visible = fragments[1]!;
-      recordAssistantEventSnapshot(visible, 60);
+      const clock = vi.spyOn(Date, "now");
+      try {
+        clock.mockReturnValue(70);
+        recordAssistantEventSnapshot(fragments[1]!, 60);
+        clock.mockReturnValue(90);
+        recordAssistantEventSnapshot(fragments[256]!, undefined);
+      } finally {
+        clock.mockRestore();
+      }
       const empty = new Set<unknown>(fragments.slice(2, -1));
       const read = vi.spyOn(WeakMap.prototype, "get");
       try {
@@ -387,7 +394,7 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
         });
         const deltas = events.filter((event) => event.type === type);
         expect(deltas).toMatchObject([{ delta: "visible", partial: { marker: 256 } }]);
-        expect(getAssistantEventTimes(deltas[0]!)?.snapshotAt).toBe(60);
+        expect(getAssistantEventTimes(deltas[0]!)).toMatchObject({ snapshotAt: 60, last: 90 });
         expect(read.mock.calls.some(([key]) => empty.has(key))).toBe(false);
       } finally {
         read.mockRestore();
