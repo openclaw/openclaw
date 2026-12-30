@@ -570,6 +570,23 @@ describe("Google Live consult call repeated after its answer", () => {
     ]);
   });
 
+  it("repeats the still-working notice of a consult that outlasted the voice limit instead of starting it again", async () => {
+    vi.useFakeTimers();
+    const notice = "OpenClaw is still working on this. Do not start it again.";
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    vi.advanceTimersByTime(120_000);
+    results.final("first", notice);
+    callConsult("repeated", ASKED);
+
+    expect(results.started()).toEqual(["first"]);
+    expect(answers()).toEqual([
+      ["first", "WHEN_IDLE", notice],
+      ["repeated", "SILENT", notice],
+    ]);
+  });
+
   it("gives each repeat the latest answer to its own question", async () => {
     const results = await connectAnswered();
     callConsult("other", "What is planned?");

@@ -58,7 +58,7 @@ function answersCall(
   );
 }
 
-function isAnswer(response: ToolResponse): boolean {
+function isReplayable(response: ToolResponse): boolean {
   const result = response.response;
   return !result || (!Object.hasOwn(result, "error") && result.status !== "cancelled");
 }
@@ -160,7 +160,7 @@ export class GoogleLivePendingCalls {
     this.calls.delete(hostCallId);
     const { name, args, connection, ids } = call;
     this.answered = this.answered.filter((answer) => !answersCall(answer, name, args, connection));
-    if (repeatable && connection && isAnswer(response)) {
+    if (repeatable && connection && isReplayable(response)) {
       this.answered.push({ name, args, response, sentAtMs: Date.now(), connection, ids });
     }
   }
