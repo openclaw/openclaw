@@ -242,10 +242,12 @@ function renderCatalogHostGroup(
             </span>
           </a>
           <SidebarSessionActions
-            kind="catalog"
-            label={label()}
-            expanded={menuOpen()}
-            triggerRef={(node) => (controls.catalogMenu = node)}
+            label={label}
+            expanded={menuOpen}
+            triggerRef={(node) => {
+              node.dataset.catalogSessionMenu = "true";
+              controls.catalogMenu = node;
+            }}
             onMenu={(trigger) => {
               const rect = trigger.getBoundingClientRect();
               openMenu(rect.right, rect.bottom + 4, trigger);

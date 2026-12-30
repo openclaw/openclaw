@@ -393,11 +393,14 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         </button>
       </Show>
       <SidebarSessionActions
-        kind="live"
-        label={label()}
-        expanded={menuOpen()}
+        label={label}
+        expanded={menuOpen}
         disabled={Boolean(host().sidebarSnapshot)}
-        triggerRef={(element) => (controls.menu = element)}
+        triggerRef={(element) => {
+          element.classList.add("session-action--touch-menu");
+          element.dataset.sidebarSessionMenu = "true";
+          controls.menu = element;
+        }}
         onMenu={(trigger) => host().toggleSessionMenu(actionSession(), trigger)}
       >
         <Show when={session().snapshot ? session().snapshot?.pinnable !== false : pinnable()}>
