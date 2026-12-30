@@ -24,6 +24,7 @@ registerEnglishCatalog(registerChatMediaEnglish);
 type ChatVideoPlayerProps = {
   src: string;
   preview: boolean;
+  autoplay: boolean;
   sourceIdentity: string;
   label: string;
   mimeType: string;
@@ -44,7 +45,6 @@ function ChatVideoPlayerContent(
   host: SolidBridgeElement<ChatVideoPlayerProps>,
 ) {
   host.style.display = "contents";
-  // Buffering can lower readyState after the first frame without another loadeddata event.
   const [frameReady, setFrameReady] = createSignal(false);
   const sourceController = new ChatMediaSourceOwner();
   const sourceState = projectOwner(sourceController, (owner) => owner);
@@ -52,19 +52,38 @@ function ChatVideoPlayerContent(
   let mediaVisible = false;
   let expandButton: HTMLButtonElement | undefined;
   let active = true;
+  let playRequested = false;
   const syncSource = () => {
     const currentMedia = media;
-    if (!active || !currentMedia || !host.isConnected || !mediaVisible) {
+    if (!active || !currentMedia || !host.isConnected || (!mediaVisible && !host.autoplay)) {
       return;
     }
-    // The bridge holds current synchronous inputs for ref, event, and async callbacks.
-    void sourceController.sync(
+    const pending = sourceController.sync(
       currentMedia,
       host.src,
       host.sourceIdentity,
       host.playback,
       host.authToken,
     );
+    const startPlayback = () => {
+      if (
+        !active ||
+        media !== currentMedia ||
+        !currentMedia.isConnected ||
+        !host.autoplay ||
+        playRequested ||
+        sourceController.readiness !== "ready"
+      ) {
+        return;
+      }
+      playRequested = true;
+      void currentMedia.play().catch(() => undefined);
+    };
+    if (pending) {
+      void pending.then(startPlayback);
+    } else {
+      startPlayback();
+    }
   };
   function handleInputsChanged(key: keyof ChatVideoPlayerProps): void {
     if (key !== "src" && key !== "sourceIdentity" && key !== "playback" && key !== "authToken") {
@@ -107,7 +126,6 @@ function ChatVideoPlayerContent(
       return;
     }
     media?.pause();
-    // Touch activation need not focus a button; the modal still needs a return target.
     expandButton?.focus({ preventScroll: true });
     props.onExpand?.(source);
   };
@@ -140,7 +158,6 @@ function ChatVideoPlayerContent(
       const previousMedia = media;
       media = undefined;
       if (previousMedia) {
-        // Clear the departed node while retaining unavailable readiness until the source changes.
         sourceController.reset(previousMedia);
       }
     });
@@ -189,7 +206,7 @@ function ChatVideoPlayerContent(
           <video
             controls
             aria-label={props.label.trim() || t("chat.attachments.video")}
-            preload={props.preview ? "auto" : "metadata"}
+            preload={props.preview || props.autoplay ? "auto" : "metadata"}
             style={dimensions()}
             ref={setMedia}
             onLoadedData={() => setFrameReady(true)}
@@ -235,6 +252,7 @@ defineSolidBridge("openclaw-chat-video-player", ChatVideoPlayerContent, {
   properties: {
     src: { default: "" },
     preview: { default: false },
+    autoplay: { default: false },
     sourceIdentity: { default: "" },
     label: { default: "" },
     mimeType: { default: "" },

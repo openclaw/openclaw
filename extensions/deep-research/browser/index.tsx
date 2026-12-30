@@ -8,11 +8,11 @@ import "./styles.css";
 export default defineControlUiPlugin({
   id: "deep-research",
   activate(host) {
-    // Selection contains opaque locators only; every view owns its authorized data cache.
     const selected = new Map<string, string>();
     const dispose = host.ui.registerPanel({
       id: "research",
       label: "Deep research",
+      icon: "textSearch",
       mount: (container, initial) => {
         const key = JSON.stringify([initial.props.agentId, initial.props.sessionKey]);
         const client = createResearchClient(

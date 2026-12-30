@@ -42,7 +42,6 @@ export function normalizeAnthropicMessagesRequest(body: AnthropicMessagesRequest
 export function buildMessagesPayload(dispatched: QaMockProviderDispatchResult): {
   status: number;
   responseBody: Record<string, unknown>;
-  // HTTP failures stay JSON errors even when streaming was requested.
   streamEvents?: AnthropicStreamEvent[];
 } {
   if (dispatched.failure?.presentation === "anthropic-thinking") {

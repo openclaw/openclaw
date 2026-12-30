@@ -1,11 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/read-path-suggestions-measure.ts \
- *   --baseline <parent-sha> --sizes 50000 --pairs 5 --mode timing
- * Repeat with --mode allocation (timing under heap sampling is not acceptance evidence).
- * Exact read/edit/distance owner sources, unchanged current dependencies, real files,
- * createReadTool.execute and prepareFileEdit. Not model/Gateway latency.
- * Edit retries are ten calls; a ten-edit batch stops at its first failing entry.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,6 +19,7 @@ const { values } = parseArgs({
     workloads: { type: "string", default: "read,edit" },
     sizes: { type: "string", default: "1000,10000,50000" },
     mode: { type: "string", default: "timing" },
+    "read-entry-limit": { type: "string" },
     "fixture-root": { type: "string", default: ".local" },
   },
 });
@@ -35,6 +28,7 @@ assert(globalThis.gc, "run node with --expose-gc");
 assert(["timing", "allocation"].includes(values.mode));
 const pairs = Number(values.pairs);
 const sizes = values.sizes.split(",").map(Number);
+const readEntryLimit = Number(values["read-entry-limit"] ?? Infinity);
 assert(Number.isSafeInteger(pairs) && pairs > 0);
 assert(sizes.every((size) => Number.isSafeInteger(size) && size >= 10));
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -108,10 +102,10 @@ function syntheticName(index: number): string {
     `2026-10-${String(1 + (index % 28)).padStart(2, "0")}-agent-turn-${hex.slice(0, 20)}.json`,
     `openclaw-wt-fix-session-${hex.slice(0, 12)}-read-path-${index}.ts`,
     `transcript-${index}-${hex.slice(0, 24)}.jsonl.deleted.2026-10-31`,
-  ][index % 4]!;
+    `openclaw-gateway-2026-10-${String(1 + (index % 28)).padStart(2, "0")}-${hex.slice(0, 20)}.log`,
+  ][index % 5]!;
 }
 
-// Compare the pinned old implementation directly, including its bounded empty-string contract.
 const filenames = execFileSync("git", ["ls-files", "src/shared", "src/agents/sessions/tools"], {
   cwd: root,
   encoding: "utf8",
@@ -183,8 +177,7 @@ async function measure(operation: () => unknown) {
     sampledHeapBytes,
   };
 }
-async function compare(workload: string, operation: (arm: string) => unknown) {
-  // Warm both arms through the same profiler/GC path before A/A can warm only the base.
+async function compare(workload: string, operation: (arm: string) => unknown, sameResult = true) {
   for (let warmup = 0; warmup < 10; warmup++) {
     for (const arm of ["base", "candidate"]) {
       await measure(() => operation(arm));
@@ -199,7 +192,7 @@ async function compare(workload: string, operation: (arm: string) => unknown) {
         const sample = await measure(() => operation(arm));
         if (expected === undefined) {
           expected = sample.result;
-        } else {
+        } else if (control || sameResult) {
           assert.deepEqual(sample.result, expected, `${workload}: result drift`);
         }
         records.push({
@@ -239,16 +232,28 @@ try {
       [...modules].map(([arm, module]) => [arm, module.read.createReadTool(dir)]),
     );
     for (const requested of ["READMZ.md", syntheticName(700001).replace(".json", ".jsox")]) {
-      await compare(`read-${size}-${requested.length < 10 ? "short" : "long"}`, async (arm) => {
-        try {
-          await tools.get(arm)!.execute("benchmark-read", { path: requested });
-          return assert.fail("fixture read must miss");
-        } catch (error) {
-          assert(error instanceof Error && error.message.includes("File not found:"));
-          assert(error.message.includes("Did you mean:"), "missing helpful suggestions");
-          return error.message;
-        }
-      });
+      const oversized = size > readEntryLimit;
+      await compare(
+        `read-${size}-${requested.length < 10 ? "short" : "long"}`,
+        async (arm) => {
+          try {
+            await tools.get(arm)!.execute("benchmark-read", { path: requested });
+            return assert.fail("fixture read must miss");
+          } catch (error) {
+            assert(error instanceof Error && error.message.includes("File not found:"));
+            if (oversized && arm === "candidate") {
+              assert.equal(
+                error.message,
+                `File not found: ${path.join(dir, requested)}. Path suggestions skipped because the directory is too large.`,
+              );
+            } else {
+              assert(error.message.includes("Did you mean:"), "missing helpful suggestions");
+            }
+            return error.message;
+          }
+        },
+        !oversized,
+      );
     }
   }
   function editOutcome(arm: string, content: string, oldTexts: string[]) {
@@ -264,7 +269,6 @@ try {
     }
   }
   if (values.workloads.includes("edit")) {
-    // Whole owner outputs include candidate order, scores, hints and Unicode handling.
     const alphabet = "abCD 01._\t🙂é";
     const text = (length: number) =>
       Array.from({ length }, () => alphabet[random() % alphabet.length]).join("");

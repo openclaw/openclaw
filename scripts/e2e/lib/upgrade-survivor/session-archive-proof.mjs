@@ -11,8 +11,6 @@ function proofPath(move, root = process.env.OPENCLAW_UPGRADE_SURVIVOR_ARCHIVE_PR
   return path.join(root, `${hash(JSON.stringify([move.sourcePath, move.archivePath]))}.bin`);
 }
 
-// Doctor exits before successful update finalization retires its verified originals.
-// Observe bytes, never disable cleanup or manufacture a producer disposal receipt.
 export function captureSessionArchives(stateDir, root) {
   const directory = path.join(stateDir, "session-sqlite-migration-runs");
   if (!fs.existsSync(directory)) {
@@ -82,8 +80,6 @@ if (
         process.env.OPENCLAW_STATE_DIR,
         process.env.OPENCLAW_UPGRADE_SURVIVOR_ARCHIVE_PROOF_ROOT,
       );
-    } catch {
-      // Observation cannot change Doctor; missing bytes fail the later oracle.
-    }
+    } catch {}
   });
 }

@@ -49,7 +49,6 @@ const cleanupExecutions = resolveGlobalSingleton(
   () => new Map<object, AgentDeletionDatabaseCleanupScope>(),
 );
 
-/** The lifecycle owner supplies live closures, never a transferable operation id. */
 export function createAgentDeletionDatabaseCleanup(owner: {
   agentId: string;
   statePath: string;
@@ -158,8 +157,6 @@ export function createAgentDeletionDatabaseCleanup(owner: {
         const closeErrors: unknown[] = [];
         try {
           await assertCurrentAsync();
-          // A failed cold close keeps its tag and native lease. A fresh exact owner
-          // retries only that settled close; it never adopts the expired write scope.
           for (const previous of new Set([
             ...cleanupHandles.values(),
             ...cleanupExecutions.values(),
@@ -175,18 +172,15 @@ export function createAgentDeletionDatabaseCleanup(owner: {
           }
           await owner.assertAdmission();
           scope.assertCurrentHost();
-          // A shared store keeps its surviving owner and ordinary borrowers admitted.
           if (scope.ownsDatabase) {
             cleanupExecutions.set(scope, scope);
           }
           const value = await run();
-          // Callback settlement retires local admission before any owner check can yield.
           active = false;
           outcome = ok(value);
         } catch (error) {
           outcome = err(error);
         } finally {
-          // Retire callback authority before awaiting disposal; failed closes keep their tags.
           active = false;
           closeErrors.push(...(await closeHandles()));
         }
@@ -218,7 +212,6 @@ export function createAgentDeletionDatabaseCleanup(owner: {
   };
 }
 
-/** The canonical agent executor owns native close and settlement in its worker. */
 export function withAgentDeletionWorkerDatabaseCleanup<T>(
   owner: Pick<
     AgentDeletionDatabaseCleanupScope,
@@ -265,7 +258,6 @@ export function getAgentDeletionDatabaseCleanup(
   return scope;
 }
 
-/** Resource registration captures only the cleanup scope that admitted this target. */
 export function captureAgentDeletionResourceOwner(
   matches: (target: { agentId: string; path: string }) => boolean,
 ): object | undefined {
@@ -297,7 +289,6 @@ export function assertAgentDeletionCleanupAliases(
   options: OpenClawAgentDatabaseOptions,
   isSamePath: (left: string, right: string) => boolean,
 ): void {
-  // Only cleanup-held files need this rare physical alias check on a cache miss.
   const pathname = resolveOpenClawAgentSqlitePath(options);
   for (const owned of cleanupHandles.keys()) {
     if (isSamePath(owned.path, pathname)) {
@@ -323,7 +314,6 @@ export function assertAgentDeletionExecutionCleanupAccess(
   scope?.assertCurrentHost();
 }
 
-/** Only a newly created executor belongs to cleanup; borrowing never transfers ownership. */
 export function registerAgentDeletionExecutionCleanup(
   execution: object,
   options: OpenClawAgentDatabaseOptions,
@@ -357,7 +347,6 @@ export function registerAgentDeletionDatabaseCleanup(
   return scope;
 }
 
-/** Release the tag only after the native owner has closed and released its lease. */
 export function releaseAgentDeletionDatabaseCleanup(database: OpenClawAgentDatabase): void {
   cleanupHandles.delete(database);
 }

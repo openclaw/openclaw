@@ -6,7 +6,11 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import * as providerPolicySurface from "../plugins/provider-policy-surface.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import { subscriptionRoute as selectedRoute } from "./model-auth-availability.test-support.js";
-import { providerConfig, row } from "./model-catalog-fixtures.test-support.js";
+import {
+  model as modelFixture,
+  providerConfig,
+  row,
+} from "./model-catalog-fixtures.test-support.js";
 import {
   prepareLogicalVisibleModelCatalog,
   resolveLogicalModelCatalogEntryState,
@@ -20,7 +24,7 @@ const entryState = (
   evaluation: ModelAuthAvailabilityEvaluation = { availability: true, routeResolution: null },
 ) => resolveLogicalModelCatalogEntryState({ evaluation });
 type VisibleParams = Parameters<typeof resolveLogicalVisibleModelCatalog>[0];
-const visible = (catalog: ModelCatalogEntry[], params: Partial<VisibleParams> = {}) =>
+const visible = (catalog: ModelCatalogEntry[], params: Partial<VisibleParams>) =>
   resolveLogicalVisibleModelCatalog({
     cfg: {},
     catalog,
@@ -68,7 +72,6 @@ describe("resolveLogicalVisibleModelCatalog", () => {
         sourceUrl: resolveRemoteCatalogUrl({}),
         generatedAt: 1,
         revision: "fixture",
-        // "gone" is no longer served by alpha; beta recommends nothing.
         recommendations: { alpha: ["a-3", "gone", "a-1"] },
         providers: {},
         pricing: {},
@@ -256,6 +259,13 @@ describe("resolveLogicalVisibleModelCatalog", () => {
       selectedRoute,
     });
 
+  const visibleSelected = (catalog: ModelCatalogEntry[], params: Partial<VisibleParams>) =>
+    visible(catalog, {
+      defaultProvider: "openai",
+      ...params,
+      evaluateEntry: evaluateSelectedEntry,
+    });
+
   it("preserves provider-owned strongest-first order through route projection", async () => {
     const catalog = [
       row("openai", "gpt-5.4", { name: "GPT-5.4", providerOrder: 3 }),
@@ -264,10 +274,8 @@ describe("resolveLogicalVisibleModelCatalog", () => {
       row("openai", "gpt-5.6-terra", { name: "GPT-5.6 Terra", providerOrder: 1 }),
     ];
 
-    const result = await visible(catalog, {
+    const result = await visibleSelected(catalog, {
       metadataSnapshot: createPluginMetadataSnapshotFixture(),
-      defaultProvider: "openai",
-      evaluateEntry: evaluateSelectedEntry,
     });
 
     expect(result.map((entry) => entry.id)).toEqual([
@@ -293,8 +301,6 @@ describe("resolveLogicalVisibleModelCatalog", () => {
         },
       },
     } as OpenClawConfig;
-    // This unit test covers configured-row retention, not runtime plugin
-    // discovery. Keep fake provider refs on the deterministic static path.
     const policy = createModelVisibilityPolicy({
       cfg,
       catalog,
@@ -312,8 +318,36 @@ describe("resolveLogicalVisibleModelCatalog", () => {
       policy,
     });
 
-    // Aliases and per-model params are metadata; only selected models are pinned.
     expect(result.map((entry) => entry.id).toSorted()).toEqual(["primary"]);
+  });
+
+  it("never lists typed-only rows as chat choices under any allowlist", async () => {
+    const catalog = [row("demo", "chat"), row("demo", "typed", { inference: { chat: false } })];
+    for (const models of [undefined, { "demo/*": {} }, { "demo/typed": {}, "demo/new": {} }]) {
+      const cfg = { agents: { defaults: { models } } } as OpenClawConfig;
+      for (const view of ["default", "configured", "all"] as const) {
+        const ids = (await visible(catalog, { cfg, view })).map(({ id }) => id);
+        expect(ids).not.toContain("typed");
+        expect(ids).toContain(models?.["demo/new"] && view !== "all" ? "new" : "chat");
+      }
+    }
+  });
+
+  it("lists unlikely-chat rows in the all view and for configured refs only", async () => {
+    const catalog = [
+      row("demo", "chat"),
+      row("demo", "maybe", { inference: { chat: true, chatEvidence: "unlikely" } }),
+      row("demo", "typed", { inference: { chat: false } }),
+    ];
+    const ids = async (view: "default" | "all", cfg: OpenClawConfig = {}) =>
+      (await visible(catalog, { cfg, view, defaultProvider: "demo" }))
+        .map(({ id }) => id)
+        .toSorted();
+    const configured = { agents: { defaults: { model: { primary: "demo/maybe" } } } };
+
+    expect(await ids("default")).toEqual(["chat"]);
+    expect(await ids("all")).toEqual(["chat", "maybe"]);
+    expect(await ids("default", configured as OpenClawConfig)).toEqual(["chat", "maybe"]);
   });
 
   it("dedupes physical routes after selected-route projection in the default view", async () => {
@@ -321,25 +355,39 @@ describe("resolveLogicalVisibleModelCatalog", () => {
       { ...platform, alias: "platform" },
       { ...chatGPT, alias: "selected" },
     ];
-    const result = await visible(catalog, {
-      defaultProvider: "openai",
-      view: "default",
-      evaluateEntry: evaluateSelectedEntry,
-    });
+    const result = await visibleSelected(catalog, { view: "default" });
 
     expect(result).toEqual([{ ...chatGPT, alias: "selected" }]);
+  });
+
+  it("excludes discovered non-chat models even when their provider rows are configured", async () => {
+    const cfg = providerConfig("demo", {
+      api: "openai-completions",
+      baseUrl: "https://example.test/v1",
+      models: [modelFixture("voice")],
+    });
+    const catalog = [
+      row("demo", "voice", {
+        api: "openai-completions",
+        baseUrl: "https://example.test/v1",
+        inference: { chat: false },
+      }),
+    ];
+    for (const view of ["default", "configured", "all"] as const) {
+      expect(await visible(catalog, { cfg, view })).toEqual([]);
+    }
+  });
+
+  it("excludes a selected non-chat route even when its logical sibling supports chat", async () => {
+    const catalog = [platform, { ...chatGPT, inference: { chat: false } }];
+    expect(await visibleSelected(catalog, { routeVariants: catalog })).toEqual([]);
   });
 
   it("uses the selected route's deprecated lifecycle status", async () => {
     const platformAvailable = { ...platform, status: "available" as const };
     const chatGPTSelected = { ...chatGPT, status: "deprecated" as const };
     const catalog = [platformAvailable, chatGPTSelected];
-    const result = await visible(catalog, {
-      routeVariants: catalog,
-      defaultProvider: "openai",
-      view: undefined,
-      evaluateEntry: evaluateSelectedEntry,
-    });
+    const result = await visibleSelected(catalog, { routeVariants: catalog, view: undefined });
 
     expect(result.map((entry) => entry.id)).toEqual([]);
   });

@@ -30,9 +30,7 @@ function isLegacyOllamaLocalConfig(provider: unknown, root?: Record<string, unkn
       if (new URL(baseUrl).origin === "https://ollama.com") {
         return false;
       }
-    } catch {
-      // An invalid endpoint is handled by config validation.
-    }
+    } catch {}
   }
   const auth = asObjectRecord(root?.auth);
   const profiles = asObjectRecord(auth?.profiles);

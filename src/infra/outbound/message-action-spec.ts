@@ -18,7 +18,6 @@ export type ActionDeliveryTargetAliasSpec = NonNullable<
 
 type ActionTargetAliasOptions = {
   channel?: string;
-  /** null preserves a selected adapter's absence; undefined permits bootstrap discovery. */
   aliasSpec?: ActionDeliveryTargetAliasSpec | null;
 };
 
@@ -28,7 +27,6 @@ function resolvePluginActionTargetAliasSpec(
   options?: ActionTargetAliasOptions,
 ): ActionDeliveryTargetAliasSpec | null | undefined {
   const channel = normalizeOptionalLowercaseString(options?.channel);
-  // Screen standard params before consulting plugin bootstrap metadata.
   if (!channel || !hasPotentialPluginActionParam(params)) {
     return undefined;
   }
@@ -49,7 +47,6 @@ const ACTION_TARGET_ALIASES: Partial<Record<ChannelMessageActionName, string[]>>
   leaveGroup: ["chatGuid", "chatIdentifier", "chatId"],
 };
 
-/** Resolves a plugin-declared delivery alias into the shared target contract. */
 export function resolveActionDeliveryTargetAlias(
   action: ChannelMessageActionName,
   params: Record<string, unknown>,
@@ -73,15 +70,12 @@ export function resolveActionDeliveryTargetAlias(
   return targets[0];
 }
 
-/** Reports whether a plugin alias identifies an existing resource rather than a conversation. */
 export function actionHasResourceReference(
   action: ChannelMessageActionName,
   params: Record<string, unknown>,
   options?: ActionTargetAliasOptions,
 ): boolean {
   const aliases = resolvePluginActionTargetAliasSpec(action, params, options);
-  // Legacy alias specs do not distinguish conversations from resources.
-  // Do not infer ambient authority unless the owner explicitly partitions them.
   if (!aliases?.deliveryTargetAliases) {
     return false;
   }

@@ -12,6 +12,7 @@ import {
   type GraphChannel,
   type GraphGroup,
   type GraphUser,
+  type MSTeamsGraphToken,
 } from "./graph.js";
 import { normalizeMSTeamsConversationId } from "./inbound.js";
 
@@ -30,15 +31,8 @@ type StableMSTeamsTeamIdMode = "bot-framework" | "graph";
 
 const MSTEAMS_GROUP_CONVERSATION_ID = /^19:.+@thread\.(?:tacv2|skype|v2)$/i;
 
-// A configured allowlist whose entries cannot be turned into stable IDs must stay configured and
-// match nothing. Projecting it to an empty list or map would read as "no allowlist" and admit
-// everyone, so this placeholder keeps the restriction in force. It must not be an access-group
-// reference (operators can define any group name) or any other value an operator can turn into a
-// grant. A thread-shaped ID with a reserved suffix cannot equal a real sender ID, display name, or
-// conversation ID: Teams conversation IDs end in tacv2, v2, or skype.
 const MSTEAMS_UNMATCHABLE_THREAD_ID = "19:openclaw-unresolved-allowlist@thread.unresolved";
 
-/** Keeps a configured but fully unresolvable sender allowlist configured and matching nothing. */
 export function keepConfiguredMSTeamsAllowlistActive(
   configured: readonly string[] | undefined,
   projected: string[] | undefined,
@@ -152,17 +146,6 @@ export function parseMSTeamsConversationId(raw: string): string | null {
   return trimmed.slice("conversation:".length).trim();
 }
 
-/**
- * Detect whether a raw target string is a supported Microsoft Teams
- * conversation id.
- *
- * Accepts both prefixed and bare formats:
- * - `conversation:<id>` — explicit conversation prefix
- * - `19:abc@thread.tacv2` / `19:abc@thread.skype` / `19:abc@thread.v2` — group or channel
- * - `19:{userId}_{appId}@unq.gbl.spaces` — Graph 1:1 chat thread format
- * - `a:1xxx` — Bot Framework personal (1:1) chat id
- * - `8:orgid:xxx` — Bot Framework org-scoped personal chat id
- */
 export function looksLikeMSTeamsConversationId(raw: string): boolean {
   const trimmed = raw.trim();
   return (
@@ -171,23 +154,16 @@ export function looksLikeMSTeamsConversationId(raw: string): boolean {
     /^19:.+@unq\.gbl\.spaces$/i.test(trimmed) ||
     /^a:1[A-Za-z0-9_-]+$/i.test(trimmed) ||
     /^8:orgid:[A-Za-z0-9-]+$/i.test(trimmed) ||
-    // Preserve tenant-specific thread suffixes beyond the known Graph formats.
     /@thread\b/i.test(trimmed)
   );
 }
 
-/**
- * Detect conversation ids plus stable user ids that explicit-target delivery
- * can forward verbatim to the channel adapter.
- */
 export function looksLikeMSTeamsTargetId(raw: string): boolean {
   const trimmed = stripProviderPrefix(raw.trim()).trim();
   if (looksLikeMSTeamsConversationId(trimmed)) {
     return true;
   }
   if (/^user:/i.test(trimmed)) {
-    // Only treat as an id when the value after `user:` looks like a UUID;
-    // display names must fall through to directory lookup.
     const id = trimmed.slice("user:".length).trim();
     return /^[0-9a-fA-F-]{16,}$/.test(id);
   }
@@ -239,13 +215,11 @@ function projectStableMSTeamsChannels(
     Object.keys(channels ?? {}).length > 0 &&
     Object.keys(projected).length === 0
   ) {
-    // Every configured channel was a mutable name; an empty map would admit every channel.
     projected[MSTEAMS_UNMATCHABLE_THREAD_ID] = {};
   }
   return projected;
 }
 
-/** Drops the unmatchable placeholders once a real entry exists beside them. */
 function dropRedundantUnmatchablePlaceholders(
   teams: NonNullable<MSTeamsConfig["teams"]>,
 ): NonNullable<MSTeamsConfig["teams"]> {
@@ -281,7 +255,6 @@ function projectStableMSTeamsTeams(
   return projected;
 }
 
-/** Keeps a configured but fully unresolvable teams allowlist configured and matching nothing. */
 function keepConfiguredMSTeamsTeamsActive(
   configured: NonNullable<MSTeamsConfig["teams"]>,
   teams: NonNullable<MSTeamsConfig["teams"]>,
@@ -335,7 +308,7 @@ export async function resolveMSTeamsChannelAllowlist(params: {
   entries: string[];
   teamIdMode?: StableMSTeamsTeamIdMode;
 }): Promise<MSTeamsChannelResolution[]> {
-  let tokenPromise: Promise<string> | undefined;
+  let tokenPromise: Promise<MSTeamsGraphToken> | undefined;
   const getToken = () => {
     tokenPromise ??= resolveGraphToken(params.cfg, { accountId: params.accountId });
     return tokenPromise;
@@ -570,7 +543,7 @@ export async function resolveMSTeamsUserAllowlist(params: {
   accountId?: string | null;
   entries: string[];
 }): Promise<BasicAllowlistResolutionEntry[]> {
-  let tokenPromise: Promise<string> | undefined;
+  let tokenPromise: Promise<MSTeamsGraphToken> | undefined;
   const getToken = () => {
     tokenPromise ??= resolveGraphToken(params.cfg, { accountId: params.accountId });
     return tokenPromise;

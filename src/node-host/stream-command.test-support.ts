@@ -20,7 +20,6 @@ export function portOf(server: net.Server) {
   return address.port;
 }
 
-/** IPv6 is unavailable in some containers. Other listen failures still fail the test. */
 export async function listen(
   server: net.Server,
   options: net.ListenOptions = { host: "127.0.0.1", port: 0 },
@@ -64,7 +63,6 @@ export function useStreamFixture() {
         closed: boolean;
       } = { headers: [], frames: [], closed: false };
       const server = http.createServer();
-      // Reserve both families so the Gateway cannot steal an IPv6 target's IPv4 port.
       if (!(await listen(server, { port: 0, host: "::", ipv6Only: false }))) {
         await listen(server);
       }

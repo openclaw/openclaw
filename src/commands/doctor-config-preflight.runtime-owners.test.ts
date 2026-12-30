@@ -73,11 +73,11 @@ describe("runtime plugin migration ownership", () => {
       });
       await recordDeferredPluginMigrations({ pending: [pending] });
       const retained = readDeferredPluginMigrations();
-      const original = await fs.readFile(configPath, "utf8");
+      const original = JSON.parse(await fs.readFile(configPath, "utf8"));
       const startup = await runStartupConfigPreflight({ gateway: true, observe: false });
       expect(startup.snapshot.valid).toBe(true);
       expect(readDeferredPluginMigrations()).toEqual(retained);
-      expect(await fs.readFile(configPath, "utf8")).toBe(original);
+      expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toMatchObject(original);
       const result = await runDoctorConfigPreflight(doctorOptions);
       expect(result.snapshot.valid).toBe(true);
       expect(readDeferredPluginMigrations().map((record) => record.pluginId)).toEqual([

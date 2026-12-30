@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -30,23 +31,27 @@ function records(value: unknown): Record<string, unknown>[] {
   return record ? [record, ...Object.values(record).flatMap(records)] : [];
 }
 
-// Real Gateway, tools and committed child return. Only provider decisions are scripted.
 it(
-  "delivers one Goal continuation after direct or queued creation and a delegated or ordinary final",
+  "continues a Goal once after creation or delegated work, with or without explicit yield",
   {
     timeout: 120_000,
   },
   async ({ signal }) => {
     const scenarios = [
+      { name: "automatic", delegated: true, queued: false },
       { name: "delegated", delegated: true, queued: false },
       { name: "direct", delegated: false, queued: false },
       { name: "queued", delegated: true, queued: true },
+      { name: "collected", delegated: true, queued: false },
     ].map(({ name, delegated, queued }) => {
       const nonce = randomUUID();
       return {
         name,
         delegated,
         queued,
+        automatic: name === "automatic",
+        reportText: `WAITING_FOR_ITEM_${nonce}`,
+        collect: name === "collected",
         predecessorPrompt: `PREDECESSOR_${nonce}`,
         predecessorCalls: 0,
         predecessorStarted: createDeferredCore(),
@@ -64,7 +69,7 @@ it(
         childRunId: undefined as string | undefined,
         releaseChild: createDeferredCore(),
         childStarted: createDeferredCore(),
-        yielded: createDeferredCore(),
+        waitingForChild: createDeferredCore(),
         committed: createDeferredCore(),
         failed: createDeferredCore<never>(),
       };
@@ -72,8 +77,6 @@ it(
     for (const scenario of scenarios) {
       void scenario.failed.promise.catch(() => {});
     }
-    // chat.send acknowledges durable admission before enqueue publication. Observe
-    // the real queue decision, without replacing it, before releasing its predecessor.
     const enqueue = queueLifecycle.markFollowupRunEnqueued;
     const observeQueue = vi
       .spyOn(queueLifecycle, "markFollowupRunEnqueued")
@@ -102,13 +105,17 @@ it(
           onEvent: ({ event, payload: value }) => {
             const payload = asOptionalRecord(value);
             const scenario = scenarios.find((entry) => entry.sessionKey === payload?.sessionKey);
+            if (event !== "session.message" || !scenario) {
+              return;
+            }
+            const parts = records(payload?.message);
             if (
-              event === "session.message" &&
-              scenario &&
-              records(payload?.message).some(
-                (part) => part.type === "text" && part.text === scenario.finalText,
-              )
+              scenario.automatic &&
+              parts.some((part) => part.type === "text" && part.text === scenario.reportText)
             ) {
+              scenario.waitingForChild.resolve();
+            }
+            if (parts.some((part) => part.type === "text" && part.text === scenario.finalText)) {
               scenario.finalMessages.push(payload?.message);
               scenario.finalReceived.resolve();
             }
@@ -148,17 +155,31 @@ it(
                 await scenario.releaseChild.promise;
                 return scenario.childResult;
               }
+              if (isCompletionCheckRequest(body)) {
+                return "NO_REPLY";
+              }
               scenario.parentCalls++;
               const output = records(JSON.parse(body) as unknown).findLast(
                 (record) => record.type === "function_call_output",
               );
               const toolOutput = records(output?.output);
-              if (scenario.parentCalls === 1) {
-                writeToolCall(response, "create_goal", { objective: scenario.prompt });
-              } else if (scenario.parentCalls === 2) {
+              const call = scenario.parentCalls;
+              const spawnCall = scenario.automatic ? 3 : 2;
+              const completeCall = scenario.delegated ? spawnCall + 3 : 3;
+              if (call === 2) {
                 expect(toolOutput).toContainEqual(expect.objectContaining({ status: "created" }));
                 if (!scenario.delegated) {
                   return "First item done; the remaining item is unfinished.";
+                }
+                if (scenario.automatic) {
+                  return "Goal started; I will delegate the first item next.";
+                }
+              }
+              if (call === 1) {
+                writeToolCall(response, "create_goal", { objective: scenario.prompt });
+              } else if (scenario.delegated && call === spawnCall) {
+                if (scenario.automatic) {
+                  expect(body).toContain("Advance the active goal");
                 }
                 writeToolCall(response, "sessions_spawn", {
                   task: scenario.childTask,
@@ -166,24 +187,42 @@ it(
                   runtime: "subagent",
                   context: "isolated",
                   cleanup: "keep",
-                  completionTarget: "parent",
+                  ...(scenario.collect ? { collect: true } : { completionTarget: "parent" }),
                 });
-              } else if (scenario.delegated && scenario.parentCalls === 3) {
+              } else if (scenario.delegated && call === spawnCall + 1) {
                 const receipt = toolOutput.find(
                   (record) =>
                     typeof record.runId === "string" && typeof record.childSessionKey === "string",
                 );
                 assert(receipt && typeof receipt.runId === "string", "real spawn receipt required");
                 scenario.childRunId = receipt.runId;
-                writeToolCall(response, "sessions_yield", {});
-              } else if (scenario.delegated && scenario.parentCalls === 4) {
+                if (scenario.automatic) {
+                  return scenario.reportText;
+                }
+                if (scenario.collect) {
+                  writeToolCall(response, "agents_wait", {
+                    ids: [receipt.runId],
+                    awaitResults: true,
+                  });
+                } else {
+                  writeToolCall(response, "sessions_yield", {});
+                }
+              } else if (scenario.delegated && call === spawnCall + 2) {
+                if (scenario.collect) {
+                  expect(toolOutput).toContainEqual(
+                    expect.objectContaining({
+                      runId: scenario.childRunId,
+                      status: "done",
+                      result: scenario.childResult,
+                    }),
+                  );
+                }
                 expect(body).toContain(scenario.childResult);
-                expect(body).toContain("Active goal:");
                 return "Delegated item done; the remaining item is unfinished.";
-              } else if (scenario.parentCalls === (scenario.delegated ? 5 : 3)) {
+              } else if (call === completeCall) {
                 expect(body).toContain("Advance the active goal");
                 writeToolCall(response, "update_goal", { status: "complete" });
-              } else if (scenario.parentCalls === (scenario.delegated ? 6 : 4)) {
+              } else if (call === completeCall + 1) {
                 expect(toolOutput).toContainEqual(expect.objectContaining({ status: "updated" }));
                 return scenario.finalText;
               } else {
@@ -217,8 +256,12 @@ it(
                 if (!child) {
                   return;
                 }
-                if (child.requesterSettleWake?.requesterYieldBatch && !child.requesterTurnRunId) {
-                  scenario.yielded.resolve();
+                if (
+                  !scenario.automatic &&
+                  child.requesterSettleWake?.requesterYieldBatch &&
+                  !child.requesterTurnRunId
+                ) {
+                  scenario.waitingForChild.resolve();
                 }
                 if (child.cleanupCompletedAt !== undefined && !child.requesterSettleWake) {
                   scenario.committed.resolve();
@@ -250,8 +293,6 @@ it(
                 expect(accepted.status).toBe("started");
                 if (scenario.queued) {
                   await wait(scenario.enqueued.promise);
-                  // Observe the second user input queued behind the held predecessor,
-                  // before any Goal exists; the later automatic nudge is a distinct turn.
                   expect(
                     await fixture.client.request("chat.history", {
                       sessionKey: scenario.sessionKey,
@@ -267,12 +308,15 @@ it(
                   scenario.releasePredecessor.resolve();
                 }
                 if (scenario.delegated) {
-                  await wait(
-                    Promise.all([scenario.childStarted.promise, scenario.yielded.promise]),
-                  );
-                  expect(scenario.parentCalls).toBe(3);
+                  await wait(scenario.childStarted.promise);
+                  if (!scenario.collect) {
+                    await wait(scenario.waitingForChild.promise);
+                    expect(scenario.parentCalls).toBe(scenario.automatic ? 4 : 3);
+                  }
                   scenario.releaseChild.resolve();
-                  await wait(scenario.committed.promise);
+                  if (!scenario.collect) {
+                    await wait(scenario.committed.promise);
+                  }
                 } else {
                   expect(
                     await wait(
@@ -287,11 +331,14 @@ it(
                 expect(drained.drained, JSON.stringify(drained.snapshot.blockers)).toBe(true);
                 expect(
                   loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal,
+                  scenario.name,
                 ).toMatchObject({
                   status: "complete",
-                  continuationTurns: 1,
+                  continuationTurns: scenario.automatic ? 2 : 1,
                 });
-                expect(scenario.parentCalls).toBe(scenario.delegated ? 6 : 4);
+                expect(scenario.parentCalls).toBe(
+                  (scenario.delegated ? 6 : 4) + Number(scenario.automatic),
+                );
                 expect(scenario.childCalls).toBe(Number(scenario.delegated));
                 expect(scenario.predecessorCalls).toBe(Number(scenario.queued));
                 await wait(scenario.finalReceived.promise);

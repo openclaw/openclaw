@@ -16,11 +16,11 @@ import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { canonicalSessionValidationQuery } from "./session-canonical-key.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumnsForKeys } from "./session-entry-snapshots.js";
+import { sessionMemberWithAccess } from "./session-member-access-facts.js";
 import type { SessionMember } from "./session-membership-facts.types.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "./session-transcript-worker.types.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
-// The aggregate crosses JSON instead of node:sqlite's integer conversion boundary.
 function readInteger(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value)) {
     throw new RangeError("Session fact integer cannot be represented safely");
@@ -36,7 +36,6 @@ function readRows(value: string): unknown[][] {
   return rows;
 }
 
-/** One statement snapshot owns the entry, participant aggregates and membership records. */
 export function readExactSessionEntryFactsInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   sessionKeys: readonly string[],
@@ -81,6 +80,7 @@ export function readExactSessionEntryFactsInDatabase(
           builder.ref("identity_id"),
           builder.ref("added_by"),
           builder.ref("added_at"),
+          builder.ref("access"),
         ]),
         [builder.ref("identity_id")],
         "not-null",
@@ -96,7 +96,6 @@ export function readExactSessionEntryFactsInDatabase(
       .select([participants.as("participant_records_json"), membership.as("members_json")])
       .where("session_nodes.session_key", "in", sqliteStringSet(lookupKeys)),
   ).rows;
-  // Folded aliases guard the logical read even when only the requested spelling is returned.
   const byKey = new Map(
     rows.map((row) => [
       row.session_key,
@@ -128,11 +127,16 @@ export function readExactSessionEntryFactsInDatabase(
       }),
     );
     entries.push({ sessionKey, entry: withProjectedParticipants(entry, records) });
-    members[sessionKey] = readRows(row.members_json).map((member) => ({
-      identityId: expectDefined(readStringValue(member[0]), "session member identity ID"),
-      addedBy: expectDefined(readStringValue(member[1]), "session member added-by identity"),
-      addedAt: readInteger(member[2]),
-    }));
+    members[sessionKey] = readRows(row.members_json).map((member) =>
+      sessionMemberWithAccess(
+        {
+          identityId: expectDefined(readStringValue(member[0]), "session member identity ID"),
+          addedBy: expectDefined(readStringValue(member[1]), "session member added-by identity"),
+          addedAt: readInteger(member[2]),
+        },
+        member[3],
+      ),
+    );
     if (records.length) {
       participantRecords[sessionKey] = records;
     }

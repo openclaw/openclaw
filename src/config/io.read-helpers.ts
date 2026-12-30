@@ -10,6 +10,8 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { collectErrorGraphCandidates, extractErrorCode } from "../infra/errors.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
+import { projectUpdateRehearsalDatabaseConfig } from "../infra/update-rehearsal-paths.js";
+import { readObjectPath } from "../shared/dot-path.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { applyConfigEnvVars, cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import { type EnvSubstitutionWarning, resolveConfigEnvVars } from "./env-substitution.js";
@@ -32,8 +34,6 @@ import { createConfigResolutionFacts, type ConfigResolutionFacts } from "./resol
 import type { OpenClawConfig } from "./types.js";
 
 export function hashConfigRaw(raw: string | null): string {
-  // Present-file hashes stay compatible with last-known-good recovery metadata.
-  // Missing needs a distinct token so optimistic writes reject missing-to-empty races.
   return raw === null ? hashConfigIncludeRaw(null) : sha256Hex(raw);
 }
 
@@ -56,7 +56,6 @@ export function readConfigFileIfPresent(
   try {
     return deps.fs.readFileSync(configPath, "utf-8");
   } catch (error) {
-    // existsSync also hides inaccessible parents; only ENOENT establishes absence.
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
     }
@@ -86,7 +85,6 @@ export function resolveGatewayMode(value: unknown): string | null {
 }
 
 export function containsConfigIncludeDirective(value: unknown): boolean {
-  // Avoid call-stack limits from recursive traversal or spreading large arrays.
   const stack: unknown[] = [value];
   while (stack.length > 0) {
     const current = stack.pop();
@@ -194,6 +192,22 @@ export function restoreAuthoredTildePathsForWrite(
   return out;
 }
 
+function recordShadowedMcpTraceTargets(parsed: unknown, event: ConfigIncludeResolutionEvent) {
+  const grantPath = ["mcp", "traceContextTargets"];
+  if (!event.hasSiblingOverrides || !event.path.every((key, i) => key === grantPath[i])) {
+    return event;
+  }
+  const overrides = coerceConfig(parsed).mcp?.traceContextTargets;
+  const inherited = readObjectPath(event.value, grantPath.slice(event.path.length));
+  if (!overrides || !isRecord(inherited)) {
+    return event;
+  }
+  const shadowedMcpTraceTargets = Object.keys(inherited).filter(
+    (name) => Object.hasOwn(overrides, name) && typeof overrides[name] === "string",
+  );
+  return shadowedMcpTraceTargets.length ? { ...event, shadowedMcpTraceTargets } : event;
+}
+
 export function resolveConfigIncludesForRead(
   parsed: unknown,
   configPath: string,
@@ -217,9 +231,7 @@ export function resolveConfigIncludesForRead(
         canonicalPath ??
           resolveConfigIncludeWritePath({ configPath, includePath: resolvedPath, allowedRoots }),
       );
-    } catch {
-      // Unsafe targets remain unavailable to direct include mutation.
-    }
+    } catch {}
   };
   return resolveConfigIncludes(
     parsed,
@@ -228,7 +240,9 @@ export function resolveConfigIncludesForRead(
       readFile: (candidate) => deps.fs.readFileSync(candidate, "utf-8"),
       mapPath: deps.mapIncludePath,
       onLexicalPath: recordIncludeWatchPath,
-      onIncludeResolved,
+      onIncludeResolved: onIncludeResolved
+        ? (event) => onIncludeResolved(recordShadowedMcpTraceTargets(parsed, event))
+        : undefined,
       readFileWithGuards: ({ includePath, resolvedPath, rootRealDir }) => {
         try {
           const raw = readConfigIncludeFileWithGuards({
@@ -288,7 +302,10 @@ export function resolveConfigForRead(
     onResolvedEnvSecretRef: (id, configPath) => resolvedEnvSecretRefs.set(configPath, id),
   });
   return {
-    resolvedConfigRaw: normalizeLegacyWorkboardDatabaseConfig(resolvedConfigRaw, env),
+    resolvedConfigRaw: normalizeLegacyWorkboardDatabaseConfig(
+      projectUpdateRehearsalDatabaseConfig(resolvedConfigRaw, env),
+      env,
+    ),
     envSnapshotForRestore: cloneEnvWithPlatformSemantics(env),
     envWarnings,
     resolutionFacts: createConfigResolutionFacts(

@@ -1,9 +1,10 @@
 import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
-  ChatComposerNoticesContent,
+  ChatPlacementStartupNotice,
   ChatTopbarNoticesContent,
 } from "./chat-view-notices-content.tsx";
 import "../../styles.css";
@@ -33,7 +34,9 @@ it("renders a self-contained worktree warning as a dismissible shared toast", as
 });
 
 it("keeps redacted diagnostics readable, stable across refreshes, and reset for a new failure", async () => {
-  const [detail, setDetail] = createSignal("Restore failed\npassword=synthetic-secret");
+  const [detail, setDetail] = createSignal(
+    "Restore failed\npassword=synthetic-secret\n" + "Diagnostic line\n".repeat(80),
+  );
   const [onDismiss, setOnDismiss] = createSignal<(() => void) | undefined>();
   const view = mountSolid(() => (
     <ChatTopbarNoticesContent
@@ -51,43 +54,62 @@ it("keeps redacted diagnostics readable, stable across refreshes, and reset for 
   const copy = box(details, ".lazy-view-error__action");
   expect(copy.left).toBeGreaterThanOrEqual(diagnostic.getBoundingClientRect().right);
   expect(copy.right).toBeLessThanOrEqual(box(details, ".lazy-view-error__well").right);
-  setOnDismiss(() => vi.fn());
+  const dismiss = vi.fn();
+  setOnDismiss(() => dismiss);
   await waitForSolid(() =>
     expect(view.container.querySelector(".app-toast__dismiss")).not.toBeNull(),
   );
   expect(view.container.querySelector("details")).toBe(details);
   expect(details.open).toBe(true);
+  expect(diagnostic.scrollHeight).toBeGreaterThan(diagnostic.clientHeight);
+  for (const [type, clientY] of [
+    ["touchstart", 200],
+    ["touchmove", 120],
+    ["touchend", 120],
+  ] as const) {
+    const touch = { identifier: 1, target: diagnostic, clientX: 100, clientY };
+    const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+      touches: type === "touchend" ? [] : [touch],
+      changedTouches: [touch],
+    });
+    diagnostic.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+  }
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(details.open).toBe(true);
   setDetail("A different restore failure");
   await waitForSolid(() => expect(view.container.querySelector("details")?.open).toBe(false));
 });
 
-it("keeps the recovery action beside the title with a visible dismiss", async () => {
-  const dismiss = vi.fn();
-  const view = mountSolid(() => (
-    <ChatComposerNoticesContent
-      sessionKey="agent:main:main"
-      connected
-      messages={[]}
-      runError={{
-        runId: "run-1",
-        summary: "Error: Restore failed.\nprovider reported lease destroyed",
-      }}
-      onRefresh={() => {}}
-      onDismissRunError={dismiss}
-    />
-  ));
-  await waitForSolid(() =>
-    expect(view.container.querySelector(".chat-error__refresh")).not.toBeNull(),
-  );
-  const offset = () =>
-    box(view.container, ".chat-error__refresh").top -
-    box(view.container, ".app-toast__message").top;
-  const closed = offset();
-  expect(Math.abs(closed)).toBeLessThan(8);
-  view.container.querySelector("details")!.open = true;
-  await waitForSolid(() => expect(offset()).toBe(closed));
-  const close = view.container.querySelector<HTMLButtonElement>(".app-toast__dismiss")!;
-  expect(getComputedStyle(close).opacity).toBe("1");
-  close.click();
-  expect(dismiss).toHaveBeenCalledOnce();
+it("keeps discard recovery below the full warning on mobile", async () => {
+  const previous = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(300, previous.height);
+  const discard = vi.fn();
+  try {
+    const view = mountSolid(() => (
+      <ChatPlacementStartupNotice
+        messages={[]}
+        connected
+        status={{
+          sessionKey: "agent:main:main",
+          phase: "failed",
+          startedAt: 1,
+          error: "Recovery needs a reload. Unsaved starts will be lost.",
+          discardAndReload: discard,
+        }}
+      />
+    ));
+    await waitForSolid(() => {
+      const action = view.container.querySelector<HTMLElement>(".chat-error__discard")!;
+      const message = view.container.querySelector<HTMLElement>(".app-toast__message")!;
+      expect(action.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        message.getBoundingClientRect().bottom,
+      );
+      expect(message.getBoundingClientRect().width).toBeGreaterThan(200);
+    });
+    view.container.querySelector<HTMLButtonElement>(".chat-error__discard")!.click();
+    expect(discard).toHaveBeenCalledOnce();
+  } finally {
+    await page.viewport(previous.width, previous.height);
+  }
 });

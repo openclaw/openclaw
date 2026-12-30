@@ -5,7 +5,7 @@ import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
 import { yieldAfterLayout } from "../lib/layout-frame.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import type { OpenClawShellProps } from "./app-host.tsx";
-import { bootComposerElement } from "./boot-composer.ts";
+import { bootComposerElement, finishBootFrame } from "./boot-composer.ts";
 import {
   cancelStaleChunkRecovery,
   isStaleChunkImportError,
@@ -15,7 +15,6 @@ import {
 
 type ShellLoaderProps = OpenClawShellProps & { fallback: SolidJSX.Element };
 
-/** Sign-in and standalone documents never acquire the workspace shell's graph. */
 export function ShellLoader(props: ShellLoaderProps): SolidJSX.Element {
   const LazyShell = lazy(
     async () => {
@@ -44,6 +43,7 @@ export function ShellLoader(props: ShellLoaderProps): SolidJSX.Element {
 function ShellLoadError(props: { error: unknown; reset: () => void }): SolidJSX.Element {
   let active = true;
   onSettled(() => {
+    finishBootFrame();
     if (isStaleChunkImportError(props.error)) {
       void scheduleStaleChunkReload({ canReload: () => active });
     }

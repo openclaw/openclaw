@@ -4,8 +4,6 @@ import { parentPort, workerData } from "node:worker_threads";
 const completion = new Int32Array(workerData.fixtureCompletion);
 mock.timers.enable({ apis: ["Date", "setTimeout"], now: workerData.fixtureNow });
 
-// Advance the actual renewal scheduler while the host is inside native COMMIT.
-// Keep fixture messages outside the production heartbeat protocol.
 const on = parentPort.on.bind(parentPort);
 parentPort.on = (event, listener) =>
   event === "message"

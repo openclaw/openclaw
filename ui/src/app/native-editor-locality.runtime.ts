@@ -2,7 +2,6 @@ import { nativeGatewaysCapability } from "./native-gateways.runtime.ts";
 
 export function isNativeLocalGateway(): boolean {
   const snapshot = nativeGatewaysCapability()?.snapshot;
-  // SSH tunnels give remote gateways loopback URLs; only the native-declared kind proves locality.
   return snapshot?.gateways.find((gateway) => gateway.id === snapshot.currentId)?.kind === "local";
 }
 

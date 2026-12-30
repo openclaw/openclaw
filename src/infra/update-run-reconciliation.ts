@@ -26,9 +26,7 @@ import type { UpdateRecoveryFence } from "./update-run-recovery.js";
 
 type ReconciliationOptions = UpdateRunLedgerOptions & {
   signal?: AbortSignal;
-  /** Relocation-capable callers must not retain readers on the live database. */
   snapshot?: true;
-  /** The repair caller retains the installation executor until reconciliation settles. */
   repairOwnership?: UpdateRecoveryFence;
 };
 
@@ -113,7 +111,6 @@ async function reconcileCandidates(
   return result;
 }
 
-/** Select without write access, then reread eligibility under the existing-schema writer. */
 export async function reconcileAbandonedUpdateRunsAsync(
   input: Omit<UpdateRunReconciliationInput, "exclusiveRepair"> = {},
   options: ReconciliationOptions = {},
@@ -121,7 +118,6 @@ export async function reconcileAbandonedUpdateRunsAsync(
   const { repairOwnership } = options;
   if (repairOwnership) {
     repairOwnership.assertCurrent();
-    // Local file custody cannot exclude another host using the same remote ledger.
     if (isStatePostgres()) {
       throw new Error(
         "Local repair ownership cannot prove PostgreSQL update drivers inactive. Check each recorded host or supervisor, wait for its update or stop it through that owner, then retry openclaw update repair.",
@@ -173,7 +169,6 @@ async function reconcileSelectedRuns(
   return (await reconcileCandidates(reply.candidates, selection, prepared)).reconciled;
 }
 
-/** History remains readable when best-effort reconciliation cannot obtain write access. */
 export async function getUpdateRunWithReconciliationAsync(
   runId: string,
   options: ReconciliationOptions = {},

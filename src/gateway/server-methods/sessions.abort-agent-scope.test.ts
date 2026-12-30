@@ -63,6 +63,7 @@ vi.mock("../session-utils-store.js", async (importOriginal) => ({
 }));
 
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 import { callSessions } from "./sessions.abort-agent-scope.request.test-support.js";
 import {
   createActiveRun,
@@ -408,7 +409,11 @@ describe("sessions.abort agent scope", () => {
     projectSession(context, { key, agentId: "main", sessionId: "weixin-session" });
 
     try {
-      const respond = await abort({ key }, context);
+      const respond = await callSessions(
+        "sessions.abort",
+        { key },
+        { context, client: { connect: { scopes: ["operator.admin"] } } as never },
+      );
       expectAbortResponse(respond);
 
       expect(weixinOperation.abortSignal.aborted).toBe(true);
@@ -441,7 +446,11 @@ describe("sessions.abort agent scope", () => {
     mockSession(persisted ? "queued-session" : undefined);
     const queued = createQueuedRun(key, "queued-session");
     const context = createContext();
-    const respond = await abort({ key, clearQueued: true }, context);
+    const respond = await callSessions(
+      "sessions.abort",
+      { key, clearQueued: true },
+      { context, client: { connect: { scopes: ["operator.admin"] } } as never },
+    );
     expect(queued.input.abortSignal.aborted).toBe(true);
     await queued.input.settlement.promise;
     expectAbortResponse(respond);
@@ -612,11 +621,7 @@ describe("sessions.abort agent scope", () => {
     expect(subscribeSessionMessageEvents).toHaveBeenCalledWith("conn-sub", "agent:work:global", {
       provisional: true,
     });
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      { subscribed: true, key: "global", agentId: "work" },
-      undefined,
-    );
+    expectRpcResult(respond, { subscribed: true, key: "global", agentId: "work" });
   });
 
   it("rejects key-based aborts when key agent does not match agentId", async () => {

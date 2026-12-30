@@ -21,7 +21,7 @@ import {
 } from "../../src/gateway/methods/registry.js";
 import { resolveGatewayOperatorAccessAuthority } from "../../src/gateway/operator-access-policy.js";
 import { invalidateOperatorRolePolicy } from "../../src/gateway/operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "../../src/gateway/operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../src/gateway/operator-run-authority.js";
 import { createDirectChatContext } from "../../src/gateway/server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../../src/gateway/server-methods.js";
 import { toolsInvokeHandlers } from "../../src/gateway/server-methods/tools-invoke.js";
@@ -59,7 +59,8 @@ import { drainGlobalSingletonLifecycleState } from "../../src/shared/global-sing
 import { setCanonicalUserProfileRole } from "../../src/state/user-profile-writes.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
 
-// Drain global owners only after withOpenClawTestState closes scoped writers/leases.
+const compareJobIds = (left: string, right: string) => left.localeCompare(right);
+
 afterEach(() => drainGlobalSingletonLifecycleState());
 
 it.each(["policy", "router-refusal", "host-abort"] as const)(
@@ -68,8 +69,6 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
-      // Keep real Gateway runtime, registration and authority; select current source
-      // with the native loader option instead of a previous build's plugin artifacts.
       const loadSource = pluginLoader.loadOpenClawPluginsAsync;
       const sourceLoader = vi
         .spyOn(pluginLoader, "loadOpenClawPluginsAsync")
@@ -119,7 +118,7 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
       );
       context.resolveGatewayContext = () => context;
       const source = new AbortController();
-      const captured = await captureGatewayOperatorRunAuthority({
+      const captured = await prepareGatewayOperatorRunAuthority({
         client,
         context,
         sourceAuthority: {
@@ -189,8 +188,6 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
               ? request.action
               : undefined;
           if (action === "start" && scenario !== "policy") {
-            // Simulate remote acceptance, but retain the real host dispatcher and signal.
-            // Provider HTTP/auth contracts are exercised separately by Google's fixtures.
             acceptedHandlerSettlement = startSettled.promise;
             startEntered.resolve(options.signal);
             if (scenario === "host-abort") {
@@ -324,8 +321,6 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
           setRuntimeConfigSnapshot(cfg);
           await projection.ensureMaterialized();
           denyAfterDescribe = false;
-          // A new invocation may inspect the accepted non-dispatched operation;
-          // the revoked invocation cannot return it using a retired borrow.
           const refused = await withGatewayToolCallerIdentity(caller, () =>
             tool.execute("retry", startInput),
           );
@@ -377,8 +372,6 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
           expect(network).not.toHaveBeenCalled();
           return;
         }
-        // The already-built tool retains its admitted policy. Current resource policy
-        // must still deny the cross-plugin RPC before the provider handler runs.
         cfg = { ...cfg, tools: { deny: ["deep_research"] } };
         setRuntimeConfigSnapshot(cfg);
         await projection.ensureMaterialized();
@@ -685,7 +678,6 @@ it("admits browser research through the real Gateway session gate, recovers acce
       expect(paused[1].job.state).toBe("paused");
       expect(paused[1].job.actions).toContain("resume");
       expect(provider).toHaveBeenCalledTimes(1);
-      // Drop only the local scheduler. The accepted job and durable wake survive.
       await stopService!();
       scheduler = createTestPluginServiceScheduler(gatewayScheduler);
       const scheduled = vi.spyOn(scheduler, "schedule");
@@ -816,8 +808,6 @@ it("admits browser research through the real Gateway session gate, recovers acce
       const modelStart = await invokeTool("start", modelInput);
       expect(modelStart).toMatchObject({ ok: true, output: { details: { state: "paused" } } });
       const modelJobId = modelStart.output.details.jobId;
-      // A standalone tool request cannot fabricate an admitted agent caller for
-      // provider dispatch; its retained start stays inspectable with no effect.
       expect(modelStart.output.details.progress).toContain("Recovery deferred:");
       expect(provider).toHaveBeenCalledTimes(3);
       const pending = await invoke("start", { ...input, idempotencyKey: "retired-wake" });
@@ -827,7 +817,6 @@ it("admits browser research through the real Gateway session gate, recovers acce
       expect((await invoke("read", { jobId: pausedJobId }))[1].job.state).toBe("paused");
       expect(provider).toHaveBeenCalledTimes(4);
       const replaced = await patchSessionEntryCore(scope, () => ({
-        // Replacing only the lifecycle must fence views even when sessionId is retained.
         lifecycleRevision: "replacement-incarnation",
         updatedAt: Date.now(),
       }));
@@ -836,39 +825,35 @@ it("admits browser research through the real Gateway session gate, recovers acce
         lifecycleRevision: "replacement-incarnation",
       });
       await projection.ensureMaterialized();
-      expect((await invoke("read", { jobId }))[0]).toBe(false);
-      const replacedList = await invoke("list");
-      expect(replacedList[1].jobs).toEqual([]);
-      expect(replacedList[1].incarnation).not.toBe(starts[0][1].incarnation);
-      const staleStart = await invoke("start", input);
-      expect(staleStart[0]).toBe(false);
-      expect(staleStart[2].details.code).toBe("RESEARCH_START_REJECTED");
-      expect((await invoke("list"))[1].jobs).toEqual([]);
-      // The same real model-tool boundary must fence every sibling action, not only views.
-      for (const retiredJobId of [jobId, pausedJobId, modelJobId]) {
-        for (const action of ["result", "status", "resume", "cancel"]) {
-          const retired = await invokeTool(action, { jobId: retiredJobId });
-          expect(retired, action).toMatchObject({ ok: false });
-          expect(JSON.stringify(retired)).not.toContain("Retained browser-started report");
-        }
-        for (const action of ["resume", "cancel"]) {
-          expect(
-            (
-              await invoke(action, {
-                jobId: retiredJobId,
-                incarnation: replacedList[1].incarnation,
-              })
-            )[0],
-          ).toBe(false);
-        }
+      const retainedRead = await invoke("read", { jobId });
+      expect(retainedRead[0], JSON.stringify(retainedRead)).toBe(true);
+      expect(retainedRead[1].job.report).toBe("Retained browser-started report");
+      const retainedList = await invoke("list");
+      expect(retainedList[1].incarnation).toBe(input.incarnation);
+      expect(
+        retainedList[1].jobs.map((job: { jobId: string }) => job.jobId).toSorted(compareJobIds),
+      ).toEqual([jobId, pausedJobId, modelJobId].toSorted(compareJobIds));
+      const replayedStart = await invoke("start", input);
+      expect(replayedStart[0], JSON.stringify(replayedStart)).toBe(true);
+      expect(replayedStart[1].job.jobId).toBe(jobId);
+      expect(await invokeTool("result", { jobId })).toMatchObject({
+        ok: true,
+        output: { details: { result: { report: "Retained browser-started report" } } },
+      });
+      for (const retainedJobId of [pausedJobId, modelJobId]) {
+        expect(await invokeTool("status", { jobId: retainedJobId })).toMatchObject({
+          ok: true,
+          output: { details: { state: "paused" } },
+        });
       }
-      expect(await invokeTool("start", modelInput)).toMatchObject({ ok: false });
+      expect(await invokeTool("start", modelInput)).toMatchObject({
+        ok: true,
+        output: { details: { jobId: modelJobId } },
+      });
       expect(provider).toHaveBeenCalledTimes(4);
-      // A new live incarnation can start and cancel its own job, with no provider cancellation.
       pauseDiscovery = true;
       const currentStart = await invoke("start", {
         ...input,
-        incarnation: replacedList[1].incarnation,
         idempotencyKey: "current-lifecycle-work",
       });
       expect(currentStart[0], JSON.stringify(currentStart)).toBe(true);
@@ -888,11 +873,12 @@ it("admits browser research through the real Gateway session gate, recovers acce
       scheduler = createTestPluginServiceScheduler(gatewayScheduler);
       await startService();
       await clock.advanceBy(10_000);
-      // Retained old wakes cannot restore their retired source, even with the UUID unchanged.
       expect(provider).toHaveBeenCalledTimes(5);
-      expect((await invoke("list"))[1].jobs.map((job: { jobId: string }) => job.jobId)).toEqual([
-        currentJobId,
-      ]);
+      expect(
+        (await invoke("list"))[1].jobs
+          .map((job: { jobId: string }) => job.jobId)
+          .toSorted(compareJobIds),
+      ).toEqual([jobId, pausedJobId, modelJobId, currentJobId].toSorted(compareJobIds));
       const replacement = await patchSessionEntryCore(scope, () => ({
         sessionId: "ui-reset-incarnation",
         lifecycleRevision: "reset",
@@ -906,6 +892,30 @@ it("admits browser research through the real Gateway session gate, recovers acce
       const reset = await invoke("read", { jobId });
       expect(reset[0]).toBe(false);
       expect(JSON.stringify(reset)).not.toContain("Retained browser-started report");
+      const resetList = await invoke("list");
+      expect(resetList[1].jobs).toEqual([]);
+      expect(resetList[1].incarnation).not.toBe(input.incarnation);
+      const staleStart = await invoke("start", input);
+      expect(staleStart[0]).toBe(false);
+      expect(staleStart[2].details.code).toBe("RESEARCH_START_REJECTED");
+      for (const retiredJobId of [jobId, pausedJobId, modelJobId, currentJobId]) {
+        for (const action of ["result", "status", "resume", "cancel"]) {
+          const retired = await invokeTool(action, { jobId: retiredJobId });
+          expect(retired, action).toMatchObject({ ok: false });
+          expect(JSON.stringify(retired)).not.toContain("Retained browser-started report");
+        }
+        for (const action of ["resume", "cancel"]) {
+          expect(
+            (
+              await invoke(action, {
+                jobId: retiredJobId,
+                incarnation: resetList[1].incarnation,
+              })
+            )[0],
+          ).toBe(false);
+        }
+      }
+      expect(provider).toHaveBeenCalledTimes(5);
       expect(network).not.toHaveBeenCalled();
     } finally {
       await stopService?.();

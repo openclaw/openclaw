@@ -1,4 +1,3 @@
-// Loaded by display reconciliation, not by the synchronous edit/outbox seam.
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
@@ -29,7 +28,7 @@ import {
   PENDING_KEY,
   parseStoredPrefs,
   readStorage,
-  readRetainedLocalKeys,
+  readRetainedLocalPrefs,
 } from "./server-prefs-storage.ts";
 import { serverUiPrefsOutbox as sync } from "./server-prefs.ts";
 import type { UiPreferences, UiSettings } from "./settings-contract.ts";
@@ -115,10 +114,6 @@ function resolveServerUiPrefStateFromSnapshot<K extends SyncedPrefKey>(
   const profileValue = profilePrefs?.[key] ?? undefined;
   const serverValue = profileValue ?? configValue;
   const isProfileValue = profileValue !== undefined;
-  // With a profile active, reset deletes the profile key (even when none exists
-  // yet), so the reset target is what that deletion falls back to — the gateway
-  // value. Using the product default here misclassifies an explicit selection of
-  // the product default as a reset and silently drops the user's choice.
   const resetsProfileKey = profilePrefs != null && isAppearancePref(key);
   const resetValue = resetsProfileKey ? (configValue ?? productDefault) : productDefault;
   const canApplyServerValue =
@@ -134,8 +129,6 @@ function resolveServerUiPrefStateFromSnapshot<K extends SyncedPrefKey>(
     (canSync === null && profilePrefs != null && isAppearancePref(key)) ||
     (canSync === false && shadowPrefs && key in shadowPrefs)
   ) {
-    // Disconnected profiles and read-only queued edits use the last server
-    // baseline without claiming a pending sync or creating another remote write.
     return { ...localState(applicableServerValue), provenance: "device-local" };
   }
   if (shadowPrefs && key in shadowPrefs) {
@@ -155,8 +148,6 @@ function resolveServerUiPrefStateFromSnapshot<K extends SyncedPrefKey>(
     return localState(productDefault);
   }
   if (!canApplyServerValue || prefValuesEqual(localValue, serverValue)) {
-    // Preserve authored server provenance even when this browser cannot render
-    // the value, so Restore default still removes the server override.
     return {
       overridden: true,
       provenance: isProfileValue ? "profile" : "synced",
@@ -222,7 +213,6 @@ function retainPendingSnapshot(
   lastSeen: ServerUiPrefs,
   ready: (key: SyncedPrefKey) => boolean,
 ): void {
-  // Pending is not empty: retain confirmed fields until their source arrives.
   for (const key of SYNCED_PREF_KEYS.filter((candidate) => !ready(candidate))) {
     delete prefs[key];
     if (Object.hasOwn(lastSeen, key)) {
@@ -247,8 +237,6 @@ export function resolveServerUiPrefState<K extends SyncedPrefKey>(
       : parseStoredPrefs(readStorage(PENDING_KEY, effectiveScope));
   const profilePrefs = resolveProfileAppearancePrefs(scope, profileId);
   const pendingAppearance = profileId && isProfilePref(key) && profilePrefs === null;
-  // The boot mirror is still compared with its last server appearance while
-  // loading. This merged baseline does not identify which values came from the profile.
   const appearanceSnapshot = pendingAppearance
     ? (readConfirmedPrefs(sync, effectiveScope) ?? {})
     : profilePrefs;
@@ -265,14 +253,12 @@ export function resolveServerUiPrefState<K extends SyncedPrefKey>(
     : state;
 }
 export function applyServerUiPrefs(
-  // Null means operator defaults are still unknown; explicit profile values may settle first.
   configObject: unknown,
   hooks: {
     scope?: string;
     profileId?: string | null;
     onApplied: (patch: Partial<UiSettings>) => void;
     onThemeChanged?: (theme: ThemeName | null) => void;
-    /** Only a successful profile read confirms navigation; cached reapplication does not. */
     navigationConfirmed?: boolean;
   },
 ): boolean {
@@ -286,10 +272,6 @@ export function applyServerUiPrefs(
   ) {
     return false;
   }
-  // Last-seen state is per profile scope but the rendered settings are a
-  // singleton: after an identity switch (A→B→A) an unchanged last-seen does not
-  // mean the DOM shows this profile's values, so a switch between two known
-  // scopes forces a full reconcile. Boot keeps the shortcut (mirror is current).
   const scopeChanged = sync.lastReconciledScope !== null && scope !== sync.lastReconciledScope;
   const profilePrefs = resolveProfileAppearancePrefs(gatewayScope, hooks.profileId);
   const profileReady = !hooks.profileId || profilePrefs !== null;
@@ -297,42 +279,80 @@ export function applyServerUiPrefs(
     appearanceReady: profileReady || scopeChanged,
     navigationReady: profileReady,
   };
-  const ready = (key: SyncedPrefKey) =>
-    isServerUiPrefReady(key, readiness) &&
-    (configObject !== null ||
-      (profilePrefs !== null &&
-        (SYNCED_PREFS[key].configSync === false || Object.hasOwn(profilePrefs, key))));
-  const backgroundReady = Boolean(hooks.profileId && profilePrefs !== null);
   const shadowPrefs =
     scope === sync.pendingScope
       ? sync.pendingPrefs
       : parseStoredPrefs(readStorage(PENDING_KEY, scope));
-  const retainedLocalKeys = readRetainedLocalKeys(scope);
-  const reconciledRetainedKeys = [...retainedLocalKeys].filter((key) => ready(key));
+  const ready = (key: SyncedPrefKey) =>
+    isServerUiPrefReady(key, readiness) &&
+    (configObject !== null ||
+      (profilePrefs !== null &&
+        (SYNCED_PREFS[key].configSync === false ||
+          (Object.hasOwn(profilePrefs, key) && shadowPrefs?.[key] !== null))));
+  const backgroundReady = Boolean(hooks.profileId && profilePrefs !== null);
+  if (sync.restoredProfileAppearance?.scope !== scope) {
+    sync.restoredProfileAppearance = { scope, keys: new Set() };
+  }
+  const restoredAppearanceKeys = sync.restoredProfileAppearance.keys;
+  const restoreAppearanceKeys = new Set(
+    SYNCED_PREF_KEYS.filter(
+      (key) =>
+        backgroundReady && isAppearancePref(key) && ready(key) && !restoredAppearanceKeys.has(key),
+    ),
+  );
+  const retainedLocalKeys = readRetainedLocalPrefs(scope);
+  const reconciledRetainedKeys = [...retainedLocalKeys.keys()].filter(
+    (key) => ready(key) && !(hooks.profileId && isAppearancePref(key)),
+  );
   const finishReconciliation = () => {
     if (reconciledRetainedKeys.length) {
       sync.updateRetainedLocalKeys(scope, reconciledRetainedKeys, false);
     }
-    // A partial profile read must not consume the switch for still-pending defaults.
+    const confirmedLocalAppearance = [...retainedLocalKeys.keys()].filter(
+      (key) =>
+        backgroundReady &&
+        isAppearancePref(key) &&
+        ready(key) &&
+        retainedLocalKeys.get(key)?.state === "pending",
+    );
+    if (confirmedLocalAppearance.length) {
+      sync.updateRetainedLocalKeys(scope, confirmedLocalAppearance, "confirmed");
+    }
+    for (const key of restoreAppearanceKeys) {
+      restoredAppearanceKeys.add(key);
+    }
     if (configObject !== null) {
       sync.lastReconciledScope = scope;
       sync.lastReconciledConfigObject = configObject;
     }
   };
-  const prefs = { ...extractServerUiPrefs(configObject), ...profilePrefs };
+  const configPrefs = extractServerUiPrefs(configObject);
+  const prefs = { ...configPrefs, ...profilePrefs };
   if (
     backgroundReady &&
     profilePrefs?.background === undefined &&
     loadSettings(gatewayScope || undefined).background !== undefined
   ) {
-    // Confirmed absence clears only the current profile's private mirror.
     prefs.background = null;
   }
   const lastSeenSnapshot = readConfirmedPrefs(sync, scope);
   const lastSeen = { ...lastSeenSnapshot };
+  const supersededLocalAppearance = [...retainedLocalKeys.keys()].filter(
+    (key) =>
+      backgroundReady &&
+      isAppearancePref(key) &&
+      ready(key) &&
+      retainedLocalKeys.get(key)?.state === "confirmed" &&
+      !prefValuesEqual(prefs[key], lastSeen[key]),
+  );
+  if (supersededLocalAppearance.length) {
+    sync.updateRetainedLocalKeys(scope, supersededLocalAppearance, false);
+    for (const key of supersededLocalAppearance) {
+      retainedLocalKeys.delete(key);
+    }
+  }
   const navigationKeys = SYNCED_PREF_KEYS.filter(isNavigationPref);
   if (hooks.profileId && !hooks.navigationConfirmed) {
-    // Config/appearance application cannot publish a stale profile cache over a sibling read.
     for (const key of navigationKeys) {
       const confirmed = SYNCED_PREFS[key].extract(lastSeen[key]);
       if (confirmed !== undefined) {
@@ -341,7 +361,6 @@ export function applyServerUiPrefs(
     }
   }
   if (hooks.navigationConfirmed) {
-    // Local retention covers the old/unknown baseline, not a newer confirmed navigation value.
     for (const key of navigationKeys) {
       if (
         ready(key) &&
@@ -358,12 +377,10 @@ export function applyServerUiPrefs(
   const identityChanged = navigationIdentityChanged && Boolean(hooks.profileId || scopeChanged);
   const localNavigation = loadLocalNavigationPreferences(gatewayScope, hooks.profileId);
   const navigationPatch: ServerUiPrefs = {};
-  // Profile navigation uses profile snapshots; profileless navigation remains browser-owned.
   for (const key of navigationKeys) {
     if (!hasProfile) {
       delete lastSeen[key];
     } else if (profilePrefs === null) {
-      // Incomplete reads retain confirmed profile values, never inferred absence.
       delete prefs[key];
       if (Object.hasOwn(lastSeen, key)) {
         Object.assign(prefs, { [key]: lastSeen[key] });
@@ -385,24 +402,48 @@ export function applyServerUiPrefs(
       });
     }
   }
-  if (!navigationIdentityChanged && JSON.stringify(prefs) === JSON.stringify(lastSeen)) {
-    publishConfirmedPrefs(sync, scope, prefs);
+  const confirmedPrefs = { ...prefs };
+  if (hooks.profileId && !profileReady) {
+    retainPendingSnapshot(confirmedPrefs, lastSeen, (key) => !isAppearancePref(key));
+  }
+  if (
+    !navigationIdentityChanged &&
+    !restoreAppearanceKeys.size &&
+    JSON.stringify(prefs) === JSON.stringify(lastSeen)
+  ) {
+    publishConfirmedPrefs(sync, scope, confirmedPrefs);
     finishReconciliation();
     return false;
   }
   const firstSnapshot = lastSeenSnapshot === null;
   const changed: ServerUiPrefs = {};
-  // Apply per field: only keys whose server value changed since last seen. Reapplying unchanged
-  // fields would revert unpushable local edits whenever any other server field moves.
   for (const prefKey of SYNCED_PREF_KEYS) {
-    if ((shadowPrefs && prefKey in shadowPrefs) || retainedLocalKeys.has(prefKey)) {
+    const fieldReady = ready(prefKey);
+    const pending = shadowPrefs && Object.hasOwn(shadowPrefs, prefKey);
+    const retained = retainedLocalKeys.get(prefKey);
+    if (pending || retained) {
+      if (
+        fieldReady &&
+        isAppearancePref(prefKey) &&
+        (scopeChanged || restoreAppearanceKeys.has(prefKey))
+      ) {
+        const localValue = pending
+          ? (shadowPrefs[prefKey] ?? configPrefs[prefKey] ?? null)
+          : retained?.value;
+        const value = localValue === null ? null : SYNCED_PREFS[prefKey].extract(localValue);
+        if (value !== undefined) {
+          Object.assign(changed, { [prefKey]: value });
+        }
+      }
       continue;
     }
-    const fieldReady = ready(prefKey);
     if (Object.hasOwn(prefs, prefKey)) {
       if (
         fieldReady &&
-        (scopeChanged || firstSnapshot || !prefValuesEqual(prefs[prefKey], lastSeen[prefKey]))
+        (scopeChanged ||
+          firstSnapshot ||
+          restoreAppearanceKeys.has(prefKey) ||
+          !prefValuesEqual(prefs[prefKey], lastSeen[prefKey]))
       ) {
         Object.assign(changed, { [prefKey]: prefs[prefKey] });
       }
@@ -410,10 +451,9 @@ export function applyServerUiPrefs(
       !(prefKey in prefs) &&
       SYNCED_PREFS[prefKey].write &&
       fieldReady &&
-      (Object.hasOwn(lastSeen, prefKey) || (scopeChanged && isAppearancePref(prefKey)))
+      (Object.hasOwn(lastSeen, prefKey) ||
+        ((scopeChanged || restoreAppearanceKeys.has(prefKey)) && isAppearancePref(prefKey)))
     ) {
-      // A new identity also clears appearance values absent from its last-seen
-      // snapshot, so it never inherits the previous identity's rendered look.
       changed[prefKey] = null;
     }
   }
@@ -421,13 +461,11 @@ export function applyServerUiPrefs(
     delete changed.background;
   }
   Object.assign(changed, navigationPatch);
-  publishConfirmedPrefs(sync, scope, prefs);
+  publishConfirmedPrefs(sync, scope, confirmedPrefs);
   finishReconciliation();
   if (Object.hasOwn(changed, "theme")) {
     hooks.onThemeChanged?.(changed.theme ?? null);
   }
-  // Adopting identity changes the read fallback before application snapshots are notified.
-  // Publish navigation resets on first adoption too, even if that fallback equals the new defaults.
   const patch = serverPrefsLocalPatch(
     changed,
     loadSettings(gatewayScope || undefined),
@@ -483,13 +521,11 @@ export async function loadProfileAppearancePrefs(
   );
 }
 
-/** Adoption restores this actor’s browser snapshot, never an inferred server default. */
 function loadLocalNavigationPreferences(
   gatewayUrl: string,
   profileId?: string | null,
-): Partial<Pick<UiSettings, "sidebarEntries" | "personalSessionGroups">> | null {
+): Pick<UiSettings, "sidebarEntries"> | null {
   if (!profileId) {
-    // The connection owner has adopted profileless identity before reconciliation.
     return loadUiPreferences(gatewayUrl || undefined);
   }
   try {
@@ -497,12 +533,7 @@ function loadLocalNavigationPreferences(
       readSettingsForGateway(getSafeLocalStorage(), gatewayUrl)?.parsed,
       profileId,
     );
-    return navigation
-      ? {
-          sidebarEntries: navigation.railShortcuts,
-          personalSessionGroups: navigation.personalSessionGroups,
-        }
-      : null;
+    return navigation?.railShortcuts ? { sidebarEntries: navigation.railShortcuts } : null;
   } catch {
     return null;
   }

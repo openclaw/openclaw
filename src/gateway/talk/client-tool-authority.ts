@@ -11,29 +11,35 @@ import { normalizeElevatedLevel } from "../../auto-reply/thinking.shared.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveRealtimeVoiceAgentConsultToolsAllow } from "../../talk/agent-consult-tool.js";
-import { ADMIN_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
+import { readGatewayRequestAdmission } from "../operator-admission.js";
+import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
+import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
+import type { GatewayUiCommandTarget } from "../ui-command-target.types.js";
 
 export type TalkAgentConsultAuthority = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   senderIsOwner: boolean;
   toolsAllow?: string[];
-  replyCaller?: ReturnType<typeof resolveChatSendCallerContext>;
+  replyCaller?: ReturnType<typeof resolveChatSendCallerContext> & {
+    GatewayUiCommandTarget?: GatewayUiCommandTarget;
+  };
 };
 
 export function resolveTalkAgentConsultAuthority(
-  scopes: readonly string[] | undefined,
   client?: Parameters<typeof resolveChatSendCallerContext>[0],
 ): TalkAgentConsultAuthority {
-  const senderIsOwner = scopes?.includes(ADMIN_SCOPE) === true;
-  const replyCaller = client ? resolveChatSendCallerContext(client) : undefined;
+  const senderIsOwner = readGatewayRequestAdmission(client).grant.owner;
+  const replyCaller: TalkAgentConsultAuthority["replyCaller"] = client
+    ? resolveChatSendCallerContext(client)
+    : undefined;
   if (replyCaller) {
-    // Talk has no task-suggestion acceptance UI, even when its hosting client does.
-    replyCaller.GatewayClientCaps = replyCaller.GatewayClientCaps.filter(
+    replyCaller.GatewayClientCaps = replyCaller.GatewayClientCaps?.filter(
       (cap) => cap !== GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS,
     );
+    replyCaller.GatewayUiCommandTarget = captureGatewayUiCommandTarget(client);
   }
-  if (senderIsOwner || scopes?.includes(WRITE_SCOPE) === true) {
+  if (senderIsOwner || client?.connect?.scopes?.includes(WRITE_SCOPE) === true) {
     return { senderIsOwner, ...(replyCaller ? { replyCaller } : {}) };
   }
   return {
@@ -43,7 +49,6 @@ export function resolveTalkAgentConsultAuthority(
   };
 }
 
-/** Adapt the authenticated caller, not ASR text or a previous delivery route. */
 export function prepareTalkClientToolContext(params: {
   config: OpenClawConfig;
   agentId: string;

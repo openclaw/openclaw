@@ -91,14 +91,7 @@ export function registerAbortHandoffCases({
             ? await tryFastAbortFromMessage(state)
             : await handleStopCommand(state.params, true);
         const text =
-          result && "handled" in result
-            ? formatAbortReplyText(
-                result.stoppedSubagents,
-                result.rejectionReason,
-                result.failedSubagents,
-                result.localModelMayStillBeFinishing,
-              )
-            : result?.reply?.text;
+          result && "handled" in result ? formatAbortReplyText(result) : result?.reply?.text;
         expect(text).toBe(
           abortable
             ? `⚙️ Agent was aborted.${waiting ? " Cancellation requested; the local model may still be finishing." : ""}`
@@ -350,7 +343,6 @@ export function registerAbortHandoffCases({
         async () => {
           earlyResult = await prepared.isCurrent();
           if (pathKind === "fast") {
-            // Fast Stop checks after child preparation; extend its existing async-check await.
             preparationReached.resolve();
             await releasePreparation.promise;
           }
@@ -386,7 +378,6 @@ export function registerAbortHandoffCases({
         await preparationReached.promise;
         expect(earlyResult).toBe(true);
         if (rebound) {
-          // A real worker commit changes only the competing row, after the early check.
           await replaceSessionEntry(
             { ...scope, sessionKey: `${sessionKey}:thread:123.456` },
             {
@@ -401,7 +392,6 @@ export function registerAbortHandoffCases({
         releasePreparation.resolve();
         const outcome = await stopping;
         if (rebound) {
-          // These effects are checked before the rejection so baseline fails on real harm.
           expect(cancel).not.toHaveBeenCalled();
           expect(operation.abortSignal.aborted).toBe(false);
           expect(cancelChild).not.toHaveBeenCalled();

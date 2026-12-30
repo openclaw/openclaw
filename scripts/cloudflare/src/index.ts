@@ -16,8 +16,6 @@ interface WorkerHandler {
   fetch(request: Request, env: WorkerEnv): Promise<Response>;
 }
 
-// One stable name gives the installation one globally unique Durable Object.
-// That object is the outer single-writer fence for the Litestream replica.
 const INSTALLATION_INSTANCE = "openclaw-installation";
 
 const worker: WorkerHandler = {

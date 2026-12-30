@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import { DEFAULT_SANDBOX_IMAGE } from "./constants.js";
 
 type SpawnCall = {
@@ -28,7 +29,7 @@ const { spawnState, freshSpawnState } = vi.hoisted(() => {
   return { spawnState: makeState(), freshSpawnState: makeState };
 });
 
-function processResult(code = 0, stdout = "", stderr = "") {
+function processResult(code: number, stdout = "", stderr = "") {
   return {
     failed: code !== 0,
     isCanceled: false,
@@ -150,7 +151,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  // Hoisted fault state survives module resets and must not reach the next case.
   Object.assign(spawnState, freshSpawnState());
 });
 
@@ -164,17 +164,13 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
   describe("on a busy host", () => {
     beforeEach(() => {
       vi.useFakeTimers();
-      // Node's AbortSignal.timeout ignores fake timers; route it through the fake clock.
       vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
         const controller = new AbortController();
         setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
         return controller.signal;
       });
     });
-    afterEach(() => {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-    });
+    afterEach(restoreTimersAndMocks);
 
     it("shares one slow but healthy discovery across concurrent preparations", async () => {
       spawnState.podmanInfoDelayMs = 12_000;
@@ -200,7 +196,11 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
 
   it("allows rootful Podman Machine connections", async () => {
     const uri = "ssh://root@127.0.0.1:60000/run/podman/podman.sock";
-    spawnState.podmanInfo = "false\ttrue\t\t5.0.0\n";
+    spawnState.podmanInfo = `false\ttrue\t\t5.0.0\t${JSON.stringify({
+      configFile: "/home/core/.config/containers/storage.conf",
+      graphOptions: {},
+      graphStatus: { "Supports volatile": "true" },
+    })}\n`;
     selectConnection("podman-machine-default-root", uri, "/tmp/podman-machine-default");
     spawnState.podmanMachines = JSON.stringify([machineInfo()]);
     await expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).resolves.toEqual({

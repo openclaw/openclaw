@@ -4,16 +4,12 @@ import {
   DmPolicySchema,
   evaluateDmPolicyAllowFromDependency,
 } from "../../config/zod-schema.core.js";
-import {
-  parseJsonSchemaIssuePath,
-  validateJsonSchemaValue,
-} from "../../plugins/schema-validator.js";
-import type { JsonSchemaObject } from "../../shared/json-schema.types.js";
-import type {
-  ChannelConfigRuntimeIssue,
-  ChannelConfigSchema,
-  ChannelConfigUiHint,
-} from "./types.config.js";
+import type { ChannelConfigSchema } from "./types.config.js";
+
+export {
+  buildChannelConfigSchema,
+  buildJsonChannelConfigSchema,
+} from "./config-schema-projection.js";
 
 export const AllowFromListSchema = z.array(z.union([z.string(), z.number()])).optional();
 
@@ -22,7 +18,6 @@ type ChannelDmPolicyFields = {
   allowFrom?: Array<string | number>;
 };
 
-/** Validate one policy scope; the channel owns account selection and refinement ordering. */
 export function refineChannelDmPolicy(params: {
   channelId: string;
   value: ChannelDmPolicyFields & {
@@ -56,7 +51,6 @@ export function refineChannelDmPolicy(params: {
   });
 }
 
-/** Canonical per-group/room channel policy shape. */
 export const ChannelGroupEntrySchema = z
   .object({
     requireMention: z.boolean().optional(),
@@ -71,7 +65,6 @@ export const ChannelGroupEntrySchema = z
 
 type ChannelGroupEntryField = keyof typeof ChannelGroupEntrySchema.shape;
 
-/** Extend the canonical group/room policy shape with channel-owned fields. */
 export function buildGroupEntrySchema<
   // oxlint-disable-next-line typescript/no-generated-empty-object-type -- A keyless Zod shape preserves named fields without a string index signature.
   T extends ZodRawShape = Record<never, never>,
@@ -86,7 +79,6 @@ export function buildGroupEntrySchema<
   return z.object({ ...baseShape, ...(extraShape ?? ({} as T)) }).strict();
 }
 
-/** Build the common nested DM config block used by channel account schemas. */
 export function buildNestedDmConfigSchema(extraShape?: ZodRawShape) {
   const baseShape = {
     enabled: z.boolean().optional(),
@@ -96,7 +88,6 @@ export function buildNestedDmConfigSchema(extraShape?: ZodRawShape) {
   return z.object(extraShape ? { ...baseShape, ...extraShape } : baseShape).optional();
 }
 
-/** Add `accounts` catchall and `defaultAccount` fields to a channel account schema. */
 export function buildCatchallMultiAccountChannelSchema<T extends z.ZodObject>(
   accountSchema: T,
 ): MultiAccountChannelSchema<T, T, false> {
@@ -147,7 +138,6 @@ type MultiAccountChannelSchema<
   T["_zod"]["config"]
 >;
 
-/** Add the standard accounts/defaultAccount envelope and optional shared account/root refinement. */
 export function buildMultiAccountChannelSchema<
   T extends z.ZodObject,
   TAccount extends ZodTypeAny = T,
@@ -174,94 +164,11 @@ export function buildMultiAccountChannelSchema<
   });
   return (refine
     ? channelSchema.superRefine((value, ctx) => {
-        // Generic Zod extension widens the callback value; the runtime value and context stay intact.
         return refine(value as z.output<T>, ctx as z.RefinementCtx);
       })
     : channelSchema) as unknown as MultiAccountChannelSchema<T, TAccount, TOptional>;
 }
 
-function cloneRuntimeIssue(issue: unknown): ChannelConfigRuntimeIssue {
-  const record = issue && typeof issue === "object" ? (issue as Record<string, unknown>) : {};
-  const path = Array.isArray(record.path)
-    ? record.path.filter((segment): segment is string | number => {
-        const kind = typeof segment;
-        return kind === "string" || kind === "number";
-      })
-    : undefined;
-  return {
-    ...record,
-    ...(path ? { path } : {}),
-  };
-}
-
-/** Build a channel config schema from JSON Schema with runtime validation/default support. */
-export function buildJsonChannelConfigSchema(
-  schema: JsonSchemaObject,
-  options?: {
-    cacheKey?: string;
-    uiHints?: Record<string, ChannelConfigUiHint>;
-    runtime?: ChannelConfigSchema["runtime"];
-  },
-): ChannelConfigSchema {
-  return {
-    schema,
-    ...(options?.uiHints ? { uiHints: options.uiHints } : {}),
-    runtime: options?.runtime ?? {
-      safeParse(value) {
-        const result = validateJsonSchemaValue({
-          schema,
-          cacheKey: options?.cacheKey ?? "channel-config-schema:json",
-          value,
-          applyDefaults: true,
-        });
-        return result.ok
-          ? { success: true, data: result.value }
-          : {
-              success: false,
-              issues: result.errors.map((issue) => ({
-                path: parseJsonSchemaIssuePath(issue.path),
-                message: issue.message,
-              })),
-            };
-      },
-    },
-  };
-}
-
-/** Build a channel config schema from Zod, exporting JSON Schema when available. */
-export function buildChannelConfigSchema(
-  schema: ZodTypeAny,
-  options?: {
-    uiHints?: Record<string, ChannelConfigUiHint>;
-    /** Select input mode when transforms must expose accepted config values to editors. */
-    jsonSchemaMode?: "input" | "output";
-  },
-): ChannelConfigSchema {
-  // Plugin roots can contain newer SDK schemas; the host must own their conversion context.
-  // Published Zod v3 plugins retain permissive JSON Schema with their own runtime parser.
-  const jsonSchema: JsonSchemaObject =
-    "_zod" in schema
-      ? (z.toJSONSchema(schema, {
-          target: "draft-07",
-          ...(options?.jsonSchemaMode ? { io: options.jsonSchemaMode } : {}),
-          unrepresentable: "any",
-        }) as JsonSchemaObject)
-      : { type: "object", additionalProperties: true };
-  return {
-    schema: jsonSchema,
-    ...(options?.uiHints ? { uiHints: options.uiHints } : {}),
-    runtime: {
-      safeParse(value) {
-        const result = schema.safeParse(value);
-        return result.success
-          ? { success: true, data: result.data }
-          : { success: false, issues: result.error.issues.map(cloneRuntimeIssue) };
-      },
-    },
-  };
-}
-
-/** Return a channel config schema for channels that intentionally accept no config keys. */
 export function emptyChannelConfigSchema(): ChannelConfigSchema {
   return {
     schema: {

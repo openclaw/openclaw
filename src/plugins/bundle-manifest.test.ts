@@ -1,4 +1,3 @@
-/** Tests bundle manifest parsing for Agent, Codex, Claude, Cursor, and OpenClaw formats. */
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
@@ -8,11 +7,7 @@ import {
   detectBundleManifestFormat,
   loadBundleManifest,
 } from "./bundle-manifest.js";
-import {
-  cleanupTrackedTempDirs,
-  makeTrackedTempDir,
-  mkdirSafeDir,
-} from "./test-helpers/fs-fixtures.js";
+import { mkdirSafeDir, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
 const AGENT_BUNDLE_MANIFEST_RELATIVE_PATH = "plugin.json";
 const CODEX_BUNDLE_MANIFEST_RELATIVE_PATH = ".codex-plugin/plugin.json";
@@ -20,7 +15,7 @@ const CURSOR_BUNDLE_MANIFEST_RELATIVE_PATH = ".cursor-plugin/plugin.json";
 const AGENT_BUNDLE_MANIFEST_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 const clientMetadata = { name: "Sample.Bundle", description: "Bundle fixture", version: "1.2.3" };
 
-const tempDirs: string[] = [];
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-bundle-manifest");
 
 function expectLoadedManifest(
   rootDir: string,
@@ -41,7 +36,7 @@ function writeBundleFixtureFile(rootDir: string, relativePath: string, value: un
 }
 
 function fixture(files: Readonly<Record<string, unknown>>, dirs: readonly string[] = []) {
-  const rootDir = makeTrackedTempDir("openclaw-bundle-manifest", tempDirs);
+  const rootDir = makePluginDir();
   for (const relativeDir of dirs) {
     mkdirSafeDir(path.join(rootDir, relativeDir));
   }
@@ -65,8 +60,6 @@ function expectLoadError(rootDir: string, bundleFormat: "agent" | "codex", error
     error: expect.stringContaining(error),
   });
 }
-
-afterEach(() => cleanupTrackedTempDirs(tempDirs));
 
 describe("bundle manifest parsing", () => {
   it("does not treat openclaw.bundle.json as a bundle manifest", () => {

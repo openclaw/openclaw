@@ -22,10 +22,8 @@ import {
   readCronRunRecordsInDatabase,
   recordCronRunInDatabase,
 } from "../cron/store/run-history.kernel.js";
-import {
-  loadCronRuntimeAuthorities,
-  replaceCronRuntimeAuthorityRows,
-} from "../cron/store/runtime-authority-store.js";
+import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-store.js";
+import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
 import { getCronStoreKysely } from "../cron/store/schema.js";
 import type { CronStoredJob } from "../cron/types.js";
 import {
@@ -162,8 +160,6 @@ function seedLegacyMonitor(f: Fixture, overrides: Partial<Omit<DoctorCronJob, "p
     ...overrides,
     payload: { kind: "heartbeat", toolsAllow: ["read"], toolsAllowIsDefault: false },
   };
-  // The retired discriminator cannot enter through the ordinary job writer.
-  // A system-event placeholder also reproduces the shipped authority fingerprint.
   const placeholder: CronStoredJob = {
     ...legacy,
     payload: {

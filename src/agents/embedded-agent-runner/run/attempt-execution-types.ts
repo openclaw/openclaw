@@ -52,6 +52,7 @@ export type EmbeddedAttemptExecutionPhaseInput = {
   >;
   setup: Pick<
     EmbeddedAttemptSetup,
+    | "effectiveCwd"
     | "effectiveFsWorkspaceOnly"
     | "effectiveWorkspace"
     | "emitPrepStageSummary"
@@ -60,7 +61,8 @@ export type EmbeddedAttemptExecutionPhaseInput = {
     | "sandboxRuntime"
     | "sandboxSessionKey"
     | "sessionAgentId"
-  >;
+  > &
+    Partial<Pick<EmbeddedAttemptSetup, "recordPrepWait">>;
   diagnostics: {
     diagnosticTrace: DiagnosticTraceContext;
     runTrace: DiagnosticTraceContext;
@@ -77,6 +79,7 @@ export type EmbeddedAttemptExecutionPhaseInput = {
       yieldMessage: string | null;
       yieldAcknowledgment?: string;
       yieldMessageWaitRegistered?: boolean;
+      yieldExecWakeArmed?: boolean;
     };
     setToolSearchCatalogExecutor: (
       executor: ReturnType<typeof prepareEmbeddedAttemptStream>["toolSearchCatalogExecutor"],

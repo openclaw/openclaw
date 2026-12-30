@@ -12,17 +12,114 @@ import { canReuseMarkdownOwnership, findCodeOwnership } from "./code-regions.js"
 import { expectPrefixParity, regexWork, streamChunks } from "./streaming.test-support.js";
 import { createTextProjection } from "./text-projection.js";
 
+const settledProse =
+  "The guard rejects the call when values differ.\nIt keeps the settled prefix.\n".repeat(128);
+
 it.each([
-  ["pretty-printed JSON", `{\n${'  {"id":0,"label":"ordinary value"},\n'.repeat(128)}}`],
-  ["brace-heavy prose", 'Configure {"mode":"fast"} and continue. '.repeat(128)],
-])("bounds ordinary %s streaming work", (_shape, input) => {
+  ["pretty-printed JSON", `{\n${'  {"id":0,"label":"ordinary value"},\n'.repeat(128)}}`, 128],
+  ["brace-heavy prose", 'Configure {"mode":"fast"} and continue. '.repeat(128), 128],
+  ["legacy bracket block", "[TOOL_CALL]{}\n[/TOOL_CALL]\n" + settledProse, 512],
+])("bounds ordinary %s streaming work", (_shape, input, regexWorkPerChar = 128) => {
   const source = input.slice(0, 4096);
   const stream = createAssistantVisibleStreamText("final_answer");
   const before = markdownOwnershipWork.scannedCharacters;
   const scanned = regexWork(() => streamChunks(source, 4, stream));
   expect(stream.text).toBe(source.trimEnd());
-  expect(scanned).toBeLessThan(source.length * 128);
+  expect(stream.settledLength).toBeGreaterThan(source.length * 0.9);
+  expect(scanned).toBeLessThan(source.length * regexWorkPerChar);
   expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(source.length * 16);
+});
+
+it("keeps a bare relevant-memories mention off the whole-reply re-scan", () => {
+  const source = "The relevant-memories feature stays off the hot path.\n\n"
+    .repeat(64)
+    .slice(0, 4096);
+  const scanned = regexWork(
+    () => {
+      const stream = createAssistantVisibleStreamText("final_answer");
+      streamChunks(source, 4, stream);
+      expect(stream.text).toContain("relevant-memories feature");
+    },
+    (re) => String(re).includes("relevant") && /memor/i.test(String(re)),
+  );
+  expect(scanned).toBeLessThan(source.length * 8);
+});
+
+it("strips a real relevant-memories tag when it appears", () => {
+  const source = "Intro.\n\n<relevant-memories>\nsecret\n</relevant-memories>\n\nAfter.\n";
+  const stream = createAssistantVisibleStreamText("final_answer");
+  streamChunks(source, 4, stream);
+  expect(stream.text).not.toContain("secret");
+  expect(stream.text).toContain("Intro.");
+  expect(stream.text).toContain("After.");
+});
+
+it("strips whitespace-tolerant relevant-memories tags split across deltas", () => {
+  const source = "Before.\n\n< relevant-memories>\nsecret\n< / relevant_memories>\n\nAfter.\n";
+  const stream = createAssistantVisibleStreamText("final_answer");
+  streamChunks(source, 3, stream);
+  expect(stream.text).not.toContain("secret");
+  expect(stream.text).toContain("Before.");
+  expect(stream.text).toContain("After.");
+});
+
+it("strips a relevant-memories tag behind an unbounded whitespace gap", () => {
+  const chunks = [
+    "Before.\n\n<",
+    " ".repeat(4096),
+    "relevant-",
+    "memories>\nsecret\n</",
+    " ".repeat(2048),
+    "relevant_memories>\n\nAfter.\n",
+  ];
+  const stream = createAssistantVisibleStreamText("final_answer");
+  chunks.forEach((chunk) => stream.append(chunk));
+  expect(stream.text).not.toContain("secret");
+  expect(stream.text).toContain("Before.");
+  expect(stream.text).toContain("After.");
+});
+
+it("strips a memory tag behind many single-space deltas", () => {
+  const chunks = ["Before.\n<", ...Array<string>(64).fill(" "), "relevant-memories>secret\nDone."];
+  const stream = createAssistantVisibleStreamText("final_answer");
+  chunks.forEach((chunk) => stream.append(chunk));
+  expect(stream.text).not.toContain("secret");
+  expect(stream.text).toBe(sanitizeAssistantVisibleStreamText(chunks.join(""), "final_answer"));
+});
+
+it("keeps a bare minimax:tool_call mention off the whole-reply re-scan", () => {
+  const source = "The minimax:tool_call feature stays off the hot path.\n\n"
+    .repeat(64)
+    .slice(0, 4096);
+  const stream = createAssistantVisibleStreamText("final_answer");
+  markdownOwnershipWork.scannedCharacters = 0;
+  streamChunks(source, 4, stream);
+  const md = markdownOwnershipWork.scannedCharacters;
+  expect(stream.text).toContain("minimax:tool_call feature");
+  expect(md).toBe(0);
+});
+
+it("strips a completed invoke block without an exact minimax envelope", () => {
+  const source =
+    'Ready.\n<minimax:tool_call >\n<invoke name="exec">secret</invoke>\n</minimax:tool_call >\nDone.';
+  expectPrefixParity(
+    source,
+    () => createAssistantVisibleStreamText("final_answer"),
+    (text) => sanitizeAssistantVisibleStreamText(text, "final_answer"),
+  );
+  expect(sanitizeAssistantVisibleStreamText(source, "final_answer")).not.toContain("secret");
+});
+
+it("strips an invoke block whose minimax marker arrives later", () => {
+  const chunks = [
+    'Ready.\n<invoke name="exec">secret</invoke>\n',
+    "x".repeat(64),
+    "\nminimax:tool_call\nDone.",
+  ];
+  const stream = createAssistantVisibleStreamText("final_answer");
+  chunks.forEach((chunk) => stream.append(chunk));
+  expect(stream.text).not.toContain("secret");
+  expect(stream.text).toBe(sanitizeAssistantVisibleStreamText(chunks.join(""), "final_answer"));
 });
 
 it("keeps a split tool header across an unbounded whitespace gap", () => {
@@ -58,7 +155,6 @@ vi.mock("../../../packages/markdown-core/src/markdown-code-regions.js", async (i
       return actual.findMarkdownCodeRegions(text);
     },
     findMarkdownCodeSpans(text: string) {
-      // Its internal region call does not cross this module mock's export boundary.
       markdownOwnershipWork.scannedCharacters += text.length;
       return actual.findMarkdownCodeSpans(text);
     },
@@ -476,7 +572,6 @@ it.each(["fenced", "indented", "lazy", "prefixed", "inline", "paragraph", "legac
           delivered = streamChunks(text, size, stream).delivered;
         });
         expect([stream.text, delivered]).toEqual([batch(text), batch(text)]);
-        // Tool transcripts exercise every canonical pass with inline code in the tail.
         const budget = transcript ? 384 : 192;
         expect(scanned).toBeLessThan(text.length * budget);
         const parsed = markdownOwnershipWork.scannedCharacters - before;

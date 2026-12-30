@@ -1,18 +1,17 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  assertDatabasePathIdentity,
-  readDatabasePathIdentitySync,
-} from "../../infra/sqlite-worker-identity.js";
-import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import { assertDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import type {
   SessionTranscriptWriteScope,
   TranscriptMessageAppendResult,
 } from "./session-accessor.sqlite-contract.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
-import type { SqliteTranscriptSnapshotState } from "./session-accessor.sqlite-read.js";
+import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptSnapshotState,
+} from "./session-accessor.sqlite-read.js";
 import {
   toDatabaseOptions,
   type ResolvedTranscriptScope,
@@ -43,10 +42,11 @@ import { withLockedSessionTranscriptReads } from "./session-transcript-execution
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import { assertLegacyTranscriptPreparation } from "./session-transcript-preparation.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import { captureOwnedTranscriptWriteAssertion } from "./transcript-write-context.js";
 
-/** One callback retains its canonical writer through reads and accepted settlement. */
 export async function withWorkerTranscriptWriteLock<T>(
   scope: SessionTranscriptWriteScope &
     ResolvedTranscriptScope & { env: NodeJS.ProcessEnv; path: string; storePath: string },
@@ -61,16 +61,15 @@ export async function withWorkerTranscriptWriteLock<T>(
     ownerScope?: SessionTranscriptWriteScope,
   ) => Promise<R>,
 ): Promise<T> {
-  // Ownership keeps the caller's locator while storage retains its physical pin.
-  // Replacing either with the other rejects valid owners or reroutes awaited writes.
   const assertOwned = captureOwnedTranscriptWriteAssertion(ownerScope);
   const custody = captureSessionPendingInputWorkerCustody();
   const database = { ...toDatabaseOptions(scope), path: scope.path };
-  const identity = readDatabasePathIdentitySync(scope.path);
-  const execution = captureOpenClawAgentDatabaseExecution(
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync(
     database,
-    toAgentExecutionConstraints(identity),
+    {},
+    "observed-absence",
   );
+  const identity = execution.capturedIdentity;
   const resolved: ResolvedTranscriptScope = {
     agentId: scope.agentId,
     databaseAgentId: scope.databaseAgentId,
@@ -85,7 +84,6 @@ export async function withWorkerTranscriptWriteLock<T>(
   try {
     const owned = await prepareSessionSourceAuthority(assertOwned);
     if (owned.nativeSource) {
-      // Released synchronous callbacks remain through 2026-12-31, then retire in January 2027 stable.
       try {
         execution.assertCurrent();
         releaseExecution = false;
@@ -118,7 +116,7 @@ export async function withWorkerTranscriptWriteLock<T>(
       retainedExecution: execution,
       releaseSource: () =>
         releaseSessionSourceAuthorities([{ release: () => execution.release() }, owned]),
-      prepareWorker: (writer, source) => ({
+      prepareWorker: (_writer, source) => ({
         async prepare() {
           const { restoreSessionColdTranscript, SessionColdSourceReboundError } =
             await import("./session-cold-storage.js");
@@ -136,18 +134,20 @@ export async function withWorkerTranscriptWriteLock<T>(
                 acceptSourceValidation: (validation) =>
                   acceptSessionSourceValidation(owned, validation),
                 readMetadata: async () => {
-                  const metadata = await runOpenClawAgentWorkerWrite(database, () =>
-                    writer.runExisting(source, (worker) =>
-                      executeSessionMessageRewriteOperation(worker, database.agentId, {
-                        type: "session.transcript.lock.cold",
-                        input: { scope: resolved },
-                      }),
-                    ),
+                  return await withSessionHistoryWorkerDatabase(
+                    { ...database, readCustody: source.readCustody },
+                    async (owner) => {
+                      assertRestorationCurrent();
+                      const metadata = await owner.readColdMetadata({
+                        sessionId: resolved.sessionId,
+                        env: resolved.env ?? process.env,
+                      });
+                      owner.assertCurrent();
+                      assertRestorationCurrent();
+                      return metadata;
+                    },
+                    sessionStoreLane,
                   );
-                  if (!metadata) {
-                    throw new Error("Locked transcript lost its admitted database");
-                  }
-                  return metadata.archive;
                 },
               },
               {
@@ -255,7 +255,6 @@ export async function withWorkerTranscriptWriteLock<T>(
             if (!("kind" in receipt)) {
               throw new Error("Locked transcript omitted its committed receipt");
             }
-            // Transport preserves anchor fields but not their frozen state.
             if (receipt.result?.anchor) {
               Object.freeze(receipt.result.anchor);
             }
@@ -264,8 +263,6 @@ export async function withWorkerTranscriptWriteLock<T>(
             }
             return receipt;
           };
-          // Source authority and message preparation can both read this writer.
-          // Settle their reads before commit without queuing behind the append itself.
           const prepareWithLockedReads = <R>(prepare: () => Promise<R>) =>
             withTranscriptLockSettlement((queueRead) =>
               withLockedSessionTranscriptReads(
@@ -305,7 +302,6 @@ export async function withWorkerTranscriptWriteLock<T>(
               ...target,
               options: {
                 ...serializable,
-                // Replay and suppression must not serialize discarded custom JSON values.
                 message:
                   originalMessage === undefined
                     ? undefined
@@ -344,7 +340,6 @@ export async function withWorkerTranscriptWriteLock<T>(
               ),
             );
             if (freshGuard?.nativeSource || authority.nativeSource || (legacyPrepare && !prepare)) {
-              // Released synchronous callbacks remain through 2026-12-31, then retire in January 2027 stable.
               try {
                 return await native(
                   fenced,
@@ -418,17 +413,39 @@ export async function withWorkerTranscriptWriteLock<T>(
                 publishUpdate: (update) => queued(() => publishTranscriptUpdate(fenced, update)),
                 readEvents: () =>
                   queued(async () => {
-                    const read = await executeSessionMessageRewriteOperation(
-                      worker,
-                      database.agentId,
-                      {
-                        type: "session.transcript.lock.read",
-                        input: { scope: resolved },
-                      },
+                    let digest = createEmptySqliteTranscriptSnapshotDigest();
+                    const read = await withSessionHistoryWorkerDatabase(
+                      database,
+                      (owner) =>
+                        owner.readTranscript(
+                          {
+                            caller: "history-mutation",
+                            target: {
+                              agentId: resolved.agentId,
+                              sessionId: resolved.sessionId,
+                              sessionKey: resolved.sessionKey,
+                              storePath: scope.path,
+                              env: resolved.env,
+                            },
+                            resolvedScope: resolved,
+                            expectedIdentity: identity,
+                          },
+                          undefined,
+                          (eventJson, seq) => {
+                            digest = appendSqliteTranscriptSnapshotDigestRow(digest, {
+                              eventJson,
+                              seq,
+                            });
+                          },
+                        ),
+                      sessionStoreLane,
                     );
                     assertCurrent();
-                    snapshot = { kind: "current", rows: read.rows };
-                    return read.events;
+                    if (read.kind !== "full") {
+                      throw new Error("Locked transcript read requires its complete history");
+                    }
+                    snapshot = { kind: "current", digest };
+                    return read.snapshot.events;
                   }),
                 readMessageFacts: (params) =>
                   queued(async () => {
@@ -440,6 +457,7 @@ export async function withWorkerTranscriptWriteLock<T>(
                         input: {
                           ...target,
                           idempotencyKeys: params.idempotencyKeys,
+                          maxMessageBytes: params.maxMessageBytes,
                           activeBranchOnly: params.activeBranchOnly,
                           sourceRunId: params.sourceRunId,
                         },

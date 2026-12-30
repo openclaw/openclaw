@@ -1,4 +1,3 @@
-/** Host fallback secret contracts for external channels without contract artifacts. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -80,8 +79,6 @@ export function loadOfficialExternalChannelSecretContractApi(
           !normalizeOptionalString(channel[field.activationField]) &&
           activationEnvValue
         ) {
-          // External discovery may enumerate accounts before its resolver reads
-          // env fallbacks. Materialize only into the ephemeral runtime config.
           channel[field.activationField] = activationEnvValue;
         }
         const { accounts: _accounts, ...defaultAccount } = channel;

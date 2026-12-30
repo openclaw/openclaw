@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { readHumanMentions, trimHumanMentions, updateHumanMentions } from "./human-mentions.ts";
+import {
+  readHumanMentions,
+  trimHumanMentions,
+  updateHumanMentions,
+  withHumanMentionEdit,
+} from "./human-mentions.ts";
 
 describe("human mention text ownership", () => {
   const alex = { profileId: "profile-alex", start: 0, end: 5 };
@@ -19,7 +24,6 @@ describe("human mention text ownership", () => {
     expect(updateHumanMentions(previous, "@Alex", [alex, otherAlex], input)).toEqual([
       { ...otherAlex, start: 0, end: 5 },
     ]);
-    // Undo/programmatic edits with no exact range must not guess a same-name identity.
     expect(updateHumanMentions(previous, "@Alex", [alex, otherAlex])).toEqual([]);
   });
 
@@ -32,6 +36,45 @@ describe("human mention text ownership", () => {
         inputType: "insertFromPaste",
       }),
     ).toEqual([]);
+  });
+
+  it("keeps mapped identities for an ordinary edit but applies a supplied replacement", () => {
+    const previous = "@Alex x @Alex";
+    const next = "@Alex y @Alex";
+    const later = { profileId: "another-alex", start: 8, end: 13 };
+    const input = { value: previous, start: 6, end: 7, inputType: "insertText" };
+    const merged = withHumanMentionEdit(next, undefined, input, () =>
+      updateHumanMentions(previous, next, [alex, later]),
+    );
+    expect(merged).toEqual([alex, later]);
+    expect(merged[0]).toBe(alex);
+    expect(merged[1]).not.toBe(later);
+    expect(
+      withHumanMentionEdit(next, [], input, () =>
+        updateHumanMentions(previous, next, [alex, later]),
+      ),
+    ).toEqual([]);
+    expect(
+      withHumanMentionEdit("other text", [], input, () =>
+        updateHumanMentions(previous, next, [alex, later], input),
+      ),
+    ).toEqual([alex, later]);
+  });
+
+  it("restores the outer mention edit when a nested edit throws", () => {
+    const text = "@Alex";
+    const input = { value: text, start: 0, end: text.length, inputType: "insertFromPaste" };
+    const recipients = () => updateHumanMentions(text, text, [alex], input);
+    const restored = withHumanMentionEdit(text, [alex], input, () => {
+      expect(() =>
+        withHumanMentionEdit(text, [], input, () => {
+          throw new Error("edit interrupted");
+        }),
+      ).toThrow("edit interrupted");
+      return recipients();
+    });
+    expect(restored).toEqual([alex]);
+    expect(recipients()).toEqual([]);
   });
 
   it("normalizes submission whitespace without changing UTF-16 recipient positions", () => {
@@ -73,4 +116,17 @@ describe("human mention text ownership", () => {
       expect(readHumanMentions(text, mentions)).toEqual(accepted ? mentions : undefined);
     },
   );
+});
+
+it("retains invitation levels through draft recovery and submission trimming", () => {
+  const mentions = [{ profileId: "alex", start: 2, end: 7, access: "suggest" as const }];
+  for (const access of ["read", "suggest", "send"] as const) {
+    const recovered = [{ ...mentions[0], access }];
+    expect(readHumanMentions("  @Alex ", recovered)).toEqual(recovered);
+  }
+  expect(trimHumanMentions("  @Alex ", mentions)).toEqual({
+    text: "@Alex",
+    mentions: [{ ...mentions[0], start: 0, end: 5 }],
+  });
+  expect(readHumanMentions("  @Alex ", [{ ...mentions[0], access: "admin" }])).toBeUndefined();
 });

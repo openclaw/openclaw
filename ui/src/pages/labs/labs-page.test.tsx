@@ -2,12 +2,20 @@
 
 import { createRouter, definePage } from "@openclaw/uirouter";
 import { onSettled } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
+import type { ConfigSnapshot } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { i18n } from "../../i18n/index.ts";
-import { invalidateConfigConnection } from "../../lib/config/config-state-model.ts";
+import {
+  invalidateConfigConnection,
+  type ConfigAutoSaveStatus,
+} from "../../lib/config/config-state-model.ts";
+import {
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -16,39 +24,16 @@ import { LabsPage } from "./labs-page.tsx";
 type RuntimeConfigState = {
   connected: boolean;
   configLoading: boolean;
-  configSnapshot: {
-    hash: string;
-    sourceConfig: Record<string, unknown>;
-    valid?: boolean;
-  } | null;
+  configAutoSaveStatus: ConfigAutoSaveStatus;
+  configSnapshot: ConfigSnapshot | null;
   lastError: string | null;
 };
-
-function createGateway() {
-  const client = {} as GatewayBrowserClient;
-  let snapshot = { client, phase: "connected" } as ApplicationGatewaySnapshot;
-  const listeners = new Set<(snapshot: ApplicationGatewaySnapshot) => void>();
-  return {
-    gateway: {
-      get snapshot() {
-        return snapshot;
-      },
-      subscribe(listener: (snapshot: ApplicationGatewaySnapshot) => void) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    } as unknown as ApplicationContext["gateway"],
-    setPhase(phase: ApplicationGatewaySnapshot["phase"]) {
-      snapshot = { ...snapshot, phase };
-      listeners.forEach((listener) => listener(snapshot));
-    },
-  };
-}
 
 function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
   const state: RuntimeConfigState = {
     connected: true,
     configLoading: false,
+    configAutoSaveStatus: "idle",
     configSnapshot: { hash: "config-hash", sourceConfig },
     lastError: null,
   };
@@ -66,10 +51,13 @@ function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
   };
 }
 
-async function mountPage(sourceConfig: Record<string, unknown>, basePath = "") {
+async function mountPage(sourceConfig: Record<string, unknown> = {}) {
   const runtimeConfig = createRuntimeConfig(sourceConfig);
-  const gateway = createGateway();
-  const navigate = vi.fn();
+  const connected = createApplicationGatewaySnapshot({
+    client: {} as GatewayBrowserClient,
+    phase: "connected",
+  });
+  const { gateway, publish } = createApplicationGateway(connected);
   const router = createRouter({
     routes: [
       definePage({ id: "labs", path: "/labs", component: () => ({}) }),
@@ -77,14 +65,13 @@ async function mountPage(sourceConfig: Record<string, unknown>, basePath = "") {
     ],
   });
   const context = {
-    basePath,
-    gateway: gateway.gateway,
+    basePath: "",
+    gateway,
     runtimeConfig,
-    navigate,
     router,
   } as unknown as ApplicationContext;
   const provider = createSolidApplicationContextProvider(context);
-  const { container: page, unmount } = mountSolid(
+  const { container: page } = mountSolid(
     () => {
       onSettled(() => () => router.stop());
       return <LabsPage />;
@@ -92,7 +79,7 @@ async function mountPage(sourceConfig: Record<string, unknown>, basePath = "") {
     { wrapper: provider.wrapper },
   );
   await waitForSolid(() => expect(page.querySelector(".settings-page")).not.toBeNull());
-  return { page, unmount, runtimeConfig, gateway, router, context: { navigate } };
+  return { page, runtimeConfig, connected, publish, router };
 }
 
 function labRow(page: HTMLElement, title: string) {
@@ -105,7 +92,7 @@ function labRow(page: HTMLElement, title: string) {
   return row;
 }
 
-function labToggle(page: HTMLElement, title = "Code Mode") {
+function labToggle(page: HTMLElement, title = "Speech bubbles") {
   const toggle = labRow(page, title).querySelector<HTMLInputElement>('input[role="switch"]');
   if (!toggle) {
     throw new Error(`${title} toggle not rendered`);
@@ -124,21 +111,19 @@ async function expectPatch(
   feature: string,
 ) {
   await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledOnce());
-  expect(runtimeConfig.patch).toHaveBeenCalledWith({ raw, note: `labs: update ${feature}` });
+  expect(runtimeConfig.patch.mock.calls[0]?.[0]).toEqual({ raw, note: `labs: update ${feature}` });
 }
 
 const experimental = (values: Record<string, unknown>) => ({
   gateway: { controlUi: { experimental: values } },
 });
-const codeMode = (value: unknown) => ({ tools: { codeMode: value } });
-const advisor = (value: Record<string, unknown>) => ({ plugins: { entries: { advisor: value } } });
 const hostDesktop = (value: Record<string, unknown>) => ({ desktop: { host: value } });
 const workerDesktop = (desktop: boolean) => ({ cloudWorkers: { desktop } });
 const hostEnabled = (enabled: boolean) => hostDesktop({ enabled });
 const openclawId = (value: Record<string, unknown>) => ({ gateway: { openclawId: value } });
 
-async function startSave(title = "Code Mode", config?: Record<string, unknown>) {
-  const mounted = await mountPage(config ?? codeMode({ enabled: false }));
+async function startSave(title = "Speech bubbles") {
+  const mounted = await mountPage();
   const pendingPatch = deferred<boolean>();
   mounted.runtimeConfig.patch.mockImplementationOnce(() => pendingPatch.promise);
   const toggle = labToggle(mounted.page, title);
@@ -148,14 +133,9 @@ async function startSave(title = "Code Mode", config?: Record<string, unknown>) 
 
 beforeEach(() => i18n.setLocale("en"));
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
-
 describe("LabsPage", () => {
   it("defaults predictions off with Utility and saves each model without enabling the lab", async () => {
-    const { page, runtimeConfig } = await mountPage({});
+    const { page, runtimeConfig } = await mountPage();
     const toggle = labToggle(page, "Composer predictions");
     expect(toggle.checked).toBe(false);
     const select = page.querySelector<HTMLSelectElement>('select[aria-label="Prediction model"]')!;
@@ -175,45 +155,14 @@ describe("LabsPage", () => {
     }
     runtimeConfig.patch.mockClear();
     toggle.click();
-    await waitForSolid(() =>
-      expect(runtimeConfig.patch).toHaveBeenCalledWith({
-        raw: {
-          gateway: { controlUi: { experimental: { composerPredictions: { enabled: true } } } },
-        },
-        note: "labs: update composerPredictions",
-      }),
+    await expectPatch(
+      runtimeConfig,
+      experimental({ composerPredictions: { enabled: true } }),
+      "composerPredictions",
     );
   });
 
   it.each([
-    ["false shorthand", false, "quickjs", { enabled: false, executor: "quickjs" }],
-    ["inherited auto", undefined, "quickjs", { enabled: "auto", executor: "quickjs" }],
-    [
-      "explicit auto and limits when restoring Node",
-      { enabled: "auto", executor: "quickjs", timeoutMs: 5000 },
-      "node",
-      { executor: null },
-    ],
-  ])("preserves %s when choosing an executor", async (_name, config, executor, expectedPatch) => {
-    const { page, runtimeConfig } = await mountPage(codeMode(config));
-    const select = page.querySelector<HTMLSelectElement>('select[aria-label="Code Mode executor"]');
-    expect(select).not.toBeNull();
-    expect(select?.closest(".settings-row--nested")).not.toBeNull();
-    select!.value = executor;
-    select!.dispatchEvent(new Event("change", { bubbles: true }));
-
-    await expectPatch(runtimeConfig, codeMode(expectedPatch), "codeModeExecutor");
-  });
-
-  it.each([
-    ["Code Mode", "codeMode", false, codeMode({ enabled: true }), codeMode({ enabled: null })],
-    [
-      "Templates",
-      "templates",
-      false,
-      experimental({ templates: true }),
-      experimental({ templates: null }),
-    ],
     [
       "Desktop on the computer running OpenClaw",
       "hostDesktop",
@@ -221,18 +170,8 @@ describe("LabsPage", () => {
       hostDesktop({ enabled: true, managed: false, port: 5908, passwordFile: "/tmp/vnc-password" }),
       hostEnabled(false),
     ],
-    [
-      "Advisor",
-      "advisor",
-      false,
-      advisor({ enabled: true, config: { everyToolCalls: 3 } }),
-      advisor({ enabled: null }),
-    ],
-    // Labs offers Auto/Off; force-on stays a config-only power-user state.
-    ["Code Mode", "codeMode", true, codeMode({ enabled: false }), codeMode({ enabled: "auto" })],
-    ["Code Mode", "codeMode", true, codeMode(false), codeMode(null)],
     ["Speech bubbles", "chatBubbles", true, {}, experimental({ chatBubbles: true })],
-    ["Templates", "templates", true, {}, experimental({ templates: true })],
+    ["Audio recordings", "audioRecordings", true, {}, experimental({ audioRecordings: true })],
     [
       "Desktop on the computer running OpenClaw",
       "hostDesktop",
@@ -248,15 +187,6 @@ describe("LabsPage", () => {
       false,
       openclawId({ enabled: true, relayUrl: "https://relay.example.test/" }),
       openclawId({ enabled: false }),
-    ],
-    ["Advisor", "advisor", true, {}, advisor({ enabled: true })],
-    ["Code Mode", "codeMode", false, {}, codeMode({ enabled: false })],
-    [
-      "Code Mode",
-      "codeMode",
-      true,
-      codeMode({ enabled: false, timeoutMs: 5000 }),
-      codeMode({ enabled: "auto" }),
     ],
   ])(
     "patches %s (%s) to %s through the canonical config flow: %j",
@@ -280,7 +210,7 @@ describe("LabsPage", () => {
   });
 
   it("does not publish a retired save failure after a same-client reconnect", async () => {
-    const { gateway, page, runtimeConfig, pendingPatch, toggle } = await startSave();
+    const { connected, publish, page, runtimeConfig, pendingPatch, toggle } = await startSave();
     await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledOnce());
 
     await waitForSolid(() => {
@@ -296,8 +226,8 @@ describe("LabsPage", () => {
     await waitForSolid(() => expect(toggle.disabled).toBe(false));
     toggle.click();
     expect(runtimeConfig.patch).toHaveBeenCalledOnce();
-    gateway.setPhase("reconnecting");
-    gateway.setPhase("connected");
+    publish({ ...connected, phase: "reconnecting" });
+    publish({ ...connected });
     await waitForSolid(() => {
       expect(toggle.checked).toBe(false);
       expect(toggle.hasAttribute("aria-disabled")).toBe(false);
@@ -320,81 +250,26 @@ describe("LabsPage", () => {
     pendingPatch.reject(new Error("Retired save failed"));
     await waitForSolid(() => expect(page.querySelector('[role="alert"]')).toBeNull());
   });
-
-  it("opens Advisor settings from Configure without toggling the lab", async () => {
-    const { page, context, runtimeConfig } = await mountPage({}, "/ui");
-    const link = labRow(page, "Advisor").querySelector<HTMLAnchorElement>(
-      '.settings-row__control a[aria-label="Configure Advisor"]',
-    );
-    expect(link?.textContent?.trim()).toBe("Configure");
-    expect(link?.getAttribute("href")).toBe("/ui/settings/plugins/advisor?view=settings");
-
-    link!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-
-    expect(context.navigate).toHaveBeenCalledExactlyOnceWith("plugin-settings", {
-      pathname: "/ui/settings/plugins/advisor",
-      search: "?view=settings",
-      hash: "",
-    });
-    // The row toggles on plain clicks; its own links must not flip the switch.
-    expect(labToggle(page, "Advisor").checked).toBe(false);
-    expect(runtimeConfig.patch).not.toHaveBeenCalled();
-  });
-
-  it("does not narrate the default in the row", async () => {
-    const overridden = await mountPage({
-      tools: { codeMode: { enabled: "auto" }, swarm: { enabled: false } },
-    });
-    expect(labRow(overridden.page, "Code Mode").textContent).not.toContain("Default:");
-  });
-});
-
-describe("LabsPage code mode enablement", () => {
-  // An absent global node inherits auto; authored objects remain opt-in.
-  it.each([
-    ["unset", true, {}],
-    ["empty object", false, { tools: { codeMode: {} } }],
-    ["object with options", false, { tools: { codeMode: { timeoutMs: 5000 } } }],
-    ["explicit true", true, { tools: { codeMode: { enabled: true } } }],
-    ["explicit disabled", false, { tools: { codeMode: { enabled: false } } }],
-    ["boolean shorthand false", false, { tools: { codeMode: false } }],
-    ["auto shorthand", true, { tools: { codeMode: "auto" } }],
-  ])("reads %s as %s", async (_label, expected, config) => {
-    const { page, unmount } = await mountPage(config);
-    expect(labToggle(page).checked).toBe(expected);
-    unmount();
-  });
-});
-
-describe("LabsPage tool search enablement", () => {
-  it.each([
-    ["mode-only override", { tools: { toolSearch: { mode: "directory" } } }],
-    ["option-bearing override", { tools: { toolSearch: { enabled: true, maxSearchLimit: 3 } } }],
-  ])("disables %s without replacing authored modes or options", async (_label, config) => {
-    const { page, runtimeConfig } = await mountPage(config);
-    const toggle = labToggle(page, "Tool search for all models");
-
-    expect(toggle.checked).toBe(true);
-    changeToggle(toggle, false);
-    await expectPatch(runtimeConfig, { tools: { toolSearch: { enabled: false } } }, "toolSearch");
-  });
 });
 
 describe("LabsPage Decision assistance", () => {
   it("keeps pending intent scoped through failure", async () => {
-    const { page, runtimeConfig, pendingPatch, toggle } = await startSave(
-      "Decision assistance",
-      {},
-    );
+    const { page, runtimeConfig, pendingPatch, toggle } = await startSave("Decision assistance");
     await waitForSolid(() => {
       expect(toggle.checked).toBe(true);
       expect(toggle.hasAttribute("aria-disabled")).toBe(true);
     });
     expect(labRow(page, "Decision assistance").textContent).not.toContain("Preference saved.");
+    runtimeConfig.state.configAutoSaveStatus = "rejected";
+    runtimeConfig.state.lastError = "The setting was rejected";
+    runtimeConfig.notify();
     pendingPatch.resolve(false);
     await pendingPatch.promise;
     await waitForSolid(() => {
-      expect(toggle.checked).toBe(false);
+      expect(labToggle(page, "Decision assistance").checked).toBe(false);
+      expect(labRow(page, "Decision assistance").textContent).not.toContain(
+        "Couldn’t load this setting",
+      );
       expect(page.querySelector('[role="alert"]')).not.toBeNull();
     });
     expect(runtimeConfig.patch).toHaveBeenCalledOnce();

@@ -6,10 +6,9 @@ const sharedSessions = registerSessionOrganizationSharedEnglish.catalog.sessions
 
 const catalog = {
   sessionsView: {
-    personalGroupAdd: sharedSessions.personalGroupAdd,
-    personalGroupNew: sharedSessions.personalGroupNew,
     advanced: "Advanced",
     searchGroups: "Search groups",
+    noGroupsMatch: "No groups match your search.",
     unassigned: "Unassigned",
     mobileConversation: "Conversation",
     mobileCopyPreviewLink: "Copy preview link",
@@ -85,7 +84,7 @@ const catalog = {
     markRead: "Mark as read",
     markUnreadCount: "Mark {count} as unread",
     markReadCount: "Mark {count} as read",
-    forkSession: "Fork session",
+    forkSession: sharedSessions.forkSession,
     newNestedSession: "New child session",
     creatingNestedSession: "Creating child session…",
     forkFromLastCompleted: "Fork from last completed message",
@@ -98,6 +97,7 @@ const catalog = {
     stopWorker: sharedSessions.stopWorker,
     stopWorkerConfirm: sharedSessions.stopWorkerConfirm,
     stopWorkerDescription: sharedSessions.stopWorkerDescription,
+    stopDiscardsUnsaved: "Unsaved files are discarded if saving fails.",
     stopWorkerConfirmAction: sharedSessions.stopWorkerConfirmAction,
     stopCloudWorker: sharedSessions.stopCloudWorker,
     stopCloudWorkerDescription: sharedSessions.stopCloudWorkerDescription,
@@ -119,6 +119,7 @@ const catalog = {
     groupByPerson: "Person",
     showSessionPreview: "Show message preview",
     hideEmptyGroups: "Hide empty groups",
+    nestCustomGroups: "Nest custom groups",
     emptyGroupsWhenFiltering: "When filtering",
     emptyGroupsAlways: "Always",
     emptyGroupsNever: "Never",
@@ -132,6 +133,7 @@ const catalog = {
     groupMenu: en.sessionsView.groupMenu,
     groupDefaultsMenu: "New session defaults",
     renameGroupMenu: "Rename group",
+    archiveGroupMenu: "Archive all",
     deleteGroupMenu: "Delete group",
   },
 } satisfies TranslationMap;

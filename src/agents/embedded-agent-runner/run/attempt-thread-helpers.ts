@@ -6,7 +6,6 @@ import {
   type ToolResultPromptProjectionState,
 } from "../session-prompt-state.js";
 
-/** Combines already-normalized hook sections without rewriting an unchanged prompt. */
 export function composeSystemPromptWithHookContext(params: {
   baseSystemPrompt?: string;
   prependSystemContext?: string;
@@ -21,11 +20,6 @@ export function composeSystemPromptWithHookContext(params: {
   );
 }
 
-/**
- * Returns the workspace path that must be mounted for sandboxed spawn attempts.
- * Read-only sandbox modes need the resolved workspace explicitly; full rw
- * access uses the normal workspace wiring.
- */
 export function resolveAttemptSpawnWorkspaceDir(params: {
   sandbox?: {
     enabled?: boolean;
@@ -38,10 +32,6 @@ export function resolveAttemptSpawnWorkspaceDir(params: {
     : undefined;
 }
 
-/**
- * Appends the cache-TTL transcript marker when context-pruning policy and model
- * eligibility both allow it.
- */
 export async function appendAttemptCacheTtlIfNeeded(params: {
   sessionManager: {
     appendCustomEntryAsync: (customType: string, data: unknown) => Promise<unknown>;
@@ -56,7 +46,6 @@ export async function appendAttemptCacheTtlIfNeeded(params: {
   isCacheTtlEligibleProvider: typeof isCacheTtlEligibleProvider;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
 }): Promise<void> {
-  // Compaction and timeout attempts already rewrite the transcript boundary.
   if (
     params.timedOutDuringCompaction ||
     params.compactionOccurredThisAttempt ||

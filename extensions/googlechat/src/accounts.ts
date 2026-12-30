@@ -76,8 +76,6 @@ function mergeGoogleChatAccountConfig(
     serviceAccountFile: _ignoredServiceAccountFile,
     ...defaultAccountShared
   } = defaultAccountConfig;
-  // In multi-account setups, allow accounts.default to provide shared defaults
-  // (for example webhook/audience fields) while preserving top-level and account overrides.
   const botLoopProtection = mergePairLoopGuardConfig(
     defaultAccountShared.botLoopProtection,
     base.botLoopProtection,
@@ -114,6 +112,11 @@ function parseServiceAccount(value: unknown): Record<string, unknown> | null {
 
   return safeParseWithSchema(JsonRecordSchema, value);
 }
+
+export const validateServiceAccountJson = (value: unknown) =>
+  coerceSecretRef(value) || parseServiceAccount(value)
+    ? null
+    : "The Google Chat service account isn't valid JSON. Paste the full contents of the key file.";
 
 function resolveCredentialsFile(file: string, source: "file" | "env", configPath: string) {
   const result = tryReadSecretFileSync(

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.adapters.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
@@ -44,13 +45,14 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
   let source: string;
   let spoolRoot: string;
   const to = "!room:example";
-  const bytes = Buffer.from("durable media directive proof payload\n", "utf8");
+  const bytes = createSolidPngBuffer(4096, 16, { r: 40, g: 90, b: 180 });
   const send = (payloads: ReplyPayload[], skipQueue = false) =>
     deliverOutboundPayloads({
       cfg: {},
       channel: "matrix",
       to,
       payloads,
+      forceDocument: true,
       ...(skipQueue ? { skipQueue: true } : { queuePolicy: "required" }),
       mediaAccess: { localRoots: [sourceDir] },
     });
@@ -68,7 +70,7 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
     process.env.OPENCLAW_STATE_DIR = tmpDir;
     spoolRoot = path.join(tmpDir, "delivery-queue-media");
     sourceDir = await fs.realpath(await fs.mkdtemp(path.join(tmpDir, "src-")));
-    source = path.join(sourceDir, "generated.txt");
+    source = path.join(sourceDir, "generated.png");
     await fs.writeFile(source, bytes);
   });
 
@@ -77,7 +79,7 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
-  it("replays MEDIA-directive local media from a queue-owned copy after the source is deleted", async () => {
+  it("replays the original MEDIA image as a document after the source is deleted", async () => {
     const payloads: ReplyPayload[] = [{ text: `caption\nMEDIA:${source}` }];
     const inputSnapshot = structuredClone(payloads);
 
@@ -102,17 +104,17 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
     expect(spoolPaths).toHaveLength(1);
     expect(path.dirname(spoolPaths[0] ?? "")).toBe(spoolRoot);
     expect(queuedPayloads[0]?.text).toBe("caption");
-    expect(await fs.readFile(spoolPaths[0] ?? "")).toEqual(bytes);
 
     await fs.rm(source, { force: true });
     await expect(fs.readFile(source)).rejects.toThrow();
 
-    const recovered: { mediaUrl: string; bytes: string }[] = [];
+    const recovered: { mediaUrl: string; bytes: Buffer; forceDocument?: boolean }[] = [];
     installMediaAdapter(async (ctx) => {
       const mediaUrl = ctx.mediaUrl ?? "";
       recovered.push({
         mediaUrl,
-        bytes: (await fs.readFile(mediaUrl)).toString("hex"),
+        bytes: await fs.readFile(mediaUrl),
+        forceDocument: ctx.forceDocument,
       });
       return { channel: "matrix", messageId: "recovered" };
     });
@@ -126,7 +128,7 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
       selectEntry: (e) => ({ match: e.channel === "matrix", bypassBackoff: true }),
     });
 
-    expect(recovered).toEqual([{ mediaUrl: spoolPaths[0], bytes: bytes.toString("hex") }]);
+    expect(recovered).toEqual([{ mediaUrl: spoolPaths[0], bytes, forceDocument: true }]);
     expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
   });
 

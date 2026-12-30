@@ -74,7 +74,6 @@ export class PreparedModelRuntimeOwnerRetention {
   constructor(private readonly maxSize: number) {}
 
   clear(owners: Map<string, PreparedModelRuntimeOwner>): void {
-    // Released run owners retire here; active leases retire on release.
     for (const [key, owner] of this.#retained) {
       retirePreparedModelRuntimeOwnerIfUnused(owners, key, owner);
     }

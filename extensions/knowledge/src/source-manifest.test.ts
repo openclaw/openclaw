@@ -91,18 +91,50 @@ it("source manifests are deterministic, content-private, and produce overlap-awa
   const repeated = await snapshot(dir, "current-repeat", rows.toReversed(), window);
   expect(await readFile(repeated.output)).toStrictEqual(await readFile(current.output));
   const newest = await plan(dir, current.output, current.output, old.output);
-  expect(newest.items.changed).toEqual([]);
-  expect(newest.items.unchanged).toEqual(["a", "b", "d"]);
-  const partial = await snapshot(dir, "partial", [], window, "partial");
-  const missing = await plan(dir, partial.output, current.output);
-  expect(missing.items.deleted).toEqual([]);
-  expect(missing.items.unresolved_missing).toEqual(["a", "b", "d"]);
+  expect(newest.items).toMatchObject({ changed: [], unchanged: ["a", "b", "d"] });
+  for (const completeness of ["partial", "unknown"]) {
+    const partial = await snapshot(dir, completeness, [], window, completeness);
+    const missing = await plan(dir, partial.output, old.output);
+    expect(missing.items).toMatchObject({ deleted: [], unresolved_missing: ["a", "b", "c", "z"] });
+  }
   await expect(snapshot(dir, "duplicate", [rows[0], rows[0]], window)).rejects.toThrow(
     /Duplicate item id/,
   );
   const scratch = tempDirs.make("knowledge-source-scratch-");
   const env = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch };
   const options = { timeout: 10_000, env };
+  const malformed = Buffer.concat([
+    Buffer.from('{"id":"'),
+    Buffer.from([0xff]),
+    Buffer.from('"}\n'),
+  ]);
+  expect(() =>
+    run(
+      manifestScript,
+      [
+        "snapshot",
+        ...flags({
+          provider: "discord",
+          "source-key": "discord:guild:channel",
+          input: "-",
+          output: "-",
+          "coverage-start": at("000"),
+          "coverage-end": at("010"),
+        }),
+      ],
+      { ...options, input: malformed },
+    ),
+  ).toThrow(/encoded data was not valid/);
+  expect(await readdir(scratch)).toEqual([]);
+  const invalidManifest = path.join(dir, "invalid.manifest.jsonl");
+  await writeFile(
+    invalidManifest,
+    Buffer.concat([Buffer.from(content.split("\n")[0] + "\n"), malformed]),
+  );
+  expect(() => run(manifestScript, ["plan", "--current", invalidManifest], options)).toThrow(
+    /encoded data was not valid/,
+  );
+  expect(await readdir(scratch)).toEqual([]);
   expect(() =>
     run(manifestScript, ["plan", "--current", path.join(scratch, "missing.gz")], options),
   ).toThrow(/ENOENT/);
@@ -117,8 +149,6 @@ it("source manifests are deterministic, content-private, and produce overlap-awa
 const DISCRAWL_SCHEMA =
   "CREATE TABLE channels(id TEXT,guild_id TEXT,name TEXT,thread_parent_id TEXT); CREATE TABLE members(guild_id TEXT,user_id TEXT,username TEXT,global_name TEXT,display_name TEXT,nick TEXT,bot INTEGER); CREATE TABLE messages(id TEXT,guild_id TEXT,channel_id TEXT,author_id TEXT,message_type TEXT,created_at TEXT,edited_at TEXT,deleted_at TEXT,content TEXT,normalized_content TEXT,reply_to_message_id TEXT,pinned INTEGER,has_attachments INTEGER); CREATE TABLE message_attachments(message_id TEXT,attachment_id TEXT,content_sha256 TEXT,fetch_status TEXT);";
 
-// Seed a guild-10 Discrawl archive and put a fake `discrawl` CLI reporting it on
-// PATH; returns an exporter that runs the adapter and parses its JSONL output.
 async function archive(seed: (db: DatabaseSync) => void) {
   const dir = tempDirs.make("knowledge-source-ingest-");
   const database = path.join(dir, "discrawl.sqlite");
@@ -134,13 +164,14 @@ async function archive(seed: (db: DatabaseSync) => void) {
   const output = path.join(dir, "messages.jsonl");
   const config = path.join(dir, "config.yaml");
   const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH };
-  return async (channel: string, since: string, before: string, ...extra: string[]) => {
+  const exportRows = async (channel: string, since: string, before: string, ...extra: string[]) => {
     const args = [...flags({ config, channel, since, before, output }), ...extra];
     const stdout = run(discrawlScript, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     expect(stdout).toBe("");
     const lines = (await readFile(output, "utf8")).trim().split("\n");
     return lines.map((line) => JSON.parse(line));
   };
+  return Object.assign(exportRows, { output });
 }
 
 it("Discrawl adapter resolves a stable channel, bounds instants, emits attachment state and includes threads only when asked", async () => {
@@ -152,8 +183,6 @@ it("Discrawl adapter resolves a stable channel, bounds instants, emits attachmen
     const member = db.prepare("INSERT INTO members VALUES(?,?,?,?,?,?,?)");
     member.run("10", "40", "handle", "Global Name", "Display Name", "Nick", 0);
     const message = db.prepare("INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
-    // Offset bounds must select the actual instants, including the exact lower
-    // boundary and excluding the upper boundary at archive nanosecond precision.
     for (const [id, channelId, at] of [
       ["30", "20", "2026-09-27T10:00:00Z"],
       ["thread", "21", "2026-09-27T11:00:00Z"],
@@ -179,9 +208,7 @@ it("Discrawl adapter resolves a stable channel, bounds instants, emits attachmen
   expect((await exportRows(...day)).map((msg) => msg.id)).toStrictEqual(["start", "30", "last"]);
   const since = "2026-09-27T00:00:00.000000000-07:00";
   const before = "2026-09-27T07:00:00.000000001Z";
-  expect((await exportRows("20", since, before)).map((message) => message.id)).toStrictEqual([
-    "start",
-  ]);
+  expect((await exportRows("20", since, before)).map((msg) => msg.id)).toStrictEqual(["start"]);
   for (const [start, end] of [
     [before, since],
     [since, "2026-09-27T07:00:00Z"],
@@ -189,14 +216,12 @@ it("Discrawl adapter resolves a stable channel, bounds instants, emits attachmen
     await expect(exportRows("20", start!, end!)).rejects.toThrow(/--since must precede --before/);
   }
   const threaded = await exportRows(...day, "--threads", "include");
-  expect(
-    threaded.map((message) => [message.id, message.payload.thread_name ?? null]),
-  ).toStrictEqual([
-    ["start", null],
-    ["30", null],
-    ["thread", "release plan"],
-    ["last", null],
-  ]);
+  const names = threaded.flatMap((msg) => [msg.id, msg.payload.thread_name ?? null]);
+  expect(names).toStrictEqual(["start", null, "30", null, "thread", "release plan", "last", null]);
+  await expect(exportRows("#missing", day[1], day[2])).rejects.toMatchObject({
+    stderr: "Channel name resolved to 0 rows; supply --channel with the stable channel ID\n",
+  });
+  expect(await readFile(exportRows.output, "utf8")).toBe(jsonl(threaded));
 });
 
 it("Discrawl adapter exposes usable help without requiring paired arguments", () => {

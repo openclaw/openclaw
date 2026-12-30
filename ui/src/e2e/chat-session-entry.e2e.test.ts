@@ -30,7 +30,6 @@ declare global {
 }
 
 const suite = createControlUiE2eSuite({ name: "chat session entry" });
-// Sample each entry, layout, and motion path without replaying their Cartesian product.
 const scenarios = [
   ["boot", 160, 1440, "no-preference", "dark"],
   ["boot", 4, 390, "reduce", "light"],
@@ -74,7 +73,6 @@ function recordEntryFrames({ target, enabled, lastEntryId }: RecorderOptions) {
     ];
     const samples: EntrySample[] = [];
     for (const element of elements) {
-      // Layout boxes alone do not prove that pixels were painted.
       if (!element?.checkVisibility(visibility)) {
         continue;
       }
@@ -105,7 +103,6 @@ function recordEntryFrames({ target, enabled, lastEntryId }: RecorderOptions) {
     if (samples.length) {
       recorder.frames.push({ time, samples });
     }
-    // Include the first paint and outlast the 300 ms entry animation.
     if (
       lastEntryPaintedAt !== undefined &&
       time - lastEntryPaintedAt >= 750 &&
@@ -141,10 +138,8 @@ function assertEntryFrames(frames: EntryFrame[], lastEntryId: string) {
   expect(
     observed.filter((rows) => rows[0].kind.startsWith("entry-")).length,
   ).toBeGreaterThanOrEqual(2);
-  // Transcript scrolling is independent of inherited shell/header/chat entry motion.
   for (const samples of observed.filter((rows) => !rows[0].kind.startsWith("entry-"))) {
     const positions = samples.map((sample) => sample.y);
-    // Allow only floating-point layout noise, below one device pixel.
     expect(
       Math.max(...positions) - Math.min(...positions),
       `${samples[0].kind} vertical displacement`,
@@ -257,7 +252,6 @@ suite.define(() => {
           };
           await observeEntry(entry);
           if (entry === "boot") {
-            // Reuse the settled Home document, but observe the target's first entry.
             await page.evaluate(recordEntryFrames, {
               target: entryKey,
               enabled: false,

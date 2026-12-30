@@ -18,7 +18,7 @@ function writeLog(contents: string) {
 
 describe("cross-OS release log reads", () => {
   it("fills bounded log windows across positional short reads", () => {
-    const logPath = writeLog("abcdef");
+    const logPath = writeLog("Aé漢𐍈B");
     const realReadSync = fs.readSync.bind(fs);
     let shortReadCalls = 0;
     const readSpy = vi.spyOn(fs, "readSync").mockImplementation(((
@@ -33,21 +33,14 @@ describe("cross-OS release log reads", () => {
     }) as typeof fs.readSync);
 
     try {
-      expect(readLogTextTail(logPath)).toBe("abcdef");
-      expect(readLogTextSince(logPath, 2)).toBe("cdef");
-      expect(readLogTextWindow(logPath, { maxBytes: 4 })).toBe("cdef");
-      expect(readLogTextSince(logPath, 6)).toBe("");
+      expect(readLogTextTail(logPath)).toBe("Aé漢𐍈B");
+      expect(readLogTextSince(logPath, 3)).toBe("漢𐍈B");
+      expect(readLogTextWindow(logPath, { maxBytes: 5 })).toBe("𐍈B");
+      expect(readLogTextSince(logPath, 11)).toBe("");
       expect(readLogTextSince(logPath, 100)).toBe("");
       expect(shortReadCalls).toBeGreaterThan(3);
     } finally {
       readSpy.mockRestore();
     }
-  });
-
-  it("preserves complete and multibyte log text", () => {
-    const logPath = writeLog("A¢€𐍈B");
-
-    expect(readLogTextTail(logPath)).toBe("A¢€𐍈B");
-    expect(readLogTextWindow(logPath, { maxBytes: 5 })).toBe("𐍈B");
   });
 });

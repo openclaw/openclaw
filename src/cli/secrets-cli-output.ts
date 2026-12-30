@@ -2,7 +2,6 @@ import { defaultRuntime } from "../runtime.js";
 import { formatCliJsonFailure } from "./failure-output.js";
 import { exitCliAfterOutput } from "./one-shot-exit.js";
 
-/** Keep each secrets command's payload, failure envelope, and exit code in one path. */
 export async function runSecretsCommand<T>(
   json: boolean | undefined,
   run: () => Promise<T>,

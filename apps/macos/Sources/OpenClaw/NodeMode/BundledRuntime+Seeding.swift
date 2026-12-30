@@ -19,9 +19,11 @@ extension BundledRuntime {
     static func seed(
         bundle: Bundle = .main,
         profile: AppProfile = .current,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) async throws -> Self
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        environment: [String: String] = ProcessInfo.processInfo.environment) async throws -> Self
     {
-        try await BundledRuntimeSeeder.shared.seed(bundle: bundle, profile: profile, homeDirectory: homeDirectory)
+        try await BundledRuntimeSeeder.shared.seed(
+            bundle: bundle, profile: profile, homeDirectory: homeDirectory, environment: environment)
     }
 
     /// Read-only resolution never executes Bun or selects a checkout/PATH fallback.
@@ -45,7 +47,9 @@ extension BundledRuntime {
     }
 
     @concurrent
-    fileprivate static func prepareSeed(bundle: Bundle, profile: AppProfile, homeDirectory: URL) async throws -> Self {
+    fileprivate static func prepareSeed(
+        bundle: Bundle, profile: AppProfile, homeDirectory: URL, environment: [String: String]) async throws -> Self
+    {
         let source = try self.resolve(bundle: bundle)
         guard let buildID = bundle.infoDictionary?["OpenClawRuntimeBuildID"] as? String,
               self.isBuildDirectoryName(buildID)
@@ -89,7 +93,8 @@ extension BundledRuntime {
             bundle: bundle,
             profile: profile,
             homeDirectory: homeDirectory,
-            allowsPersistentIntegration: allowsPersistentIntegration)
+            allowsPersistentIntegration: allowsPersistentIntegration,
+            environment: environment)
         return runtime
     }
 
@@ -188,19 +193,33 @@ extension BundledRuntime {
         }
     }
 
+    /// The launcher runs every release on the stable service Bun, so it follows this build.
+    @concurrent
+    func publishServiceBun() async throws {
+        let bun = try await self.prepareServiceBun()
+        defer { bun.discard() }
+        try bun.publish()(true)
+    }
+
     /// Call only after readiness confirms the replacement Gateway is healthy.
     @concurrent
     static func garbageCollectAfterHealthy(
         profile: AppProfile = .current,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) async throws
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        serviceLibrary: String? = GatewayLaunchAgentManager.launchdConfigSnapshot()?
+            .environment["OPENCLAW_SQLITE_LIBRARY"]) async throws
     {
         let directory = profile.stateDirectoryURL(homeDirectory: homeDirectory).appendingPathComponent("runtime")
         // A recovered missing current link needs one successful update cycle to reestablish retention.
         guard let current = try self.buildLink("current", in: directory),
               let previous = try self.buildLink("previous", in: directory),
-              let liveExecutables = self.liveExecutablePaths(
+              var liveExecutables = self.liveExecutablePaths(
                   serviceBun: directory.appendingPathComponent("service/bun"))
         else { return }
+        // A launcher service keeps the SQLite library it was converted with across releases.
+        if let serviceLibrary {
+            liveExecutables.append(URL(fileURLWithPath: serviceLibrary).resolvingSymlinksInPath().path)
+        }
         let retained = Set([current, previous])
         for entry in try FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
@@ -296,11 +315,16 @@ private actor BundledRuntimeSeeder {
     static let shared = BundledRuntimeSeeder()
     private var pending: [String: Task<BundledRuntime, Error>] = [:]
 
-    func seed(bundle: Bundle, profile: AppProfile, homeDirectory: URL) async throws -> BundledRuntime {
+    func seed(
+        bundle: Bundle,
+        profile: AppProfile,
+        homeDirectory: URL,
+        environment: [String: String]) async throws -> BundledRuntime
+    {
         let key = profile.stateDirectoryURL(homeDirectory: homeDirectory).path
         if let task = self.pending[key] { return try await task.value }
         let task = Task { try await BundledRuntime.prepareSeed(
-            bundle: bundle, profile: profile, homeDirectory: homeDirectory) }
+            bundle: bundle, profile: profile, homeDirectory: homeDirectory, environment: environment) }
         self.pending[key] = task
         defer { self.pending[key] = nil }
         return try await task.value

@@ -52,10 +52,10 @@ describe("doctor legacy migration source contract", () => {
     });
   });
 
-  function createSource(content = '{"version":1}\n') {
+  function createSource() {
     const stateDir = tempDirs.make("openclaw-migration-source-");
     const sourcePath = path.join(stateDir, "legacy.json");
-    fs.writeFileSync(sourcePath, content, "utf8");
+    fs.writeFileSync(sourcePath, '{"version":1}\n', "utf8");
     return { sourcePath, stateDir };
   }
 

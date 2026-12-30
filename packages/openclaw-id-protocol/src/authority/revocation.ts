@@ -1,11 +1,9 @@
-// Revocation rules of the reference membership authority. A Revocation covers only the
-// listings its signer saw (its claw, at or before its seq), so replaying captured bytes after
-// a key is approved again changes nothing and no list of past revocations is kept.
 import { fingerprint, type IrohEndpointKey, type KeyFingerprint } from "../keys.js";
 import type { SignedStatement } from "../statements/types.js";
 import {
   approvalDescendants,
   memberPeerListedSeq,
+  memberDeviceDescendants,
   ownerDeviceListedSeq,
   ownerPeerListedSeq,
   withoutMemberBrowsers,
@@ -14,22 +12,11 @@ import {
 import { withoutNodes } from "./nodes.js";
 import { applied, refuse, type AuthorityResult, type AuthorityState } from "./state.js";
 
-// A listing a revocation targets: an owner device, or one member's browser, with the seq at
-// which it was listed.
 type RevocationMatch =
   | { kind: "owner_device"; fp: KeyFingerprint; listedSeq: number }
   | { kind: "node"; key: IrohEndpointKey; listedSeq: number }
   | { kind: "member_browser"; account: string; key: IrohEndpointKey; listedSeq: number };
 
-/**
- * Applies a verified Revocation. It removes the key now when it covers the key's listing: the
- * revocation is for this claw, its seq is not ahead of the claw's, and the key was listed at
- * or before that seq. A key listed again later is a new approval the signer never saw, so
- * replaying the same bytes is refused and changes nothing. An owner device goes with every
- * device it approved (from approved_by now, whenever they were listed); a peer key leaves its
- * member, or takes its owner device (and that device's approvals) with it. An unknown target
- * changes nothing.
- */
 export async function applyRevocation(
   state: AuthorityState,
   revocation: SignedStatement<"Revocation">,
@@ -56,15 +43,31 @@ export async function applyRevocation(
   if (covered.length === 0) {
     return applied(state);
   }
-  // Each covered owner device goes with every device it approved, however recently.
   const devices = new Set(
     covered.flatMap((match) =>
       match.kind === "owner_device" ? approvalDescendants(state, match.fp) : [],
     ),
   );
   const owners = withoutOwnerDevices(state, [...devices]);
-  const browsers = covered.flatMap((match) => (match.kind === "member_browser" ? [match] : []));
-  const nodes = covered.flatMap((match) => (match.kind === "node" ? [match.key] : []));
+  const browsers = (
+    await Promise.all(
+      covered.flatMap((match) =>
+        match.kind === "member_browser"
+          ? [
+              memberDeviceDescendants(state.members[match.account]!, match.key).then((keys) =>
+                keys.map((key) => ({ account: match.account, key })),
+              ),
+            ]
+          : [],
+      ),
+    )
+  ).flat();
+  const nodes = [
+    ...new Set([
+      ...covered.flatMap((match) => (match.kind === "node" ? [match.key] : [])),
+      ...owners.nodes,
+    ]),
+  ];
   const next = withoutMemberBrowsers(owners.state, (account, key) =>
     browsers.some((browser) => browser.account === account && browser.key === key),
   );
@@ -79,7 +82,6 @@ export async function applyRevocation(
   ]);
 }
 
-// The owner device listed under this fingerprint, if any.
 function ownerDeviceMatches(state: AuthorityState, target: KeyFingerprint): RevocationMatch[] {
   const record = state.owner_devices[target];
   return record
@@ -87,8 +89,6 @@ function ownerDeviceMatches(state: AuthorityState, target: KeyFingerprint): Revo
     : [];
 }
 
-// Every owner device and member browser holding a peer key with this fingerprint. An owner
-// device is matched by when it was given that key, not by when it was first listed.
 async function peerKeyMatches(
   state: AuthorityState,
   target: KeyFingerprint,

@@ -5,7 +5,6 @@ import { AgentsApiClient } from "./agentsapi-client.js";
 import { createAgentsApiHarness } from "./agentsapi-harness.js";
 import { createHostedSession } from "./agentsapi.test-support.js";
 
-/** Real plugin and binding owners; native settlement is already idle in storage-only tests. */
 export function createNativeBindingDeletionFixture(
   runtime: PluginRuntime,
   session: { sessionId: string },
