@@ -432,8 +432,17 @@ describe("CI check failure collection", () => {
       BASE_SHA: "base",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(8);
-    expect(result.stdout).toContain("scripts/check-protocol-since.mts");
+    expect(result.stdout.match(/^CHECK .*$/gm)).toEqual([
+      "CHECK check:lint-disables",
+      "CHECK check:env-var-count --base base",
+      "CHECK check:assertion-safety --base base",
+      "CHECK check:source-comments --base base",
+      "CHECK check:database-worker-ratchet --base base",
+      "CHECK check:database-dialect-ratchet --base base",
+      "CHECK check:test-timeout-race-ratchet --base base",
+      "CHECK check:test-mock-exports --base base",
+      "CHECK node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts",
+    ]);
   });
   it("runs both main-push regressions under both runtimes after a test failure", () => {
     const result = runChecks(

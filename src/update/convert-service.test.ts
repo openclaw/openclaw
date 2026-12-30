@@ -159,11 +159,11 @@ it.each(["npm", "pnpm"] as const)(
     if (manager === "npm") {
       vi.stubEnv("OPENCLAW_HOME", home);
       const cli = path.join(root, "openclaw.mjs");
-      vi.spyOn(executables, "resolveExecutablePath").mockReturnValue(cli);
+      const shell = vi.spyOn(executables, "resolveExecutablePath").mockReturnValue(cli);
       const argv = vi.spyOn(process, "argv", "get");
       const select = (...args: string[]) => {
         argv.mockReturnValue(["node", "openclaw", "--profile", "x", ...args]);
-        return resolveProfileLauncher(root, null);
+        return resolveProfileLauncher(root + path.sep, null);
       };
       await expect(select("--version")).resolves.toBeNull();
       await fs.writeFile(path.join(selected, "dist", "entry.js"), "");
@@ -208,6 +208,28 @@ it.each(["npm", "pnpm"] as const)(
         }
       }
       await expect(select("gateway", "restart")).resolves.toBeNull();
+      shell.mockReturnValue(undefined);
+      await expect(select("--version")).resolves.toBeNull();
+      const selectedPackage = path.join(selected, "package.json");
+      const original = await fs.readFile(selectedPackage, "utf8");
+      await fs.writeFile(selectedPackage, original.replace(version, "2026.11.9"));
+      const originalInfo = await fs.readFile(installedInfo, "utf8");
+      await fs.copyFile(selectedInfo, installedInfo);
+      for (const args of [["--version"], ["gateway", "restart"], ["gateway", "start"]]) {
+        await expect(select(...args)).resolves.toBe(launcher);
+      }
+      for (const args of [
+        ["gateway"],
+        ["gateway", "run"],
+        ["gateway", "status"],
+        ["gateway", "install"],
+        ["update"],
+      ]) {
+        await expect(select(...args)).resolves.toBeNull();
+      }
+      await fs.writeFile(installedInfo, originalInfo);
+      await fs.writeFile(selectedPackage, original);
+      shell.mockReturnValue(cli);
       service.mockResolvedValueOnce(null);
       await expect(select("dashboard")).resolves.toBeNull();
       await fs.copyFile(selectedInfo, installedInfo);
@@ -215,9 +237,9 @@ it.each(["npm", "pnpm"] as const)(
       await expect(select("--version")).resolves.toBeNull();
       expect(service).not.toHaveBeenCalled();
       const shared = path.join(home, ".openclaw", "git-install", "openclaw-launcher.mjs");
-      await expect(resolveProfileLauncher(root, shared)).resolves.toBe(launcher);
+      await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBe(launcher);
       await fs.appendFile(launcher, "// local edit");
-      await expect(resolveProfileLauncher(root, shared)).resolves.toBeNull();
+      await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBeNull();
     }
   },
 );

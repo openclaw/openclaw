@@ -21,6 +21,29 @@ async function readBuildId(root: string) {
   return normalizeOptionalString(safeParseJsonRecord(info)?.buildId);
 }
 
+function resolveShellPackageRoot(): string | undefined {
+  const cli = resolveExecutablePath("openclaw");
+  const entry = cli && normalizePathForComparison(cli);
+  return entry && path.basename(entry) === "openclaw.mjs" ? path.dirname(entry) : undefined;
+}
+
+export function isOtherShellPackage(root: string): boolean {
+  const shellRoot = resolveShellPackageRoot();
+  return shellRoot !== undefined && shellRoot !== normalizePathForComparison(root);
+}
+
+async function isOlderPackage(root: string, slot: string) {
+  const [{ readPackageVersion }, { compareSemverStrings }] = await Promise.all([
+    import("../infra/package-json.js"),
+    import("../infra/npm-registry-spec.js"),
+  ]);
+  const [installed, selected] = await Promise.all([
+    readPackageVersion(root),
+    readPackageVersion(slot),
+  ]);
+  return compareSemverStrings(installed, selected) === -1;
+}
+
 export async function resolveProfileLauncher(root: string, marker: string | null) {
   const parsed = parseCliProfileArgs(process.argv);
   if (!parsed.ok) {
@@ -32,13 +55,12 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   }
   const argv = rewriteUpdateFlagArgv(parsed.argv);
   const [command, action] = resolveCliArgvInvocation(argv).commandPath;
-  if (
-    command === "update" ||
-    ((command === "gateway" || command === "daemon") &&
-      ["run", "status", "install", "start", "restart"].includes(action ?? "run"))
-  ) {
+  const gatewayAction =
+    command === "gateway" || command === "daemon" ? (action ?? "run") : undefined;
+  if (command === "update" || ["run", "status", "install"].includes(gatewayAction ?? "")) {
     return null;
   }
+  const startsService = gatewayAction === "start" || gatewayAction === "restart";
   const env = { ...process.env };
   applyCliProfileEnv({ env, profile });
   const prefix = resolveGitReleasePrefix(env);
@@ -49,11 +71,11 @@ export async function resolveProfileLauncher(root: string, marker: string | null
     return null;
   }
   await access(entry, constants.R_OK);
-  const cli = resolveExecutablePath("openclaw");
-  if (!cli || normalizePathForComparison(cli) !== path.join(root, "openclaw.mjs")) {
-    return null;
-  }
-  if (!marker) {
+  if (startsService || resolveShellPackageRoot() !== normalizePathForComparison(root)) {
+    if (!(await isOlderPackage(root, slot))) {
+      return null;
+    }
+  } else if (!marker) {
     const [installed, selected] = await Promise.all([readBuildId(root), readBuildId(slot)]);
     if (installed && installed === selected) {
       return null;

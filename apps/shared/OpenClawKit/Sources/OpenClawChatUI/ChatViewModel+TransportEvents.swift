@@ -577,6 +577,9 @@ extension OpenClawChatViewModel {
         change: OpenClawChatSessionsChangedEvent) -> OpenClawChatSessionEntry
     {
         var merged = existing
+        if change.sessionFields?.contains("backgroundProcessCount") == true {
+            merged.backgroundProcessCount = snapshot.backgroundProcessCount
+        }
         if change.sessionFields?.contains("yieldWaitReasons") == true {
             merged.yieldWaitReasons = snapshot.yieldWaitReasons
         }
@@ -1683,7 +1686,7 @@ extension OpenClawChatViewModel {
                             self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                             await self.confirmOutboxCommandsNow(
                                 in: incoming,
-                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                                cancelledInputs: payload.cancelledInputs.filter { inputRunIDs.contains($0.key) },
                                 consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                             return (payload, incoming)
                         })
@@ -1698,7 +1701,7 @@ extension OpenClawChatViewModel {
                     self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                     await confirmOutboxCommandsNow(
                         in: incoming,
-                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                        cancelledInputs: payload.cancelledInputs.filter { inputRunIDs.contains($0.key) },
                         consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                 }
             } catch is CancellationError {

@@ -90,6 +90,7 @@ import {
   selectRuns,
   waitAtBoundary,
 } from "./agents-wait-tool.test-support.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 function persistCollectorReadFixture(
   state: Pick<RegistryState, "publishSubagentRunsAfterAtomicStore">,
@@ -510,6 +511,43 @@ describe("agents_wait", () => {
       expect(wait.state.result).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
       expect(wait.state.result).toEqual({ completed: [], pending: ["clock-step"] });
+    },
+  );
+
+  it.each([
+    { args: { timeoutSeconds: 300 }, expectedMs: 150_000 },
+    { args: { awaitResults: true }, expectedMs: 150_000 },
+    { args: { awaitResults: true, timeoutSeconds: 300 }, expectedMs: 150_000 },
+    { args: { timeoutSeconds: 1 }, expectedMs: 1_000 },
+  ])(
+    "returns pending after $expectedMs ms with a transport deadline and $args",
+    async ({ args, expectedMs }) => {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      addRun("slow-child");
+      const tool = createMainSessionWaitTool();
+      const controller = new AbortController();
+      const settled = vi.fn();
+      const waiting = observe(
+        withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: MAIN,
+            collectorWaitDeadlineMs: performance.now() + 150_000,
+          },
+          () => tool.execute("wait", { ids: ["slow-child"], ...args }, controller.signal),
+        ).then(settled),
+      );
+      onTestFinished(async () => {
+        controller.abort();
+        await waiting;
+        vi.useRealTimers();
+      });
+      await vi.advanceTimersByTimeAsync(expectedMs - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith(
+        expect.objectContaining({ details: { completed: [], pending: ["slow-child"] } }),
+      );
     },
   );
 

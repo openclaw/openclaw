@@ -139,7 +139,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     requestedAccessProgram === undefined
       ? undefined
       : resolveOperatorCompatibleCyberAccessProgram(
-          runAdmission.readRunOperatorAuthority(params),
+          runAdmission.readRunAccessProgramPolicy(params),
           cyberAccessPrograms,
           requestedAccessProgram,
         );
@@ -185,7 +185,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
     cyberAccessPrograms,
     permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
-      runAdmission.readRunOperatorAuthority(params),
+      runAdmission.readRunAccessProgramPolicy(params),
     ),
   });
   if (!params.admittedRunContext) {
@@ -745,6 +745,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     codeModeOverride: params.codeModeOverride,
     disableToolSearch: params.disableToolSearch,
     compactionForbidden: params.disableCompactionRecovery,
+    reuseChatPrompt: params.reuseChatPrompt,
     sessionReadScopeKey: params.sessionReadScopeKey,
     blindPrompt: params.blindPrompt,
     forceMessageTool: params.forceMessageTool,

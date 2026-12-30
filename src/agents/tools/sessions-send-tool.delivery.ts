@@ -4,7 +4,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
-import { MessageInjectionWithdrawnError } from "../../auto-reply/reply/message-injection-authority.js";
+import {
+  MessageInjectionAcceptedUnconfirmedError,
+  MessageInjectionWithdrawnError,
+} from "../../auto-reply/reply/message-injection-authority.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import {
   prepareSteeringDelivery,
@@ -530,11 +533,13 @@ export async function trySessionsSendActiveRunDelivery(
             onQueueSettled: (error, closeReason) => {
               releaseAccess?.();
               const restarted = readAgentRunAbortCause(closeReason) === "restart";
+              const unconfirmed =
+                restarted && error instanceof MessageInjectionAcceptedUnconfirmedError;
               if (
                 !context ||
                 childReport ||
                 !accepted ||
-                !(error instanceof MessageInjectionWithdrawnError) ||
+                (!unconfirmed && !(error instanceof MessageInjectionWithdrawnError)) ||
                 (!access && !restarted)
               ) {
                 return;
@@ -557,6 +562,7 @@ export async function trySessionsSendActiveRunDelivery(
                           }
                         : inputProvenance,
                       turnStopped: !restarted,
+                      unconfirmed,
                       sourceAgentId: caller?.agentId,
                       inputId: buildRunUserTurnIdempotencyKey(params.runId),
                       runId: params.runId,
@@ -565,9 +571,7 @@ export async function trySessionsSendActiveRunDelivery(
                   ),
                 )
                 .catch((cause: unknown) =>
-                  context.logGateway.warn(
-                    `Could not record a withdrawn steering notice: ${String(cause)}`,
-                  ),
+                  context.logGateway.warn(`Could not record a steering notice: ${String(cause)}`),
                 )
                 .finally(release);
             },
