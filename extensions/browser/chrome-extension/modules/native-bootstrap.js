@@ -56,8 +56,11 @@ function isHostMissing(error) {
 }
 
 async function sendNativeBootstrap(chromeApi, request) {
-  const settings = await chromeApi.storage?.local?.get(["nativeBootstrapTimeoutMs"]);
-  const configuredMs = settings?.nativeBootstrapTimeoutMs;
+  let configuredMs;
+  try {
+    const settings = await chromeApi.storage?.local?.get?.(["nativeBootstrapTimeoutMs"]);
+    configuredMs = settings?.nativeBootstrapTimeoutMs;
+  } catch {}
   const timeoutMs =
     Number.isSafeInteger(configuredMs) && configuredMs > 0 && configuredMs <= 2_147_000_000
       ? configuredMs

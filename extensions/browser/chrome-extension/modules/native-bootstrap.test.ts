@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { relayTestKey } from "../relay-key.test-support.js";
 import { chromeEvent, storageArea } from "./browser.test-support.js";
 import {
   createNativeBootstrapController,
@@ -163,12 +164,54 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("pairs with a healthy native host when only the timeout preference read rejects", async () => {
+  const local = storageArea({}, (operation, keys) => {
+    if (operation === "get" && keys.includes("nativeBootstrapTimeoutMs")) {
+      throw new Error("storage unavailable");
+    }
+  });
+  const port = nativePort(({ nonce }) => ({
+    v: 1,
+    ok: true,
+    nonce,
+    pairingString: `ws://127.0.0.1:18797/extension#${relayTestKey(1)}`,
+  }));
+  vi.stubGlobal("chrome", { runtime: { connectNative: () => port }, storage: { local } });
+  const applyPairing = vi.fn(async () => ({ ok: true }));
+  const controller = createNativeBootstrapController({
+    getPairing: async () => null,
+    applyPairing,
+  });
+
+  await expect(controller.attempt()).resolves.toEqual({ status: "paired" });
+  expect(applyPairing).toHaveBeenCalledOnce();
+  expect(local.values).toEqual({ nativeBootstrapState: "ready" });
+  expect(port.disconnect).toHaveBeenCalledOnce();
+});
+
+it("requires the bootstrap state read before contacting a native host", async () => {
+  const local = storageArea();
+  local.get.mockRejectedValueOnce(new Error("state unavailable"));
+  const connectNative = vi.fn();
+  vi.stubGlobal("chrome", { runtime: { connectNative }, storage: { local } });
+  const controller = createNativeBootstrapController({
+    getPairing: async () => null,
+    applyPairing: vi.fn(),
+  });
+  await expect(controller.attempt()).rejects.toThrow("state unavailable");
+  expect(connectNative).not.toHaveBeenCalled();
+  expect(local.set).not.toHaveBeenCalled();
+});
+
 it.each([
   ["current", undefined, 30_000],
   ["re-enabled", undefined, 30_000],
   ["current", 50, 50],
   ["current", 65_000, 65_000],
   ["current", 0, 30_000],
+  ["current", 1.5, 30_000],
+  ["current", "50", 30_000],
+  ["current", 2_147_000_001, 30_000],
 ] as const)(
   "settles a stuck native call after %s ownership with %s configured at %i ms",
   async (ownership, configured, expected) => {
@@ -240,6 +283,25 @@ describe("requestRelayEnsure", () => {
       return { v: 1, ok: true, nonce: request.nonce, relay: "spawned" };
     });
     await expect(requestRelayEnsure(20123)).resolves.toBeUndefined();
+  });
+
+  it("wakes the relay when the timeout preference read throws synchronously", async () => {
+    const port = nativePort(({ nonce }) => ({ v: 1, ok: true, nonce, relay: "spawned" }));
+    vi.stubGlobal("chrome", {
+      storage: {
+        local: {
+          get() {
+            throw new Error("storage unavailable");
+          },
+        },
+      },
+      runtime: { connectNative: () => port },
+    });
+    await expect(requestRelayEnsure(20123)).resolves.toBeUndefined();
+    expect(port.postMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ op: "ensure_relay", relayPort: 20123 }),
+    );
+    expect(port.disconnect).toHaveBeenCalledOnce();
   });
 
   it("reports native disconnection to the reconnect owner's failure handler", async () => {
