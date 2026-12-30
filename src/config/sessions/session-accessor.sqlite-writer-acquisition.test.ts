@@ -2,18 +2,27 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { expect, it as baseIt, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { applySessionEntryCanonicalReplacements } from "./session-accessor.sqlite-replacement-projection.js";
+import {
+  applySessionEntryCanonicalReplacements,
+  settleSessionEntryExactReplacements,
+} from "./session-accessor.sqlite-replacement-projection.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
+import * as sqliteScope from "./session-accessor.sqlite-scope.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 
 const it = baseIt.extend<{ state: OpenClawTestState }>({
@@ -21,6 +30,56 @@ const it = baseIt.extend<{ state: OpenClawTestState }>({
     async ({ task: _task }, use) => withOpenClawTestState({ scenario: "minimal" }, use),
     { auto: true },
   ],
+});
+
+it("cancels exact settlement before reading rows from a queued writer", async ({
+  state,
+  signal,
+}) => {
+  const storePath = state.statePath("cancelled.sqlite");
+  const database = openOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
+  const entered = createDeferred();
+  const release = createDeferred();
+  const hold = runOpenClawAgentWriteAdmission(database, async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  const controller = new AbortController();
+  const update = vi.fn(() => []);
+  const reason = new Error("archive cancelled");
+  const queued = createDeferred();
+  const reserve = sqliteScope.runExclusiveSqliteSessionWrite;
+  using _ = vi
+    .spyOn(sqliteScope, "runExclusiveSqliteSessionWrite")
+    .mockImplementation((...args) => {
+      const writing = reserve(...args);
+      if (args[2] === "session.entry-replacements") {
+        queued.resolve();
+      }
+      return writing;
+    });
+  const pending = settleSessionEntryExactReplacements({
+    agentId: "main",
+    storePath,
+    env: state.env,
+    signal: controller.signal,
+    sessionKeys: ["agent:main:subagent:cancelled"],
+    assertCommitAllowed: () => controller.signal.throwIfAborted(),
+    update,
+  });
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(queued.promise, pending, "Did not queue settlement"),
+      signal,
+    );
+    controller.abort(reason);
+    await expect(withinTest(pending, signal)).rejects.toBe(reason);
+    expect(update).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await Promise.allSettled([hold, pending]);
+  }
 });
 
 it("does not recapture synchronous filesystem identity during a public replacement", async ({

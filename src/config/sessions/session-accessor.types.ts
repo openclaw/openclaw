@@ -312,7 +312,8 @@ export type SessionTranscriptTurnMessageAppend = TranscriptMessageAppendOptions<
   };
   predicate?:
     | { kind: "latest-assistant-differs"; runId: string; text: string }
-    | { kind: "active-entry"; entryId: string; errorMessage: string };
+    | { kind: "active-entry"; entryId: string; errorMessage: string }
+    | { kind: "message-unsaved"; idempotencyKey: string };
   shouldAppend?: (context: SessionTranscriptTurnWriteContext) => Promise<boolean> | boolean;
   shouldAppendInTransaction?: (readLatestAssistantMessage: () => unknown) => boolean;
 };
@@ -507,6 +508,7 @@ export type ForkSessionFromParentTranscriptParams = {
   sessionKey: string;
   storePath: string;
   forkFrom?: "last-completed";
+  contextOnly?: boolean;
   enforceTokenLimit?: boolean;
   maxTokens?: number;
   targetSessionId?: string;
@@ -633,7 +635,12 @@ export type SessionEntryCreateWithTranscriptResult<TError = string> =
   | { ok: false; error: string; phase: "transcript" };
 
 export type SessionEntryCreateWithTranscriptPrepareResult<TError = string> =
-  | { ok: true; entry: SessionEntry; transcriptEvents?: readonly TranscriptEvent[] }
+  | {
+      ok: true;
+      entry: SessionEntry;
+      transcriptEvents?: readonly TranscriptEvent[];
+      sharedFork?: import("./session-shared-fork-plan.js").SessionSharedForkIntent;
+    }
   | { ok: false; error: TError };
 
 export type { SessionEntryCommitContext } from "./session-entry-commit-context.js";

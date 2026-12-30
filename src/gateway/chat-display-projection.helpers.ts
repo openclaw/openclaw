@@ -353,7 +353,9 @@ export function isProjectedForwardedMessage(message: Record<string, unknown>): b
   return message.role === "assistant" && hasForwardedMessageProvenance(message);
 }
 
-function isLegacySessionsSendFailureNoticeMessage(message: Record<string, unknown>): boolean {
+export function isLegacySessionsSendFailureNoticeMessage(
+  message: Record<string, unknown>,
+): boolean {
   if (message.role !== "user" && message.role !== "assistant") {
     return false;
   }

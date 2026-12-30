@@ -19,6 +19,7 @@ import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
   createExecApprovalPolicySnapshot,
+  execApprovalRenewalHint,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
   maxAsk,
@@ -39,12 +40,13 @@ import {
 } from "../infra/exec-auto-review.js";
 import {
   requestExecHostViaSocket,
+  supportsExecHostApprovalFormat,
+  type ExecHostDeadline,
   type ExecHostRequest,
   type ExecHostRunResult,
 } from "../infra/exec-host.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
-  extractEnvAssignmentKeysFromDispatchWrappers,
   hasPosixShellStartupBeforeInlineCommand,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
@@ -89,6 +91,7 @@ import {
 } from "./invoke-system-run-denied.js";
 import {
   buildEnvOverrideRejectionMessage,
+  getEnvAssignmentError,
   hardenApprovedExecutionPaths,
   revalidateApprovedExecutionPaths,
 } from "./invoke-system-run-plan.js";
@@ -143,6 +146,7 @@ export async function resolveEffectiveSystemRunExecPolicy(params: {
 type HandleSystemRunInvokeOptions = {
   params: SystemRunParams;
   skillBins: SkillBinsProvider;
+  deadline?: ExecHostDeadline;
   signal?: AbortSignal;
   runCommand: typeof runCommand;
   sendNodeEvent?: (event: string, payload: ExecEventPayload) => Promise<void>;
@@ -260,19 +264,9 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   if (forwardedDelayedApproval && !delayedApprovalPolicySnapshot) {
     return invalid("delayed approval requires a prepared policy snapshot");
   }
-  const envAssignmentKeys = extractEnvAssignmentKeysFromDispatchWrappers(command.argv);
-  const envAssignmentOverrides =
-    envAssignmentKeys.length > 0
-      ? Object.fromEntries(envAssignmentKeys.map((key) => [key, "1"]))
-      : undefined;
-  const envAssignmentDiagnostics = inspectHostExecEnvOverrides({
-    overrides: envAssignmentOverrides,
-    blockPathOverrides: true,
-  });
-  if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
-    return invalid(
-      `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${envAssignmentDiagnostics.rejectedOverrideBlockedKeys.join(", ")})`,
-    );
+  const assignmentError = getEnvAssignmentError(command.argv);
+  if (assignmentError) {
+    return invalid(assignmentError);
   }
   const envOverrideDiagnostics = inspectHostExecEnvOverrides({
     overrides: opts.params.env ?? undefined,
@@ -296,7 +290,11 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   }
   const env = withHostExecInheritedEnvOmitted(
     opts.params.executionContext ? ["OPENCLAW_CHANNEL_CONTEXT", SUBAGENT_EXEC_ENV_VAR] : [],
-    () => sanitizeHostExecEnv({ overrides: envOverrides, blockPathOverrides: true }),
+    () =>
+      sanitizeHostExecEnv({
+        overrides: envOverrides,
+        blockPathOverrides: true,
+      }),
   );
   const validatedApprovalSource: ExecHostRequest["approvalSource"] = approvalSource ?? undefined;
   const execution = { sessionKey, runId, commandText, suppressNotifyOnExit };
@@ -566,7 +564,11 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const message = autoReviewDeferredMessage ?? policy.errorMessage;
+    const message =
+      (autoReviewDeferredMessage ?? policy.errorMessage) +
+      (security === "allowlist" && !allowlistSatisfied && !durableApprovalSatisfied
+        ? execApprovalRenewalHint(approvals.allowlist)
+        : "");
     if (
       policy.eventReason === "allowlist-miss" &&
       segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
@@ -728,6 +730,21 @@ async function executeSystemRunPhase(
       : phase.approvalGrantSource === "explicit-approval" && phase.approvalDecision === null
         ? "allow-once"
         : phase.approvalDecision;
+    if (
+      macApprovalDecision === "allow-always" &&
+      !(await supportsExecHostApprovalFormat(
+        phase.approvals,
+        opts.signal,
+        opts.deadline,
+        opts.params,
+      ))
+    ) {
+      await phase.deny(
+        "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
+        "approval-required",
+      );
+      return;
+    }
     const execRequest: ExecHostRequest = {
       command: execArgv,
       rawCommand: execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),

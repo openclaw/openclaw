@@ -8,7 +8,9 @@ import type { OtelLogger } from "./service-types.js";
 
 export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    cronJob?: Readonly<{ id: string; name?: string }>;
     hostPluginId?: string;
+    workerDatabase?: Readonly<{ engine: "postgres" | "sqlite"; failed?: true }>;
     retainPostgres?: () => () => void;
     postgres?: {
       traceparent: string;
@@ -18,6 +20,8 @@ export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
       statements: ReadonlyArray<{
         operation: string;
         store: string;
+        namespace?: string;
+        collection?: string;
         startedAt: number;
         durationMs: number;
         outcome: "ok" | "error";

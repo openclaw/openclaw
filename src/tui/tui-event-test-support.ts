@@ -5,7 +5,7 @@ import type { TuiStateAccess } from "./tui-types.js";
 type HandlerContext = Parameters<typeof createEventHandlers>[0];
 type HandlerChatLog = HandlerContext["chatLog"];
 type HandlerBtwPresenter = HandlerContext["btw"];
-type MockChatLog = { [Key in keyof HandlerChatLog]: Mock<HandlerChatLog[Key]> };
+type MockChatLog = { [Key in keyof HandlerChatLog]: Mock<NonNullable<HandlerChatLog[Key]>> };
 type MockBtwPresenter = { [Key in keyof HandlerBtwPresenter]: Mock<HandlerBtwPresenter[Key]> };
 
 export function createMockChatLog(): MockChatLog {

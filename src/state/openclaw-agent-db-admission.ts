@@ -43,7 +43,10 @@ import type {
   OpenClawAgentDatabaseRegistrationObserver,
   OpenClawAgentDatabaseRepairAdmission,
 } from "./openclaw-agent-db-contract.js";
-import { assertOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
+import {
+  assertOpenClawAgentDatabaseIdentity,
+  readOpenClawAgentDatabaseIdentity,
+} from "./openclaw-agent-db-identity.js";
 import type { prepareOpenClawAgentDatabaseWorkerLease } from "./openclaw-agent-db-lease.js";
 import {
   agentDatabaseLifecycle as cache,
@@ -497,7 +500,14 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           const flushMaintenance =
             isMainThread || isPostgresSqlConnection(step.value.db)
               ? undefined
-              : registerDeferredSqliteWalWriteAdmission(step.value.db);
+              : registerDeferredSqliteWalWriteAdmission(step.value.db, () => {
+                  const writer = readOpenClawAgentDatabaseIdentity(step.value);
+                  return {
+                    canonicalPath: writer.canonicalPath,
+                    key: `file:${writer.identity}`,
+                    birthtime: writer.birthtime,
+                  };
+                });
           flushMaintenance?.(assertOperationCurrent);
           const result = await operation(step.value);
           flushMaintenance?.(assertOperationCurrent);

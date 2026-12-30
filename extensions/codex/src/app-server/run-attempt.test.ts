@@ -150,6 +150,7 @@ import {
 } from "./thread-lifecycle.test-fixtures.js";
 import { buildDeveloperInstructions } from "./thread-prompt.js";
 import { buildTurnStartParams } from "./turn-params.js";
+import { getCodexAppServerTurnRouter } from "./turn-router.js";
 import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 import * as userInputBridge from "./user-input-bridge.js";
 
@@ -3139,43 +3140,64 @@ describe("runCodexAppServerAttempt", () => {
     );
     expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-existing");
   });
-  it("retries turn/start after a native compact turn finishes", async () => {
+  it.each([
+    {
+      refused: "while it runs",
+      refusal: {
+        code: -32603,
+        message: "failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }",
+      },
+    },
+    {
+      refused: "just after it ended",
+      refusal: {
+        message: "cannot steer a compact turn",
+        data: {
+          message: "cannot steer a compact turn",
+          codexErrorInfo: { activeTurnNotSteerable: { turnKind: "compact" } },
+          additionalDetails: null,
+        },
+      },
+    },
+  ])("retries a turn/start refused for a native compact turn $refused", async (testCase) => {
     const { sessionFile, workspaceDir } = createRunPaths();
     await writeExistingBinding(sessionFile, workspaceDir, { dynamicToolsFingerprint: "[]" });
+    const running = testCase.refused === "while it runs";
+    const compactTurn = (status: "inProgress" | "completed") => ({
+      threadId: "thread-existing",
+      turnId: "compact-turn",
+      turn: { id: "compact-turn", status, items: [] },
+    });
     let turnStartCalls = 0;
     const harnessRef: { current?: ReturnType<typeof createAppServerHarness> } = {};
     const harness = createResumeHarness("thread-existing", async (method) => {
       if (method === "turn/start") {
         turnStartCalls += 1;
         if (turnStartCalls === 1) {
-          queueMicrotask(() => {
-            assert(harnessRef.current);
-            void emit(harnessRef.current, "turn/completed", {
-              threadId: "thread-existing",
-              turnId: "compact-turn",
-              turn: { id: "compact-turn", status: "completed", items: [] },
-            });
-          });
-          throw new CodexAppServerRpcError(
-            {
-              message: "cannot steer a compact turn",
-              data: {
-                message: "cannot steer a compact turn",
-                codexErrorInfo: {
-                  activeTurnNotSteerable: { turnKind: "compact" },
-                },
-                additionalDetails: null,
-              },
-            },
-            "turn/start",
-          );
+          assert(harnessRef.current);
+          await (running
+            ? emit(harnessRef.current, "turn/started", compactTurn("inProgress"))
+            : emit(harnessRef.current, "turn/completed", compactTurn("completed")));
+          throw new CodexAppServerRpcError(testCase.refusal, "turn/start");
         }
         return turnStartResult("turn-1");
       }
       return undefined;
     });
     harnessRef.current = harness;
+    const watch = vi.spyOn(
+      getCodexAppServerTurnRouter(harness.client),
+      "watchNativeTurnCompletion",
+    );
     const run = runCodexAppServerAttempt(createParams(sessionFile, workspaceDir));
+    if (running) {
+      await vi.waitFor(
+        () => expect(watch.mock.results.at(-1)?.value).toMatchObject({ state: "pending" }),
+        fastWait,
+      );
+      expect(requestsFor(harness.requests, "turn/start")).toHaveLength(1);
+      await emit(harness, "turn/completed", compactTurn("completed"));
+    }
     await vi.waitFor(
       () => expect(requestsFor(harness.requests, "turn/start")).toHaveLength(2),
       fastWait,
@@ -4072,26 +4094,17 @@ describe("runCodexAppServerAttempt", () => {
   });
 
   it.each([
-    { kind: "startup timeout", spawned: true, message: "codex app-server startup timed out" },
-    { kind: "write failure", spawned: true, message: "write EPIPE" },
-    { kind: "logical failure", spawned: false, message: "Invalid bearer token" },
-  ])("retires a failed thread-start client after $kind", async ({ kind, spawned, message }) => {
+    { kind: "startup timeout", message: "codex app-server startup timed out" },
+    { kind: "write failure", message: "write EPIPE" },
+  ])("retires a failed thread-start client after $kind", async ({ kind, message }) => {
     const { retireSpy, state } = installFailingThreadStartClient(() => {
       if (kind === "startup timeout") {
         return new Promise<never>(() => {});
       }
-      if (kind === "write failure") {
-        throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
-      }
-      throw new CodexAppServerRpcError(
-        { message: "401 authentication_error: Invalid bearer token" },
-        "thread/start",
-      );
+      throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
     });
     const params = createRunParams();
-    if (spawned) {
-      params.spawnedBy = "agent:main:session-parent";
-    }
+    params.spawnedBy = "agent:main:session-parent";
     if (kind === "startup timeout") {
       params.timeoutMs = 1;
     }

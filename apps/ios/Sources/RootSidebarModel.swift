@@ -4,6 +4,15 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 
+struct ChatSessionRosterPageQuery: Hashable {
+    let authority: UInt64
+    let gatewayID: String?
+    let agentID: String?
+    let limit: Int
+    let offset: Int
+    let archived: Bool
+}
+
 struct ChatSessionRosterSnapshot: Sendable {
     private static let maximumPageCount = 50
     fileprivate static let maximumSessionCount = 10000
@@ -116,7 +125,17 @@ extension NodeAppModel {
         // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
         var params = base.params
         params["includeDerivedTitles"] = AnyCodable(true)
-        if limit > 1 { params["ifRowsRevision"] = AnyCodable("") }
+        let query = ChatSessionRosterPageQuery(
+            authority: self.operatorAuthorityGeneration,
+            gatewayID: self.chatTranscriptCacheGatewayID,
+            agentID: agentID,
+            limit: limit,
+            offset: offset,
+            archived: archived)
+        let previous = search == nil ? self.rosterPages[query] : nil
+        if limit > 1 {
+            params["ifRowsRevision"] = AnyCodable(previous?.rowsRevision.map { "delta:\($0)" } ?? "")
+        }
         func requestPage(_ params: [String: AnyCodable]) async throws -> OpenClawChatSessionsListResponse {
             try await self.operatorSession.request(
                 method: base.method,
@@ -143,7 +162,20 @@ extension NodeAppModel {
         guard await self.operatorSession.currentRoute() == route else {
             throw CancellationError()
         }
-        return try response.get()
+        if let page = try response.get().applied(to: previous) {
+            if search == nil, page.rowsRevision != nil {
+                self.rosterPages = self.rosterPages.filter {
+                    $0.key.authority == query.authority && $0.key.gatewayID == query.gatewayID &&
+                        $0.key.agentID == query.agentID
+                }
+                self.rosterPages[query] = page
+            }
+            return page
+        }
+        guard previous != nil else { throw URLError(.cannotParseResponse) }
+        self.rosterPages[query] = nil
+        return try await self.loadChatSessionRosterPage(
+            route: route, agentID: agentID, limit: limit, offset: offset, search: search, archived: archived)
     }
 
     func loadChatSessionRoster(
@@ -232,6 +264,60 @@ final class RootSidebarModel {
             // The share sheet offers this roster's conversations; the app coalesces the writes.
             self.shareDestinationsOwner?.scheduleShareDestinationsPublish(self.sessions)
         }
+    }
+
+    /// Chats that exist only in the send queue, plus delivered ones the roster has not listed yet.
+    private(set) var pendingChats: [OpenClawChatPendingChat] = []
+
+    var listedSessions: [OpenClawChatSessionEntry] {
+        guard !self.pendingChats.isEmpty else { return self.sessions }
+        let listed = self.sessionsByKey
+        let titles = Dictionary(self.pendingChats.map { ($0.session.key, $0.session.derivedTitle) }) { first, _ in
+            first
+        }
+        return self.pendingChats.map(\.session).filter { listed[$0.key] == nil } + self.sessions.map { row in
+            guard let title = titles[row.key], Self.isUntitled(row) else { return row }
+            var titled = row
+            titled.label = title
+            return titled
+        }
+    }
+
+    private static func isUntitled(_ session: OpenClawChatSessionEntry) -> Bool {
+        SessionPresentation.title(session, includesRoutingFallback: false) == nil
+    }
+
+    @ObservationIgnored private var pendingChatsGatewayID: String?
+    @ObservationIgnored private var pendingChatsAgentID: String?
+
+    func observePendingChats(appModel: NodeAppModel) async {
+        let gatewayID = appModel.chatTranscriptCacheGatewayID
+        if gatewayID != self.pendingChatsGatewayID {
+            self.pendingChatsGatewayID = gatewayID
+            self.pendingChats = []
+        }
+        guard let agentID = appModel.chatDeliveryAgentId,
+              let store = await appModel.prepareChatOfflineStore(), !Task.isCancelled else { return }
+        let changes = store.changes()
+        let queued = await store.pendingChats(agentID: agentID)
+        guard !Task.isCancelled else { return }
+        self.updatePendingChats(queued, keepsDelivered: agentID == self.pendingChatsAgentID)
+        self.pendingChatsAgentID = agentID
+        for await change in changes {
+            let queued = await store.pendingChats(agentID: agentID)
+            guard !Task.isCancelled else { return }
+            if case let .canceled(_, id) = change { self.pendingChats.removeAll { $0.commandID == id } }
+            self.updatePendingChats(queued, keepsDelivered: true)
+        }
+    }
+
+    private func updatePendingChats(_ queued: [OpenClawChatPendingChat], keepsDelivered: Bool) {
+        let keys = Set(queued.map(\.session.key))
+        let delivered = !keepsDelivered ? [] : self.pendingChats.filter {
+            !keys.contains($0.session.key) && self.sessionsByKey[$0.session.key].map(Self.isUntitled) ?? true
+        }
+        let next = queued + delivered
+        if next != self.pendingChats { self.pendingChats = next }
     }
 
     /// The app model that publishes this roster to the share sheet.
@@ -845,10 +931,7 @@ final class RootSidebarModel {
                     self.hiddenRunActivity[key] = running
                     self.scheduleSessionRefresh(appModel: appModel)
                 }
-            } else if change.reason != "delete", let row = change.session,
-                      row.key == change.sessionKey, row.sessionId != nil, row.kind != nil, !row.isArchived,
-                      ChatSessionSidebarModel.isSessionInActiveAgentScope(
-                          key: row.key, agentID: row.agentId, activeAgentID: appModel.chatDeliveryAgentId),
+            } else if let row = Self.completeRow(in: change, activeAgentID: appModel.chatDeliveryAgentId),
                       let updated = ChatSessionSidebarModel.applying(
                           sessionChange: change, to: self.sessions, activeAgentId: appModel.chatDeliveryAgentId)
             {
@@ -865,8 +948,11 @@ final class RootSidebarModel {
                 {
                     self.scheduleSessionRefresh(appModel: appModel)
                 }
-            } else {
-                if let key = change.sessionKey { self.sessionChangesDuringLoad[key] = nil }
+            } else if !self.holdsNewerRow(than: change, activeAgentID: appModel.chatDeliveryAgentId) {
+                if let key = change.sessionKey {
+                    self.sessionChangesDuringLoad[key] = nil
+                    if change.reason == "delete" { self.pendingChats.removeAll { $0.session.key == key } }
+                }
                 if await !self.reconcileMissingRow(change, appModel: appModel) {
                     self.scheduleSessionRefresh(appModel: appModel)
                 }
@@ -930,6 +1016,25 @@ final class RootSidebarModel {
             await appModel.storeCachedChatSessions(self.sessions, gatewayID: gatewayID, agentID: owner.agentID)
         }
         return true
+    }
+
+    private static func completeRow(
+        in change: OpenClawChatSessionsChangedEvent,
+        activeAgentID: String?) -> OpenClawChatSessionEntry?
+    {
+        guard change.reason != "delete", let row = change.session,
+              row.key == change.sessionKey, row.sessionId != nil, row.kind != nil, !row.isArchived,
+              ChatSessionSidebarModel.isSessionInActiveAgentScope(
+                  key: row.key, agentID: row.agentId, activeAgentID: activeAgentID)
+        else { return nil }
+        return row
+    }
+
+    private func holdsNewerRow(than change: OpenClawChatSessionsChangedEvent, activeAgentID: String?) -> Bool {
+        guard let row = Self.completeRow(in: change, activeAgentID: activeAgentID),
+              (change.parentSessionKey ?? row.parentSessionKey) == nil
+        else { return false }
+        return self.sessionsByKey[row.key] != nil
     }
 
     private func applyEventRows(_ rows: [OpenClawChatSessionEntry]) {

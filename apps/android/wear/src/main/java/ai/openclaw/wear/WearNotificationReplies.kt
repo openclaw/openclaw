@@ -43,6 +43,19 @@ internal class WearNotificationReplies(
       expireAndSchedule()
     } != null
 
+  fun rememberDraft(
+    attempt: WearSendAttempt,
+    tag: String,
+  ): Boolean = remember(attempt.copy(idempotencyKey = "draft:${attempt.idempotencyKey}"), tag)
+
+  fun resolveDraft(
+    inputId: String,
+    phone: String,
+    session: String,
+    route: String?,
+    remove: Boolean = true,
+  ): Pending? = resolve("draft:$inputId", phone, session, route, remove)
+
   data class Pending(
     val tag: String,
     val text: String,
@@ -55,7 +68,7 @@ internal class WearNotificationReplies(
   ): List<String> {
     if (!file.exists()) return emptyList()
     return access {
-      rawQuery("SELECT run FROM pending WHERE phone = ? AND session = ?", arrayOf(phone, session)).use { cursor ->
+      rawQuery("SELECT run FROM pending WHERE phone = ? AND session = ? AND run NOT LIKE 'draft:%'", arrayOf(phone, session)).use { cursor ->
         buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
       }
     }.orEmpty()

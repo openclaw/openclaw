@@ -223,6 +223,22 @@ export function ensureDeliveryState(entry: SubagentRunRecord): SubagentCompletio
   return entry.delivery;
 }
 
+/** Only a known silent turn (false) is private; missing evidence stays plainly delivered. */
+export function recordPrivateConsumption(
+  entry: SubagentRunRecord,
+  visibleFinalDelivered: boolean | undefined,
+): void {
+  if (entry.completionTarget === "parent" && visibleFinalDelivered === false) {
+    ensureDeliveryState(entry).consumedPrivately = true;
+  }
+}
+
+export function resolveSubagentDeliveryStatus(entry: SubagentRunRecord) {
+  return entry.delivery?.status === "delivered" && entry.delivery.consumedPrivately
+    ? "consumed_privately"
+    : entry.delivery?.status;
+}
+
 export function clearDeliveryState(entry: SubagentRunRecord): void {
   entry.delivery = {
     status: entry.expectsCompletionMessage === false ? "not_required" : "pending",
@@ -406,6 +422,14 @@ export function hasPendingRequesterDelivery(entry: SubagentRunRecord): boolean {
   );
 }
 
+export function keepsUndeliveredSubagentResult(entry: SubagentRunRecord): boolean {
+  return (
+    entry.cleanup === "delete" &&
+    entry.delivery?.status === "not_required" &&
+    entry.delivery.discardedAt !== undefined
+  );
+}
+
 export function isSubagentDeliveryWithheld(entry: SubagentDeliverySuppressionFacts) {
   return isSubagentDeliveryClosed(entry) || entry.killIntent?.suppressTaskDelivery === true;
 }
@@ -434,7 +458,11 @@ export const clearSubagentPendingDelivery = (entry: SubagentRunRecord) => {
   delivery.lastError = undefined;
   delivery.suspendedAt = undefined;
   delivery.suspendedReason = undefined;
-  if (delivery.status !== "delivered" && delivery.status !== "failed") {
+  if (
+    delivery.status !== "delivered" &&
+    delivery.status !== "failed" &&
+    !keepsUndeliveredSubagentResult(entry)
+  ) {
     clearDeliveryState(entry);
   }
 };

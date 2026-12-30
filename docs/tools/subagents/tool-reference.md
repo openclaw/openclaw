@@ -18,6 +18,11 @@ Thread-bound spawns follow `threadBindings.defaultSpawnContext`, which defaults
 to `fork`. Pass `context: "isolated"` when the child must start clean. Use `fork`
 sparingly; it does not replace a clear task prompt.
 
+With `context: "fork"`, a child of a compacted or reset conversation usually starts
+from the latest summary or reset and the messages kept with it. Earlier messages
+stay in the requester session. Some children still get the whole conversation, for
+example with `visible: true`; see [forks](/reference/session-management-compaction/schema#forks).
+
 <a id="tool-sessions-spawn" />
 
 ## Tool: `sessions_spawn`
@@ -319,6 +324,8 @@ status, debugging, and cancellation. It has no wait action. To wait in this turn
 [`agents_wait`](/tools/swarm) with the returned `runId` values in `ids`.
 
 List entries include `runId`, child `sessionKey`, status, outcome, and delivery status.
+A settled [private parent completion](/tools/subagents/announce#private-parent-completion)
+reports `consumed_privately` or `delivered`; the linked section explains the difference.
 A yielded child stays `waiting` until its continuation. A child waiting on an external
 message also reports `pausedForMs`.
 

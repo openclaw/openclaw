@@ -328,6 +328,16 @@ describe("buildGatewayInstallPlan", () => {
       expected: undefined,
     },
     {
+      label: "bundle the CLI added for nvm",
+      platform: "linux" as const,
+      current: {
+        NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
+        OPENCLAW_NODE_EXTRA_CA_CERTS_READY: "1",
+      },
+      installed: { NODE_EXTRA_CA_CERTS: "/opt/installed.pem" },
+      expected: "/opt/installed.pem",
+    },
+    {
       label: "Windows caller CA",
       platform: "win32" as const,
       current: { node_extra_ca_certs: "/opt/current.pem" },

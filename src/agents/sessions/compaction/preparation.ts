@@ -129,13 +129,14 @@ function prepareAgentCompactionSource<
   source: WorkSource<E, P>,
 ): SkippedWork | PreparedWork<P> {
   const { requestBudget } = options;
+  const maxStoredBytes = options.historyGuard
+    ? Math.ceil(options.historyGuard.maxBytes * 0.8) - 1 - options.historyGuard.checkpointBytes
+    : 0;
   const storedHistory =
     options.historyGuard && source.storedEntryBytes
       ? {
-          maxBytes:
-            Math.ceil(options.historyGuard.maxBytes * 0.8) -
-            1 -
-            options.historyGuard.checkpointBytes,
+          maxBytes: maxStoredBytes,
+          targetBytes: Math.min(maxStoredBytes, Math.floor(options.historyGuard.maxBytes * 0.2)),
           maxEvents: Math.ceil(options.historyGuard.maxEvents * 0.8) - 1 - 4,
           entryBytes: source.storedEntryBytes,
           emptyTailEntryId: options.itemId,

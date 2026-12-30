@@ -1,5 +1,10 @@
 import { MIMEType } from "node:util";
-import { detectMime, isZipContainerMime, mimeTypeFromFilePath, normalizeMimeType } from "./mime.js";
+import {
+  detectMimeWithSniff,
+  isZipContainerMime,
+  mimeTypeFromFilePath,
+  normalizeMimeType,
+} from "./mime.js";
 
 export type AttachmentClass =
   | "text"
@@ -125,7 +130,7 @@ export async function classifyAttachmentBytes(params: {
   additionalMimeHints?: readonly (string | null | undefined)[];
   name?: string | null;
 }): Promise<AttachmentClassification> {
-  const mime = await detectMime({
+  const { mime, sniffed: magicMime } = await detectMimeWithSniff({
     buffer: params.buffer,
     headerMime: params.declaredMime,
     additionalMimeHints: params.additionalMimeHints,
@@ -168,7 +173,6 @@ export async function classifyAttachmentBytes(params: {
     }
     return charset ? { mime, class: detectedClass, charset } : { mime, class: detectedClass };
   }
-  const magicMime = await detectMime({ buffer: params.buffer });
   if (magicMime && magicMime === mime && attachmentClassFromMime(magicMime) === "binary") {
     return { mime: magicMime, class: "binary" };
   }
