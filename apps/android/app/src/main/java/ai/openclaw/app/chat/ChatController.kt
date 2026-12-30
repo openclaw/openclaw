@@ -9659,6 +9659,7 @@ private fun normalizeChatRunId(value: JsonElement?): String? =
 
 private const val CHAT_TOOL_DETAIL_MAX_CHARS = 600
 private const val CHAT_TOOL_RESULT_MAX_CHARS = 2_000
+private const val LEGACY_MISSING_TOOL_RESULT_TEXT = "[openclaw] missing tool result in session history; inserted synthetic error result for transcript repair."
 
 private fun boundedToolText(
   value: String?,
@@ -9762,6 +9763,16 @@ private fun parseToolActivityContent(
   val args = if (topLevel) null else (obj["arguments"] ?: obj["input"] ?: obj["args"]).asObjectOrNull()
   val displayCall = unwrapToolCallForDisplay(name, args)
   val result = if (resultBlock) boundedToolText(toolResultText(obj["content"] ?: obj["result"] ?: obj["text"]), CHAT_TOOL_RESULT_MAX_CHARS) else null
+  val isError = isChatToolError(obj)
+  val isSyntheticMissingResult =
+    resultBlock && isError &&
+      (
+        obj["details"].asObjectOrNull()?.get("openclawSyntheticMissingToolResult") == JsonPrimitive(true) ||
+          obj["content"].asArrayOrNull()?.any { element ->
+            val block = element.asObjectOrNull() ?: return@any false
+            block["type"].asJsonStringOrNull() == "text" && block["text"].asJsonStringOrNull() == LEGACY_MISSING_TOOL_RESULT_TEXT
+          } == true
+      )
   return ChatMessageContent(
     type = if (resultBlock) "toolResult" else "toolCall",
     toolActivity =
@@ -9770,9 +9781,10 @@ private fun parseToolActivityContent(
         name = displayCall.name.ifEmpty { "tool" },
         detail = toolDetail(displayCall.args),
         result = result,
-        isError = isChatToolError(obj),
+        isError = isError,
         arguments = toolPresentationArguments(displayCall.name, displayCall.args),
-        browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
+        browserTab = if (resultBlock && name == "browser" && !isError) parseChatBrowserTab(obj["details"]) else null,
+        isSyntheticMissingResult = isSyntheticMissingResult,
       ),
   )
 }

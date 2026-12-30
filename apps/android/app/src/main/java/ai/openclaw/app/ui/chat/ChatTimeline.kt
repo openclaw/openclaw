@@ -701,6 +701,7 @@ private fun mergeToolActivity(
     name = previous.name.takeUnless { it == "tool" } ?: next.name,
     detail = previous.detail ?: next.detail,
     result = next.result ?: previous.result,
+    isSyntheticMissingResult = if (next.result != null) next.isSyntheticMissingResult else previous.isSyntheticMissingResult,
     isError = previous.isError || next.isError,
     arguments = previous.arguments ?: next.arguments,
     activity = if (next.activityPrepared) next.activity else previous.activity,

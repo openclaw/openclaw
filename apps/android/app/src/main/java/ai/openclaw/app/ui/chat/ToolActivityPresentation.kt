@@ -91,7 +91,12 @@ internal fun toolActivitySummary(
         if (entry.activity.activity?.suppressChannelProgress == true) continue
         val identity = entry.identity
         val previous = byIdentity[identity]
-        val previousOutcome = previous?.activity?.activity
+        if (previous == null) {
+          byIdentity[identity] = entry
+          continue
+        }
+        if (!entry.activity.activityPrepared && previous.activity.activityPrepared) continue
+        val previousOutcome = previous.activity.activity
         val exceptional =
           when (item.liveTools[identity]?.activity?.status) {
             "failed", "blocked", "skipped" -> {
@@ -101,12 +106,12 @@ internal fun toolActivitySummary(
             else -> {
               entry.activity.activity == null &&
                 (
-                  previous?.activity?.hasFailedOutcome == true ||
+                  previous.activity.hasFailedOutcome ||
                     previousOutcome?.let { it.phase == "end" && it.status != "completed" && it.status != "running" && !it.unpairedCall } == true
                 )
             }
           }
-        if (previous == null || (!exceptional && (entry.activity.activityPrepared || !previous.activity.activityPrepared))) byIdentity[identity] = entry
+        if (!exceptional) byIdentity[identity] = entry
       }
       byIdentity.values
     }

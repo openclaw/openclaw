@@ -6,6 +6,7 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.parseChatMessageContent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -341,7 +342,18 @@ class ChatUnifiedToolActivityTest {
         .activity.activity
         ?.status,
     )
-    val placeholder = result("exec", output = "aborted").let { it.copy(content = it.content.map { part -> part.copy(toolActivity = part.toolActivity?.copy(isError = true)) }, activity = listOf(unpaired)) }
+    val placeholder =
+      result("exec", output = "aborted").copy(
+        content =
+          listOf(
+            checkNotNull(
+              parseChatMessageContent(
+                Json.parseToJsonElement("""{"type":"toolResult","toolCallId":"exec","name":"exec","content":"aborted","isError":true,"details":{"openclawSyntheticMissingToolResult":true,"reason":"missing_tool_result"}}"""),
+              ),
+            ),
+          ),
+        activity = listOf(unpaired),
+      )
     val provisional = timeline(listOf(user, pendingScript, placeholder), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     assertTrue(provisional.tools.single().identity in provisional.settledToolKeys)
     assertEquals("Ran commands", toolActivitySummary(provisional))
@@ -365,6 +377,18 @@ class ChatUnifiedToolActivityTest {
         .activity.isError,
     )
     assertEquals(listOf(unpaired), placeholder.activity)
+    val realUnprepared = result("exec", output = "aborted").copy(id = "streamed-exec-result")
+    val streamed = timeline(listOf(user, pendingScript, placeholder, realUnprepared), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(
+      "A genuine result must not inherit synthetic provenance",
+      "aborted",
+      streamed.tools
+        .single()
+        .activity.result,
+    )
+    assertTrue(completedToolResultPresentation(streamed.tools.single().activity).expandable)
+    assertEquals(confirmed.tools.single().identity, streamed.tools.single().identity)
+    assertEquals(null, realUnprepared.activity)
     val success = result("exec", output = "aborted").copy(activity = listOf(unpaired.copy(status = "completed", unpairedCall = false)))
     val definitive = timeline(listOf(user, pendingScript, success), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     assertEquals(
