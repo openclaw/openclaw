@@ -21,7 +21,6 @@ import {
   memoryNoteReader,
   openWorkspace,
   retiredMemoryFiles,
-  skipLinkedFolder,
 } from "./doctor-retired-memory-files.js";
 import { retiredMemoryEvents } from "./retired-memory-events.js";
 
@@ -93,9 +92,7 @@ async function workspacePlan(workspaceDir: string, agentIds: string[], { context
   const files = await openWorkspace(workspaceDir);
   const notes = files ? memoryNoteReader(files) : undefined;
   const unreadable: unknown[] = [];
-  const sources = files
-    ? await retiredMemoryFiles(files, (error) => unreadable.push(error)).catch(skipLinkedFolder)
-    : [];
+  const sources = files ? await retiredMemoryFiles(files, (error) => unreadable.push(error)) : [];
   if (!sources) {
     return undefined;
   }
@@ -328,7 +325,7 @@ export const dreamingStateMigration: PluginDoctorStateMigration = {
     for (const { workspaceDir: dir, agentIds } of await workspaces(params)) {
       const files = await openWorkspace(dir);
       if (files) {
-        const sources = (await retiredMemoryFiles(files).catch(skipLinkedFolder)) ?? [];
+        const sources = (await retiredMemoryFiles(files)) ?? [];
         if (sources.some((file) => file.corpus)) {
           for (const owner of await agentTargets(agentIds, params.env)) {
             resources.push({ path: owner.path, kind: "sqlite" });

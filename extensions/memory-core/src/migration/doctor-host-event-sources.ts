@@ -69,6 +69,16 @@ export function memoryHostWorkspacePrefix(workspaceDir: string): string {
     .slice(0, 24);
 }
 
+export async function hasLinkedFolder(workspaceDir: string, folders: string[]) {
+  for (const folder of folders) {
+    const stat = await fs.lstat(path.join(workspaceDir, folder)).catch(() => undefined);
+    if (stat?.isSymbolicLink()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function collectLegacyMemoryHostEventSources(
   config: unknown,
   env: NodeJS.ProcessEnv,
@@ -79,6 +89,7 @@ export async function collectLegacyMemoryHostEventSources(
   for (const workspaceDir of await resolveConfiguredWorkspaces(config, env)) {
     let canonicalWorkspaceDir = path.resolve(workspaceDir);
     let filePath = resolveMemoryHostEventLogPath(canonicalWorkspaceDir);
+    let linked = false;
     try {
       const workspaceRoot = await root(workspaceDir, {
         hardlinks: "reject",
@@ -95,6 +106,10 @@ export async function collectLegacyMemoryHostEventSources(
       const relativePath = path.relative(canonicalWorkspaceDir, filePath);
       const directoryRelativePath = path.dirname(relativePath);
       const parse = legacyMemoryHostEventParser(relativePath);
+      linked = await hasLinkedFolder(canonicalWorkspaceDir, [
+        path.dirname(directoryRelativePath),
+        directoryRelativePath,
+      ]);
       const entries = await fs.readdir(path.join(workspaceRoot.rootReal, directoryRelativePath));
       const candidates: Array<{
         entry: string;
@@ -123,6 +138,9 @@ export async function collectLegacyMemoryHostEventSources(
         if (!stat.isFile) {
           continue;
         }
+        if (linked) {
+          throw new Error("The folder is a link");
+        }
         sources.push({
           kind: "ready",
           configuredWorkspaceDir: workspaceDir,
@@ -147,7 +165,7 @@ export async function collectLegacyMemoryHostEventSources(
       seenWorkspaces.add(canonicalWorkspaceDir);
       sources.push({
         kind: "rejected",
-        linked: code === "path-alias" || code === "symlink",
+        linked,
         workspaceDir: canonicalWorkspaceDir,
         filePath,
         reason: `Skipped unsafe Memory Core host event source ${filePath}: ${String(error)}. Check permissions and use regular files and directories inside the workspace, then rerun openclaw doctor --fix. For shared notes, use resolved paths in memory.search.extraPaths; this does not migrate legacy events.`,
