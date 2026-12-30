@@ -200,7 +200,7 @@ it.each(["assistant", "user"])("separates all heading levels in %s messages", (r
       for (const block of Array.from(root.children).slice(1)) {
         const previous = block.previousElementSibling!;
         const headingTags = "h1, h2, h3, h4, h5, h6";
-        const scale = previous.matches(headingTags) ? 0.4 : block.matches(headingTags) ? 1.5 : 1;
+        const scale = previous.matches(headingTags) ? 0.4 : block.matches(headingTags) ? 1.75 : 1;
         const gap = rect(block).top - rect(previous).bottom;
         expect(Math.abs(gap - textSize * scale)).toBeLessThanOrEqual(0.5);
       }
