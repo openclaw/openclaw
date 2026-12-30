@@ -394,7 +394,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
-    PackageIndex(Option<usize>),
+    IndexPackage,
     RepairCommand,
     Offer {
         user_defaults: bool,
@@ -1166,7 +1166,7 @@ fn saved_registration(
     (xdg, gio): (Option<&str>, &str),
     (installed, may_offer, mut legacy_profile): (bool, bool, Option<LegacyProfile>),
     (user_cache, advertises): (&[String], bool),
-) -> Result<Registration, Box<dyn std::error::Error>> {
+) -> Result<(Registration, bool), Box<dyn std::error::Error>> {
     let query_failed = xdg.is_none();
     let xdg = xdg.unwrap_or_default();
     let bare = matches!(launcher, PackageLauncher::DropsUrl(_)).then_some(package);
@@ -1294,9 +1294,6 @@ fn saved_registration(
                 if lists_handler(&entry, "Added Associations", mime, package) {
                     check_package = false;
                 } else if lists_handler(&entry, "Removed Associations", mime, package) {
-                    if cached_package {
-                        return Ok(Registration::PackageIndex(None));
-                    }
                     index_package = false;
                     package_removed = true;
                     check_package = false;
@@ -1311,6 +1308,9 @@ fn saved_registration(
                 check_association = !removed && !added;
             }
             if removed && selected.is_some() {
+                if check_package && cached_package {
+                    continue;
+                }
                 break 'preferences;
             }
             if settled(&selected) && others.is_empty() {
@@ -1492,7 +1492,7 @@ fn saved_registration(
         // A system package can sit below our generated user launcher.
         if legacy.is_some() {
             if check_package && cached_package && !declared_package {
-                return Ok(Registration::PackageIndex(None));
+                package_removed = true;
             }
             if !matches!(launcher, PackageLauncher::ForwardsUrl(path) | PackageLauncher::DropsUrl(path) if path.parent() != Some(dir.as_path()))
             {
@@ -1511,12 +1511,15 @@ fn saved_registration(
             break;
         }
     }
+    // Withdrawing the package and moving the selected AppImage can
+    // happen together. Resolve both IDs before admitting either write.
+    let resolve = |action| Ok((action, package_removed && cached_package));
     if removed
         || legacy_profile
             .as_ref()
             .is_some_and(|old| old.removal == Some(true))
     {
-        return Ok(Registration::Removed {
+        return resolve(Registration::Removed {
             desktop_only: matches!(
                 selected,
                 Some(Registration::Selected {
@@ -1527,7 +1530,7 @@ fn saved_registration(
         });
     }
     if desktop_router {
-        return Ok(Registration::Keep);
+        return resolve(Registration::Keep);
     }
     // A saved selection already outranks the cache. Restoring its command
     // must not promote it in other desktops that share the same index.
@@ -1537,7 +1540,7 @@ fn saved_registration(
             Registration::Offer { .. }
                 if !existing_slot && menu_conflict(application_directories(), mime, backup)? =>
             {
-                return Ok(Registration::Keep);
+                return resolve(Registration::Keep);
             }
             Registration::Selected {
                 shared_fallback,
@@ -1554,13 +1557,13 @@ fn saved_registration(
             }
             _ => {}
         }
-        return Ok(action);
+        return resolve(action);
     }
     // GIO can have no handler precisely because the user removed the
     // package. Registering the same binary under a new ID undoes that
     // decision. The generated ID can still have its own explicit choice.
     if package_removed && !added {
-        return Ok(if installed && advertises {
+        return resolve(if installed && advertises {
             Registration::RepairCommand
         } else {
             Registration::Keep
@@ -1576,7 +1579,7 @@ fn saved_registration(
     if (user_cache.is_empty() || stale_index)
         && menu_conflict(application_directories(), mime, |id| id != leader)?
     {
-        return Ok(Registration::Keep);
+        return resolve(Registration::Keep);
     }
     // Repair an indexed fallback behind offline choices. A custom or
     // shadowed package ID can belong to another app on a missing drive.
@@ -1587,14 +1590,14 @@ fn saved_registration(
             && (no_xdg || xdg == generated || xdg == package)
             && indexed
         {
-            return Ok(repair);
+            return resolve(repair);
         }
-        return Ok(Registration::Keep);
+        return resolve(Registration::Keep);
     }
     // Generic XDG scans desktop files without an index. GIO needs the
     // association indexed even if XDG already found the stock package.
     if index_package && !backup_conflict(application_directories(), mime, &[package]) {
-        return Ok(Registration::PackageIndex(Some(0)));
+        return resolve(Registration::IndexPackage);
     }
     let unindexed_package =
         gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl(_));
@@ -1617,7 +1620,7 @@ fn saved_registration(
         if backup_conflict(application_directories(), mime, &[generated, stock, legacy]) {
             // A cacheless route needs the moved command, but a new
             // index could take over when a different app is selected.
-            return Ok(Registration::RepairCommand);
+            return resolve(Registration::RepairCommand);
         }
     }
     if others.is_empty() || unindexed_package {
@@ -1628,22 +1631,22 @@ fn saved_registration(
                 .as_ref()
                 .is_some_and(|old| old.offline && user_cache.first() == Some(&old.id))
         {
-            return Ok(Registration::RecoverXdg);
+            return resolve(Registration::RecoverXdg);
         }
-        return Ok(repair);
+        return resolve(repair);
     }
     // Even the launcher file can be gone while generic XDG still tries
     // its earlier cache slot. A failed query alone cannot prove this.
     let earlier = cached_before(user_cache, generated, gio).is_some();
     if gio == generated || (!installed && (xdg.is_empty() || !earlier)) {
-        return Ok(Registration::Keep);
+        return resolve(Registration::Keep);
     }
     if (no_xdg && earlier) || (xdg == generated && !*installed_xdg) {
-        return Ok(repair);
+        return resolve(repair);
     }
     // GIO can prefer a user addition even while generic XDG opens the
     // first cache entry. A move should repair only the recorded command.
-    Ok(if added {
+    resolve(if added {
         Registration::RepairCommand
     } else {
         Registration::Keep
@@ -1952,7 +1955,7 @@ fn register_handler(
         .as_ref()
         .is_some_and(|old| old.leads(gio, &prior_order));
     let may_offer = appimage.is_some() || indexed_legacy;
-    let action = saved_registration(
+    let (action, evict_package) = saved_registration(
         &mime,
         &generated,
         &launcher,
@@ -1961,18 +1964,28 @@ fn register_handler(
         (installed, may_offer, legacy_profile),
         (&prior_order, advertises),
     )?;
-    // Keep the user-local package's declaration and its index in sync
-    // without editing its file or creating a competing desktop ID.
-    if let Registration::PackageIndex(position) = action {
+    // Resolve the previous executable before any cache write. The
+    // selected command can be on a disconnected drive.
+    let finish = || {
+        let position = if matches!(action, Registration::IndexPackage) {
+            Some(0)
+        } else if evict_package {
+            None
+        } else {
+            return Ok(());
+        };
         begin_write()?;
-        return update_cached_handler(
+        update_cached_handler(
             &applications.join("mimeinfo.cache"),
             &mime,
             &launcher,
             position,
             None,
             deadline,
-        );
+        )
+    };
+    if matches!(action, Registration::IndexPackage) {
+        return finish();
     }
     let mut cached = prior_order.contains(&generated);
     let mut local = Vec::new();
@@ -2067,7 +2080,7 @@ fn register_handler(
         if (removed || orphan) && cached && owns_entry(&generated, None, None)? {
             set_position(None)?;
         }
-        return Ok(());
+        return finish();
     }
     let version = app.package_info().version.to_string();
     let image_version = appimage.as_ref().map(|_| version.as_str());
@@ -2127,7 +2140,7 @@ fn register_handler(
             .then(|| entry.string("Desktop Entry", REGISTERED_EXEC))
             .transpose()?;
         if !owns_entry(&generated, Some(&file), command.as_deref().map(OsStr::new))? {
-            return Ok(());
+            return finish();
         }
         let named = entry
             .value("Desktop Entry", "Name")
@@ -2267,7 +2280,7 @@ fn register_handler(
             set_position(None)?;
         }
         if !track {
-            return Ok(());
+            return finish();
         }
         // A wrapper can be eligible for discovery long after the user
         // cleared a removal. Recheck on each launch: a system router
@@ -2283,7 +2296,7 @@ fn register_handler(
             }
         }
         let Some(exec) = exec else {
-            return Ok(());
+            return finish();
         };
         // Switching away and back with Tauri can leave the original command
         // last. Restore our order so a later in-place edit stays user-owned.
@@ -2302,10 +2315,10 @@ fn register_handler(
         (exec, write)
     } else {
         let Some(exec) = exec else {
-            return Ok(());
+            return finish();
         };
         if !owns_entry(&generated, Some(&file), None)? {
-            return Ok(());
+            return finish();
         }
         begin_write()?;
         std::fs::create_dir_all(&applications)?;
@@ -2339,13 +2352,13 @@ fn register_handler(
         entry.save_to_file(&file)?;
     }
     if removed || preserve_discovery || selection_only {
-        return Ok(());
+        return finish();
     }
     if offer {
         if !cached {
             set_position(Some(usize::MAX))?;
         }
-        return Ok(());
+        return finish();
     }
     if let Registration::Selected { promote_quoted, .. } = action {
         // Index a returning backup only after the launcher is usable and
@@ -2355,7 +2368,7 @@ fn register_handler(
         {
             set_position(Some(0))?;
         }
-        return Ok(());
+        return finish();
     }
     // A directory rebuild drops system-only fallbacks from other schemes.
     // Edit just our row, leaving earlier routers ahead of a broken package.
@@ -2370,7 +2383,7 @@ fn register_handler(
     if let Some(index) = position.or((!cached).then_some(usize::MAX)) {
         set_position(Some(index))?;
     }
-    Ok(())
+    finish()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

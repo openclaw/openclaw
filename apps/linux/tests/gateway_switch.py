@@ -304,32 +304,57 @@ class GatewaySwitchFixture(GatewayFixture):
             if not result.endswith(" " + expected):
                 raise RuntimeError(f"Expected {expected} for openclaw://, got {result!r}")
 
+        from gi.repository import Gio, GLib
+
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        context = GLib.MainContext.new()
+
         def restart_for_registration(executable=binary):
-            from gi.repository import Gio, GLib
-
             # Setup claims the panel bridge after synchronous registration.
-            # Match this process before checking the launcher. WebKit readiness
-            # only matters for the dashboard and storage tests below.
-            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            # Wake on ownership instead of paying a polling interval for
+            # every restart. Still verify the owner is this exact process.
             app = restart(executable=executable)
+            bridge = "ai.openclaw.Desktop"
+            ready = False
 
-            def owns_bridge():
-                if app.poll() is not None:
-                    raise RuntimeError("Desktop exited during link registration")
-                try:
-                    pid, = bus.call_sync(
-                        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                        "GetConnectionUnixProcessID", GLib.Variant("(s)", ("ai.openclaw.Desktop",)), None,
-                        Gio.DBusCallFlags.NONE, 1000, None,
-                    ).unpack()
-                    return pid == app.pid
-                except GLib.Error as error:
-                    if error.matches(Gio.dbus_error_quark(), Gio.DBusError.NAME_HAS_NO_OWNER):
-                        return False
-                    raise
+            def appeared(_connection, _name, _unique):
+                nonlocal ready
+                ready = True
 
-            self.chrome.until(owns_bridge, "link registration before panel startup")
-            return app
+            deadline = time.monotonic() + 10
+            timer = GLib.timeout_source_new(100)
+            timer.set_callback(lambda *_: GLib.SOURCE_CONTINUE)
+            watch = None
+            context.push_thread_default()
+            try:
+                timer.attach(context)
+                watch = Gio.bus_watch_name_on_connection(
+                    bus, bridge, Gio.BusNameWatcherFlags.NONE, appeared, None,
+                )
+                while time.monotonic() < deadline:
+                    if app.poll() is not None:
+                        raise RuntimeError("Desktop exited during link registration")
+                    if not ready:
+                        context.iteration(True)
+                        continue
+                    try:
+                        pid, = bus.call_sync(
+                            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                            "GetConnectionUnixProcessID", GLib.Variant("(s)", (bridge,)), None,
+                            Gio.DBusCallFlags.NONE, 1000, None,
+                        ).unpack()
+                        if pid == app.pid:
+                            return app
+                    except GLib.Error as error:
+                        if not error.matches(Gio.dbus_error_quark(), Gio.DBusError.NAME_HAS_NO_OWNER):
+                            raise
+                    ready = False
+                raise RuntimeError("Timed out waiting for link registration before panel startup")
+            finally:
+                if watch is not None:
+                    Gio.bus_unwatch_name(watch)
+                timer.destroy()
+                context.pop_thread_default()
 
         applications = Path(os.environ["XDG_DATA_HOME"]) / "applications"
         generated = applications / f"{binary.name}-handler.desktop"
@@ -1361,6 +1386,26 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_current_handler(outer)
             if cache.read_bytes() != listed or desktop.read_bytes() != single_default:
                 raise RuntimeError("Recreating the only shared launcher changed its existing route")
+            # The package can lose its association at the same time as a
+            # separately selected image moves. Both must settle in one launch.
+            local_package = applications / launcher.name
+            local_package.write_bytes(package_bytes.replace(
+                f"Exec={binary.name}\n".encode(), f"Exec={binary.name} %u\n".encode(),
+            ))
+            preferences.write_bytes(single_default + f"[Removed Associations]\n{mime}={launcher.name};\n".encode())
+            saved = {path: path.read_bytes() for path in (local_package, preferences, desktop)}
+            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
+            outer = outer.rename(outer.with_name("Selected.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_current_handler(outer)
+            if cache.read_bytes() != listed or any(path.read_bytes() != data for path, data in saved.items()):
+                raise RuntimeError("Package removal changed saved choices or left a stale package slot")
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
+                    raise RuntimeError("Package removal stranded the selected AppImage until another restart")
+            local_package.unlink()
+            record("restart retires the package and delivers the URL to the moved selection")
             # A working quoted router can serve GIO during a move while
             # generic XDG still needs the existing shared command.
             preferences.write_bytes(saved_router)
