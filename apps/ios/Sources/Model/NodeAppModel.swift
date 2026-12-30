@@ -476,6 +476,7 @@ final class NodeAppModel {
 
     /// Privileged requests must notice authority loss even if UI observation coalesces a reconnect.
     private(set) var operatorAuthorityGeneration: UInt64 = 0
+    @ObservationIgnored var rosterPages: [ChatSessionRosterPageQuery: OpenClawChatSessionsListResponse] = [:]
 
     @ObservationIgnored private var savedDrafts: (
         gateway: GatewayStableIdentifier.Key,

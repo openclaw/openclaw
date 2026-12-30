@@ -1296,7 +1296,8 @@ struct ChatProTab: View {
         ChatActionsMenu(
             viewModel: self.viewModel,
             isMainChat: self.isMainChat,
-            hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
+            // The button that opens the page needs a horizontal bar.
+            hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false && !self.usesVerticalToolbar,
             isDisabled: self.areSessionActionsDisabled,
             canStartNewChat: self.canStartNewChat,
             newChat: {
