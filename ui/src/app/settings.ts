@@ -447,7 +447,6 @@ export function loadUiPreferences(
       sidebarSessionActivePanels: normalizeSidebarSessionActivePanels(
         parsed.sidebarSessionActivePanels,
       ),
-      dashboardPanelUnavailable: parsed.dashboardPanelUnavailable === true || undefined,
       navCollapsed: defaults.navCollapsed,
       navWidth:
         typeof parsed.navWidth === "number" &&
@@ -605,7 +604,6 @@ export function saveSettings(
       next.sidebarSessionActivePanels && Object.keys(next.sidebarSessionActivePanels).length > 0
         ? next.sidebarSessionActivePanels
         : undefined,
-    dashboardPanelUnavailable: next.dashboardPanelUnavailable === true ? true : undefined,
     navWidth: next.navWidth,
     sidebarAgentsMode: next.sidebarAgentsMode === "roster" ? "roster" : "chip",
     sidebarPreTeamScope: normalizeSidebarPreTeamScope(next.sidebarPreTeamScope),

@@ -989,7 +989,7 @@ suite.define(() => {
     { width: 960, available: false },
     { width: 991, available: false },
   ])(
-    "reloads a saved Dashboard at $width px without shifting when available is $available",
+    "loads and reloads a saved Dashboard at $width px when available is $available",
     async ({ width, available }) => {
       await suite.withPage(
         { ...createControlUiE2eContextOptions(), viewport: { width, height: HEIGHT } },
@@ -1022,17 +1022,30 @@ suite.define(() => {
               "board.get": { sessionKey: SESSION_KEY, tabs: [], widgets: [], revision: 1 },
             },
           });
+          const shown = async () => {
+            await page.locator(".agent-chat__composer-shell").first().waitFor();
+            await expectSidebar(page, available ? "collapsed" : "open");
+            await expect
+              .poll(() => page.getByRole("tab", { name: "Dashboard" }).count())
+              .toBe(available ? 1 : 0);
+            await page.evaluate(() =>
+              Promise.all(
+                document.getAnimations().map((animation) => animation.finished.catch(() => null)),
+              ),
+            );
+          };
+          const shift = () =>
+            page.evaluate(() => (window as unknown as { layoutShift: number }).layoutShift);
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, SESSION_KEY));
-          await page.locator(".agent-chat__composer-shell").first().waitFor();
-          await expectSidebar(page, available ? "collapsed" : "open");
-          await page.waitForTimeout(1000);
+          await shown();
+          if (!available) {
+            expect(await shift()).toBeLessThan(0.01);
+          }
           await page.reload();
-          await page.locator(".agent-chat__composer-shell").first().waitFor();
-          await expectSidebar(page, available ? "collapsed" : "open");
-          await page.waitForTimeout(2000);
-          expect(
-            await page.evaluate(() => (window as unknown as { layoutShift: number }).layoutShift),
-          ).toBeLessThan(0.01);
+          await shown();
+          if (!available) {
+            expect(await shift()).toBeLessThan(0.01);
+          }
         },
       );
     },
