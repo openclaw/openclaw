@@ -241,7 +241,10 @@ export function applyJobResult(
     previousScheduleState.pacedNextRunAtMs > result.endedAt
       ? previousScheduleState.pacedNextRunAtMs
       : undefined;
-  const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
+  const retryFloorMs =
+    result.status === "error"
+      ? Math.max(result.rateLimitResetAt ?? 0, pendingLearningWait ?? 0)
+      : 0;
   const uncertainLearningWrite =
     result.hadPotentialSideEffects === true && !result.learningEffectsVerified;
   const computeNaturalNext = (
@@ -344,7 +347,6 @@ export function applyJobResult(
     if (
       ownsSchedule &&
       result.status === "error" &&
-      !learning &&
       previousScheduleState.pacedNextRunAtMs !== undefined
     ) {
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
@@ -499,7 +501,7 @@ export function applyJobResult(
       learning &&
       isJobEnabled(job) &&
       (learningRetryAtMs !== undefined ||
-        (pendingLearningWait !== undefined && result.status !== "ok") ||
+        (pendingLearningWait !== undefined && result.status !== "ok" && !runFailed) ||
         (result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))

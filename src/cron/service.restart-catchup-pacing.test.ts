@@ -326,10 +326,20 @@ describe("CronService restart catch-up with dynamic cadence", () => {
   );
 
   it.each([
-    [{ status: "skipped", executionStarted: false }, 1],
-    [{ status: "error", error: "HTTP 503", hadPotentialSideEffects: false }, 2],
-    ["throttle", 2],
-  ] as const)("preserves the provider deadline across a manual %j", async (result, errors) => {
+    [{ status: "skipped", executionStarted: false }, 1, 5],
+    [{ status: "error", error: "HTTP 503", hadPotentialSideEffects: false }, 2, 5],
+    ["throttle", 2, 5],
+    [
+      {
+        status: "error",
+        error: "Payment required",
+        errorClassification: { kind: "reason", reason: "billing" },
+        hadPotentialSideEffects: false,
+      },
+      2,
+      24 * 60 + 1,
+    ],
+  ] as const)("preserves the provider deadline across a manual %j", async (result, errors, next) => {
     const deadline = FIRST_RUN_AT + 5 * MINUTE;
     const run = vi
       .fn<CronServiceDeps["runIsolatedAgentJob"]>()
@@ -341,8 +351,9 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     });
     await cron.run(id, "force");
     expect(run).toHaveBeenCalledTimes(2);
+    expect((await cron.readJob(id))?.enabled).toBe(true);
     expect((await cron.readJob(id))?.state).toMatchObject({
-      nextRunAtMs: deadline,
+      nextRunAtMs: FIRST_RUN_AT + next * MINUTE,
       consecutiveErrors: errors,
     });
   });
