@@ -167,10 +167,17 @@ fn can_repair_target(
 ) -> bool {
     use std::os::unix::fs::MetadataExt;
 
+    #[derive(PartialEq, Eq)]
+    enum PreviousTarget {
+        SameOrMissing,
+        DisabledImage,
+        RunnableImage,
+    }
+
     // The same desktop ID is used by both distributions. A portable image
     // on an unmounted drive remains a separate installation from the DEB.
     let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
-    let competing_copy = |path: &Path, legacy_write: bool| {
+    let classify = |path: &Path| {
         // A symlink can switch releases independently, even when it
         // currently points to this binary or its target is offline.
         if path
@@ -185,21 +192,20 @@ fn can_repair_target(
                 if std::fs::metadata(target)
                     .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino()))
                 {
-                    return Some(false);
+                    return Some(PreviousTarget::SameOrMissing);
                 }
                 if !is_release_image(path) {
                     return None;
                 }
-                // GIO skips a disabled image. Require a version for a move,
-                // or a verified legacy rewrite of a recorded launcher.
-                let live = glib::find_program_in_path(path).is_some();
-                (live
-                    || recorded.is_some()
-                    || release_filename(path, product).is_some()
-                    || (legacy_write && product_image(path, product)))
-                .then_some(live)
+                Some(if glib::find_program_in_path(path).is_some() {
+                    PreviousTarget::RunnableImage
+                } else {
+                    PreviousTarget::DisabledImage
+                })
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Some(PreviousTarget::SameOrMissing)
+            }
             Err(_) => None,
         }
     };
@@ -221,9 +227,10 @@ fn can_repair_target(
             {
                 return false;
             }
-            let Some(live) = competing_copy(previous, true) else {
+            let Some(state) = classify(previous) else {
                 return false;
             };
+            let live = state == PreviousTarget::RunnableImage;
             if !can_restore_after_legacy_write(previous, product, image_version, live) {
                 return false;
             }
@@ -234,7 +241,7 @@ fn can_repair_target(
         }
     }
     let previous = saved_path.as_deref().unwrap_or(previous);
-    let Some(other_copy) = competing_copy(previous, false) else {
+    let Some(state) = classify(previous) else {
         return false;
     };
     let image = recorded.is_some() || previous.extension() == Some(OsStr::new("AppImage"));
@@ -242,7 +249,7 @@ fn can_repair_target(
     let Some(running) = image_version else {
         // Tauri also used this ID for images renamed without an extension.
         // Only a native command with this binary's name can move with it.
-        return same_name && !image && !other_copy;
+        return same_name && !image && state == PreviousTarget::SameOrMissing;
     };
     // Tauri also registered images renamed to the product name alone.
     if !image && !same_name && previous.file_name() != Some(OsStr::new(product)) {
@@ -264,16 +271,17 @@ fn can_repair_target(
                     .as_deref()
                     .and_then(crate::updater::calendar_release_key)
                     .is_some());
+        let live = state == PreviousTarget::RunnableImage;
         return named.into_iter().chain(recorded.as_deref()).all(|version| {
             (updated_local && version == env!("CARGO_PKG_VERSION"))
-                || can_replace_version(version, running, other_copy)
+                || can_replace_version(version, running, live)
         });
     }
-    if !other_copy {
+    if state == PreviousTarget::SameOrMissing {
         return true;
     }
-    // Two active images can have the same user-chosen filename. Only
-    // migrate a live unversioned Tauri launcher under the product name.
+    // GIO skips a disabled image, but a custom launcher still belongs
+    // to its user. Check the same Tauri signature for both kinds of image.
     if !product_image(previous, product) {
         return false;
     }
@@ -1125,6 +1133,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn legacy_bundle_names_identify_a_move_but_a_custom_name_can_belong_to_two_copies() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let entry = KeyFile::new();
         let mime = "x-scheme-handler/openclaw";
@@ -1147,12 +1157,23 @@ mod tests {
         entry.set_boolean("Desktop Entry", "Terminal", false);
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        let disabled = repair(&image, &target, "2026.12.23");
         make_executable(&image);
         let competing = repair(&image, &target, "2026.12.23");
-        std::fs::remove_file(&image).unwrap();
+        let product = dir.join("OpenClaw.AppImage");
+        std::fs::rename(&image, &product).unwrap();
+        let moved = repair(&image, &target, "2026.12.23");
+        let command = format!("\"{}\" %u", product.display());
+        entry.set_string("Desktop Entry", "Exec", &command);
+        let runnable = repair(&product, &target, "2026.12.23");
+        std::fs::set_permissions(&product, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let recover = repair(&product, &target, "2026.12.23");
+        entry.remove_key("Desktop Entry", "Terminal").unwrap();
+        let edited = repair(&product, &target, "2026.12.23");
+        std::fs::remove_file(&product).unwrap();
         std::fs::remove_dir(dir).unwrap();
-        assert!(!competing);
-        assert!(repair(&image, &target, "2026.12.23"));
+        assert!(!disabled && !competing && moved);
+        assert!(runnable && recover && !edited);
     }
 
     #[cfg(target_os = "linux")]
