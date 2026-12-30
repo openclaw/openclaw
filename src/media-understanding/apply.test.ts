@@ -276,6 +276,33 @@ describe("applyMediaUnderstanding", () => {
     tempMediaFileCache.clear();
   });
 
+  it.each([true, false])(
+    "echoes forwarded audio without treating it as a command (direct: %s)",
+    async (direct) => {
+      const audio = (name: string) =>
+        attachment(name, createSafeAudioFixtureBuffer(2048), "audio/ogg");
+      const ctx = mediaCtx([
+        ...(direct ? [await audio("direct.ogg")] : []),
+        { ...(await audio("forward.ogg")), source: "quote", forwardedAudio: true },
+        { ...(await audio("quoted.ogg")), source: "quote" },
+      ]);
+      Object.assign(ctx, { Provider: "voicechat", From: "channel:42", AccountId: "acc1" });
+      const cfg = createGroqAudioConfig({
+        echoTranscript: true,
+        attachments: { mode: "all", maxAttachments: 3 },
+      });
+      await applyAudio(ctx, async (req) => ({ text: `heard ${req.fileName}` }), { cfg });
+      expect(ctx.Transcript).toContain("heard quoted.ogg");
+      expect(ctx.CommandBody).toBe(direct ? "heard direct.ogg" : "");
+      expect(ctx.RawBody).toBe(ctx.CommandBody);
+      expect(mockDeliverOutboundPayloads).toHaveBeenCalledOnce();
+      const sent = JSON.stringify(mockDeliverOutboundPayloads.mock.calls[0]);
+      expect(sent).toContain("heard forward.ogg");
+      expect(sent).not.toContain("heard quoted.ogg");
+      expect(sent.includes("heard direct.ogg")).toBe(direct);
+    },
+  );
+
   it("echoes current audio to the originating account but not quoted audio", async () => {
     const quoted = await attachment("quoted.ogg", createSafeAudioFixtureBuffer(2048), "audio/ogg");
     const now = await attachment("now.ogg", createSafeAudioFixtureBuffer(2048), "audio/ogg");
