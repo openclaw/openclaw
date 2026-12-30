@@ -8,13 +8,13 @@ import { isArchivedSessionLabelInUseError } from "../lib/gateway-errors.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
-import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
+import {
+  expectedSessionPlacement,
+  keepsThreadOnGroupChange,
+} from "../lib/sessions/placement-guards.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
-import {
-  canPromoteSidebarSession,
-  keepsThreadOnGroupChange,
-} from "../lib/sessions/sidebar-placement.ts";
+import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import {
   formatPreservedWorktreeConfirmation,
   formatPreservedWorktreesNotice,
