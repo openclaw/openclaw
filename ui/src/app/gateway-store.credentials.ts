@@ -6,6 +6,7 @@ import type {
 } from "../api/gateway.ts";
 import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import {
+  bootDocumentProfile,
   bootRecordOwner,
   clearBootRecords,
   readBootRecord,
@@ -30,18 +31,28 @@ export function readCredentialBootRecord(
     ApplicationGatewayConnection,
     "gatewayUrl" | "token" | "bootstrapToken" | "password"
   >,
+  includePending = false,
 ) {
-  return !connection.bootstrapToken && !connection.password
-    ? readBootRecord(gatewayCredentialScope(connection.gatewayUrl), (method) =>
-        method === "token"
-          ? connection.token
-          : connection.token.trim()
-            ? null
-            : method === "device-token"
-              ? loadCurrentDeviceAuthToken(connection.gatewayUrl)
-              : "",
-      )
-    : null;
+  const { gatewayUrl, token, password, bootstrapToken } = connection;
+  if (bootstrapToken || password) {
+    return null;
+  }
+  let confirmOnBoot = false;
+  const record = readBootRecord(gatewayCredentialScope(gatewayUrl), (method) => {
+    if (method === "token") {
+      return token;
+    }
+    if (token.trim()) {
+      return null;
+    }
+    const grant = method === "device-token" ? loadCurrentDeviceAuthToken(gatewayUrl) : null;
+    confirmOnBoot = grant?.confirmOnBoot !== false;
+    return grant?.token ?? "";
+  });
+  if (record && (confirmOnBoot || record.confirmOnBoot || bootDocumentProfile(gatewayUrl))) {
+    return includePending ? { ...record, confirmOnBoot: true } : null;
+  }
+  return record;
 }
 
 export function createGatewayCredentials(ownsWarmBoot: boolean) {
@@ -61,16 +72,19 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
     ): GatewayCredentials {
       scope = gatewayCredentialScope(connection.gatewayUrl);
       const boot =
-        canOwnWarmBoot && !credentialsChanged ? readCredentialBootRecord(connection) : null;
+        canOwnWarmBoot && !credentialsChanged ? readCredentialBootRecord(connection, true) : null;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
         selectBootRecordSignIn(boot.authMethod);
       }
       return {
-        offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential: boot.credential },
+        offlineRecoveryAuth: boot && {
+          authMethod: boot.authMethod,
+          credential: boot.confirmOnBoot ? "" : boot.credential,
+        },
         offlineRecoveryScope:
-          canOwnWarmBoot && !credentialsChanged
-            ? (previousClient?.offlineRecoveryScope ?? boot?.recoveryScope)
+          boot && !boot.confirmOnBoot
+            ? (previousClient?.offlineRecoveryScope ?? boot.recoveryScope)
             : undefined,
         url: connection.gatewayUrl,
         token: connection.token.trim() ? connection.token : undefined,

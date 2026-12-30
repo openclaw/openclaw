@@ -28,7 +28,11 @@ import {
   CONTROL_UI_ROLE_REFRESH_CAP,
   SESSION_REPLY_PARTS,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
-import { resolveBootRecordAuth } from "../app/boot-record.ts";
+import {
+  bootDocumentProfile,
+  requiresBootConfirmation,
+  resolveBootRecordAuth,
+} from "../app/boot-record.ts";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
@@ -640,6 +644,7 @@ export class GatewayBrowserClient {
     this.#initializeInboundActivity(hello.policy?.tickIntervalMs);
     this.#deviceTokenRetry = undefined;
     this.#opts.bootstrapToken = undefined;
+    const ownerBootstrap = this.#opts.bootstrapProfile === "owner";
     this.#opts.bootstrapProfile = undefined;
     const { auth } = hello;
     const binding = (this.#scopeUpgradeBinding =
@@ -663,6 +668,16 @@ export class GatewayBrowserClient {
         gatewayUrl: this.#opts.url,
         role,
         token: auth.deviceToken,
+        confirmOnBoot:
+          ownerBootstrap ||
+          requiresBootConfirmation(auth.method) ||
+          requiresBootConfirmation(hello.snapshot?.authMode) ||
+          Boolean(bootDocumentProfile(this.#opts.url))
+            ? true
+            : auth.method === "bootstrap-token" ||
+                (auth.method === "device-token" && !plan.selectedAuth.storedToken)
+              ? false
+              : undefined,
         scopes,
       });
       if (auth.method === "bootstrap-token") {

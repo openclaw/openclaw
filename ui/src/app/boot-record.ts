@@ -1,4 +1,9 @@
+import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import {
+  CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+  type ControlUiBootstrapConfig,
+} from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 import { notifyListeners, registerListener } from "../../../src/shared/listeners.js";
 import type { AgentsListResult } from "../api/types.ts";
@@ -38,6 +43,7 @@ export function subscribeBootRecordChanges(
 
 export type BootRecord = {
   version: 2;
+  confirmOnBoot?: boolean;
   recoveryScope?: string;
   authMethod: string;
   credential: string;
@@ -88,16 +94,37 @@ function credentialFingerprint(credential: string | null | undefined): string | 
   return value ? fnv1aUtf16(value).toString(16) : null;
 }
 
+export function requiresBootConfirmation(method: unknown): boolean {
+  return method === "trusted-proxy" || method === "password" || method === "tailscale";
+}
+
+const viewerEndpoint = (url: string) => gatewayOriginScope(url).replace(/^http/u, "ws");
+
+export function bootDocumentProfile(gatewayUrl: string): string | undefined {
+  const raw = globalThis.document?.documentElement?.getAttribute(
+    CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+  );
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    const page: ControlUiBootstrapConfig = JSON.parse(raw);
+    const profile = page.preferences?.profileId;
+    return typeof profile === "string" &&
+      viewerEndpoint(gatewayUrl) === viewerEndpoint(location.origin + page.basePath)
+      ? profile.trim() || undefined
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveBootRecordAuth(
   auth: { method?: string; deviceToken?: string; recoveryScope?: string } | undefined,
   token?: string,
 ): Pick<BootRecord, "authMethod" | "credential"> | null {
   const method = auth?.method === "bootstrap-token" ? "device-token" : auth?.method;
-  if (
-    auth?.recoveryScope?.trim() &&
-    method &&
-    ["trusted-proxy", "tailscale", "password"].includes(method)
-  ) {
+  if (auth?.recoveryScope?.trim() && method && requiresBootConfirmation(method)) {
     return { authMethod: method, credential: "" };
   }
   if (method !== "token" && method !== "device-token") {
@@ -115,7 +142,7 @@ function isBootRecord(value: unknown): value is BootRecord {
   return (
     value.version === 2 &&
     (["token", "device-token"].includes(String(value.authMethod)) ||
-      (["trusted-proxy", "tailscale", "password"].includes(String(value.authMethod)) &&
+      (requiresBootConfirmation(value.authMethod) &&
         typeof value.recoveryScope === "string" &&
         value.recoveryScope.length > 0)) &&
     (value.recoveryScope === undefined ||
@@ -173,9 +200,7 @@ export function readBootRecord(
     if (record && Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE) {
       try {
         const credential = credentialForMethod(record.authMethod);
-        const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
-          record.authMethod,
-        )
+        const matchesCredentialSelection = requiresBootConfirmation(record.authMethod)
           ? credential === ""
           : record.credential === credentialFingerprint(credential);
         return matchesCredentialSelection ? record : null;

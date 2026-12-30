@@ -1,13 +1,16 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it } from "vitest";
+import { createApplicationGatewaySnapshot } from "../test-helpers/application-context-fixtures.ts";
 import {
   adoptBootComposer,
+  bootDraftAccount,
   bootComposerElement,
   retireBootComposer,
   settleBootComposer,
   takeBootComposer,
 } from "./boot-composer.ts";
+import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
 
 function bootDocument(chat = true) {
@@ -24,6 +27,31 @@ afterEach(() => {
 });
 
 describe("boot composer", () => {
+  it.each([
+    ["a", null, "other", "changed"],
+    [undefined, null, "other", "changed"],
+    ["a", "a", "other", "matched"],
+    ["a", null, "saved", "unknown"],
+    ["b", null, "other", "unknown"],
+    ["a", null, undefined, "pending"],
+    [undefined, null, undefined, "pending"],
+    ["b", null, undefined, "unknown"],
+    ["a", "a", undefined, "matched"],
+  ] as const)("viewer %s, profile %s, scope %s: %s", (viewer, id, recoveryScope, expected) => {
+    const record = makeBootRecord("wss://gateway.example.test", {
+      profileId: "a",
+      recoveryScope: "saved",
+    });
+    const auth = { role: "operator", scopes: [], recoveryScope };
+    const snapshot = createApplicationGatewaySnapshot({
+      phase: "connected",
+      selfUser: id ? { id } : null,
+      selfProfileFailed: id === null,
+      hello: { type: "hello-ok", protocol: 1, auth },
+    });
+    expect(bootDraftAccount(snapshot, record, viewer)).toBe(expected);
+  });
+
   it("carries the static composer through a frame swap and hands it to one pane", () => {
     const textarea = bootDocument();
     textarea.value = "Ship it";

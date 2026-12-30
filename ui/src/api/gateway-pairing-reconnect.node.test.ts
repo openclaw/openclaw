@@ -8,7 +8,7 @@ import { wsInstances } from "./gateway-socket.test-support.ts";
 
 const createClient = useHandshakeHarness(webcrypto);
 
-it("does not publish the bootstrap hello before the paired device connects", async () => {
+async function checkPairing(bootstrapProfile?: "owner") {
   const key = Buffer.alloc(32).toString("base64url");
   vi.spyOn(nodes, "loadOrCreateDeviceIdentity").mockResolvedValue({
     deviceId: "device-1",
@@ -25,7 +25,14 @@ it("does not publish the bootstrap hello before the paired device connects", asy
     scopes: ["operator.admin"],
   });
   const onHello = vi.fn();
-  const client = createClient({ url, bootstrapToken: "handoff", token: "old-secret", onHello });
+  const options = {
+    url,
+    bootstrapProfile,
+    bootstrapToken: "handoff",
+    token: "old-secret",
+    onHello,
+  };
+  const client = createClient(options);
   const auth = {
     role: "operator",
     scopes: ["operator.read", "operator.write"],
@@ -56,4 +63,14 @@ it("does not publish the bootstrap hello before the paired device connects", asy
   await accept(paired, "device-token");
   expect(onHello).toHaveBeenCalledOnce();
   expect(wsInstances).toHaveLength(2);
-});
+  const device = { deviceId: "device-1", gatewayUrl: url, role: "operator" };
+  expect(nodes.loadDeviceAuthToken(device)).toMatchObject({
+    token: auth.deviceToken,
+    confirmOnBoot: bootstrapProfile === "owner",
+  });
+}
+
+it.each([undefined, "owner"] as const)(
+  "publishes only the paired connection after %s bootstrap",
+  checkPairing,
+);

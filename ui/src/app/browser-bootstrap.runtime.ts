@@ -71,6 +71,7 @@ export function startBrowserBootstrapRecovery(
         gateway.connect({
           bootstrapToken: bootstrap.bootstrapToken,
           bootstrapProfile: bootstrap.bootstrapProfile,
+          startupSignIn: true,
         });
       }
     } catch {

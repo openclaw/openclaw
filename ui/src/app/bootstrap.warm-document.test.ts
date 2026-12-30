@@ -111,11 +111,9 @@ it.each([false, true])("handles peer boot retirement with Loader transport=%s", 
     localStorage.setItem(key, bytes);
     const { runtime, opts } = open("/chat/main");
     expect(root.getAttribute("data-openclaw-remote-ingress")).toBeNull();
-    expect(runtime.warmBoot).toBe(!loader);
-    expect(opts.offlineRecoveryScope).toBe(loader ? undefined : "main-device");
-    expect(runtime.context.sessions.state.groupSettings).toEqual(
-      loader ? [] : [{ name: "Main private group", position: 0 }],
-    );
+    expect(runtime.warmBoot).toBe(false);
+    expect(opts.offlineRecoveryScope).toBeUndefined();
+    expect(runtime.context.sessions.state.groupSettings).toEqual([]);
     window.dispatchEvent(new StorageEvent("storage", { key, oldValue: bytes, newValue: null }));
     expect(runtime.context.gateway.snapshot.phase).toBe(loader ? "connecting" : "stopped");
     if (loader) {

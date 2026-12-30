@@ -550,6 +550,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               setLoginGatePinned(true);
               context.gateway.connect({
                 gatewayUrl: loginGatewayUrl(),
+                startupSignIn: true,
                 token: loginToken(),
                 password: loginPassword(),
               });

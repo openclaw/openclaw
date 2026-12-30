@@ -78,7 +78,9 @@ export function startEarlyApplicationGateway(
       modelCatalog: { agentId: route.agentId, sessionKey: route.sessionKey },
     },
     route.sessionKey,
-    connection.offlineRecoveryScope ? undefined : historyFor(),
+    connection.offlineRecoveryScope || connection.offlineRecoveryAuth?.credential === ""
+      ? undefined
+      : historyFor(),
     window.location.href,
   );
   initial.prewarmChatSnapshot();

@@ -62,6 +62,7 @@ export type ApplicationGatewayConnection = {
 
 export type ApplicationGatewayConnectOptions = Partial<ApplicationGatewayConnection> & {
   sessionKey?: string;
+  startupSignIn?: true;
 };
 
 export type ApplicationGatewayOptions = {

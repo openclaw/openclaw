@@ -116,7 +116,13 @@ async function prepareWarmPage(page: Page) {
   });
   const gateway = await installMockGateway(
     page,
-    { ...fixture.scenario, deferredMethods: ["connect"] },
+    {
+      ...fixture.scenario,
+      authMethod: "device-token",
+      authMode: "token",
+      deviceToken: "demo-paired-device",
+      deferredMethods: ["connect"],
+    },
     {
       requestHandlers: {
         "cron.list": (params) => fixture.listCronJobs(isRecord(params) ? params : {}),
@@ -186,6 +192,7 @@ async function prepareWarmPage(page: Page) {
   await page.addInitScript(installVisibleSurfaceProbe);
   await page.clock.install();
   await pauseVirtualClock(page);
+  return gateway;
 }
 
 function expectComplete(surface: Surface) {
@@ -268,9 +275,9 @@ suite.define(() => {
     });
   });
 
-  it("reveals the usable critical skeleton at the deadline, then hands off its draft", async () => {
+  async function checkDeadline(queued: boolean) {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
-      await prepareWarmPage(page);
+      const gateway = await prepareWarmPage(page);
       const pane = await holdModuleResponse(
         page,
         controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
@@ -289,9 +296,17 @@ suite.define(() => {
           ),
         ).toBe(true);
         await boot.fill("Synthetic draft typed in the deadline fallback");
+        if (queued) {
+          await boot.press("Enter");
+          expect(await boot.getAttribute("data-submit-queued")).toBe("");
+        }
         await releaseModule(page, pane);
         await page.clock.runFor(400);
         expectComplete(await readSurface(page));
+        if (queued) {
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
+          return;
+        }
         expect(await page.locator(".agent-chat__composer-combobox textarea").inputValue()).toBe(
           "Synthetic draft typed in the deadline fallback",
         );
@@ -300,7 +315,11 @@ suite.define(() => {
         pane.release();
       }
     });
-  });
+  }
+  it("reveals the usable critical skeleton at the deadline, then hands off its draft", () =>
+    checkDeadline(false));
+  it("shows a paired offline transcript even when a startup send is queued", () =>
+    checkDeadline(true));
 
   it("reveals the deadline skeleton in the first frame when timeout delivery is stalled", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {

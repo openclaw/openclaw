@@ -26,6 +26,7 @@ import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
+import { retireBootComposer } from "./boot-composer.ts";
 import {
   pendingReconnectReply,
   type ConnectionBootstrapCoordinator,
@@ -349,7 +350,7 @@ export function createApplicationGateway(
     }
     setUnavailableDeadline("suspensionPhase");
     stopped = false;
-    const { sessionKey: requestedSessionKey, ...connectionOverrides } = overrides;
+    const { sessionKey: requestedSessionKey, startupSignIn, ...connectionOverrides } = overrides;
     const logicalGatewayChanged =
       gatewayCredentialScope(nextGatewayUrl) !== gatewayCredentialScope(connection.gatewayUrl);
     const scopedCredentials = resolveGatewayCredentialsForUrlEdit(
@@ -379,6 +380,19 @@ export function createApplicationGateway(
     ).some((key) => nextConnection[key] !== connection[key]);
     const retiredEventLog = credentialsChanged ? eventLog.resetConnection() : null;
     if (credentialsChanged) {
+      if (
+        !startupSignIn ||
+        connectionRevision ||
+        everConnected ||
+        nextGatewayUrl !== connection.gatewayUrl ||
+        connection.token ||
+        connection.password ||
+        connection.bootstrapToken ||
+        (snapshot.lastErrorCode !== ConnectErrorDetailCodes.AUTH_TOKEN_MISSING &&
+          snapshot.lastErrorCode !== ConnectErrorDetailCodes.AUTH_PASSWORD_MISSING)
+      ) {
+        retireBootComposer();
+      }
       connectionRevision += 1;
       credentials.retire(true);
       deferredIntents.discard();
@@ -800,6 +814,7 @@ export function createApplicationGateway(
       connect,
       isStopped: () => stopped,
       retireOfflineAccess: () => {
+        retireBootComposer();
         credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();
         deferredIntents.discard();

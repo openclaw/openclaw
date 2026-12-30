@@ -23,6 +23,7 @@ import { createRuntimeConfigCapability } from "../lib/config/runtime-config-capa
 import { landDueMemberOnNewSession } from "../lib/openclaw-id/member-welcome.ts";
 import { homeVisibleAtStartup } from "../lib/sessions/home-session.ts";
 import { createSessionCapability } from "../lib/sessions/index.ts";
+import { peekSessionNavigationKey } from "../lib/sessions/navigation-handoff.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
 import { parseAgentSessionKey, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
 import { sendSessionObserverVisibility } from "../pages/chat/chat-observer.ts";
@@ -34,7 +35,8 @@ import { ControlUiPluginRuntime } from "../plugins/control-ui-runtime.ts";
 import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
-import { finishBootFrame } from "./boot-composer.ts";
+import { bootDraftAccount, finishBootFrame, retireBootComposer } from "./boot-composer.ts";
+import { bootDocumentProfile } from "./boot-record.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -160,7 +162,9 @@ export function bootstrapApplication(
   );
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
-  const bootRecord = initial.bootRecord;
+  const draftRecord = initial.readStartupBootRecord(true);
+  const bootRecord = draftRecord?.confirmOnBoot ? null : draftRecord;
+  let awaitingBoot = draftRecord?.confirmOnBoot;
   let warmBoot = bootRecord !== null;
   const warmBootConnectionRevision = gateway.connectionRevision;
   initial.prewarmChatSnapshot();
@@ -168,7 +172,7 @@ export function bootstrapApplication(
     warmApplicationRouteModule(router, applicationLocation, basePath);
   }
   const stopWarmBootConnection = ownsWarmBoot
-    ? subscribeWarmBootConnection(gateway, bootRecord, () => {
+    ? subscribeWarmBootConnection(gateway, draftRecord, () => {
         warmBoot = false;
         finishBootFrame();
       })
@@ -217,6 +221,8 @@ export function bootstrapApplication(
     getAuth: getGatewayAuth,
   });
   const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
+  const viewer = bootDocumentProfile(gateway.connection.gatewayUrl);
+  const draftAccount = () => bootDraftAccount(gateway.snapshot, draftRecord, viewer);
   if (documentPreferences) {
     const scope = gateway.connection.gatewayUrl;
     const { profileId, entries } = documentPreferences;
@@ -236,6 +242,27 @@ export function bootstrapApplication(
   }
   let firstPreferencesConnection = true;
   const stopBootstrapPreferences = gateway.subscribe((snapshot) => {
+    if (awaitingBoot && snapshot.phase === "connected") {
+      const scope = snapshot.hello?.auth?.recoveryScope ?? snapshot.client?.recoveryScope;
+      if (scope && draftRecord?.recoveryScope === scope) {
+        initial.prewarmChatSnapshot(draftRecord);
+      }
+      awaitingBoot = !scope && snapshot.client?.recoveryScopeReady === false;
+    }
+    const account = draftAccount();
+    if (
+      account === "changed" ||
+      (account === "unknown" &&
+        snapshot.phase === "connected" &&
+        (viewer || draftRecord?.profileId)) ||
+      snapshot.lastErrorAuthReason ||
+      snapshot.lastErrorCode === ConnectErrorDetailCodes.PAIRING_EXPIRED ||
+      snapshot.lastErrorCode === ConnectErrorDetailCodes.PAIRING_REJECTED ||
+      (snapshot.phase === "stopped" &&
+        (!snapshot.client || snapshot.lastErrorCode === ConnectErrorDetailCodes.PAIRING_REQUIRED))
+    ) {
+      retireBootComposer();
+    }
     if (snapshot.phase !== "connected" || !snapshot.client || !firstPreferencesConnection) {
       return;
     }
@@ -540,6 +567,16 @@ export function bootstrapApplication(
       canonicalSource && sameRouteLocation(history.location(), canonicalSource)
         ? { source: { ...canonicalSource }, destination: { ...location } }
         : undefined;
+    if (
+      requested === "replace" &&
+      !canonicalRequest &&
+      location.pathname !== history.location().pathname
+    ) {
+      const current = selectShellRouteState(router.getState()).committedSessionKey;
+      if (!current || current !== peekSessionNavigationKey(gateway, location.pathname)) {
+        retireBootComposer();
+      }
+    }
     try {
       const navigationPromise = router.navigate(
         routeId,
@@ -580,6 +617,9 @@ export function bootstrapApplication(
     gateway,
     connectionBootstrap,
     agents,
+    get bootDraftAccount() {
+      return awaitingBoot ? "waiting" : draftAccount();
+    },
     get offlineSessionDefaults() {
       return warmBoot && gateway.connectionRevision === warmBootConnectionRevision
         ? (bootRecordPersistence?.readSessionDefaults() ?? null)

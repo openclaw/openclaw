@@ -1,6 +1,9 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
+import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import { sessionCapRequiresHomeConfirmation } from "../lib/sessions/home-session.ts";
 import {
+  bootDocumentProfile,
+  requiresBootConfirmation,
   clearBootRecords,
   retirePendingBootRecord,
   bootRecordOwner,
@@ -29,8 +32,8 @@ export function subscribeWarmBootConnection(
   onRejected: () => void,
 ): () => void {
   let connectionRevision = gateway.connectionRevision;
-  let pendingBoot = record;
-  let retainedScope = record?.recoveryScope;
+  let pendingBoot = record?.confirmOnBoot ? null : record;
+  let retainedScope = pendingBoot?.recoveryScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
   const stopRetirement = subscribeBootRecordChanges(
     ({ scope, external, replacement, retiredOwner }) => {
@@ -203,6 +206,12 @@ export function subscribeBootRecordPersistence(
       lastInputs = inputs;
       persistBootRecord({
         ...inputs,
+        confirmOnBoot:
+          Boolean(bootDocumentProfile(scope)) ||
+          requiresBootConfirmation(gateway.snapshot.hello?.snapshot?.authMode) ||
+          (auth.authMethod === "device-token" &&
+            loadCurrentDeviceAuthToken(scope)?.confirmOnBoot !== false) ||
+          undefined,
         savedAt: Date.now(),
         groups: [...inputs.groups],
         sectionOrder: [...inputs.sectionOrder],

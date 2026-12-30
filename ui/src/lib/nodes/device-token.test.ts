@@ -75,12 +75,37 @@ afterEach(() => {
 });
 
 describe("current browser device token", () => {
+  it("keeps protected and unknown grants pending across renewal, until direct pairing", () => {
+    storeIdentity();
+    const current = () => loadCurrentDeviceAuthToken(tokenParams.gatewayUrl);
+    storeToken();
+    expect(current()?.confirmOnBoot).toBeUndefined();
+    storeToken({ confirmOnBoot: true });
+    storeToken({ token: "renewed" });
+    expect(current()).toMatchObject({ token: "renewed", confirmOnBoot: true });
+    storeToken({ confirmOnBoot: false });
+    expect(current()).toMatchObject({ token: "current-token", confirmOnBoot: false });
+    clearDeviceAuthToken(tokenParams);
+    expect(current()).toBeNull();
+    storeToken({ confirmOnBoot: false });
+    expect(current()).toMatchObject({ token: "current-token", confirmOnBoot: false });
+  });
+
+  it("does not admit fallback grants when the browser identity is unavailable", () => {
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("unavailable");
+    });
+    storeToken({ confirmOnBoot: true });
+    expect(loadDeviceAuthToken(tokenParams)?.confirmOnBoot).toBe(true);
+    expect(loadCurrentDeviceAuthToken(tokenParams.gatewayUrl)).toBeNull();
+  });
+
   it("keeps credentials scoped to the requested Gateway route", () => {
     storeIdentity();
     const gatewayUrl = `${tokenParams.gatewayUrl}/first`;
     storeToken({ gatewayUrl, token: "first-token" });
     expect(loadCurrentDeviceAuthToken(`${tokenParams.gatewayUrl}/second`)).toBeNull();
-    expect(loadCurrentDeviceAuthToken(gatewayUrl)).toBe("first-token");
+    expect(loadCurrentDeviceAuthToken(gatewayUrl)?.token).toBe("first-token");
   });
 
   it.each([

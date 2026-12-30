@@ -1,5 +1,41 @@
 import { listen } from "../lib/reactive/listener.ts";
+import type { BootRecord } from "./boot-record.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
+import type { ApplicationGatewaySnapshot } from "./gateway.ts";
+
+export function bootDraftAccount(
+  snapshot: ApplicationGatewaySnapshot,
+  record: BootRecord | null,
+  viewer: string | undefined,
+) {
+  const writer = viewer || record?.profileId;
+  const scope = !viewer || viewer === record?.profileId ? record?.recoveryScope : undefined;
+  if (snapshot.phase !== "connected") {
+    if (
+      scope &&
+      !record?.confirmOnBoot &&
+      scope === snapshot.client?.offlineRecoveryScope &&
+      !element?.hasAttribute("data-submit-queued")
+    ) {
+      return "unknown";
+    }
+    return "pending";
+  }
+  const profile = snapshot.selfUser?.id;
+  if (writer && profile) {
+    return writer === profile ? "matched" : "changed";
+  }
+  const client = snapshot.client;
+  const live =
+    snapshot.hello?.auth?.recoveryScope ?? (client?.recoveryScopeReady && client.recoveryScope);
+  if (
+    (writer && snapshot.selfUser === undefined && !snapshot.selfProfileFailed) ||
+    (scope && !live && !client?.recoveryScopeReady)
+  ) {
+    return "pending";
+  }
+  return scope && live && live !== scope ? "changed" : "unknown";
+}
 
 type BootComposerDraft = {
   text: string;
@@ -12,6 +48,7 @@ type BootComposerDraft = {
 const BOOT_COMPOSER_ID = "openclaw-boot-composer";
 
 let element: HTMLTextAreaElement | null = null;
+let pendingSession: string | undefined;
 let scroll: readonly [left: number, top: number] = [0, 0];
 let stopHistory: (() => void) | undefined;
 let stopReloadGuard: (() => void) | undefined;
@@ -73,9 +110,17 @@ export function settleBootComposer(): void {
   }
 }
 
-export function takeBootComposer(): BootComposerDraft | null {
+export function takeBootComposer(sessionKey?: string, pending = false): BootComposerDraft | null {
   const textarea = element;
   if (!textarea) {
+    return null;
+  }
+  if (pendingSession && sessionKey && sessionKey !== pendingSession) {
+    retireBootComposer();
+    return null;
+  }
+  if (pending) {
+    pendingSession = sessionKey;
     return null;
   }
   const draft: BootComposerDraft = {
@@ -94,7 +139,8 @@ export function retireBootComposer(): void {
   stopReloadGuard = undefined;
   stopHistory?.();
   stopHistory = undefined;
-  element?.remove();
+  (element ?? globalThis.document?.getElementById?.(BOOT_COMPOSER_ID))?.remove();
   element = null;
+  pendingSession = undefined;
   scroll = [0, 0];
 }

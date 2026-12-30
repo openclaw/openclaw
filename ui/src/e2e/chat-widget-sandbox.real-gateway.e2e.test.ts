@@ -130,7 +130,10 @@ suite.define(() => {
     { timeout: 120_000 },
     async (face) => {
       const key = `agent:main:dashboard:warm-connect-${face}`;
-      const sessionId = await createSession(key, `Warm ${face} connection`);
+      const title = `Warm ${face} connection`;
+      const sidebar = `Demo private sidebar ${face}`;
+      const sessionId = await createSession(key, title);
+      await createSession(`agent:main:thread:demo-sidebar-${face}`, sidebar);
       await rpc("sessions.patch", { key, boardFace: "dashboard" });
       await rpc("board.widget.put", {
         sessionKey: key,
@@ -156,7 +159,14 @@ suite.define(() => {
       const url = await sessionUrl(key, face);
       const observations: unknown[] = [];
       await suite.withPage(browserOptions, async ({ page }) => {
-        await page.addInitScript(installWarmConnectSocketTrace);
+        const cached = "Cached warm connection transcript.";
+        await page.addInitScript(installWarmConnectSocketTrace, [
+          title,
+          sidebar,
+          cached,
+          "Linked mission",
+          "/chat/main/3c4d5e6f",
+        ]);
         await page.addInitScript(installWarmConnectIdentityGate);
         await page.goto(url);
         const login = page.getByRole("link", { name: "Log in", exact: true });
@@ -184,27 +194,44 @@ suite.define(() => {
         );
         for (let reload = 0; reload < 2; reload++) {
           await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
-          await page.evaluate(persistColdLoadWarmState, {
+          const warm = await page.evaluate(persistColdLoadWarmState, {
             sessionKey: key,
             sidebarView: "sessions",
           } satisfies Parameters<typeof persistColdLoadWarmState>[0]);
           if (reload === 0) {
+            expect(warm.rosterContainsSession).toBe(true);
+            expect(JSON.stringify(warm.storage.records.sidebarSnapshots)).toContain(sidebar);
+            const messages = JSON.stringify(warm.storage.records.snapshots);
+            expect(messages).toContain(cached);
+            expect(messages).toContain("[Linked mission](/chat/main/3c4d5e6f)");
             await page.evaluate(() => sessionStorage.setItem("warm-connect-hold-identity", "1"));
           }
           await page.reload();
           if (reload === 0) {
             try {
               await page.waitForFunction(() => window.warmConnectIdentityPending === true);
-              await transcript.waitFor();
-              await page.getByRole("link", { name: "Linked mission", exact: true }).waitFor();
+              await page.locator("openclaw-app-sidebar .sidebar-footer-bar__home").waitFor();
               const trace = await page.evaluate(() => window.warmConnectSocketTrace);
-              observations.push({ face, reload, stage: "cached-before-connect", trace });
+              expect(trace?.connects).toBe(0);
+              observations.push({ face, reload, stage: "identity-held", trace });
             } finally {
               await page.evaluate(() => window.releaseWarmConnectIdentity?.());
             }
           }
-          await waitForControlUiGatewayReady(page);
-          await transcript.waitFor();
+          let delayed;
+          try {
+            await waitForControlUiGatewayReady(page);
+            if (reload === 0) {
+              expect(await page.evaluate(() => window.warmConnectExposure)).toEqual([]);
+            }
+            await transcript.waitFor();
+            await page.getByRole("link", { name: "Linked mission", exact: true }).waitFor();
+          } finally {
+            delayed = await page.evaluate(() => window.releaseWarmHistory?.());
+          }
+          if (reload === 0) {
+            expect(delayed).toBeGreaterThan(0);
+          }
           const trace = await page.evaluate(() => window.warmConnectSocketTrace);
           observations.push({ face, reload, trace });
           await writeFile(

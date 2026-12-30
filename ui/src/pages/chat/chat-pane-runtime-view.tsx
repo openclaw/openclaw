@@ -96,6 +96,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "revealedMessage",
   ]);
   const [ready, setReady] = createSignal(false);
+  function canOpen() {
+    const { context } = runtime;
+    projectGateway(context.gateway).read();
+    return context.bootDraftAccount !== "waiting";
+  }
   let preparedInlineCommands: InlineCommandPresentation | undefined;
   let preparationError: string | undefined;
   let disposed = false;
@@ -133,7 +138,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     return promise;
   };
 
-  onSettled(() => {
+  function preparePane() {
     const gateway = runtime.context.gateway;
     const root = document.documentElement;
     const joinDetails =
@@ -171,7 +176,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           setReady(true);
         }
       });
-  });
+  }
   onCleanup(() => {
     disposed = true;
     cancelLayout(runtime);
@@ -539,9 +544,18 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     );
   }
 
+  function OpeningPane() {
+    onSettled(preparePane);
+    return (
+      <Show when={ready()} fallback={<LoadingState route composer={runtime.ownsRouteComposer} />}>
+        <PreparedPane />
+      </Show>
+    );
+  }
+
   return (
-    <Show when={ready()} fallback={<LoadingState route composer={runtime.ownsRouteComposer} />}>
-      <PreparedPane />
+    <Show when={canOpen()} fallback={<LoadingState route composer={runtime.ownsRouteComposer} />}>
+      <OpeningPane />
     </Show>
   );
 }

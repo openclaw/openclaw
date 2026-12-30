@@ -9,7 +9,7 @@ export function createQueuedSubmit(
   submitDraft: (draft: string) => void,
 ) {
   const queued = state.presentation.queuedSubmit;
-  const submitQueued = queued !== null && queued === visibleDraft;
+  const submitQueued = queued?.draft === visibleDraft;
   return {
     submitQueued,
     queuedSubmitDue:
@@ -24,11 +24,11 @@ export function createQueuedSubmit(
         return;
       }
       const draft = props.getDraft?.() ?? props.draft;
-      if (current === draft && props.submitPending && !canSubmitDraft(draft)) {
+      if (current.draft === draft && props.submitPending && !canSubmitDraft(draft)) {
         return;
       }
       queueComposerSubmit(state, null);
-      if (current === draft) {
+      if (current.draft === draft && (!current.valid || current.valid())) {
         submitDraft(draft);
       }
     },

@@ -82,10 +82,10 @@ An unreachable Gateway shows **Gateway unreachable** guidance.
 
 ## Warm reload
 
-After a successful sign-in, the browser can reopen its cached sidebar,
-conversation, and drafts while the Gateway is unreachable. This works for token,
-device-token, trusted-proxy, Tailscale, and password sign-ins. Passwords are never
-saved.
+With a matching Gateway token or a directly paired browser, you can reopen the
+cached sidebar, conversation, and drafts offline. With a password, trusted proxy,
+Tailscale, or automatic browser sign-in, the Gateway must confirm your account
+before the browser shows saved chats. Passwords are never saved.
 
 - You can read, draft, and queue input offline. Everything else waits for the
   Gateway.
@@ -93,8 +93,7 @@ saved.
 - Cached data is separate for each Gateway and account. Switching accounts cannot
   send the previous account's input.
 - A rejected sign-in or pairing, **Forget this browser**, and a credential change
-  end cached access. A proxy sign-out outside OpenClaw takes effect when the
-  Gateway is reachable again.
+  end cached access.
 - Anyone with access to the browser profile can read its cached data. Clearing
   site data removes it, including drafts and sign-in state.
 
@@ -126,8 +125,13 @@ Personal sidebar pins work offline.
 
 ## Chat messages while offline
 
-During the first connection, your draft stays in the composer. After that, text and
-attachment messages queue in the tab and send automatically after reconnect.
+You can type while signing in. A send queued during startup goes through only
+when the Gateway confirms the same account and you still have access to the chat.
+If you started typing without a known account, review the draft and send it yourself.
+A different account cannot see the draft.
+
+After the first connection, text and attachment messages queue in the tab and
+send automatically after reconnect.
 
 | State                     | Meaning                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------ |

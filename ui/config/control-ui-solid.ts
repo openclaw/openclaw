@@ -14,6 +14,63 @@ export function controlUiSolidPlugin(include: FilterPattern = /\.[jt]sx$/u): Plu
       performanceTracks: false,
     }),
     {
+      name: "openclaw:omit-client-hydration-urls",
+      apply: "build",
+      enforce: "post",
+      transform(code, id, options) {
+        if (
+          options?.ssr ||
+          this.environment.config.consumer !== "client" ||
+          !id.includes("/ui/src/") ||
+          !code.includes("src/") ||
+          !code.includes("lazy")
+        ) {
+          return undefined;
+        }
+        const { body } = this.parse(code);
+        const urls = new Map<string, number>();
+        for (const node of body) {
+          if (node.type !== "ImportDeclaration" || node.source.value !== "solid-js") {
+            continue;
+          }
+          for (const spec of node.specifiers) {
+            if (spec.type === "ImportSpecifier" && spec.imported.type === "Identifier") {
+              const name = spec.imported.name;
+              if (name === "lazy" || name === "lazyModule") {
+                urls.set(spec.local.name, name === "lazy" ? 2 : 1);
+              }
+            }
+          }
+        }
+        let result = code;
+        for (const node of body) {
+          const decl = node.type === "ExportNamedDeclaration" ? node.declaration : node;
+          if (decl?.type !== "VariableDeclaration") {
+            continue;
+          }
+          for (const { init } of decl.declarations) {
+            if (init?.type !== "CallExpression" || init.callee.type !== "Identifier") {
+              continue;
+            }
+            const args = init.arguments;
+            const url = args.at(-1);
+            const start = args.at(-2)?.end;
+            if (
+              start !== undefined &&
+              urls.get(init.callee.name) === args.length - 1 &&
+              url?.type === "Literal" &&
+              typeof url.value === "string" &&
+              url.value.startsWith("src/")
+            ) {
+              const gap = code.slice(start, url.end).replace(/[^\r\n\u2028\u2029]/gu, " ");
+              result = result.slice(0, start) + gap + result.slice(url.end);
+            }
+          }
+        }
+        return result === code ? undefined : { code: result, map: null };
+      },
+    },
+    {
       name: "openclaw:solid-test-runtime",
       enforce: "post",
       apply(config, env) {

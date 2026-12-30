@@ -99,10 +99,7 @@ describe("warm boot profile validation", () => {
 
   it("asks Home for confirmation when the saved account had a restricted session cap", () => {
     window.history.replaceState({}, "", "/chat/main");
-    persistSessionToken(loadSettings().gatewayUrl, "");
     seedBootRecord({
-      authMethod: "trusted-proxy",
-      credential: "",
       recoveryScope: "account-a",
       sessionCap: "invited",
       agents: makeBootRoster({ mainKey: "workspace" }),
@@ -116,12 +113,27 @@ describe("warm boot profile validation", () => {
     expectDefaults(runtime, "per-sender", true);
   });
 
-  it("admits a previously signed-in trusted-proxy account before server connection", async () => {
+  it.each(["trusted-proxy", "password", "tailscale"])(
+    "holds %s data until confirmation",
+    (authMethod) => {
+      persistSessionToken(loadSettings().gatewayUrl, "");
+      seedBootRecord({
+        authMethod,
+        credential: "",
+        recoveryScope: "account-a",
+        groups: [{ name: "Private", position: 0 }],
+      });
+      const runtime = bootstrapApplication();
+      expect(runtime.warmBoot).toBe(false);
+      expect(runtime.context.sessions.state.groupSettings).toEqual([]);
+      expect(runtime.context.offlineSessionDefaults).toBeNull();
+      expect(runtime.context.agentIdentity.get("main")).toBeNull();
+    },
+  );
+
+  it("admits the selected direct credential before server connection", async () => {
     window.history.replaceState({}, "", "/chat/main");
-    persistSessionToken(loadSettings().gatewayUrl, "");
     seedBootRecord({
-      authMethod: "trusted-proxy",
-      credential: "",
       recoveryScope: "account-a",
       agents: makeBootRoster({
         mainKey: "workspace",

@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createAgentCapability } from "../lib/agents/index.ts";
 import {
   createTestSessionCapability,
@@ -9,6 +10,7 @@ import {
 import * as errors from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import {
+  bootDocumentProfile,
   clearBootRecords,
   persistBootRecord,
   readBootRecord,
@@ -22,6 +24,7 @@ import {
   subscribeWarmBootConnection,
 } from "./bootstrap-warm-boot.ts";
 import { makeBootRecord, makeBootRoster } from "./bootstrap.test-support.ts";
+import { createGatewayCredentials } from "./gateway-store.credentials.ts";
 import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
 
 const credential = () => "test-token";
@@ -91,6 +94,45 @@ describe("Control UI boot record", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
+
+  it("recognizes the document viewer only for its matching HTTP or WebSocket endpoint", () => {
+    const attr = CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE;
+    const root = document.documentElement;
+    const page = { basePath: "/demo", preferences: { profileId: "demo" } };
+    root.setAttribute(attr, JSON.stringify(page));
+    try {
+      const http = window.location.origin + page.basePath;
+      const ws = http.replace(/^http/u, "ws");
+      expect(bootDocumentProfile(http + "?one=1")).toBe("demo");
+      expect(bootDocumentProfile(ws + "?two=2")).toBe("demo");
+      expect(bootDocumentProfile(http + "/other")).toBeUndefined();
+      expect(bootDocumentProfile("https://other.example.test/demo")).toBeUndefined();
+      expect(gatewayCredentialScope(http + "?one=1")).not.toBe(
+        gatewayCredentialScope(http + "?two=2"),
+      );
+      expect(gatewayCredentialScope(http)).not.toBe(gatewayCredentialScope(ws));
+    } finally {
+      root.removeAttribute(attr);
+    }
+  });
+
+  it.each(["protected", "expired", "missing"])(
+    "withholds recovery for a %s record",
+    async (state) => {
+      const saved = accountRecord(recordScope);
+      if (state !== "missing") {
+        await write(saved);
+      }
+      if (state === "expired") {
+        vi.setSystemTime(saved.savedAt + 31 * 86_400_000);
+      }
+      const settings = { gatewayUrl: recordScope, token: "", password: "", bootstrapToken: "" };
+      const previous = { offlineRecoveryScope: saved.recoveryScope };
+      const result = createGatewayCredentials(true).prepare(settings, false, previous);
+      expect(result.offlineRecoveryScope).toBeUndefined();
+      expect(result.offlineRecoveryAuth?.credential).toBe(state === "protected" ? "" : undefined);
+    },
+  );
 
   it.each(["debounce", "pagehide", "hidden"])(
     "flushes the latest pending record on %s",

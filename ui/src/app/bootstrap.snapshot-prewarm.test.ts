@@ -123,14 +123,22 @@ it.each([true, false])("prewarms the selected Gateway without a page record (%s)
 });
 
 it.each([
-  { authMethod: "token", token: "changed-token", warm: false, retained: true },
-  { authMethod: "token", token: "", warm: false, retained: true },
-  { authMethod: "device-token", token: "", warm: true, retained: true },
-  { authMethod: "device-token", token: "new-operator-token", warm: false, retained: true },
-  { authMethod: "trusted-proxy", token: "test-token", warm: false, retained: false },
+  { authMethod: "token", token: "changed-token", grant: false, warm: false, retained: true },
+  { authMethod: "token", token: "", grant: false, warm: false, retained: true },
+  { authMethod: "device-token", token: "", grant: false, warm: true, retained: true },
+  { authMethod: "device-token", token: "", grant: undefined, warm: false, retained: true },
+  { authMethod: "device-token", token: "", grant: true, warm: false, retained: true },
+  {
+    authMethod: "device-token",
+    token: "new-operator-token",
+    grant: false,
+    warm: false,
+    retained: true,
+  },
+  { authMethod: "trusted-proxy", token: "test-token", grant: false, warm: false, retained: false },
 ])(
-  "$authMethod boot with operator '$token' and device 'test-token' is warm: $warm",
-  ({ authMethod, token, warm, retained }) => {
+  "$authMethod boot with operator '$token' and device grant $grant is warm: $warm",
+  ({ authMethod, token, grant, warm, retained }) => {
     window.history.replaceState({}, "", "/chat");
     const settings = configure({ sessionKey: "agent:main:main" }, token);
     localStorage.setItem(
@@ -148,6 +156,7 @@ it.each([
       role: "operator",
       token: "test-token",
       scopes: ["operator.read"],
+      confirmOnBoot: grant,
     });
     const scope = gatewayCredentialScope(settings.gatewayUrl);
     localStorage.setItem(

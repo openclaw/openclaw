@@ -16,6 +16,8 @@ declare global {
   interface Window {
     releaseWarmConnectIdentity?: () => void;
     warmConnectIdentityPending?: boolean;
+    warmConnectExposure?: string[];
+    releaseWarmHistory?: () => number;
     warmConnectSocketTrace?: {
       sockets: number;
       connects: number;
@@ -38,13 +40,50 @@ export function installWarmConnectIdentityGate(): void {
     gate.resolve();
   };
   crypto.subtle.digest = async (...args) => {
-    window.warmConnectIdentityPending = true;
-    await gate.promise;
+    if (args[1] instanceof ArrayBuffer && args[1].byteLength === 32) {
+      window.warmConnectIdentityPending = true;
+      await gate.promise;
+    }
     return digest(...args);
   };
 }
 
-export function installWarmConnectSocketTrace(): void {
+export function installWarmConnectSocketTrace(markers: string[]): void {
+  let holding =
+    window === window.top && sessionStorage.getItem("warm-connect-hold-identity") === "1";
+  const delayed: (() => void)[] = [];
+  window.releaseWarmHistory = () => {
+    holding = false;
+    const requests = delayed.splice(0);
+    for (const send of requests) {
+      send();
+    }
+    return requests.length;
+  };
+  const exposed = new Set<string>();
+  const observe = (records: MutationRecord[]) => {
+    const text = [document.title, document.body?.innerHTML];
+    for (const record of records) {
+      text.push(record.oldValue ?? "");
+      for (const node of record.removedNodes) {
+        text.push(node.textContent ?? "");
+      }
+    }
+    for (const marker of markers) {
+      if (text.some((part) => part?.includes(marker))) {
+        exposed.add(marker);
+      }
+    }
+  };
+  const observer = new MutationObserver(observe);
+  if (holding) {
+    observer.observe(document, {
+      subtree: true,
+      childList: true,
+      characterDataOldValue: true,
+      attributeOldValue: true,
+    });
+  }
   const trace = {
     sockets: 0,
     connects: 0,
@@ -63,18 +102,31 @@ export function installWarmConnectSocketTrace(): void {
   };
   const frame = (socket: number, direction: "send" | "receive", data: unknown) => {
     if (typeof data !== "string") {
-      return;
+      return undefined;
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(data);
     } catch {
-      return;
+      return undefined;
     }
     if (typeof parsed !== "object" || parsed === null) {
-      return;
+      return undefined;
     }
     const value = parsed as Record<string, unknown>;
+    if (
+      holding &&
+      direction === "receive" &&
+      value.type === "res" &&
+      typeof value.payload === "object" &&
+      value.payload &&
+      "type" in value.payload &&
+      value.payload.type === "hello-ok"
+    ) {
+      observe(observer.takeRecords());
+      observer.disconnect();
+      window.warmConnectExposure ??= [...exposed];
+    }
     const error =
       typeof value.error === "object" && value.error !== null
         ? (value.error as Record<string, unknown>)
@@ -92,6 +144,7 @@ export function installWarmConnectSocketTrace(): void {
       ...(typeof value.ok === "boolean" ? { ok: value.ok } : {}),
       ...(typeof error?.code === "string" ? { errorCode: error.code } : {}),
     });
+    return typeof value.method === "string" ? value.method : undefined;
   };
   window.WebSocket = new Proxy(window.WebSocket, {
     construct(Target, args) {
@@ -101,7 +154,15 @@ export function installWarmConnectSocketTrace(): void {
       const send = socket.send.bind(socket);
       const close = socket.close.bind(socket);
       socket.send = (data) => {
-        frame(id, "send", data);
+        const method = frame(id, "send", data);
+        if (
+          holding &&
+          method &&
+          ["chat.startup", "chat.history", "sessions.messages.subscribe"].includes(method)
+        ) {
+          delayed.push(() => send(data));
+          return;
+        }
         send(data);
       };
       socket.close = (code, reason) => {

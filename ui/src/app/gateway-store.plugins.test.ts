@@ -260,7 +260,7 @@ describe("warm admission ownership", () => {
     vi.unstubAllGlobals();
   });
 
-  it("supplies cached identity without authorizing recovery", () => {
+  it("withholds the proxy recovery scope until confirmation", () => {
     const settings = { ...loadSettings(), token: "" };
     const record = bootRecord(gatewayCredentialScope(settings.gatewayUrl), {
       authMethod: "trusted-proxy",
@@ -270,7 +270,7 @@ describe("warm admission ownership", () => {
     window.dispatchEvent(new Event("pagehide"));
     const { gateway, current } = createGatewayStoreTestStore({ settings });
     gateway.connect();
-    expect(current().testOptions.offlineRecoveryScope).toBe("account-a");
+    expect(current().testOptions.offlineRecoveryScope).toBeUndefined();
     expect(current().testOptions.offlineRecoveryAuth?.credential).toBe("");
     expect(current().testOptions.password).toBeUndefined();
     expect(current().testOptions.token).toBeUndefined();

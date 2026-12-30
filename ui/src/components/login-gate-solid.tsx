@@ -13,6 +13,11 @@ import {
 } from "solid-js";
 import type { ThemeBranding, ThemeMascot } from "../../../packages/gateway-protocol/src/theme.ts";
 import { normalizeBasePath } from "../app-route-paths.ts";
+import {
+  bootComposerElement,
+  settleBootComposer,
+  snapshotBootComposerScroll,
+} from "../app/boot-composer.ts";
 import { canReloadControlUiDocument } from "../app/document-reload-guard.ts";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import { controlUiPublicAssetPath } from "../app/public-assets.ts";
@@ -323,6 +328,20 @@ function StatusBody(
         )}
       </Show>
       <Steps feedback={props.feedback} />
+      <Show when={props.feedback.kind === "pairing-required" && bootComposerElement()}>
+        {(field) => {
+          onSettled(() => {
+            settleBootComposer();
+            return snapshotBootComposerScroll;
+          });
+          return (
+            <label class="field">
+              {t("sessionsView.unsentDraft")}
+              {field()}
+            </label>
+          );
+        }}
+      </Show>
       {props.feedback.kind === "busy" && (
         <p class="login-gate__retry" aria-live="off">
           {retrySeconds() > 0

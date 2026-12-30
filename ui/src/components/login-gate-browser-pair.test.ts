@@ -120,7 +120,7 @@ describe("browser pairing", () => {
     gate.approve();
     await settle();
     expect(gate.onBrowserPaired).toHaveBeenCalledWith(gatewayUrl);
-    expect(storedToken(gatewayUrl)).toMatchObject({ token: "device-token" });
+    expect(storedToken(gatewayUrl)).toMatchObject({ token: "device-token", confirmOnBoot: false });
     expect(gate.element.querySelector("#login-gate-url")).not.toBeNull();
   });
 

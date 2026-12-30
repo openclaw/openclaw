@@ -110,8 +110,10 @@ function writeStore(gatewayUrl: string, store: DeviceAuthStore) {
   } catch {}
 }
 
-function canonicalDeviceAuthTokens(tokens: DeviceAuthStore["tokens"]) {
-  const canonical: DeviceAuthStore["tokens"] = {};
+type BrowserGrant = DeviceAuthEntry & { confirmOnBoot?: boolean };
+
+function canonicalDeviceAuthTokens(tokens: Record<string, BrowserGrant>) {
+  const canonical: Record<string, BrowserGrant> = {};
   for (const [rawRole, entry] of Object.entries(tokens)) {
     const role = normalizeDeviceAuthRole(rawRole);
     if (!role || !entry || typeof entry.token !== "string") {
@@ -119,6 +121,7 @@ function canonicalDeviceAuthTokens(tokens: DeviceAuthStore["tokens"]) {
     }
     canonical[role] = {
       token: entry.token,
+      confirmOnBoot: entry.confirmOnBoot,
       role,
       scopes: normalizeDeviceAuthScopes(Array.isArray(entry.scopes) ? entry.scopes : undefined),
       updatedAtMs: Number.isFinite(entry.updatedAtMs) ? entry.updatedAtMs : 0,
@@ -131,7 +134,7 @@ export function loadDeviceAuthToken(params: {
   deviceId: string;
   gatewayUrl: string;
   role: string;
-}): DeviceAuthEntry | null {
+}): BrowserGrant | null {
   const store = readStore(params.gatewayUrl);
   if (!store || store.deviceId !== params.deviceId) {
     return null;
@@ -140,7 +143,7 @@ export function loadDeviceAuthToken(params: {
   return canonicalDeviceAuthTokens(store.tokens)[role] ?? null;
 }
 
-export function loadCurrentDeviceAuthToken(gatewayUrl: string): string | null {
+export function loadCurrentDeviceAuthToken(gatewayUrl: string): BrowserGrant | null {
   const identity = readStoredDeviceIdentity(getSafeLocalStorage());
   if (!identity) {
     return null;
@@ -150,7 +153,7 @@ export function loadCurrentDeviceAuthToken(gatewayUrl: string): string | null {
     gatewayUrl,
     role: "operator",
   });
-  return entry?.scopes.includes("operator.read") ? entry.token : null;
+  return entry?.scopes.includes("operator.read") ? entry : null;
 }
 
 export function storeDeviceAuthToken(params: {
@@ -159,10 +162,14 @@ export function storeDeviceAuthToken(params: {
   role: string;
   token: string;
   scopes?: string[];
-}): DeviceAuthEntry {
+  confirmOnBoot?: boolean;
+}): BrowserGrant {
   const existing = readStore(params.gatewayUrl);
   const role = normalizeDeviceAuthRole(params.role);
-  const entry: DeviceAuthEntry = {
+  const tokens =
+    existing?.deviceId === params.deviceId ? canonicalDeviceAuthTokens(existing.tokens) : {};
+  const entry: BrowserGrant = {
+    confirmOnBoot: params.confirmOnBoot ?? tokens[role]?.confirmOnBoot,
     token: params.token,
     role,
     scopes: normalizeDeviceAuthScopes(params.scopes),
@@ -172,7 +179,7 @@ export function storeDeviceAuthToken(params: {
     version: 1,
     deviceId: params.deviceId,
     tokens: {
-      ...(existing?.deviceId === params.deviceId ? canonicalDeviceAuthTokens(existing.tokens) : {}),
+      ...tokens,
       [role]: entry,
     },
   });

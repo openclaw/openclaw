@@ -129,6 +129,7 @@ export function createBrowserPairSession(params: {
         deviceId: active.identity.deviceId,
         role: body.role,
         token: body.deviceToken,
+        confirmOnBoot: false,
         scopes: body.scopes ?? [],
         gatewayUrl: active.gatewayUrl,
       });
