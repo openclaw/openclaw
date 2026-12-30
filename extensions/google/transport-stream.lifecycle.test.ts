@@ -1189,6 +1189,61 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
           };
         }),
       ),
+      ...(["error", "body", "data"] as const).flatMap((carrier) =>
+        (
+          [
+            "error",
+            "body",
+            "errorBody",
+            "detail",
+            "details",
+            "message",
+            "error_description",
+          ] as const
+        ).flatMap((wrapper) =>
+          [429, 503].map((status) => {
+            const nested = { error: { status, ...nestedRetryInfo() } };
+            const wrapped =
+              wrapper === "details"
+                ? [nested]
+                : wrapper === "message" || wrapper === "error_description"
+                  ? JSON.stringify(nested)
+                  : nested;
+            return {
+              name: `nested ${status} response.${carrier}.${wrapper}.error`,
+              response: { status: 503, [carrier]: { [wrapper]: wrapped } },
+              wait: status === 503 ? 75_000 : 2_000,
+              typed: true,
+            };
+          }),
+        ),
+      ),
+      ...[429, 503].map((status) => ({
+        name: `nested ${status} in a response.data details list`,
+        response: {
+          status: 503,
+          data: { details: [[[[{ body: { error: { status, ...nestedRetryInfo() } } }]]]] },
+        },
+        wait: status === 503 ? 75_000 : 2_000,
+        typed: true,
+      })),
+      {
+        name: "selected proxy 429 through mixed direct wrappers",
+        response: {
+          status: 503,
+          data: {
+            body: {
+              detail: {
+                attempts: [
+                  { status: 429, details: { error: { status: 429, ...nestedRetryInfo() } } },
+                ],
+              },
+            },
+          },
+        },
+        wait: 75_000,
+        typed: true,
+      },
     ].flatMap((test) => [false, true].map((managed) => Object.assign({ managed }, test))),
   )("uses active Vertex response carrier timing ($name, managed $managed)", async (test) => {
     const { response: carrierResponse, managed, wait } = test;

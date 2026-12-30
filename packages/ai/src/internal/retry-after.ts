@@ -560,7 +560,11 @@ function normalizeHttpDetails(
   }
   const details = Array.isArray(value) ? value : timingDetails(value);
   const normalize = (entry: unknown) => {
-    const record = asOptionalRecord(timingDetails(entry));
+    const decoded = timingDetails(entry);
+    if (checkResponseStatus && Array.isArray(decoded)) {
+      return normalizeHttpDetails(decoded, remaining - 1, transportStatus, checkResponseStatus);
+    }
+    const record = asOptionalRecord(decoded);
     return record
       ? normalizeHttpRetryRecord(record, remaining, transportStatus, checkResponseStatus)
       : entry;
@@ -632,28 +636,30 @@ function normalizeHttpRetryRecord(
   const normalized = { ...record };
   for (const key of HTTP_DIAGNOSTIC_FIELDS) {
     const field = timingDetails(record[key]);
-    // Direct error envelopes inherit the response's status. The selected
-    // attempt below establishes its own status before normalizing its details.
-    const checkFieldStatus = checkResponseStatus && key === "error";
     if (Array.isArray(field)) {
       normalized[key] = normalizeHttpDetails(
         field,
         remaining - 1,
         transportStatus,
-        checkFieldStatus,
+        checkResponseStatus,
       );
     } else if (asOptionalRecord(field)) {
       normalized[key] = normalizeHttpRetryRecord(
         field,
         remaining - 1,
         transportStatus,
-        checkFieldStatus,
+        checkResponseStatus,
       );
     }
   }
   selectHttpMessage(normalized, asOptionalRecord(normalized.error), transportStatus);
   if (record.details !== undefined) {
-    normalized.details = normalizeHttpDetails(record.details, remaining - 1, transportStatus);
+    normalized.details = normalizeHttpDetails(
+      record.details,
+      remaining - 1,
+      transportStatus,
+      checkResponseStatus,
+    );
   }
   const response = asOptionalRecord(timingDetails(record.response));
   const responseStatus = httpTimingStatus(response);
@@ -676,8 +682,15 @@ function normalizeHttpRetryRecord(
   }
   if (Array.isArray(record.attempts)) {
     const selected = lastProviderAttempt(record.attempts);
-    const selectedStatus = httpTimingStatus(selected) ?? transportStatus;
-    const attempt = normalizeHttpRetryRecord(selected, remaining - 1, selectedStatus);
+    const attemptStatus = httpTimingStatus(selected);
+    const selectedStatus = attemptStatus ?? transportStatus;
+    // The recorded attempt can establish a new status for its own details.
+    const attempt = normalizeHttpRetryRecord(
+      selected,
+      remaining - 1,
+      selectedStatus,
+      checkResponseStatus && attemptStatus !== undefined,
+    );
     if (attempt) {
       const details = asOptionalRecord(timingDetails(attempt.details));
       selectHttpMessage(attempt, asOptionalRecord(details?.error), selectedStatus);
