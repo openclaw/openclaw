@@ -39,7 +39,7 @@ describe.each([
     {
       name: "binds labels in any order",
       questions: decision,
-      reply: "question 2: Approved\r\n\r\nQuestion 1: Deny",
+      reply: "question  2 = Approved\r\n\r\nQuestion 1 : Deny",
       expected: { ruling: ["Deny"], authorization: ["Approved"] },
     },
     {
@@ -156,8 +156,8 @@ describe.each([
     {
       name: "keeps free-text answers numbered in order",
       questions: [question("home", "Home"), question("work", "Work")],
-      reply: "1. Main Street\n2. Oak Avenue",
-      expected: { home: ["1. Main Street"], work: ["2. Oak Avenue"] },
+      reply: "1.\tMain Street\n2.  Oak Avenue",
+      expected: { home: ["1.\tMain Street"], work: ["2.  Oak Avenue"] },
     },
     {
       name: "asks again for free-text answers numbered out of order",
@@ -184,13 +184,25 @@ describe.each([
       expected: { areas: [], note: ["Yes"] },
     },
     {
-      name: "keeps the marker in an answer to another question",
+      name: "keeps the marker outside a shown option",
       questions: [
-        question("target", "Target", ["Canary\nSlow", "Canary Slow"]),
-        question("separator", "Separator", ["Comma", "Tab"]),
+        question("target", "Target", ["Canary\nSlow", "Use ⏎ as the separator"]),
+        question("note", "Note", ["Canary\nSlow", "Other"]),
       ],
-      reply: "Question 1: 1\nQuestion 2: Use ⏎ as the separator",
-      expected: { target: ["Canary\nSlow"], separator: ["Use ⏎ as the separator"] },
+      reply: "Question 1: use ⏎ as the separator\nQuestion 2: Split at ⏎",
+      expected: { target: ["Use ⏎ as the separator"], note: ["Split at ⏎"] },
+    },
+    {
+      name: "asks for the number when an answer contains a shown option",
+      questions: [
+        question("target", "Target", ["Canary\nSlow (Recommended)", "Other"]),
+        {
+          ...question("note", "Note"),
+          options: [{ label: "Staging", description: "Smoke test\nReview" }, { label: "Other" }],
+        },
+      ],
+      reply: "Question 1: Maybe canary ⏎ slow?\nQuestion 2: Staging - Smoke test ⏎ Review",
+      expected: { target: [], note: [] },
     },
     {
       name: "asks for the number when two options look alike",

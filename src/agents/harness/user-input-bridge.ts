@@ -90,14 +90,20 @@ function formatUserInputPrompt(
   return lines.join("\n");
 }
 
-function hasFlattenedOption(
+function flatten(text: string): string {
+  return text.replace(/[ \t]*(?:\r\n?|\n)[ \t]*/g, " ⏎ ");
+}
+
+function listFlattenedTexts(
   { options }: AgentHarnessUserInputQuestion,
   labelWord: string | undefined,
-): boolean {
-  return (
-    labelWord !== undefined &&
-    (options ?? []).some(({ label, description }) => /[\r\n]/.test(`${label}${description ?? ""}`))
-  );
+): string[] {
+  return (labelWord ? (options ?? []) : []).flatMap(({ label, description = "" }) => {
+    const shown = /[\r\n]/.test(label)
+      ? flatten(label).replace(/\s+\(recommended\)$/iu, "")
+      : `${label} - ${flatten(description)}`;
+    return /[\r\n]/.test(`${label}${description}`) ? [shown.trim().toLowerCase()] : [];
+  });
 }
 
 function formatOptions(
@@ -105,9 +111,7 @@ function formatOptions(
   labelWord: string | undefined,
   formatText: (text: string) => string,
 ): string[] {
-  const format = hasFlattenedOption(question, labelWord)
-    ? (text: string) => formatText(text.replace(/[ \t]*(?:\r\n?|\n)[ \t]*/g, " ⏎ "))
-    : formatText;
+  const format = labelWord ? (text: string) => formatText(flatten(text)) : formatText;
   return (question.options ?? []).map(
     ({ label, description }, index) =>
       `${index + 1}. ${format(label)}${description ? ` - ${format(description)}` : ""}`,
@@ -254,7 +258,7 @@ export function buildAgentHarnessQuestionPromptPayload(params: {
 export function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion[]): string {
   const guidance = formatReplyGuidance(questions);
   const labelWord = questionLabelWord(questions);
-  return questions.some((question) => hasFlattenedOption(question, labelWord))
+  return questions.some((question) => listFlattenedTexts(question, labelWord).length > 0)
     ? `Choose options shown with ⏎ by number. ${guidance}`
     : guidance;
 }
@@ -321,7 +325,7 @@ export function buildPendingQuestionAnswers(
   const readText = isAskUser ? readAskUserAnswer : normalizeAgentHarnessUserInputAnswers;
   const labelWord = questionLabelWord(questions);
   const readAnswer: UserInputAnswerReader = (answer, question) =>
-    answer.includes("⏎") && hasFlattenedOption(question, labelWord)
+    listFlattenedTexts(question, labelWord).some((text) => answer.toLowerCase().includes(text))
       ? []
       : readText(answer, question);
   const labeled = readLabeledReply(questions, inputText, readAnswer);
@@ -390,6 +394,8 @@ function authoredTexts(questions: readonly AgentHarnessUserInputQuestion[]): str
   ]);
 }
 
+const NUMBERED_LINE = /^(\d+)\.(?:\s+(.+))?$/s;
+
 function readLabeledReply(
   questions: readonly AgentHarnessUserInputQuestion[],
   inputText: string,
@@ -399,11 +405,11 @@ function readLabeledReply(
   if (!labelWord || questions.length < 2) {
     return undefined;
   }
-  const label = new RegExp(`^${labelWord} (\\d+)[:.]\\s*(.*)$`, "i");
+  const label = new RegExp(`^${labelWord}\\s+(\\d+)\\s*(?:[:=-]|\\.(?=\\s|$))\\s*(.*)$`, "is");
   const lines = inputText.split(/\r?\n/).flatMap((line) => line.trim() || []);
   const labels = lines.map((line) => line.match(label));
   if (!labels.some(Boolean)) {
-    if (!lines.every((line) => /^\d+\.(?:\s|$)/.test(line))) {
+    if (!lines.every((line) => NUMBERED_LINE.test(line))) {
       return undefined;
     }
     const { answers } = readUserInputAnswers(questions, inputText, readAnswer);
@@ -428,7 +434,10 @@ function isCompleteReply(
   }
   if (
     questions.every(({ options }) => !options?.length) &&
-    lines.every((line, index) => line.startsWith(`${index + 1}. `))
+    lines.every((line, index) => {
+      const match = line.match(NUMBERED_LINE);
+      return Number(match?.[1]) === index + 1 && match?.[2];
+    })
   ) {
     return true;
   }
