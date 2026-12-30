@@ -56,18 +56,29 @@ const unfenced = (chunks: string[], marker: string) =>
   chunks.flatMap((chunk) => chunk.split("\n").filter((line) => !line.startsWith(marker))).join("");
 
 describe("fenced block streaming", () => {
-  it("closes an adjacent example across two short marker fragments", async () => {
+  it.each(
+    ["~~~", "~~~~~", "```", "`````"].flatMap((marker) =>
+      Array.from({ length: marker.length - 1 }, (_, i) => [
+        marker.slice(0, i + 1),
+        marker.slice(i + 1),
+      ]),
+    ),
+  )("closes an adjacent example across %s and %s", async (left, right) => {
     const { emit, subscription, chunks } = fenceHarness(true);
-    const first = "~~~ts\nfirst\n~~~";
-    const second = "~~~\n<final>literal</final>";
+    const marker = left.charAt(0).repeat(3);
+    const first = marker + "ts\nfirst\n" + marker;
+    const second = left + right + "\n<final>literal</final>";
     const message = textAssistant("<final>\n" + first);
     message.content.push(
-      ...[second, "~~", "~\nAfter\n</final>"].map((text) => ({ type: "text" as const, text })),
+      ...[second, left, right + "\nAfter\n</final>"].map((text) => ({
+        type: "text" as const,
+        text,
+      })),
     );
     emit({ type: "message_start", message: { role: "assistant" } });
     emit({ type: "message_end", message });
     await subscription.waitForPendingEvents();
-    expect(chunks().join("").trim()).toBe(first + "\n" + second + "\n~~~\nAfter");
+    expect(chunks().join("").trim()).toBe(first + "\n" + second + "\n" + left + right + "\nAfter");
   });
 
   it.each(["<tool_call>{}</tool_call>", "[Tool Result for ID lookup]\nexample"])(

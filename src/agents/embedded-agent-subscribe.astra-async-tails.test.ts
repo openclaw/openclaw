@@ -1309,6 +1309,13 @@ it("keeps a signed chunk released before Stop interrupts text_delta", async () =
   expect(last?.content[0]).toMatchObject({ type: "text", text: expect.stringContaining(answer) });
 });
 
+function splitAtEveryBoundary(source: string) {
+  return Array.from(
+    { length: source.length - 1 },
+    (_, offset) => [source.slice(0, offset + 1), source.slice(offset + 1)] as const,
+  );
+}
+
 it.each<{
   text: string | string[];
   recover: boolean;
@@ -1347,6 +1354,36 @@ it.each<{
   { text: "<final></final>", recover: true, delivered: [answer] },
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
+  {
+    text: "<final>~~~xml\n</final>\n~~~\n</final>",
+    recover: false,
+    delivered: ["~~~xml\n</final>\n~~~"],
+  },
+  ...["NO_REPLY", "Counter B."].flatMap((reply) =>
+    splitAtEveryBoundary('[Tool Result for ID lookup]\n{"output":"internal output"}').map(
+      (parts) => ({
+        text: [...parts, reply],
+        enforce: false,
+        recover: false,
+        delivered: reply === "NO_REPLY" ? [] : [reply],
+      }),
+    ),
+  ),
+  ...splitAtEveryBoundary('<final lang="en">').map(([left, right]) => ({
+    text: [left, right + "Counter B.</final>"],
+    recover: false,
+    delivered: ["Counter B."],
+  })),
+  ...splitAtEveryBoundary("</final>").map(([left, right]) => ({
+    text: ["<final>Counter B." + left, right],
+    recover: false,
+    delivered: ["Counter B."],
+  })),
+  {
+    text: '<final lang="en">~~~xml\n<tool_call>{}</tool_call>\n~~~\n</final>',
+    recover: false,
+    delivered: ["~~~xml\n<tool_call>{}</tool_call>\n~~~"],
+  },
   {
     text: [
       '[Tool Result for ID lookup]\n{"title":"[Tool Guide]","detail":"internal output"}',
@@ -1556,6 +1593,7 @@ it.each<{
     expect(reads).toHaveLength(19);
     expect.soft(requests).toHaveLength(recover ? 3 : 2);
     expect.soft(sent).toEqual(delivered);
+    expect.soft(streamed.join("")).not.toContain("internal output");
     if (!delivered.length) {
       expect.soft(streamed).toEqual([]);
       expect.soft(subscription.assistantTexts).toEqual([]);

@@ -105,10 +105,11 @@ export function replyBlockSeparator(
 }
 
 export function joinFenceLookahead(blocks: readonly string[]): string {
+  const width = blocks[0]?.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]?.length ?? 3;
   let text = "";
   for (const block of blocks) {
     const pending = splitTrailingFenceFragment(text, true).pendingFenceFragment?.trim();
-    const continued = pending && pending.length < 3 && block.startsWith(pending.charAt(0));
+    const continued = pending && pending.length < width && block.startsWith(pending.charAt(0));
     text += (text && !continued ? "\n" : "") + block;
   }
   return text;
@@ -161,7 +162,7 @@ export function assembleReplyBlocks(
     return source;
   }
   let separators = replyBlockSeparators(source, remainingFromLast);
-  const blocks = source.some((part) => /\[Tool Result for ID/i.test(part))
+  const blocks = source.some((part) => part.includes("["))
     ? stripBlockToolResults(source, separators)
     : source;
   if (blocks !== source) {

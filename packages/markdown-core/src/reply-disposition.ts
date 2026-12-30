@@ -11,7 +11,7 @@ import {
   stripDowngradedToolCallText,
   stripToolCallArguments,
 } from "./downgraded-tool-call-text.js";
-import { visibleFinalText } from "./final-tags.js";
+import { findFinalTagMatches, visibleFinalText } from "./final-tags.js";
 import { stripDeliveryDirectives } from "./inline-reply-tags.js";
 import { stripModelSpecialTokens } from "./model-special-token-transform.js";
 import { stripReasoningTagsFromMarkdown } from "./reasoning-tags-batch.js";
@@ -57,7 +57,17 @@ function prepareDeliveryText(source: string): string {
   if (!source.includes("<")) {
     return source;
   }
-  const text = filterDeliveryText(source.replace(/^(\s*<final>)(?=`{3,}|~{3,})/i, "$1\n"), closed);
+  let markdown = source;
+  if (source.includes("~~~") || source.includes("```")) {
+    const opening = findFinalTagMatches(source)[0];
+    if (opening && !opening.isClose && !opening.isSelfClosing) {
+      const end = opening.index + opening.text.length;
+      if (source.startsWith("~~~", end) || source.startsWith("```", end)) {
+        markdown = source.slice(0, end) + "\n" + source.slice(end);
+      }
+    }
+  }
+  const text = filterDeliveryText(markdown, closed);
   return stripAssistantInternalTraceLines(text, true);
 }
 

@@ -187,7 +187,25 @@ export function stripBlockToolResults(
   blocks: readonly string[],
   separators: readonly string[],
 ): readonly string[] {
-  const source = blocks.map((block, index) => (separators[index] ?? "") + block).join("");
+  const raw = blocks.join("");
+  if (!/\[Tool Result for ID/i.test(raw)) {
+    return blocks;
+  }
+  let rawOffset = 0;
+  const gaps = blocks.map((block, index) => {
+    const boundary = rawOffset;
+    rawOffset += block.length;
+    const open = raw
+      .slice(Math.max(0, boundary - "[Tool Result for ID".length), boundary)
+      .lastIndexOf("[");
+    const position = Math.max(0, boundary - "[Tool Result for ID".length) + open;
+    return open >= 0 &&
+      boundary < position + "[Tool Result for ID".length &&
+      /^\[Tool Result for ID/i.test(raw.slice(position))
+      ? ""
+      : (separators[index] ?? "");
+  });
+  const source = blocks.map((block, index) => (gaps[index] ?? "") + block).join("");
   const regions = findCodeRegions(source);
   const protect = (start: number, end: number) => regions.push({ start, end, block: false });
   stripMinimaxToolCallXml(source, { recoverUnclosed: false, onClosedPayload: protect });
@@ -218,7 +236,7 @@ export function stripBlockToolResults(
   }
   let offset = 0;
   const ends = blocks.map((block, index) => {
-    offset += (separators[index]?.length ?? 0) + block.length;
+    offset += (gaps[index]?.length ?? 0) + block.length;
     return offset;
   });
   const hidden: Array<{ start: number; end: number }> = [];
@@ -240,8 +258,13 @@ export function stripBlockToolResults(
     while (index + 1 < ends.length && (ends[index] ?? 0) < headerEnd) {
       index++;
     }
+    const payload = source.slice(headerEnd).trimStart();
+    const structuredEnd = /^[{["]/.test(payload) ? consumeJsonish(source, headerEnd) : null;
     const end = ends[index] ?? headerEnd;
-    hidden.push({ start, end: resultEnd(source, headerEnd, end) });
+    hidden.push({
+      start,
+      end: structuredEnd && structuredEnd > end ? structuredEnd : resultEnd(source, headerEnd, end),
+    });
   }
   if (!hidden.length) {
     return blocks;
