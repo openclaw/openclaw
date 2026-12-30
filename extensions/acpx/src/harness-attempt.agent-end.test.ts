@@ -2782,6 +2782,54 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(result.permissionDenial).toBeUndefined();
   });
 
+  it("keeps cron failed-tool warning for a separate anonymous failure after denial", async () => {
+    toolsMock.close.mockResolvedValue({
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: false,
+    });
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "cmd-1",
+          title: "echo foo",
+          kind: "execute",
+          status: "pending",
+          text: "echo foo",
+        });
+        await params.turn.onPermissionRequest(
+          {
+            ...permissionRequest,
+            raw: {
+              ...permissionRequest.raw,
+              toolCall: { ...permissionRequest.raw.toolCall, toolCallId: "cmd-1" },
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "",
+          title: "other tool",
+          kind: "read",
+          status: "failed",
+          tag: "tool_call_update",
+          text: "failed",
+        });
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "NO_REPLY" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runToolsTurn(makeInput({ trigger: "cron" }));
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual([
+      "Fixture ACP reported a failed tool operation and did not return an answer.",
+    ]);
+  });
+
   it("preserves quiet NO_REPLY on cron after final:false progress and a denied tool failure update", async () => {
     toolsMock.close.mockResolvedValue({
       didSendViaMessagingTool: true,
@@ -3016,6 +3064,11 @@ describe("runAcpHarnessAttempt native permission requests", () => {
       {
         name: "returns only a reply_to_current directive after a denial",
         after: ["[[reply_to_current]]"],
+        noted: true,
+      },
+      {
+        name: "returns only a spaced reply_to_current directive after a denial",
+        after: ["[[ reply_to_current ]]"],
         noted: true,
       },
       {

@@ -112,7 +112,7 @@ const ACP_TOOL_NARRATION =
   'Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").';
 const HEARTBEAT_EDGE_ACKS =
   /^(?:(?:<(?:b|i|em|strong|code|span|p|br|div)\b[^>]*>|&nbsp;|[*`~_])*HEARTBEAT_OK(?:<\/(?:b|i|em|strong|code|span|p|div)>|&nbsp;|[*`~_])*\s*)+|(?:(?:^|\s)(?:<(?:b|i|em|strong|code|span|p|br|div)\b[^>]*>|&nbsp;|[*`~_])*HEARTBEAT_OK(?:<\/(?:b|i|em|strong|code|span|p|div)>|&nbsp;|[*`~_])*\s*)+$/giu;
-const REPLY_DIRECTIVES = /\[\[(?:reply_to_current|reply_to:[^\]]+|audio_as_voice)\]\]/giu;
+const REPLY_DIRECTIVES = /\[\[\s*(?:reply_to_current|reply_to:[^\]]+|audio_as_voice)\s*\]\]/giu;
 
 // Gemini-based ACP agents sometimes close their silent reply with Liquid tags
 // ("NO_REPLY{% endraw %}"). Read that line as the plain token; core rules do the rest.
@@ -793,6 +793,7 @@ export async function runAcpHarnessAttempt(params: {
   let timedOut = false;
   let denied = false;
   const deniedToolCallIds = new Set<string>();
+  let deniedAnonymousTool = false;
   let permissionDenial: { agentLabel: string } | undefined;
   let approvalFailure: Error | undefined;
   let failure: unknown;
@@ -1735,6 +1736,8 @@ export async function runAcpHarnessAttempt(params: {
           denied = true;
           if (request.raw.toolCall.toolCallId) {
             deniedToolCallIds.add(request.raw.toolCall.toolCallId);
+          } else {
+            deniedAnonymousTool = true;
           }
         }
         return decision ?? denyPermissionOnce(request);
@@ -1745,6 +1748,8 @@ export async function runAcpHarnessAttempt(params: {
         denied = true;
         if (request.raw.toolCall.toolCallId) {
           deniedToolCallIds.add(request.raw.toolCall.toolCallId);
+        } else {
+          deniedAnonymousTool = true;
         }
         return { outcome: "cancel" };
       }
@@ -1771,6 +1776,8 @@ export async function runAcpHarnessAttempt(params: {
         denied = true;
         if (request.raw.toolCall.toolCallId) {
           deniedToolCallIds.add(request.raw.toolCall.toolCallId);
+        } else {
+          deniedAnonymousTool = true;
         }
         return denyPermissionOnce(request);
       }
@@ -2265,7 +2272,10 @@ export async function runAcpHarnessAttempt(params: {
     }
     const hasUnrelatedToolError = [...toolUpdates.values()].some(
       (tool) =>
-        tool.isError && !(denied && (!tool.toolCallId || deniedToolCallIds.has(tool.toolCallId))),
+        tool.isError &&
+        !(
+          denied && (tool.toolCallId ? deniedToolCallIds.has(tool.toolCallId) : deniedAnonymousTool)
+        ),
     );
     if (
       !generationFailure &&

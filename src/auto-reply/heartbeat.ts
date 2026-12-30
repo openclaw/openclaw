@@ -110,7 +110,10 @@ export function stripHeartbeatToken(
 
   const stripMarkup = (text: string) =>
     text
-      .replace(/<[^>]*>/g, " ")
+      .replace(
+        /<\/?(?:b|i|em|strong|u|s|code|pre|span|p|br|div|font|small|mark|del|ins|sub|sup)\b[^>]*>/gi,
+        " ",
+      )
       .replace(/&nbsp;/gi, " ")
       .replace(/^[*`~_]+/, "")
       .replace(/[*`~_]+$/, "");

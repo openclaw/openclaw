@@ -83,4 +83,12 @@ describe("resolveHeartbeatPromptForResponseTool", () => {
       expect(prompt).toContain(text);
     }
   });
+
+  it("preserves XML tags alongside a formatted heartbeat acknowledgement", () => {
+    expect(stripHeartbeatToken("<b>HEARTBEAT_OK</b>\n<result/>", { mode: "message" })).toEqual({
+      shouldSkip: false,
+      text: "<result/>",
+      didStrip: true,
+    });
+  });
 });
