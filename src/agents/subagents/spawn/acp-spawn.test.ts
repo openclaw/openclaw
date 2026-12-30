@@ -559,7 +559,7 @@ describe("spawnAcpDirect", () => {
         meta: {
           backend: "acpx",
           agent: args.agent,
-          ...(args.cwd ? { runtimeOptions: { cwd: args.cwd } } : {}),
+          runtimeOptions: { ...args.runtimeOptions, cwd: args.cwd },
         },
       }));
 
@@ -696,6 +696,22 @@ describe("spawnAcpDirect", () => {
       runtimeOptions: expected,
     });
   });
+
+  it.each([60, 0])(
+    "shows the ACP turn limit when spawn tracking is disabled (default %s)",
+    async (timeoutSeconds) => {
+      expectDefined(hoisted.state.cfg.agents?.defaults, "agent defaults").timeoutSeconds =
+        timeoutSeconds;
+      expectAcceptedSpawn(await spawn({ runTimeoutSeconds: 0 }));
+      const request = gatewayRequest("agent").params;
+      expect(request?.timeout).toBe(0);
+      if (timeoutSeconds === 0) {
+        expect(request?.message).toBe("Investigate flaky tests");
+      } else {
+        expect(request?.message).toContain("Run budget: at most 60 seconds");
+      }
+    },
+  );
 
   it("caps configured ACP runtime timeout without shortening spawn tracking", async () => {
     configureSubagentDefaults({ runTimeoutSeconds: 172_800 });

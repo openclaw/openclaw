@@ -138,7 +138,7 @@ describe("sessions_yield tool", () => {
         childSessionKey: "agent:main:dashboard:child",
         label: "Work session",
         startedAt: Date.UTC(2026, 8, 21, 2, 50, 52),
-        state: "running" as const,
+        state: "completing" as const,
         wakeArmed: true,
       },
       {
@@ -155,10 +155,14 @@ describe("sessions_yield tool", () => {
     expect(result.details).toMatchObject({
       status: "already_pending",
       message: expect.stringContaining(
-        "Work session (agent:main:dashboard:child), running, started 2026-09-21T02:50:52.000Z (wake registered); agent:main:subagent:sibling, completing (no wake registered)",
+        "Work session (agent:main:dashboard:child), completing, started 2026-09-21T02:50:52.000Z (wake registered); agent:main:subagent:sibling, completing (no wake registered)",
       ),
       pendingChildren,
     });
+    expect(result.details).not.toHaveProperty(
+      "message",
+      expect.stringContaining("results still pending"),
+    );
     expect(onYield).not.toHaveBeenCalled();
   });
 

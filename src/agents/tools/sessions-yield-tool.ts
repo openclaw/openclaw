@@ -93,7 +93,7 @@ function formatPendingChildrenMessage(children: readonly UnsettledRequesterChild
         `${describePendingChild(child)} (${child.wakeArmed ? "wake registered" : "no wake registered"})`,
     );
     parts.push(
-      `This session already spawned ${describeChildCount(active.length)} with results still pending: ${childrenWithWake.join("; ")}. Do not re-spawn, re-send, or poll. A registered wake does not confirm a parent turn or user notification.`,
+      `This session already spawned ${describeChildCount(active.length)}: ${childrenWithWake.join("; ")}. Do not re-spawn, re-send, or poll. A registered wake does not confirm a parent turn or user notification.`,
     );
   }
   if (paused.length > 0) {

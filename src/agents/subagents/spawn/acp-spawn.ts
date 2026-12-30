@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTurnTimeoutMs } from "../../../acp/control-plane/manager.turn-timeout.js";
 import type { AcpTurnAttachment } from "../../../acp/control-plane/manager.types.js";
 import { cleanupFailedAcpSpawn } from "../../../acp/control-plane/spawn.js";
 import { isAcpEnabledByPolicy, resolveAcpAgentPolicyError } from "../../../acp/policy.js";
@@ -598,13 +599,14 @@ export async function spawnAcpDirect(
           ? startAcpSpawnParentStreamRelay({ ...parentRelayParams, runId })
           : undefined;
       state.parentRelay = startParentRelay(childIdem);
+      const budgetSeconds =
+        runTimeoutSeconds === 0 && cfg.agents?.defaults?.timeoutSeconds === 0
+          ? undefined
+          : resolveTurnTimeoutMs({ cfg, meta: state.initializedSession.initialized.meta }) / 1_000;
       const response = await runWithAgentToolSourceExecutionScope(ctx.assertActive, () =>
         launchAcpChildThroughGateway({
           assertDispatchCurrent: ctx.assertActive,
-          task: withSubagentRunBudget(
-            params.task,
-            runtimeOptionsResult.runtimeOptions?.timeoutSeconds,
-          ),
+          task: withSubagentRunBudget(params.task, budgetSeconds),
           sessionKey,
           deliveryPlan,
           childIdem,

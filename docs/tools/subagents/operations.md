@@ -34,9 +34,11 @@ original timeout and respect Stop. They do not repeat a turn that has started.
 If delivery still fails, OpenClaw saves the result in the requester conversation
 when possible instead of scheduling more delivery retries. New work is not blocked.
 
-Use `/subagents info <runId>` to see the captured result, delivery status, and
-original error. `cleanup: "delete"` and session cleanup can still remove the run
-or its transcript.
+Use `/subagents info <runId>` to check the result and any error.
+`Completion handling: settled` does not mean a reply reached the chat. Check
+`User-facing reply` for delivery confirmation. An unconfirmed reply might still
+have been sent. `cleanup: "delete"` and session cleanup can remove the run or
+its transcript.
 
 ## Liveness and recovery
 
@@ -53,10 +55,10 @@ include nested sessions. Restoring a session restores only that session.
 
 ### Gateway restart
 
-| What happened      | Result for running children                                                                                                          |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Graceful shutdown  | They resume at startup and report to the parent as usual. If a resume is refused or fails, the parent is told they were interrupted. |
-| Crash or `SIGKILL` | They are not resumed. A saved final answer is delivered. Otherwise the parent gets an interruption notice.                           |
+After a graceful restart, a crash, or `SIGKILL`, a running sub-agent can resume
+and report back to its parent. If it cannot resume, the parent gets the saved
+result or an interruption notice. ACP and external harnesses follow their own
+restart rules.
 
 An interruption notice shows `status=interrupted; execution=unknown`. For a
 collector, `agents_wait` returns `interrupted`. Ordinary background commands are
