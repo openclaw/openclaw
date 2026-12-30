@@ -22,7 +22,7 @@ import {
   speakInitialMessage as speakInitialMessageWithContext,
   type SpeakOptions,
 } from "./manager/outbound.js";
-import { rememberManagerReplayKey } from "./manager/replay-keys.js";
+import { appendCallReplayKey, rememberManagerReplayKey } from "./manager/replay-keys.js";
 import { copyCallRecord } from "./manager/state.js";
 import {
   canOpenCallRecordStore,
@@ -713,7 +713,7 @@ export class CallManager {
 
   async admitInboundCall(
     providerCallId: string,
-    details?: { from?: string; to?: string; timestamp?: number },
+    details?: { from?: string; to?: string; timestamp?: number; realtimeRefusalKey?: string },
   ): Promise<boolean> {
     if (this.getCallByProviderCallId(providerCallId)) {
       return true;
@@ -774,6 +774,7 @@ export class CallManager {
   }
 
   async recordInboundCapacityRejection(params: {
+    realtimeRefusalKey?: string;
     providerCallId: string;
     from?: string;
     to?: string;
@@ -801,7 +802,19 @@ export class CallManager {
             }) === undefined
           ) {
             const record = copyCallRecord(retained);
-            record.metadata = { ...record.metadata, rejectionReason: "max-concurrent-calls" };
+            if (
+              params.realtimeRefusalKey &&
+              !record.processedEventIds.includes(params.realtimeRefusalKey)
+            ) {
+              appendCallReplayKey(record.processedEventIds, params.realtimeRefusalKey);
+            }
+            record.metadata = {
+              ...record.metadata,
+              rejectionReason: "max-concurrent-calls",
+              ...(params.realtimeRefusalKey
+                ? { realtimeRefusalKey: params.realtimeRefusalKey }
+                : {}),
+            };
             await persistInboundRefusal(this.storePath, record, this.stateRuntime);
           }
           return;
@@ -822,8 +835,13 @@ export class CallManager {
             endedAt: now,
             endReason: "hangup-bot",
             transcript: [],
-            processedEventIds: [],
-            metadata: { rejectionReason: "max-concurrent-calls" },
+            processedEventIds: params.realtimeRefusalKey ? [params.realtimeRefusalKey] : [],
+            metadata: {
+              rejectionReason: "max-concurrent-calls",
+              ...(params.realtimeRefusalKey
+                ? { realtimeRefusalKey: params.realtimeRefusalKey }
+                : {}),
+            },
           },
           this.stateRuntime,
         );

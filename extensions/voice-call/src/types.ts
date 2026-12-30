@@ -37,6 +37,7 @@ export const TerminalStates = new Set<CallState>(EndReasonSchema.options);
 export type NormalizedEvent = {
   id: string;
   dedupeKey?: string | undefined;
+  realtimeRefusalKey?: string | undefined;
   callId: string;
   providerCallId?: string | undefined;
   timestamp: number;

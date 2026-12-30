@@ -321,6 +321,55 @@ it("reserves inbound provider slots and reuses an existing call's admission", as
   expect(await manager.admitInboundCall("provider-other")).toBe(true);
 });
 
+it("keeps a first-seen completion out of capacity and retains both refusal IDs", async () => {
+  const { manager, config, provider } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  config.maxConcurrentCalls = 1;
+  const inbound = {
+    direction: "inbound" as const,
+    from: "+15550001111",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  };
+  await manager.processEvent({
+    ...inbound,
+    id: "live",
+    type: "call.initiated",
+    callId: "live",
+    providerCallId: "live",
+  });
+  await manager.processEvent({
+    ...inbound,
+    id: "done",
+    type: "call.ended",
+    reason: "completed",
+    callId: "done",
+    providerCallId: "done",
+  });
+  expect(await manager.getCallFromMemoryOrStore("done")).toMatchObject({ endReason: "completed" });
+  expect(provider.hangupCalls).toHaveLength(0);
+  expect(manager.getActiveCalls().map((c) => c.providerCallId)).toEqual(["live"]);
+  await manager.processEvent({
+    ...inbound,
+    id: "full",
+    type: "call.initiated",
+    callId: "internal",
+    providerCallId: "external",
+  });
+  const saved = await manager.getCallFromMemoryOrStore("internal");
+  expect(saved).toMatchObject({
+    callId: "internal",
+    providerCallId: "external",
+    metadata: { rejectionReason: "max-concurrent-calls" },
+  });
+  expect(await manager.getCallFromMemoryOrStore("external")).toEqual(saved);
+  expect(await manager.admitInboundCall("direct", { realtimeRefusalKey: "verified" })).toBe(false);
+  expect(await manager.getCallFromMemoryOrStore("direct")).toMatchObject({
+    processedEventIds: ["verified"],
+    metadata: { realtimeRefusalKey: "verified" },
+  });
+});
+
 it("records an early capacity refusal so a late callback cannot create a phantom call", async () => {
   const { manager, config, read } = await createDelayedStore();
   config.inboundPolicy = "open";

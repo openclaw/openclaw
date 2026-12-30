@@ -383,8 +383,18 @@ async function processEventInQueue(
     const reservedSlot = pendingAdmissionKey !== undefined;
     const admissionCount =
       ctx.activeCalls.size + ctx.pendingCallAdmissions.size - (reservedSlot ? 1 : 0);
+    const terminalReason =
+      event.direction !== "inbound"
+        ? undefined
+        : event.type === "call.ended"
+          ? event.reason
+          : event.type === "call.error" && !event.retryable
+            ? "error"
+            : undefined;
     const concurrencyReached =
-      event.direction === "inbound" && admissionCount >= ctx.config.maxConcurrentCalls;
+      !terminalReason &&
+      event.direction === "inbound" &&
+      admissionCount >= ctx.config.maxConcurrentCalls;
     if (!policyAdmitted || concurrencyReached || retainedCapacityRejected) {
       if (pendingAdmissionKey) {
         ctx.pendingCallAdmissions.delete(pendingAdmissionKey);
@@ -436,6 +446,9 @@ async function processEventInQueue(
           record.metadata = { ...record.metadata, rejectionReason };
         }
         if (rejectionReason === "max-concurrent-calls") {
+          if (event.realtimeRefusalKey) {
+            record.metadata = { ...record.metadata, realtimeRefusalKey: event.realtimeRefusalKey };
+          }
           await persistInboundRefusal(ctx.storePath, record, ctx.stateRuntime);
         } else {
           await persistCallRecord(ctx.storePath, record, ctx.stateRuntime);
@@ -481,10 +494,10 @@ async function processEventInQueue(
     const agentId = normalizeAgentId(callback?.agentId ?? effectiveConfig.agentId);
     const pendingKey =
       pendingAdmissionKey ?? (event.direction === "inbound" ? providerCallId : callId);
-    if (!pendingAdmissionKey) {
+    if (!terminalReason && !pendingAdmissionKey) {
       ctx.pendingCallAdmissions.add(pendingKey);
     }
-    if (event.direction === "inbound") {
+    if (!terminalReason && event.direction === "inbound") {
       ctx.claimInboundAdmission?.(pendingKey);
     }
     call = {
@@ -514,6 +527,21 @@ async function processEventInQueue(
         ...(callback ? buildCallbackMetadata(callback, effectiveConfig) : {}),
       },
     };
+    if (terminalReason) {
+      call.state = terminalReason;
+      call.endedAt = event.timestamp;
+      call.endReason = terminalReason;
+      call.processedEventIds = [dedupeKey];
+      await persistCallRecord(ctx.storePath, call, ctx.stateRuntime);
+      if (pendingAdmissionKey) {
+        ctx.pendingCallAdmissions.delete(pendingAdmissionKey);
+      }
+      ctx.releaseStreamSessionsForCall?.(callId, providerCallId);
+      rememberManagerReplayKey(ctx.processedEventIds, dedupeKey);
+      event.callId = callId;
+      void ctx.onCallUpdated?.(call);
+      return { kind: "processed" };
+    }
     let persisted = false;
     try {
       await persistCallRecord(ctx.storePath, call, ctx.stateRuntime);

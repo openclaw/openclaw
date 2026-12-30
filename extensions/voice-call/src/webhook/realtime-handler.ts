@@ -266,6 +266,7 @@ export class RealtimeCallHandler {
     req: http.IncomingMessage,
     params: URLSearchParams,
     callId: string,
+    realtimeRefusalKey?: string,
   ): Promise<WebhookResponsePayload> {
     const rawDirection = params.get("Direction");
     const requestHost = this.publicOrigin ?? req.headers.host ?? DEFAULT_HOST;
@@ -289,6 +290,7 @@ export class RealtimeCallHandler {
               from: params.get("From") ?? undefined,
               to: params.get("To") ?? undefined,
               timestamp: Date.now(),
+              ...(realtimeRefusalKey ? { realtimeRefusalKey } : {}),
             });
           } finally {
             this.manager.releaseInboundCallAdmission?.(callId);

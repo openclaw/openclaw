@@ -31,6 +31,7 @@ export async function acceptRealtimeInboundRequest(params: {
         from?: string;
         to?: string;
         timestamp?: number;
+        realtimeRefusalKey?: string;
       },
     ) => Promise<boolean>;
   };
@@ -46,6 +47,7 @@ export async function acceptRealtimeInboundRequest(params: {
       from: params.form.get("From") ?? undefined,
       to: params.form.get("To") ?? undefined,
       timestamp: Date.now(),
+      ...(params.verifiedRequestKey ? { realtimeRefusalKey: params.verifiedRequestKey } : {}),
     });
   };
   if (params.config.inboundPolicy === "open") {

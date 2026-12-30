@@ -661,6 +661,9 @@ export class VoiceCallWebhookServer {
               saved.state === "hangup-bot" &&
               saved.processedEventIds.includes(key)
             ) {
+              if (saved.metadata?.realtimeRefusalKey === key) {
+                return buildTwilioResponse('<Reject reason="rejected" />');
+              }
               if (saved.metadata?.rejectionReason === "max-concurrent-calls") {
                 return buildTwilioResponse('<Reject reason="busy"/>');
               }
@@ -707,7 +710,13 @@ export class VoiceCallWebhookServer {
               config: this.config,
               manager: this.manager,
               provider: this.provider,
-              processEvents: (events) => this.processParsedEvents(events),
+              processEvents: (events) =>
+                this.processParsedEvents(
+                  events.map((event) => ({
+                    ...event,
+                    realtimeRefusalKey: verification.verifiedRequestKey,
+                  })),
+                ),
             }))
           ) {
             this.logger.info("Realtime inbound call rejected before stream setup");
@@ -716,7 +725,12 @@ export class VoiceCallWebhookServer {
           this.logger.info(
             `Serving realtime TwiML for Twilio call ${realtimeParams.get("CallSid") ?? "unknown"} (direction=${direction ?? "unknown"})`,
           );
-          return await this.realtimeHandler!.buildTwiMLPayload(req, realtimeParams, callSid);
+          return await this.realtimeHandler!.buildTwiMLPayload(
+            req,
+            realtimeParams,
+            callSid,
+            verification.verifiedRequestKey,
+          );
         }
 
         const parsed = this.provider.parseWebhookEvent(ctx, {

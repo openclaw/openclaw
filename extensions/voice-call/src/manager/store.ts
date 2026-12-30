@@ -428,15 +428,15 @@ export async function findCallInStore(
   callId: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
 ): Promise<CallRecord | undefined> {
-  const refusal = await openInboundRefusals(storePath, stateRuntime).lookup(callId);
-  const calls = await readCallRecordEvents(createCallRecordStateStores(storePath, stateRuntime));
+  const calls = await readMergedCallHistory(
+    createCallRecordStateStores(storePath, stateRuntime),
+    storePath,
+    stateRuntime,
+  );
   const match =
     calls.findLast((call) => call.callId === callId) ??
     calls.findLast((call) => call.providerCallId === callId);
-  const latest = match ? calls.findLast((call) => call.callId === match.callId) : undefined;
-  return refusal && (!latest || latest.callId === refusal.callId)
-    ? CallRecordSchema.parse(refusal)
-    : latest;
+  return match ? calls.findLast((call) => call.callId === match.callId) : undefined;
 }
 
 export async function findCallByProviderCallIdInStore(
@@ -482,23 +482,30 @@ export async function getCallHistoryFromStore(
   }
   const stores = tryCreateCallRecordStateStores(storePath, stateRuntime);
   try {
-    const snapshots = stores ? await readCallRecordEventsWithOrder(stores) : [];
-    const refusals = await openInboundRefusals(storePath, stateRuntime).entries();
-    const refusedIds = new Set<string>();
-    const visibleRefusals = refusals.flatMap((entry) => {
-      const parsed = CallRecordSchema.safeParse(entry.value);
-      if (!parsed.success) {
-        return [];
-      }
-      refusedIds.add(parsed.data.callId);
-      return [{ call: parsed.data, sortAt: entry.value.persistedAt ?? entry.createdAt }];
-    });
-    return [...snapshots.filter(({ call }) => !refusedIds.has(call.callId)), ...visibleRefusals]
-      .toSorted((a, b) => a.sortAt - b.sortAt)
-      .slice(-limit)
-      .map(({ call }) => call);
+    return (await readMergedCallHistory(stores, storePath, stateRuntime)).slice(-limit);
   } catch (err) {
     console.error("[voice-call] Failed to read SQLite call history:", err);
     return [];
   }
+}
+
+async function readMergedCallHistory(
+  stores: CallRecordStateStores | null,
+  storePath: string,
+  stateRuntime?: VoiceCallStateRuntime["state"],
+): Promise<CallRecord[]> {
+  const snapshots = stores ? await readCallRecordEventsWithOrder(stores) : [];
+  const refusals = await openInboundRefusals(storePath, stateRuntime).entries();
+  const refusedIds = new Set<string>();
+  const visibleRefusals = refusals.flatMap((entry) => {
+    const parsed = CallRecordSchema.safeParse(entry.value);
+    if (!parsed.success) {
+      return [];
+    }
+    refusedIds.add(parsed.data.callId);
+    return [{ call: parsed.data, sortAt: entry.value.persistedAt ?? entry.createdAt }];
+  });
+  return [...snapshots.filter(({ call }) => !refusedIds.has(call.callId)), ...visibleRefusals]
+    .toSorted((a, b) => a.sortAt - b.sortAt)
+    .map(({ call }) => call);
 }
