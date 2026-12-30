@@ -372,11 +372,19 @@ describe("runConfigureWizard", () => {
     expect(written()).toEqual(config);
   });
   it.each([
-    { change: "a confirmed removal", confirm: true, sections: undefined, saves: [true, false] },
+    {
+      change: "a confirmed removal and a later account deletion",
+      confirm: true,
+      sections: undefined,
+      saves: [true, false],
+    },
     { change: "a declined removal", confirm: false, sections: undefined, saves: [false, false] },
-    { change: "--section channels", confirm: true, sections: ["channels"], saves: [true] },
-    { change: "several sections", confirm: true, sections: ["web", "channels"], saves: [false] },
-    { change: "an account deletion", confirm: undefined, sections: ["channels"], saves: [false] },
+    {
+      change: "a removal and a web answer",
+      confirm: true,
+      sections: ["web", "channels"],
+      saves: [false],
+    },
   ] as const)(
     "sets the config size drop allowance for $change",
     async ({ confirm, sections, saves }) => {
@@ -385,12 +393,12 @@ describe("runConfigureWizard", () => {
       queueWizardPrompts({
         select: [
           ...(sections ? [] : ["local", "channels"]),
-          ...(confirm === undefined
-            ? ["configure"]
-            : ["remove", { kind: "channel", id: "discord" }, { kind: "done" }]),
-          ...(sections ? [] : ["workspace", "__continue"]),
+          "remove",
+          { kind: "channel", id: "discord" },
+          { kind: "done" },
+          ...(sections ? [] : ["channels", "configure", "__continue"]),
         ],
-        confirm: [...(sections?.length === 2 ? [false, false] : []), confirm ?? true],
+        confirm: [...(sections ? [false, false] : []), confirm],
       });
       mocks.setupChannels.mockImplementationOnce(async (config) => ({ ...config, channels: {} }));
 
@@ -400,9 +408,7 @@ describe("runConfigureWizard", () => {
       expect(writes.map(({ writeOptions }) => writeOptions?.allowConfigSizeDrop === true)).toEqual(
         saves,
       );
-      expect(writes[0]?.nextConfig.channels?.discord).toEqual(
-        confirm === false ? discord : undefined,
-      );
+      expect(writes[0]?.nextConfig.channels?.discord).toEqual(confirm ? undefined : discord);
     },
   );
   it("rejects non-interactive configure before prompting (#93953)", async () => {

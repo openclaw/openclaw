@@ -178,12 +178,18 @@ it("registered configure continues with canonical config after the committed-pat
     },
   ));
 
-it.each(["unchanged", "grown", "broken"])(
-  "registered configure removes only the confirmed channel (file meanwhile: %s)",
-  (file) =>
+it.each([
+  { file: "unchanged", sections: ["channels", "health"] },
+  { file: "grown", sections: ["channels"] },
+  { file: "broken", sections: ["channels"] },
+  { file: "remote", sections: [] },
+])(
+  "registered configure $sections removes only the confirmed channel (file meanwhile: $file)",
+  ({ file, sections }) =>
     withOpenClawTestState({ layout: "split" }, async (state) => {
+      const gateway = { port: 19001 };
       const config = {
-        gateway: { mode: "local", port: 19001 },
+        gateway: file === "remote" ? gateway : { ...gateway, mode: "local" },
         channels: {
           telegram: {
             enabled: false,
@@ -195,12 +201,20 @@ it.each(["unchanged", "grown", "broken"])(
       };
       const slack = { enabled: false };
       await state.writeConfig(config);
+      if (sections.length !== 1) {
+        mocks.select.mockResolvedValueOnce("local");
+      }
+      if (sections.length === 0) {
+        mocks.select.mockResolvedValueOnce("channels");
+      }
       mocks.select
         .mockResolvedValueOnce("remove")
         .mockResolvedValueOnce({ kind: "channel", id: "telegram" });
       let current = "";
       mocks.confirm.mockImplementationOnce(async () => {
-        if (file !== "unchanged") {
+        if (file === "remote") {
+          await state.writeConfig({ ...config, gateway: { ...gateway, mode: "remote" } });
+        } else if (file !== "unchanged") {
           await state.writeConfig({ ...config, channels: { ...config.channels, slack } });
         }
         await fs.appendFile(state.configPath, file === "broken" ? "," : "");
@@ -210,10 +224,11 @@ it.each(["unchanged", "grown", "broken"])(
       const program = new Command();
       registerConfigureCommand(program);
 
-      const configure = program.parseAsync(["configure", "--section", "channels"], {
-        from: "user",
-      });
-      if (file === "broken") {
+      const configure = program.parseAsync(
+        ["configure", ...sections.flatMap((section) => ["--section", section])],
+        { from: "user" },
+      );
+      if (file === "broken" || file === "remote") {
         await expect(configure).rejects.toThrow("exit:1");
         expect(await fs.readFile(state.configPath, "utf8")).toBe(current);
         return;

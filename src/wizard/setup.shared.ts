@@ -169,7 +169,7 @@ export async function writeWizardConfigFile(
     transform: (current, context) => {
       if (opts.mergeBase && opts.allowConfigSizeDrop && !context.snapshot.valid) {
         throw new ConfigMutationConflictError(
-          `Config became invalid while setup was open. This change was not saved. Fix the file or run \`${formatCliCommand("openclaw doctor --fix")}\`, then try again.`,
+          `Config became invalid while setup was open. This change was not saved. Run \`${formatCliCommand("openclaw config validate")}\` to see the problem. Fix the file or run \`${formatCliCommand("openclaw doctor --fix")}\`, then try again.`,
         );
       }
       const nextConfig = opts.mergeBase

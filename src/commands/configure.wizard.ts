@@ -1,4 +1,5 @@
 import nodePath from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -408,6 +409,12 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       if (!hasPendingConfig) {
         return;
       }
+      const allowConfigSizeDrop =
+        channelRemoved &&
+        isDeepStrictEqual(
+          { ...nextConfig, channels: undefined },
+          { ...mergeBaseConfig, channels: undefined },
+        );
       nextConfig = applyWizardMetadata(nextConfig, {
         command: "configure",
         mode: metadataMode,
@@ -418,7 +425,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       });
 
       const committed = await writeWizardConfigFile(nextConfig, {
-        allowConfigSizeDrop: channelRemoved,
+        allowConfigSizeDrop,
         mergeBase: mergeBaseConfig,
         writeOptions: configWriteOwnership,
       });
@@ -496,8 +503,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       } else {
         const { channels } = nextConfig;
         nextConfig = await removeChannelConfigWizard(nextConfig);
-        channelRemoved =
-          nextConfig.channels !== channels && (!selectedSections || selectedSections.length === 1);
+        channelRemoved = nextConfig.channels !== channels;
       }
     };
 
