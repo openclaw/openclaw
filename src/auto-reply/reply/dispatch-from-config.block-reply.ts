@@ -83,7 +83,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       const joinsFinalReply =
         contributesToFinalReply && params.replyOptions?.blockRepliesJoinFinalReply?.() !== false;
       const deferThisBlock = deferFinalTtsText && joinsFinalReply;
-      // The channel withholds this model text, so the speech provider must not receive it either.
       const withheldFromSpeech =
         contributesToFinalReply && !joinsFinalReply && !isHostNoticePayload(payload);
       if (payload.text && joinsFinalReply) {

@@ -403,7 +403,6 @@ async function deliverReplyWithNormalization(
       turn.previewLifecycle.observeSuppression();
       return toTelegramReplyDeliveryResult(turn, false);
     }
-    // Only the reaction is left, so a participant heading has nothing to label.
     effectivePayload = applyTextToPayload(effectivePayload, "");
   }
   if (
