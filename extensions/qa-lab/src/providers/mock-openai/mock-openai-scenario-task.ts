@@ -203,7 +203,7 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>, findPlan?: 
       const { read, mentioned } = modelSwitchAnswerCodes(turn);
       const answer = read.length ? read : mentioned;
       if (answer.length) {
-        firstAnswer = answer.reverse();
+        firstAnswer = answer.toReversed();
         receipts.length = 0;
         owned.length = 0;
       }

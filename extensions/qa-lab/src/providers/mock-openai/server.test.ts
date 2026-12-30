@@ -2797,9 +2797,9 @@ describe("qa mock openai server", () => {
         callIdOf(resumedWait, "wait"),
         native ? ["Script completed\nOutput:\n", JSON.stringify(fresh)] : completedResult(fresh),
       );
-      const reply = await openAiReply(server, [completed], alternate);
-      expect(reply).toContain("aaaaaaaa-1111");
-      expect(reply).toContain("bbbbbbbb-2222");
+      const resumedAnswer = await openAiReply(server, [completed], alternate);
+      expect(resumedAnswer).toContain("aaaaaaaa-1111");
+      expect(resumedAnswer).toContain("bbbbbbbb-2222");
       const next = toolResult(callIdOf(poll, "wait"), output);
       const marker = "Protocol note: replay unsafe after write.";
       for (const mode of [
@@ -2932,8 +2932,8 @@ describe("qa mock openai server", () => {
               ? "Script failed\nWall time: 0.1 seconds\nOutput:\nScript error: " + missing
               : JSON.stringify({ status: "failed", error: missing }),
           );
-          for (const receipt of [[result], userInputs(task, result)]) {
-            expect(await openAiReply(server, receipt, target)).toBe(
+          for (const failedInput of [[result], userInputs(task, result)]) {
+            expect(await openAiReply(server, failedInput, target)).toBe(
               "The requested file could not be read: ENOENT. QA-FAILED-TOOL-FINALIZED-OK",
             );
           }
@@ -4423,10 +4423,10 @@ describe("qa mock openai server", () => {
       const continued = retained(primary, `${primary} The trace ID was ${newCode}.`);
       const read = findToolCall(await respondOpenAi(server, continued, options), "read");
       const result = toolResult(callIdOf(read, "read"), "Read code: bbbbbbbb-2222");
-      const reply = await openAiReply(server, [...continued, read, result], options);
-      expect(reply).toContain("aaaaaaaa-1111");
-      expect(reply).toContain("bbbbbbbb-2222");
-      expect(reply).not.toContain(newCode);
+      const continuedAnswer = await openAiReply(server, [...continued, read, result], options);
+      expect(continuedAnswer).toContain("aaaaaaaa-1111");
+      expect(continuedAnswer).toContain("bbbbbbbb-2222");
+      expect(continuedAnswer).not.toContain(newCode);
     },
   );
 
@@ -4504,8 +4504,12 @@ describe("qa mock openai server", () => {
           [current, previous],
           [previous, current],
         ]) {
-          const reply = await openAiReply(server, userInputs(prompt, ...results), alternate);
-          expect(reply).toBe(byResult);
+          const reorderedAnswer = await openAiReply(
+            server,
+            userInputs(prompt, ...results),
+            alternate,
+          );
+          expect(reorderedAnswer).toBe(byResult);
         }
       }
       const projected = `${resumedHistory}\n\n[toolResult]\ntool result: late (read)\nRead code: eeeeeeee-5555`;
