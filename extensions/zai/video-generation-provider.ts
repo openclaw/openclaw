@@ -4,7 +4,7 @@ import {
   resolveClosestSize,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   createProviderOperationDeadline,
@@ -70,9 +70,6 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
     id: "zai",
     label: "Z.AI",
     defaultModel: DEFAULT_MODEL,
-    get defaultTimeoutMs() {
-      return resolveTimeoutMs("plugin.zai.video-generation", DEFAULT_TIMEOUT_MS);
-    },
     models: [DEFAULT_MODEL],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "zai", ...ctx }),
     capabilities: {
@@ -161,12 +158,15 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
           capability: "video",
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
         });
-      const requestTimeoutMs = resolvePositiveTimerTimeoutMs(
-        req.timeoutMs,
-        resolveTimeoutMs("plugin.zai.video-generation", DEFAULT_TIMEOUT_MS, req.cfg),
-      );
+      const requestTimeoutMs =
+        clampPositiveTimerTimeoutMs(req.timeoutMs) ??
+        resolveTimeoutMs(
+          "plugin.zai.video-generation",
+          DEFAULT_TIMEOUT_MS,
+          req.cfg?.timeouts ? req.cfg : undefined,
+        );
       const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? requestTimeoutMs,
+        timeoutMs: requestTimeoutMs,
         label: "Z.AI video generation",
       });
       const timeoutMs = createProviderOperationTimeoutResolver({

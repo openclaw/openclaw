@@ -194,7 +194,11 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
       async generateVideo(req) {
         const operationTimeoutMs =
           clampPositiveTimerTimeoutMs(req.timeoutMs) ??
-          resolveTimeoutMs("plugin.xai.video-generation", XAI_VIDEO_DEFAULT_TIMEOUT_MS, req.cfg);
+          resolveTimeoutMs(
+            "plugin.xai.video-generation",
+            XAI_VIDEO_DEFAULT_TIMEOUT_MS,
+            req.cfg?.timeouts ? req.cfg : undefined,
+          );
         const deadline = createProviderOperationDeadline({
           timeoutMs: operationTimeoutMs,
           label: "xAI video generation",

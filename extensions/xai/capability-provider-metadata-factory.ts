@@ -159,9 +159,6 @@ export function createXaiVideoGenerationProviderMetadata(
     id: "xai",
     label: "xAI",
     defaultModel: DEFAULT_XAI_VIDEO_MODEL,
-    get defaultTimeoutMs() {
-      return resolveTimeoutMs("plugin.xai.video-generation", XAI_VIDEO_DEFAULT_TIMEOUT_MS);
-    },
     models: [DEFAULT_XAI_VIDEO_MODEL, XAI_VIDEO_15_MODEL],
     catalogByModel: {
       [XAI_VIDEO_15_MODEL]: {

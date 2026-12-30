@@ -147,7 +147,11 @@ export function buildDashscopeVideoGenerationProvider(
         dispatcherPolicy,
         defaultTimeoutMs:
           clampPositiveTimerTimeoutMs(req.timeoutMs) ??
-          resolveTimeoutMs("media.video.generation", DEFAULT_VIDEO_GENERATION_TIMEOUT_MS, req.cfg),
+          resolveTimeoutMs(
+            "media.video.generation",
+            DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
+            req.cfg?.timeouts ? req.cfg : undefined,
+          ),
       });
     },
   };

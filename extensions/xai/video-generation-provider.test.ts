@@ -123,6 +123,43 @@ it.each([
   },
 );
 
+it.each([
+  [30_000, undefined, undefined, 30_000],
+  [900_000, undefined, undefined, 900_000],
+  [30_000, 600_000, undefined, 600_000],
+  [30_000, 120_000, 15_000, 15_000],
+] as const)(
+  "resolves the request's video budget (map %i, saved %s, explicit %s)",
+  async (configured, saved, timeoutMs, expected) => {
+    const { generateVideo } = await import("openclaw/plugin-sdk/video-generation-runtime");
+    const provider = build();
+    const timeouts = { "plugin.xai.video-generation": configured };
+    const videoSettings = { primary: "xai/grok-imagine-video", timeoutMs: saved };
+    vi.useFakeTimers();
+    try {
+      complete();
+      const result = await generateVideo(
+        {
+          cfg: { timeouts, agents: { defaults: { mediaModels: { video: videoSettings } } } },
+          prompt: "a lobster",
+          timeoutMs,
+        },
+        {
+          getProvider: () => provider,
+          listProviders: () => [provider],
+          getProviderEnvVars: () => [],
+        },
+      );
+      expect(result.videos).toHaveLength(1);
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(request()).toMatchObject({ timeoutMs: expected });
+      expect(fetchMock.mock.calls.map((call) => call[2])).toEqual([expected, expected]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("stops polling an unfinished task at the deadline without resubmitting", async () => {
   vi.useFakeTimers();
   try {

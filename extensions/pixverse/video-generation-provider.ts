@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
@@ -158,9 +159,6 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
     id: PIXVERSE_PROVIDER_ID,
     label: "PixVerse",
     defaultModel: DEFAULT_PIXVERSE_MODEL_ID,
-    get defaultTimeoutMs() {
-      return resolveTimeoutMs("plugin.pixverse.video-generation", DEFAULT_TIMEOUT_MS);
-    },
     models: [...PIXVERSE_VIDEO_MODELS],
     isConfiguredAsync: (ctx) =>
       isProviderApiKeyConfiguredAsync({ provider: PIXVERSE_PROVIDER_ID, ...ctx }),
@@ -207,7 +205,12 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
       const providerConfig = req.cfg?.models?.providers?.[PIXVERSE_PROVIDER_ID];
       const deadline = createProviderOperationDeadline({
         timeoutMs:
-          req.timeoutMs ?? resolveTimeoutMs("plugin.pixverse.video-generation", 0, req.cfg),
+          clampPositiveTimerTimeoutMs(req.timeoutMs) ??
+          resolveTimeoutMs(
+            "plugin.pixverse.video-generation",
+            DEFAULT_TIMEOUT_MS,
+            req.cfg?.timeouts ? req.cfg : undefined,
+          ),
         label: "PixVerse video generation",
       });
       let configuredBaseUrl = normalizeOptionalString(providerConfig?.baseUrl);

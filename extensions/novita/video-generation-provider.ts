@@ -3,6 +3,7 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
+import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   createProviderOperationDeadline,
@@ -253,9 +254,6 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
     id: "novita",
     label: "NovitaAI",
     defaultModel: DEFAULT_MODEL,
-    get defaultTimeoutMs() {
-      return resolveTimeoutMs("plugin.novita.video-generation", DEFAULT_OPERATION_TIMEOUT_MS);
-    },
     models: Object.keys(MODEL_CATALOG),
     catalogByModel: MODEL_CATALOG,
     capabilities: {
@@ -294,8 +292,12 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
       );
       const deadline = createProviderOperationDeadline({
         timeoutMs:
-          req.timeoutMs ??
-          resolveTimeoutMs("plugin.novita.video-generation", DEFAULT_OPERATION_TIMEOUT_MS, req.cfg),
+          clampPositiveTimerTimeoutMs(req.timeoutMs) ??
+          resolveTimeoutMs(
+            "plugin.novita.video-generation",
+            DEFAULT_OPERATION_TIMEOUT_MS,
+            req.cfg?.timeouts ? req.cfg : undefined,
+          ),
         label: "Novita video generation",
       });
       const timeoutMs = createProviderOperationTimeoutResolver({

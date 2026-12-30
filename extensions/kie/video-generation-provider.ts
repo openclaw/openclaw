@@ -2,6 +2,7 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
+import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
@@ -244,9 +245,6 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
     id: "kie",
     label: "Kie AI",
     defaultModel: DEFAULT_KIE_VIDEO_MODEL,
-    get defaultTimeoutMs() {
-      return resolveTimeoutMs("plugin.kie.video-generation", DEFAULT_TIMEOUT_MS);
-    },
     models,
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "kie", ...ctx }),
     capabilities: kieVideoCapabilities(findKieVideoFamily(DEFAULT_KIE_VIDEO_MODEL)),
@@ -330,19 +328,20 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
       if (!auth.apiKey) {
         throw new Error("Kie AI API key missing");
       }
-      const defaultTimeoutMs = resolveTimeoutMs(
-        "plugin.kie.video-generation",
-        DEFAULT_TIMEOUT_MS,
-        req.cfg,
-      );
-      const operationTimeoutMs = req.timeoutMs ?? defaultTimeoutMs;
+      const operationTimeoutMs =
+        clampPositiveTimerTimeoutMs(req.timeoutMs) ??
+        resolveTimeoutMs(
+          "plugin.kie.video-generation",
+          DEFAULT_TIMEOUT_MS,
+          req.cfg?.timeouts ? req.cfg : undefined,
+        );
       const deadline = createProviderOperationDeadline({
         timeoutMs: operationTimeoutMs,
         label: "Kie AI video generation",
       });
       const timeoutMs = createProviderOperationTimeoutResolver({
         deadline,
-        defaultTimeoutMs: deadline.timeoutMs ?? defaultTimeoutMs,
+        defaultTimeoutMs: operationTimeoutMs,
       });
       const configured = req.cfg.models?.providers?.kie;
       const request = sanitizeConfiguredModelProviderRequest(configured?.request);
@@ -418,7 +417,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
         url: `${http.baseUrl}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
         headers: http.headers,
         deadline,
-        defaultTimeoutMs: deadline.timeoutMs ?? defaultTimeoutMs,
+        defaultTimeoutMs: operationTimeoutMs,
         fetchFn: fetch,
         allowPrivateNetwork: http.allowPrivateNetwork,
         dispatcherPolicy: http.dispatcherPolicy,
@@ -454,7 +453,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
           await downloadGeneratedVideoAsset({
             url,
             timeoutMs,
-            defaultTimeoutMs: deadline.timeoutMs ?? defaultTimeoutMs,
+            defaultTimeoutMs: operationTimeoutMs,
             fetchFn: fetch,
             provider: "kie",
             taskId,
