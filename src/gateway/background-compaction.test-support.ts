@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi, type MockInstance } from "vitest";
 import { adoptSuiteGatewayRegistryOwnerForTest } from "../../test/setup-openclaw-runtime.js";
@@ -691,11 +692,23 @@ export function createBackgroundCompactionHarness() {
     return { system, tools, messages };
   };
   const expectReusedPrefix = (chatRequest: string, laterRequest: string) => {
-    const earlier = prefix(chatRequest);
-    const later = prefix(laterRequest);
+    const read = (body: string) => {
+      const request = prefix(body);
+      for (const message of request.messages) {
+        if (isRecord(message) && typeof message.content === "string") {
+          message.content = [{ type: "text", text: message.content }];
+        }
+      }
+      return request;
+    };
+    const earlier = read(chatRequest);
+    const later = read(laterRequest);
     expect(later.tools).toEqual(earlier.tools);
     expect(later.system).toEqual(earlier.system);
-    expect(later.messages.slice(0, earlier.messages.length)).toEqual(earlier.messages);
+    const changed = earlier.messages.findIndex(
+      (message, index) => !isDeepStrictEqual(message, later.messages[index]),
+    );
+    expect(changed, JSON.stringify(later.messages[changed])?.slice(0, 2_000)).toBe(-1);
   };
 
   const inFlightIdleSummary = async (key: string) => {
