@@ -181,6 +181,7 @@ export function prepareMessageGroupFrame(
     opts.queuedMessageAction?.waitingForPlacement;
   const sendStatus =
     (pendingSend?.state === "sending" || pendingSend?.state === "waiting-model") &&
+    !pendingSend.recording &&
     !waitingForPlacement
       ? null
       : pendingSend;

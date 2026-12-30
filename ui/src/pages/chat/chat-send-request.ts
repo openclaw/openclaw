@@ -8,6 +8,7 @@ import type {
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
@@ -105,6 +106,14 @@ export async function requestChatSend(
   const controlUiReconnectResume = Boolean(
     !params.intent && sessionId && state.reconnectResumeSessionId === sessionId,
   );
+  const clip = params.attachments?.find((a) => a.recordedAudio);
+  const bound =
+    clip && (clip.recordingBinding || clip.recordingRevision?.startsWith("rc1."))
+      ? (
+          await retryControlUiImport(() => import("./recording-binding.ts"))
+        ).prepareRecordingRequest(state, clip, params.runId, sessionKey, sessionId)
+      : undefined;
+  const original = bound?.original;
   const attachments = buildChatApiAttachments(params.attachments);
   const hasAudio = attachments?.some((attachment) =>
     attachment.mimeType.toLowerCase().startsWith("audio/"),
@@ -209,14 +218,16 @@ export async function requestChatSend(
         ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
         ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
         idempotencyKey: params.runId,
+        ...(original ? { ...original, expectedSessionId: original.sessionId } : {}),
         attachments,
       },
       {
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
-        ...(params.commitReviewedSend
+        ...(bound || params.commitReviewedSend
           ? {
               beforeSend: () => {
+                bound?.check();
                 params.commitReviewedSend?.(expectedLeafEntryId);
                 if (sent) {
                   const id = sent.id;
@@ -233,7 +244,7 @@ export async function requestChatSend(
         ...(onSent ? { onSent } : {}),
         ...(params.detachedCommand
           ? { detachedCommand: true }
-          : params.resentOnReconnect
+          : params.resentOnReconnect && !clip
             ? { resentOnReconnect: true }
             : {}),
         retainSentResultOnAbort: true,

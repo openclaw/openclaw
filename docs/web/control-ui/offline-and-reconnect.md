@@ -135,7 +135,7 @@ attachment messages queue in the tab and send automatically after reconnect.
 | **Needs review**          | Check the conversation and use the action shown beside the message  |
 | **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**               |
 
-- **Check delivery** looks for the original message in the same conversation without sending it again. If the Gateway cannot confirm delivery, the text or recording stays in place. A missing confirmation does not mean the message was rejected.
+- **Check delivery** looks for the original message in the same conversation without sending it again. If the Gateway cannot confirm delivery, the message stays in place. A missing confirmation does not mean the message was rejected.
 - **Retry** after a confirmed rejection starts a new attempt on the branch you reviewed. If the browser knows the message never left, return to the original branch to retry it.
 - **Retry** on a message with an unknown conversation sends it to the conversation
   you are viewing.
@@ -155,6 +155,17 @@ Gateway limits still apply. Incognito chats have a smaller limit.
 After a graceful Gateway restart, running conversations resume and accepted
 queued messages follow in order. After a crash, queued input becomes a cancelled
 send with its text intact so you can resend it.
+
+### Interrupted recordings
+
+Chat checks [microphone recordings](/web/control-ui/chat#send-a-recording) automatically after reconnecting. It never resends an interrupted recording on its own. Once the check finishes, later messages can proceed.
+
+While a recording is **Sending**, it stays in the chat. Once accepted, it appears as a normal message. If the connection drops, **Waiting for connection** appears until the browser can check delivery.
+
+- **Not sent** means the Gateway refused the attempt. **Retry** uses the original chat version and recording destination.
+- **Saved on this device** means the browser can’t verify delivery or safely retry. Play, download or delete the local copy. Deleting it doesn’t cancel an accepted message.
+
+If browser storage is full, you can still send while connected. Download the recording before leaving the tab. Closing or forcing a reload can lose an unsaved clip.
 
 ### Saved input from older versions
 

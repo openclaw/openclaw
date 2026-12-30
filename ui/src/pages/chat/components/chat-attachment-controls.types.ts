@@ -15,6 +15,7 @@ export type ChatAttachmentControlsProps = {
   disabled?: boolean;
   cameraActive?: boolean;
   imagesOnly?: boolean;
+  recordingHost?: () => import("../chat-state-host.ts").ChatPageHost;
   getAttachments?: () => ChatAttachment[];
   draft?: string;
   getDraft?: () => string;

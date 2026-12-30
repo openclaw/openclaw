@@ -297,6 +297,7 @@ export function readPendingSendStatus(
   message: unknown,
   presentation?: "footer",
 ): {
+  recording?: "local" | "refused" | "unsaved" | "pending";
   checkDelivery?: true;
   reconciling?: true;
   error?: string;
@@ -329,6 +330,12 @@ export function readPendingSendStatus(
   return {
     id,
     state,
+    ...(metadata.recording === "local" ||
+    metadata.recording === "unsaved" ||
+    metadata.recording === "refused" ||
+    metadata.recording === "pending"
+      ? { recording: metadata.recording }
+      : {}),
     ...(metadata.checkDelivery === true ? { checkDelivery: true } : {}),
     ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
@@ -374,7 +381,10 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     pending: {
       id: item.id,
       state: item.sendState,
-      error: item.sendError,
+      recording: item.attachments?.some((a) => a.recordedAudio)
+        ? (item.recordingResult ?? "pending")
+        : undefined,
+      error: item.attachments?.some((a) => a.recordedAudio) ? undefined : item.sendError,
       checkDelivery: needsDeliveryCheck(item),
       reconciling:
         (item.sendAttempts ?? 0) > 0 &&

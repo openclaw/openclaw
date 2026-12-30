@@ -14,6 +14,7 @@ import {
   retryableGatewayError as unavailable,
   gatewayRequestError,
 } from "../../test-helpers/gateway-errors.test-support.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { reloadChatDocumentStorage } from "./chat-delivery-attachments.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -24,7 +25,13 @@ import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.t
 import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import {
+  captureDurableChatAttachments,
+  hydrateDurableComposerAttachments,
+} from "./durable-composer-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import { captureRecording } from "./recording-binding.ts";
 useChatSendBrowserFixture();
 
 function requestTimeout(method: string) {
@@ -302,7 +309,8 @@ describe("transient outbox delivery recovery", () => {
     await retryQueuedChatMessage(restored, held.id, { source: "user" });
     expect(send).toHaveBeenCalledOnce();
     expect(restored.chatQueue[0]).toMatchObject({
-      sendState: "held",
+      sendState: "failed",
+      recordingResult: "local",
       sendRunId: held.sendRunId,
       expectedLeafEntryId: "anchor",
       attachmentPayload: held.attachmentPayload,
@@ -351,7 +359,7 @@ describe("transient outbox delivery recovery", () => {
   });
 
   it.each(["idle", "concurrent", "busy", "branch change", "discard"] as const)(
-    "checks queued text after audio settlement without another push (%s)",
+    "checks queued text after guarded text settlement without another push (%s)",
     async (scenario) => {
       const send = vi.fn(started).mockRejectedValueOnce(
         gatewayRequestError("UNAVAILABLE", "Chat history is rebuilding. Try again shortly.", {
@@ -363,18 +371,7 @@ describe("transient outbox delivery recovery", () => {
       const host = makeChatHost({
         currentSessionId: "original",
         chatDisplayedLeafEntryId: "anchor",
-        chatMessage: "",
-        chatAttachments: [
-          {
-            id: "clip",
-            fileName: "voice.wav",
-            mimeType: "audio/wav",
-            recordedAudio: true,
-            recordingRevision: "recorded",
-            dataUrl:
-              "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==",
-          },
-        ],
+        chatMessage: "Earlier text",
         requestHandlers: { "chat.send": send },
       });
       await handleSendChat(host);
@@ -547,102 +544,360 @@ describe("transient outbox delivery recovery", () => {
     },
   );
 
-  it.each(["text", "audio"])(
-    "checks delivery rather than replaying guarded %s after a rebuild refusal",
-    async (kind) => {
-      if (kind === "text") {
-        useFakeClock();
+  it("checks delivery rather than replaying guarded text after a rebuild refusal", async () => {
+    useFakeClock();
+    const send = vi.fn(started).mockRejectedValueOnce(
+      gatewayRequestError("UNAVAILABLE", "Chat history is rebuilding. Try again shortly.", {
+        retryable: true,
+        retryAfterMs: 250,
+        details: { method: "chat.send" },
+      }),
+    );
+    const receipt: { consumed?: string } = {};
+    const history = vi.fn((params: unknown) => {
+      const ids = requireRecord(params, "history").inputRunIds;
+      const { consumed } = receipt;
+      return {
+        ...idleChatHistory(),
+        sessionId: "original",
+        inputReceipts:
+          consumed && Array.isArray(ids) && ids.includes(consumed)
+            ? [{ runId: consumed, state: "consumed" }]
+            : [],
+      };
+    });
+    const host = makeChatHost({
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "anchor",
+      chatMessage: "My question",
+      requestHandlers: { "chat.send": send, "chat.history": history },
+    });
+    await handleSendChat(host);
+    const held = host.chatQueue[0]!;
+    expect(held).toMatchObject({
+      sendState: "held",
+      sendAttempts: 1,
+      sessionId: "original",
+      expectedLeafEntryId: "anchor",
+    });
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      idempotencyKey: held.sendRunId,
+      expectedLeafEntryId: "anchor",
+      sessionId: "original",
+    });
+
+    expect(held.text).toBe("My question");
+
+    expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
+      sendState: "held",
+      sendRunId: held.sendRunId,
+      expectedLeafEntryId: "anchor",
+      sessionId: "original",
+    });
+    reloadChatDocumentStorage(held.attachments ?? []);
+    const restored = makeChatHost({
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "different",
+      requestHandlers: { "chat.send": send, "chat.history": history },
+    });
+    onTestFinished(chatOutboxOwner(restored).subscribe(restored));
+
+    await vi.advanceTimersByTimeAsync(2000);
+
+    await resumeStoredChatOutboxes(restored);
+
+    await retryQueuedChatMessage(restored, held.id, { source: "user" });
+    expect(restored.chatQueue[0]).toMatchObject({
+      sendRunId: held.sendRunId,
+      expectedLeafEntryId: "anchor",
+      sendState: "held",
+    });
+    expect(history).toHaveBeenCalledWith(
+      expect.objectContaining({ inputRunIds: [held.sendRunId] }),
+    );
+    receipt.consumed = held.sendRunId;
+    await retryQueuedChatMessage(restored, held.id, { source: "user" });
+    expect(send).toHaveBeenCalledOnce();
+    expectDrained(restored);
+  });
+  it.each([
+    "accepted",
+    "queued",
+    "not-sent",
+    "local-only",
+    "cancelled",
+    "interrupted",
+    "quota",
+    "stale",
+    "reload",
+    "anchored",
+    "in-flight",
+    "retirement",
+    "shared draft",
+    "old gateway quota",
+    "healthy",
+  ])("settles one bound voice attempt: %s", async (scenario) => {
+    const send = vi.fn(started);
+    const healthy =
+      scenario === "healthy" || scenario === "anchored" || scenario === "shared draft";
+    if (scenario === "in-flight") {
+      send.mockImplementationOnce((params) => ({ ...started(params), status: "in_flight" }));
+    } else if (!healthy) {
+      send.mockRejectedValueOnce(unavailable());
+    }
+    const recover = vi.fn(() => {
+      if (scenario === "retirement") {
+        failStorage();
       }
-      const clip = {
-        id: "clip",
+      return {
+        status:
+          scenario === "quota" || scenario === "retirement"
+            ? "not-sent"
+            : scenario === "reload"
+              ? "local-only"
+              : scenario === "in-flight"
+                ? "accepted"
+                : scenario,
+      };
+    });
+    const sessionKey = "agent:main:voice";
+    const leaf = scenario === "anchored" ? "recorded-here" : null;
+    const cursor = leaf
+      ? btoa(
+          JSON.stringify({
+            version: 1,
+            agentId: "main",
+            sessionId: "original",
+            generation: "b".repeat(32),
+            lastSeq: 7,
+          }),
+        )
+      : undefined;
+    const history = {
+      ...idleChatHistory(sessionKey),
+      deltaCursor: cursor,
+      sessionId: "original",
+      sessionInfo: {
+        ...idleChatHistory(sessionKey).sessionInfo,
+        sessionId: "original",
+        agentId: "main",
+        activeLeafEntryId: leaf,
+        lifecycleRevision: "life",
+      },
+    };
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: "original",
+      chatMessage: "",
+      selfUser: { id: "owner", name: "Owner" },
+      hello: gatewayHelloForMethods(["chat.send", "chat.history", "chat.recording.recover"]),
+      requestHandlers: {
+        "chat.send": send,
+        "chat.recording.recover": recover,
+        "chat.history": history,
+      },
+    });
+    await loadChatHistory(host);
+    const meta = captureRecording(host, "b".repeat(43));
+    expect(meta?.binding).toBeDefined();
+    host.chatAttachments = [
+      {
+        id: "mic",
         fileName: "voice.wav",
         mimeType: "audio/wav",
-        recordedAudio: true as const,
-        recordingRevision: "recorded",
+        recordedAudio: true,
+        recordingRevision: meta!.tag,
+        recordingBinding: meta!.binding,
         dataUrl:
           "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==",
-      };
-      const send = vi.fn(started).mockRejectedValueOnce(
-        gatewayRequestError("UNAVAILABLE", "Chat history is rebuilding. Try again shortly.", {
-          retryable: true,
-          retryAfterMs: 250,
-          details: { method: "chat.send" },
-        }),
-      );
-      const receipt: { consumed?: string } = {};
-      const history = vi.fn((params: unknown) => {
-        const ids = requireRecord(params, "history").inputRunIds;
-        const { consumed } = receipt;
-        return {
-          ...idleChatHistory(),
-          sessionId: "original",
-          inputReceipts:
-            consumed && Array.isArray(ids) && ids.includes(consumed)
-              ? [{ runId: consumed, state: "consumed" }]
-              : [],
-        };
-      });
-      const host = makeChatHost({
-        currentSessionId: "original",
-        chatDisplayedLeafEntryId: "anchor",
-        chatMessage: kind === "text" ? "My question" : "",
-        chatAttachments: kind === "audio" ? [clip] : [],
-        requestHandlers: { "chat.send": send, "chat.history": history },
-      });
+      },
+    ];
+    if (scenario === "old gateway quota") {
+      host.hello = gatewayHelloForMethods(["chat.send", "chat.history"]);
+      const clip = host.chatAttachments[0]!;
+      delete clip.recordingBinding;
+      clip.recordingRevision = "b".repeat(43);
+      failStorage();
       await handleSendChat(host);
+      expect(host.chatAttachments[0]?.unsavedRecording).toBeTypeOf("function");
+      await handleSendChat(host);
+      expect(send).toHaveBeenCalledOnce();
+      expect(recover).not.toHaveBeenCalled();
+      expect(host.chatQueue).toMatchObject([{ recordingResult: "unsaved" }]);
+      host.chatAttachments[0]?.unsavedRecording?.();
+      return;
+    }
+    if (scenario === "shared draft") {
+      const saved = captureDurableChatAttachments(host.chatAttachments)![0]!;
+      const restored = await hydrateDurableComposerAttachments([
+        { ...saved, blob: new Blob([saved.blob], { type: saved.mimeType }) },
+      ]);
+      expect(restored[0]).toMatchObject({
+        recordingBinding: meta!.binding,
+        recordingRevision: meta!.tag,
+        dataUrl: host.chatAttachments[0]!.dataUrl,
+      });
+      expect(restored[0]!.id).not.toBe("mic");
+      await handleSendChat(host);
+      expect(send).toHaveBeenCalledOnce();
+      const peer = makeChatHost({
+        sessionKey,
+        currentSessionId: "original",
+        chatMessage: "",
+        chatAttachments: restored,
+        selfUser: host.selfUser,
+        hello: host.hello,
+        requestHandlers: {
+          "chat.send": send,
+          "chat.history": {
+            ...history,
+            sessionInfo: { ...history.sessionInfo, activeLeafEntryId: "later" },
+          },
+        },
+      });
+      await loadChatHistory(peer);
+      expect(peer.chatDisplayedLeafEntryId).toBe("later");
+      await handleSendChat(peer);
+      expect(send).toHaveBeenCalledOnce();
+      expect(peer.chatQueue[0]).toMatchObject({
+        recordingResult: "local",
+        attachments: [{ recordingBinding: meta!.binding }],
+      });
+      return;
+    }
+    if (scenario === "reload") {
+      send
+        .mockReset()
+        .mockImplementation(started)
+        .mockImplementationOnce(() => {
+          host.connected = false;
+          markQueuedChatSendsWaitingForReconnect(host);
+          throw unavailable();
+        });
+      await handleSendChat(host);
+      expect(send).toHaveBeenCalledOnce();
+      expect(recover).not.toHaveBeenCalled();
       const held = host.chatQueue[0]!;
-      expect(held).toMatchObject({
-        sendState: "held",
-        sendAttempts: 1,
-        sessionId: "original",
-        expectedLeafEntryId: "anchor",
-      });
-      expect(send.mock.calls[0]?.[0]).toMatchObject({
-        idempotencyKey: held.sendRunId,
-        expectedLeafEntryId: "anchor",
-        sessionId: "original",
-      });
-      if (kind === "audio") {
-        expect(held.attachments?.[0]?.recordedAudio).toBe(true);
-      } else {
-        expect(held.text).toBe("My question");
-      }
-      expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
-        sendState: "held",
-        sendRunId: held.sendRunId,
-        expectedLeafEntryId: "anchor",
-        sessionId: "original",
-      });
+      host.chatMessage = "Next question";
+      await handleSendChat(host);
+      expect(host.chatQueue).toHaveLength(2);
       reloadChatDocumentStorage(held.attachments ?? []);
       const restored = makeChatHost({
+        sessionKey,
         currentSessionId: "original",
-        chatDisplayedLeafEntryId: "different",
-        requestHandlers: { "chat.send": send, "chat.history": history },
+        selfUser: host.selfUser,
+        hello: host.hello,
+        requestHandlers: {
+          "chat.history": history,
+          "chat.send": send,
+          "chat.recording.recover": recover,
+        },
       });
       onTestFinished(chatOutboxOwner(restored).subscribe(restored));
-      if (kind === "text") {
-        await vi.advanceTimersByTimeAsync(2000);
-      }
-      await resumeStoredChatOutboxes(restored);
-      if (kind === "audio") {
-        expect(restored.chatQueue[0]?.attachmentPayload).toEqual(held.attachmentPayload);
-        expect(held.attachmentPayload).toBeDefined();
-      }
-      await retryQueuedChatMessage(restored, held.id, { source: "user" });
-      expect(restored.chatQueue[0]).toMatchObject({
-        sendRunId: held.sendRunId,
-        expectedLeafEntryId: "anchor",
-        sendState: "held",
-      });
-      expect(history).toHaveBeenCalledWith(
-        expect.objectContaining({ inputRunIds: [held.sendRunId] }),
+      await loadChatHistory(restored);
+      await Promise.all([resumeStoredChatOutboxes(restored), resumeStoredChatOutboxes(restored)]);
+      expect(recover).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ idempotencyKey: held.sendRunId, sessionId: "original" }),
       );
-      receipt.consumed = held.sendRunId;
-      await retryQueuedChatMessage(restored, held.id, { source: "user" });
-      expect(send).toHaveBeenCalledOnce();
-      expectDrained(restored);
-    },
-  );
+      await waitForFast(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(send.mock.calls[1]?.[0]).toMatchObject({
+        message: "Next question",
+        sessionId: "original",
+      });
+      expect(restored.chatQueue).toMatchObject([
+        { recordingResult: "local", sendRunId: held.sendRunId },
+      ]);
+      return;
+    }
+    if (scenario === "quota") {
+      failStorage();
+    }
+    if (scenario === "stale") {
+      host.chatDisplayedLeafEntryId = "later";
+      await handleSendChat(host);
+      expect(send).not.toHaveBeenCalled();
+      const saved = host.chatQueue[0]!;
+      expect(saved).toMatchObject({
+        recordingResult: "local",
+        sendState: "failed",
+        attachments: [{ recordingBinding: meta!.binding }],
+      });
+      expect(await prepareOutboxPayload(host, saved, "handoff")).toMatchObject({
+        status: "ready",
+        update: {
+          attachments: [
+            {
+              recordingBinding: meta!.binding,
+              dataUrl: expect.stringContaining("data:audio/wav;"),
+            },
+          ],
+        },
+      });
+      expect(recover).not.toHaveBeenCalled();
+      return;
+    }
+    await handleSendChat(host);
+    expect(send).toHaveBeenCalledOnce();
+    const first = requireRecord(send.mock.calls[0]![0], "first");
+    expect(first).toMatchObject({
+      expectedSessionId: "original",
+      expectedLeafEntryId: leaf,
+      recordingAttempt: {
+        attempt: 0,
+        originalId: meta!.binding!.originalId,
+        cursor: cursor ?? null,
+      },
+      attachments: [{ recordingRevision: meta!.tag }],
+    });
+    if (healthy) {
+      expect(recover).not.toHaveBeenCalled();
+      return;
+    }
+    expect(recover).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        idempotencyKey: first.idempotencyKey,
+        sessionId: "original",
+        expectedLeafEntryId: null,
+      }),
+    );
+    if (scenario === "accepted" || scenario === "queued" || scenario === "in-flight") {
+      expectDrained(host);
+      return;
+    }
+    if (scenario === "retirement") {
+      vi.mocked(sessionStorage.setItem).mockRestore();
+      host.chatMessage = "Later";
+      await handleSendChat(host);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({ message: "Later" });
+      expect(recover).toHaveBeenCalledOnce();
+      expect(host.chatQueue[0]).toMatchObject({
+        recordingResult: "local",
+        attachmentPayload: expect.anything(),
+        sendRunId: first.idempotencyKey,
+      });
+      return;
+    }
+    const item = host.chatQueue[0]!;
+    const retry = scenario === "not-sent" || scenario === "quota";
+    expect(item).toMatchObject({
+      sendState: "failed",
+      recordingResult: retry ? "refused" : "local",
+    });
+    if (scenario === "quota") {
+      expect(host.chatAttachments[0]?.unsavedRecording).toBeTypeOf("function");
+    }
+    await retryQueuedChatMessage(host, item.id, { source: "user" });
+    expect(send).toHaveBeenCalledTimes(retry ? 2 : 1);
+    if (retry) {
+      expect(send.mock.calls[1]![0]).toMatchObject({
+        idempotencyKey: String(first.idempotencyKey).slice(0, -1) + "1",
+        recordingAttempt: { attempt: 1, originalId: meta!.binding!.originalId },
+        attachments: first.attachments,
+      });
+      expect(host.chatAttachments).toHaveLength(0);
+    }
+  });
 
   it.each(["idle", "inherited", "steer"] as const)(
     "parks %s delivery until Gateway work resumes",

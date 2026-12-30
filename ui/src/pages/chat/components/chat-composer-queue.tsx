@@ -241,7 +241,9 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
   const mixedPause = () => pausedCount() > 0 && pausedCount() < visibleQueue().length;
   const globalState = createMemo(() => {
     const head = props.queue.find((item) => item.sendState !== "failed" || item.localCommandName);
-    return head?.sendState === "held" && isQueuedSendInlineState(head)
+    return head?.sendState === "held" &&
+      !head.attachments?.some((clip) => clip.recordedAudio) &&
+      isQueuedSendInlineState(head)
       ? { label: t("chat.queue.states.blockedByReview"), tone: "warn" }
       : pausedCount() > 0
         ? {

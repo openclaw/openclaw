@@ -104,7 +104,11 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     return;
   }
   const source = locateVisibleQueuedMessage(host, id);
-  if (!source || !hasValidQueuedRoutingSessionKey(source.item, source.scope)) {
+  if (
+    !source ||
+    source.item.recordingResult ||
+    !hasValidQueuedRoutingSessionKey(source.item, source.scope)
+  ) {
     return;
   }
   if (source.item.intent) {
@@ -243,6 +247,12 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
     item.sendState === "sending" ||
     item.sendState === "waiting-model"
   ) {
+    return;
+  }
+  if (item.attachments?.some((a) => a.recordedAudio)) {
+    if (userInitiated && host.connected && item.recordingResult === "refused") {
+      await (await import("./recording-settlement.ts")).retryRecording(host, item);
+    }
     return;
   }
   if (needsDeliveryCheck(item) && !chatOutboxOwner(host).savedInputs.has(id)) {

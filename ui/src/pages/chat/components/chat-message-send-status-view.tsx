@@ -43,16 +43,18 @@ function SendStatusAction(props: {
           aria-label={
             props.kind === "retry" ? (props.label ?? t("chat.queue.retryQueuedMessage")) : undefined
           }
-          title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
+          title={
+            props.kind === "discard" && !props.label
+              ? t("chat.queue.discardPendingMessage")
+              : undefined
+          }
           onClick={(event: MouseEvent) => {
             if (props.kind === "retry" || event.detail <= 1) {
               props.callback?.(props.id);
             }
           }}
         >
-          {props.kind === "retry"
-            ? (props.label ?? t("chat.queue.retry"))
-            : t("chat.queue.discard")}
+          {props.label ?? t(props.kind === "retry" ? "chat.queue.retry" : "chat.queue.discard")}
         </button>
       </span>
     </Show>
@@ -80,24 +82,54 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
         ? action()?.onDiscard
         : props.actions.onDiscardQueuedMessage
       : undefined;
+  const recording = () => props.status?.recording;
   const Actions = () => (
     <>
       <SendStatusAction
         kind="retry"
         id={props.status!.id}
-        callback={retry()}
+        callback={
+          recording()
+            ? recording() === "refused"
+              ? props.actions.onRetryQueuedMessage
+              : undefined
+            : retry()
+        }
         separator={!props.status?.checkDelivery}
         label={props.status?.checkDelivery ? t("chat.queue.checkDelivery") : action()?.label}
       />
       <SendStatusAction
         kind="discard"
         id={props.status!.id}
-        callback={discard()}
+        callback={
+          recording()
+            ? recording() === "local"
+              ? props.actions.onDiscardQueuedMessage
+              : undefined
+            : discard()
+        }
+        label={recording() ? t("chat.queue.deleteRecording") : undefined}
         separator={!props.status?.checkDelivery || Boolean(retry())}
       />
     </>
   );
   const label = (state: NonNullable<SendStatus>["state"]) => {
+    if (recording() === "unsaved") {
+      return t("chat.queue.unsavedRecording");
+    }
+    if (recording() === "local") {
+      return t("chat.queue.savedRecording");
+    }
+    if (recording() === "refused") {
+      return t("chat.queue.notSent");
+    }
+    if (recording()) {
+      return t(
+        props.actions.connected === false
+          ? "chat.queue.waitingRecording"
+          : "chat.queue.sendingRecording",
+      );
+    }
     if (restoring()) {
       return t("connection.restoring");
     }
@@ -116,7 +148,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
     );
   };
   return (
-    <Show when={(slow() || needsReview() || reconnecting()) && props.status}>
+    <Show when={(recording() || slow() || needsReview() || reconnecting()) && props.status}>
       {(status) => (
         <span
           class="chat-send-status"
