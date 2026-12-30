@@ -385,7 +385,10 @@ export class DiscordRealtimeRecording {
     if (!this.draining) {
       this.keep((row) => !row.reply || row.capture.isCurrent());
     }
-    if (detached && !this.draining) {
+    if (
+      !this.draining &&
+      (detached || this.rows.some((row) => row.reply && row.capture.isCurrent()))
+    ) {
       // Stop and leave can still drain this queue through the recording owner.
       this.detached = true;
       void this.publish();

@@ -164,44 +164,56 @@ defineDiscordVoiceTests(
       },
     );
 
-    it("stops repeated standalone control speech only on confirmation", async () => {
-      const text = "Cancelled the active OpenClaw run.";
-      controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
-        ok: true,
-        mode: "cancel",
-        sessionKey: "discord:g1:c1",
-        sessionId: "embedded-active",
-        active: true,
-        queued: false,
-        target: "embedded_run",
-        message: text,
-        speak: true,
-        show: true,
-        suppress: false,
-      });
-      const { bridgeParams, entry, manager } = await createJoinedAgentProxyFixture({
-        cfg: ownerConfig,
-        config: { voice: { realtime: { requireWakeName: false } } },
-      });
-      try {
-        beginSpeakerTurn(entry, { realAdmission: true });
-        await emitFinalRealtimeUserTranscript(bridgeParams, "cancel");
-        await vi.waitFor(() => expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalled());
-        const before = realtimeSessionMock.handleBargeIn.mock.calls.length;
-        bridgeParams.onTranscript?.("assistant", text, false);
-        bridgeParams.onTranscript?.("assistant", text, true);
-        expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
-        bridgeParams.onResponseDone?.({ status: "completed" });
-        bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
-        bridgeParams.audioSink.sendAudio(Buffer.alloc(24000, 1));
-        bridgeParams.onTranscript?.("assistant", text, false);
-        expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
-        bridgeParams.onTranscript?.("assistant", text, true);
-        expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
-      } finally {
-        await manager.destroy();
-      }
-    });
+    it.each([0, 4800, 5100])(
+      "stops standalone control speech only on confirmation (item at %i ms)",
+      async (elapsed) => {
+        const text = "Cancelled the active OpenClaw run.";
+        controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
+          ok: true,
+          mode: "cancel",
+          sessionKey: "discord:g1:c1",
+          sessionId: "embedded-active",
+          active: true,
+          queued: false,
+          target: "embedded_run",
+          message: text,
+          speak: true,
+          show: true,
+          suppress: false,
+        });
+        const { bridgeParams, entry, manager } = await createJoinedAgentProxyFixture({
+          cfg: ownerConfig,
+          config: { voice: { realtime: { requireWakeName: false } } },
+        });
+        const clock = vi.spyOn(Date, "now");
+        const start = Date.now();
+        clock.mockReturnValue(start);
+        try {
+          beginSpeakerTurn(entry, { realAdmission: true });
+          await emitFinalRealtimeUserTranscript(bridgeParams, "cancel");
+          await vi.waitFor(() => expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalled());
+          const before = realtimeSessionMock.handleBargeIn.mock.calls.length;
+          bridgeParams.onTranscript?.("assistant", text, false);
+          bridgeParams.onTranscript?.("assistant", text, true);
+          expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
+          bridgeParams.onResponseDone?.({ status: "completed" });
+          bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
+          bridgeParams.audioSink.sendAudio(Buffer.alloc(24000, 1));
+          clock.mockReturnValue(start + elapsed);
+          bridgeParams.onEvent?.({ direction: "server", type: "response.output_text.done" });
+          bridgeParams.onTranscript?.("assistant", text, false);
+          expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
+          clock.mockReturnValue(start + (elapsed ? 5250 : 0));
+          bridgeParams.onTranscript?.("assistant", text, true);
+          expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(
+            before + (elapsed > 5000 ? 0 : 1),
+          );
+        } finally {
+          clock.mockRestore();
+          await manager.destroy();
+        }
+      },
+    );
 
     it("handles semantic realtime agent-control tool calls in Discord VC", async () => {
       controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({

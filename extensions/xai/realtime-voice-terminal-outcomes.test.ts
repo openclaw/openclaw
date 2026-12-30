@@ -640,3 +640,26 @@ it.each([
     { speaker: "assistant", text: expected, final: true },
   ]);
 });
+it.each([true, false])("handles an ID acquired between deltas (completion: %s)", async (done) => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.delta", delta: "Hello" },
+      { type: "response.output_text.delta", delta: " there", item_id: "a" },
+      ...(done ? [{ type: "response.output_text.done", item_id: "a", text: "Hello there" }] : []),
+      terminal("completed", {
+        output: [
+          {
+            type: "message",
+            role: "assistant",
+            id: "a",
+            content: [{ type: "output_text", text: "Hello there" }],
+          },
+        ],
+      }),
+    ],
+    { onIncompleteTranscript: vi.fn() },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: "Hello there", final: true },
+  ]);
+});

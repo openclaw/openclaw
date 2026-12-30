@@ -538,12 +538,12 @@ export class DiscordRealtimePlayback<TState> {
     );
   }
 
-  suppressDuplicateControlSpeech(text: string): boolean {
+  suppressDuplicateControlSpeech(text: string, completedAt = Date.now()): boolean {
     const recent = this.lastControlSpeech;
     if (!recent) {
       return false;
     }
-    if (Date.now() - recent.sentAt > DISCORD_REALTIME_CONTROL_SPEECH_DEDUPE_MS) {
+    if (completedAt - recent.sentAt > DISCORD_REALTIME_CONTROL_SPEECH_DEDUPE_MS) {
       this.lastControlSpeech = undefined;
       return false;
     }

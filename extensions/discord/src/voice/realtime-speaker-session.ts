@@ -226,6 +226,7 @@ export class DiscordRealtimeSpeakerSession {
         this.playback.drainQueuedExactSpeechMessages();
       }
     };
+    let itemCompletedAt: number | undefined;
     this.bridge = this.harness.createBridge({
       provider: resolved.provider,
       capabilities,
@@ -278,7 +279,12 @@ export class DiscordRealtimeSpeakerSession {
           this.recording.beginReply(this.playback.activeExactSpeech());
         }
         if (isFinal && role === "assistant") {
-          const recorded = this.playback.suppressDuplicateControlSpeech(text) ? "" : text.trim();
+          const duplicate =
+            itemCompletedAt === undefined
+              ? this.playback.suppressDuplicateControlSpeech(text)
+              : this.playback.suppressDuplicateControlSpeech(text, itemCompletedAt);
+          itemCompletedAt = undefined;
+          const recorded = duplicate ? "" : text.trim();
           if (
             !this.playback.isDiscardedUnheard() &&
             this.outputEnabled &&
@@ -326,12 +332,23 @@ export class DiscordRealtimeSpeakerSession {
         if (this.isStopped()) {
           return;
         }
+        // Use item completion for the window, but never interrupt before the whole reply is known.
+        if (
+          event.direction === "server" &&
+          (event.type === "response.output_text.done" ||
+            event.type === "response.output_audio_transcript.done")
+        ) {
+          itemCompletedAt = Date.now();
+        } else if (event.type === "response.created" || event.type === "session.continuity.reset") {
+          itemCompletedAt = undefined;
+        }
         this.handleBridgeEvent(event);
         if (event.direction === "client" && event.type === "session.reconnect.ready") {
           onReady();
         }
       },
       onResponseDone: (outcome) => {
+        itemCompletedAt = undefined;
         if (this.isStopped()) {
           return;
         }

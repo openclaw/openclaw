@@ -434,3 +434,21 @@ it.each(["reject", "reset"] as const)(
     }
   },
 );
+it("keeps the answer behind batch work when one speaker retires", async () => {
+  const { saved, capture, session, stop, storage } = meeting();
+  const recording = session();
+  const input = new DiscordRealtimeRecordingInput(false);
+  recording.attach(input, { id: "owner", label: "Owner" });
+  input.submit({ capture, recordingEpoch: 1n, startedAt: 0 });
+  input.seal("audio");
+  recording.reply("Answer.");
+  recording.finish();
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  expect(storage.attempts).toBe(0);
+  saved.push("Question?");
+  input.seal("batch");
+  await stop();
+  expect(saved).toEqual(["Question?", "Answer."]);
+});
