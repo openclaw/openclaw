@@ -415,14 +415,16 @@ fn has_conflicting_default(
 }
 
 #[cfg(target_os = "linux")]
-fn is_indexed(dir: &Path, mime: &str, handler: &str) -> bool {
+fn cache_position(dir: &Path, mime: &str, handler: &str) -> Option<usize> {
     let index = KeyFile::new();
     index
         .load_from_file(dir.join("mimeinfo.cache"), KeyFileFlags::NONE)
-        .is_ok()
-        && index
-            .string_list("MIME Cache", mime)
-            .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == handler))
+        .ok()?;
+    index
+        .string_list("MIME Cache", mime)
+        .ok()?
+        .iter()
+        .position(|id| id.as_str() == handler)
 }
 
 #[cfg(target_os = "linux")]
@@ -541,7 +543,7 @@ fn saved_registration(
     // still count below, including a temporarily unavailable router.
     let repair = if xdg != gio
         && others.contains(&xdg)
-        && application_directories().any(|dir| is_indexed(&dir, mime, xdg))
+        && application_directories().any(|dir| cache_position(&dir, mime, xdg).is_some())
         && !active(xdg)
     {
         others.retain(|id| *id != xdg);
@@ -657,7 +659,7 @@ fn saved_registration(
             // XDG and GIO can both skip a missing desktop-specific first
             // choice and report the generic default. That fallback has
             // lower priority here but still applies on other desktops.
-            if first.as_str() == generated && (xdg.is_empty() || (!offline_choice && xdg == gio)) {
+            if !offline_choice && first.as_str() == generated && (xdg.is_empty() || xdg == gio) {
                 others.clear();
             }
         }
@@ -801,7 +803,7 @@ pub(crate) fn register_linux(
         current_id.as_deref().unwrap_or_default(),
         installed,
     )?;
-    let cached = is_indexed(&applications, &mime, &generated);
+    let cached = cache_position(&applications, &mime, &generated).is_some();
     let keep = matches!(action, Registration::Keep);
     if keep && (!installed || !cached) {
         return Ok(());
@@ -894,29 +896,32 @@ pub(crate) fn register_linux(
     if !cached || matches!(action, Registration::Reindex) {
         refresh_association(&applications, &mime, &generated, true)?;
     }
-    if matches!(action, Registration::Reindex) {
+    // A rebuild can put the old package before an already indexed
+    // handler. Fix that order without creating a persistent preference.
+    let legacy_first = drops_url && cache_position(&applications, &mime, &launcher) == Some(0);
+    let stale_first = if matches!(action, Registration::Reindex) {
         // A rebuild drops deleted entries but can promote a second
         // router whose executable is offline. Check the new winner.
         let winner = lookup()?;
-        if winner != generated
+        winner != generated
             && !winner.is_empty()
-            && is_indexed(&applications, &mime, &winner)
+            && cache_position(&applications, &mime, &winner).is_some()
             && !installed_handler(&winner)
-        {
-            update_cached_handler(
-                &applications.join("mimeinfo.cache"),
-                &mime,
-                &generated,
-                true,
-            )?;
-        }
+    } else {
+        false
+    };
+    if legacy_first || stale_first {
+        update_cached_handler(
+            &applications.join("mimeinfo.cache"),
+            &mime,
+            &generated,
+            true,
+        )?;
     }
     // Even replacing a missing package in the user's generic default can
     // shadow a working system preference on another desktop.
     if matches!(action, Registration::SetDefault) && !has_conflicting_default(&mime, &generated)? {
-        // The old package can still win within the same data directory.
-        // If indexing already fixed delivery, saving a default would
-        // outlive a later opt-out in the launcher.
+        // A saved package default can still outrank the repaired cache.
         let effective = lookup()?;
         if !effective.is_empty() && (effective != launcher || !drops_url) {
             return Ok(());
@@ -1065,9 +1070,9 @@ mod tests {
         let id = "current.desktop";
         let update = |advertised| update_cached_handler(&file, mime, id, advertised);
         update(true).unwrap();
-        assert!(is_indexed(&dir, mime, id));
+        assert_eq!(cache_position(&dir, mime, id), Some(0));
         update(false).unwrap();
-        assert!(!is_indexed(&dir, mime, id));
+        assert_eq!(cache_position(&dir, mime, id), None);
 
         let other =
             format!("[MIME Cache]\ntext/plain=editor.desktop;\n{mime}=one.desktop;two.desktop;\n");

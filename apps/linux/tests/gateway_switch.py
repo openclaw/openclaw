@@ -471,6 +471,20 @@ class GatewaySwitchFixture(GatewayFixture):
         record("restart recovers a missing or unindexed handler beside a package that drops URLs")
         registered = generated.read_text().splitlines(keepends=True)
 
+        local_package = launcher.rename(applications / launcher.name)
+        cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\ntext/plain=editor.desktop;\n")
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("The legacy package still wins or repair persisted a default")
+        if "text/plain=editor.desktop;" not in cache.read_text().splitlines():
+            raise RuntimeError("Repair lost another association")
+        local_package.rename(launcher)
+        record("restart repairs a package ahead of an already indexed handler")
+
         previous = Path.home() / "Previous install" / binary.name
         previous.parent.mkdir()
         # Tauri quoted Exec and omitted the trailing MIME delimiter.
@@ -511,8 +525,28 @@ class GatewaySwitchFixture(GatewayFixture):
 
         # The generic default should work on other desktops and during a move.
         generic = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
-        preferences.write_bytes(generic)
         write_launcher(f"{binary.name} %u")
+        os.environ["XDG_CURRENT_DESKTOP"] = "LXQt"
+        desktop = preferences.with_name("lxqt-mimeapps.list")
+        offline_choice = f"[Default Applications]\n{mime}=disconnected.desktop;\n".encode()
+        desktop.write_bytes(offline_choice)
+        lower = launcher.with_name("mimeapps.list")
+        lower.write_bytes(generic)
+        generated.write_text(old_entry)
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_handler(launcher.name)
+        if generated.read_text() != old_entry or attempted.exists() or preferences.read_bytes() != single_default:
+            raise RuntimeError("Missing query backend displaced a working explicit fallback")
+        if desktop.read_bytes() != offline_choice or lower.read_bytes() != generic:
+            raise RuntimeError("Fallback changed a desktop or package preference")
+        desktop.unlink()
+        lower.unlink()
+        record("restart keeps an explicit fallback behind an offline first choice")
+
+        preferences.write_bytes(generic)
         for session in ("LXQt", "XFCE"):
             if session == "XFCE":
                 unavailable.unlink()
