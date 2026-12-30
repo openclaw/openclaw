@@ -864,14 +864,19 @@ class GatewaySwitchFixture(GatewayFixture):
             preferences.unlink()
             if not stale:
                 cache.unlink(missing_ok=True)
-        cache.unlink(missing_ok=True)
-        generated.write_text(old_entry)
-        preferences.write_bytes(fallback)
-        app = restart_for_registration()
-        expect_current_handler()
-        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("A stale system index masked the returning backup on first launch")
-        preferences.unlink()
+        for user_index in (False, True):
+            cache.unlink(missing_ok=True)
+            if user_index:
+                cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;next.desktop;{generated.name};\n")
+            generated.write_text(old_entry)
+            preferences.write_bytes(fallback)
+            app = restart_for_registration()
+            expect_current_handler()
+            if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("A stale index masked the returning backup on first launch")
+            if user_index and f"{mime}={generated.name};deleted.desktop;next.desktop;" not in cache.read_text().splitlines():
+                raise RuntimeError("Repairing a named backup changed unrelated cache order")
+            preferences.unlink()
         system_cache.unlink()
 
         router = applications / "z-router.desktop"
@@ -989,7 +994,14 @@ class GatewaySwitchFixture(GatewayFixture):
             generated.unlink()
             preferences.write_bytes(saved_router)
             cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
+            desktop.write_bytes(saved_router)
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
             app = restart_for_registration(inner)
+            expect_handler(router.name)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            if desktop.read_bytes() != saved_router or not generated.exists():
+                raise RuntimeError("Matching router choices prevented AppImage discovery")
+            desktop.unlink()
             expect_handler(router.name)
             if preferences.read_bytes() != saved_router or generated.name not in self.chrome.command("gio", "mime", mime):
                 raise RuntimeError("The portable image is not available beside the saved router")
@@ -1154,24 +1166,33 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("Resolving an XFCE default changed shared discovery")
         # A generic backup selected independently in XFCE needs its
         # existing slot on older xdg-utils, even on the first repair.
-        preferences.write_bytes(fallback)
-        generated.write_text(old_entry)
-        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
-        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
-        app = restart_for_registration()
-        expect_current_handler()
-        del os.environ["XDG_CURRENT_DESKTOP"]
-        expect_current_handler()
-        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("XFCE startup removed the shared backup")
-        if desktop.read_bytes() != single_default or preferences.read_bytes() != fallback:
-            raise RuntimeError("The shared backup changed a saved selection")
-        cache.unlink()
-        preferences.unlink()
-        for status in ("empty", "stale", "removed"):
+        primary = applications / "missing.desktop"
+        for online in (False, True):
+            if online:
+                primary.write_bytes(system_router.read_bytes())
+            preferences.write_bytes(fallback)
+            generated.write_text(old_entry)
+            cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration()
+            expect_current_handler()
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            if online:
+                expect_handler(primary.name)
+                primary.unlink()
+            expect_current_handler()
+            if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("XFCE startup removed the shared backup")
+            if desktop.read_bytes() != single_default or preferences.read_bytes() != fallback:
+                raise RuntimeError("The shared backup changed a saved selection")
+            cache.unlink()
+            preferences.unlink()
+        for status in ("empty", "stale", "removed", "lower"):
             stale = status != "empty"
             generated.unlink()
-            if status == "removed":
+            if status == "lower":
+                desktop.rename(applications / desktop.name)
+            if status in ("removed", "lower"):
                 preferences.write_bytes(removed)
             if stale:
                 cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\ntext/plain=editor.desktop;\n")
@@ -1187,9 +1208,11 @@ class GatewaySwitchFixture(GatewayFixture):
                 if cache.read_text().splitlines() != ["[MIME Cache]", "text/plain=editor.desktop;"]:
                     raise RuntimeError("Recreating the XFCE launcher changed unrelated associations")
                 cache.unlink()
-            if status == "removed":
-                if preferences.read_bytes() != removed:
-                    raise RuntimeError("Recreating the XFCE launcher cleared the shared removal")
+            if status == "lower":
+                (applications / desktop.name).rename(desktop)
+            if status in ("removed", "lower"):
+                if preferences.read_bytes() != removed or desktop.read_bytes() != single_default:
+                    raise RuntimeError("Recreating the XFCE launcher changed a saved preference")
                 preferences.unlink()
         system_router.unlink()
         system_cache.write_bytes(original)

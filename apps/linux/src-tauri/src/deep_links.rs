@@ -637,6 +637,8 @@ fn saved_registration(
     let mut selected = None;
     let mut higher_default = false;
     let mut check_association = true;
+    let mut removed = false;
+    let mut desktop_router = false;
     let mut offline_choice = false;
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
@@ -645,7 +647,7 @@ fn saved_registration(
         .map(|id| format!("{}-mimeapps.list", id.to_ascii_lowercase()))
         .collect();
     names.push("mimeapps.list".to_owned());
-    for (dir, legacy) in mime_directories() {
+    'preferences: for (dir, legacy) in mime_directories() {
         for name in names.iter().map(String::as_str).chain(legacy) {
             let file = dir.join(name);
             if !file.try_exists()? {
@@ -668,20 +670,13 @@ fn saved_registration(
                         .string_list(group, mime)
                         .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == generated))
                 };
-                if lists("Removed Associations") {
-                    // An explicit desktop choice can still open its own
-                    // command without restoring the shared association.
-                    return Ok(Registration::Removed {
-                        desktop_only: matches!(
-                            selected,
-                            Some(Registration::Selected {
-                                desktop_only: true,
-                                ..
-                            })
-                        ),
-                    });
-                }
-                check_association = !lists("Added Associations");
+                // GIO can still select a desktop default from a lower
+                // directory. Resolve it before applying a shared removal.
+                removed = lists("Removed Associations");
+                check_association = !removed && !lists("Added Associations");
+            }
+            if removed && selected.is_some() {
+                break 'preferences;
             }
             if settled(&selected) && others.is_empty() {
                 continue;
@@ -694,9 +689,9 @@ fn saved_registration(
             let Some((first, rest)) = ids.split_first() else {
                 continue;
             };
-            // A desktop choice can also be a named shared backup. Older
-            // xdg-utils need its cache slot when the primary goes offline.
-            if !higher_default
+            // A desktop choice can also be a shared backup. Preserve its
+            // slot even if the shared primary is online in this session.
+            let shared = !higher_default
                 && name == "mimeapps.list"
                 && matches!(
                     selected,
@@ -704,17 +699,17 @@ fn saved_registration(
                         desktop_only: true,
                         ..
                     })
-                )
-            {
-                if ids
-                    .iter()
-                    .find(|id| id.as_str() == generated || active(id))
-                    .is_some_and(|id| id.as_str() == generated)
-                {
+                );
+            if shared {
+                if ids.iter().any(|id| id.as_str() == generated) {
                     selected = None;
                 } else {
                     higher_default = true;
                 }
+            }
+            if desktop_router && first.as_str() != gio {
+                selected = Some(Registration::Keep);
+                others.clear();
             }
             if selected.is_some() {
                 // One resolver can honor a different, lower-priority file.
@@ -731,7 +726,9 @@ fn saved_registration(
                 }
                 continue;
             }
-            let fallback = gio != first.as_str() && rest.iter().any(|id| id.as_str() == generated);
+            let fallback =
+                (shared || gio != first.as_str()) && rest.iter().any(|id| id.as_str() == generated);
+            let desktop_only = name != "mimeapps.list" && name != "defaults.list";
             if first.as_str() != generated && !fallback {
                 // Even an older package that loses the URL is an explicit
                 // choice. Overriding it would survive a package upgrade.
@@ -741,10 +738,16 @@ fn saved_registration(
                     // preference protects the router across desktops.
                     let user_defaults = name == "defaults.list"
                         && dir == glib::user_data_dir().join("applications");
-                    let offer = !higher_default
-                        && first.as_str() == gio
-                        && gio != package
-                        && gio == xdg
+                    let agreed =
+                        !higher_default && first.as_str() == gio && gio != package && gio == xdg;
+                    // A lone desktop choice can be repeated in the shared
+                    // list. Only that confirmation makes a new offer safe.
+                    if agreed && desktop_only && rest.is_empty() {
+                        desktop_router = true;
+                        continue;
+                    }
+                    desktop_router = false;
+                    let offer = agreed
                         // Older xdg-utils try only the first saved ID.
                         // A new user entry can hide a system backup.
                         && !rest.iter().any(|id| backup(id.as_str()))
@@ -778,12 +781,13 @@ fn saved_registration(
             // XDG can resolve a legacy defaults.list before the system cache.
             let leader = user_cache.first().map_or(xdg, String::as_str);
             selected = Some(Registration::Selected {
-                desktop_only: name != "mimeapps.list" && name != "defaults.list",
+                desktop_only,
                 shared_fallback: fallback
                     && no_xdg
                     && !higher_default
                     && name == "mimeapps.list"
-                    && (gio.is_empty() || gio == generated),
+                    && (gio.is_empty() || gio == generated)
+                    && (user_cache.is_empty() || (stale_index && leader == xdg)),
                 promote_quoted: !higher_default
                     && name == "mimeapps.list"
                     && first.as_str() == generated
@@ -830,6 +834,20 @@ fn saved_registration(
         if settled(&selected) && others.is_empty() && !check_association {
             break;
         }
+    }
+    if removed {
+        return Ok(Registration::Removed {
+            desktop_only: matches!(
+                selected,
+                Some(Registration::Selected {
+                    desktop_only: true,
+                    ..
+                })
+            ),
+        });
+    }
+    if desktop_router {
+        return Ok(Registration::Keep);
     }
     // A saved selection already outranks the cache. Restoring its command
     // must not promote it in other desktops that share the same index.
@@ -1058,8 +1076,7 @@ pub(crate) fn register_linux(
             shared_fallback: true,
             ..
         }
-    ) && prior_order.is_empty()
-        && default.is_ok();
+    ) && default.is_ok();
     let mut defer = desktop_only && !installed;
     let (exec, write_launcher) = if installed {
         entry.load_from_file(
@@ -1166,7 +1183,12 @@ pub(crate) fn register_linux(
                     let eligible = match registered.as_deref() {
                         None => previous == target,
                         Some(saved) => {
-                            !previous.exists() && matches_record(command, &previous, saved)
+                            // Tauri appends the package command on rollback.
+                            // Recover only the same recorded image after removal.
+                            !previous.exists()
+                                && (matches_record(command, &previous, saved)
+                                    || (previous == Path::new(PACKAGED_EXECUTABLE)
+                                        && exec.as_deref() == Some(saved)))
                         }
                     };
                     if !eligible {
@@ -1184,12 +1206,10 @@ pub(crate) fn register_linux(
         // that kept us out of the user cache may have gone away.
         if association && exec.is_none() {
             let append = !cached
-                && ((restore && shared_router)
-                    || matches!(action, Registration::Repair)
-                    || offer
-                    || missing_backup);
-            if (recover_xdg || append) && (restore || installed_handler(&generated)) {
-                set_position(Some(if recover_xdg { 0 } else { prior_order.len() }))?;
+                && ((restore && shared_router) || matches!(action, Registration::Repair) || offer);
+            let front = recover_xdg || missing_backup;
+            if (front || append) && (restore || installed_handler(&generated)) {
+                set_position(Some(if front { 0 } else { prior_order.len() }))?;
             }
         }
         let Some(exec) = exec else {
@@ -1255,8 +1275,8 @@ pub(crate) fn register_linux(
         return Ok(());
     }
     if let Registration::Selected { promote_quoted, .. } = action {
-        // Index a returning backup only after its launcher is usable. Only
-        // a shared first choice with a quoted Exec can displace another slot.
+        // Index a returning backup only after the launcher is usable and
+        // only ahead of a confirmed stale slot or into an empty index.
         if missing_backup
             || (promote_quoted && exec.starts_with('"') && prior_order.first() != Some(&generated))
         {
