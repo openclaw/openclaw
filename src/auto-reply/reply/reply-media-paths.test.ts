@@ -199,6 +199,36 @@ it.each([true, false])("stages the list and its quoted file (quoted first: %s)",
 const reportPrefix = "reports/Quarterly Finance/2026.pdf";
 const reportPath = `${reportPrefix} Draft/summary.pdf`;
 
+it.each([
+  { files: ["Year End/report.pdf", "First Album/photo.png"], reads: 4 },
+  { files: ["Year End/report.pdf", "other/photo.png"], reads: 3 },
+  { files: ["Year End/report.pdf", "other/photo.png", "Family  Trip Album/cover.png"], reads: 5 },
+])("keeps leading folder words for separate workspace files ($#)", async ({ files, reads }) => {
+  provideWorkspaceFiles(...files);
+  const result = await stageReply({ text: `Ready\nMEDIA:${files.join(" ")}\nDone` });
+  expect(result.text).toBe("Ready\nDone");
+  expect(result.mediaUrls).toEqual(
+    files.map((file) => path.join("/tmp/outbound-media", path.basename(file))),
+  );
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toBeUndefined();
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(reads);
+});
+
+it("keeps caption words on shorter references and stops at a denied read", async () => {
+  const first = "End/report.pdf";
+  const second = "Album/photo.png";
+  provideWorkspaceFiles(first, second);
+  const text = `Ready\nMEDIA:Year ${first} First ${second}\nDone`;
+  expect((await stageReply({ text })).text).toBe("Ready\nYear First\nDone");
+  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(blockedSource);
+  const result = await stageReply({ text });
+  expectMedia(result, path.join("/tmp/outbound-media", "photo.png"));
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
+    { code: "unsupported-format", label: "report.pdf" },
+  ]);
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(4);
+});
+
 it.each([true, false])("keeps intervening words only for a list (%s)", async (list) => {
   const first = "reports/2026.pdf";
   const second = "Draft/summary.pdf";

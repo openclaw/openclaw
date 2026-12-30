@@ -433,7 +433,57 @@ type RelativeMediaOptions = {
   groups?: Map<string, RelativeMediaSplit>;
 };
 
+function splitLeadingFolderPaths(payload: string, options: RelativeMediaOptions) {
+  const files: { source: string; part: string }[] = [];
+  let offset = 0;
+  for (const match of payload.matchAll(/\S+/g)) {
+    const part = match[0];
+    if (
+      part !== cleanCandidate(part) ||
+      beginsIndependentMediaSource(part) ||
+      hasTraversalOrUnsupportedHomeDirPrefix(part)
+    ) {
+      return undefined;
+    }
+    if (!looksLikeLocalFilePath(part)) {
+      continue;
+    }
+    if (!match.index || !options.isMediaFile?.(part)) {
+      return undefined;
+    }
+    const end = match.index + part.length;
+    const source = payload.slice(offset, end).trimStart();
+    if (!isValidMedia(source, { allowSpaces: true })) {
+      return undefined;
+    }
+    files.push({ source, part });
+    offset = end;
+  }
+  if (files.length < 2) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const { source, part } of files) {
+    if (part !== source && !options.knownMediaUrls?.has(source)) {
+      if (options.expandedLists?.has(source) || options.knownMediaUrls?.has(part)) {
+        parts.push(...source.split(/\s+/));
+        continue;
+      }
+      options.groups?.set(source, { parts: [part] });
+    }
+    parts.push(source);
+  }
+  const trailing = payload.slice(offset).trim();
+  return trailing ? [...parts, ...trailing.split(/\s+/)] : parts;
+}
+
 function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOptions): string[] {
+  if (options?.relativeMedia === "prepare" && !options.knownMediaUrls?.has(payload)) {
+    const files = splitLeadingFolderPaths(payload, options);
+    if (files) {
+      return files;
+    }
+  }
   const parts: string[] = [];
   let pending:
     | {
