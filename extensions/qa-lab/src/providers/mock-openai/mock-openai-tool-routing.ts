@@ -221,7 +221,7 @@ function readWaitState(control: Record<string, unknown> | null, item?: Responses
 function readWaitReceipt(item: ResponsesInputItem) {
   return readWaitState(
     parseNativeCodeModeOutput(item.output) ??
-      parseCodeModeOutput(stringifyScenarioToolOutput(item.output)),
+      parseCodeModeOutput(stringifyFunctionCallOutput(item.output)),
     item,
   );
 }
@@ -474,7 +474,7 @@ function conflictsWithToolPlan(
     }
     if (
       expected.plannedWireToolName !== "exec" &&
-      !(recovering && expected.plannedToolName === "read") &&
+      !recovering &&
       expected.plannedToolName !== "write" &&
       expected.plannedToolName !== "sessions_yield"
     ) {
@@ -681,7 +681,7 @@ export function readScenarioToolCompletion(
     rootCallId &&
     (completedToolName === "write" ||
       completedToolName === "sessions_yield" ||
-      (!plan && completedToolName === "read") ||
+      (!plan && completedToolName && completedToolName !== "wait" && completedTool?.args) ||
       wait?.pending) &&
     (rootCall.name === "exec" ? hasCodeModeControlOutput : rootCall.type === "function_call")
       ? {

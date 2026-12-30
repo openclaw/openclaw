@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { format as formatUrl } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   closeQaHttpServer,
@@ -102,13 +103,13 @@ import {
   QA_SKILL_WORKSHOP_GIF_PROMPT_RE,
   QA_SKILL_WORKSHOP_REVIEW_PROMPT_RE,
   QA_RELEASE_AUDIT_PROMPT_RE,
-  QA_TOOL_SEARCH_PROMPT_RE,
   QA_TOOL_SEARCH_FAILURE_PROMPT_RE,
   QA_MCP_CODE_MODE_PROMPT_RE,
   QA_RESTART_CODE_MODE_WAIT_PROMPT_RE,
   QA_RESTART_RESUME_PROMPT_RE,
   QA_MCP_CODE_MODE_API_FILE_PROMPT_RE,
   type MockScenarioState,
+  type MockToolPlan,
   MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   sourceDiscoveryReadPathForProvider,
   subagentHandoffTaskForProvider,
@@ -383,6 +384,44 @@ function requestedReadPath(prompt: string) {
   );
 }
 
+function requestedSearchTool(prompt: string) {
+  const targetTool = extractToolSearchTarget(prompt);
+  return targetTool
+    ? {
+        targetTool,
+        plannedArgs: buildQaToolSearchArgs(
+          targetTool,
+          QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(prompt),
+          prompt,
+        ),
+      }
+    : undefined;
+}
+
+function toolSearchQueries(targetTool: string) {
+  return {
+    queries: [
+      { query: targetTool, limit: 1 },
+      { query: QA_TOOL_SEARCH_SECONDARY_TARGET, limit: 1 },
+    ],
+  };
+}
+
+function matchesRequestedCall(prompt: string, plan: MockToolPlan) {
+  const search = requestedSearchTool(prompt);
+  if (search) {
+    return plan.plannedToolName === "tool_search"
+      ? isDeepStrictEqual(plan.plannedToolArgs, toolSearchQueries(search.targetTool))
+      : plan.plannedToolName === search.targetTool &&
+          isDeepStrictEqual(plan.plannedToolArgs, search.plannedArgs);
+  }
+  return (
+    plan.plannedToolName === "read" &&
+    typeof plan.plannedToolArgs?.path === "string" &&
+    plan.plannedToolArgs.path === requestedReadPath(prompt)
+  );
+}
+
 async function buildResponsesPayload(
   body: Record<string, unknown>,
   scenarioState: MockScenarioState,
@@ -597,20 +636,10 @@ async function buildResponsesPayload(
   if (toolRepeatTurn) {
     return toolRepeatTurn;
   }
-  if (
-    QA_TOOL_SEARCH_PROMPT_RE.test(currentPrompt) ||
-    QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(currentPrompt)
-  ) {
-    const targetTool = extractToolSearchTarget(currentPrompt);
-    const plannedArgs = targetTool
-      ? buildQaToolSearchArgs(
-          targetTool,
-          QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(currentPrompt),
-          currentPrompt,
-        )
-      : {};
+  const search = requestedSearchTool(currentPrompt);
+  if (search) {
+    const { targetTool, plannedArgs } = search;
     if (
-      targetTool &&
       hasCompletedToolOutput &&
       completedToolName === "tool_search" &&
       !toolOutput.includes("FAKE_PLUGIN_OK") &&
@@ -621,7 +650,6 @@ async function buildResponsesPayload(
     }
     if (
       !hasCompletedToolOutput &&
-      targetTool &&
       findNamedToolDefinition(toolDeclarationBody, targetTool)?.type === "custom" &&
       typeof plannedArgs.input === "string"
     ) {
@@ -629,18 +657,12 @@ async function buildResponsesPayload(
     }
     if (
       !hasCompletedToolOutput &&
-      targetTool &&
       !hasDeclaredTool(body, targetTool) &&
       hasDeclaredTool(body, "tool_search")
     ) {
-      return buildToolCallEventsWithArgs("tool_search", {
-        queries: [
-          { query: targetTool, limit: 1 },
-          { query: QA_TOOL_SEARCH_SECONDARY_TARGET, limit: 1 },
-        ],
-      });
+      return buildToolCallEventsWithArgs("tool_search", toolSearchQueries(targetTool));
     }
-    if (!hasCompletedToolOutput && targetTool) {
+    if (!hasCompletedToolOutput) {
       return buildToolCallEventsWithArgs(targetTool, plannedArgs);
     }
   }
@@ -1913,16 +1935,15 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
     const rootCallId = completion.completedToolCallId;
     const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
-    const bringsRead =
+    const bringsRequestedCall =
       !compactionTask &&
       activeTask.userItem &&
       !activeTask.readAnswered &&
       !completion.conflictingEcho &&
       !completion.pendingWait &&
       rootCallId === undefined &&
-      echoedPlan?.plannedToolName === "read" &&
-      typeof echoedPlan.plannedToolArgs?.path === "string" &&
-      echoedPlan.plannedToolArgs.path === requestedReadPath(taskPrompt);
+      echoedPlan &&
+      matchesRequestedCall(taskPrompt, echoedPlan);
     const replacesUnanchoredCall =
       activeTask.beforeUnanchoredReceipt &&
       ((prior.write !== undefined && !compactionTask) ||
@@ -1943,7 +1964,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       (!attachedWrite || newWriteAfterResult) &&
       (activeTask.startsTask ||
         replacesUnanchoredCall ||
-        (bringsRead && (!prior.started || prior.promptDigest !== promptDigest)) ||
+        (bringsRequestedCall && (!prior.started || prior.promptDigest !== promptDigest)) ||
         (requestKind === "agent-initial" && !prior.started && compactionTask));
     const replacement =
       startsTask &&

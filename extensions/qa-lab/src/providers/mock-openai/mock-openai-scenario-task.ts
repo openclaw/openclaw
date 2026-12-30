@@ -171,13 +171,15 @@ export function resolveActiveScenarioTask(
   let projectedReadError: string | null | undefined;
   let pastReadRetry = false;
   let readAnswered = false;
+  let answerCode: string | undefined;
   const history = scenarioHistory(input, boundary);
   for (const turn of history) {
     const { role, text } = turn;
     if (role === "assistant") {
+      answerCode ??= modelSwitchAnswer(turn);
       readAnswered ||=
         ("phase" in turn && turn.phase === "final_answer" && Boolean(text.trim())) ||
-        Boolean(modelSwitchAnswer(turn));
+        Boolean(answerCode);
       imageHandled ||=
         text.startsWith(QA_IMAGE_GENERATION_SUCCESS) ||
         /^Background image generation started\./imu.test(text) ||
@@ -208,13 +210,18 @@ export function resolveActiveScenarioTask(
       pastReadRetry ||= /^retry[.!?]?$/iu.test(instruction);
       retryUnexecutedCall ||= continuation === "tool-retry";
       if (!continuation) {
+        const previous =
+          /tool continuity check/i.test(text) || text.includes("QA_MODEL_SWITCH.md")
+            ? priorReadCodes(history)
+            : undefined;
         return {
           prompt: text,
-          readAnswered,
-          priorReadCodes:
-            /tool continuity check/i.test(text) || text.includes("QA_MODEL_SWITCH.md")
-              ? priorReadCodes(history)
-              : undefined,
+          // The alternate turn reads a newly seeded file. Repeating a code
+          // from before that request cannot complete the new read.
+          readAnswered: previous?.length
+            ? Boolean(answerCode && !previous.includes(answerCode))
+            : readAnswered,
+          priorReadCodes: previous,
           userItem: "item" in turn ? turn.item : undefined,
           startsTask: "currentUser" in turn && turn.currentUser,
           beforeUnanchoredReceipt:

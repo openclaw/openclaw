@@ -1474,7 +1474,7 @@ describe("qa mock openai server", () => {
     );
   });
 
-  it.each(["guest", "native"])(
+  it.each(["guest", "guest text blocks", "native"])(
     "restores an echoed %s write or wait after restart",
     async (surface) => {
       const server = await startMockServer();
@@ -1485,13 +1485,14 @@ describe("qa mock openai server", () => {
       });
       const exec = outputItem(await respondOpenAi(server, compactionPrompt, options("original")));
       const call_id = callIdOf(exec, "exec");
+      const waiting = JSON.stringify({ status: "waiting", runId: "write-1" });
       const pending = native
         ? {
             type: "custom_tool_call_output",
             call_id,
             output: "Script running with cell ID write-1\nWall time 0.1 seconds\nOutput:\n",
           }
-        : toolResult(call_id, JSON.stringify({ status: "waiting", runId: "write-1" }));
+        : toolResult(call_id, surface === "guest text blocks" ? [textBlock(waiting)] : waiting);
       const result = native
         ? {
             type: "custom_tool_call_output",
@@ -2036,6 +2037,39 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, [receipt])).toBe(
         "Protocol note: replay unsafe after write.",
       );
+    },
+  );
+
+  it.each(["direct", "catalog", "mismatched", "contradictory"])(
+    "reconciles a replacement tool-search result on stalled resume (%s)",
+    async (mode) => {
+      const server = await startMockServer();
+      const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+      const args = { path: mode === "mismatched" ? "old" : "." };
+      const call =
+        mode === "catalog"
+          ? functionCall("dispatch_action", { id: "ls", args }, "listing")
+          : functionCall("ls", args, "listing");
+      const input = userInputs(
+        "tool search qa check target=ls. Call ls exactly once and then summarize.",
+        ...(mode === "contradictory" ? [functionCall("ls", { path: "old" }, "listing")] : []),
+        call,
+        toolResult("listing", "synthetic-result.txt"),
+        "[System] Your previous turn was interrupted. Continue the user's request from the transcript and any newer message. Reconcile pending actions before retrying; do not repeat completed work. Finish and verify the remaining work, or explain the blocker.",
+      );
+      const result = await respondOpenAi(server, input, {
+        tools: [{ type: "function", name: "ls", parameters: { type: "object" } }],
+      });
+      expectNoTool(result);
+      const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+      const marker = "Protocol note: replay unsafe after write.";
+      if (mode === "direct" || mode === "catalog") {
+        expect(outputText(result)).toContain("synthetic-result.txt");
+        expect(await openAiReply(server, [late])).not.toBe(marker);
+      } else {
+        expect(outputText(result)).toBe("");
+        expect(await openAiReply(server, [late])).toBe(marker);
+      }
     },
   );
 
@@ -3778,6 +3812,40 @@ describe("qa mock openai server", () => {
       const result = await openAiReply(server, [...followup, call, current], alternate);
       expect(result).toContain("bbbbbbbb-2222");
       expect(result).toContain("cccccccc-3333");
+    },
+  );
+
+  it.each(["wire", "projection"])(
+    "requires a new code to finish the alternate model read on %s",
+    async (mode) => {
+      const server = await startMockServer();
+      const options = { model: "gpt-5.6-luna-alt", tools: [READ_TOOL] };
+      const first = "Read QA_MODEL_SWITCH.md first.";
+      const primary = "Read code: aaaaaaaa-1111";
+      const alternate = "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.";
+      const resume = "Continue after compaction.";
+      const final = (text: string) => ({
+        role: "assistant",
+        phase: "final_answer",
+        content: [{ type: "output_text", text }],
+      });
+      const retained = (answer: string) =>
+        mode === "wire"
+          ? userInputs(first, final(primary), alternate, final(answer), resume)
+          : userInputs(
+              project(
+                `[user]\n${first}\n\n[assistant]\n${primary}\n\n[user]\n${alternate}\n\n[assistant]\n${answer}`,
+                resume,
+              ),
+            );
+      const stale = retained(primary);
+      const call = findToolCall(await respondOpenAi(server, stale, options), "read");
+      expect(callArgs(call)).toEqual({ path: "QA_MODEL_SWITCH.md" });
+      const receipt = toolResult(callIdOf(call, "read"), "Read code: bbbbbbbb-2222");
+      const answer = await openAiReply(server, [...stale, call, receipt], options);
+      expect(answer).toContain("aaaaaaaa-1111");
+      expect(answer).toContain("bbbbbbbb-2222");
+      expectNoTool(await respondOpenAi(server, retained(answer), options));
     },
   );
 
