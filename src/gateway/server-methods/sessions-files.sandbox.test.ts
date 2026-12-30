@@ -519,10 +519,12 @@ it("keeps real guest file requests in their session's private sandbox", async ()
               if (args[0] === "ps") {
                 lists++;
                 if (lists === 1) {
-                  options?.signal?.addEventListener("abort", canceled.resolve, { once: true });
+                  options?.signal?.addEventListener("abort", () => canceled.resolve(), {
+                    once: true,
+                  });
                   await pendingInventory.hold();
                 } else if (lists === 2) {
-                  options?.signal?.addEventListener("abort", currentCanceled.resolve, {
+                  options?.signal?.addEventListener("abort", () => currentCanceled.resolve(), {
                     once: true,
                   });
                   await currentInventory.hold();
