@@ -19,6 +19,10 @@ import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-tr
 import type { RespondFn } from "../gateway/server-methods/types.js";
 import * as databaseEngine from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  sqliteSessionIdWriteScope,
+} from "../infra/sqlite-database-admission.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -122,7 +126,7 @@ async function eventTypes(target: Target) {
   return (await loadSqliteTrajectoryRuntimeEvents(target)).map((event) => event.type);
 }
 
-it("preserves legacy text and compressed events across two recorders and retires the old rows", async () => {
+it("preserves legacy text and compressed events across two recorders and retires the old rows without invalidating transcript receipts", async () => {
   await withTrajectoryState("upgrade", async ({ target }) => {
     const events = [0, 1].map((seq) =>
       createTrajectoryEvent({ type: "old", seq, sessionId: target.sessionId }),
@@ -137,10 +141,14 @@ it("preserves legacy text and compressed events across two recorders and retires
       .get()?.bytes;
     assert(typeof stored === "number" && stored > 0);
     const pageSize = Number(database.db.prepare("PRAGMA page_size").get()?.page_size);
+    const scopes = [target.sessionKey, sqliteSessionIdWriteScope(target.sessionId)];
+    const receipt = readSqliteDatabaseScopedWriteToken(database.db, scopes);
+    expect(receipt).toBeTypeOf("string");
     const recorder = await createRecorder(target);
     recorder.recordEvent("new");
     await recorder.flush();
     await retention.accepted;
+    expect(readSqliteDatabaseScopedWriteToken(database.db, scopes)).toBe(receipt);
     expect(loadSqliteTrajectoryRuntimeEventRowsSync({ ...target, afterSeq: 0 })).toEqual([
       { seq: 1, event: events[1] },
       { seq: 2, event: expect.objectContaining({ type: "new" }) },
