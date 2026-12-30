@@ -2649,6 +2649,47 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
   });
 
+  it.each([
+    ["whole", ["\n\u26a0 UNAVAILABLE (code 503): The service is overloaded.\n"]],
+    ["split", ["\n\u26a0 UNAVAILABLE (code 503): The service is ", "overloaded.\n"]],
+  ])(
+    "does not count a %s Antigravity warning after a denial",
+    async (_name, warning) => {
+      let prompts = 0;
+      streamMock.consume.mockImplementation(
+        async (params: {
+          turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+          onPromptStarted: (event: { authoritative: boolean }) => Promise<void>;
+          onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+        }) => {
+          prompts += 1;
+          await params.onPromptStarted({ authoritative: true });
+          if (prompts === 1) {
+            const say = (text: string, messageId: string) =>
+              params.onOutputEvent({ type: "text_delta", stream: "output", text, messageId });
+            await say("Checking.", "before");
+            await params.turn.onPermissionRequest(permissionRequest, {
+              signal: new AbortController().signal,
+            });
+            for (const part of warning) {
+              await say(part, "warning");
+              await params.onOutputEvent({ type: "status", text: "usage", tag: "usage_update" });
+            }
+          }
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+      expect(prompts).toBe(2);
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(result.assistantTexts).toEqual(["Checking."]);
+      expect(result.permissionDenial).toBeDefined();
+    },
+    10_000,
+  );
+
   it("fails the turn when a denied request leaves no answer", async () => {
     streamMock.consume.mockImplementation(
       async (params: {
@@ -2667,6 +2708,146 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     });
     expect(result.assistantTexts).toEqual([]);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  describe("runAcpHarnessAttempt denied request settlement", () => {
+    it.each([
+      { name: "stops after the denied tool", after: [], noted: true },
+      { name: "stops with no tool event", after: [], noTool: true, noted: true },
+      { name: "answered before the request", before: '{"count":42}', after: [], noted: true },
+      { name: "only thinks after the denial", after: ["<think>Retry.</think>"], noted: true },
+      {
+        name: "only thinks after a denial with no tool event",
+        after: ["<think>Retry.</think>"],
+        noTool: true,
+        noted: true,
+        reply: "Checking.<think>Retry.</think>",
+      },
+      { name: "answers after the denial", after: ["Done."], reply: "Done." },
+      {
+        name: "sends a silent reply with a template suffix",
+        after: [{ text: "NO_REPLY{% endraw %}", messageId: "after" }],
+        noTool: true,
+        noted: true,
+      },
+      {
+        name: "sends two silent replies",
+        after: [
+          { text: "NO_REPLY", messageId: "first" },
+          { text: "NO_REPLY", messageId: "second" },
+        ],
+        noTool: true,
+        noted: true,
+      },
+      {
+        name: "stays silent across the denial",
+        open: "NO_",
+        after: [{ text: "REPLY", messageId: "split" }],
+        noTool: true,
+        noted: true,
+      },
+      {
+        name: "keeps thinking open across the denial",
+        open: "<think>",
+        after: [{ text: "Retry.</think>", messageId: "split" }],
+        noTool: true,
+        noted: true,
+        reply: "Checking.\n\n<think>Retry.</think>",
+      },
+      {
+        name: "acknowledges a heartbeat",
+        after: ["HEARTBEAT_OK"],
+        noted: true,
+      },
+      { name: "acknowledges a heartbeat in parts", after: ["HEART", "BEAT_OK"], noted: true },
+      { name: "answers and calls a tool", after: ["Done.", ""], reply: "Done." },
+      { name: "replies by message tool", after: [], sent: true },
+      { name: "only uses the message tool", before: "", after: [], sent: true, reply: "" },
+      { name: "says nothing", before: "", after: [], fails: true },
+      { name: "stays silent", before: "", after: ["NO_REPLY"], fails: true },
+      {
+        name: "stays silent in a final tag",
+        before: "",
+        after: ["<final>NO_REPLY</final>"],
+        fails: true,
+      },
+    ])("when the agent $name", async (row) => {
+      const before = row.before ?? "Checking.";
+      const delivered = new AbortController();
+      if (row.sent) {
+        toolsMock.open.mockResolvedValue({
+          ...loopback(),
+          finalSourceReplySignal: delivered.signal,
+        });
+        toolsMock.close.mockResolvedValue({ didDeliverSourceReplyViaMessageTool: true });
+      }
+      streamMock.consume.mockImplementation(
+        async (params: {
+          turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+          onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+        }) => {
+          const say = (text: string, messageId?: string) =>
+            params.onOutputEvent({
+              type: "text_delta",
+              stream: "output",
+              text,
+              ...(messageId ? { messageId } : {}),
+            });
+          const tool = (toolCallId: string) =>
+            params.onOutputEvent({
+              type: "tool_call",
+              toolCallId,
+              title: "MCP Tool read",
+              status: "completed",
+              text: "read",
+            });
+          if (before) {
+            await say(before, "before");
+          }
+          if (!row.noTool) {
+            await tool("call-1");
+          }
+          if (row.open) {
+            await say(row.open, "split");
+          }
+          await params.turn.onPermissionRequest(permissionRequest, {
+            signal: new AbortController().signal,
+          });
+          if (row.sent) {
+            delivered.abort();
+          }
+          for (const next of row.after) {
+            if (typeof next !== "string") {
+              await say(next.text, next.messageId);
+            } else {
+              await (next ? say(next) : tool("call-2"));
+            }
+          }
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const onAgentEvent = vi.fn();
+      const run = row.sent ? runToolsTurn() : runAttempt(makeInput({ onAgentEvent }));
+      if (row.fails) {
+        await expect(run).resolves.toMatchObject({
+          terminal: {
+            kind: "failed",
+            error: { message: expect.stringContaining("permission was not granted") },
+          },
+        });
+        return;
+      }
+      const result = await run;
+      expect(result.terminal).toEqual({ kind: "ok" });
+      const reply = row.reply ?? before;
+      expect(result.assistantTexts).toEqual(reply ? [reply] : []);
+      expect(Boolean(result.permissionDenial)).toBe(row.noted === true);
+      if (row.noted) {
+        expect(
+          onAgentEvent.mock.calls.filter(([event]) => event.data?.kind === "preamble"),
+        ).toEqual([]);
+      }
+    });
   });
 });
 

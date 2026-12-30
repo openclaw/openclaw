@@ -345,6 +345,7 @@ export type ReplyPayloadMetadata = {
   toolErrorWarning?: { toolName: string };
   nonTerminalToolErrorWarning?: boolean;
   hostNotice?: true;
+  permissionDenialNotice?: true;
   modelFallbackNotice?: true;
   queueAdmissionNotice?: true | "queued" | "stuck";
 };

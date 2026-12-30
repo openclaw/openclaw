@@ -370,6 +370,7 @@ export type EmbeddedRunAttemptResult = {
   sourceReplyDelivered?: true;
   sourceReplyDeliveryState?: ReplyDeliveryState;
   didSendDeterministicApprovalPrompt?: boolean;
+  permissionDenial?: { agentLabel: string };
   messagingToolSentTexts: string[];
   messagingToolSentMediaUrls: string[];
   messagingToolSentTargets: MessagingToolSend[];

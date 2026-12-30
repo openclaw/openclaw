@@ -65,7 +65,11 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
+import {
+  findCodeRegions,
+  isInsideCode,
+  sanitizeAssistantVisibleText,
+} from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -699,6 +703,12 @@ export async function runAcpHarnessAttempt(params: {
   let lastCommentaryItemId: string | undefined;
   let requestTextStart = 0;
   let antigravity = false;
+  let replyAtDenial: string | undefined;
+  const presentedText = (value: string) =>
+    sanitizeAssistantVisibleText(antigravity ? stripAgyCompletionMarker(value) : value)
+      .replaceAll(SILENT_REPLY_TOKEN, "")
+      .replaceAll("HEARTBEAT_OK", "")
+      .trim();
   const joinedText = () => {
     if (!text) {
       return plainSilentLine(segmentText);
@@ -708,6 +718,10 @@ export async function runAcpHarnessAttempt(params: {
     const control = `${SILENT_REPLY_TOKEN}\n`;
     const separator = preserveSegmentSpacing ? leadingBreak : "\n\n";
     return `${text}${separator}${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
+  };
+  const noteDenial = () => {
+    const current = joinedText();
+    replyAtDenial = presentedText(current) ? current : preToolFallbackText;
   };
   const readGenerationFailure = (joined: string, streaming = false) => {
     if (!segmentText.trimStart().startsWith("⚠")) {
@@ -762,7 +776,7 @@ export async function runAcpHarnessAttempt(params: {
     }
   };
   let timedOut = false;
-  let denied = false;
+  let permissionDenial: { agentLabel: string } | undefined;
   let approvalFailure: Error | undefined;
   let failure: unknown;
   let cancelled = false;
@@ -1700,13 +1714,15 @@ export async function runAcpHarnessAttempt(params: {
           request.raw.options.some(
             (option) => option.optionId === decision.optionId && option.kind === "allow_once",
           );
-        denied ||= !allowed;
+        if (!allowed) {
+          noteDenial();
+        }
         return decision ?? denyPermissionOnce(request);
       } catch (error) {
         if (!signal.aborted && !context.signal.aborted) {
           approvalFailure = toErrorObject(error, "Native approval request failed");
         }
-        denied = true;
+        noteDenial();
         return { outcome: "cancel" };
       }
     };
@@ -1729,7 +1745,7 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "allow_once" };
       }
       if (contained) {
-        denied = true;
+        noteDenial();
         return denyPermissionOnce(request);
       }
       return fullAccess
@@ -1752,7 +1768,9 @@ export async function runAcpHarnessAttempt(params: {
     const publishText = async (next: string) => {
       let replace = false;
       if (pendingNewAssistantStream) {
-        if (!next) {
+        const hidden =
+          replyAtDenial !== undefined && "HEARTBEAT_OK".startsWith(presentedText(next));
+        if (!next || hidden) {
           return;
         }
         await drainPartialReply();
@@ -2172,7 +2190,8 @@ export async function runAcpHarnessAttempt(params: {
         text = "";
         preToolFallbackText = "";
       }
-      if (!text && preToolFallbackText) {
+      const hiddenAfterDenial = replyAtDenial !== undefined && !presentedText(text);
+      if ((!text || hiddenAfterDenial) && preToolFallbackText) {
         text = preToolFallbackText;
         pendingNewAssistantStream = false;
       }
@@ -2194,9 +2213,22 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     await toolCalls.settle();
     const emptyReply = !text.trim();
-    if (!generationFailure && emptyReply && denied) {
+    const answer = presentedText(text);
+    const sourceReplied = toolFacts?.didDeliverSourceReplyViaMessageTool === true;
+    const unsettledDenial =
+      replyAtDenial !== undefined && !generationFailure && !sourceReplied
+        ? presentedText(replyAtDenial)
+        : undefined;
+    if (unsettledDenial !== undefined && !answer && (emptyReply || !cancelled)) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
+    }
+    permissionDenial =
+      unsettledDenial?.startsWith(answer) && answer && !cancelled
+        ? { agentLabel: params.label }
+        : undefined;
+    if (permissionDenial) {
+      log.warn("ACP turn ended after a denied permission request", { runId: input.runId });
     }
     if (
       !generationFailure &&
@@ -2429,6 +2461,7 @@ export async function runAcpHarnessAttempt(params: {
       : {}),
     messagesSnapshot: messages,
     assistantTexts: text ? [text] : [],
+    ...(permissionDenial ? { permissionDenial } : {}),
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
     ...(attemptUsage ? { attemptUsage } : {}),

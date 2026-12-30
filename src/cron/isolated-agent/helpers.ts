@@ -168,11 +168,18 @@ export function resolveCronPayloadOutcome(params: {
   preferFinalAssistantVisibleText?: boolean;
   terminalReplyDisposition?: "visible" | "silent" | "empty";
 }): CronPayloadOutcome {
-  const fallbackOutputText = pickLastNonEmptyTextFromPayloads(params.payloads);
+  const authored = params.payloads.filter(
+    (payload) => !getReplyPayloadMetadata(payload)?.permissionDenialNotice,
+  );
+  const outputCandidates = authored.length ? authored : params.payloads;
+  const trailingNotices = authored.length
+    ? params.payloads.filter((payload) => getReplyPayloadMetadata(payload)?.permissionDenialNotice)
+    : [];
+  const fallbackOutputText = pickLastNonEmptyTextFromPayloads(outputCandidates);
   const fallbackSummary = pickSummaryFromOutput(fallbackOutputText);
   const deliveryPayload =
-    params.payloads.findLast((payload) => !payload?.isError && isDeliverablePayload(payload)) ??
-    params.payloads.findLast(isDeliverablePayload);
+    outputCandidates.findLast((payload) => !payload?.isError && isDeliverablePayload(payload)) ??
+    outputCandidates.findLast(isDeliverablePayload);
   const successfulDeliveryPayloads = params.payloads.filter(
     (payload) => payload != null && payload.isError !== true && isDeliverablePayload(payload),
   );
@@ -258,7 +265,7 @@ export function resolveCronPayloadOutcome(params: {
     }
   }
   const resolvedDeliveryPayloads = finalDeliveryPayload
-    ? [finalDeliveryPayload]
+    ? [finalDeliveryPayload, ...trailingNotices]
     : selectedDeliveryPayloads.length > 0
       ? [...(params.notices ?? []), ...selectedDeliveryPayloads]
       : synthesizedText

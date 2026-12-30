@@ -50,6 +50,36 @@ describe("cron delivery outcomes", () => {
     expect(quiet.outputText).toBeUndefined();
   });
 
+  it.each([false, true])("delivers a permission denial notice (final text: %s)", (preferFinal) => {
+    const reply = { text: '{"count":42}' };
+    const notice = setReplyPayloadMetadata(
+      { text: "A tool was not permitted." },
+      { hostNotice: true, permissionDenialNotice: true },
+    );
+    const outcome = resolveCronPayloadOutcome({
+      payloads: [reply, notice],
+      finalAssistantVisibleText: reply.text,
+      preferFinalAssistantVisibleText: preferFinal,
+    });
+
+    expect(outcome.deliveryPayloads).toEqual([reply, notice]);
+    expect(outcome.outputText).toBe(reply.text);
+    expect(outcome.summary).toBe(reply.text);
+  });
+
+  it("keeps other host notices out of a final-text announcement", () => {
+    const reply = { text: "Partial answer" };
+    const notice = setReplyPayloadMetadata({ text: "Reply cut off." }, { hostNotice: true });
+    const outcome = resolveCronPayloadOutcome({
+      payloads: [reply, notice],
+      finalAssistantVisibleText: reply.text,
+      preferFinalAssistantVisibleText: true,
+    });
+
+    expect(outcome.deliveryPayloads).toEqual([reply]);
+    expect(outcome.outputText).toBe(reply.text);
+  });
+
   it("keeps media visible even when its text is a silent acknowledgement", () => {
     const payload = { text: "NO_REPLY", mediaUrl: "https://example.com/update.png" };
     const outcome = resolveCronPayloadOutcome({ payloads: [payload] });

@@ -23,15 +23,20 @@ export function isTruncatedPartialReply(params: {
   );
 }
 
-/** Host notice after a reply cut off at the output limit, mirrored once into internal chats. */
-export function createTruncatedReplyNotice(runParams: {
+type ReplyNoticeRunParams = {
   runId: string;
   sessionKey?: string;
   messageChannel?: string;
   messageProvider?: string;
-}): ReplyPayload {
+};
+
+function createMirroredReplyNotice(
+  runParams: ReplyNoticeRunParams,
+  text: string,
+  kind: string,
+): ReplyPayload {
   return setReplyPayloadMetadata(
-    { text: TRUNCATED_REPLY_NOTICE_TEXT },
+    { text },
     {
       hostNotice: true,
       sourceReplyTranscriptMirror:
@@ -39,11 +44,30 @@ export function createTruncatedReplyNotice(runParams: {
         runParams.sessionKey
           ? {
               sessionKey: runParams.sessionKey,
-              text: TRUNCATED_REPLY_NOTICE_TEXT,
-              idempotencyKey: `${runParams.runId}:truncated-reply`,
+              text,
+              idempotencyKey: `${runParams.runId}:${kind}`,
             }
           : undefined,
     },
+  );
+}
+
+/** Host notice after a reply cut off at the output limit, mirrored once into internal chats. */
+export function createTruncatedReplyNotice(runParams: ReplyNoticeRunParams): ReplyPayload {
+  return createMirroredReplyNotice(runParams, TRUNCATED_REPLY_NOTICE_TEXT, "truncated-reply");
+}
+
+export function createPermissionDenialNotice(
+  runParams: ReplyNoticeRunParams,
+  { agentLabel }: { agentLabel: string },
+): ReplyPayload {
+  return setReplyPayloadMetadata(
+    createMirroredReplyNotice(
+      runParams,
+      `${agentLabel} was not given permission for a tool it asked to use, so part of this request may not be done. Ask for another way to do it, or change what this chat is allowed to do.`,
+      "permission-denied",
+    ),
+    { permissionDenialNotice: true },
   );
 }
 

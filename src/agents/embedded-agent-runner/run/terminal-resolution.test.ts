@@ -1195,6 +1195,28 @@ describe("terminal resolution", () => {
     expect(resolved.result.meta.finalAssistantRawText).toBeUndefined();
   });
 
+  it("sends a permission denial notice after the unchanged reply", async () => {
+    const text = '{"count":42}';
+    const resolved = await resolveTerminal({
+      assistant: textAssistant(text),
+      attemptOverrides: { assistantTexts: [text], permissionDenial: { agentLabel: "Foo Agent" } },
+      runParams: { sessionKey: "agent:main:game", messageChannel: "webchat" },
+      payloadsWithToolMedia: [{ text }],
+    });
+
+    expectComplete(resolved);
+    const [reply, payload] = resolved.result.payloads ?? [];
+    expect(reply?.text).toBe(text);
+    const notice = expect.stringContaining("Foo Agent was not given permission");
+    expect(payload?.text).toEqual(notice);
+    expect(payload && getReplyPayloadMetadata(payload)).toMatchObject({
+      hostNotice: true,
+      permissionDenialNotice: true,
+      sourceReplyTranscriptMirror: { sessionKey: "agent:main:game", text: notice },
+    });
+    expect(resolved.result.meta.error).toBeUndefined();
+  });
+
   it.each([
     ["partial text", "Here is the first half of the answer", undefined, true],
     ["terminal media", "Chart attached", ["https://example.invalid/chart.png"], false],

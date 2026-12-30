@@ -89,7 +89,11 @@ import {
 import type { SourceReplyRunParams } from "./internal-params.js";
 import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
-import { createTruncatedReplyNotice, isTruncatedPartialReply } from "./terminal-notices.js";
+import {
+  createPermissionDenialNotice,
+  createTruncatedReplyNotice,
+  isTruncatedPartialReply,
+} from "./terminal-notices.js";
 import {
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalInterrupted,
@@ -601,6 +605,12 @@ async function completeEmbeddedRun(
     attempt: input.attempt,
     attemptAssistant: input.attemptAssistant,
   });
+  const replyNotices = [
+    ...(truncatedPartialReply ? [createTruncatedReplyNotice(input.runParams)] : []),
+    ...(input.attempt.permissionDenial
+      ? [createPermissionDenialNotice(input.runParams, input.attempt.permissionDenial)]
+      : []),
+  ];
   const isMissingReplyNotice = isHostMissingReplyNoticeText(input.incompleteTurnText);
   const isReasoningFailureNotice =
     errorCode === REASONING_DISABLED_ERROR_CODE ||
@@ -642,8 +652,8 @@ async function completeEmbeddedRun(
         ? input.payloadsForTerminalPath
         : input.emptyAssistantReplyIsSilent
           ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
-          : truncatedPartialReply && input.payloadsForTerminalPath?.length
-            ? [...input.payloadsForTerminalPath, createTruncatedReplyNotice(input.runParams)]
+          : replyNotices.length && input.payloadsForTerminalPath?.length
+            ? [...input.payloadsForTerminalPath, ...replyNotices]
             : input.payloadsForTerminalPath;
   if (
     providerRefusalMessage &&
