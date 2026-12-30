@@ -599,6 +599,20 @@ it("keeps sampling reservations during host backoff without extra headroom reads
   expect(prepareScratchMaintenanceTargets).toHaveBeenCalledOnce();
 });
 
+it("keeps later cleanup waiting for pressure that peaked during scratch cleanup", async () => {
+  const probe = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+  vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(probe);
+  vi.mocked(sweepLocalWorkspaceManifests).mockClear();
+  await using fixture = maintenanceFixture();
+  fixture.start().request({ automatic: true });
+  await fixture.run();
+  expect(prepareScratchMaintenanceTargets).toHaveBeenCalledOnce();
+  expect(sweepLocalWorkspaceManifests).not.toHaveBeenCalled();
+  expect(fixture.onComplete).toHaveBeenCalledWith(
+    expect.objectContaining({ scratchDeferred: "io-pressure" }),
+  );
+});
+
 it("cleans scratch under state volume reservations without blocking template maintenance", async () => {
   const reservations = vi.fn().mockResolvedValue(true);
   vi.mocked(hostIoPressure.createBtrfsReservationProbe).mockReturnValue(reservations);
