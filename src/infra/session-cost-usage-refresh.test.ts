@@ -1070,6 +1070,7 @@ it.each([
   "late append",
   "late error",
   "cross scope",
+  "unreadable",
   "both missing",
   "last missing",
   "mixed batch",
@@ -1083,10 +1084,12 @@ it.each([
       const initialWrite = event();
       const late = phase === "late append" || phase === "late error";
       const mixed = phase === "mixed batch";
+      const unreadable = phase === "unreadable";
       const archive = path.join(path.dirname(storePath), "archived.jsonl");
       const split =
         late ||
         mixed ||
+        unreadable ||
         phase === "cross scope" ||
         phase === "both missing" ||
         phase === "last missing";
@@ -1102,7 +1105,11 @@ it.each([
           if (phase === "late error") {
             throw new MissingUsageTranscriptsError([original]);
           }
-          params.onMissingTranscripts?.([original]);
+          if (unreadable) {
+            params.onUnreadableTranscripts?.([original]);
+          } else {
+            params.onMissingTranscripts?.([original]);
+          }
           return "refreshed";
         })
         .mockImplementationOnce(async (params) => {
@@ -1133,7 +1140,11 @@ it.each([
       }
       const reading = read(physical);
       const bounded =
-        late || phase === "cross scope" || phase === "both missing" || phase === "coalesced"
+        late ||
+        unreadable ||
+        phase === "cross scope" ||
+        phase === "both missing" ||
+        phase === "coalesced"
           ? read(physical, { maxPublicationWaitMs: 100, requestRefresh: true })
           : undefined;
       const other = mixed ? read(archive) : undefined;
@@ -1163,7 +1174,7 @@ it.each([
       ]);
       if (bounded) {
         await vi.advanceTimersByTimeAsync(late ? 19 : 100);
-        expect((await bounded).cacheStatus.status).toBe("refreshing");
+        expect((await bounded).cacheStatus.status).toBe(unreadable ? "partial" : "refreshing");
         await vi.advanceTimersByTimeAsync(0);
         expect(refresh.mock.calls.filter(([p]) => p.sessionFiles)).toHaveLength(2);
       }

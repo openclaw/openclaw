@@ -134,7 +134,9 @@ type UsageCostRefreshState = {
   fullRefreshRequested: boolean;
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
-  lossReaders: Set<(files: string[], source: UsageCostRefreshState) => void>;
+  lossReaders: Set<
+    (files: string[], source: UsageCostRefreshState, unreadable?: ReadonlySet<string>) => void
+  >;
   pendingSessionFiles: Map<string, UsageCostRefreshWindow | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   pendingForkRecount?: string[];
@@ -302,10 +304,14 @@ async function flushPendingUsageCostRefresh(
   const aliases = usagePublicationFiles(prepared.stores);
   const selectors = sessionFiles && new Set(sessionFiles);
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
-  const lost = new Set<string>();
-  const clearLoss = (file: string) => {
+  const lost = new Map<string, "missing" | "unreadable">();
+  const clearLoss = (file: string, publication: "pending" | "published") => {
     for (const name of aliases(file)) {
-      lost.delete(name);
+      // A replacement in flight can explain a missing alias. Only a successful publication
+      // supersedes a worker's confirmed read failure.
+      if (publication === "published" || lost.get(name) === "missing") {
+        lost.delete(name);
+      }
     }
   };
   const published = createDeferredCore();
@@ -313,7 +319,7 @@ async function flushPendingUsageCostRefresh(
   const reader: UsageCostPublicationReader = {
     resolve(file) {
       if (file !== undefined && lost.size) {
-        clearLoss(file);
+        clearLoss(file, "published");
       }
       if (--remaining === 0) {
         published.resolve();
@@ -321,23 +327,29 @@ async function flushPendingUsageCostRefresh(
     },
     reject: published.reject,
   };
-  function recordLoss(files: string[], source: UsageCostRefreshState) {
-    for (const file of files.flatMap(aliases)) {
-      if (!selectors || selectors.has(file)) {
-        lost.add(file);
+  function recordLoss(
+    files: string[],
+    source: UsageCostRefreshState,
+    unreadable?: ReadonlySet<string>,
+  ) {
+    for (const file of files) {
+      for (const name of aliases(file)) {
+        if ((!selectors || selectors.has(name)) && lost.get(name) !== "unreadable") {
+          lost.set(name, unreadable?.has(file) ? "unreadable" : "missing");
+        }
       }
     }
     if (lost.size) {
       join(lost, source);
     }
   }
-  function join(requests: Set<string> | undefined, source?: UsageCostRefreshState) {
+  function join(requests: Set<string> | typeof lost | undefined, source?: UsageCostRefreshState) {
     for (const [owner, refreshes] of usageCostRefreshes) {
       const state = refreshes.get(key);
       if (!state || state === source || owner?.aborted) {
         continue;
       }
-      for (const requested of requests ?? state.dirtySessionFiles) {
+      for (const requested of requests?.keys() ?? state.dirtySessionFiles) {
         const equivalents = aliases(requested);
         const files = requests
           ? equivalents.filter((file) => hasUsagePublication(state, file))
@@ -382,12 +394,12 @@ async function flushPendingUsageCostRefresh(
           state.readingSessionFiles.get(file) === completion &&
           hasUsagePublication(state, file)
         ) {
-          clearLoss(file);
+          clearLoss(file, "pending");
         }
         completion.detach(reader);
         state.lossReaders.delete(recordLoss);
       }
-      record([...lost]);
+      record([...lost.keys()]);
     }
   }
 }
@@ -1193,6 +1205,7 @@ async function runQueuedUsageCostRefresh(
           state.runningSessionFiles = fullRefreshRequested ? "all" : selected;
           const sessionFiles = [...selected.keys()];
           const missing: string[] = [];
+          let unreadable: Set<string> | undefined;
           const result = await refreshCostUsageCacheForAgent({
             config: state.config,
             agentId: state.agentId,
@@ -1207,6 +1220,9 @@ async function runQueuedUsageCostRefresh(
             },
             onUnreadableTranscripts: (files) => {
               rememberUnreadableUsageSources(state, files);
+              // The retry cache can outlive a successful replacement. Report only this batch's
+              // read failures so a later ordinary miss stays provisional.
+              unreadable = new Set(files);
               missing.push(...files);
             },
             onRemaining: (files) => {
@@ -1249,7 +1265,7 @@ async function runQueuedUsageCostRefresh(
           }
           if (missing.length > 0) {
             for (const record of state.lossReaders) {
-              record(missing, state);
+              record(missing, state, unreadable);
             }
             for (const file of missing) {
               if (!state.pendingSessionFiles.has(file)) {
