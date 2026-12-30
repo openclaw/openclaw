@@ -1,4 +1,5 @@
 import {
+  readDispatchProcessedOutcome,
   withDispatchProcessedOutcomeSink,
   type DispatchProcessedNote,
 } from "../../auto-reply/reply/dispatch-processed-outcome.js";
@@ -253,9 +254,13 @@ export async function runPreparedChannelTurnCore<
             counts: EMPTY_CHANNEL_TURN_DISPATCH_COUNTS,
           }) as TDispatchResult;
         } else {
-          ({ result: dispatchResult, processedOutcome } = await runWithChannelTurnTrace(
-            params.channel,
-            () => withDispatchProcessedOutcomeSink(() => params.runDispatch()),
+          ({ result: dispatchResult, processedOutcome } = await withDispatchProcessedOutcomeSink(
+            () =>
+              runWithChannelTurnTrace(
+                params.channel,
+                () => params.runDispatch(),
+                readDispatchProcessedOutcome,
+              ),
           ));
         }
         function maybeWarnZeroCountVisibleDispatch(): void {

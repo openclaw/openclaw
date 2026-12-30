@@ -25,6 +25,10 @@ export async function withDispatchProcessedOutcomeSink<T>(
   return { result, processedOutcome: sink.current };
 }
 
+export function readDispatchProcessedOutcome(): DispatchProcessedNote | undefined {
+  return dispatchProcessedOutcomeSink.getStore()?.current;
+}
+
 export function noteDispatchProcessedOutcome(note: DispatchProcessedNote): void {
   const sink = dispatchProcessedOutcomeSink.getStore();
   if (sink) {

@@ -88,7 +88,7 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 async function withDiagnosticSpan<T>(
   start: () => EndDiagnosticSpan | undefined,
   run: () => Promise<T>,
-  readOutcome?: (result: T) => DispatchProcessedNote | undefined,
+  readOutcome?: () => DispatchProcessedNote | undefined,
 ): Promise<T> {
   let end: ReturnType<typeof start>;
   try {
@@ -96,35 +96,28 @@ async function withDiagnosticSpan<T>(
   } catch {}
   let failed = true;
   let aborted = false;
-  let note: DispatchProcessedNote | undefined;
   try {
     const result = await run();
     failed = false;
-    note = readOutcome?.(result);
     return result;
   } catch (error) {
     aborted = isAbortError(error);
     throw error;
   } finally {
     try {
-      end?.(failed, note, aborted);
+      end?.(failed, readOutcome?.(), aborted);
     } catch {}
   }
 }
 
-export function runWithChannelTurnTrace<T extends { processedOutcome?: DispatchProcessedNote }>(
+export function runWithChannelTurnTrace<T>(
   channel: string,
   run: () => Promise<T>,
+  readOutcome: () => DispatchProcessedNote | undefined,
 ): Promise<T> {
   const start = tracePropagationState.activeBridge?.startChannelTurn;
   const trace = getActiveDiagnosticTraceContext();
-  return start && trace
-    ? withDiagnosticSpan(
-        () => start(trace, channel),
-        run,
-        (dispatch) => dispatch.processedOutcome,
-      )
-    : run();
+  return start && trace ? withDiagnosticSpan(() => start(trace, channel), run, readOutcome) : run();
 }
 
 export function runWithSessionObserverTrace<T>(

@@ -372,8 +372,8 @@ export function createDiagnosticsTraceRuntime(
       }
       const attrs = turn.attributes ?? {};
       const reported = note?.outcome ?? attrs["openclaw.outcome"];
-      const interrupted =
-        aborted && reported === "skipped" && attrs["openclaw.reason"] === "reply_operation_aborted";
+      const reason = note ? note.reason : attrs["openclaw.reason"];
+      const interrupted = aborted && reported === "skipped" && reason === "reply_operation_aborted";
       const outcome = failed && !interrupted ? "error" : (reported ?? "completed");
       attrs["openclaw.outcome"] = outcome;
       if (note?.reason) {

@@ -835,7 +835,7 @@ test("links channel deliveries to their exported turn or marks a missing parent"
   }
 });
 
-test.each(["reset", "restart"] as const)(
+test.each(["reset", "restart", "early-reset"] as const)(
   "preserves a skipped channel turn on %s",
   async (phase) => {
     await startOtelService({ traces: true });

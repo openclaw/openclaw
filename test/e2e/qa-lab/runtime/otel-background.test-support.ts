@@ -151,6 +151,7 @@ export async function sendOtelChannelReply(
     | "failed"
     | "failed-after-processing"
     | "reset"
+    | "early-reset"
     | "restart"
     | "settlement-after-skip"
     | "reported-error"
@@ -174,6 +175,10 @@ export async function sendOtelChannelReply(
     recordInboundSession: async () => {},
     runDispatch: async () => {
       const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+      if (phase === "early-reset") {
+        noteDispatchProcessedOutcome({ outcome: "skipped", reason: "reply_operation_aborted" });
+        throwIfDispatchInterrupted(createAgentRunDirectAbortError("reset"));
+      }
       if (phase === "refused") {
         await deliverTestPayload(channel);
         noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
