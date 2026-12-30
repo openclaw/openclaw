@@ -661,7 +661,11 @@ export class VoiceCallWebhookServer {
               saved.state === "hangup-bot" &&
               saved.processedEventIds.includes(key)
             ) {
-              if (saved.metadata?.realtimeRefusalKey === key) {
+              if (
+                saved.metadata?.realtimeRefusalKey === key ||
+                (Array.isArray(saved.metadata?.realtimeRefusalKeys) &&
+                  saved.metadata.realtimeRefusalKeys.includes(key))
+              ) {
                 return buildTwilioResponse('<Reject reason="rejected" />');
               }
               if (saved.metadata?.rejectionReason === "max-concurrent-calls") {
@@ -719,6 +723,12 @@ export class VoiceCallWebhookServer {
                 ),
             }))
           ) {
+            if (verification.verifiedRequestKey) {
+              await this.manager.rememberRealtimeRefusal?.(
+                callSid,
+                verification.verifiedRequestKey,
+              );
+            }
             this.logger.info("Realtime inbound call rejected before stream setup");
             return buildTwilioResponse('<Reject reason="rejected" />');
           }

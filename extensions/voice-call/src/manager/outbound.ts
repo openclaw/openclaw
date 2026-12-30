@@ -238,6 +238,18 @@ export async function initiateCall(
   }
 
   let issuedStreamSession: { token: string; streamUrl: string } | undefined;
+  const commitBinding = (providerCallId: string) => {
+    return ctx.mutationQueue.enqueue("state", async () => {
+      if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
+        return;
+      }
+      const next = copyCallRecord(callRecord);
+      next.providerCallId = providerCallId;
+      await persistCallRecord(ctx.storePath, next, ctx.stateRuntime);
+      Object.assign(callRecord, next);
+      ctx.providerCallIdMap.set(providerCallId, callId);
+    });
+  };
   let placementFailed = false;
   let placementOutcomeUnresolved = false;
   let providerIdWriteFailed = false;
@@ -314,16 +326,7 @@ export async function initiateCall(
 
     acceptedProviderCallId = result.providerCallId;
     try {
-      await ctx.mutationQueue.enqueue("state", async () => {
-        if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
-          return;
-        }
-        const next = copyCallRecord(callRecord);
-        next.providerCallId = result.providerCallId;
-        await persistCallRecord(ctx.storePath, next, ctx.stateRuntime);
-        Object.assign(callRecord, next);
-        ctx.providerCallIdMap.set(result.providerCallId, callId);
-      });
+      await commitBinding(result.providerCallId);
     } catch (error) {
       providerIdWriteFailed = true;
       throw error;
@@ -340,14 +343,12 @@ export async function initiateCall(
     let errorMessage = formatErrorMessage(err);
     const recoverAcceptedTelnyxCall = providerIdWriteFailed && ctx.provider.name === "telnyx";
     if (placementOutcomeUnresolved || recoverAcceptedTelnyxCall) {
-      if (
-        recoverAcceptedTelnyxCall &&
-        acceptedProviderCallId &&
-        ctx.activeCalls.get(callId) === callRecord &&
-        !callRecord.providerCallId
-      ) {
-        callRecord.providerCallId = acceptedProviderCallId;
-        ctx.providerCallIdMap.set(acceptedProviderCallId, callId);
+      if (recoverAcceptedTelnyxCall && acceptedProviderCallId) {
+        try {
+          await commitBinding(acceptedProviderCallId);
+        } catch (retryError) {
+          errorMessage += "; binding retry failed: " + formatErrorMessage(retryError);
+        }
       }
       armPlacementRecoveryExpiry(ctx, callRecord);
       if (placementOutcomeUnresolved) {

@@ -6,6 +6,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getActiveMemorySearchManager } from "openclaw/plugin-sdk/memory-host-search";
 import {
   isFutureDateTimestampMs,
+  MAX_TIMER_TIMEOUT_MS,
   resolveExpiresAtMsFromDurationMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -245,6 +246,7 @@ export class RealtimeCallHandler {
     private readonly streamDisconnectLifecycle: StreamDisconnectGrace,
     private readonly coreConfig?: OpenClawConfig,
     private readonly holdOpeningMaxMs?: number,
+    private readonly preStartTimeoutMs = 5000,
   ) {}
 
   setPublicUrl(url: string): void {
@@ -358,11 +360,14 @@ export class RealtimeCallHandler {
       this.activeSockets.add(ws);
       let telephonyBinding: RealtimeTelephonyBinding | null = null;
       let initialized = false;
-      const preStartTimer = setTimeout(() => {
-        if (!initialized && ws.readyState === WebSocket.OPEN) {
-          ws.close(1008, "Realtime stream start timeout");
-        }
-      }, STREAM_TOKEN_TTL_MS);
+      const preStartTimer = setTimeout(
+        () => {
+          if (!initialized && ws.readyState === WebSocket.OPEN) {
+            ws.close(1008, "Realtime stream start timeout");
+          }
+        },
+        Math.min(this.preStartTimeoutMs, MAX_TIMER_TIMEOUT_MS),
+      );
       preStartTimer.unref();
       let activeCallSid = "unknown";
       let activeStreamSid = "unknown";

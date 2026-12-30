@@ -551,6 +551,21 @@ it("releases the issued Telnyx stream credential when placement is definitively 
   expect(ctx.activeCalls.size).toBe(0);
 });
 
+it("does not publish an accepted Telnyx identity if the queued retry also fails", async () => {
+  const { ctx, initiateProviderCall } = dial({}, "telnyx");
+  persist
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("initial failure"))
+    .mockRejectedValueOnce(new Error("retry failure"));
+  const result = await initiateCall(ctx as never, "+14155550123");
+  expect(result.success).toBe(false);
+  expect(result.error).toContain("retry failure");
+  expect(initiateProviderCall).toHaveBeenCalledOnce();
+  expect(ctx.activeCalls.has(result.callId)).toBe(true);
+  expect(ctx.activeCalls.get(result.callId)?.providerCallId).toBeUndefined();
+  expect(ctx.providerCallIdMap.has("provider-1")).toBe(false);
+});
+
 it("keeps the issued Telnyx stream credential when the carrier response is unreadable", async () => {
   const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
   const credentials = {

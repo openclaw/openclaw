@@ -773,6 +773,42 @@ export class CallManager {
     this.inboundStreamContinuationProbe = probe;
   }
 
+  async rememberRealtimeRefusal(providerCallId: string, key: string): Promise<void> {
+    await this.pendingRefusalSettlements.get(providerCallId);
+    await this.runOperation(() =>
+      this.mutationQueue.enqueue("state", async () => {
+        const saved = await findCallByProviderCallIdInStore(
+          this.storePath,
+          providerCallId,
+          this.stateRuntime,
+        );
+        if (
+          !saved ||
+          saved.provider !== "twilio" ||
+          saved.direction !== "inbound" ||
+          saved.metadata?.rejectionReason !== "max-concurrent-calls" ||
+          saved.metadata.realtimeRefusalKey === key
+        ) {
+          return;
+        }
+        const record = copyCallRecord(saved);
+        if (!record.processedEventIds.includes(key)) {
+          appendCallReplayKey(record.processedEventIds, key);
+        }
+        const prior = saved.metadata.realtimeRefusalKey;
+        const previous = saved.metadata.realtimeRefusalKeys;
+        const keys = new Set<unknown>(Array.isArray(previous) ? previous : []);
+        keys.add(prior);
+        keys.add(key);
+        record.metadata = {
+          ...record.metadata,
+          realtimeRefusalKeys: record.processedEventIds.filter((id) => keys.has(id)),
+        };
+        await persistInboundRefusal(this.storePath, record, this.stateRuntime);
+      }),
+    );
+  }
+
   async recordInboundCapacityRejection(params: {
     realtimeRefusalKey?: string;
     providerCallId: string;

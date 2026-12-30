@@ -370,6 +370,30 @@ it("keeps a first-seen completion out of capacity and retains both refusal IDs",
   });
 });
 
+it("retains the signed realtime decision when a Twilio status callback refused first", async () => {
+  const { manager, config, provider } = await createDelayedStore({
+    provider: new FakeProvider("twilio"),
+  });
+  config.inboundPolicy = "open";
+  config.maxConcurrentCalls = 1;
+  const event = {
+    type: "call.initiated" as const,
+    direction: "inbound" as const,
+    from: "+15550001111",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  };
+  await manager.processEvent({ ...event, id: "live", callId: "live", providerCallId: "live" });
+  await manager.processEvent({ ...event, id: "status", callId: "full", providerCallId: "full" });
+  expect(await manager.admitInboundCall("full", { realtimeRefusalKey: "voice" })).toBe(false);
+  await manager.rememberRealtimeRefusal("full", "voice");
+  expect(await manager.getCallFromMemoryOrStore("full")).toMatchObject({
+    processedEventIds: ["status", "voice"],
+    metadata: { realtimeRefusalKeys: ["voice"] },
+  });
+  expect(provider.hangupCalls).toHaveLength(1);
+});
+
 it("records an early capacity refusal so a late callback cannot create a phantom call", async () => {
   const { manager, config, read } = await createDelayedStore();
   config.inboundPolicy = "open";

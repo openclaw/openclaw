@@ -312,6 +312,7 @@ export async function createVoiceCallRuntime(params: {
       webhookServer.getStreamDisconnectLifecycle(),
       cfg,
       config.voicemail.holdOpeningMaxMs,
+      config.streaming.preStartTimeoutMs,
     );
     if (config.realtime.toolPolicy !== "none") {
       realtimeHandler.registerToolHandler(

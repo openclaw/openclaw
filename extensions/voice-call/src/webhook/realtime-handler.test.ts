@@ -109,6 +109,7 @@ function makeCallHarness(
   options: {
     call?: CallRecord;
     config?: Partial<VoiceCallRealtimeConfig>;
+    preStartTimeoutMs?: number;
     deps?: {
       manager?: Partial<CallManager>;
       providerConfig?: Record<string, unknown>;
@@ -165,6 +166,9 @@ function makeCallHarness(
     }),
     "/voice/webhook",
     streamDisconnectLifecycle,
+    undefined,
+    undefined,
+    options.preStartTimeoutMs,
   );
   onTestFinished(async () => {
     try {
@@ -1991,6 +1995,14 @@ describe("RealtimeCallHandler path routing", () => {
 
     expect(closed.code).toBe(1013);
   });
+
+  it("closes an idle realtime socket at the configured start deadline", async () => {
+    const { handler, createBridge } = makeCallHarness({}, { preStartTimeoutMs: 100 });
+    const server = await startRealtimeServer(handler);
+    const ws = await connectWs(server.url);
+    expect((await waitForClose(ws)).code).toBe(1008);
+    expect(createBridge).not.toHaveBeenCalled();
+  }, 3000);
 
   it("rejects oversized pre-start frames before bridge setup", async () => {
     const getCallByProviderCallId = vi.fn();
