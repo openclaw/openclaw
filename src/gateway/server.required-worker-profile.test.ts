@@ -35,6 +35,10 @@ import {
   createGatewayWorkerDispatchAdmission,
   withGatewayWorkerSessionAdmission,
 } from "./server-worker-placement-dispatch-admission.js";
+import {
+  loadWorkerPlacementSessionRuntimeModule,
+  resolveWorkerPlacementSessionTarget,
+} from "./server-worker-placement-session-target.js";
 import { createRequiredWorkerSessionPreparation as createRequiredPreparation } from "./server-worker-required-profile.js";
 import { controlUiClient } from "./server.sessions.create.projects.test-support.js";
 import * as sessionWorktreePreparation from "./session-worktree-preparation.js";
@@ -984,3 +988,66 @@ test.each(["failed", "reclaimed"] as const)(
     expect(placements.get(identity.sessionId)).toEqual(terminal);
   },
 );
+
+test("a returning session rebinds its live worktree to its active placement", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredProfile: "required-worker",
+      profiles: { "required-worker": { provider: "fake" } },
+    },
+  });
+  const identity = {
+    agentId: "main",
+    sessionKey: "agent:main:cron:job:run:required-return",
+    sessionId: "required-return",
+  };
+  const live = await managedWorktrees.createEmpty({
+    name: "required-return",
+    ownerKind: "session",
+    ownerId: identity.sessionKey,
+  });
+  ownedWorktrees.add(live.id);
+  await upsertSessionEntryCore(
+    { ...identity, storePath },
+    { sessionId: identity.sessionId, updatedAt: Date.now() },
+  );
+  const database = openOpenClawStateDatabase();
+  const placements = createWorkerSessionPlacementStore({ database });
+  const { attached } = createDispatchEnvironmentFixtures();
+  const environment = {
+    ...attached,
+    environmentId: "required-return-environment",
+    ownerEpoch: 7,
+    attachedSessionIds: [identity.sessionId],
+    profileId: "required-worker",
+    bootstrapReceipt: { ...attached.bootstrapReceipt, bundleHash: "a".repeat(64) },
+  };
+  writePlacementEnvironmentFixture(database, environment);
+  const active = await advancePlacementFixtureToActive(
+    placements,
+    database,
+    { ...identity, executionMode: "remote-exec" },
+    { environmentId: environment.environmentId, seedEnvironment: false },
+  );
+  const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+  const prepare = createRequiredWorkerSessionPreparation(config.getRuntimeConfig, dispatch, {
+    placements,
+    environments: { get: () => environment },
+  });
+
+  const workspace = await prepare(identity, async () => {
+    using resolved = await resolveWorkerPlacementSessionTarget({
+      sessionRuntime: await loadWorkerPlacementSessionRuntimeModule(),
+      config: config.getRuntimeConfig(),
+      ...identity,
+      errorMessage: "dispatch requires a session-owned workspace",
+    });
+    return resolved.workspace;
+  });
+
+  expect(workspace).toEqual({ kind: "local", path: live.path });
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(placements.get(identity.sessionId)).toEqual(active);
+});
