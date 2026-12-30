@@ -10,6 +10,10 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+import {
+  gitPathShimJavaScriptPrelude,
+  resolveGitOutsideFixtures,
+} from "../../../test/scripts/git-path-shim.test-support.js";
 import { managedWorktrees } from "../../agents/worktrees/service.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -24,6 +28,7 @@ import {
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
 } from "../../infra/node-commands.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import * as projectClones from "../../projects/project-clone.js";
@@ -106,11 +111,15 @@ it.for(authorityCases)("enforces $contract", async ({ modes }, { signal }) => {
       const base = await captureWorkspaceManifest({ root: source, baseCommit });
       const remotes = state.path("remotes");
       await fs.mkdir(remotes);
+      const realGit = resolveGitOutsideFixtures(state.env);
       const gitBin = state.path("git-transport");
+      const ghBin = state.path("gh-transport");
+      const backendPath = `${ghBin}${path.delimiter}${state.env.PATH}`;
+      const transportPath = `${gitBin}${path.delimiter}${backendPath}`;
       await fs.mkdir(gitBin);
-      // Model a signed-out native CLI without inheriting the host's GitHub accounts.
+      await fs.mkdir(ghBin);
       await fs.writeFile(
-        path.join(gitBin, "gh"),
+        path.join(ghBin, "gh"),
         `#!${process.execPath}
 if (process.argv[2] !== "auth") process.exit(2);
 if (process.argv[3] === "token") process.exit(1);
@@ -119,11 +128,9 @@ process.stdout.write('{"hosts":{}}');
 `,
         { mode: 0o700 },
       );
-      // Git itself handles the fixture transport; production clone/ls-remote commands
-      // and guards are unchanged, and never contact public GitHub or use credentials.
       await withEnvAsync(
         {
-          PATH: `${gitBin}${path.delimiter}${state.env.PATH}`,
+          PATH: transportPath,
           GIT_CONFIG_COUNT: "2",
           GIT_CONFIG_KEY_0: `url.file://${remotes}/.insteadOf`,
           GIT_CONFIG_VALUE_0: "https://github.com/openclaw/",
@@ -142,12 +149,10 @@ process.stdout.write('{"hosts":{}}');
               const placements = createWorkerSessionPlacementStore({ database });
               const store = await createWorkerEnvironmentStore({ database });
               const scheduler = createTestGatewayScheduler();
-              const realGit = (await exec("which", ["git"])).stdout.trim();
-              // Node workers intentionally discard GIT_CONFIG_*; this executable adapter
-              // changes only transport and delegates every operation to the real Git owner.
               await fs.writeFile(
                 path.join(gitBin, "git"),
                 `#!${process.execPath}
+${gitPathShimJavaScriptPrelude({ PATH: backendPath })}
 const { execFile } = require("node:child_process");
 const child = execFile(${JSON.stringify(realGit)}, [
   "-c", ${JSON.stringify(`url.file://${remotes}/.insteadOf=https://github.com/openclaw/`)},
@@ -163,7 +168,7 @@ process.stdin.pipe(child.stdin);
               );
               const node = new NodeWorkerWorkspaceRuntime({
                 root: state.path("node"),
-                env: { ...state.env, PATH: `${gitBin}${path.delimiter}${state.env.PATH}` },
+                env: { ...state.env, PATH: transportPath },
                 ephemeral: true,
               });
               ownedNode = node;
@@ -206,7 +211,11 @@ process.stdin.pipe(child.stdin);
               adapter.listCurrentNodes = async () => {
                 const nodes = await listNodes();
                 for (const current of nodes) {
-                  Object.assign(current.workerHost, { capturedExecPolicy: true, promptContext: 1 });
+                  Object.assign(current.workerHost, {
+                    capturedExecPolicy: true,
+                    promptContext: 1,
+                    sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
+                  });
                 }
                 return nodes;
               };
@@ -238,10 +247,6 @@ process.stdin.pipe(child.stdin);
                 listEnvironments: store.list,
                 getTransport: () => adapter,
                 workspaceTransfer: transfer,
-                validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
-                launchNodeWorker: async () => {
-                  throw new Error("No model turn belongs in destination proof");
-                },
               });
               let config: OpenClawConfig = {
                 agents: {
@@ -266,7 +271,7 @@ process.stdin.pipe(child.stdin);
               const provider: WorkerProvider = {
                 id: "synthetic",
                 requiresNodeEnrollment: true,
-                supportedExecutionModes: ["worker-turn"],
+                supportedExecutionModes: ["remote-exec"],
                 resolveAllocation: unexpectedProvision,
                 provision: unexpectedProvision,
                 inspect: async () => ({ status: "active" }),
@@ -392,7 +397,7 @@ process.stdin.pipe(child.stdin);
                   ...intent,
                   providerId: provider.id,
                   profileId: "development",
-                  profileSnapshot: { settings: {}, executionMode: "worker-turn" },
+                  profileSnapshot: { settings: {}, executionMode: "remote-exec" },
                 });
                 environment = await store.transition({
                   environmentId: environment.environmentId,
@@ -421,7 +426,7 @@ process.stdin.pipe(child.stdin);
                     ...identity,
                     profileId: "development",
                     requiredProfile: "development",
-                    executionMode: "worker-turn",
+                    executionMode: "remote-exec",
                     idempotencyKey,
                   },
                   undefined,
@@ -606,8 +611,6 @@ process.stdin.pipe(child.stdin);
                   manifestHash: current.manifestRef,
                 });
                 if (mode === "policy-activated") {
-                  // Retire the synthetic operation after asserting its retained rejection;
-                  // later controls must not resume it when their policy is intentionally off.
                   await placements.cancelPlacementMove(begun.intent);
                   await placements.fail({
                     sessionId: identity.sessionId,

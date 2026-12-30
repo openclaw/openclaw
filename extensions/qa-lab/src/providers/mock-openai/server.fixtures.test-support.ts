@@ -42,7 +42,6 @@ function requestWith<T>(send: (server: MockServer, body: Options) => T, defaults
     send(server, {
       ...defaults,
       ...options,
-      // A bare string is one user turn; structured wire inputs pass through unchanged.
       input: typeof input === "string" ? [makeUserInput(input)] : input,
     });
 }

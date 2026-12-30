@@ -1,4 +1,3 @@
-// Runs the configure wizard's target-bound Gateway health check.
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -36,7 +35,6 @@ export async function runGatewayHealthCheck(params: {
     ...(probeMode === "local" ? { localPrecedence: "env-first" as const } : {}),
   });
   if (probeAuth.warning) {
-    // Only remote mode can retain a resolved sibling credential after a failed ref.
     const canUseOtherCredential =
       probeMode === "remote" && Boolean(probeAuth.auth.token || probeAuth.auth.password);
     note(
@@ -87,8 +85,6 @@ export async function runGatewayHealthCheck(params: {
       params.runtime,
     );
   } catch (err) {
-    // A trapped ExitError means healthCommand already printed its own
-    // reachable-gateway diagnostic; re-formatting it would only add noise.
     if (!(err instanceof ExitError)) {
       params.runtime.error(formatHealthCheckFailure(err));
     }

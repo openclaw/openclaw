@@ -30,7 +30,6 @@ export function createUpdateCliFixture(fixtureOptions: { databaseEngines?: strin
   const targetDeclaration = fixtureOptions.databaseEngines
     ? { databaseEngines: fixtureOptions.databaseEngines }
     : {};
-  // Unique across concurrent runs; realpath normalizes macOS's /var symlink.
   const fixtureRoot = fsSync.realpathSync(
     fsSync.mkdtempSync(path.join(os.tmpdir(), "openclaw-update-tests-")),
   );
@@ -51,7 +50,6 @@ export function createUpdateCliFixture(fixtureOptions: { databaseEngines?: strin
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   const tempDirsToCleanup = new Set<string>();
 
-  // Real-I/O callers create the directory; others only need a stable path.
   const createCaseDir = (prefix: string) => path.join(fixtureRoot, `${prefix}-${fixtureCount++}`);
 
   const { initializeExistingUpdateProfile } = update;
@@ -84,7 +82,6 @@ export function createUpdateCliFixture(fixtureOptions: { databaseEngines?: strin
       createCaseDir(prefix),
       version,
     );
-    // The global prefix owns bin even when no launchers are published.
     await fs.mkdir(path.join(path.dirname(path.dirname(nodeModules)), "bin"), {
       recursive: true,
     });
@@ -215,7 +212,6 @@ export function createUpdateCliFixture(fixtureOptions: { databaseEngines?: strin
       overrides: Partial<Parameters<typeof update.completePostCorePluginUpdate>[0]> = {},
     ) => update.completePostCorePluginUpdate(configs.createChangedPostCoreUpdateOptions(overrides)),
     createCaseDir,
-    /** The completion child runs only when the installed launcher exists. */
     mockCompletionCacheRefresh: (result: Parameters<typeof createCommandResult>[0]) => {
       const pathExists = mocks.pathExists.getMockImplementation();
       mocks.pathExists.mockImplementation(

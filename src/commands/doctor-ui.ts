@@ -44,7 +44,6 @@ export async function detectUiProtocolFreshnessIssues(): Promise<
   }
   const installOwner = await readInstallOwner(root);
 
-  // Doctor checks its loaded install; updater callers may inspect a newer target build.
   const uiHealth = await resolveControlUiAssetHealth({
     root,
     expectedBuildId: resolveRuntimeServiceBuildId(),
@@ -146,11 +145,6 @@ function formatUiProtocolFreshnessIssue(issue: UiProtocolFreshnessIssue): string
   ].join("\n");
 }
 
-/**
- * Read-only: whether {@link maybeRepairUiProtocolFreshness} would build Control UI assets.
- * Missing assets build under `--fix`; stale ones also need `--force`. An answer that waits
- * on an interactive prompt is undecidable.
- */
 export async function checkUiProtocolFreshnessPending(
   repairMode: DoctorRepairMode,
 ): Promise<DoctorMaintenancePending> {

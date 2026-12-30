@@ -1,23 +1,3 @@
-/**
- * Measure refresh notifications through the real cron host and SQLite worker actor.
- * Forty synthetic interval jobs share one store; three have active run markers.
- * Each burst sends 20 notifications before the current operation releases. Compare
- * request counts and CPU/allocation per notification with identical durable jobs.
- * This is an owner workload, not Gateway load or production-frequency evidence.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-refresh-measure.ts \
- *   --mode timing --iterations 100 --output .local/cron-refresh/base.json
- * Repeat with --mode allocation separately; sampled CPU is not timing evidence.
- * --owner accepts a baseline scheduler-actor.ts whose relative imports resolve in
- * this checkout. Counterbalance baseline/candidate launches. State is created next
- * to --output and removed after all actor/worker resources close.
- * --workload runs instead executes four concurrent mock job executions per iteration
- * through the service's real request, queue, finalization, and refresh owners.
- * Add --count-commands for a separate producer census; its instrumentation distorts
- * CPU/allocation and those fields must not be used as performance evidence.
- * Counts/min use 20 synthetic completed runs/min,
- * not an estimate of the production request mix.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -175,7 +155,6 @@ async function burst() {
     const results = await Promise.all(jobs.slice(0, 4).map((job) => run(state, job.id, "force")));
     assert(results.every((result) => result.ok && "ran" in result && result.ran));
     await waitForCronRunQueue(state);
-    // Join post-completion scheduler refreshes before the next measurement unit.
     await nextTurn();
     if (completed < queued) {
       await new Promise<void>((resolve, reject) => {
@@ -200,8 +179,6 @@ async function burst() {
   for (let index = 0; index < burstSize; index++) {
     owner.refreshCronScheduler(state);
   }
-  // All notifications share the settled operation. Their host callbacks capture
-  // configuration before the next event-loop turn; worker replies may arrive later.
   await nextTurn();
   assert(preparations > 0);
   if (completed < preparations) {

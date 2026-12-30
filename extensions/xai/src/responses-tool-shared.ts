@@ -12,14 +12,12 @@ import { applyXaiRuntimeModelCompat } from "../runtime-model-compat.js";
 
 const XAI_RESPONSES_BASE_URL = "https://api.x.ai/v1";
 export const XAI_RESPONSES_ENDPOINT = `${XAI_RESPONSES_BASE_URL}/responses`;
-// Grok search answers routinely take 20-30 s, so a 30 s deadline cut off normal answers.
 const XAI_RESPONSES_DEFAULT_TIMEOUT_SECONDS = 60;
 
 export function resolveXaiResponsesTimeoutSeconds(configured: unknown): number {
   return resolveTimeoutSeconds(configured, XAI_RESPONSES_DEFAULT_TIMEOUT_SECONDS);
 }
 
-/** Typed deadline the tool boundary reports as a timeout. */
 class XaiResponsesTimeoutError extends Error {
   override readonly name = "TimeoutError";
   readonly code = "ETIMEDOUT";
@@ -56,7 +54,6 @@ export function resolveXaiToolDefaultReasoningEffort(
   model: string,
   preferred: "none" | "low",
 ): "none" | "low" | undefined {
-  // Per-model tool defaults must survive changes to the setup default.
   return model === "grok-4.3" || isXaiGrokReleaseAtLeast(model, [4, 6]) ? preferred : undefined;
 }
 
@@ -73,7 +70,6 @@ function buildXaiResponsesToolBody(params: {
   if (requested && model) {
     const levels = applyXaiRuntimeModelCompat(model).thinkingLevelMap;
     const level = requested === "none" ? "off" : requested;
-    // Direct tools must obey the same supported efforts as agent requests.
     reasoningEffort = levels[level] ?? (level === "off" ? levels.minimal : undefined) ?? undefined;
   }
   return buildResponsesSearchRequest({ ...params, reasoningEffort });
@@ -83,9 +79,7 @@ export async function requestXaiResponsesTool<T>(
   params: Parameters<typeof buildXaiResponsesToolBody>[0] & {
     apiKey: string;
     endpoint: string;
-    /** Operator-configured deadline; unset uses the xAI Responses default. */
     timeoutSeconds?: unknown;
-    /** Tool name for errors, such as "xAI X search". */
     label: string;
     signal?: AbortSignal;
   },
@@ -106,7 +100,6 @@ export async function requestXaiResponsesTool<T>(
         parseResponse(await readProviderJsonObjectResponse(response, `${params.label} failed`)),
     );
   } catch (error) {
-    // The caller's own cancellation or deadline is not this request's timeout.
     if (params.signal?.aborted) {
       throw error;
     }

@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import type { BufferedCommandResult } from "../process/exec.js";
+import { GitHubPublicationKnownFailure } from "./github-publication-failure.js";
 
 function assertNoGitFilterAttributes(contents: Buffer): void {
   for (const line of contents.toString("latin1").split(/\r?\n/u)) {
@@ -19,10 +20,7 @@ export async function readOptionalAttributeFile(file: string): Promise<Buffer | 
   try {
     return await fs.readFile(file);
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
+    return ignoreMissingPath(error);
   }
 }
 
@@ -35,8 +33,6 @@ export async function assertGitHubPublicationIndexHasNoFilters(
   ) => Promise<Pick<BufferedCommandResult, "code" | "stdout" | "stderr" | "termination" | "error">>,
   maxOutputBytes: number,
 ): Promise<void> {
-  // This private index just produced the accepted tree, including admission pruning.
-  // Select attributes in Git instead of buffering every path in that tree.
   const listing = await runPublicationCommand(
     [
       "git",
@@ -85,7 +81,11 @@ export async function assertGitHubPublicationIndexHasNoFilters(
       async (name) => await runPublicationCommand(["git", "var", name], { cwd }),
     ),
   );
-  // Git reports disabled attribute paths as an empty, diagnostic-free exit 1.
+  if (attributeFiles.some((result) => result.termination === "exit" && result.code === 129)) {
+    throw new GitHubPublicationKnownFailure("GitHub publication needs Git 2.42 or newer.", {
+      code: "unavailable",
+    });
+  }
   if (
     attributeFiles.some(
       (result) =>

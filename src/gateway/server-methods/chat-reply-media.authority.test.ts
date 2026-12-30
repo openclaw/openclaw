@@ -16,17 +16,12 @@ import {
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { listManagedImageRecordEntries } from "../managed-image-record-store.js";
 import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
-import { gateMediaOpen } from "./chat-media-fixture.test-support.js";
+import { AUDIO_BYTES, gateMediaOpen, PNG_BYTES } from "./chat-media-fixture.test-support.js";
 import {
   captureWebchatReplyMediaScope,
   prepareWebchatReplyMediaForDisplay,
 } from "./chat-reply-media.js";
 
-const PNG_BYTES = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
-  "base64",
-);
-const AUDIO_BYTES = Buffer.from([0xff, 0xfb, 0x90, 0]);
 const SESSION_KEY = "agent:main:webchat:direct:media-authority";
 
 let state: OpenClawTestState;
@@ -93,7 +88,7 @@ it.each([
       sessionKey: SESSION_KEY,
       sessionLoadOptions: { agentId: "main" },
     });
-    expect(scope.workspace).toEqual({ remote: false, workspaceDir: selected });
+    expect(scope.workspace).toEqual({ managedOnly: false, workspaceDir: selected });
     onTestFinished(scope.release);
     const gate = gateMediaOpen(audioSource, phase === "metadata" ? 1 : 2);
     const controller = new AbortController();
@@ -201,7 +196,6 @@ it("joins a publication staged after media authority was captured", async () => 
     inputs: [{ kind: "raw", payload: { text: "Completed reply." } }],
   });
   try {
-    // The pending writer rolls back; its retained policy facts remain authoritative.
     publication.settle(undefined, false);
     await expect(delivery).resolves.toMatchObject({
       assistantContent: [{ type: "text", text: "Completed reply." }],

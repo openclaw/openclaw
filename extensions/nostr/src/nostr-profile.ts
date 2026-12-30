@@ -8,7 +8,6 @@ export type ProfilePublishResult = Awaited<ReturnType<typeof publishProfile>>;
 
 const RELAY_PUBLISH_TIMEOUT_MS = 5000;
 
-/** Publish one signed kind:0 event, reporting each relay's result without retrying. */
 export async function publishProfile(
   pool: SimplePool,
   sk: Uint8Array,
@@ -17,7 +16,6 @@ export async function publishProfile(
   lastPublishedAt?: number,
 ) {
   const content = JSON.stringify(profileToContent(profile));
-  // Replaceable events must advance even if the previous publication was ahead of our clock.
   const now = Math.floor(Date.now() / 1000);
   const event = finalizeEvent(
     {
@@ -52,7 +50,6 @@ export async function publishProfile(
     eventId: event.id,
     successes,
     failures,
-    /** Unix timestamp when the event was created. */
     createdAt: event.created_at,
   };
 }

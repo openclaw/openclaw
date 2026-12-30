@@ -12,7 +12,6 @@ type MediaProviderRegistryKey =
   | "realtimeTranscriptionProviders"
   | "transcriptSourceProviders";
 
-/** Shares normalized provider listing while preserving targeted transcription lookup. */
 export function createMediaProviderRegistry<TKey extends MediaProviderRegistryKey>(
   key: TKey,
   options: { directLookup?: boolean } = {},

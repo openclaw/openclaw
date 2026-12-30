@@ -56,7 +56,6 @@ function initialization(
 
 it("publishes initialization once and rolls back a later refused append without a watermark", async () => {
   await withActor(async (f) => {
-    // Residency must preserve the seed before the first transcript event.
     const initialVersion = { ...f.read().transcript.version };
     expect(initialVersion.rawSeq).toBeNull();
     const command = initialization(f);

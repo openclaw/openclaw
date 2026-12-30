@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import * as readOnly from "../../channels/plugins/read-only.js";
 import { getChannelPlugin as getRegisteredChannelPlugin } from "../../channels/plugins/registry.js";
 import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -100,6 +101,53 @@ function createManager(
     channelRuntimeEnvs: {},
   });
 }
+
+it.each(["ordinary", "changed config", "probe"])(
+  "reads account inventory for %s status",
+  async (mode) => {
+    const listAccountIds = vi.fn(() => [selection.accountId]);
+    const defaultAccountId = vi.fn(() => selection.accountId);
+    const probeAccount = vi.fn(async () => ({ ok: true }));
+    const plugin = {
+      ...createChannelTestPluginBase({
+        id: "whatsapp",
+        config: {
+          listAccountIds,
+          defaultAccountId,
+          resolveAccount: () => ({ enabled: true }),
+          inspectAccount: () => ({ enabled: true, configured: true }),
+        },
+      }),
+      status: { probeAccount },
+    };
+    const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+    const discover = vi
+      .spyOn(readOnly, "listReadOnlyChannelPluginsForConfigAsync")
+      .mockResolvedValue([plugin]);
+    const cfg = {};
+    mocks.getRuntimeConfig.mockReturnValue(cfg);
+    const manager = createManager(() => registry);
+    const options = createOptions(
+      { probe: mode === "probe" },
+      {
+        getRuntimeConfig: () => (mode === "changed config" ? {} : cfg),
+        getRuntimeSnapshot: manager.getRuntimeSnapshot,
+      },
+    );
+    try {
+      await expectDefined(channelsHandlers["channels.status"], "status")(options);
+      expectReply(
+        options.respond,
+        expect.objectContaining({ channelDefaultAccountId: { whatsapp: selection.accountId } }),
+      );
+      expect(listAccountIds).toHaveBeenCalledTimes(mode === "ordinary" ? 1 : 2);
+      expect(defaultAccountId).toHaveBeenCalledTimes(mode === "ordinary" ? 1 : 2);
+      expect(probeAccount).toHaveBeenCalledTimes(mode === "probe" ? 1 : 0);
+    } finally {
+      discover.mockRestore();
+    }
+  },
+);
 
 async function runLogout(logoutAccount: ReturnType<typeof vi.fn>, stopChannel = vi.fn()) {
   mocks.getChannelPlugin.mockReturnValue({ ...pluginBase, gateway: { logoutAccount } });
@@ -255,6 +303,63 @@ describe("channelsHandlers channels.logout", () => {
       }
     },
   );
+
+  it("lets an account refused at logout start once it is configured", async () => {
+    let accountIds = ["default-account"];
+    const startAccount = vi.fn(
+      async ({ abortSignal }: { accountId: string; abortSignal: AbortSignal }) =>
+        waitForAbortSignal(abortSignal),
+    );
+    const plugin = {
+      ...createChannelTestPluginBase({
+        id: "whatsapp",
+        config: {
+          listAccountIds: () => accountIds,
+          resolveAccount: (_cfg, accountId) => ({ accountId, enabled: true, configured: true }),
+          isConfigured: () => true,
+        },
+      }),
+      gateway: {
+        startAccount,
+        logoutAccount: vi.fn(async () => ({ cleared: false })),
+      },
+    };
+    const registry = createTestRegistry([{ pluginId: "whatsapp", plugin, source: "test" }]);
+    setActivePluginRegistry(registry);
+    mocks.getChannelPlugin.mockImplementation(getRegisteredChannelPlugin);
+    mocks.getRuntimeConfig.mockReturnValue({ channels: { whatsapp: {} } });
+    const manager = createManager(() => registry);
+    const reload = () =>
+      manager.startChannel("whatsapp", undefined, {
+        reason: "config-reload",
+        preserveManualStop: true,
+      });
+    const options = createOptions(
+      { channel: "whatsapp", accountId: "unlisted" },
+      {
+        isConfigReloadSettled: () => true,
+        stopChannel: manager.stopChannel,
+        markChannelLoggedOut: manager.markChannelLoggedOut,
+      },
+    );
+    try {
+      await reload();
+      await invoke("logout", options);
+      expectReply(options.respond, { channel: "whatsapp", accountId: "unlisted", cleared: false });
+
+      await reload();
+      accountIds = ["default-account", "unlisted"];
+      await reload();
+      expect(startAccount.mock.calls.map(([ctx]) => ctx.accountId)).toEqual([
+        "default-account",
+        "unlisted",
+      ]);
+    } finally {
+      await manager.stopChannel("whatsapp");
+      resetPluginRuntimeStateForTest();
+      resetGatewayWorkAdmission();
+    }
+  });
 
   it("passes the active runtime config to channel plugins", async () => {
     const runtimeConfig = { channels: { whatsapp: { token: "runtime-token" } } };

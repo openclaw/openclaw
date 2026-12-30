@@ -1,7 +1,6 @@
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 
-/** Mutations are FIFO barriers between concurrent Inbox read waves. */
 export function createMentionInboxQueue(params: {
   assertActive: () => void;
   assertCurrent: () => void;
@@ -13,7 +12,6 @@ export function createMentionInboxQueue(params: {
   async function enqueue<T>(operation: () => Promise<T>): Promise<T> {
     params.assertActive();
     readers = undefined;
-    // Accepted work settles after scheduler cancellation, outside the input writer's custody.
     const pending = runInDetachedAsyncContext(() =>
       acceptedWork.track(() =>
         tail.then(() => {
@@ -22,7 +20,6 @@ export function createMentionInboxQueue(params: {
         }),
       ),
     );
-    // Failed work must not poison later FIFO operations.
     tail = pending.then(
       () => undefined,
       () => undefined,
@@ -49,7 +46,6 @@ export function createMentionInboxQueue(params: {
             waiting.reject(error);
           }
         }
-        // Clear before resolved readers can start another wave from their response callbacks.
         if (readers === wave) {
           readers = undefined;
         }

@@ -2,8 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
-import { getUpdateRunAsync } from "../infra/update-run-reader.js";
-import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import {
+  createUpdateRunAsync,
+  finishUpdateRunAsync,
+  recordUpdateRunStepAsync,
+} from "../infra/update-run-write.async.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -80,8 +85,14 @@ export function registerAlreadyCurrentUpdateTests() {
         detail: undefined,
         exitCode: 0,
       })),
+      ...["plugin-config-conflict", "plugin-convergence"].map((reason) => ({
+        name: reason,
+        result: pluginResult({ status: "warning", warnings: [{ reason, message: "deferred" }] }),
+        changed: false,
+        detail: "deferred",
+        exitCode: 0,
+      })),
       {
-        // The existing updater's warning result is a note, not a failed step.
         name: "a warning note",
         result: pluginResult({
           status: "warning",
@@ -115,9 +126,7 @@ export function registerAlreadyCurrentUpdateTests() {
     ])("still maintains plugins with the serving code and records $name", async (expected) => {
       const { checkout, sha } = await repository();
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-      // The serving build was made from the target commit.
       vi.stubEnv("GIT_COMMIT", sha);
-      // The serving release's own `update plugins`: records its argv and prints its result.
       await fs.writeFile(
         path.join(checkout, "openclaw.mjs"),
         [
@@ -132,6 +141,9 @@ export function registerAlreadyCurrentUpdateTests() {
       );
       try {
         openOpenClawStateDatabase({ env: process.env });
+        const prior = await createUpdateRunAsync({ trigger: "cli" });
+        await finishUpdateRunAsync(prior.runId, { status: "succeeded" });
+        await recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
         const run = await createUpdateRunAsync({
           trigger: "cli",
           before: { version: "2026.11.21" },
@@ -163,10 +175,18 @@ export function registerAlreadyCurrentUpdateTests() {
         const plugins = record?.steps.find(({ step }) => step === "plugins");
         expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         expect(plugins?.detail).toBe(expected.detail);
+        const pending = selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }));
+        // No restart follows an unchanged plugin phase, so only a booted Gateway may settle the debt.
+        expect(pending).toEqual([
+          expect.objectContaining({ id: "plugin-convergence", runId: prior.runId }),
+        ]);
         if (expected.result.status === "error") {
-          expect(record?.origin.nextAction).toBe("openclaw plugins update --all");
+          expect(record?.origin.nextAction).toBeUndefined();
           expect(plugins?.failureFacts).toContainEqual(
-            expect.objectContaining({ message: "Run `openclaw plugins update --all` to retry." }),
+            expect.objectContaining({
+              message:
+                "Stop the Gateway, run `openclaw plugins update --all` to retry, then start the Gateway again, even if the update fails.",
+            }),
           );
         }
       } finally {

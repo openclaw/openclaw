@@ -1,4 +1,3 @@
-/** Loads manifest and installed-index contributions used to build plugin registry snapshots. */
 import { normalizeSortedUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -109,7 +108,6 @@ function createContributionPluginFilter(
   index: PluginRegistrySnapshot,
 ): (pluginId: string) => boolean {
   if (params.includeDisabled) {
-    // Keep disabled-owner inspection within the supplied installed inventory.
     const installedPluginIds = new Set(index.plugins.map((plugin) => plugin.pluginId));
     return (pluginId) => installedPluginIds.has(pluginId);
   }

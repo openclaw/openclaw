@@ -1,4 +1,3 @@
-// Owner-only synthetic probe; run on the approved benchmark host, never a production Gateway.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";

@@ -39,14 +39,13 @@ it.runIf(canRunPlaywrightChromium(executablePath))(
             tabs: ["first", "second"].map((id) => ({
               id, domId: id + "-tab", label: id + " tab", closeLabel: "Close " + id + " tab",
             })),
-            activeId: "first", ariaControls: "panel", newLabel: "New tab",
+            activeId: "first", ariaLabel: "Panels", ariaControls: "panel", newLabel: "New tab",
             onSelect: () => {}, onClose: () => {}, onNew: () => {},
           }), root);
           })();
         `,
       });
       await page.evaluate("window.accessibilityFixtureReady");
-      // Only the browser AX tree resolves native ARIA references across shadow roots.
       const accessibility = await page.context().newCDPSession(page);
       try {
         const { nodes } = await accessibility.send("Accessibility.getFullAXTree");

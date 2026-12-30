@@ -53,7 +53,6 @@ describe("catalog attempt status publication", () => {
       expect(rejectedCatalog.refreshFailed).toBeUndefined();
       expect(publish([rejected, unavailable]).refreshFailed).toBe(true);
 
-      // A thrown acquisition failure is independent of a determinate provider outcome.
       reporter.failed(new Error("catalog request timed out"), ["unreachable"], kind);
       expect(rejectedCatalog.refreshFailed).toBe(true);
       reporter.published(["unreachable"], kind);

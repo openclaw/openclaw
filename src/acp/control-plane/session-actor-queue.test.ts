@@ -43,6 +43,8 @@ describe("SessionActorQueue timeout retirement", () => {
     expect(old.isCurrent()).toBe(false);
     expect(next.isCurrent()).toBe(true);
     expect(other.isCurrent()).toBe(true);
+    queue.rotate("main/session");
+    expect(next.isCurrent()).toBe(false);
     next.release();
     other.release();
   });

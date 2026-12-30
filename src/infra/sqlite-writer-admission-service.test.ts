@@ -75,7 +75,6 @@ it("checks broker custody through a direct worker port while its host cannot run
   const current = activeRequest(slot);
   current.accept();
   try {
-    // The synchronous waiter blocks this host; only the service worker can answer.
     assertAdmission(connection, current.descriptor);
     current.cancel();
     assertAdmission(connection, current.descriptor);

@@ -7,7 +7,6 @@ import {
   createHttp1ProxyAgent,
 } from "./undici-runtime.js";
 
-/** Builds a dispatcher for a policy whose caller owns destination validation. */
 export function createPolicyDispatcherWithoutPinnedDns(
   dispatcherPolicy?: PinnedDispatcherPolicy,
   timeoutMs?: number,

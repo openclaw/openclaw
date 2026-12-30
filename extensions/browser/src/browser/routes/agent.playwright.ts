@@ -65,7 +65,6 @@ export function createPlaywrightRouteRegistrar(
         profileCtx,
         targetId,
         feature,
-        // State mutations are not tab exports; inspection and state reads are guarded.
         ...(mode === "inspection" || method === "get" ? { enforceCurrentUrlAllowed: true } : {}),
         run: async ({
           pw,
@@ -75,6 +74,7 @@ export function createPlaywrightRouteRegistrar(
           tab,
           signal,
           assertCurrent,
+          assertCurrentUrlAllowed,
           resolveTabUrl,
         }) => {
           const result = await run(
@@ -84,6 +84,9 @@ export function createPlaywrightRouteRegistrar(
               cdpUrl,
               cdpPolicy,
               targetId: tab.targetId,
+              ...(mode === "inspection" || method === "get"
+                ? { signal, ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}) }
+                : {}),
               ...(mode === "inspection"
                 ? browserNavigationPolicyForProfile(ctx, operationProfile)
                 : {}),

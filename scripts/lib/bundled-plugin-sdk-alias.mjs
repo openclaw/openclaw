@@ -1,4 +1,3 @@
-// Shared host SDK aliases for checkout staging and installed bundled plugins.
 import fs from "node:fs";
 import path from "node:path";
 import { removePathIfExists } from "../runtime-postbuild-shared.mjs";

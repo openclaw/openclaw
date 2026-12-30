@@ -16,14 +16,11 @@ const controlUiE2eRendererStallProbes = new WeakMap<
 
 type RendererStallFrame = { functionName: string; script: string; line: number; column: number };
 type RendererStall = {
-  /** Renderer main-thread time spent during the sample window, by kind. */
   busyMs: { task: number; script: number; layout: number; style: number } | null;
   sampleMs: number;
-  /** Paused JavaScript frames (1-based positions); null when no script was running. */
   stack: RendererStallFrame[] | null;
 };
 
-/** Runs in the page: keeps the last script-attributed frames that blocked for a second or more. */
 function recordLongAnimationFrames() {
   type ScriptTiming = {
     duration: number;
@@ -36,7 +33,6 @@ function recordLongAnimationFrames() {
   };
   type LongFrame = PerformanceEntry & { blockingDuration: number; scripts: ScriptTiming[] };
   const frames: unknown[] = [];
-  // Only bundle paths reach CI logs; origins, query strings and blob/data URLs stay out.
   const pathOf = (url: string) => {
     try {
       const parsed = new URL(url);
@@ -45,7 +41,6 @@ function recordLongAnimationFrames() {
       return "";
     }
   };
-  // Listener invokers name their element by id or src; keep only the tag and event.
   const invokerOf = (script: ScriptTiming) => {
     if (script.invokerType === "event-listener") {
       const listener = /^([A-Za-z][\w-]*)\b.*\.(on[\w-]+)$/u.exec(script.invoker);
@@ -84,22 +79,13 @@ function recordLongAnimationFrames() {
   try {
     const observer = new PerformanceObserver((list) => record(list.getEntries()));
     observer.observe({ type: "long-animation-frame", buffered: true });
-    // Failure reads flush entries whose observer task has not run yet.
     Reflect.set(window, "__OPENCLAW_CONTROL_UI_E2E_LONG_FRAMES__", () => {
       record(observer.takeRecords());
       return frames;
     });
-  } catch {
-    // Browsers without Long Animation Frames publish no ring.
-  }
+  } catch {}
 }
 
-/**
- * Install passive stall evidence before navigation and the test's own CDP
- * sessions. Full stacks are opt-in: enabling the debugger slows every app boot.
- * A never-ending task still serves Performance metrics, but Debugger.enable
- * waits for it, so proof captures must arm the debugger before the stall.
- */
 export async function installControlUiE2eRendererStallProbe(page: Page): Promise<void> {
   if (controlUiE2eRendererStallProbes.has(page)) {
     return;
@@ -118,9 +104,7 @@ export async function installControlUiE2eRendererStallProbe(page: Page): Promise
       };
       if (captureStack) {
         session.on("Debugger.scriptParsed", parsed);
-        // Collected scripts stay collectable, so heap budgets measure the app alone.
         await session.send("Debugger.enable", { maxScriptsCacheSize: 0 });
-        // Inactive breakpoints skip `debugger` statements; explicit pauses still stop.
         await session.send("Debugger.setBreakpointsActive", { active: false });
       }
       await session.send("Performance.enable");
@@ -131,8 +115,6 @@ export async function installControlUiE2eRendererStallProbe(page: Page): Promise
         cleanup: () => session.off("Debugger.scriptParsed", parsed),
       };
     } catch {
-      // Evidence is best effort: closed pages, non-Chromium contexts, and test
-      // doubles run without a probe.
       return null;
     }
   })();
@@ -152,7 +134,6 @@ function stallScriptPath(url: string) {
   }
 }
 
-/** Read the work holding a renderer that missed the failure-read deadline, then release it. */
 export async function captureControlUiE2eRendererStall(
   page: Page,
   rendererRead: "completed" | "rejected" | "deadline",
@@ -181,7 +162,6 @@ export async function captureControlUiE2eRendererStall(
     };
     try {
       const before = await sample();
-      // Leave at least half of the remaining budget for the stack and cleanup.
       stall.sampleMs = Math.round(Math.min(RENDERER_STALL_SAMPLE_MS, remaining() / 2));
       await new Promise((resolve) => {
         setTimeout(resolve, stall.sampleMs);
@@ -194,9 +174,7 @@ export async function captureControlUiE2eRendererStall(
         layout: busy("LayoutDuration"),
         style: busy("RecalcStyleDuration"),
       };
-    } catch {
-      // A native renderer stall can block metrics; still try the armed debugger.
-    }
+    } catch {}
     if (!armed.captureStack) {
       return stall;
     }
@@ -222,12 +200,10 @@ export async function captureControlUiE2eRendererStall(
     await withTimeout(session.send("Debugger.pause"), remaining());
     await withTimeout(paused, remaining());
   } catch {
-    // Missing samples stay null: a stack timeout means no script was running.
   } finally {
     if (pauseRequested) {
       void session.send("Debugger.resume").catch(() => {});
     }
-    // Detaching also retires a pause that a native stall left pending.
     await withTimeout(session.detach(), remaining()).catch(() => {});
     armed.cleanup();
     scripts.clear();

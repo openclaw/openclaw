@@ -154,7 +154,11 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     return group;
   }
 
-  async function run(failure: (cause: unknown) => Message, action: (id: number) => Promise<void>) {
+  async function run(
+    failure: (cause: unknown) => Message,
+    action: (id: number) => Promise<void>,
+    retry?: { button: HTMLButtonElement; grantId: string },
+  ) {
     if (busy || !current(generation)) {
       return;
     }
@@ -163,7 +167,6 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     error = undefined;
     notice = undefined;
     if (snapshot) {
-      // The existing rows stay valid while the authoritative reply is pending.
       page.querySelector(".mcp-connected-apps__error")?.remove();
       page.querySelector(".mcp-connected-apps__feedback")!.textContent = t(
         "mcpRelay.connectedApps.loading",
@@ -171,7 +174,11 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
       for (const control of page.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
         "button, input",
       )) {
-        control.disabled = true;
+        if (control === retry?.button) {
+          control.setAttribute("aria-disabled", "true");
+        } else {
+          control.disabled = true;
+        }
       }
     } else {
       render();
@@ -185,7 +192,9 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     } finally {
       if (current(id)) {
         busy = false;
-        render();
+        render(
+          retry && error && document.activeElement === retry.button ? retry.grantId : undefined,
+        );
       }
     }
   }
@@ -365,7 +374,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     );
   }
 
-  function render() {
+  function render(focusGrantId?: string) {
     const header = element("header", undefined, "mcp-connected-apps__header");
     const heading = element("div");
     heading.append(
@@ -515,47 +524,48 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
         ),
       );
       row.append(summary);
+      list.append(row);
       if ((own || connectedCaller.canAdmin) && host.connection.canWrite) {
         const app = { app: grant.clientName };
-        row.append(
-          button(t("mcpRelay.connectedApps.revoke"), () => {
-            let revoked = false;
-            void run(
-              () =>
-                revoked
-                  ? { key: "mcpRelay.errors.load" }
-                  : { key: "mcpRelay.errors.revoke", params: app },
-              async (id) => {
-                await host.request("mcp-relay.revoke", { grantId: grant.grantId });
-                if (!current(id)) {
-                  return;
-                }
-                revoked = true;
-                notice = { key: "mcpRelay.connectedApps.revoked", params: app };
-                // The grant is already gone even if we can't refresh the remaining rows.
-                if (snapshot) {
-                  snapshot = {
-                    ...snapshot,
-                    grants: snapshot.grants.filter((item) => item.grantId !== grant.grantId),
-                  };
-                }
-                const result = await host.request<Grants>("mcp-relay.grants", {});
-                if (current(id)) {
-                  snapshot = result;
-                }
-              },
-            );
-          }),
-        );
+        const revoke = button(t("mcpRelay.connectedApps.revoke"), () => {
+          let revoked = false;
+          void run(
+            () =>
+              revoked
+                ? { key: "mcpRelay.errors.load" }
+                : { key: "mcpRelay.errors.revoke", params: app },
+            async (id) => {
+              await host.request("mcp-relay.revoke", { grantId: grant.grantId });
+              if (!current(id)) {
+                return;
+              }
+              revoked = true;
+              notice = { key: "mcpRelay.connectedApps.revoked", params: app };
+              if (snapshot) {
+                snapshot = {
+                  ...snapshot,
+                  grants: snapshot.grants.filter((item) => item.grantId !== grant.grantId),
+                };
+              }
+              const result = await host.request<Grants>("mcp-relay.grants", {});
+              if (current(id)) {
+                snapshot = result;
+              }
+            },
+            { button: revoke, grantId: grant.grantId },
+          );
+        });
+        row.append(revoke);
+        if (grant.grantId === focusGrantId) {
+          revoke.focus({ preventScroll: true });
+        }
       }
-      list.append(row);
     }
   }
 
   function sync() {
     const connection = host.connection;
     const connectionKey = `${connection.connected}:${connection.canRead}:${connection.canWrite}`;
-    // Session and agent publications do not change this page or its focused controls.
     let needsRender = connectionKey !== renderedConnection;
     renderedConnection = connectionKey;
     const locale = host.locale;
@@ -563,7 +573,6 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
       needsRender = true;
       renderedLocale = locale;
       dates = dateFormat(locale);
-      // English renders now; the translated catalog re-renders the page when it settles.
       void loadMessages(locale)?.then(() => {
         if (!disposed && host.locale === locale) {
           render();
@@ -607,7 +616,6 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
       consent = undefined;
       closeDialog();
       unsubscribe();
-      // A retained focus event can keep the page alive after it is detached.
       page.replaceChildren();
       overlay.replaceChildren();
       page.remove();

@@ -1,4 +1,3 @@
-// Secret-target discovery must not load provider setup or resolution runtimes.
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { hasConfiguredAccountValue } from "openclaw/plugin-sdk/account-resolution";
 import {
@@ -72,7 +71,6 @@ export const channelSecrets = createChannelSecretContract({
       expectedResolvedValue: "string-or-object",
     },
   ],
-  // Mirrors the implicit default that account listing starts from root or env credentials.
   hasImplicitDefaultAccount: ({ channel, context }) =>
     hasConfiguredAccountValue(channel.serviceAccount) ||
     hasConfiguredAccountValue(channel.serviceAccountFile) ||

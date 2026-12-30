@@ -153,6 +153,10 @@ export const validateSystemInfoResult = createProtocolValidator(
   S.SystemInfoResultSchema,
   Checks.isSystemInfoResult,
 );
+export const validateSystemsHistoryParams = createProtocolValidator(
+  S.SystemsHistoryParamsSchema,
+  Checks.isSystemsHistoryParams,
+);
 export { validatePresenceQueryParams } from "../schema/presence.js";
 export const validatePresenceQueryResult = createProtocolValidator(
   S.PresenceQueryResultSchema,
@@ -253,6 +257,14 @@ export const validateSystemAgentChatHistoryParams = createProtocolValidator(
 export const validateSystemChangesListParams = createProtocolValidator(
   S.SystemChangesListParamsSchema,
   Checks.isSystemChangesListParams,
+);
+export const validateFirstRunWelcomeStartParams = createProtocolValidator(
+  S.FirstRunWelcomeStartParamsSchema,
+  Checks.isFirstRunWelcomeStartParams,
+);
+export const validateFirstRunWelcomeParams = createProtocolValidator(
+  S.FirstRunWelcomeParamsSchema,
+  Checks.isFirstRunWelcomeParams,
 );
 export const validateSystemAgentSetupAutoParams = createProtocolValidator(
   S.SystemAgentSetupAutoParamsSchema,

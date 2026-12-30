@@ -45,9 +45,6 @@ export async function resolveTelegramMiniAppUrls(params: {
   return {
     pageUrl: `${origin}${TELEGRAM_MINIAPP_PATH_PREFIX}`,
     controlUiUrl: `${origin}${controlUiPath}`,
-    // The Control UI serves its WebSocket endpoint under the same base path as
-    // the HTTP app (ui/src/app/settings.ts deriveDefaultGatewayUrl); a bare
-    // host URL breaks gateway.controlUi.basePath installs.
     gatewayUrl: `${origin.replace(/^https:/, "wss:")}${controlUiPath}`,
   };
 }

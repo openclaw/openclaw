@@ -3,11 +3,17 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 
 export const DEFAULT_MAIN_KEY = "main";
 
-// ASCII case folding preserves the token grammar; the suffix must survive trimming.
 const INCOGNITO_SESSION_RE =
   /^\s*agent:[^:]+:(?:dashboard|subagent|internal-session-effects):incognito-[^:]*[^\s:]\s*$/i;
 
-/** Classifies process-only agent session keys without consulting runtime registry state. */
+// Routing needs only opaque-ID syntax; keep normalization caches out of this module.
+const MATRIX_DM_THREAD_KEY_PATTERN =
+  /^(?:agent:[^:]+:)*(?:[^:]+|(?:matrix:(?:[^:]+:)?)?direct:.+):thread:(\$.+)$/i;
+
+export function matrixDmThreadEventId(sessionKey: string): string | undefined {
+  return MATRIX_DM_THREAD_KEY_PATTERN.exec(sessionKey)?.[1];
+}
+
 export function isIncognitoSessionKey(sessionKey: string | undefined | null): boolean {
   return Boolean(sessionKey && INCOGNITO_SESSION_RE.test(sessionKey));
 }
@@ -17,7 +23,6 @@ export type ParsedAgentSessionKey = {
   rest: string;
 };
 
-/** Split the ownership head without changing opaque tail bytes or empty tail segments. */
 export function parseAgentSessionKeyParts(sessionKey: string): ParsedAgentSessionKey | null {
   if (!sessionKey.startsWith("agent:") && sessionKey.slice(0, 6).toLowerCase() !== "agent:") {
     return null;

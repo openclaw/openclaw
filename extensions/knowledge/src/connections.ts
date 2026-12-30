@@ -9,7 +9,6 @@ import { eligible } from "./retrieval.js";
 import { pageRow, summaryRow } from "./tool-rows.js";
 import { digest, type SampleVault } from "./vault.js";
 
-// Compact rows carry a claim's text from its card; pages and relationships carry identity.
 const compact = (r: LoadedRecord, records: LoadedRecord[]) =>
   summaryRow(
     { ...recordSummary(r), ...(r.kind === "claim" ? { card: claimCard(r, records) } : {}) },
@@ -29,7 +28,6 @@ export function connections(
     );
   }
   const records = eligible(data, withdrawn, requested.historical ?? false);
-  // A merged page's connections are its survivor's.
   const merged = requested.historical ? undefined : mergeRedirects(data.records).get(requested.id);
   const redirectedFrom = merged && !withdrawn.has(requested.id) ? requested.id : undefined;
   const input = redirectedFrom ? { ...requested, id: merged! } : requested;
@@ -80,8 +78,6 @@ export function connections(
       }
     }
   }
-  // Document links are only resolved when the caller asks for them. Only the
-  // current record's own links and links pointing at it produce rows.
   const current = records.find((r) => r.id === input.id);
   const wantsLinks = !input.direction || input.direction === "links",
     wantsBacklinks = !input.direction || input.direction === "backlinks";
@@ -150,8 +146,6 @@ export function connections(
         : {}),
       total: rows.length,
       nextOffset,
-      // Compact responses carry the snapshot only when paging: a single page has
-      // nothing to compare, while a later page, including the last, does.
       ...(full || nextOffset !== null || offset > 0 ? { snapshot } : {}),
       ...(redirectedFrom ? { redirectedFrom } : {}),
     };

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Synthetic legacy backlog; setup is excluded from collector measurements.
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -45,8 +44,6 @@ async function produce(args) {
     const stage = join(cache, `install-${process.pid}-${randomUUID().replaceAll("-", "")}`);
     mkdirSync(stage, { mode: 0o700 });
     payload(stage, Number(files), Number(bytes));
-    // This deliberately uses the pre-lease producer contract: the measured
-    // backlog predates operation leases and stage-intent bookkeeping.
     owner.withDependencyCacheLock(cache, (lock) =>
       owner.publishDependencyCache(lock, stage, entry, anchor),
     );
@@ -110,8 +107,6 @@ async function setup(directory, ownerPath, files, bytes) {
   owner.withDependencyCacheLock(cache, () => {});
   const count = (index) => Math.floor(files / 46) + (index < files % 46 ? 1 : 0);
   const worker = (mode, index, fileCount) => {
-    // Each anchor has an actual creator PID, now exited. Bash owns FD9 and exec
-    // preserves that PID while the production owner publishes the ledger rows.
     const shell =
       'anchor="$1/openclaw-pr-anchor-v3.$$.fixture"; mkdir -m 700 "$anchor" || exit; exec 9<"$anchor"; shift; exec "$@" "$anchor" "$$"';
     const result = spawnSync(

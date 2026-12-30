@@ -19,6 +19,7 @@ import {
   isStaleChunkImportError,
   retryStaleChunkReloadWhenReachable,
 } from "../../app/stale-chunk-reload.ts";
+import { LinkedText } from "../../components/config-error.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -51,7 +52,6 @@ export type WizardViewProps = {
   doneAction?: { label: string; disabled?: boolean; onClick: () => void };
   cancellationNotice?: string | null;
   cancellationFeedback?: JSX.Element;
-  /** The selected account is known to use browser OAuth before its first wizard step arrives. */
   browserSignIn?: boolean;
   signInIcon?: JSX.Element;
   value: unknown;
@@ -59,8 +59,8 @@ export type WizardViewProps = {
   onAnswer: (value: unknown, includeValue?: boolean) => void;
   onCancel: () => void;
   onClose: () => void;
-  /** Provider sign-in recovery for a typed failure; without it the error offers only Close. */
-  recovery?: { onRetry: () => void; onOpenSettings: () => void };
+  /** Without `onRetry`, the page no longer knows which sign-in failed, so none is offered again. */
+  recovery?: { readonly onRetry?: () => void; onOpenSettings: () => void };
 };
 
 export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
@@ -78,7 +78,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
       )[0] ?? null;
   const displayPhase = () =>
     props.admissionPending && props.state.phase === "idle" ? "starting" : props.state.phase;
-  // Focus the committed wizard step after its identity or completion actions change.
   createPendingFocus(
     () => [
       props.state.phase === "step"
@@ -98,23 +97,14 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
   const copy = () => WIZARD_COPY[props.mode];
   const canCancel = () => displayPhase() === "starting" || displayPhase() === "step";
   const stepState = () => (props.state.phase === "step" ? props.state : undefined);
-  // Cancel sits beside a primary action. Alone in a footer it would only repeat the close button.
-  const stepHasPrimary = () => {
+  const stepOffersCancel = () => {
     const current = stepState();
     if (!current) {
       return false;
     }
-    const { type, options } = current.step;
-    return (
-      type === "confirm" ||
-      type === "multiselect" ||
-      type === "note" ||
-      type === "action" ||
-      type === "text" ||
-      (type === "select" && (options?.length ?? 0) <= 2)
-    );
+    const { type } = current.step;
+    return type === "multiselect" || type === "note" || type === "action" || type === "text";
   };
-  // A retiring step still renders action settlement before its controls dispose.
   const retainedStep = createMemo(
     (previous: ReturnType<typeof stepState>) => stepState() ?? previous,
   );
@@ -125,19 +115,24 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
       (displayPhase() === "starting" || (step?.type === "progress" && step.executor === "gateway"))
     );
   };
-  // Browser sign-in steps carry their own provider heading and corner cancel control.
   const signInStep = () => {
     const step = stepState()?.step;
     return browserHandoff() || Boolean(step && (step.externalUrl || step.deviceCode));
   };
   const errorState = () =>
     props.state.phase === "error" || props.state.phase === "cancelled" ? props.state : undefined;
-  // Core owns the recovery for each typed sign-in failure; the dialog shows its one action.
   const recovery = () => {
-    const reason = props.state.phase === "error" ? props.state.reason : undefined;
-    return props.recovery && isProviderAuthFailureReason(reason)
+    if (!props.recovery || props.state.phase !== "error") {
+      return undefined;
+    }
+    const { reason } = props.state;
+    const action = isProviderAuthFailureReason(reason)
       ? resolveProviderAuthRecovery(reason)
-      : undefined;
+      : props.mode === "auth"
+        ? "restart"
+        : undefined;
+    const retries = action === "retry" || action === "restart" || action === "fix-paste";
+    return retries && !props.recovery.onRetry ? undefined : action;
   };
   return (
     <Show when={displayPhase() !== "idle"}>
@@ -151,13 +146,12 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
           class={[
             "oc-dialog model-setup-wizard",
             {
-              "model-setup-wizard--auth": props.mode === "auth",
               "model-setup-wizard--done": displayPhase() === "done",
               "model-setup-wizard--sign-in": signInStep(),
             },
           ]}
         >
-          {/* The modal adopts this container; replace completion contents inside its stable parent. */}
+          {}
           <Show when={displayPhase() === "done" ? "done" : "active"} keyed>
             <Show when={signInStep()}>
               <button
@@ -218,7 +212,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                 </Match>
                 <Match when={displayPhase() === "starting"}>
                   <div class="wizard-step__progress" role="status" aria-busy="true">
-                    <span class="wizard-step__spinner" aria-hidden="true" />
+                    <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
                     {t(copy().starting)}
                   </div>
                 </Match>
@@ -252,7 +246,9 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                       }
                     >
                       <InlineAlert tone="danger" class="model-setup-wizard__error" role="alert">
-                        <p class="model-setup-wizard__error-text">{state().message}</p>
+                        <p class="model-setup-wizard__error-text">
+                          <LinkedText text={state().message} />
+                        </p>
                         <Show when={recovery() === "wait" || recovery() === "admin"}>
                           <p class="model-setup-wizard__error-text">
                             {t(
@@ -275,9 +271,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                 <Match when={displayPhase() === "step"}>
                   <Show when={retainedStep()}>
                     {(state) => {
-                      // A rejected answer, else why the open sign-in has not finished yet (a
-                      // browser refusal or a busy callback port). The waiting sign-in shows
-                      // that reason itself.
                       const fieldError = () =>
                         state().validationError ??
                         (state().step.reason &&
@@ -287,7 +280,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                           : null);
                       return (
                         <>
-                          {/* A pasted-address sign-in shows its error under the field. */}
+                          {}
                           <Show when={!state().externalAuthInput && fieldError()}>
                             <InlineAlert
                               tone="danger"
@@ -362,7 +355,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                                 }
                                 leadingAction={
                                   (signInStep() && !state().externalAuthInput) ||
-                                  !stepHasPrimary() ? undefined : (
+                                  !stepOffersCancel() ? undefined : (
                                     <button
                                       type="button"
                                       class="btn"
@@ -387,7 +380,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                             }
                           >
                             <div class="wizard-step__progress" role="status" aria-busy="true">
-                              <span class="wizard-step__spinner" aria-hidden="true" />
+                              <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
                               {t("modelSetup.wizard.working")}
                             </div>
                           </Show>
@@ -416,7 +409,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                   onClick={() =>
                     recovery() === "open-settings"
                       ? props.recovery?.onOpenSettings()
-                      : props.recovery?.onRetry()
+                      : props.recovery?.onRetry?.()
                   }
                 >
                   {t(
@@ -430,7 +423,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
               </openclaw-modal-actions>
             </Show>
             <Show when={displayPhase() === "done"}>
-              <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
+              <openclaw-modal-actions class="oc-dialog__footer modal-actions--wide model-setup-wizard__footer">
                 <button
                   ref={autofocusRef}
                   type="button"

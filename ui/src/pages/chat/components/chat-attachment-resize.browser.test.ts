@@ -26,7 +26,6 @@ describe.runIf(browserMode)("oversized composer images", () => {
       seed ^= seed << 5;
       pixels.data[i] = seed & 255;
     }
-    // Keep one transparent region to catch accidental conversion to opaque JPEG.
     pixels.data.fill(0, 0, canvas.width * 4 * 20);
     context.putImageData(pixels, 0, 0);
     const blob = await new Promise<Blob | null>((resolve) => {

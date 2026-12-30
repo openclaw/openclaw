@@ -8,21 +8,33 @@ import {
   readAgentRosterProperty,
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope-config.js";
+import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { CONFIG_PATH } from "../config/config.js";
 import { INCLUDE_KEY } from "../config/includes.js";
 import { logConfigWarningsOnce } from "../config/io.warnings.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
+import { getRecord } from "../config/legacy.shared.js";
 import { getAuthoredConfigSecretRef, hasUnresolvedConfigPath } from "../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import { compareOpenClawVersions } from "../config/version.js";
 import { OpenClawSchema } from "../config/zod-schema.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveCliModelEntry } from "../media-understanding/resolve.js";
 import { planEffectiveModelCatalogRows } from "../model-catalog/index.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-records.js";
 import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { isRecord } from "../utils.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
+import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
+import {
+  APPROVALS_DISABLED_SENTINEL,
+  normalizeLegacyAllowFrom,
+  installedQQBotTreatsEmptyListAsEveryone,
+  isQQBotMovedToTencent,
+  resolveLegacyQQBotCommandsAllowFrom,
+} from "./doctor/shared/legacy-config-migrations.qqbot.js";
 import { createDoctorModelRefResolver } from "./doctor/shared/model-reference-resolver.js";
 
 const configLog = createSubsystemLogger("config");
@@ -68,7 +80,6 @@ export function noteDoctorConfigPreflightIssues(
   }
   const warnings = snapshot.warnings ?? [];
   if (warnings.length > 0) {
-    // Non-interactive Gateway stdout is a log stream; preserve its structured logging contract.
     if (process.stdout.isTTY) {
       note(formatConfigIssueLines(warnings, "-").join("\n"), "Config warnings");
     } else {
@@ -165,7 +176,6 @@ function formatConfigKeyPath(parts: Array<string | number>): string {
   return out || "<root>";
 }
 
-/** Resolves a config path against a loose config tree, returning null for invalid traversal. */
 function resolveConfigPathTarget(root: unknown, pathLocal: Array<string | number>): unknown {
   let current: unknown = root;
   for (const part of pathLocal) {
@@ -184,11 +194,6 @@ function resolveConfigPathTarget(root: unknown, pathLocal: Array<string | number
   return current;
 }
 
-/**
- * Removes unknown config keys reported by schema validation.
- *
- * Runs after migrations; retained plugin inputs must survive until their owner can finish.
- */
 export function stripUnknownConfigKeys(
   config: OpenClawConfig,
   preservedPaths: readonly (readonly string[])[] = [],
@@ -216,8 +221,6 @@ export function stripUnknownConfigKeys(
       if (!(key in target)) {
         continue;
       }
-      // $include is authored parser syntax at every object depth, not a schema field.
-      // Doctor validates raw source, so stripping it would destroy include-owned config.
       if (key === INCLUDE_KEY) {
         continue;
       }
@@ -239,10 +242,10 @@ export function stripUnknownConfigKeys(
   return { config: next, removed };
 }
 
-/** Emits the final config advisories under the flow's prepared plugin metadata. */
 export async function noteConfigAdvisories(
   cfg: OpenClawConfig,
   runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
+  configBeforeRepair = cfg,
 ): Promise<void> {
   const configuredOpencodePluginIds = [
     cfg.models?.providers?.opencode || cfg.models?.providers?.["opencode-zen"]
@@ -266,10 +269,110 @@ export async function noteConfigAdvisories(
   noteMcpOriginWarning(cfg);
   noteMediaCliModelWarnings(cfg);
   noteMissingDefaultAgentOwner(cfg);
+  noteQQBotRestrictedTools(cfg);
+  noteQQBotSilentAccounts(cfg, configBeforeRepair);
   noteDeprecatedConfiguredModels(cfg, runWithCurrentPluginMetadata);
 }
 
-/** Warns about configured refs whose catalog row is deprecated with a reason. Never rewrites. */
+function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
+  const paths = listQQBotConfigEntries(getRecord(cfg.channels?.qqbot) ?? {}).flatMap((item) => {
+    const accountId = item.aliasSuffix ?? "default";
+    const disabled = isChannelAccountExplicitlyDisabled({ cfg, channel: "qqbot", accountId });
+    const appId = item.entry.appId || (!item.aliasSuffix && process.env.QQBOT_APP_ID?.trim());
+    const active = !disabled && appId && item.aliasSuffix !== "default";
+    const groups = (active ? getRecord(item.entry.groups) : undefined) ?? {};
+    const policy = (id: string) => getRecord(groups[id])?.toolPolicy;
+    const effective = (id: string) => policy(id.toLowerCase()) ?? policy("*") ?? "restricted";
+    return Object.keys(groups)
+      .filter((id) => policy(id) === "restricted" && effective(id) === "restricted")
+      .map((id) => `${item.path}.groups.${id}`);
+  });
+  const plugin = paths[0] && loadInstalledPluginIndexInstallRecordsSync()["openclaw-qqbot"];
+  const version = (plugin && (plugin.resolvedVersion ?? plugin.version)) ?? "";
+  if (["2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.0.5"].includes(version)) {
+    const wildcard = paths.some((entry) => entry.endsWith(".*"))
+      ? ' Under "*", "none" applies to every group without its own toolPolicy; to change one group only, set it under that group\'s ID.'
+      : "";
+    const text = `- toolPolicy "restricted" doesn't block any tools with the installed QQBot plugin ${version}: ${paths.join(", ")}. To turn tools off for messages in a group, use "none". If the group ID has uppercase letters, set it under the lowercase ID too.${wildcard} Automations created in a group with "none" stop working; recreate them in another chat.`;
+    note(sanitizeDoctorNote(text), "Doctor warnings");
+  }
+}
+
+function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenClawConfig): void {
+  const qqbot = getRecord(cfg.channels?.qqbot) ?? {};
+  const accounts = listQQBotConfigEntries(qqbot).filter(
+    ({ entry, aliasSuffix }) =>
+      aliasSuffix !== "default" &&
+      entry.enabled !== false &&
+      (entry.appId || (!aliasSuffix && process.env.QQBOT_APP_ID?.trim())),
+  );
+  const off = qqbot.enabled === false;
+  const ids = off ? accounts.flatMap(({ aliasSuffix }) => aliasSuffix ?? []) : [];
+  if (ids.length > 0) {
+    const many = ids.length > 1;
+    const text = `QQBot is off, so its other ${many ? "accounts" : "account"} (${ids.join(", ")}) ${many ? "are" : "is"} off too. To run ${many ? "them" : "it"} without the main account: 1. If channels.qqbot.appId or channels.qqbot.clientSecret is set, save it somewhere safe, then remove it from the config. 2. If QQBOT_APP_ID is set for the Gateway, remove it, or the main account may start again. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
+    note(sanitizeDoctorNote(text), "QQBot");
+    return;
+  }
+  const operators = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
+  const moved = operators !== undefined && isQQBotMovedToTencent(cfg);
+  const olderConfig =
+    compareOpenClawVersions(configBeforeRepair.meta?.lastTouchedVersion, "2026.8.1") === -1 &&
+    isQQBotMovedToTencent(cfg);
+  const entriesBefore = listQQBotConfigEntries(getRecord(configBeforeRepair.channels?.qqbot) ?? {});
+  for (const { entry, path: entryPath } of accounts) {
+    const listed = normalizeLegacyAllowFrom(entry.allowFrom);
+    const accessGroups = listed.filter((id) => /^accessgroup:/iu.test(id));
+    const people = listed.filter((id) => !accessGroups.includes(id));
+    const [first, second] = people;
+    if (accessGroups.length > 0 && entry.dmPolicy !== "open" && entry.dmPolicy !== "disabled") {
+      const text = `The bot doesn't answer direct messages from people who are only in an access group, because QQBot 2 doesn't read access groups in ${entryPath}.allowFrom (${accessGroups.join(", ")}). Add the QQ user IDs of the people who should get answers. They can then also use the admin commands, including changing approvals.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    const extra = people.filter(
+      (id) => id !== "*" && id !== APPROVALS_DISABLED_SENTINEL && !operators?.includes(id),
+    );
+    if (moved && !operators.includes("*") && extra.length > 0) {
+      const text = `These people can use the QQBot admin commands, including approvals, although commands.allowFrom doesn't name them: ${extra.join(", ")}. To stop that, remove them from ${entryPath}.allowFrom and, if they're listed there, commands.ownerAllowFrom. If that leaves no one in allowFrom, put "openclaw:approval-disabled" there instead. They can still chat where dmPolicy or groupPolicy is "open".`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    const groups = normalizeLegacyAllowFrom(entry.groupAllowFrom);
+    const before = entriesBefore.find((item) => item.path === entryPath)?.entry ?? entry;
+    const named = groups.length > 0 ? groups : normalizeLegacyAllowFrom(before.allowFrom);
+    if (
+      olderConfig &&
+      (entry.groupPolicy ?? "open") === "open" &&
+      !Object.hasOwn(entry, "groupSenderAllowFrom") &&
+      !named.includes("*") &&
+      named.some((id) => id !== APPROVALS_DISABLED_SENTINEL)
+    ) {
+      const text = `Everyone in a group can use this bot. If you restored this config from before QQBot 2, list the people who may use it in ${entryPath}.groupSenderAllowFrom, and keep only people in ${entryPath}.allowFrom who may also approve requests.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    if (
+      olderConfig &&
+      entry.groupPolicy === "allowlist" &&
+      groups.some((id) => id !== "*" && !people.includes(id))
+    ) {
+      const text = `QQBot 2 reads the IDs in ${entryPath}.groupAllowFrom as groups, not people. If you restored this config from before QQBot 2, move them to ${entryPath}.groupSenderAllowFrom, then remove groupAllowFrom and groupPolicy there. Otherwise the bot doesn't answer these people in groups.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    if (
+      entry.groupPolicy === "allowlist" &&
+      !(groups.length === 0 && installedQQBotTreatsEmptyListAsEveryone(cfg)) &&
+      groups.every((id) => id !== "*" && people.includes(id))
+    ) {
+      const text = `The bot answers in no group, because ${entryPath}.groupAllowFrom doesn't name one. QQBot 2 expects group OpenIDs there, not people. To allow a group, add its group OpenID. Everyone in that group can then use the bot, unless ${entryPath}.groupSenderAllowFrom is set; then only the people listed there can. To keep groups off, set ${entryPath}.groupPolicy to "disabled".`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
+    if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
+      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${operators && !moved ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+  }
+}
+
 function noteDeprecatedConfiguredModels(
   cfg: OpenClawConfig,
   runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
@@ -298,8 +401,13 @@ function noteDeprecatedConfiguredModels(
   const warnings: string[] = [];
   for (const row of rows) {
     const paths = pathsByRef.get(`${row.provider}/${row.id}`);
-    if (paths && row.status === "deprecated" && row.statusReason) {
-      warnings.push(`- ${row.provider}/${row.id} (${paths.join(", ")}): ${row.statusReason}`);
+    if (paths && row.status === "deprecated") {
+      const reason =
+        row.statusReason ??
+        (row.replacedBy
+          ? `This model is deprecated. Consider ${row.provider}/${row.replacedBy}.`
+          : "This model is deprecated. Choose a replacement model.");
+      warnings.push(`- ${row.provider}/${row.id} (${paths.join(", ")}): ${reason}`);
     }
   }
   if (warnings.length > 0) {
@@ -307,7 +415,6 @@ function noteDeprecatedConfiguredModels(
   }
 }
 
-/** Warns when legacy OpenCode overrides shadow an active plugin-provided catalog. */
 function noteOpencodeProviderOverrides(
   cfg: OpenClawConfig,
   options: { opencodePluginActive?: boolean; opencodeGoPluginActive?: boolean } = {},
@@ -350,8 +457,6 @@ function isImplicitFallbackClobber(model: unknown): boolean {
     return primary !== undefined;
   }
   if (isRecord(model)) {
-    // Object with primary but no fallbacks key — intent is ambiguous; warn.
-    // Object with fallbacks: [] — explicit no-fallbacks; no warn.
     return (
       Object.hasOwn(model, "primary") && !Object.hasOwn(model, "fallbacks") && primary !== undefined
     );
@@ -406,7 +511,6 @@ function noteImplicitFallbackClobberWarnings(cfg: unknown): void {
   }
 }
 
-/** Emits a config include warning when an include path escapes the config directory. */
 function noteIncludeConfinementWarning(snapshot: {
   path?: string | null;
   issues?: Array<{ message: string }>;
@@ -431,7 +535,6 @@ function noteIncludeConfinementWarning(snapshot: {
   );
 }
 
-/** Warns when a trusted-proxy gateway has no public sandbox origin for widget/MCP-app frames. */
 function noteSandboxOriginProxyWarning(cfg: OpenClawConfig): void {
   if (cfg.gateway?.auth?.mode !== "trusted-proxy" || cfg.mcp?.apps?.sandboxOrigin) {
     return;
@@ -446,7 +549,6 @@ function noteSandboxOriginProxyWarning(cfg: OpenClawConfig): void {
   );
 }
 
-/** Warns when per-requester MCP OAuth cannot build a public callback URL. */
 function noteMcpOriginWarning(cfg: OpenClawConfig): void {
   const hasPerRequesterOAuth = Object.values(cfg.mcp?.servers ?? {}).some(
     (server) => server.oauth?.identity === "per-requester",

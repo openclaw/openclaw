@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import {
+  isCommunityClawHubInstallRecord as isCommunity,
   isOfficialCatalogLookupPluginIdReplacement as isReplacement,
   isThirdPartyNpmInstallRecord as isThirdParty,
   isTrustedOfficialCatalogLookupDuplicate as isDuplicate,
@@ -10,7 +11,7 @@ import {
 } from "./official-external-install-records.js";
 
 const QQBOT_EXPECTED_INTEGRITY =
-  "sha512-yngu/2cPeZjJfIfHWCXWB2/6KlDHrb9vpOUjKLdQxePLSp6wCn3CFOALcBIVq/9o6jlYz9WTU9idW6nfX1xpFA==";
+  "sha512-5+86FN7ddFIGgKSxJj5M9nqmvupUDQm3FgAU0atDLFpWEh8f/BWL3/BiSpXLxpfxYp40dtiyTiM+lQm9dANFJw==";
 
 function npmInstall(
   packageName: string,
@@ -39,6 +40,47 @@ function clawhubInstall(
     ...overrides,
   };
 }
+
+describe("community ClawHub install identity", () => {
+  const community = (overrides: Partial<PluginInstallRecord> = {}) =>
+    clawhubInstall("@vendor/demo", { clawhubChannel: "community", ...overrides });
+
+  it("accepts a consistent community listing without granting official trust", () => {
+    expect(isCommunity("demo", "@vendor/demo", community())).toBe(true);
+    expect(isTrusted({ pluginId: "demo", packageName: "@vendor/demo", record: community() })).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    { clawhubChannel: "official" },
+    { clawhubChannel: undefined },
+    { clawhubUrl: undefined },
+    { clawhubUrl: "https://example.invalid" },
+    { clawhubPackage: "@vendor/other" },
+    { resolvedName: "@vendor/other" },
+    { spec: "clawhub:@vendor/other" },
+    { spec: undefined, clawhubPackage: undefined },
+    { source: "npm" },
+  ] satisfies Partial<PluginInstallRecord>[])(
+    "rejects inconsistent community evidence %j",
+    (override) => {
+      expect(isCommunity("demo", "@vendor/demo", community(override))).toBe(false);
+    },
+  );
+
+  it("rejects official catalog identities recorded as community", () => {
+    expect(
+      isCommunity(
+        "acpx",
+        "@openclaw/acpx",
+        clawhubInstall("@openclaw/acpx", { clawhubChannel: "community" }),
+      ),
+    ).toBe(false);
+    expect(isCommunity("acpx", "@vendor/demo", community())).toBe(false);
+    expect(isCommunity("demo", undefined, community())).toBe(false);
+  });
+});
 
 describe("official plugin install trust", () => {
   const packageName = "@openclaw/fish-audio-speech";
@@ -120,9 +162,10 @@ describe("trusted official npm install records", () => {
     const record = npmInstall("@openclaw/qqbot", "1.9.0");
     const expected = {
       expectedIntegrity: QQBOT_EXPECTED_INTEGRITY,
-      npmSpec: "@tencent-connect/openclaw-qqbot@2.0.3",
+      npmSpec: "@tencent-connect/openclaw-qqbot@2.0.5",
       pluginId: "openclaw-qqbot",
       replaceNpmPackage: true,
+      replacedNpmVersions: ["2.0.1", "2.0.2", "2.0.3", "2.0.4"],
     };
 
     expect(resolveNpm({ pluginId: "openclaw-qqbot", record })).toEqual(expected);

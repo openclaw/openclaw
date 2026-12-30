@@ -1,4 +1,3 @@
-/** Shared count bound keeps the socket's server/client row LRU deterministic. */
 export const SESSION_ROW_DELTA_MAX_ENTRIES = 1_024;
 
 export function sessionRowIdentity(key: string, agentId?: string): string {

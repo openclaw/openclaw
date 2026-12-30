@@ -91,7 +91,6 @@ async function settleUpdates(): Promise<void> {
   }
 }
 
-// Keep declaration emit from inferring the private command-dispatch symbol into this export.
 export const harness: {
   readonly state: OpenClawTestState;
   replySpy: Mock<ReplyResolver>;
@@ -167,14 +166,12 @@ export async function createBot(
     commands: { native, text },
     channels: { telegram: { dmPolicy: "open", allowFrom: ["*"], streaming: { mode: "off" } } },
   };
-  // These fixtures admit discrete messages; batching cases retain their authored windows.
   const messages = (cfg.messages ??= {});
   const inbound = (messages.inbound ??= {});
   inbound.debounceMs ??= 0;
   publishTelegramTestConfig(cfg);
   const abort = new AbortController();
   const token = resolveTelegramAccount({ cfg, accountId }).token;
-  // Routing and delivery assertions retain real scheduling without wall-clock pacing.
   getOrCreateAccountThrottler(token, () =>
     apiThrottler({
       global: {},
@@ -218,7 +215,6 @@ export async function admitSpooledUpdate(
   return (await admitSpooledUpdates(bot, [update]))[0];
 }
 
-/** Admit updates in order through one account ingress monitor (shared admission state). */
 export async function admitSpooledUpdates(
   bot: Awaited<ReturnType<typeof createBot>>,
   updates: unknown[],
@@ -257,9 +253,7 @@ export async function admitSpooledUpdates(
 
 let messageId = 10000;
 
-// Use the ingress path without grammY's wall-clock webhook deadline on cold workers.
 export async function deliverTelegramUpdate(bot: Bot, update: object): Promise<void> {
-  // Round-trip Telegram's JSON shape, omitting undefined fields just like the webhook adapter.
   await bot.handleUpdate(await new Response(JSON.stringify(update)).json());
 }
 
@@ -341,7 +335,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // A webhook deadline does not cancel handleUpdate; abort its transport before joining.
   for (const { abort } of bots) {
     abort.abort();
   }
@@ -351,7 +344,6 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
   clearTelegramRuntimeForTest();
   resetPluginRuntimeStateForTest();
-  // The state owner drains agent workers before retiring their shared-state admission.
   resetPluginStateStoreForTests({ closeDatabase: false });
   await state.cleanup();
 });

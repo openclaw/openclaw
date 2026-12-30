@@ -9,7 +9,6 @@ import {
   type LegacyOpenClawIdMemberRoleImport,
 } from "./member-source-role-import.js";
 
-/** Migrate every retained session carrier before publishing the imported profile assignment. */
 export async function migrateLegacyMemberSessionSources(
   input: LegacyOpenClawIdMemberRoleImport,
   config: OpenClawConfig,

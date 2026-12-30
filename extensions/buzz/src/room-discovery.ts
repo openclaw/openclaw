@@ -131,10 +131,10 @@ export async function discoverBuzzRooms(params: {
   const secretKey = decodeBuzzPrivateKey(params.privateKey);
   const publicKey = resolveBuzzPublicKey(params.privateKey);
   const timeoutMs = params.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
-  // One abort budget covers connect, NIP-42 auth, membership, and metadata.
-  // Status callers must not wait for a fresh timeout at every relay phase.
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
+  const discoveryTimeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = params.signal
+    ? AbortSignal.any([params.signal, discoveryTimeoutSignal])
+    : discoveryTimeoutSignal;
   const { relay, relayPublicKey } = await connectAuthenticatedBuzzRelaySession({
     relayUrl: params.relayUrl,
     secretKey,
@@ -143,8 +143,6 @@ export async function discoverBuzzRooms(params: {
   });
 
   try {
-    // Buzz's relay publishes authenticated kind-39002 membership lists for room
-    // discovery. Require the explicit Bot role before setup or probes accept a room.
     return await discoverBuzzRoomsOnRelay({
       relay,
       relayPublicKey,

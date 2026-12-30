@@ -13,7 +13,6 @@ import { normalizeMessageActionInput } from "../../infra/outbound/message-action
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { readToolStringParam } from "./common.js";
 
-/** Select one provider for scoped secret resolution and the adapter. */
 export async function prepareMessageActionAccount(input: {
   grant?: MessageActionAuthorization["scheduled"];
   cfg: OpenClawConfig;
@@ -39,8 +38,6 @@ export async function prepareMessageActionAccount(input: {
     routedTurnAccount ||
     (action === "broadcast" && requestedChannel && requestedChannel !== "all")
   ) {
-    // Account admission, secret resolution, and execution must select the same
-    // provider. Keep implicit current-source sends eligible for the private sink.
     const selection = await resolveMessageChannelSelection({
       cfg,
       channel: requestedChannel,

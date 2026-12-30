@@ -64,11 +64,6 @@ type WorkspaceSkillLoadOptions = {
   skillFilter?: string[];
   skillOverrides?: Record<string, boolean>;
   agentId?: string;
-  /**
-   * "ignore" keeps agentId scoping source discovery (custodian skills) without
-   * activating the agent allowlist filter — status/inventory views need the
-   * full entry list so excluded skills stay present-but-marked.
-   */
   agentSkillFilter?: "apply" | "ignore";
   eligibility?: SkillEligibilityContext;
   workspaceOnly?: boolean;
@@ -76,7 +71,7 @@ type WorkspaceSkillLoadOptions = {
 };
 
 type LocalWorkspaceSkillLoadOptions = WorkspaceSkillLoadOptions & {
-  /** Local menu discovery must not depend on a remote workspace being available. */
+  libraryOnly?: boolean;
   gatewayOnly?: boolean;
 };
 
@@ -97,7 +92,6 @@ function loadLocalSkillTiers(
     metadataId = ++nextPluginMetadataId;
     pluginMetadataIds.set(metadata, metadataId);
   }
-  // Source revisions invalidate discovery even when resolved content stays unchanged.
   const agentSourceKey = JSON.stringify([
     workspaceDir,
     workspaceOnly,
@@ -114,7 +108,6 @@ function loadLocalSkillTiers(
     agentSourceKey,
     opts?.config ? fingerprintSkillSnapshotConfig(opts.config) : undefined,
     metadataId,
-    // Runtime still needs to publish plugin links after a read-only inspection.
     isArtifactPreservingStateRead(),
     getSkillsSourceVersion(workspaceDir),
   ]);
@@ -178,8 +171,6 @@ function mergeSkillTiers(
     collisions,
   );
   if (tiers.execution.length > 0) {
-    // Include node skills in the agent tier before admitting execution-local names.
-    // Agent entries also stay first when the prompt budget truncates the catalog.
     appendLowerPrecedenceSkillRecords(
       entries,
       mergeSkillRecords(select(tiers.execution), tiers.sourceKey, collisions),
@@ -197,7 +188,6 @@ function mergeSkillTiers(
   return entries;
 }
 
-/** Keep Library pins and physical read authority fixed throughout workspace discovery. */
 function captureWorkspaceSkillPreparation(
   workspaceDir: string,
   opts: (WorkspaceSkillLoadOptions & { entries?: SkillEntry[] }) | undefined,
@@ -238,6 +228,9 @@ async function prepareCapturedWorkspaceSkillEntries(
       )
     : [];
   assertCurrent();
+  if (opts?.libraryOnly) {
+    return { entries: libraryEntries };
+  }
   if (!access?.loadSkills) {
     const preparedPlan = await prepareSkillSourcePlan(workspaceDir, opts);
     const sourcePlan = preparedPlan.plan;
@@ -335,13 +328,11 @@ async function prepareCapturedWorkspaceSkillEntries(
     status: opts?.status,
   });
   assertCurrent();
-  // A host-supplied source label or path must never authorize Gateway-local reads.
   const onWorkspace = (entry: WorkspaceSkillSources["entries"][number]) => ({
     ...entry,
     skill: recordSkillFileHost({ ...entry.skill }, "workspace"),
   });
   const hostEntries = sources.entries.map(onWorkspace);
-  // The order is discovery provenance, not permission to read Gateway files.
   const agentEntries = [...gatewayEntries, ...hostEntries].toSorted((left, right) => {
     const order = (entry: WorkspaceSkillSources["entries"][number]) =>
       entry.sourceOrder ??
@@ -378,7 +369,6 @@ async function prepareCapturedWorkspaceSkillEntries(
   };
 }
 
-/** Acquire host source tiers before the native node/execution/Library merge. */
 export async function prepareWorkspaceSkillEntries(
   workspaceDir: string,
   opts?: LocalWorkspaceSkillLoadOptions & {
@@ -437,11 +427,9 @@ async function prepareWorkspaceSkillSelection(
   const probe = await prepareSkillBinaryProbe(
     entries,
     { ...opts, skillFilter },
-    preparation.assertCurrent,
-    // Local binaries can change between discovery scans; remote hosts supply their own facts.
+    assertCurrent,
     getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills ? sources.runtime : undefined,
   );
-  // Source or eligibility changes during preparation take effect on the next scan/turn.
   const eligible = filterSkillEntries(entries, {
     ...opts,
     skillFilter,
@@ -476,7 +464,6 @@ function resolveWorkspaceSkillLoad(
   };
 }
 
-/** Runtime preparation shares discovery and filtering with synchronous SDK inventory reads. */
 export async function prepareWorkspaceSkills(
   workspaceDir: string,
   opts?: LocalWorkspaceSkillLoadOptions,
@@ -507,7 +494,9 @@ export function loadVisibleSkills(
     "bundledSkillName" | "pluginSkillsDir" | "workspaceOnly"
   >,
 ): SkillEntry[] {
-  const entries = mergeSkillTiers(loadLocalSkillTiers(workspaceDir, opts), opts);
+  const entries = opts?.libraryOnly
+    ? loadSkillLibrarySelection(opts.librarySelections ?? [])
+    : mergeSkillTiers(loadLocalSkillTiers(workspaceDir, opts), opts);
   const effectiveSkillFilter = resolveEffectiveWorkspaceSkillFilter(opts);
   return filterSkillEntries(entries, { ...opts, skillFilter: effectiveSkillFilter });
 }

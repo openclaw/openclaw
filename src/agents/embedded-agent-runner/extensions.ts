@@ -7,7 +7,6 @@ import {
   peekAdjustedParamsForToolCall,
 } from "../agent-tools.before-tool-call.js";
 import { createAgentToolResultMiddlewareApplier } from "../harness/tool-result-middleware.js";
-import type { MemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import type { ToolResultEvent } from "../sessions/extensions/types.js";
 import type { ExtensionFactory, SessionManager } from "../sessions/index.js";
@@ -15,30 +14,27 @@ import { isToolResultError } from "../tool-result-error.js";
 import { resolveProviderRefusal } from "./run/provider-refusal.js";
 import { recordEmbeddedToolReceipt } from "./tool-send-receipts.js";
 
-/** Tool-result bookkeeping; session compaction itself is owned by the session, not an extension. */
 export function buildEmbeddedExtensionFactories(params: {
   sessionManager: SessionManager;
   agentId?: string;
   sessionId?: string;
   sessionKey?: string;
   runId?: string;
-  memoryScribe?: MemoryScribeWork;
+  formatScribeReport?: (text: string) => string | undefined;
 }): ExtensionFactory[] {
   const factories: ExtensionFactory[] = [];
   const { agentId, sessionKey, runId, sessionManager } = params;
-  // Snapshot the prepared session once; tool results must never rediscover
-  // mutable session identity after a later turn has started.
-  const sessionId = params.sessionId ?? sessionManager.getSessionId?.();
+  const capturedSessionId = params.sessionId ?? sessionManager.getSessionId?.();
   const applyToolResultMiddleware = createAgentToolResultMiddlewareApplier({
     runtime: "openclaw",
     ...(agentId ? { agentId } : {}),
-    ...(sessionId ? { sessionId } : {}),
+    ...(capturedSessionId ? { sessionId: capturedSessionId } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     ...(runId ? { runId } : {}),
   });
   factories.push((agent) => {
-    const { memoryScribe } = params;
-    if (memoryScribe) {
+    const { formatScribeReport } = params;
+    if (formatScribeReport) {
       agent.on("message_end", ({ message }) => {
         if (
           message.role !== "assistant" ||
@@ -50,13 +46,12 @@ export function buildEmbeddedExtensionFactories(params: {
           return undefined;
         }
         const reportBlock = message.content.findLast((part) => part.type === "text");
-        const report = memoryScribe.formatReport(
+        const report = formatScribeReport(
           message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
         );
         if (reportBlock?.type !== "text" || report === undefined) {
           return undefined;
         }
-        // One canonical report: don't leave draft counts alongside confirmed progress.
         const content: typeof message.content = [];
         for (const part of message.content) {
           if (part === reportBlock) {
@@ -86,7 +81,6 @@ export function buildEmbeddedExtensionFactories(params: {
         details: event.details,
       };
       if (eventToolCallId) {
-        // Delivery evidence stays private so middleware may fully replace result details.
         recordEmbeddedToolReceipt(
           sessionManager,
           eventToolCallId,
@@ -123,7 +117,6 @@ export function buildEmbeddedExtensionFactories(params: {
           isError,
         });
       }
-      // No middleware ran, so classification alone must not rewrite the tool's outcome.
       if (update === undefined && isError === event.isError) {
         return undefined;
       }

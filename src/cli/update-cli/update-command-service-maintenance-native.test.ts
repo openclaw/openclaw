@@ -59,7 +59,6 @@ it
       const root = await fs.realpath(process.cwd());
       const runId = randomUUID();
       const label = "ai.openclaw.native-stop-test";
-      // Bootout must kill a real process; refused authority must leave it serving.
       const child = spawn(
         process.execPath,
         ["-e", "process.stdout.write('ready\\n'); process.stdin.resume()"],

@@ -111,6 +111,28 @@ final class SidebarAttentionUITests: XCTestCase {
         self.capture(app, named: "sidebar-cleared")
     }
 
+    func testQuestionOptionButtonExposesDescriptionAndSelection() async throws {
+        let (app, fixture) = try await self.launchConnectedChat()
+        defer { app.terminate() }
+        try await self.changeFixture(fixture, path: "questions/add-parent")
+        self.openSidebar(app)
+        let parent = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Website refresh")).firstMatch
+        XCTAssertTrue(parent.waitForExistence(timeout: 10))
+        parent.tap()
+        XCTAssertTrue(app.staticTexts["The website refresh is ready for review."].waitForExistence(timeout: 15))
+
+        let home = app.buttons["Home page, The first page visitors see"]
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        XCTAssertEqual(home.label, "Home page, The first page visitors see")
+        XCTAssertEqual(home.value as? String, "Not selected")
+        XCTAssertEqual(app.buttons["About page"].label, "About page")
+        home.tap()
+        let selected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "Selected"), object: home)
+        let result = await XCTWaiter.fulfillment(of: [selected], timeout: 5)
+        XCTAssertEqual(result, .completed)
+    }
+
     func testSwitchingChatsKeepsSidebarRoster() async throws {
         let (app, fixture) = try await self.launchConnectedChat()
         defer { app.terminate() }
@@ -147,28 +169,13 @@ final class SidebarAttentionUITests: XCTestCase {
         continueAfterFailure = false
         try await self.changeFixture(fixture, path: "reset")
         let app = XCUIApplication()
-        addUIInterruptionMonitor(withDescription: "Local network access") { alert in
-            guard alert.buttons["Allow"].exists else { return false }
-            alert.buttons["Allow"].tap()
-            return true
-        }
         app.launchArguments = [
             "--openclaw-reset-onboarding", "--openclaw-initial-tab", "chat",
             "--openclaw-initial-destination", "chat", "-AppleLanguages", "(en)",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setupField = app.textFields["Enter setup code"]
-        XCTAssertTrue(setupField.waitForExistence(timeout: 5))
-        setupField.tap()
-        setupField.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
-        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 30))
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
+        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 60))
         return (app, fixture)
     }
 

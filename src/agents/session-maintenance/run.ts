@@ -1,5 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import type { FollowupRun } from "../../auto-reply/reply/queue.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import type { CapturedSessionEntryCurrentRead } from "../../config/sessions/session-entry-current.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import {
@@ -29,7 +30,10 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
-import { runWithGatewayIndependentRootWorkAdmission } from "../../process/gateway-work-admission.js";
+import {
+  getGatewayRestartDrainSignal,
+  runWithGatewayIndependentRootWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   beginSessionEffect,
@@ -37,12 +41,19 @@ import {
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
 import { runWithSessionControllerCleanup } from "../../sessions/session-controller.owner-context.js";
+import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
+import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { createCommandBudget } from "../command/maintenance-budget.js";
 import {
   loadAgentRunnerMemoryRuntime,
   loadSessionStoreRuntime,
 } from "../command/runtime-loaders.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
+import {
+  restoreHeldIdleSummary,
+  settleIdleSummaryNotes,
+} from "../prompt-cache-idle-summary-store.js";
+import { promptCacheKeepWarmCandidateKey } from "../prompt-cache-keep-warm-candidates.js";
 import { createSessionMaintenanceOwner } from "./coordinator.js";
 
 const log = createSubsystemLogger("agents/session-maintenance");
@@ -63,14 +74,18 @@ export type SessionMaintenanceRequest = {
   lifecycleGeneration: string;
   startedAt: number;
   oneShotCliRun?: boolean;
+  /** The turn yielded: only an early summary starts behind it. */
+  earlySummaryOnly?: boolean;
+  compactionPending?: true;
+  /** Compaction count of a ready early summary: the notes of the history it replaces are due. */
+  earlySummaryReady?: number;
 };
 
-/** Prepare the original complete source cohort before handing data to the synchronous scheduler. */
 export async function prepareSessionMaintenanceRequest(
   request: Omit<SessionMaintenanceRequest, "sourceTarget" | "sourceIdentities">,
 ): Promise<SessionMaintenanceRequest | undefined> {
   const sessionKey = request.prepared.sessionKey;
-  if (!sessionKey || request.oneShotCliRun) {
+  if (!sessionKey || request.oneShotCliRun || isIncognitoSessionKey(sessionKey)) {
     return undefined;
   }
   try {
@@ -109,7 +124,6 @@ export async function prepareSessionMaintenanceRequest(
   }
 }
 
-/** Copy data only: turn callbacks, tool grants, delivery context and writer custody stay behind. */
 export function createSessionMaintenanceFollowup(params: {
   run: Pick<
     FollowupRun["run"],
@@ -145,6 +159,7 @@ export function createSessionMaintenanceFollowup(params: {
   provider: string;
   model: string;
   auth: Pick<FollowupRun["run"], "authProfileId" | "authProfileIdSource">;
+  operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
   const { run, sessionEntry } = params;
   return {
@@ -186,12 +201,11 @@ export function createSessionMaintenanceFollowup(params: {
       timeoutMs: run.timeoutMs,
       senderIsOwner: false,
     },
-    // A pre-compaction flush resolves the source turn's audience from this, not the run's grant.
     memoryAudienceSenderIsOwner: run.senderIsOwner === true,
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   };
 }
 
-/** Optional work has a fresh root and writer admission after the foreground owner closes. */
 export function scheduleSessionMaintenance(
   request: SessionMaintenanceRequest,
   afterOwnerSettles?: Promise<boolean>,
@@ -239,8 +253,7 @@ export function scheduleSessionMaintenance(
     }
     readSource?.assertSourceCurrent();
   };
-  // Maintenance leaves the completed turn's controller and plugin custody.
-  // Its original Gateway selects the generation when this work becomes eligible.
+  let notesFailed = false;
   const run = runOutsidePreparedModelRuntimePluginGenerationScope(() =>
     runOutsidePluginRuntimeGenerationScope(() =>
       runWithSessionControllerCleanup(async () => {
@@ -251,6 +264,37 @@ export function scheduleSessionMaintenance(
           log.debug(
             "Optional session maintenance skipped: foreground owner did not complete successfully.",
           );
+          return;
+        }
+        if (!request.compactionPending && request.earlySummaryReady === undefined) {
+          const { startEarlySummary } = await import("../prompt-cache-keep-warm.js");
+          void runOutsideAsyncWorkScope(() =>
+            startEarlySummary(
+              {
+                agentId: sourceTarget.agentId ?? followupRun.run.agentId,
+                sessionKey,
+                storePath: prepared.storePath,
+              },
+              getGatewayRestartDrainSignal(),
+            )
+              .then(async (earlySummaryReady) => {
+                await Promise.allSettled([run]);
+                if (earlySummaryReady !== undefined && !notesFailed) {
+                  scheduleSessionMaintenance({
+                    ...request,
+                    prepared: { ...prepared, cfg: getRuntimeConfig() },
+                    startedAt: Date.now(),
+                    earlySummaryOnly: false,
+                    earlySummaryReady,
+                  });
+                }
+              })
+              .catch((error: unknown) => {
+                log.warn(`Early compaction summary failed: ${formatErrorMessage(error)}`);
+              }),
+          );
+        }
+        if (request.earlySummaryOnly) {
           return;
         }
         const currentRegistry = gatewayOwner ? gatewayOwner.current() : pluginRegistry;
@@ -275,7 +319,6 @@ export function scheduleSessionMaintenance(
                         sessionId: request.sessionId,
                         agentId: followupRun.run.agentId,
                         abortSignal: owner.signal,
-                        // Post-turn upkeep must not look like the finished turn restarting.
                         projectSessionActive: false,
                       },
                       async (operation, operationSignal) => {
@@ -295,6 +338,7 @@ export function scheduleSessionMaintenance(
                           } = await loadSessionStoreRuntime();
                           let entry: SessionEntry | undefined;
                           const admission = await beginSessionEffect({
+                            producer: "agent-session-maintenance",
                             agentId: followupRun.run.agentId,
                             scope: prepared.storePath,
                             identities: [sessionKey, request.sessionId],
@@ -376,10 +420,33 @@ export function scheduleSessionMaintenance(
                               const memory = await loadAgentRunnerMemoryRuntime();
                               followupRun.run.timeoutMs = budget.remainingMs();
                               assertTurnCurrent();
-                              await memory.runMemoryFlushIfNeeded({
+                              const agentId = sourceTarget.agentId ?? followupRun.run.agentId;
+                              const key = promptCacheKeepWarmCandidateKey(agentId, sessionKey);
+                              const heldTarget = {
+                                ...sourceTarget,
+                                agentId,
+                                sessionId: request.sessionId,
+                              };
+                              const held = restoreHeldIdleSummary({
+                                key,
+                                target: heldTarget,
+                                entry,
+                                row: { agentId, sessionKey, storePath: prepared.storePath },
+                                config: prepared.cfg,
+                              });
+                              const compactionPending =
+                                request.compactionPending ??
+                                (held?.notesDue &&
+                                  request.earlySummaryReady === (entry.compactionCount ?? 0));
+                              if (held && !held.notesDue && !compactionPending) {
+                                return;
+                              }
+                              const { outcome } = await memory.runMemoryFlushIfNeeded({
+                                backgroundMaintenance: true,
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
+                                ...(compactionPending ? { compactionPending } : {}),
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,
@@ -391,8 +458,11 @@ export function scheduleSessionMaintenance(
                                 replyOperation: operation,
                                 abortSignal: operationSignal,
                               });
-                              // Flush reports aborted attempts as failed outcomes; cancellation still applies.
+                              notesFailed = outcome === "failed";
                               assertTurnCurrent();
+                              if (compactionPending && !notesFailed) {
+                                await settleIdleSummaryNotes(key, heldTarget);
+                              }
                             });
                           } finally {
                             admission.release();

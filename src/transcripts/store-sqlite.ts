@@ -14,7 +14,6 @@ import type {
   TranscriptSessionDescriptor,
   TranscriptSourceLocator,
   TranscriptUtterance,
-  TranscriptsSummary,
 } from "./types.js";
 
 type MeetingTranscriptsDatabase = Pick<
@@ -24,9 +23,6 @@ type MeetingTranscriptsDatabase = Pick<
 
 export type MeetingTranscriptSessionRow = Selectable<
   OpenClawStateKyselyDatabase["meeting_transcript_sessions"]
->;
-type MeetingTranscriptSummaryRow = Selectable<
-  OpenClawStateKyselyDatabase["meeting_transcript_summaries"]
 >;
 type MeetingTranscriptUtteranceRow = Selectable<
   OpenClawStateKyselyDatabase["meeting_transcript_utterances"]
@@ -61,7 +57,6 @@ export function transcriptSummaryInputRevisionFromRow(
   });
 }
 
-/** Descriptor custody tolerates accepted speech, but not changed metadata. */
 export function transcriptSessionInputRevisionFromRow(
   row: Pick<MeetingTranscriptSessionRow, "title" | "source_json" | "metadata_json" | "stopped_at">,
 ): string {
@@ -82,7 +77,6 @@ export function readTranscriptSummaryInputRevision(
       "stopped_at",
     ]),
   );
-  // Export bookkeeping is not summary input and must not invalidate a reader.
   return row ? transcriptSummaryInputRevisionFromRow(row) : undefined;
 }
 
@@ -162,7 +156,6 @@ export function appendMeetingTranscriptUtterance(params: {
   const db = meetingTranscriptDb(database);
   if (
     utterance.id &&
-    // SQLite bindings replace lone surrogates, so these cannot exactly match stored text.
     ![
       utterance.startedAt,
       utterance.endedAt,
@@ -288,8 +281,4 @@ export function utteranceFromRow(row: MeetingTranscriptUtteranceRow): Transcript
     ...(row.final === null ? {} : { final: row.final === 1 }),
     ...(metadata ? { metadata } : {}),
   };
-}
-
-export function summaryFromRow(row: MeetingTranscriptSummaryRow): TranscriptsSummary | undefined {
-  return row.summary_json ? (JSON.parse(row.summary_json) as TranscriptsSummary) : undefined;
 }

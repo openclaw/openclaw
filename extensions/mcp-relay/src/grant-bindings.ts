@@ -44,7 +44,6 @@ export function isRetiredBindingError(error: unknown): error is GatewayControlUi
   );
 }
 
-/** The relay connection owns one principal resolution shared by each grant's UI and RPC. */
 export class GrantBindings {
   readonly #bindings = new Map<string, Promise<GatewayIngressPrincipalBindingV1>>();
   constructor(

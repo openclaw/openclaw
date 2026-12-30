@@ -38,7 +38,6 @@ function cacheKey(baseUrl: string, token: string, id: string): string {
   return `${baseUrl}::${token}::${id}`;
 }
 
-/** Mattermost IDs are 26-character lowercase alphanumeric strings. */
 function isMattermostId(value: string): boolean {
   return /^[a-z0-9]{26}$/.test(value);
 }
@@ -53,6 +52,11 @@ export function parseMattermostTarget(raw: string): MattermostTarget {
     trimmed = trimmed.slice("channel:".length).trim();
     if (!trimmed) {
       throw new Error("Channel id is required for Mattermost sends");
+    }
+  } else if (lower.startsWith("group:")) {
+    const id = trimmed.slice("group:".length).trim();
+    if (isMattermostId(id)) {
+      return { kind: "channel", id };
     }
   } else if (lower.startsWith("user:") || lower.startsWith("mattermost:")) {
     const id = trimmed.slice(trimmed.indexOf(":") + 1).trim();
@@ -86,7 +90,10 @@ export async function resolveMattermostOpaqueTarget(
     | { client: MattermostClient }
   ),
 ): Promise<MattermostOpaqueTargetResolution | null> {
-  const input = params.input.trim();
+  const raw = params.input.trim();
+  const channelPrefix = "cfg" in params ? /^(?:channel|group):/i.exec(raw)?.[0] : undefined;
+  const explicitChannel = Boolean(channelPrefix);
+  const input = channelPrefix ? raw.slice(channelPrefix.length).trim() : raw;
   if (!isMattermostId(input)) {
     return null;
   }
@@ -97,6 +104,9 @@ export async function resolveMattermostOpaqueTarget(
   } else {
     const account = resolveMattermostAccount({ cfg: params.cfg, accountId: params.accountId });
     if (!account.enabled) {
+      if (explicitChannel) {
+        return null;
+      }
       throw new Error(`Mattermost account "${account.accountId}" is disabled`);
     }
     const token = normalizeOptionalString(account.botToken);
@@ -111,19 +121,20 @@ export async function resolveMattermostOpaqueTarget(
     });
   }
 
-  const key = cacheKey(client.baseUrl, client.token, input);
+  const key = cacheKey(client.baseUrl, client.token, explicitChannel ? `channel:${input}` : input);
   const { value } = await mattermostOpaqueTargetCache.read(
     key,
     async () => {
-      try {
-        await fetchMattermostUser(client, input);
-        return "user";
-      } catch (err) {
-        if (parseMattermostApiStatus(err) !== 404) {
-          return undefined;
+      if (!explicitChannel) {
+        try {
+          await fetchMattermostUser(client, input);
+          return "user";
+        } catch (err) {
+          if (parseMattermostApiStatus(err) !== 404) {
+            return undefined;
+          }
         }
       }
-      // Cache only authoritative lookups: transient fallbacks must not fork private sessions.
       try {
         const channel = await fetchMattermostChannel(client, input);
         return resolveMattermostTrustedChatKind({ channelType: channel.type }) === "group"
@@ -135,6 +146,9 @@ export async function resolveMattermostOpaqueTarget(
     },
     { allowStale: false },
   );
+  if (explicitChannel && value !== "group") {
+    return null;
+  }
   const kind = value ?? "channel";
   return { kind, to: `${kind === "user" ? "user" : "channel"}:${input}` };
 }

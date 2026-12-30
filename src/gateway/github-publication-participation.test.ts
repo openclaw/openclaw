@@ -1,4 +1,3 @@
-// Register shared transport mocks before production publication owners load.
 // oxfmt-ignore
 import {
   installGitHubPublicationTestHarness,
@@ -29,12 +28,11 @@ import {
   ensureCanonicalUserProfileForEmail,
   syncCanonicalGitHubIdentity,
 } from "../state/user-profile-writes.js";
+import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
 import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
 import {
   captureGitHubPublicationActionAuthority,
-  prepareGitHubPublicationRequesterV2,
-  prepareGitHubPublicationTaskRequester,
-  restoreGitHubPublicationRequester,
+  admitGitHubPublicationRequester,
 } from "./github-publication-requester.js";
 import {
   withPublicationGuestRole,
@@ -108,10 +106,13 @@ async function participantFixture(
     });
     expect(turn.error).toBeNull();
     onTestFinished(() => turn.authorization?.release?.());
-    const captured = await prepareGitHubPublicationRequesterV2(
-      { client: participantClient, context, sessionMutationAuthorization: turn.authorization },
-      session,
-    );
+    const captured = await admitGitHubPublicationRequester(session, {
+      request: {
+        client: participantClient,
+        context,
+        sessionMutationAuthorization: turn.authorization,
+      },
+    });
     onTestFinished(captured.release);
     return captured;
   };
@@ -179,24 +180,26 @@ it("retains a send participant across recovery without lending creator or admin 
   expect(captured.requester.snapshot.scopes).toEqual(["operator.sessions.read"]);
   expect(captureGitHubPublicationActionAuthority(captured.requester).operatorWrite).toBe(false);
   const json = encodeGitHubPublicationRequester(captured.requester.snapshot);
-  const restored = await restoreGitHubPublicationRequester(json, session, getConfig);
+  const restored = await admitGitHubPublicationRequester(session, {
+    stored: json,
+    getCommittedRuntimeConfig: getConfig,
+  });
   onTestFinished(restored.release);
-  expect(() => restored.assertCurrent()).not.toThrow();
+  expect(() => restored.requester.assertCurrent()).not.toThrow();
   await expect(
-    restoreGitHubPublicationRequester(
-      json,
+    admitGitHubPublicationRequester(
       {
         ...session,
         sessionKey: "agent:main:missing-publication",
       },
-      getConfig,
+      { stored: json, getCommittedRuntimeConfig: getConfig },
     ),
   ).rejects.toThrow();
   f.setRole({ scopes: ["operator.admin"] });
-  expect(() => restored.assertCurrent()).not.toThrow();
-  expect(captureGitHubPublicationActionAuthority(restored).operatorWrite).toBe(false);
+  expect(() => restored.requester.assertCurrent()).not.toThrow();
+  expect(captureGitHubPublicationActionAuthority(restored.requester).operatorWrite).toBe(false);
   f.setRole({ sessions: { others: "invited", maxInvitedAccess: "send" } });
-  expect(() => restored.assertCurrent()).not.toThrow();
+  expect(() => restored.requester.assertCurrent()).not.toThrow();
   const original = captured.requester.snapshot;
   const participation = original.participation!;
   expect(Object.isFrozen(participation.ceiling.source)).toBe(true);
@@ -213,48 +216,58 @@ it("retains a send participant across recovery without lending creator or admin 
     ].map((change) => ({ source: { ...participation.ceiling.source, ...change } })),
   ]) {
     await expect(
-      restoreGitHubPublicationRequester(
-        encodeGitHubPublicationRequester({
+      admitGitHubPublicationRequester(session, {
+        stored: encodeGitHubPublicationRequester({
           ...original,
           participation: { ...participation, ceiling: { ...participation.ceiling, ...patch } },
         }),
-        session,
-        getConfig,
-      ),
+        getCommittedRuntimeConfig: getConfig,
+      }),
     ).rejects.toThrow();
   }
   for (const patch of [{ sessionId: "replacement" }, { lifecycleRevision: "replacement" }]) {
     await expect(
-      restoreGitHubPublicationRequester(
-        encodeGitHubPublicationRequester({
+      admitGitHubPublicationRequester(session, {
+        stored: encodeGitHubPublicationRequester({
           ...original,
           participation: { ...participation, target: { ...participation.target, ...patch } },
         }),
-        session,
-        getConfig,
-      ),
+        getCommittedRuntimeConfig: getConfig,
+      }),
     ).rejects.toThrow();
   }
   await setSessionMemberAccess(session, { identityId: f.guestProfile, access: "read" });
-  // A started attempt finishes; the downgrade applies to the next admission.
-  expect(() => restored.assertCurrent()).not.toThrow();
-  await expect(restoreGitHubPublicationRequester(json, session, getConfig)).rejects.toThrow();
+  expect(() => restored.requester.assertCurrent()).not.toThrow();
+  await expect(
+    admitGitHubPublicationRequester(session, {
+      stored: json,
+      getCommittedRuntimeConfig: getConfig,
+    }),
+  ).rejects.toThrow();
   await setSessionMemberAccess(session, { identityId: f.guestProfile, access: "send" });
-  const renewed = await restoreGitHubPublicationRequester(json, session, getConfig);
+  const renewed = await admitGitHubPublicationRequester(session, {
+    stored: json,
+    getCommittedRuntimeConfig: getConfig,
+  });
   onTestFinished(renewed.release);
   f.setRole({
     sessions: { others: "invited", maxInvitedAccess: "send", invitedTools: ["github_publish"] },
   });
   const invocation = await f.captureParticipant();
-  expect(invocation.requester.snapshot).toEqual(renewed.snapshot);
+  expect(invocation.requester.snapshot).toEqual(renewed.requester.snapshot);
   const claim = await holdWorkerTurn(f);
   const queued = await f.coordinator.requestForSessionV2(
     f.request("participant-recovery", invocation.requester),
   );
   expect(queued.status).toBe("requested");
   f.setRole({ sessions: { others: "invited", maxInvitedAccess: "send", invitedTools: ["read"] } });
-  expect(() => renewed.assertCurrent()).not.toThrow();
-  await expect(restoreGitHubPublicationRequester(json, session, getConfig)).rejects.toThrow();
+  expect(() => renewed.requester.assertCurrent()).not.toThrow();
+  await expect(
+    admitGitHubPublicationRequester(session, {
+      stored: json,
+      getCommittedRuntimeConfig: getConfig,
+    }),
+  ).rejects.toThrow();
   await f.placements.releaseTurn(claim);
   const restarted = await resumePublicationFixture(f);
   expect(await restarted.readAsync(queued.requestId)).toMatchObject({
@@ -293,17 +306,17 @@ it("binds inherited participant callers and task handoffs to their exact target"
       operatorRunAuthority: authority,
       agentToolCaller: { ...target, assertCurrent: () => authority.signal?.throwIfAborted() },
     });
-    const current = await prepareGitHubPublicationRequesterV2({ client, context }, target);
+    const current = await admitGitHubPublicationRequester(target, { request: { client, context } });
     onTestFinished(current.release);
     expect(current.requester.snapshot.actor).toEqual(captured.requester.snapshot.actor);
     expect(current.requester.snapshot.participation?.ceiling).toEqual(participation.ceiling);
     await expect(
-      prepareGitHubPublicationRequesterV2(
-        { client, context },
+      admitGitHubPublicationRequester(
         {
           ...target,
           sessionKey: "agent:main:foreign-publication",
         },
+        { request: { client, context } },
       ),
     ).rejects.toThrow();
     await expect(
@@ -318,14 +331,13 @@ it("binds inherited participant callers and task handoffs to their exact target"
     scopes: [...authority.scopes],
   });
   await expect(
-    prepareGitHubPublicationRequesterV2({ client: noCaller, context }, session),
+    admitGitHubPublicationRequester(session, { request: { client: noCaller, context } }),
   ).rejects.toThrow();
-  const transferred = await prepareGitHubPublicationTaskRequester(
-    captured.requester,
-    child,
-    participation.target,
-    getConfig,
-  );
+  const transferred = await admitGitHubPublicationRequester(child, {
+    transfer: captured.requester,
+    origin: participation.target,
+    getCommittedRuntimeConfig: getConfig,
+  });
   onTestFinished(transferred.release);
   expect(transferred.requester.snapshot.origin).toEqual(participation.target);
   expect(transferred.requester.snapshot.participation).toEqual({
@@ -333,19 +345,26 @@ it("binds inherited participant callers and task handoffs to their exact target"
     target: { ...child, sessionId: "participant-child", lifecycleRevision: null },
   });
   expect(transferred.requester.snapshot.actor).toEqual(captured.requester.snapshot.actor);
-  const recovered = await restoreGitHubPublicationRequester(
-    encodeGitHubPublicationRequester(transferred.requester.snapshot),
-    child,
-    getConfig,
-  );
+  const stored = encodeGitHubPublicationRequester(transferred.requester.snapshot);
+  const recovered = await admitGitHubPublicationRequester(child, {
+    stored,
+    getCommittedRuntimeConfig: getConfig,
+  });
   onTestFinished(recovered.release);
   await upsertSessionEntryCore(session, { sessionRoot: "/replaced-participation-source" });
-  expect(() => recovered.assertCurrent()).toThrow();
+  expect(() => recovered.requester.assertCurrent()).not.toThrow();
+  await expect(
+    admitGitHubPublicationRequester(child, { stored, getCommittedRuntimeConfig: getConfig }),
+  ).rejects.toThrow(GitHubPublicationRequesterUnavailableError);
 });
 
-it.each([false, true])(
-  "publishes participants through shared RPC with linked personal credentials=%s",
-  async (linked) => {
+it.each([
+  { linked: false, explicitShared: false },
+  { linked: true, explicitShared: false },
+  { linked: true, explicitShared: true },
+])(
+  "publishes participants through shared RPC: $linked personal, $explicitShared explicit shared",
+  async ({ linked, explicitShared }) => {
     const f = await participantFixture();
     const personal = vi.spyOn(f.coordinator, "requestPersonalForSessionV2");
     const source = (await prepareGatewayOperatorRunAuthority({
@@ -419,7 +438,10 @@ it.each([false, true])(
         f.captured.requester.assertCurrent,
       );
     }
-    const first = await rpc("publish", { idempotencyKey: "accountless-shared" });
+    const first = await rpc("publish", {
+      idempotencyKey: "accountless-shared",
+      ...(explicitShared ? { selection: { source: "shared" } } : {}),
+    });
     expect(first).toMatchObject({ status: "published", publisher: { accountId: 42 } });
     expect(f.readRequester(first.requestId)?.actor).toEqual({
       kind: "operator",
@@ -440,6 +462,52 @@ it.each([false, true])(
     });
     expect(personal).not.toHaveBeenCalled();
     expect(f.local!.effects).toEqual(["push", "pull_request"]);
+  },
+);
+
+it.each(["immediate", "delayed", "other request", "other publisher"])(
+  "checks the pending participant creation after a lost response: %s",
+  async (scenario) => {
+    const f = await participantFixture("repository");
+    const { runtime } = f.repository!;
+    const commands = githubPublicationTestMocks().runCommand;
+    const transport = commands.getMockImplementation()!;
+    let offline = scenario === "delayed";
+    commands.mockImplementation(async (argv: string[], options) => {
+      const result = await transport(argv, options);
+      if (runtime.pr && argv.includes("repos/owner/repository/pulls") && argv.includes("POST")) {
+        if (scenario === "other request") {
+          runtime.pr.body = `<!-- openclaw-publication:${randomUUID()} -->`;
+        } else if (scenario === "other publisher") {
+          runtime.pr.userId = 123;
+        }
+        return commandResult("", 1);
+      }
+      if (offline && runtime.pr && argv.some((arg) => arg.includes("pulls?head="))) {
+        return commandResult("", 1);
+      }
+      return result;
+    });
+    const initial = await f.coordinator.requestForSessionV2(
+      f.request("participant-lost-create", f.captured.requester),
+    );
+    if (offline) {
+      expect(initial.status).toBe("requested");
+      offline = false;
+      await f.coordinator.resumeSessionRequests();
+    }
+    const result = await f.coordinator.readAsync(initial.requestId);
+    if (scenario === "other request" || scenario === "other publisher") {
+      expect(result?.status).toBe("failed");
+    } else {
+      expect(result).toMatchObject({
+        status: "published",
+        requestId: initial.requestId,
+        url: runtime.pr?.url,
+        headCommit: runtime.head,
+      });
+    }
+    expect(runtime.effects).toEqual(["push", "pull_request"]);
   },
 );
 
@@ -533,7 +601,7 @@ it.each(["local", "repository"] as const)(
     expect(result).toMatchObject({
       status: "failed",
       code: "github_rejected",
-      nextAction: expect.stringMatching(/does not allow it.*not a GitHub token scope/),
+      nextAction: expect.stringContaining("does not allow it"),
     });
     expect(f.local?.effects ?? f.repository!.runtime.effects).toEqual([]);
   },

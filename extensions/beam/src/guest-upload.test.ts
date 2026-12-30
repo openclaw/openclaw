@@ -166,7 +166,6 @@ it("evicts the same snapshot and image for staff writes through either protocol"
     );
   };
   try {
-    // Seed both namespaces at their real limits. Only the session store chooses the victim.
     const keys = Array.from({ length: BEAM_MAX_SESSIONS }, (_, i) => id(i));
     const seedSnapshot = (key: string) =>
       keyedStore.register(key, {
@@ -214,7 +213,6 @@ it("refuses captured authority revoked while the real worker prepares or queues 
     const pending = store.upload(sampleUpload(), receipt);
     current = false;
     await expect(pending).rejects.toThrow();
-    // A new invitation does not replace the original request's closed-over authority.
     await expect(store.upload(sampleUpload(), receipt)).rejects.toThrow(
       "original Visitor grant ended",
     );

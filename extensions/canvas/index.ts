@@ -27,12 +27,11 @@ export default definePluginEntry({
   configSchema: canvasConfigSchema,
   register(api) {
     if (isCanvasHostEnabled(api.config)) {
-      const nodesRuntime = api.runtime.nodes;
-      type CanvasRuntimeNode = Awaited<ReturnType<typeof nodesRuntime.list>>["nodes"][number];
+      type CanvasRuntimeNode = Awaited<ReturnType<typeof api.runtime.nodes.list>>["nodes"][number];
       async function selectCanvasNode(): Promise<CanvasRuntimeNode | null> {
         const { selectDefaultNodeFromList } =
           await import("openclaw/plugin-sdk/agent-harness-runtime");
-        const { nodes } = await nodesRuntime.list({ connected: true });
+        const { nodes } = await api.runtime.nodes.list({ connected: true });
         return selectDefaultNodeFromList(nodes.filter(isEligibleCanvasNode), {
           capability: "canvas",
           fallback: "first",
@@ -91,7 +90,7 @@ export default definePluginEntry({
             };
           }
           try {
-            await nodesRuntime.invoke({
+            await api.runtime.nodes.invoke({
               nodeId: node.nodeId,
               command: CANVAS_PRESENT_COMMAND,
               params: { url: document.hostedUrl },
@@ -125,7 +124,10 @@ export default definePluginEntry({
       defaultPlatforms: ["macos"],
       handle: async (ctx) => await ctx.invokeNode(),
     });
-    api.registerTool((ctx) => createLazyCanvasTool(ctx.sessionKey));
+    api.registerTool((ctx) => createLazyCanvasTool(ctx.sessionKey), {
+      name: canvasToolDefinition.name,
+      nodeToolOffer: { commands: [CANVAS_PRESENT_COMMAND], platform: "macos" },
+    });
     api.registerNodeCliFeature(
       async ({ program }) => {
         const { registerNodesCanvasCommands } = await import("./src/cli.js");

@@ -51,6 +51,51 @@ function redactWarnings(redactPatterns: string[]) {
   return result.warnings.filter((warning) => warning.path.startsWith("logging.redactPatterns"));
 }
 
+it.each([
+  ["agents.list", { agents: { list: [{ id: "a" }] } }, "doctor --fix"],
+  ["agents.entries", { agents: { entries: { a: { default: true }, b: {} } } }, "doctor --fix"],
+  [
+    "tools.toolsBySender.alice",
+    { tools: { toolsBySender: { alice: { allow: ["read"] } } } },
+    "doctor --fix",
+  ],
+  ["agents.ownership", { agents: { entries: { a: {}, b: {} } } }, "doctor"],
+  [
+    "agents.defaults.sandbox.docker.env.TEST",
+    { agents: { defaults: { sandbox: { docker: { env: { TEST: "one\ntwo" } } } } } },
+    "doctor",
+  ],
+] as const)("keeps the selected profile in %s advice", (path, config, command) => {
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  try {
+    expect(issueMessage(invalid(config), path)).toContain(`openclaw --profile default ${command}`);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("keeps the forwarded container in config warnings", () => {
+  const result = validateConfigObjectWithPlugins(
+    {
+      logging: { redactPatterns: ["["] },
+      plugins: { deny: ["skill-workshop"], entries: { gone: { enabled: true } } },
+      channels: { gone: {} },
+    },
+    {
+      env: { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: "demo" },
+      pluginMetadataSnapshot: { manifestRegistry: { diagnostics: [], plugins: [] } },
+    },
+  );
+  expect(result.ok).toBe(true);
+  for (const path of ["plugins", "channels.gone"]) {
+    expect(issueMessage(result.warnings, path)).toContain("openclaw --container demo doctor --fix");
+  }
+  expect(issueMessage(result.warnings, "logging.redactPatterns.0")).toContain(
+    "openclaw --container demo config validate",
+  );
+});
+
 function validateCredential(source: "env" | "exec", defaultAlias = false) {
   return validateConfigObjectRawWithPlugins(
     {
@@ -125,6 +170,7 @@ it.each([false, true])("filters only the policy-owned unknown key (typo=%s)", (t
   const parentIssues = issues.filter((issue) => issue.path === "channels.discord.threadBindings");
   expect(parentIssues).toHaveLength(Number(typo));
   if (typo) {
+    expect(parentIssues[0]?.unknownSettings?.keys).toEqual(["webhookTokne"]);
     const message = parentIssues[0]?.message;
     expect(message).toContain("webhookTokne");
     expect(message).not.toContain("webhookToken");

@@ -1,8 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type {
-  EnvironmentsListResult,
-  EnvironmentsAdoptSuggestedProfileResult,
-} from "../../../../packages/gateway-protocol/src/schema/environments.ts";
+import type { EnvironmentsAdoptSuggestedProfileResult } from "../../../../packages/gateway-protocol/src/schema/environments.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
@@ -12,7 +9,7 @@ import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import * as catalog from "./catalog-target.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
-import { requestPlaceCatalog } from "./cloud-target.ts";
+import { type DraftSuggestedCloudProfiles, requestPlaceCatalog } from "./cloud-target.ts";
 import type { DraftCloudProfile, DraftEnvironment } from "./discovery.ts";
 import { DraftEnvironmentInventory } from "./draft-environment-inventory.ts";
 import type { DraftGatewayCallbacks, DraftGatewaySnapshot } from "./draft-gateway-contract.ts";
@@ -35,6 +32,8 @@ import {
 registerNewSessionSetupEnglish();
 
 const CATALOG_RETRY_DELAYS_MS = [0, 1_000, 3_000] as const;
+const SUGGESTION_CHECK_DELAY_MS = 2_000;
+const SUGGESTION_CHECK_MAX_ATTEMPTS = 40;
 
 export class DraftGatewayState {
   static requiredPlacement(gateway: DraftGatewayState, data: NewSessionRouteData | undefined) {
@@ -42,15 +41,17 @@ export class DraftGatewayState {
   }
 
   #cloudProfilesValue: DraftCloudProfile[] = [];
-  #suggestedProfileValue: EnvironmentsListResult["suggestedProfile"];
+  #suggestedProfilesValue: DraftSuggestedCloudProfiles = [];
   #gatewayAuthorityValue = "";
   readonly inventory = new DraftEnvironmentInventory(
     () => {
-      const [client, _epoch, canWrite, _isAdmin, _scope, runtimeId, policy] =
+      const [client, _epoch, canWrite, isAdmin, _scope, runtimeId, policy] =
         this.#cloudProfileInput();
       return {
         client: client && policy ? client : null,
         runtimeId,
+        agentId: this.read().agentId,
+        isAdmin,
         skip: Boolean(policy?.requiredProfile) || !canWrite,
       };
     },
@@ -74,6 +75,8 @@ export class DraftGatewayState {
   #cloudProfileRetryAttempt = 0;
   #cloudProfileRefresh: Promise<void> | null = null;
   #cloudProfileRetryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  #suggestionCheckTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  #suggestionCheckAttempt = 0;
   readonly #preferences: DraftPreferenceState;
   #identityPreferences: PaletteIdentityPreferences | undefined;
   #stopPreferences: (() => void) | undefined;
@@ -121,8 +124,6 @@ export class DraftGatewayState {
     if (args.every((arg, index) => Object.is(arg, this.#gatewayNameArgs[index]))) {
       return;
     }
-    // Visibility pauses discovery, but only a new connection or loss of access
-    // retires the last accepted name.
     if (!allowed || gateway !== this.#gatewayNameArgs[0] || epoch !== this.#gatewayNameArgs[1]) {
       this.#gatewayNameValue = "";
     }
@@ -164,20 +165,38 @@ export class DraftGatewayState {
     ] as const;
   }
 
+  #inventoryAgentId?: string;
   #synchronizeCloudProfiles() {
     const args = this.#cloudProfileInput();
-    if (!args.every((arg, index) => Object.is(arg, this.#cloudProfileArgs[index]))) {
+    const agentId = this.read().agentId;
+    const agentChanged = agentId !== this.#inventoryAgentId;
+    const changed = !args.every((arg, index) => Object.is(arg, this.#cloudProfileArgs[index]));
+    if (agentChanged) {
+      this.#inventoryAgentId = agentId;
+      this.inventory.retire(true);
+    }
+    if (changed) {
       void this.#readCloudProfiles(args);
+    }
+    if ((changed || agentChanged) && agentId !== "") {
       void this.inventory.start();
     }
   }
 
-  #readCloudProfiles(args = this.#cloudProfileInput()): Promise<void> {
+  #readCloudProfiles(
+    args = this.#cloudProfileInput(),
+    options: { background?: boolean } = {},
+  ): Promise<void> {
     this.#cloudProfileArgs = args;
-    const [client, _connectionEpoch, canWrite, isAdmin, _recoveryScope, _runtimeId, policy] = args;
+    const [client, _connectionEpoch, canWrite, isAdmin, _recoveryScope, runtimeId, policy] = args;
     const request = {};
     this.#cloudProfileRequest = request;
-    this.#cloudProfileStatus = client && policy ? "pending" : "initial";
+    globalThis.clearTimeout(this.#suggestionCheckTimer);
+    this.#suggestionCheckTimer = undefined;
+    if (!options.background) {
+      this.#suggestionCheckAttempt = 0;
+      this.#cloudProfileStatus = client && policy ? "pending" : "initial";
+    }
     if (!client || !policy) {
       this.callbacks.changed();
       return Promise.resolve();
@@ -189,13 +208,15 @@ export class DraftGatewayState {
             profiles: required?.providerId
               ? [{ ...required, providerId: required.providerId }]
               : [],
-            suggestedProfile: undefined,
+            suggestedProfiles: [],
+            suggestedProfilesChecking: false,
           })
-        : requestPlaceCatalog(client, undefined, { projection: "profiles" }).then(
+        : requestPlaceCatalog(client, runtimeId || undefined, { projection: "profiles" }).then(
             (placeCatalog) => ({
               ...placeCatalog,
               profiles: placeCatalog.profiles,
-              suggestedProfile: isAdmin ? placeCatalog.suggestedProfile : undefined,
+              suggestedProfiles: isAdmin ? placeCatalog.suggestedProfiles : [],
+              suggestedProfilesChecking: isAdmin && placeCatalog.suggestedProfilesChecking,
             }),
           );
     this.#cloudProfileComplete = result
@@ -206,14 +227,23 @@ export class DraftGatewayState {
         this.#cloudProfileStatus = "complete";
         this.#resetCloudProfileRetry();
         this.#applyCloudProfiles(placeCatalog.profiles);
-        this.#suggestedProfileValue =
-          placeCatalog.profiles.length === 0 ? placeCatalog.suggestedProfile : undefined;
+        if (!placeCatalog.suggestedProfilesChecking || !options.background) {
+          this.#suggestedProfilesValue = placeCatalog.suggestedProfiles;
+        }
         this.#cloudProfilesReadyValue = true;
+        this.#suggestionCheckAttempt = 0;
+        if (
+          placeCatalog.suggestedProfilesChecking ||
+          placeCatalog.suggestedProfiles.some((suggestion) => suggestion.checking)
+        ) {
+          this.#scheduleSuggestionCheck();
+        }
       })
       .catch(() => {
-        if (this.#cloudProfileRequest === request) {
+        if (this.#cloudProfileRequest === request && options.background) {
+          this.#scheduleSuggestionCheck();
+        } else if (this.#cloudProfileRequest === request) {
           this.#cloudProfileStatus = "error";
-          // Keep this Gateway's last successful catalog while its retry is pending.
           this.#scheduleCloudProfileRetry();
         }
       })
@@ -227,6 +257,8 @@ export class DraftGatewayState {
   }
 
   #retireCloudProfiles() {
+    globalThis.clearTimeout(this.#suggestionCheckTimer);
+    this.#suggestionCheckTimer = undefined;
     this.#cloudProfileRequest = undefined;
     this.#cloudProfileArgs = [];
     this.#cloudProfileStatus = "initial";
@@ -244,11 +276,14 @@ export class DraftGatewayState {
     return this.#cloudProfilesValue;
   }
 
-  get suggestedProfile(): EnvironmentsListResult["suggestedProfile"] {
-    return this.#suggestedProfileValue;
+  get suggestedProfiles(): DraftSuggestedCloudProfiles {
+    return this.#suggestedProfilesValue;
   }
 
-  async adoptSuggestedProfile(): Promise<string | undefined> {
+  async adoptSuggestedProfile(
+    id: string,
+    selection: { os?: string; machine?: string } = {},
+  ): Promise<string | undefined> {
     const client = this.#gatewayClientValue;
     const epoch = this.#gatewayConnectionEpochValue;
     const scope = this.sessionCreateScope;
@@ -256,13 +291,15 @@ export class DraftGatewayState {
       !client ||
       !this.#gatewayConnectedValue ||
       !this.read().isAdmin ||
-      !this.#suggestedProfileValue
+      !this.#suggestedProfilesValue.some(
+        (suggestion) => suggestion.id === id && !suggestion.unavailableReason,
+      )
     ) {
       return undefined;
     }
     const { profile } = await client.request<EnvironmentsAdoptSuggestedProfileResult>(
       "environments.adoptSuggestedProfile",
-      {},
+      { id, ...selection },
     );
     if (
       client !== this.#gatewayClientValue ||
@@ -273,15 +310,24 @@ export class DraftGatewayState {
     ) {
       return undefined;
     }
-    // Retire an older catalog read before publishing the saved profile.
-    void this.#readCloudProfiles();
-    this.#applyCloudProfiles([profile]);
-    this.#suggestedProfileValue = undefined;
+    this.#cloudProfileRequest = {};
+    this.#cloudProfileStatus = "complete";
+    this.#cloudProfileComplete = Promise.resolve();
+    this.#cloudProfilesReadyValue = true;
+    this.#applyCloudProfiles([
+      ...this.#cloudProfilesValue.filter((existing) => existing.id !== profile.id),
+      profile,
+    ]);
+    this.#suggestedProfilesValue = this.#suggestedProfilesValue.filter(
+      (suggestion) => suggestion.id !== profile.id,
+    );
+    if (this.#suggestedProfilesValue.some((suggestion) => suggestion.checking)) {
+      this.#scheduleSuggestionCheck();
+    }
     this.callbacks.changed();
     return profile.id;
   }
 
-  /** The agent roster carries the policy, so it needs no request or wait of its own. */
   #placementPolicy() {
     return this.callbacks.readAgents()?.state.agentsList?.sessionPlacement;
   }
@@ -292,7 +338,6 @@ export class DraftGatewayState {
 
   get placementPolicyReady(): boolean {
     const policy = this.#placementPolicy();
-    // Required starts need their profile applied before an accepted cold Send can resume.
     return policy !== undefined && (!policy.requiredProfile || this.#cloudProfilesReadyValue);
   }
 
@@ -383,7 +428,6 @@ export class DraftGatewayState {
     return this.#readCloudProfiles();
   }
 
-  /** A missing required worker is a policy fact, so Retry rereads the roster that owns it. */
   async retryRequiredPlacement(): Promise<void> {
     await this.callbacks.readAgents()?.refreshList();
     await this.refreshCloudProfiles();
@@ -393,7 +437,6 @@ export class DraftGatewayState {
     const snapshot = gateway.snapshot;
     const connected = snapshot.phase === "connected";
     const firstBind = this.#gatewaySource === null;
-    // The Gateway's idempotency ledger is process-local; a new boot cannot safely replay a start.
     const bootId = connected
       ? (snapshot.hello?.server?.bootId?.trim() ?? "")
       : this.#gatewayBootIdValue;
@@ -419,8 +462,6 @@ export class DraftGatewayState {
     const becameConnected = connected && (identityChanged || !this.#gatewayConnectedValue);
     const recoveryScopeBecameReady =
       connected && snapshot.client?.recoveryScopeReady === true && !this.#gatewayRecoveryScopeReady;
-    // Hello owns authentication; browser recovery migration may finish later.
-    // Delaying this binding revokes live starts and lets reconnects replay under the old scope.
     const recoveryScope = connected
       ? (snapshot.hello?.auth?.recoveryScope ?? "")
       : (readOfflineStorageScope({ client: snapshot.client }) ?? "");
@@ -485,10 +526,9 @@ export class DraftGatewayState {
 
   invalidateDiscovery(resetHostSelection: boolean, submissionOutcome: SubmissionOutcomeReason) {
     this.#cloudProfileRefresh = null;
-    // Retire pending results synchronously before the next render can observe them.
     this.#retireCloudProfiles();
     this.#cloudProfilesValue = [];
-    this.#suggestedProfileValue = undefined;
+    this.#suggestedProfilesValue = [];
     this.#cloudProfilesReadyValue = false;
     this.inventory.retire(resetHostSelection);
     this.#resetCloudProfileRetry();
@@ -573,7 +613,6 @@ export class DraftGatewayState {
     globalThis.clearTimeout(this.#catalogRetryTimer);
     this.#catalogRetryTimer = undefined;
     this.#catalogRetryingValue = true;
-    // Readiness excludes updateComplete: rendering must not await its own completion.
     this.#catalogRevalidation = revalidation;
     this.callbacks.changed();
     void revalidation
@@ -632,7 +671,6 @@ export class DraftGatewayState {
   }
 
   persistModelPreference(agentId: string, patch: Parameters<ModelSelectionChange>[0]) {
-    // Model defaults are shared with /new; palette placement remains opt-in and separate.
     return this.#preferences.persistPreference(agentId, undefined, patch);
   }
 
@@ -649,7 +687,7 @@ export class DraftGatewayState {
     this.#stopPreferences = undefined;
     this.#identityPreferences = undefined;
     this.#cloudProfilesValue = [];
-    this.#suggestedProfileValue = undefined;
+    this.#suggestedProfilesValue = [];
     this.#cloudProfilesReadyValue = false;
     this.inventory.retire(true);
     this.#cloudProfileRefresh = null;
@@ -692,6 +730,23 @@ export class DraftGatewayState {
     }
   }
 
+  #scheduleSuggestionCheck() {
+    if (
+      this.#suggestionCheckTimer ||
+      this.#suggestionCheckAttempt >= SUGGESTION_CHECK_MAX_ATTEMPTS ||
+      !this.#gatewayConnectedValue
+    ) {
+      return;
+    }
+    this.#suggestionCheckAttempt += 1;
+    this.#suggestionCheckTimer = globalThis.setTimeout(() => {
+      this.#suggestionCheckTimer = undefined;
+      if (this.#gatewayConnectedValue && this.#cloudProfileStatus === "complete") {
+        void this.#readCloudProfiles(this.#cloudProfileInput(), { background: true });
+      }
+    }, SUGGESTION_CHECK_DELAY_MS);
+  }
+
   #resetCloudProfileRetry() {
     globalThis.clearTimeout(this.#cloudProfileRetryTimer);
     this.#cloudProfileRetryTimer = undefined;
@@ -703,7 +758,6 @@ export class DraftGatewayState {
       return;
     }
     if (this.#cloudProfileRetryAttempt >= CLOUD_PROFILE_RETRY_DELAYS_MS.length) {
-      // Unknown policy is not an optional empty catalog: keep new starts closed.
       return;
     }
     const delayMs = CLOUD_PROFILE_RETRY_DELAYS_MS[this.#cloudProfileRetryAttempt];
@@ -748,7 +802,6 @@ export class DraftGatewayState {
       }
       this.callbacks.changed();
     };
-    // The preference lease requires this live-authority predicate when publishing results.
     this.#stopPreferences = preferences.subscribe(
       notify,
       () =>

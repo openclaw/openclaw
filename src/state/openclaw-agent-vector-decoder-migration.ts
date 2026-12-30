@@ -1,6 +1,5 @@
 import { postgresVectorDecoderSql } from "../infra/database-engine/postgres-search-schema.js";
 
-// Resolve the existing return type so extension namespaces and absent optional vectors survive.
 export const AGENT_VECTOR_DECODER_POSTGRES_SQL = `DO $migration$
 DECLARE extension_schema text;
 BEGIN

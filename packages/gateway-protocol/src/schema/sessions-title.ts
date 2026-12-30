@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
-/** Optional creation-only inference; never creates or renames a session. */
 export const SessionsTitlePrepareParamsSchema = closedObject({
   agentId: NonEmptyString,
   message: Type.String({ maxLength: 1_000 }),

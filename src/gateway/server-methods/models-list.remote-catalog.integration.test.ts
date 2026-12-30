@@ -1,8 +1,9 @@
 import { createServer, type ServerResponse } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi, type TestContext } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { runQaGatewayTestFixture } from "../../../test/helpers/qa-gateway-test-lifetime.js";
 import { withPreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { startSerializedSnapshotBuildBatch } from "../../agents/prepared-model-runtime.build.js";
 import {
@@ -34,12 +35,21 @@ import {
 } from "./models-catalog-fixture.test-support.js";
 import { serveModelsEndpoint, startModelsGateway } from "./models-integration.test-support.js";
 
-afterEach(() => vi.restoreAllMocks());
+function withRemoteCatalogFixture(
+  run: (schemaVersion: number, signal: AbortSignal) => Promise<void>,
+) {
+  return (schemaVersion: number, context: TestContext) =>
+    runQaGatewayTestFixture(
+      context,
+      ({ signal }) => run(schemaVersion, signal),
+      () => vi.restoreAllMocks(),
+    );
+}
 
 it.for([1, 2])(
   "publishes one remote rows/pricing generation without blocking readers or repricing admitted runs (v%s)",
   { timeout: 120_000 },
-  async (schemaVersion, { signal }) => {
+  withRemoteCatalogFixture(async (schemaVersion, signal) => {
     const createUpdateCheck = updateStartup.createGatewayUpdateCheck;
     vi.spyOn(updateStartup, "createGatewayUpdateCheck").mockImplementation((params) => ({
       ...createUpdateCheck(params),
@@ -237,7 +247,6 @@ it.for([1, 2])(
           );
         };
         expect(kimiIds(await list(true))).toContain("remote-first");
-        // Remote rows can precede executable provider publication; admit only its completed pair.
         await waitForRows(
           "remote-first",
           (catalog) =>
@@ -266,7 +275,6 @@ it.for([1, 2])(
         expect((await refresh()).status).toBe("updated");
         expect(kimiIds(await list(true))).not.toContain("remote-next");
         await withinTest(preparing.promise, signal);
-        // The candidate's commit stays held below; a picker read that joined it never settles.
         const saved = await withinTest(Promise.all([list(), list(), list()]), signal);
         for (const catalog of saved) {
           expect(kimiIds(catalog)).toContain("remote-first");
@@ -390,5 +398,5 @@ it.for([1, 2])(
     } finally {
       setRemoteModelCatalogOverlaySourcesForTest();
     }
-  },
+  }),
 );

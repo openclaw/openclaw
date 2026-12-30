@@ -1,3 +1,4 @@
+import { truncate } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { updateStatusCommand } from "./status.js";
@@ -70,7 +71,6 @@ const createStateDatabase = useUpdateStatusStateFixture({
 
 it("copies the state database once while a live writer commits between status sections", async () => {
   const databasePath = await createStateDatabase();
-  // Stands in for the running Gateway: every completed copy is followed by a commit.
   const writer = new DatabaseSync(databasePath);
   const commit = writer.prepare(
     "INSERT OR REPLACE INTO plugin_state_entries(plugin_id,namespace,entry_key,value_json,created_at,expires_at) VALUES('status-test','writer','tick',?,?,NULL)",
@@ -89,7 +89,19 @@ it("copies the state database once while a live writer commits between status se
   expect(report).not.toHaveProperty("runStatusError");
   expect(report).not.toHaveProperty("recoverySetsError");
   expect(report).not.toHaveProperty("migrationWarningsError");
-  // Every state section read the one image; update status no longer probes channels.
   expect(report).not.toHaveProperty("inspectionErrors");
   expect(copies.count).toBe(1);
+});
+
+it("reports how to inspect update history when its frozen snapshot would be too large", async () => {
+  await truncate(await createStateDatabase(), 256 * 1024 * 1024);
+  copies.count = 0;
+
+  await updateStatusCommand({ json: true });
+
+  const report = runtime.writeJson.mock.lastCall?.[0];
+  expect(report).toMatchObject({
+    runStatusError: expect.stringContaining("openclaw gateway call update.status"),
+  });
+  expect(copies.count).toBe(0);
 });

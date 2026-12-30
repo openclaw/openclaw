@@ -102,7 +102,6 @@ function createFixture(env: NodeJS.ProcessEnv, agentId = "main") {
     sessionId,
     sessionKey: `agent:${agentId}:${sessionId}`,
   });
-  // Native seeding leaves the manually assigned mutation fences free of maintenance writers.
   for (const sessionId of ["hot", "cold", "empty"]) {
     replaceSessionEntrySync(scope(sessionId), { sessionId, updatedAt: 1 });
   }
@@ -188,7 +187,6 @@ it.for(["presence", "mutation"] as const)(
         insert(sessionEvent);
       }
     });
-    // Lazy write compilation is independent of the warmed metadata readers.
     compile.mockClear();
     if (kind === "presence") {
       expect(readRows()).toEqual([false, true, true, false]);
@@ -278,7 +276,6 @@ it("isolates native handles and replaces closed readers", ({ store: first }) => 
   expect(agentDb.closeOpenClawAgentDatabaseByPath(first.database.path, "main")).toBe(true);
   expect(() => mutations.readTranscriptMutationStateInTransaction(first.database, "hot")).toThrow();
   const reopened = agentDb.openOpenClawAgentDatabase(first.options);
-  // Compare identity without the matcher traversing closed SQLite accessors.
   expect(Object.is(reopened.db, first.database.db)).toBe(false);
   clearHot(reopened.db, 50, 60);
   expect([first.present(), first.read(), second.read()]).toEqual([

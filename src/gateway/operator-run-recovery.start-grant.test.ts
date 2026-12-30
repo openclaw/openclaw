@@ -1,5 +1,3 @@
-// Every saved-requester start needs its creation grant now: chat needs write, Talk consults need
-// talk, and scheduled automations need cron or write. In-run continuations and channels need none.
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
@@ -15,6 +13,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import {
+  admitPluginCommandRequester,
   captureGatewayOperatorContinuation,
   restoreGatewayOperatorSource,
   restoreGatewayQueuedOperatorRecovery,
@@ -22,7 +21,12 @@ import {
   restoreTalkConsultOperator,
   restoreWorkerProvisionOperator,
 } from "./operator-run-recovery.js";
-import { recoveryFixture, type RecoveryFixture } from "./operator-run-recovery.test-support.js";
+import {
+  pairedOperator,
+  persistDevices,
+  recoveryFixture,
+  type RecoveryFixture,
+} from "./operator-run-recovery.test-support.js";
 
 const scope = (scopes: GatewayOperatorRoleDefinition["scopes"]): GatewayOperatorRoleDefinition => ({
   scopes,
@@ -54,7 +58,6 @@ const queued = (fixture: RecoveryFixture) =>
 const chatStart: Start = (fixture) => restoreGatewayQueuedOperatorRecovery(queued(fixture));
 const automationStart: Start = (fixture) => restoreScheduledAutomationOperator(queued(fixture));
 
-// Each kind uses the entry its producer uses, with the saved-source shape it stores.
 const chatKinds: Array<[string, Start]> = [
   [
     "queued chat, /followup, collected batch and Goal successor",
@@ -93,6 +96,57 @@ async function withRequester(
     await run(fixture, (next) => setUserProfileRole(profile.id, next));
   });
 }
+
+describe("scheduled plugin command requester", () => {
+  const commandStart: Start = (fixture) => admitPluginCommandRequester(queued(fixture));
+
+  it("keeps running after its device is removed and stops once the person may not run it", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const email = "plugin-command@example.test";
+      const profile = ensureProfileForEmail(email);
+      setUserProfileRole(profile.id, "scheduler");
+      const signIn = (allowUsers: string[]): OpenClawConfig => ({
+        gateway: {
+          roles,
+          auth: { mode: "trusted-proxy", trustedProxy: { userHeader: "x-user", allowUsers } },
+        },
+      });
+      const fixture = await recoveryFixture(stateDir, profile.id, {
+        config: signIn([email]),
+        device: pairedOperator(),
+        scopes: ["operator.cron"],
+      });
+      persistDevices(stateDir, [], "both");
+      await expect(automationStart(fixture)).rejects.toThrow(OperatorRefusalError);
+      const admitted = await commandStart(fixture);
+      expect(admitted.authority.scopes).toEqual(["operator.cron"]);
+      admitted.release();
+
+      setUserProfileRole(profile.id, "writer");
+      (await commandStart(fixture)).release();
+      setUserProfileRole(profile.id, "reader");
+      await expect(commandStart(fixture)).rejects.toMatchObject({ refusal: "role-denies" });
+
+      setUserProfileRole(profile.id, "scheduler");
+      fixture.setConfig(signIn(["someone-else@example.test"]));
+      await expect(commandStart(fixture)).rejects.toMatchObject({
+        refusal: "requester-access-ended",
+      });
+    }));
+
+  it("keeps the permissions it was scheduled with on a Gateway without roles", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const profile = ensureProfileForEmail("plugin-command@example.test");
+      const fixture = await recoveryFixture(stateDir, profile.id, {
+        device: pairedOperator(),
+        scopes: ["operator.read", "operator.cron"],
+      });
+      persistDevices(stateDir, [], "both");
+      const admitted = await commandStart(fixture);
+      expect(admitted.authority.scopes.toSorted()).toEqual(["operator.cron", "operator.read"]);
+      admitted.release();
+    }));
+});
 
 describe("saved requester start grant", () => {
   it.each(
@@ -145,7 +199,6 @@ describe("saved requester start grant", () => {
       setRole("scheduler");
       await expect(allocation()).rejects.toThrow(OperatorRefusalError);
       await expect(command()).rejects.toThrow(OperatorRefusalError);
-      // An uncertain provider response is reconciled under its original operation identity.
       (await restoreWorkerProvisionOperator({ ...queued(fixture), committed: true })).release();
     }));
 
@@ -155,8 +208,9 @@ describe("saved requester start grant", () => {
         restoreScheduledAutomationOperator({ ...queued(fixture), executionHost: "gateway" });
       (await command()).release();
       setRole("sandboxWriter");
-      await expect(command()).rejects.toMatchObject({ refusal: "sandbox-required" });
-      // Other scheduled work retains its admitted policy for its execution owner.
+      await expect(command()).rejects.toMatchObject({
+        refusal: "automation-host-sandbox-required",
+      });
       const scheduled = await automationStart(fixture);
       try {
         expect(scheduled.authority.scopes).toEqual(["operator.read", "operator.write"]);

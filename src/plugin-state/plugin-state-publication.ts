@@ -42,7 +42,6 @@ function resolveSubmittedReceipt(
     }
     const valueJson = typeof key === "string" ? submitted?.get(key) : undefined;
     if (valueJson === undefined || !isRecord(fact.value)) {
-      // Finished admissions release their inputs; late references cannot publish partial rows.
       return undefined;
     }
     resolved ??= new Map(facts);
@@ -54,22 +53,17 @@ function resolveSubmittedReceipt(
 export type PluginStatePublicationScope = {
   pluginId: string;
   namespace: string;
-  /** Omitted when the write can affect any live entry in the namespace. */
   key?: string;
 };
-/** Possible effects derived from the serialized command, never supplied by plugin callers. */
 export type PluginStatePublicationEffect =
   | { readonly kind: "unchanged" }
   | { readonly kind: "postimage"; readonly valueJson: string };
 type PendingPublication = {
-  /** Omitted for compound writes that retain database-wide denial. */
   scopes?: readonly PluginStatePublicationScope[];
   effect?: PluginStatePublicationEffect;
 };
 
-/** Descriptive read dependencies; these snapshots never grant mutation authority. */
 export type PluginStateReadDependency = {
-  /** A missing database uses a wildcard so its first committed creation invalidates absence. */
   identity?: string | symbol;
   pluginId: string;
   namespace: string;
@@ -111,16 +105,13 @@ const publication = createKeyedStateDomainPublication<PluginStateRow>({
   changedOwnerMessage: "Plugin state receipt changed owner",
 });
 
-/** Match SQLite text binding without changing public comparison-token scopes. */
 export function pluginStatePublicationKey(row: EntryKey): string {
   return JSON.stringify([row.plugin_id, row.namespace, toUSVString(row.entry_key)]);
 }
 
-/** Separate singleton so an older loaded copy of `state` keeps its original shape. */
 const reconciliation = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginStatePublicationReconciliation"),
   () => ({
-    /** Bumped on every indeterminate outcome; a reconciliation only clears its own epoch. */
     epochs: new Map<string | symbol, number>(),
     active: new Map<string | symbol, Promise<boolean>>(),
   }),
@@ -151,14 +142,6 @@ export function isPluginStatePublicationUnavailable(identity: string | symbol): 
   return state.unavailable.has(identity);
 }
 
-/**
- * Restore authority after an indeterminate outcome only from re-read committed truth.
- * `confirmCommitted` must complete a committed read through the canonical writer queue for
- * this identity, so the uncertain write has either landed or been discarded. Elapsed time,
- * a cached view, or a failed confirmation never clears denial, and a newer indeterminate
- * outcome observed while confirming keeps the identity latched. Concurrent callers share
- * one confirmation per identity.
- */
 export function reconcilePluginStatePublication(
   identity: string | symbol,
   confirmCommitted: () => Promise<void>,
@@ -195,15 +178,12 @@ export function reconcilePluginStatePublication(
   return run;
 }
 
-/** Owns committed-fact staging and observation; raw/foreign authority remains separate. */
 export const pluginStatePublication = {
   stagePostimage: stagePluginStatePostimage,
   stageDeletions: stagePluginStateDeletions,
-  /** Install/invalidate prepared facts only. */
   subscribeFacts: publication.subscribeFacts,
 };
 
-/** Record the store's owned keys without opening or inspecting another database. */
 export function recordPluginStateReadDependency(
   dependency: PluginStateReadDependency,
   source?: ReadSource,
@@ -222,7 +202,6 @@ export function recordPluginStateReadDependency(
   if (capture.dependencies) {
     capture.dependencies.push(dependency);
   } else {
-    // A read can only overlap a receipt after it has recorded a dependency.
     capture.dependencies = [dependency];
     activeReadCaptures.add(capture);
   }
@@ -235,7 +214,6 @@ export function recordPluginStateReadDependency(
   }
 }
 
-/** Pending work is not new committed truth; indeterminate outcomes retire the whole source. */
 export function pluginStateReadDependenciesAffected(
   dependencies: readonly PluginStateReadDependency[],
   change: PluginStateChange,
@@ -263,7 +241,6 @@ export function pluginStateReadDependenciesAffected(
   });
 }
 
-/** Keep the transient witness until its consumer installs the dependencies in its own cache. */
 export async function capturePluginStateReadDependencies<T>(read: () => Promise<T>) {
   const capture: PluginStateReadCapture = {
     accepting: true,
@@ -304,14 +281,12 @@ function stagePluginStatePostimage(db: EngineConnection, row: PluginStateRow): v
   );
 }
 
-/** DELETE RETURNING captures exact tombstones, including eviction and whole-namespace clear. */
 function stagePluginStateDeletions(db: EngineConnection, rows: readonly EntryKey[]): void {
   publication.stageDeletions(db, rows.map(pluginStatePublicationKey));
 }
 
 export type PluginStateCommitReceipt = Receipt;
 
-/** Reuse a compound writer's already serialized inputs in its native receipt. */
 export function compactPluginStateCommitReceipt(
   captured: PluginStateCommitReceipt,
   submitted: ReadonlyMap<string, string> | undefined,
@@ -332,12 +307,10 @@ export function compactPluginStateCommitReceipt(
   return { ...captured, facts };
 }
 
-/** Lend exact staged facts to a compound owner's existing settlement receipt. */
 export function capturePluginStateReceipt<T>(db: EngineConnection, write: () => T) {
   return publication.capture(db, write);
 }
 
-/** Capture the whole native transaction before COMMIT, including keys changed by retention. */
 export function withPluginStateWorkerReceipt<T>(
   db: EngineConnection,
   submitted: ReadonlyMap<string, string> | undefined,
@@ -345,11 +318,8 @@ export function withPluginStateWorkerReceipt<T>(
   additionalFacts?: (result: T) => Record<string, unknown>,
 ): T {
   const { result, receipt: captured } = capturePluginStateReceipt(db, write);
-  // Empty receipts distinguish a confirmed no-op from missing commit evidence.
   const metadata = additionalFacts?.(result);
   const receipt = { ...metadata, ...compactPluginStateCommitReceipt(captured, submitted) };
-  // Publication cannot make a previously valid large clear/import fail to commit.
-  // Unbounded retained namespaces may exceed the transport even with keys alone.
   deferSqliteWorkerCommitReceipt(
     sqlPublicationAnchor(db),
     serialize(receipt).byteLength <= SQLITE_WORKER_MAX_MESSAGE_BYTES
@@ -374,10 +344,6 @@ function isRow(value: unknown): value is PluginStateRow {
   );
 }
 
-/**
- * Deny affected pending writes; an indeterminate outcome retires the whole source until
- * `reconcilePluginStatePublication` confirms committed truth.
- */
 export function assertPluginStatePublicationSettled(
   identity: string,
   scope?: PluginStatePublicationScope,
@@ -390,7 +356,6 @@ export function assertPluginStatePublicationSettled(
   }
 }
 
-/** Descriptive views may reload after unknown settlement; authority waits for reconciliation. */
 export function hasPendingPluginStatePublication(
   identity: string,
   scope?: PluginStatePublicationScope,
@@ -428,7 +393,6 @@ function publicationScopesOverlap(
   );
 }
 
-/** A predicate may survive a pending change; the caller must also validate committed truth. */
 export function assertPluginStatePublicationPreserves(
   identity: string,
   scope: PluginStatePublicationScope,
@@ -450,7 +414,6 @@ export function assertPluginStatePublicationPreserves(
   }
 }
 
-/** Start denial before queueing work; committed-only lease checks remain usable by its owner. */
 export function beginPluginStatePublication(
   identity: () => string | symbol,
   assertCurrent?: () => void,
@@ -487,6 +450,9 @@ export function beginPluginStatePublication(
   }
   return {
     install: pending.committed,
+    isOnlyPending() {
+      return holds.size === 1 && holds.has(hold) && identity() === pendingIdentity;
+    },
     finish(outcome: "completed" | "unknown") {
       release();
       pending.finish(outcome === "completed", true);
@@ -494,13 +460,12 @@ export function beginPluginStatePublication(
   };
 }
 
-/** A late worker reply cannot overwrite a newer native publication or reopen a closed owner. */
 export function withPluginStatePublication(
   createAdmission: SqliteWorkerAdmissionFactory,
   context: OpenClawStateWorkerContext,
   values: ReadonlyMap<string, string> | undefined,
   onCommitted?: (facts: unknown) => void,
-  scope?: PluginStatePublicationScope,
+  scope?: PluginStatePublicationScope | readonly PluginStatePublicationScope[],
   effect?: PluginStatePublicationEffect,
   selectReceipt: (facts: unknown) => unknown = (facts) => facts,
 ): SqliteWorkerAdmissionFactory {
@@ -518,16 +483,13 @@ export function withPluginStatePublication(
     } catch (error) {
       try {
         pending.finish("completed");
-      } catch {
-        // The writer never started; preserve the original constructor failure.
-      }
+      } catch {}
       throw error;
     }
     let installed = false;
     observeSqliteWorkerAdmissionFinish(owner.admission, () => {
       submitted = undefined;
       const settlement = owner.admission.settlement;
-      // A completed rollback has no receipt; a committed write must publish before denial ends.
       pending.finish(
         settlement?.kind === "completed" && (!settlement.committed || installed)
           ? "completed"

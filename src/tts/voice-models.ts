@@ -12,7 +12,6 @@ export type VoiceModelRef = {
   timeoutMs?: number;
 };
 
-/** Static provider metadata used to validate configured voice model refs. */
 export type VoiceModelProvider = {
   id: string;
   aliases?: readonly string[];
@@ -31,7 +30,6 @@ function parseVoiceModelRef(value: unknown): VoiceModelRef | undefined {
   return parsed ? { provider: parsed.provider, model: parsed.modelId } : undefined;
 }
 
-/** Match provider ids case-insensitively across canonical id and aliases. */
 export function providerMatchesId(provider: VoiceModelProvider, providerId?: string): boolean {
   const normalized = normalizeLowercaseString(providerId);
   return Boolean(
@@ -111,21 +109,30 @@ export function resolveVoiceProviderCandidates(params: {
     candidates.push(candidate);
     seenProviders.add(candidate.provider);
   };
-  const refs = resolveSupportedVoiceModelRefs({
-    config: params.voiceModelConfig,
+  const config = asOptionalRecord(params.voiceModelConfig);
+  const [configuredPrimary] = resolveSupportedVoiceModelRefs({
+    config:
+      typeof params.voiceModelConfig === "string"
+        ? params.voiceModelConfig
+        : { primary: config?.primary, timeoutMs: config?.timeoutMs },
     providers: params.providers,
   });
-  const primaryRefs = refs.filter((ref) => ref.provider === primary);
-  for (const voiceModel of primaryRefs) {
-    addCandidate({ provider: primary, voiceModel });
-  }
-  if (primaryRefs.length === 0) {
-    addCandidate({ provider: primary });
-  }
+  const fallbacks = resolveSupportedVoiceModelRefs({
+    config: { fallbacks: config?.fallbacks, timeoutMs: config?.timeoutMs },
+    providers: params.providers,
+  });
+  const refs = configuredPrimary ? [configuredPrimary, ...fallbacks] : fallbacks;
+  const primaryRef = refs.find((ref) => ref.provider === primary);
+  addCandidate(primaryRef ? { provider: primary, voiceModel: primaryRef } : { provider: primary });
   for (const voiceModel of refs) {
-    if (voiceModel.provider !== primary) {
-      addCandidate({ provider: voiceModel.provider, voiceModel });
+    if (voiceModel === primaryRef && voiceModel === configuredPrimary) {
+      continue;
     }
+    const candidate = { provider: voiceModel.provider, voiceModel };
+    if (voiceModel !== configuredPrimary && !seenProviders.has(voiceModel.provider)) {
+      addCandidate(candidate);
+    }
+    addCandidate(candidate);
   }
   for (const provider of params.providers) {
     if (!seenProviders.has(provider.id)) {
@@ -135,7 +142,6 @@ export function resolveVoiceProviderCandidates(params: {
   return candidates;
 }
 
-/** Resolve only the primary provider candidate for direct synthesis paths. */
 export function resolvePrimaryVoiceProviderCandidate(params: {
   primaryProvider: string;
   providers: readonly VoiceModelProvider[];
@@ -152,7 +158,6 @@ export function resolvePrimaryVoiceProviderCandidate(params: {
   return voiceModel ? { provider, voiceModel } : { provider };
 }
 
-/** Read provider config by configured id, canonical id, or alias. */
 export function getVoiceProviderConfig<TConfig extends Record<string, unknown>>(params: {
   providerConfigs: Record<string, TConfig | undefined>;
   provider: VoiceModelProvider;

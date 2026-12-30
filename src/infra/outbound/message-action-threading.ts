@@ -6,6 +6,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { matchesCurrentTarget } from "./outbound-policy.js";
 
 type ResolveAutoThreadId = NonNullable<ChannelThreadingAdapter["resolveAutoThreadId"]>;
 type ResolveReplyTransport = NonNullable<ChannelThreadingAdapter["resolveReplyTransport"]>;
@@ -28,7 +29,6 @@ export function resolveAndApplyOutboundThreadId(
   },
 ): string | undefined {
   const threadId = readToolStringParam(actionParams, "threadId");
-  // `topLevel` and explicit null thread ids are caller opt-outs from inherited threading.
   if (!threadId && suppressesImplicitThreading(actionParams)) {
     return undefined;
   }
@@ -40,10 +40,6 @@ export function resolveAndApplyOutboundThreadId(
         accountId: context.accountId,
         to: context.to,
         toolContext: context.toolContext,
-        // An inherited reply names the incoming message, not a user-selected
-        // thread. Let the provider recover its root before canonicalizing it.
-        // Passing a Slack child here suppresses root lookup and posts outside
-        // the conversation. Explicit and unknown reply targets stay intact.
         replyToId: context.replyToIsExplicit === false ? undefined : replyToId,
       });
   const resolvedThreadId = threadId ?? autoResolvedThreadId;
@@ -58,8 +54,6 @@ export function resolveAndApplyOutboundThreadId(
       replyToId,
       replyToIsExplicit: context.replyToIsExplicit,
     })?.replyToId;
-    // Providers that use one canonical root for reply and thread routing opt in
-    // through resolveReplyTransport. Other transports keep message replies intact.
     if (canonicalReplyToId && replyToId !== canonicalReplyToId) {
       actionParams.replyTo = canonicalReplyToId;
     }
@@ -67,52 +61,53 @@ export function resolveAndApplyOutboundThreadId(
   return resolvedThreadId ?? undefined;
 }
 
+type OutboundReplyContext = {
+  channel: ChannelId;
+  toolContext?: ChannelThreadingToolContext;
+  matchesToolContextTarget?: MatchesToolContextTarget;
+};
+
+function targetsCurrentChat(
+  actionParams: Record<string, unknown>,
+  context: OutboundReplyContext,
+): boolean {
+  const { channel, toolContext, matchesToolContextTarget } = context;
+  const currentChannelId = toolContext?.currentChannelId?.trim();
+  const currentMessagingTarget = toolContext?.currentMessagingTarget?.trim();
+  if (!currentChannelId && !currentMessagingTarget) {
+    return false;
+  }
+  const currentChannelProvider = toolContext?.currentChannelProvider?.trim();
+  if (currentChannelProvider && currentChannelProvider !== channel) {
+    return false;
+  }
+  const targets = ["target", "to", "channelId"].flatMap(
+    (key) => readToolStringParam(actionParams, key)?.trim() || [],
+  );
+  return (
+    targets.length === 0 ||
+    targets.some((target) =>
+      matchesCurrentTarget({ channel, target, toolContext, matchesToolContextTarget }),
+    )
+  );
+}
+
 export function resolveAndApplyOutboundReplyToId(
   actionParams: Record<string, unknown>,
-  context: {
-    channel: ChannelId;
-    toolContext?: ChannelThreadingToolContext;
-    matchesToolContextTarget?: MatchesToolContextTarget;
-  },
+  context: OutboundReplyContext,
 ): OutboundReplyFacts | undefined {
   const explicitReplyToId = readToolStringParam(actionParams, "replyTo");
   const configuredMode = context.toolContext?.replyToMode ?? "off";
   const mode = configuredMode === "batched" ? "first" : configuredMode;
   if (explicitReplyToId) {
-    if (mode === "first") {
-      const hasRepliedRef = context.toolContext?.hasRepliedRef;
-      if (hasRepliedRef) {
-        hasRepliedRef.value = true;
-      }
+    const hasRepliedRef = context.toolContext?.hasRepliedRef;
+    if (mode === "first" && hasRepliedRef && targetsCurrentChat(actionParams, context)) {
+      hasRepliedRef.value = true;
     }
     return { replyToId: explicitReplyToId, source: "explicit" };
   }
-  if (suppressesImplicitThreading(actionParams)) {
+  if (suppressesImplicitThreading(actionParams) || !targetsCurrentChat(actionParams, context)) {
     return undefined;
-  }
-  const { channel, toolContext, matchesToolContextTarget } = context;
-  const currentChannelId = toolContext?.currentChannelId?.trim();
-  const currentMessagingTarget = toolContext?.currentMessagingTarget?.trim();
-  if (!currentChannelId && !currentMessagingTarget) {
-    return undefined;
-  }
-  const currentChannelProvider = toolContext?.currentChannelProvider?.trim();
-  if (currentChannelProvider && currentChannelProvider !== channel) {
-    return undefined;
-  }
-  const explicitTarget =
-    readToolStringParam(actionParams, "target") ??
-    readToolStringParam(actionParams, "to") ??
-    readToolStringParam(actionParams, "channelId");
-  if (explicitTarget) {
-    const target = explicitTarget.trim();
-    if (
-      !(toolContext && matchesToolContextTarget?.({ target, toolContext })) &&
-      target !== currentMessagingTarget &&
-      target !== currentChannelId
-    ) {
-      return undefined;
-    }
   }
   const currentMessageId = context.toolContext?.currentMessageId;
   if (currentMessageId == null || mode === "off") {
@@ -124,7 +119,6 @@ export function resolveAndApplyOutboundReplyToId(
     if (hasRepliedRef?.value) {
       return undefined;
     }
-    // First-reply mode consumes the current inbound message once across batched sends.
     if (hasRepliedRef) {
       hasRepliedRef.value = true;
     }

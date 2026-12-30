@@ -3,10 +3,7 @@ import { crabboxCommandError, leaseRunArgs, runCrabboxCommand } from "./crabbox-
 import { createCrabboxNodeResumeScript } from "./crabbox-worker-node-process.js";
 import { assertCrabboxLeaseId, parseCrabboxProfile } from "./crabbox-worker-profile.js";
 
-// Both ordinary command lifecycles include remote preparation and retirement.
-// The caller’s admission signal can end work earlier; cleanup retains custody.
 const RESUME_WORK_TIMEOUT_MS = 120_000;
-// Let Crabbox finish its 15-second remote cleanup before forcing the local tree.
 const RESUME_KILL_GRACE_MS = 20_000;
 
 export function createCrabboxNodeResumer(options: {
@@ -21,7 +18,6 @@ export function createCrabboxNodeResumer(options: {
     };
     assertCurrent();
     const profile = parseCrabboxProfile(request.profile);
-    // Desktop launchers own their session environment and process receipts.
     if (request.platform !== "linux" || profile.desktop) {
       return;
     }
@@ -29,8 +25,6 @@ export function createCrabboxNodeResumer(options: {
     const { binary } = await options.resolveBinary(profile.binary, signal);
     const deadline = performance.now() + RESUME_WORK_TIMEOUT_MS;
     for (const phase of ["inspect", "launch"] as const) {
-      // The read-only identity probe can await runtime startup. Its completion
-      // never carries authority into the separately admitted write invocation.
       assertCurrent();
       const timeoutMs = Math.ceil(deadline - performance.now());
       if (timeoutMs <= 0) {

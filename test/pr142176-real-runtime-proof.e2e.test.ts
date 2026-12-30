@@ -1,4 +1,3 @@
-// A truncated tool call must fail closed, then recover through the bounded empty-error retry.
 import { createServer } from "node:http";
 import { afterEach, expect, it } from "vitest";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../src/config/types.models.js";
@@ -129,7 +128,6 @@ it(
       );
       expect(waited).toMatchObject({ status: "ok" });
 
-      // Both attempts went to the real transport over HTTP as streaming Messages requests.
       expect(providerRequests).toEqual([
         { method: "POST", url: "/v1/messages", stream: true },
         { method: "POST", url: "/v1/messages", stream: true },

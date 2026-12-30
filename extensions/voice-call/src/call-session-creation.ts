@@ -8,10 +8,6 @@ import type { CallRecord, CallSessionCreation } from "./types.js";
 
 type AgentRuntime = OpenClawPluginApi["runtime"]["agent"];
 
-/**
- * Decided once when a call is placed: the Gateway caller's role requirement, else the placing
- * session's row. A requester key is only read for a stamp, so it can add a requirement, never clear one.
- */
 export async function resolveCallSessionCreation(params: {
   cfg: OpenClawConfig;
   agentRuntime: AgentRuntime;
@@ -41,7 +37,6 @@ export async function resolveCallSessionCreation(params: {
     : undefined;
 }
 
-/** The requirement frozen on the call record (and its callbacks) when the call was placed. */
 export function readCallSessionCreation(
   call: Pick<CallRecord, "metadata">,
 ): CallSessionCreation | undefined {
@@ -57,18 +52,12 @@ export function readCallSessionCreation(
   return { actor, sandbox: "required" };
 }
 
-/**
- * Sandbox policy reads the turn session's own row, and the stamp is creation-only. Before a
- * required call's turn: create a missing row stamped, refuse a row created without the stamp and
- * keys such as "global" that are not agent sessions.
- */
 export async function ensureRequiredCallSession(params: {
   agentRuntime: AgentRuntime;
   agentId: string;
   storePath: string;
   sessionKey: string;
   creation: CallSessionCreation;
-  /** False when the turn's own runner creates a missing row with the same requirement. */
   createMissing: boolean;
 }): Promise<void> {
   const { agentRuntime, creation, createMissing, ...scope } = params;

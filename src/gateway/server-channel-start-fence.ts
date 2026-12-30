@@ -15,8 +15,6 @@ export function reloadOwnsStart(fence: ChannelStartFence | undefined, accountId?
   if (!fence || fence.state === "failed") {
     return false;
   }
-  // Before enumeration the whole channel is reserved. A bulk recovery can then
-  // enumerate normally and skip only accounts whose replacement is still preparing.
   return (
     !fence.pendingAccounts || (accountId !== undefined && fence.pendingAccounts.has(accountId))
   );
@@ -35,7 +33,6 @@ export function startChannelAccounts(
   return Promise.allSettled(accountIds.map((id) => start(id).finally(() => pending.delete(id))));
 }
 
-/** A settled failure retains diagnostic facts without retaining a reload pause. */
 export function pauseChannelStarts(
   channelIds: Iterable<ChannelId>,
   getStore: (channelId: ChannelId) => { startFence?: ChannelStartFence },
@@ -55,7 +52,6 @@ export function pauseChannelStarts(
       return [channelId, { store, previous, fence }] as const;
     }),
   );
-  // Capture every target before pausing any of them; a failed capture must not strand a sibling.
   for (const { store, fence } of reservations.values()) {
     store.startFence = fence;
   }

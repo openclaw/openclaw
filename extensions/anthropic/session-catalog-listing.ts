@@ -46,9 +46,47 @@ const TRANSCRIPT_READ_CHUNK_BYTES = 128 * 1024;
 const MAX_TRANSCRIPT_SCAN_BYTES = 64 * 1024 * 1024;
 const MAX_TRANSCRIPT_PAGE_BYTES = 20 * 1024 * 1024;
 const NODE_INVOKE_TIMEOUT_MS = 30_000;
-// Catalog refresh is fail-soft: one unhealthy machine must not hold the whole sidebar.
-// The node invoke keeps running so cold native discovery can warm the next poll.
 const NODE_CATALOG_LIST_RESPONSE_TIMEOUT_MS = 20_000;
+const NODE_INVOKE_UNAVAILABLE_MESSAGE = "Paired node Claude sessions are unavailable";
+const MISSING_SCOPE_NAME_PATTERN = /^[a-z0-9._-]+$/i;
+const LEGACY_MISSING_SCOPE_PATTERN = /^missing scope:\s*([a-z0-9._-]+)$/i;
+
+function readGatewayMissingScope(error: unknown): string | undefined {
+  if (!(error instanceof Error) || error.name !== "GatewayClientRequestError" || !isRecord(error)) {
+    return undefined;
+  }
+  const gatewayCode =
+    typeof error.gatewayCode === "string"
+      ? error.gatewayCode
+      : typeof error.code === "string"
+        ? error.code
+        : undefined;
+  if (gatewayCode !== "FORBIDDEN" && gatewayCode !== "INVALID_REQUEST") {
+    return undefined;
+  }
+  if (
+    isRecord(error.details) &&
+    error.details.code === "MISSING_SCOPE" &&
+    typeof error.details.missingScope === "string"
+  ) {
+    const scope = error.details.missingScope.trim();
+    if (MISSING_SCOPE_NAME_PATTERN.test(scope)) {
+      return scope;
+    }
+  }
+  const legacyMatch = LEGACY_MISSING_SCOPE_PATTERN.exec(error.message.trim());
+  return legacyMatch?.[1];
+}
+
+function createNodeInvokeFailedError(error: unknown): { code: string; message: string } {
+  const missingScope = readGatewayMissingScope(error);
+  return {
+    code: "NODE_INVOKE_FAILED",
+    message: missingScope
+      ? `${NODE_INVOKE_UNAVAILABLE_MESSAGE}: missing scope: ${missingScope}`
+      : NODE_INVOKE_UNAVAILABLE_MESSAGE,
+  };
+}
 const CLAUDE_HISTORY_IMPORT_MAX_ITEMS = 200;
 const CLAUDE_HISTORY_IMPORT_MAX_BYTES = 512 * 1024;
 
@@ -62,8 +100,6 @@ export async function listLocalClaudeSessionPage(
   const resolvedScanOptions =
     scanOptions ?? (homeDir === undefined ? gatewayClaudeScanOptions(true) : {});
   if (exportSource) {
-    // A saved locator is bound to one physical transcript. A free-text page or
-    // a truncated general scan cannot establish that the selected file is gone.
     if (!exportSource.sourceHomeId) {
       return { sessions: [] };
     }
@@ -85,7 +121,6 @@ export async function listLocalClaudeSessionPage(
   const offset = decodeOffset(params.cursor, "catalog");
   const search = params.searchTerm?.toLocaleLowerCase();
   const scan = await listClaudeSessions(resolvedHome, resolvedScanOptions);
-  // Exact lookup reads only matching transcripts, independent of the ordinary discovery frontier.
   const exact =
     search && !scan.records.some((record) => record.threadId.toLocaleLowerCase() === search)
       ? await listClaudeSessions(resolvedHome, { ...resolvedScanOptions, sessionId: search })
@@ -107,7 +142,6 @@ export async function listLocalClaudeSessionPage(
   return {
     sessions: page,
     ...(hasMore ? { nextCursor: encodeOffset(nextOffset) } : {}),
-    // Host errors stop automatic pagination, so report the frontier after all discovered rows.
     ...(!hasMore && scan.truncated
       ? {
           error: {
@@ -138,8 +172,6 @@ export async function readLocalClaudeTranscriptPage(
     matches,
   )?.filePath;
   if (!filePath) {
-    // A just-created session can race the stamp snapshot. Specific reads must retry against disk so
-    // opening a new thread never fails only because the assembled catalog is still warm.
     filePath = (
       await listClaudeSessions(resolvedHome, { ...lookupOptions, forceRefresh: true })
     ).records.find(matches)?.filePath;
@@ -230,8 +262,6 @@ export async function readLocalClaudeTranscriptPage(
     const hasEarlierItems = selected.length < found.length || position > 0;
     return {
       threadId: params.threadId,
-      // Match the Codex session-page contract: newest item first on the wire;
-      // the shared UI prepends each page after restoring chronological order.
       items: selected.map((entry) => entry.item),
       ...(hasEarlierItems && earliestStart !== undefined && earliestStart > 0
         ? { nextCursor: encodeOffset(earliestStart) }
@@ -366,7 +396,7 @@ export async function listClaudeSessionCatalog(params: {
       const unavailable: ClaudeSessionCatalogHost = Object.assign({}, common, {
         error: {
           code: "NODE_INVOKE_FAILED",
-          message: "Paired node Claude sessions are unavailable",
+          message: NODE_INVOKE_UNAVAILABLE_MESSAGE,
         },
       });
       const eventualHost = Promise.resolve()
@@ -385,8 +415,11 @@ export async function listClaudeSessionCatalog(params: {
           });
           return Object.assign({}, common, parseCatalogPage(unwrapNodePayload(raw)));
         })
-        .catch(() => unavailable);
-      // Retain publication through cold discovery without extending the fail-soft response.
+        .catch((error: unknown) =>
+          Object.assign({}, common, {
+            error: createNodeInvokeFailedError(error),
+          }),
+        );
       publishSessionCatalogHost(params, eventualHost);
       try {
         return await withTimeout(eventualHost, NODE_CATALOG_LIST_RESPONSE_TIMEOUT_MS, {

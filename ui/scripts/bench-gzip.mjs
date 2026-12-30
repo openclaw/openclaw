@@ -1,5 +1,3 @@
-// Compare gzip encoders on final build bytes, without Brotli or I/O in the timer.
-// Run: node ui/scripts/bench-gzip.mjs [dist/control-ui] [samples=5]
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -28,7 +26,6 @@ const encoders = [
 ];
 const results = new Map();
 for (const { name, encode } of encoders) {
-  // Warm module initialization separately; this is compressor cost, not cold-build time.
   encode(bodies[0]);
   results.set(name, { runs: [], bytes: [], sha256: [] });
 }
@@ -40,7 +37,6 @@ const host = {
   load: os.loadavg(),
 };
 for (let sample = 0; sample < samples; sample++) {
-  // Alternate order to reduce shared-host/order bias; all encoders run serially.
   const order = sample % 2 ? encoders.toReversed() : encoders;
   for (const { name, encode } of order) {
     const cpu = process.cpuUsage();

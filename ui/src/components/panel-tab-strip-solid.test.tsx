@@ -17,6 +17,7 @@ function mountStrip(
     tabs: initial,
     activeId: initial[0]?.id ?? null,
     ariaControls: "panel",
+    ariaLabel: "Terminal",
     ...callbacks,
     onReorder,
     newLabel: "New tab",
@@ -30,6 +31,11 @@ function mountStrip(
   };
   return { ...view, ...callbacks, button, query, update };
 }
+it("names the tab list independently of the new-tab action", () => {
+  const { query } = mountStrip();
+  expect(query('[role="tablist"]')?.getAttribute("aria-label")).toBe("Terminal");
+});
+
 afterEach(() => {
   document.documentElement.removeAttribute("dir");
   vi.useRealTimers();
@@ -96,7 +102,6 @@ it.each(["ltr", "rtl"])("uses the same %s edge for drag preview and reorder", (d
   const { button, query } = mountStrip(undefined, onReorder);
   const [source, target] = [button("a"), button("b")] as const;
   vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 0, 80, 0));
-  // jsdom does not resolve inherited direction through custom elements.
   target.style.direction = direction;
   const dataTransfer = createDataTransferStub();
   const drag = (element: HTMLElement, type: string) => {

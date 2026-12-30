@@ -125,8 +125,6 @@ suite.define(() => {
         const reviewerRow = surface.locator(`[data-session-key="${reviewer.key}"]`);
         await childRow.waitFor();
 
-        // Capture the actual tab before asserting the regression so a failing baseline
-        // retains all three desktop presentations, not the unrelated floating Details.
         const directory = suite.artifactDir;
         for (const capture of [
           { name: "dark", mode: "dark", width: 1440 },
@@ -228,7 +226,6 @@ suite.define(() => {
   it("keeps a child paused on its background command in Waiting and its parent working", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const { parent, child } = scenario();
-      // The live row of a child that called sessions_yield on its own background exec.
       const paused = {
         ...child,
         status: undefined,
@@ -265,7 +262,6 @@ suite.define(() => {
       const row = (group: string) =>
         panel.locator(`[data-group="${group}"][data-session-key="${paused.key}"]`);
       await row("waiting").getByText("Running in background").waitFor();
-      // The phone layout reads the same fact for its status.
       await page.setViewportSize({ width: 390, height: 900 });
       await page.locator(".shell--mobile-nav").waitFor();
       await openChatSidePanelType(page, "Subagents");
@@ -291,7 +287,6 @@ suite.define(() => {
           ancestorSessions: [ancestor],
         });
       };
-      // The command exits and wakes the child under a new run.
       await change({ ...child, subagentRunState: "active" }, parent);
       await row("active").waitFor();
       await change(

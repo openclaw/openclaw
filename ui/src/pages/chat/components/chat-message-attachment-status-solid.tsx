@@ -32,10 +32,12 @@ export type AssistantAttachmentStatusCardProps = {
   badge: string;
   reason?: string;
   onRetry?: () => void;
+  retryTarget?: string;
   onOpen?: () => void;
   onFindWorkspaceFile?: () => void;
   onAllow?: () => void;
   path?: string;
+  caption?: string;
 };
 
 export function AssistantAttachmentStatusCard(
@@ -126,7 +128,12 @@ export function AssistantAttachmentStatusCard(
             type="button"
             aria-label={
               retry()
-                ? t("common.retry")
+                ? props.retryTarget
+                  ? t("chat.attachments.retryFor", {
+                      action: t("common.retry"),
+                      name: props.retryTarget,
+                    })
+                  : t("common.retry")
                 : !props.onAllow && props.onFindWorkspaceFile
                   ? t("chat.attachments.findInFilesFor", { name: props.label })
                   : undefined
@@ -151,6 +158,19 @@ export function AssistantAttachmentStatusCard(
           </button>
         </Show>
       </div>
+      <Show when={props.caption}>
+        {(caption) => (
+          <div class="chat-assistant-attachment-card__header">
+            <div
+              class="chat-voice-clip__caption"
+              dir="auto"
+              aria-label={t("chat.composer.voiceTranscript")}
+            >
+              {caption()}
+            </div>
+          </div>
+        )}
+      </Show>
       <Show when={props.onOpen && (props.onRetry || props.onAllow)}>
         <button
           type="button"

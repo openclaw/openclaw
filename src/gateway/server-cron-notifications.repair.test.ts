@@ -1,5 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import {
+  createTelegramDelivery,
+  setupFailureAlertSuite,
+} from "../cron/service.failure-alert.test-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   enqueueSessionEventForHost: vi.fn(),
@@ -38,7 +43,7 @@ async function runRepairAndCaptureBudget(opts: { elapsed: number; wall: number }
     cancel: () => true,
   });
   const context = {
-    cron: { getJob: () => ({ id: "job-1" }) },
+    cron: { getJob: () => makeCronJob({}) },
   } as unknown as GatewayRequestContext;
 
   const repair = createGatewayCronFailureRepair({}, () => context);
@@ -87,26 +92,96 @@ it.each([
 ])("$name", async ({ elapsed, wall }) => {
   const budget = await runRepairAndCaptureBudget({ elapsed, wall });
   expect(budget).toBe(30_000 - elapsed);
-  expect(budget).toBeGreaterThan(0);
+});
+
+it.each([
+  { delivered: true, changed: false, told: 1 },
+  { delivered: true, changed: true, told: 0 },
+  { delivered: false, changed: false, told: 0 },
+])("reports whether the repair left it to the owner", async ({ delivered, changed, told }) => {
+  const job = (message: string) => makeCronJob({ payload: { kind: "agentTurn", message } });
+  let current = job("Old format");
+  mocks.enqueueSessionEventForHost.mockReturnValue({
+    accepted: Promise.resolve({ ok: true }),
+    settled: Promise.resolve().then(async () => {
+      await Promise.resolve();
+      if (changed) {
+        current = job("New format");
+      }
+      return { status: "completed", executionStarted: true, delivered };
+    }),
+    cancel: () => true,
+  });
+  const context = { cron: { getJob: () => current } } as unknown as GatewayRequestContext;
+  const onOwnerTold = vi.fn();
+  await createGatewayCronFailureRepair({}, () => context).runCronFailureRepair({
+    jobId: "job-1",
+    repairId: "repair-1",
+    onOwnerTold,
+    timeoutMs: 30_000,
+    agentId: "main",
+    sessionKey: "agent:main:owner",
+    message: "repair the failing cron",
+  });
+  expect(onOwnerTold).toHaveBeenCalledTimes(told);
 });
 
 it("hands the notice back when the owner turn failed before replying", async () => {
-  // The owner's models are out of quota too, so the repair turn starts and fails silently.
   mocks.enqueueSessionEventForHost.mockReturnValue({
     accepted: Promise.resolve({ ok: true }),
     settled: Promise.resolve({ status: "failed", executionStarted: true, delivered: false }),
     cancel: () => true,
   });
-  const context = { cron: { getJob: () => ({ id: "job-1" }) } } as unknown as GatewayRequestContext;
+  const context = { cron: { getJob: () => makeCronJob({}) } } as unknown as GatewayRequestContext;
   const repair = createGatewayCronFailureRepair({}, () => context);
+  const onAccepted = vi.fn();
   await expect(
     repair.runCronFailureRepair({
       jobId: "job-1",
       repairId: "repair-1",
+      onAccepted,
       timeoutMs: 30_000,
       agentId: "main",
       sessionKey: "agent:main:owner",
       message: "repair the failing cron",
     }),
   ).rejects.toThrow("Cron failure repair did not run: failed");
+  expect(onAccepted).toHaveBeenCalledOnce();
+});
+
+describe("alert after a failed repair turn", () => {
+  const { withFailureAlertCron } = setupFailureAlertSuite();
+
+  it.each([
+    { delivered: false, alerts: 1 },
+    { delivered: true, alerts: 0 },
+  ])("sends $alerts alerts when the answer was delivered: $delivered", ({ alerts, delivered }) =>
+    withFailureAlertCron({}, async (f) => {
+      const context = { cron: f.cron } as unknown as GatewayRequestContext;
+      const { runCronFailureRepair } = createGatewayCronFailureRepair({}, () => context);
+      f.runCronFailureRepair.mockImplementation(runCronFailureRepair);
+      mocks.enqueueSessionEventForHost.mockReturnValue({
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({
+          status: "failed",
+          executionStarted: true,
+          delivered,
+        }),
+        cancel: () => true,
+      });
+      const job = await f.addJob("daily report", {
+        delivery: createTelegramDelivery(),
+        owner: { agentId: "main", sessionKey: "agent:main:main" },
+        failureAlert: { cooldownMs: 0 },
+      });
+      await f.cron.run(job.id, "force");
+      await vi.waitFor(() => expect(f.runCronFailureRepair).toHaveBeenCalledOnce());
+      await Promise.allSettled(f.runCronFailureRepair.mock.results.map(({ value }) => value));
+      await vi.waitFor(() =>
+        expect(f.cron.getJob(job.id)?.state.lastFailureNotificationId).toBeDefined(),
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.sendCronFailureAlert).toHaveBeenCalledTimes(alerts);
+    }),
+  );
 });

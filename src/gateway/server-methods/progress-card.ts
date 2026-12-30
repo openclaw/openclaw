@@ -39,7 +39,6 @@ function resolveProgressCardSession(
 }
 
 function projectProgressCard(card: ProgressCard | null, scopeKey: string): ProgressCard | null {
-  // Wire identities distinguish owners; SQLite cards reference the canonical session row.
   return card ? { ...card, sessionKey: scopeKey } : null;
 }
 
@@ -84,9 +83,10 @@ export const progressCardHandlers: GatewayRequestHandlers = {
     if (!session) {
       return;
     }
-    // Lazy handler preparation can outlive the session authorized by the router.
     sessionMutationAuthorization?.assertCurrent();
-    const read = await retainSessionScopedRead(options, session.sessionKey, session.agentId);
+    const read = await retainSessionScopedRead(options, session.sessionKey, session.agentId, {
+      allowMetadataChanges: true,
+    });
     try {
       const card = await progressCardStore.get(session.sessionKey, session.agentId);
       sessionMutationAuthorization?.assertCurrent();

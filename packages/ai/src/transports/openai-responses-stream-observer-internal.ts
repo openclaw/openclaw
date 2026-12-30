@@ -17,9 +17,9 @@ const STRING_DELTA_EVENTS = new Set([
   "response.text.delta",
 ]);
 
+export const responsesSseRecordCounts = new WeakMap<object, number>();
+
 export function adaptResponsesStreamEvent(rawEvent: unknown): OpenAIResponsesStreamEvent {
-  // Guarded HTTP turns a unary JSON body into one SSE data event. Reuse the
-  // terminal consumer for Responses snapshots instead of projecting a second answer.
   const event =
     isRecord(rawEvent) &&
     rawEvent.type === undefined &&
@@ -104,9 +104,11 @@ export function observeResponsesStream<TEvent>(
           incompleteReason = details.reason;
         }
       }
-      eventCount += 1;
-      eventTypes.set(type, (eventTypes.get(type) ?? 0) + 1);
-      if (eventCount === 1) {
+      const firstEvent = eventCount === 0;
+      const records = (record && responsesSseRecordCounts.get(record)) ?? 1;
+      eventCount += records;
+      eventTypes.set(type, (eventTypes.get(type) ?? 0) + records);
+      if (firstEvent) {
         emitModelTransportDebug(
           log,
           () =>

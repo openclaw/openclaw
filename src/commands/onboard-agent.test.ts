@@ -55,7 +55,6 @@ it("provisions explicit main through createAgent on a fresh install", async () =
   expect(mocks.createAgent.mock.calls[0]?.[0]?.entry).not.toHaveProperty("default");
   expect(result).toMatchObject({
     agentId: "main",
-    // Creation rebases the caller onto its own persisted config revision.
     configHash: "hash-after-create",
     config: {
       agents: { defaults: { model }, entries: { main: {} } },

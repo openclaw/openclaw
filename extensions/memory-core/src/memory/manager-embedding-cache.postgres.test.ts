@@ -273,7 +273,6 @@ describe.skipIf(!connection)("PostgreSQL memory embedding cache", () => {
   }
 
   it("evicts preferred unreferenced rows before older live rows by the canonical key", () => {
-    // pending-at-fence is not older than the oldest published chunk.
     const remaining = seedEviction(
       [
         ["openai", "k", "live", 1],
@@ -326,11 +325,9 @@ describe.skipIf(!connection)("PostgreSQL memory embedding cache", () => {
         cacheSize: { size: 4, exact: true },
         unreferencedFirst: { identities },
       });
-    // Both listed identities are preferred before the live row, oldest first.
     insert("new-1", [a, b]);
     insert("new-2", [a, b]);
     expect(remaining()).toEqual(["live", "new-1", "new-2", "pending"]);
-    // Without preferred identities the reservation takes the oldest row.
     insert("new-3", []);
     expect(remaining()).toEqual(["new-1", "new-2", "new-3", "pending"]);
   });

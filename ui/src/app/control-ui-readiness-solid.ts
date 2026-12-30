@@ -44,7 +44,6 @@ async function settleShellReadiness(
       return { kind: "loading", navigationVisible: true };
     }
     await sidebar.updateComplete;
-    // Windowed rows publish after the shared geometry reads, then commit through Solid.
     await new Promise<void>((resolve) => {
       scheduleLayout(resolve, () => () => resolve());
     });
@@ -58,7 +57,6 @@ async function settleShellReadiness(
   return { kind: "shell", navigationVisible, sessionKey: shell.activeSessionKey };
 }
 
-/** Loaded on automation's first read; effects observe current facts and commit without a redraw. */
 export function createSolidControlUiReadiness(
   root: HTMLElement,
   runtime: ApplicationRuntime,
@@ -86,13 +84,11 @@ export function createSolidControlUiReadiness(
     await terminal?.updateComplete;
     return {
       ...presentation,
-      // The shell accepts the first shortcut before its terminal code is requested.
       terminalActivationReady: shell?.element.isConnected
         ? shell.terminalActivationReady === true
         : terminal?.isConnected === true && terminal.available === true,
     };
   });
-  // Publish committed DOM readiness to the external automation hook.
   createEffect(
     () => {
       trackRoot();

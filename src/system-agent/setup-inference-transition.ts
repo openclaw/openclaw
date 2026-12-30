@@ -69,7 +69,6 @@ export function restoreSetupInferenceConfig(
   return { config: applyMergePatch(current, reverse) as OpenClawConfig, written: true };
 }
 
-/** Captures only this file writer's effects for conditional recovery. */
 export function captureSetupInferenceFileUndo(
   snapshot: ConfigFileSnapshot,
   candidate: OpenClawConfig,
@@ -94,7 +93,6 @@ export function captureSetupInferenceFileUndo(
       writeOptions: copyRuntimeConfigWriteApplication(writeOptions, {
         ...writeOptions,
         expectedConfigPath: snapshot.path,
-        // The conditional inverse removes only this setup's own changes.
         allowConfigSizeDrop: true,
       }),
       transform: (config) => ({
@@ -105,10 +103,8 @@ export function captureSetupInferenceFileUndo(
   };
 }
 
-/** Setup coordinates effects; the selected config and auth owners retain their own undo. */
 export async function commitSetupInferenceActivation(params: {
   preserveWorkingConnection?: boolean;
-  /** First-run clients cannot complete a restart handshake, but may load a new plugin. */
   requireApplied?: true;
   configTarget: SetupInferenceConfigTarget;
   config: OpenClawConfig;
@@ -151,7 +147,6 @@ export async function commitSetupInferenceActivation(params: {
           prepare: async (assertCurrent) => {
             assertApplicationCurrent = assertCurrent;
             assertCurrent();
-            // Recovery must capture auth only after restoring this activation's credential.
             await rollbackCredential();
           },
         })

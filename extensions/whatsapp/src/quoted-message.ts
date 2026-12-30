@@ -13,8 +13,6 @@ import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { jidToE164 } from "./targets-runtime.js";
 
-// Outbound callers only have a message ID; retain the sender and preview needed for quotes.
-
 type QuotedMeta = {
   participant?: string;
   participantE164?: string;
@@ -24,13 +22,23 @@ type QuotedMeta = {
 };
 type CacheEntry = { meta: QuotedMeta; ts: number };
 type QuotedMetaLookup = QuotedMeta & { remoteJid: string };
+type ActiveQuote = {
+  accountId: string;
+  messageId: string;
+  meta: QuotedMetaLookup;
+  revoked: boolean;
+};
+type QuoteCache = {
+  entries: Map<string, CacheEntry>;
+  active: Set<ActiveQuote>;
+};
+const quoteLifetimes = new WeakMap<object, ActiveQuote>();
 
 export type WhatsAppQuotedMessageKey = {
   id: string;
   remoteJid: string;
   fromMe: boolean;
   participant?: string;
-  /** Target JID against which quote lookup proved the cached conversation equivalent. */
   lookupTargetJid?: string;
   messageText?: string;
   media?: MediaPlaceholderTextFact;
@@ -38,19 +46,74 @@ export type WhatsAppQuotedMessageKey = {
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_ENTRIES = 500;
-const cacheStore = createPluginRuntimeStore<Map<string, CacheEntry>>(
-  "WhatsApp quote cache not initialized",
-);
+const cacheStore = createPluginRuntimeStore<QuoteCache>("WhatsApp quote cache not initialized");
 
-function getCache(): Map<string, CacheEntry> {
+function getQuoteCache(): QuoteCache {
   let cache = cacheStore.tryGetRuntime();
   if (!cache) {
-    cache = new Map();
+    cache = { entries: new Map(), active: new Set() };
     cacheStore.setRuntime(cache);
   }
-  // The instance releases its slot only after admitted work settles. A native
-  // ESM module can survive reload, so it must not own the cached message bodies.
   return cache;
+}
+
+function getCache(): Map<string, CacheEntry> {
+  return getQuoteCache().entries;
+}
+
+export async function withCachedQuotedMessage<T>(
+  params: {
+    accountId: string;
+    targetJid: string;
+    messageId?: string;
+    cached?: QuotedMetaLookup;
+  },
+  send: (key: WhatsAppQuotedMessageKey | undefined) => Promise<T>,
+): Promise<T> {
+  const id = params.messageId?.trim();
+  if (!id) {
+    return await send(undefined);
+  }
+  const cached = params.cached;
+  const key: WhatsAppQuotedMessageKey = {
+    id,
+    remoteJid: cached?.remoteJid ?? params.targetJid,
+    fromMe: cached?.fromMe ?? false,
+    participant: cached?.participant,
+    ...(cached && cached.remoteJid !== params.targetJid
+      ? { lookupTargetJid: params.targetJid }
+      : {}),
+    messageText: cached?.body,
+    media: cached?.media,
+  };
+  if (!cached || (!key.messageText && !formatMediaPlaceholderText(key.media ? [key.media] : []))) {
+    return await send(key);
+  }
+  const cache = getQuoteCache();
+  const quote: ActiveQuote = {
+    accountId: params.accountId,
+    messageId: id,
+    meta: cached,
+    revoked: false,
+  };
+  cache.active.add(quote);
+  quoteLifetimes.set(key, quote);
+  try {
+    return await send(key);
+  } finally {
+    cache.active.delete(quote);
+    quoteLifetimes.delete(key);
+  }
+}
+
+export function resolveQuotedMessageOptionsForSend(
+  options: MiscMessageGenerationOptions | undefined,
+): MiscMessageGenerationOptions | undefined {
+  if (!options?.quoted || !quoteLifetimes.get(options.quoted)?.revoked) {
+    return options;
+  }
+  const { quoted: _quoted, ...unquoted } = options;
+  return Object.keys(unquoted).length ? unquoted : undefined;
 }
 
 function makeCacheKey(accountId: string, remoteJid: string, messageId: string): string {
@@ -77,6 +140,43 @@ export function lookupInboundMessageMeta(
   messageId: string,
 ): QuotedMeta | undefined {
   return readCachedMessageMeta(makeCacheKey(accountId, remoteJid, messageId));
+}
+
+export function cacheInboundMessageEdit(
+  accountId: string,
+  remoteJid: string,
+  messageId: string,
+  edit: { body: string; participant?: string } | null,
+): void {
+  if (!edit) {
+    const state = getQuoteCache();
+    for (const quote of state.active) {
+      if (
+        quote.accountId === accountId &&
+        quote.messageId === messageId &&
+        matchesQuotedConversationTarget(remoteJid, quote.meta)
+      ) {
+        quote.revoked = true;
+      }
+    }
+    const cache = state.entries;
+    const prefix = `${accountId}:`;
+    const suffix = `:${messageId}`;
+    for (const [cacheKey, { meta }] of cache) {
+      if (!cacheKey.startsWith(prefix) || !cacheKey.endsWith(suffix)) {
+        continue;
+      }
+      const candidateJid = cacheKey.slice(prefix.length, cacheKey.length - suffix.length);
+      if (matchesQuotedConversationTarget(remoteJid, { remoteJid: candidateJid, ...meta })) {
+        cache.delete(cacheKey);
+      }
+    }
+    return;
+  }
+  cacheInboundMessageMeta(accountId, remoteJid, messageId, {
+    ...lookupInboundMessageMeta(accountId, remoteJid, messageId),
+    ...edit,
+  });
 }
 
 function readCachedMessageMeta(cacheKey: string): QuotedMeta | undefined {
@@ -176,18 +276,20 @@ export function lookupInboundMessageMetaForTarget(
   return matched;
 }
 
-export function buildQuotedMessageOptions(params: {
-  messageId?: string | null;
-  remoteJid?: string | null;
-  fromMe?: boolean;
-  participant?: string;
-  destinationJid?: string;
-  requestedJid?: string;
-  lookupTargetJid?: string;
-  /** Original message text — shown in the quote preview bubble. */
-  messageText?: string;
-  media?: MediaPlaceholderTextFact;
-}): MiscMessageGenerationOptions | undefined {
+export function buildQuotedMessageOptions(
+  params: {
+    messageId?: string | null;
+    remoteJid?: string | null;
+    fromMe?: boolean;
+    participant?: string;
+    destinationJid?: string;
+    requestedJid?: string;
+    lookupTargetJid?: string;
+    messageText?: string;
+    media?: MediaPlaceholderTextFact;
+  },
+  sourceKey?: WhatsAppQuotedMessageKey,
+): MiscMessageGenerationOptions | undefined {
   const id = params.messageId?.trim();
   const quotedRemoteJid = params.remoteJid?.trim();
   const previewText = [
@@ -196,7 +298,6 @@ export function buildQuotedMessageOptions(params: {
   ]
     .filter(Boolean)
     .join("\n");
-  // Baileys needs quote content; a cache miss uses the ordinary unquoted send.
   if (!id || !quotedRemoteJid || !previewText) {
     return undefined;
   }
@@ -204,8 +305,6 @@ export function buildQuotedMessageOptions(params: {
   const destinationJid = params.destinationJid?.trim();
   const requestedJid = params.requestedJid?.trim();
   const lookupTargetJid = params.lookupTargetJid?.trim();
-  // Reconcile only a quote tied to this requested conversation. Other JIDs can
-  // intentionally represent status, group, or cross-conversation replies.
   if (
     destinationJid &&
     requestedJid &&
@@ -219,7 +318,7 @@ export function buildQuotedMessageOptions(params: {
       remoteJid = destinationJid;
     }
   }
-  return {
+  const options = {
     quoted: {
       key: {
         remoteJid,
@@ -230,4 +329,9 @@ export function buildQuotedMessageOptions(params: {
       message: { conversation: previewText },
     },
   } as MiscMessageGenerationOptions;
+  const lifetime = sourceKey && quoteLifetimes.get(sourceKey);
+  if (lifetime && options.quoted) {
+    quoteLifetimes.set(options.quoted, lifetime);
+  }
+  return options;
 }

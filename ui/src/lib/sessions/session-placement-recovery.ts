@@ -19,7 +19,10 @@ import {
   sessionPlacementRecoveryExactStorageKey,
   sessionPlacementRecoveryExactStorageKeys,
 } from "./session-placement-recovery-storage-key.ts";
-import { listSessionPlacementRecoveryStorageKeys } from "./session-placement-recovery-storage-scope.ts";
+import {
+  listSessionPlacementRecoveryStorageKeys,
+  sessionPlacementRecoveryStorage,
+} from "./session-placement-recovery-storage-scope.ts";
 
 export type SessionPlacementStartMode = "dispatch" | "recover" | "retry" | "resend";
 
@@ -60,6 +63,7 @@ type SessionPlacementSubmission = {
   gatewayUrl: string;
   recoveryScope: string;
   createParams?: SessionPlacementCreateParams;
+  savedAt?: number;
 };
 
 export type SessionPlacementPendingRecovery = SessionPlacementSubmission & {
@@ -74,10 +78,10 @@ export type SessionPlacementRecovery =
   | SessionPlacementPendingRecovery
   | SessionPlacementPausedRecovery;
 
+type RecoveryStorage = typeof sessionPlacementRecoveryStorage;
+
 const SESSION_PLACEMENT_ERROR_MAX_LENGTH = 4096;
 
-// Keep the create -> dispatch -> first-send handoff recoverable across reloads,
-// while scoping it to this tab, Gateway, and authenticated credential.
 const PLACEMENT_CREATE_STRING_FIELDS = [
   "category",
   "displayName",
@@ -272,18 +276,17 @@ function validateSessionPlacementRecovery(
   } as SessionPlacementRecovery; // SAFETY: every recovery field and target were validated.
 }
 
-function removeSessionPlacementRecoveryRow(storage: Storage, key: string): boolean {
+function removeSessionPlacementRecoveryRow(storage: RecoveryStorage, key: string): boolean {
   try {
     storage.removeItem(key);
     return true;
   } catch {
-    // Recovery state is best-effort to remove after completion or validation failure.
     return false;
   }
 }
 
 function readOwnedSessionPlacementRecovery(
-  storage: Storage,
+  storage: RecoveryStorage,
   key: string,
   gatewayUrl: string,
   recoveryScope: string,
@@ -316,8 +319,6 @@ function readOwnedSessionPlacementRecovery(
           recovery.target.kind === "profile" && recovery.target.required === true,
         )
     ) {
-      // Every row below a framed scope prefix belongs to that exact scope.
-      // A bad row can therefore be removed without touching another namespace.
       removeSessionPlacementRecoveryRow(storage, key);
       return null;
     }
@@ -328,7 +329,7 @@ function readOwnedSessionPlacementRecovery(
 }
 
 function relocateSessionPlacementRecoveryRow(
-  storage: Storage,
+  storage: RecoveryStorage,
   sourceKey: string,
   sourceRaw: string,
   recovery: SessionPlacementRecovery,
@@ -339,29 +340,24 @@ function relocateSessionPlacementRecoveryRow(
     recovery.sessionKey,
     recovery.target.kind === "profile" && recovery.target.required === true,
   );
-  const serialized = JSON.stringify(recovery);
+  const serialized = JSON.stringify({ savedAt: Date.now(), ...recovery });
   try {
     if (storage.getItem(key) !== null) {
       return null;
     }
-    // Relocate instead of copying so a full store needs no duplicate capacity.
     storage.removeItem(sourceKey);
     storage.setItem(key, serialized);
     return recovery;
-  } catch {
-    // The original bytes are restored below so a later attempt can retry.
-  }
+  } catch {}
   removeSessionPlacementRecoveryRow(storage, key);
   try {
     storage.setItem(sourceKey, sourceRaw);
-  } catch {
-    // Fail closed if even the original bytes no longer fit.
-  }
+  } catch {}
   return null;
 }
 
 function readStoredSessionPlacementRecovery(
-  storage: Storage,
+  storage: RecoveryStorage,
   gatewayUrl: string,
   recoveryScope: string,
   sessionKey: string,
@@ -393,10 +389,9 @@ function readStoredSessionPlacementRecovery(
   return null;
 }
 
-function withRecoveryStorage<T>(fallback: T, operation: (storage: Storage) => T): T {
+function withRecoveryStorage<T>(fallback: T, operation: (storage: RecoveryStorage) => T): T {
   try {
-    const storage = globalThis.sessionStorage;
-    return storage ? operation(storage) : fallback;
+    return operation(sessionPlacementRecoveryStorage);
   } catch {
     return fallback;
   }
@@ -490,7 +485,7 @@ export function writeSessionPlacementRecovery(recovery: SessionPlacementRecovery
         Boolean(relocateSessionPlacementRecoveryRow(storage, existing.key, raw, normalized))
       );
     }
-    storage.setItem(key, JSON.stringify(normalized));
+    storage.setItem(key, JSON.stringify({ savedAt: Date.now(), ...normalized }));
     return true;
   });
 }
@@ -570,8 +565,6 @@ export function clearSessionPlacementRecovery(
       ? sessionPlacementRecoveryExactStorageKeys(gatewayUrl, recoveryScope, expectedSessionKey)
       : listSessionPlacementRecoveryStorageKeys(gatewayUrl, recoveryScope);
     for (const key of keys) {
-      // Async completion may belong to an older submission at this session key.
-      // Unconditional session/scope retirement remains available to intentional deletion.
       if (
         expectedMessageId &&
         parseStoredSessionPlacementRecovery(storage.getItem(key) ?? "")?.messageId !==
@@ -600,8 +593,6 @@ export function pauseSessionPlacementRecovery(
   };
   const persisted = persistent && writeSessionPlacementRecoveryIfAvailable(paused);
   if (persistent && !persisted) {
-    // Preserve input in memory without leaving an executable pending row when
-    // storage refuses the paused replacement. Never retire a newer submission.
     const stored = readSessionPlacementRecovery(
       recovery.gatewayUrl,
       recovery.recoveryScope,

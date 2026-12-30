@@ -16,7 +16,10 @@ import {
   type SecretInputStringResolution,
   type SecretInputStringResolutionMode,
 } from "openclaw/plugin-sdk/secret-input";
-import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeOptionalString,
+  normalizeStringEntries,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeSmsAllowFrom, normalizeSmsPhoneNumber } from "./phone.js";
 import { parseSmsPublicWebhookUrl } from "./public-webhook-url.js";
 import type { ResolvedSmsAccount, SmsChannelConfig } from "./types.js";
@@ -46,8 +49,6 @@ function parseTextChunkLimit(raw: unknown): number {
     return raw;
   }
   if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
-    // Positive like the numeric branch: a zero limit makes chunkSmsPlainText
-    // in send.ts emit one Twilio send per character.
     return parseStrictPositiveInteger(raw.trim()) ?? DEFAULT_TEXT_CHUNK_LIMIT;
   }
   return DEFAULT_TEXT_CHUNK_LIMIT;
@@ -92,6 +93,10 @@ export function resolveSmsAccount(
   return readSmsAccount(cfg, accountId, "strict").account;
 }
 
+export function resolveSmsAccountLabel(account: ResolvedSmsAccount): string {
+  return account.name ?? (account.fromNumber || account.messagingServiceSid || "SMS");
+}
+
 function readSmsAccount(
   cfg: OpenClawConfig,
   accountId: string | null | undefined,
@@ -131,6 +136,7 @@ function readSmsAccount(
   });
   const account: ResolvedSmsAccount = {
     accountId: id,
+    name: normalizeOptionalString(merged.name),
     enabled: channelCfg.enabled !== false && accountConfig?.enabled !== false,
     accountSid: (merged.accountSid ?? envAccountSid ?? "").trim(),
     authToken: authToken.value ?? "",
@@ -163,7 +169,7 @@ export function inspectSmsAccount(cfg: OpenClawConfig, accountId?: string | null
   );
   return {
     accountId: account.accountId,
-    name: account.fromNumber || account.messagingServiceSid || "SMS",
+    name: resolveSmsAccountLabel(account),
     enabled: account.enabled,
     configured,
     tokenStatus,

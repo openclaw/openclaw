@@ -13,7 +13,6 @@ const continuations = resolveGlobalSingleton(
   () => new Set<SessionContinuation>(),
 );
 
-/** The capture owner retains the source until completion or cancellation, including after yield. */
 export function createSessionContinuationLifetime(
   target: { sessionKey: string; agentId?: string } | undefined,
   gatewayOwner: GatewayContextResolver | undefined,

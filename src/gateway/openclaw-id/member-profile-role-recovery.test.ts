@@ -83,7 +83,6 @@ it.for<Change>([
           setUserProfileRole(profile.id, null);
           invalidateOperatorRolePolicy(profile.id, { roleOnly: true });
         } else if (change === "demote-while-down") {
-          // A role written while the Gateway is down publishes no live invalidation.
           setUserProfileRole(profile.id, null);
         } else if (change === "openclaw-id-remove") {
           listed = false;
@@ -103,7 +102,6 @@ it.for<Change>([
             expect(authority.signal?.aborted).not.toBe(true);
           }
         }
-        // Bare captured/restored requests may finish; fresh admission uses the changed source.
         for (const authority of [retained.authority, previouslyRestored.authority]) {
           expect(authority.signal?.aborted).not.toBe(true);
         }

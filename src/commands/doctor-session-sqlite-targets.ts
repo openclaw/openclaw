@@ -1,6 +1,8 @@
-/** Offline Doctor target discovery and legacy-source admission. */
 import fs from "node:fs";
 import path from "node:path";
+import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
+import { resolveAgentDir } from "../agents/agent-scope-config.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { loadConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { selectSessionStoreMaintenanceTargets } from "../config/sessions/targets-maintenance.js";
@@ -25,7 +27,11 @@ import {
   hasOrphanedSqliteSidecars,
   resolveSqliteDatabaseFilePaths,
 } from "../infra/sqlite-files.js";
-import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
+import {
+  LEGACY_IMPLICIT_AGENT_ID,
+  normalizeAgentIdSelectorStrict,
+  normalizeAgentIdStrict,
+} from "../routing/session-key.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { HistoricalArchiveSources } from "./doctor-session-sqlite-discovery.js";
 import type {
@@ -72,10 +78,9 @@ export async function prepareDoctorSessionSqliteTargets(
       integrityCheck: params.mode === "import" ? params.integrityCheck : "full",
     });
   };
-  if (params.mode === "import") {
+  if (params.mode === "import" && params.invocationPurpose !== "startup") {
     await repairEntryStates(resolved.targets);
   }
-  // Recovery reuses this preparation only after restoring or repairing each physical target.
   return { ...resolved, repairEntryStates };
 }
 
@@ -90,7 +95,7 @@ export function assertDoctorSessionSqliteTargetsNotAliased(
     `session SQLite ${params.mode}`,
     resolveDoctorSessionSqliteMaintenancePaths(params.targets),
     resolveDoctorSessionSqliteMaintenanceRoots(params.targets, params.env),
-    params.allAgents && !params.agent && !params.store && params.knownTargets
+    params.allAgents && params.agent === undefined && !params.store && params.knownTargets
       ? {
           paths: resolveDoctorSessionSqliteMaintenancePaths(params.knownTargets),
           ownershipRoots: resolveDoctorSessionSqliteMaintenanceRoots(
@@ -112,15 +117,54 @@ export function createMigrationTargetInput(
   };
 }
 
-// Direct store migrations are scoped by path; broader agent discovery needs runtime config.
+export function resolveStrictDoctorSessionSqliteStorePath(
+  store: string | undefined,
+): string | undefined {
+  if (store !== undefined && !store.trim()) {
+    throw new Error(
+      "--session-sqlite-store must not be empty. Supply a store path or omit --session-sqlite-store.",
+    );
+  }
+  return store;
+}
+
+export function resolveStrictDoctorSessionSqliteAgentId(
+  agent: string | undefined,
+): string | undefined {
+  if (agent === undefined) {
+    return undefined;
+  }
+  const trimmed = agent.trim();
+  if (!trimmed) {
+    throw new Error(
+      "--session-sqlite-agent must not be empty. Supply an agent ID or omit --session-sqlite-agent.",
+    );
+  }
+  const normalized = normalizeAgentIdSelectorStrict(trimmed);
+  if (!normalized.ok) {
+    throw new Error(
+      `Unknown agent id "${trimmed}". Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
+    );
+  }
+  return normalized.value;
+}
+
 export function resolveDoctorSessionSqliteConfig(
   options: DoctorSessionSqliteOptions,
 ): OpenClawConfig {
   if (options.cfg) {
     return options.cfg;
   }
-  const requestedAgentId = normalizeAgentId(options.agent ?? LEGACY_IMPLICIT_AGENT_ID);
-  return options.store ? { agents: { entries: { [requestedAgentId]: {} } } } : loadConfig();
+  if (!options.store) {
+    return loadConfig();
+  }
+  if (options.agent === undefined) {
+    return { agents: { entries: { [LEGACY_IMPLICIT_AGENT_ID]: {} } } };
+  }
+  const normalized = normalizeAgentIdSelectorStrict(options.agent.trim());
+  return normalized.ok
+    ? { agents: { entries: { [normalized.value]: {} } } }
+    : { agents: { entries: {} } };
 }
 
 export function resolveDoctorSessionSqliteMaintenancePaths(
@@ -176,11 +220,13 @@ export function resolveDoctorSessionSqliteTargets(params: {
   mode: DoctorSessionSqliteMode;
   store?: string;
 }): { targets: SessionStoreTarget[]; knownTargets?: SessionStoreTarget[] } {
-  if (params.store) {
+  const strictAgentId = resolveStrictDoctorSessionSqliteAgentId(params.agent);
+  const store = resolveStrictDoctorSessionSqliteStorePath(params.store);
+  if (store !== undefined) {
     return {
       targets: resolveSessionStoreTargets(
         params.cfg,
-        { store: params.store, agent: params.agent, allAgents: params.allAgents },
+        { store, agent: params.agent, allAgents: params.allAgents },
         { env: params.env },
       ),
     };
@@ -190,27 +236,32 @@ export function resolveDoctorSessionSqliteTargets(params: {
   if (
     params.mode === "restore" ||
     params.mode === "recover" ||
-    (discoversHistory && params.agent)
+    (discoversHistory && strictAgentId !== undefined)
   ) {
-    const candidates = resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
+    const sessionCandidates = resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
       env: params.env,
     });
-    if (!params.agent) {
+    const candidates =
+      params.mode === "recover"
+        ? withNativeAgentDatabasePaths(params.cfg, params.env, sessionCandidates)
+        : sessionCandidates;
+    if (strictAgentId === undefined) {
       return { targets: candidates, knownTargets: candidates };
     }
-    const requestedAgentId = normalizeAgentId(params.agent);
     return {
-      targets: candidates.filter((target) => normalizeAgentId(target.agentId) === requestedAgentId),
+      targets: candidates.filter((target) => {
+        const candidateNormalized = normalizeAgentIdStrict(target.agentId);
+        return candidateNormalized.ok && candidateNormalized.value === strictAgentId;
+      }),
       knownTargets: candidates,
     };
   }
-  if (params.agent) {
+  if (params.agent !== undefined) {
     return {
       targets: resolveAgentSessionStoreTargetsSync(params.cfg, params.agent, { env: params.env }),
     };
   }
   if (params.allAgents) {
-    // Discovery must admit validated directories even before either registry exists.
     const candidates = discoversHistory
       ? resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, { env: params.env })
       : resolveAllAgentSessionStoreTargetsSync(params.cfg, { env: params.env });
@@ -224,6 +275,38 @@ export function resolveDoctorSessionSqliteTargets(params: {
     };
   }
   return { targets: resolveSessionStoreTargets(params.cfg, {}, { env: params.env }) };
+}
+
+function withNativeAgentDatabasePaths(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  targets: SessionStoreTarget[],
+): SessionStoreTarget[] {
+  const fileId = (pathname: string) => {
+    try {
+      const stat = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
+      return stat && `${stat.dev}:${stat.ino}`;
+    } catch {
+      return undefined;
+    }
+  };
+  const covered = new Set<string>();
+  for (const target of targets) {
+    const derived = resolveTargetSqlitePath(target, env);
+    covered.add(derived);
+    const derivedId = fileId(derived);
+    if (derivedId !== undefined) {
+      covered.add(derivedId);
+    }
+  }
+  const native = listGatewayOwnedAgentIds(cfg).flatMap((agentId) => {
+    const sqlitePath = path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
+    const nativeId = fileId(sqlitePath);
+    return covered.has(sqlitePath) || (nativeId !== undefined && covered.has(nativeId))
+      ? []
+      : [{ agentId, storePath: sqlitePath, sqlitePath }];
+  });
+  return [...targets, ...native];
 }
 
 export function filterLegacySessionStoreTargets(

@@ -1,9 +1,3 @@
-// Synthetic category registration through the real Gateway WebSocket transport.
-// Built-CLI mutation proof (fresh state per baseline/candidate run):
-// node --import ./scripts/tsx.mjs scripts/perf/session-group-registration-measure.ts \
-//   --mutations --entry dist/entry.js --state-dir .local/group-run --registrations 20
-// Alternate baseline/candidate builds for >=5 pairs; first-use and warm timings
-// stay separate. Add --cpu-profile only for a separate diagnostic run.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -97,8 +91,6 @@ const phase = (name: string) => {
 };
 phase("boot");
 const { GatewayClient } = await import("../../src/gateway/client.js");
-// Keep the original in-process registration probe, but require the shipped CLI
-// boundary for mutation latency so source-loader startup is not measured.
 const child = entry
   ? spawn(
       process.execPath,

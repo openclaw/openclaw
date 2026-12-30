@@ -76,7 +76,7 @@ it.each([
     });
     const error = handlers.get("error")!;
     const rejection = handlers.get("unhandledrejection")!;
-    error({ type: "error" }); // Resource-load Events have no script message or error.
+    error({ type: "error" });
     const reason = {
       get message() {
         throw new Error("getter");
@@ -118,13 +118,8 @@ it("keeps the wrapped document bytes stable", () => {
     "5be8f568e4c4845a463f21115e202834dbf359003cd362f9e1f2446a2f7b9517",
   );
 });
-// The host side reads port data through the pristine getter, so a widget
-// override of MessageEvent.prototype.data only ever sees the wrapper's reads.
 const messageData = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data")!;
 async function bootWrappedWidget(body: string) {
-  // jsdom has no MessageChannel and drops transferred ports, so the real wrapper
-  // gets Node's channel (and its MessageEvent) and the parent's postMessage
-  // records its port offers.
   const dom = new JSDOM("<iframe></iframe>", { runScripts: "dangerously" });
   onTestFinished(() => dom.window.close());
   const offers: Array<{ type: string; port?: MessagePort }> = [];
@@ -170,7 +165,6 @@ it("never turns script-dispatched link clicks into host.open", async () => {
       events.push(event);
     }
   }
-  // The same port stays live: a granted API request still reaches the host.
   void (
     frame as unknown as { openclaw: { state: { emit: (payload: unknown) => unknown } } }
   ).openclaw.state.emit({ live: true });
@@ -191,7 +185,6 @@ it("keeps its private bridge port from a widget's MessageEvent data override", a
       'const original=Object.getOwnPropertyDescriptor(MessageEvent.prototype,"data");' +
       'Object.defineProperty(MessageEvent.prototype,"data",{configurable:true,' +
       "get(){const data=original.get.call(this);" +
-      // Node's worker RPC shares this MessageEvent; keep only bridge traffic.
       'if(String(data?.type).startsWith("openclaw:"))window.stolen.push(this.target);return data;}});</script>',
   );
   const widget = frame as unknown as {
@@ -203,7 +196,6 @@ it("keeps its private bridge port from a widget's MessageEvent data override", a
   const { id } = received.at(-1) as unknown as { id: string };
   port.postMessage({ type: "openclaw:widget-bridge-response", id, ok: true, result: { ok: true } });
   await expect(emitted).resolves.toEqual({ ok: true });
-  // The override is live in the widget realm, yet never saw the wrapper's port.
   const control = { type: "openclaw:control" };
   expect(new MessageEvent("message", { data: control }).data).toBe(control);
   expect(widget.stolen).toHaveLength(1);

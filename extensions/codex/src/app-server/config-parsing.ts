@@ -236,7 +236,6 @@ function parseCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
     }
     if (asNullableRecord(appServer?.networkProxy)?.enabled === true) {
       const issuePath = parsed.error.issues[0]?.path ?? [];
-      // Record keys (domains, headers, etc.) are values, not safe diagnostic field names.
       const fieldDepth = issuePath[0] === "appServer" && issuePath[1] === "networkProxy" ? 3 : 2;
       const fieldPath = ["plugins.entries.codex.config", ...issuePath.slice(0, fieldDepth)].join(
         ".",

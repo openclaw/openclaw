@@ -90,7 +90,6 @@ it.each([
           sessionKey: "agent:main:mention-authority",
           storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
         };
-        // Demotion must not leave Alice authorized through session ownership.
         await upsertSessionEntryCore(target, {
           sessionId: target.sessionId,
           updatedAt: 1,
@@ -175,7 +174,6 @@ it.each([
               );
               await expect(append).resolves.toBeTypeOf("string");
               expect(revoked).toBe(revoke);
-              // Observe existing readers before a fresh DB read could repair their facts.
               expect(retained.readCurrent()?.membership.has(bob.id)).toBe(true);
               expect(
                 acquiring

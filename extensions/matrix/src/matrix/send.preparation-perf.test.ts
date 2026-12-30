@@ -1,4 +1,3 @@
-// Matrix tests cover outbound preparation reuse before provider delivery.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MatrixClient } from "./sdk.js";
 

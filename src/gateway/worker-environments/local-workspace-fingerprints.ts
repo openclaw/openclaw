@@ -12,7 +12,14 @@ const RACY_CTIME_NS = -1n;
 
 type FileRecords = ReadonlyMap<string, Pick<LocalWorkspaceManifestRecord, "node">>;
 
-function filePaths(records: FileRecords): string[] {
+type FileIndex = { treeRef: string; paths: string[]; slots?: Map<string, number> };
+const fileIndexes = new WeakMap<FileRecords, FileIndex>();
+
+function fileIndex(records: FileRecords, treeRef: string): FileIndex {
+  const existing = fileIndexes.get(records);
+  if (existing?.treeRef === treeRef) {
+    return existing;
+  }
   const paths: string[] = [];
   for (const { node } of records.values()) {
     if (node.type === "file") {
@@ -20,7 +27,17 @@ function filePaths(records: FileRecords): string[] {
     }
   }
   paths.sort();
-  return paths;
+  const index = { treeRef, paths };
+  fileIndexes.set(records, index);
+  return index;
+}
+
+function fileSlots(paths: readonly string[]) {
+  const slots = new Map<string, number>();
+  for (let index = 0; index < paths.length; index++) {
+    slots.set(paths[index]!, index);
+  }
+  return slots;
 }
 
 function decodeFingerprints(blob: Uint8Array, reference: string, fileCount?: number) {
@@ -38,13 +55,10 @@ function decodeFingerprints(blob: Uint8Array, reference: string, fileCount?: num
     ) {
       return bytes;
     }
-  } catch {
-    // Fingerprints are a performance hint. Corrupt or unsupported blobs must hash all files.
-  }
+  } catch {}
   return undefined;
 }
 
-/** Btrfs cloning preserves file identities; only the device and directory-only baseline change. */
 export function rebindClonedWorkspaceFingerprints(
   blob: Uint8Array | null | undefined,
   manifestRef: string,
@@ -60,7 +74,6 @@ export function rebindClonedWorkspaceFingerprints(
   return resolveZstdCodec().compress(bytes);
 }
 
-/** Fingerprints belong to one scan and projection root; tree packs never carry stat facts. */
 export function prepareLocalWorkspaceFingerprints(
   records: FileRecords,
   treeRef: string,
@@ -74,14 +87,12 @@ export function prepareLocalWorkspaceFingerprints(
     blob === null || Buffer.isBuffer(blob)
       ? blob
       : Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
-  const paths = filePaths(records);
+  const layout = fileIndex(records, treeRef);
+  const { paths } = layout;
   const decoded = blob ? decodeFingerprints(blob, treeRef, paths.length) : undefined;
-  const offsets = new Map<string, number>();
-  for (let index = 0; index < paths.length; index++) {
-    offsets.set(paths[index]!, HEADER_BYTES + index * FILE_BYTES);
-  }
+  const slots = decoded ? (layout.slots ??= fileSlots(paths)) : undefined;
   const device = decoded?.readBigUInt64LE(1);
-  const reused = new Set<string>();
+  const reused = new Uint8Array(slots?.size ?? 0);
   const changed = new Map<string, { identity: string; reusable?: boolean }>();
   let allReusable = decoded !== undefined;
 
@@ -91,14 +102,13 @@ export function prepareLocalWorkspaceFingerprints(
       entryPath: string,
       stats: Pick<BigIntStats, "dev" | "ino" | "size" | "ctimeNs">,
     ) {
-      const offset = offsets.get(entryPath);
+      const slot = slots?.get(entryPath);
       const previous = records.get(entryPath)?.node;
-      if (!decoded || offset === undefined || previous?.type !== "file") {
+      if (!decoded || slot === undefined || previous?.type !== "file") {
         allReusable = false;
         return undefined;
       }
-      // Live non-racy stat fields must match the accepted tree's slot. Content
-      // reuse never skips either traversal or the owner's pending recovery gates.
+      const offset = HEADER_BYTES + slot * FILE_BYTES;
       if (
         sourceDevice(stats.dev) === device &&
         stats.ino === decoded.readBigUInt64LE(offset) &&
@@ -106,56 +116,34 @@ export function prepareLocalWorkspaceFingerprints(
         previous.size === Number(stats.size) &&
         workspaceCtimeIsReusable(stats.ctimeNs, scanStartedAtMs)
       ) {
-        reused.add(entryPath);
+        reused[slot] = 1;
         return previous;
       }
       allReusable = false;
       return undefined;
     },
-    // A hashed read can establish eligibility after discovery's earlier timestamp.
     observe(this: void, entryPath: string, identity: string, reusable?: boolean) {
-      // Reused nodes are already observed by reuseFile; only hashed reads need
-      // serialized identities, which may be newer than discovery's initial stat.
       allReusable = false;
-      reused.delete(entryPath);
+      const slot = slots?.get(entryPath);
+      if (slot !== undefined) {
+        reused[slot] = 0;
+      }
       changed.set(entryPath, { identity, reusable });
     },
     encode(
       currentRecords: FileRecords,
       currentTreeRef: string,
       invalidatedPaths?: ReadonlySet<string>,
+      judgedAtMs = scanStartedAtMs,
     ) {
       if (invalidatedPaths && !decoded) {
         return null;
       }
-      // Every file matched its exact non-racy slot; the stored blob is already the publication.
-      if (currentTreeRef === treeRef && allReusable && reused.size === paths.length) {
+      if (currentTreeRef === treeRef && allReusable && !reused.includes(0)) {
         return storedBlob;
       }
-      let currentPaths = paths;
-      if (currentTreeRef !== treeRef) {
-        const retained = paths.filter(
-          (entryPath) => currentRecords.get(entryPath)?.node.type === "file",
-        );
-        const additions: string[] = [];
-        for (const { node } of currentRecords.values()) {
-          if (node.type === "file" && !offsets.has(node.path)) {
-            additions.push(node.path);
-          }
-        }
-        additions.sort();
-        currentPaths = [];
-        let index = 0;
-        for (const entryPath of retained) {
-          while (index < additions.length && additions[index]! < entryPath) {
-            currentPaths.push(additions[index++]!);
-          }
-          currentPaths.push(entryPath);
-        }
-        while (index < additions.length) {
-          currentPaths.push(additions[index++]!);
-        }
-      }
+      const currentPaths =
+        currentTreeRef === treeRef ? paths : fileIndex(currentRecords, currentTreeRef).paths;
       const bytes = Buffer.alloc(HEADER_BYTES + currentPaths.length * FILE_BYTES);
       bytes.writeUInt8(FORMAT_VERSION, 0);
       Buffer.from(currentTreeRef.slice("sha256:".length), "hex").copy(bytes, 9);
@@ -164,11 +152,12 @@ export function prepareLocalWorkspaceFingerprints(
       for (let index = 0; index < currentPaths.length; index++) {
         const entryPath = currentPaths[index]!;
         const targetOffset = HEADER_BYTES + index * FILE_BYTES;
+        const slot = slots?.get(entryPath);
         if (
-          reused.has(entryPath) ||
-          (invalidatedPaths && offsets.has(entryPath) && !invalidatedPaths.has(entryPath))
+          slot !== undefined &&
+          (reused[slot] || (invalidatedPaths && !invalidatedPaths.has(entryPath)))
         ) {
-          const offset = offsets.get(entryPath)!;
+          const offset = HEADER_BYTES + slot * FILE_BYTES;
           dev ??= device;
           if (dev !== device) {
             return null;
@@ -178,24 +167,19 @@ export function prepareLocalWorkspaceFingerprints(
         }
         const observed = changed.get(entryPath);
         if (!observed) {
-          if (invalidatedPaths) {
-            // An applied path needs a fresh identity; unchanged target slots keep their own stats.
-            bytes.writeBigInt64LE(RACY_CTIME_NS, targetOffset + 8);
-            continue;
-          }
-          return null;
+          bytes.writeBigInt64LE(RACY_CTIME_NS, targetOffset + 8);
+          continue;
         }
         const fields = observed.identity.split(":");
         const statDev = sourceDevice(BigInt(fields[1]!));
         dev ??= statDev;
-        // One header cannot describe files spanning devices. Those scans stay correct by hashing.
         if (statDev !== dev) {
           return null;
         }
         const ctimeNs = BigInt(fields[5]!);
         bytes.writeBigUInt64LE(BigInt(fields[2]!), targetOffset);
         bytes.writeBigInt64LE(
-          (observed.reusable ?? workspaceCtimeIsReusable(ctimeNs, scanStartedAtMs))
+          (observed.reusable ?? workspaceCtimeIsReusable(ctimeNs, judgedAtMs))
             ? ctimeNs
             : RACY_CTIME_NS,
           targetOffset + 8,

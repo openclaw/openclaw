@@ -47,7 +47,6 @@ function color(token: string) {
 }
 
 function settledStyle(element: Element) {
-  // Start color transitions before finishing them to check the selected palette.
   void getComputedStyle(element).color;
   finishElementAnimations(element);
   return getComputedStyle(element);
@@ -109,6 +108,7 @@ it.runIf("__vitest_browser__" in globalThis)("inherits theme colors", async () =
             icon: id === "first" ? <Icon name="plus" /> : undefined,
           }))}
           activeId="first"
+          ariaLabel="Panels"
           ariaControls="theme-panel"
           onSelect={() => {}}
           onClose={() => {}}

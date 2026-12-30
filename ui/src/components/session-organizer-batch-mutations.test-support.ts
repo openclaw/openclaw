@@ -49,9 +49,7 @@ export function createHarness(
 ) {
   let current = params.current ?? true;
   let requestCount = 0;
-  // Reconnect retires the dialog's signal; renewal models beginSessionMutation().
   let abortController = new AbortController();
-  // Gateway requests are generic over method results; tests may answer other methods.
   const request = vi.fn(
     async (_method: string, rawParams?: unknown, _options?: unknown): Promise<unknown> => {
       const patchParams = rawParams as SessionsPatchManyParams;
@@ -173,7 +171,6 @@ function targetIdentity(target: SessionsPatchManyParams["targets"][number]) {
   return target.agentId ? { key: target.key, agentId: target.agentId } : { key: target.key };
 }
 
-/** Ends the latest held archive's Undo window as its toast timer would. Callers mock `showToast`. */
 export async function endArchiveUndoWindow(harness: ReturnType<typeof createHarness>) {
   const finished = harness.finishArchive.mock.calls.length;
   vi.mocked(showToast).mock.calls.at(-1)?.[0].onDismiss?.("timeout");

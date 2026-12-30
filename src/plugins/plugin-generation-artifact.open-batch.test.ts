@@ -97,7 +97,6 @@ it.each(["success", "capture failure", "receipt failure"] as const)(
     let retired = false;
     vi.spyOn(fs, "rmSync").mockImplementation((filename, options) => {
       if (String(filename).startsWith(`${captures}${path.sep}`)) {
-        // Model Windows directory handles that must be released before tree removal.
         expect(batches.every((batch) => batch.closed && batch.roots.size === 0)).toBe(true);
         retired = true;
       }

@@ -24,7 +24,6 @@ import {
 } from "./openclaw-state-db.js";
 import { resolveQuarantineStorePath } from "./openclaw-state-db.paths.js";
 
-// Records every write-mode SQLite open made in this process; the opens still happen.
 const writableOpens = vi.hoisted(() => [] as string[]);
 vi.mock("../infra/node-sqlite.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/node-sqlite.js")>();
@@ -39,7 +38,6 @@ vi.mock("../infra/node-sqlite.js", async (importOriginal) => {
   };
 });
 
-/** Write-mode opens of the shared, quarantine or credential store since `since`. */
 function storeWritesSince(env: NodeJS.ProcessEnv, since: number) {
   return writableOpens
     .slice(since)
@@ -64,7 +62,6 @@ afterEach(() => {
   }
 });
 
-/** Holds the store open as the serving Gateway does, so its WAL sidecars exist. */
 function holdOpen(databasePath: string): DatabaseSync {
   const gateway = new DatabaseSync(databasePath);
   gateway.prepare("SELECT count(*) FROM sqlite_schema").get();
@@ -72,7 +69,6 @@ function holdOpen(databasePath: string): DatabaseSync {
   return gateway;
 }
 
-/** A current store after one Doctor repair (a fresh store first records its ACP accounting). */
 async function healthyStore() {
   const env = { OPENCLAW_STATE_DIR: tempDirs.make("state-schema-plan-") };
   const databasePath = openOpenClawStateDatabase({ env }).path;
@@ -82,7 +78,19 @@ async function healthyStore() {
   return { env, databasePath, gateway: holdOpen(databasePath) };
 }
 
-/** Names, bytes, modes and inodes of every file in the state directories but the -shm index. */
+function damageQuarantine(sql: string) {
+  return ({ env, databasePath }: Awaited<ReturnType<typeof healthyStore>>) => {
+    seedOpenClawDatabaseQuarantine({
+      env,
+      kind: "state",
+      path: `${databasePath}.other`,
+      reason: "seeded for another store",
+    });
+    using store = new DatabaseSync(resolveQuarantineStorePath(env));
+    store.exec(sql);
+  };
+}
+
 function snapshotStores(env: NodeJS.ProcessEnv) {
   const roots = [
     path.join(env.OPENCLAW_STATE_DIR!, "state"),
@@ -110,7 +118,16 @@ function snapshotStores(env: NodeJS.ProcessEnv) {
   );
 }
 
-/** Every catalog entry and row, for comparing what a repair changed. */
+function readTable(databasePath: string, table: string) {
+  using db = new DatabaseSync(databasePath, { readOnly: true });
+  const order = table === "sqlite_schema" ? "type, name" : "1";
+  return db.prepare(`SELECT * FROM "${table}" ORDER BY ${order}`).all();
+}
+
+function expectRemoved(databasePath: string, name: string) {
+  expect(readTable(databasePath, "sqlite_schema").map((row) => row.name)).not.toContain(name);
+}
+
 function dumpContent(databasePath: string) {
   using db = new DatabaseSync(databasePath, { readOnly: true });
   const schema = db
@@ -141,11 +158,6 @@ async function expectAllNone(env: NodeJS.ProcessEnv, integrityCheck: "quick" | "
   expect(result.decision).toBe("none");
 }
 
-/**
- * One condition, really created: the plan reports work for it without touching a store,
- * Doctor's schema preparation still runs the repair, and the repair either fixes it (the plan
- * then answers none) or refuses with a warning (the plan keeps answering work).
- */
 async function expectConditionDrivesRepair(params: {
   condition: string;
   create: (fixture: Awaited<ReturnType<typeof healthyStore>>) => unknown;
@@ -170,7 +182,6 @@ async function expectConditionDrivesRepair(params: {
     { env: fixture.env, integrityCheck },
     "doctor",
   );
-  // The repair ran as before: it opened the shared store for writing.
   expect(storeWritesSince(fixture.env, opens)).toContain("openclaw.sqlite");
   await closeOpenClawStateDatabaseAsync();
   if (params.refusal) {
@@ -200,7 +211,6 @@ describe("planOpenClawStateDatabaseDoctorRepair", () => {
       expect(copy).not.toHaveBeenCalled();
     }
 
-    // No write-mode open of any store, and no file changes.
     const opens = writableOpens.length;
     expect(await prepareOpenClawStateDatabaseSchema({ env }, "doctor")).toEqual({
       changes: [],
@@ -231,9 +241,7 @@ describe("planOpenClawStateDatabaseDoctorRepair", () => {
     expect(fs.readdirSync(path.dirname(databasePath)).toSorted()).toEqual(files);
 
     await prepareOpenClawStateDatabaseSchema({ env }, "doctor");
-    expect(dumpContent(databasePath).schema.map(({ name }) => name)).not.toContain(
-      "node_pairing_pending",
-    );
+    expectRemoved(databasePath, "node_pairing_pending");
   });
 
   it("cannot decide an unreadable credential store, so Doctor repairs and reports it", async () => {
@@ -278,35 +286,16 @@ describe("each condition the doctor repair acts on", () => {
   it("quarantine-store: a schema-1 quarantine store its writer migrates", () =>
     expectConditionDrivesRepair({
       condition: "quarantine-store",
-      create: ({ env, databasePath }) => {
-        // A record for another database creates the store without quarantining this one.
-        seedOpenClawDatabaseQuarantine({
-          env,
-          kind: "state",
-          path: `${databasePath}.other`,
-          reason: "seeded for another store",
-        });
-        using store = new DatabaseSync(resolveQuarantineStorePath(env));
-        store.exec(
-          "ALTER TABLE quarantined_databases DROP COLUMN verified_generation; PRAGMA user_version = 1",
-        );
-      },
+      create: damageQuarantine(
+        "ALTER TABLE quarantined_databases DROP COLUMN verified_generation; PRAGMA user_version = 1",
+      ),
     }));
 
   it("quarantine-store: a quarantine store whose clear fails, which the repair reports", () =>
     expectConditionDrivesRepair({
       condition: "quarantine-store",
       refusal: true,
-      create: ({ env, databasePath }) => {
-        seedOpenClawDatabaseQuarantine({
-          env,
-          kind: "state",
-          path: `${databasePath}.other`,
-          reason: "seeded for another store",
-        });
-        using store = new DatabaseSync(resolveQuarantineStorePath(env));
-        store.exec("DROP TABLE quarantined_databases");
-      },
+      create: damageQuarantine("DROP TABLE quarantined_databases"),
     }));
 
   it("catalog-readability: the dangling Skill Workshop review index", () =>
@@ -335,7 +324,7 @@ describe("each condition the doctor repair acts on", () => {
           .prepare("UPDATE schema_meta SET schema_version = ? WHERE meta_key = 'primary'")
           .run(OPENCLAW_STATE_SCHEMA_VERSION - 1),
       verify: ({ databasePath }) =>
-        expect(dumpContent(databasePath).rows.schema_meta).toContainEqual(
+        expect(readTable(databasePath, "schema_meta")).toContainEqual(
           expect.objectContaining({ schema_version: OPENCLAW_STATE_SCHEMA_VERSION }),
         ),
     }));
@@ -395,10 +384,7 @@ describe("each condition the doctor repair acts on", () => {
     expectConditionDrivesRepair({
       condition: "legacy-tables",
       create: ({ gateway }) => gateway.exec("CREATE TABLE node_pairing_pending (id TEXT)"),
-      verify: ({ databasePath }) =>
-        expect(dumpContent(databasePath).schema.map(({ name }) => name)).not.toContain(
-          "node_pairing_pending",
-        ),
+      verify: ({ databasePath }) => expectRemoved(databasePath, "node_pairing_pending"),
     }));
 
   it("session-watch: a legacy ambient-watch sentinel row", () =>
@@ -411,7 +397,7 @@ describe("each condition the doctor repair acts on", () => {
           )
           .run(`ambient-group-watch:${Buffer.from("agent:main:watcher").toString("hex")}`),
       verify: ({ databasePath }) =>
-        expect(dumpContent(databasePath).rows.session_watch_cursors).toEqual([]),
+        expect(readTable(databasePath, "session_watch_cursors")).toEqual([]),
     }));
 
   it("additive-schema: the retired diagnostic event index", () =>
@@ -448,7 +434,7 @@ describe("each condition the doctor repair acts on", () => {
             }),
           ),
       verify: ({ databasePath }) =>
-        expect(dumpContent(databasePath).rows.cron_jobs).toEqual([
+        expect(readTable(databasePath, "cron_jobs")).toEqual([
           expect.objectContaining({ name: "nightly", payload_kind: "agentTurn" }),
         ]),
     }));
@@ -463,7 +449,7 @@ describe("each condition the doctor repair acts on", () => {
           )
           .run(JSON.stringify({ id: "entry-1", retryCount: 2, channel: "telegram" })),
       verify: ({ databasePath }) =>
-        expect(dumpContent(databasePath).rows.delivery_queue_entries).toEqual([
+        expect(readTable(databasePath, "delivery_queue_entries")).toEqual([
           expect.objectContaining({ retry_count: 2, channel: "telegram" }),
         ]),
     }));
@@ -478,7 +464,7 @@ describe("each condition the doctor repair acts on", () => {
           )
           .run(),
       verify: ({ databasePath }) =>
-        expect(dumpContent(databasePath).rows.delivery_queue_entries).toEqual([]),
+        expect(readTable(databasePath, "delivery_queue_entries")).toEqual([]),
     }));
 
   it("subagent-runs: a run whose terminal fields sit at the payload root", () =>
@@ -512,7 +498,8 @@ describe("each condition the doctor repair acts on", () => {
       },
       verify: ({ databasePath }) =>
         expect(
-          dumpContent(databasePath).schema.find(({ name }) => name === "operator_approvals")?.sql,
+          readTable(databasePath, "sqlite_schema").find(({ name }) => name === "operator_approvals")
+            ?.sql,
         ).toContain("'system-agent'"),
     }));
 
@@ -542,7 +529,7 @@ describe("each condition the doctor repair acts on", () => {
       verify: ({ databasePath }) =>
         expect(
           JSON.parse(
-            String(dumpContent(databasePath).rows.worker_environments?.[0]?.profile_snapshot_json),
+            String(readTable(databasePath, "worker_environments")[0]?.profile_snapshot_json),
           ),
         ).toHaveProperty("historicalProfileSnapshotJson", historicalOriginal),
     }));
@@ -557,10 +544,7 @@ describe("each condition the doctor repair acts on", () => {
           PRIMARY KEY (store_key, job_id, seq)
         );
         CREATE INDEX idx_cron_run_logs_store_ts ON cron_run_logs(store_key, ts DESC, seq DESC);`),
-      verify: ({ databasePath }) =>
-        expect(dumpContent(databasePath).schema.map(({ name }) => name)).not.toContain(
-          "cron_run_logs",
-        ),
+      verify: ({ databasePath }) => expectRemoved(databasePath, "cron_run_logs"),
     }));
 
   it("canonical-indexes: a canonical index with a changed definition", () =>

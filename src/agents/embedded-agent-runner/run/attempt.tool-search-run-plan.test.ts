@@ -40,6 +40,8 @@ async function plan(
     effectiveToolsAllow?: string[];
     sandboxed?: boolean;
     clientTools?: typeof clientTools;
+    mobileUiOtherwiseCallable?: boolean;
+    toolExecutionAllow?: string[];
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"];
   } = {},
 ) {
@@ -91,6 +93,7 @@ async function plan(
       }),
       thinkLevel: "off",
       toolsAllow: options.allow === null ? undefined : (options.allow ?? ["missing_tool"]),
+      toolExecutionAllow: options.toolExecutionAllow,
       disableTools: options.disableTools,
       authProfileStore: { version: 1, profiles: {} },
       authStorage,
@@ -98,6 +101,7 @@ async function plan(
     } satisfies EmbeddedRunAttemptParams;
     const seed = surface.compactTools(uncompactedTools);
     const preparedToolBase = {
+      settleSessionEventSteerEligibility() {},
       bindRunAbortDeadline() {},
       toolHookContext: {
         getRunAbortDeadlineAtMs: () => undefined,
@@ -132,6 +136,7 @@ async function plan(
       forceDirectMessageTool: false,
       requireExplicitMessageTarget: false,
       inheritedToolAllowlist: [],
+      childToolPolicyCapture: {},
       additionalInheritedToolNamesRef: [],
       localModelLeanEnabled: false,
       localModelLeanPreserveToolNames: [],
@@ -141,7 +146,6 @@ async function plan(
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
       toolSurfaceRuntime: {
         ...surface,
-        // Fix only upstream compaction facts. The catalog computes every asserted allowlist.
         compactTools: () =>
           visibleTools
             ? {
@@ -179,7 +183,14 @@ async function plan(
         }),
       }),
       preparedToolBase,
-      bundleTools: { clientTools: runClientTools, uncompactedEffectiveTools: uncompactedTools },
+      bundleTools: {
+        clientTools: runClientTools,
+        uncompactedEffectiveTools: uncompactedTools,
+        absentMobileUiRoute:
+          options.mobileUiOtherwiseCallable === undefined
+            ? undefined
+            : { otherwiseCallable: options.mobileUiOtherwiseCallable },
+      },
       abortSignal: abort.signal,
       executeCodeModeTool: async () => ({ content: [], details: undefined }),
     });
@@ -215,6 +226,28 @@ describe("embedded attempt tool catalog", () => {
         expect(result.visibleAllowedToolNames.has("sessions_spawn")).toBe(true);
       }
       expect(result.capabilityToolNames.has("sessions_spawn")).toBe(false);
+    },
+  );
+
+  it.each([true, false])(
+    "counts a deferred tool as callable only through a callable dispatch_action (%s)",
+    async (dispatchCallable) => {
+      const dispatch = tool("dispatch_action");
+      const result = await plan({
+        visibleTools: [
+          dispatchCallable
+            ? dispatch
+            : markAgentToolExecutionUnavailable(
+                copyAgentToolMetadata(dispatch, gateAgentToolExecution(dispatch, "Refused")),
+              ),
+        ],
+        uncompactedTools: [tool("skills_read")],
+        catalogToolCount: 1,
+        allow: null,
+        clientTools: [],
+      });
+      expect(result.capabilityToolNames.has("skills_read")).toBe(dispatchCallable);
+      expect(result.catalogCallable).toBe(dispatchCallable);
     },
   );
 
@@ -389,6 +422,27 @@ async function diagnostic(options: Parameters<typeof plan>[0] = {}) {
 }
 
 describe("explicit tool allowlist diagnostics", () => {
+  it.each([
+    { otherwiseCallable: true, executionAllow: ["mobile_ui"], textTurn: true },
+    { otherwiseCallable: true, executionAllow: ["nodes"], textTurn: false },
+    { otherwiseCallable: false, executionAllow: ["mobile_ui"], textTurn: false },
+  ])(
+    "only permits a text turn for a missing Android route that policy would allow ($otherwiseCallable, $executionAllow)",
+    async ({ otherwiseCallable, executionAllow, textTurn }) => {
+      const error = await diagnostic({
+        allow: ["mobile_ui"],
+        mobileUiOtherwiseCallable: otherwiseCallable,
+        toolExecutionAllow: executionAllow,
+        clientTools: [],
+      });
+      if (textTurn) {
+        expect(error).toBeNull();
+      } else {
+        expect(error?.message).toContain("no registered tools matched");
+      }
+    },
+  );
+
   it.each([
     ["skill_workshop", true, false, "no registered tools matched"],
     ["query_db", true, false, "no registered tools matched"],

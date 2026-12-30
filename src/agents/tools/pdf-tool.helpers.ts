@@ -26,7 +26,6 @@ function readPageNumber(value: string, errorLabel: string): number {
   return parsed;
 }
 
-/** Parses a page range into at most `maxPages` sorted, unique, 1-based page numbers. */
 export function parsePageRange(
   range: string,
   maxPages: number,
@@ -77,7 +76,6 @@ export function buildPdfExtractionContext(
   extractions: PdfExtractedContent[],
   explicitSelectionLimit?: number,
   model?: { api?: string },
-  /** Text from a downloaded PDF is web content; a local PDF is the owner's own file. */
   downloaded = false,
 ): { context: Context; truncationNotices: string[] } {
   const content: Array<
@@ -101,6 +99,9 @@ export function buildPdfExtractionContext(
         type: "text",
         text: label + [notice, text].filter(Boolean).join("\n"),
       });
+    }
+    if (extractions.length > 1 && extraction.images.length > 0) {
+      content.push({ type: "text", text: `[PDF ${i + 1} page images]` });
     }
     for (const img of extraction.images) {
       content.push({ type: "image", data: img.data, mimeType: img.mimeType });

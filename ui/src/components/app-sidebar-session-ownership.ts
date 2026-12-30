@@ -39,7 +39,6 @@ function hasMultipleSidebarSessionIdentities(
           return true;
         }
       }
-      // Unshown participants may all be agents; only known humans enable attribution.
       return !humansOnly && (row.participantCount ?? participants.length) > participants.length;
     }),
   );
@@ -49,7 +48,6 @@ function withOwnerFilteredChildren(
   row: SidebarRecentSession,
   children: readonly SidebarRecentSession[],
 ): SidebarRecentSession {
-  // Retain unloaded links for discovery, but count only visible loaded children.
   const childSessionKeys = new Set(row.childSessionKeys);
   for (const child of row.children) {
     childSessionKeys.delete(child.key);
@@ -129,13 +127,8 @@ export function applySidebarSessionOwnerFilter(input: {
     filters: hasMultipleSidebarSessionIdentities(ownerOptions, input.projected, false),
     avatars: hasMultipleSidebarSessionIdentities(ownerOptions, input.projected, true),
   };
-  // An absent facet is unresolved during hydration. A present facet is the
-  // Gateway's complete owner inventory, even when rows are owner-filtered.
-  // A complete facet may omit an owner with no rows. That means an empty
-  // filtered list, never permission to broaden the selected owner to everyone.
   const activeOwnerId = input.selectedOwnerId?.trim() || null;
   return {
-    // Involving-me membership is Gateway-owned; only an explicit owner filters this tree.
     rows: activeOwnerId
       ? filterTreeByOwner(input.projected, activeOwnerId, input.selectedProfileId)
       : input.projected,

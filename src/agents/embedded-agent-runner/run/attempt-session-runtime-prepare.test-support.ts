@@ -4,7 +4,6 @@ import { acquireSessionActorStorage } from "../../../config/sessions/session-act
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 
-/** One synthetic SQLite-backed incognito session and an admitted run; cleanup is per test. */
 export async function openSyntheticSqliteSession(sessionId: string, label: string) {
   const env = { OPENCLAW_STATE_DIR: `/synthetic/${label}/${sessionId}` };
   const scope = {

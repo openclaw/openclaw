@@ -1,3 +1,4 @@
+import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
@@ -14,10 +15,12 @@ export type MemoryFlushResult = {
 };
 
 export type MemoryFlushRunParams = {
-  /** Provider-confirmed pressure bypasses only the proactive threshold. */
+  backgroundMaintenance?: true;
   recoveryContextTokenBudget?: number;
-  /** Supplied only by required preflight, while this admitted input is unprocessed. */
+  compactionPending?: true;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
+  onlyAccount?: ServedAccount;
+  reuseChatPrompt?: boolean;
   cfg: OpenClawConfig;
   followupRun: FollowupRun;
   promptForEstimate?: string;
@@ -31,6 +34,6 @@ export type MemoryFlushRunParams = {
   storePath?: string;
   replyOperation?: ReplyOperation;
   abortSignal?: AbortSignal;
-  /** Claims the turn's maintenance before the flush starts model work. */
+  attemptSignal?: AbortSignal;
   beforeFlush?: () => Promise<void>;
 };

@@ -2,29 +2,9 @@ import Foundation
 import Testing
 @testable import OpenClawChatUI
 
-private final class ContextUsageTestTransport: @unchecked Sendable, OpenClawChatTransport {
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
-    }
-
+final class ContextUsageTestTransport: @unchecked Sendable, CancellingChatTransportStub {
     func requestHealth(timeoutMs _: Int) async throws -> Bool {
         false
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { continuation in
-            continuation.finish()
-        }
     }
 }
 
@@ -36,17 +16,7 @@ struct ChatContextUsageTests {
         OpenClawChatMessage(
             id: UUID(),
             role: role,
-            content: [OpenClawChatMessageContent(
-                type: "text",
-                text: "hi",
-                thinking: nil,
-                thinkingSignature: nil,
-                mimeType: nil,
-                fileName: nil,
-                content: nil,
-                id: nil,
-                name: nil,
-                arguments: nil)],
+            content: [OpenClawChatMessageContent(type: "text", text: "hi")],
             timestamp: nil,
             usage: usage)
     }
@@ -74,6 +44,10 @@ struct ChatContextUsageTests {
         return try JSONDecoder().decode(OpenClawChatUsage.self, from: data)
     }
 
+    private func snapshot(_ promptTokens: Int, total: Int? = nil) -> [String: Any] {
+        ["state": "available", "promptTokens": promptTokens, "totalTokens": total ?? promptTokens]
+    }
+
     /// Counters summed over a multi-call turn, far larger than the latest call's prompt.
     private func wholeTurnUsage(contextUsage: [String: Any]? = nil) throws -> OpenClawChatUsage {
         try self.usage(
@@ -85,13 +59,18 @@ struct ChatContextUsageTests {
             contextUsage: contextUsage)
     }
 
-    @Test func `uses newest usage-bearing message, not a sum of runs`() throws {
-        let messages = try [
-            self.message(usage: self.usage(total: 900)),
+    @Test func `uses the newest snapshot, not a sum of runs`() throws {
+        var messages = try [
+            self.message(usage: self.usage(contextUsage: self.snapshot(900))),
             self.message(role: "user"),
-            self.message(usage: self.usage(total: 1200)),
+            self.message(usage: self.usage(contextUsage: self.snapshot(1200))),
         ]
         let result = ChatContextUsageCalculator.usage(
+            messages: messages,
+            sessionEntry: nil,
+            modelContextWindow: 4000)
+        try messages.append(self.message(usage: self.wholeTurnUsage()))
+        let unmeasured = ChatContextUsageCalculator.usage(
             messages: messages,
             sessionEntry: nil,
             modelContextWindow: 4000)
@@ -99,33 +78,27 @@ struct ChatContextUsageTests {
         #expect(result?.usedTokens == 1200)
         #expect(result?.contextWindowTokens == 4000)
         #expect(result?.percentUsed == 30)
+        // An older reply's size must not stand in for a newer reply that wasn't measured.
+        #expect(unmeasured == OpenClawChatContextUsage(usedTokens: nil, contextWindowTokens: 4000, totalCost: nil))
     }
 
-    @Test func `sums usage components when total is missing`() throws {
-        let messages = try [self.message(usage: self.usage(input: 700, output: 100, cacheRead: 200))]
-        let result = ChatContextUsageCalculator.usage(
-            messages: messages,
-            sessionEntry: nil,
-            modelContextWindow: nil)
-
-        #expect(result?.usedTokens == 1000)
-        #expect(result?.contextWindowTokens == nil)
-        #expect(result?.fractionUsed == nil)
-    }
-
-    @Test func `whole-turn counters report the latest call's context marker`() throws {
-        let marked = try self.wholeTurnUsage(
-            contextUsage: ["state": "available", "promptTokens": 74000, "totalTokens": 75000])
-        let results = try [marked, self.wholeTurnUsage()].map {
+    @Test func `the session total or a snapshot sizes the context, never whole-turn counters`() throws {
+        let marked = try self.wholeTurnUsage(contextUsage: self.snapshot(74000, total: 75000))
+        let fresh = OpenClawChatSessionEntry(key: "main", totalTokens: 30000, contextTokens: 150_000)
+        var stale = fresh
+        stale.totalTokensFresh = false
+        func percent(_ usage: OpenClawChatUsage, _ entry: OpenClawChatSessionEntry?) -> Int? {
             ChatContextUsageCalculator.usage(
-                messages: [self.message(usage: $0)],
-                sessionEntry: nil,
-                modelContextWindow: 150_000)
+                messages: [self.message(usage: usage)],
+                sessionEntry: entry,
+                modelContextWindow: 150_000)?.percentUsed
         }
 
-        #expect(results[0]?.usedTokens == 75000)
-        #expect(results[0]?.percentUsed == 50)
-        #expect(results[1]?.usedTokens == 149_000)
+        #expect(percent(marked, fresh) == 20)
+        #expect(percent(marked, stale) == 50)
+        #expect(percent(marked, nil) == 50)
+        #expect(try percent(self.wholeTurnUsage(), fresh) == 20)
+        #expect(try percent(self.wholeTurnUsage(), nil) == nil)
         // The transcript cache re-decodes its own encoding; the marker must survive it.
         let restored = try JSONDecoder().decode(OpenClawChatUsage.self, from: JSONEncoder().encode(marked))
         #expect(restored == marked)
@@ -137,7 +110,7 @@ struct ChatContextUsageTests {
         #"{"state":"available","promptTokens":"74000","totalTokens":75000}"#,
         #""available""#,
     ])
-    func `unusable context marker decodes to nil and keeps the counters`(marker: String) throws {
+    func `an unusable context marker keeps the counters without a context size`(marker: String) throws {
         let message = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
         {"role":"assistant","content":"hi","usage":{"input":700,"output":100,"cacheRead":200,"contextUsage":\(marker)}}
         """.utf8))
@@ -150,31 +123,13 @@ struct ChatContextUsageTests {
             contextWindowTokens: 2000))
 
         #expect(message.usage?.contextUsage == nil)
-        #expect(result?.usedTokens == 1000)
-        #expect(presentation.context?.percent == 45)
+        #expect(result == OpenClawChatContextUsage(usedTokens: nil, contextWindowTokens: 2000, totalCost: nil))
+        #expect(presentation.rows.map(\.tokens) == [200, 700, 100])
+        #expect(presentation.context == nil)
     }
 
     @Test func `falls back to session totals without message usage`() {
-        let entry = OpenClawChatSessionEntry(
-            key: "main",
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: 5000,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: 10000)
+        let entry = OpenClawChatSessionEntry(key: "main", totalTokens: 5000, contextTokens: 10000)
         let result = ChatContextUsageCalculator.usage(
             messages: [self.message()],
             sessionEntry: entry,
@@ -188,24 +143,8 @@ struct ChatContextUsageTests {
     @Test func `ignores stale session totals without message usage`() {
         let entry = OpenClawChatSessionEntry(
             key: "main",
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
             totalTokens: 5000,
             totalTokensFresh: false,
-            modelProvider: nil,
-            model: nil,
             contextTokens: 10000)
         let result = ChatContextUsageCalculator.usage(
             messages: [self.message()],
@@ -217,8 +156,8 @@ struct ChatContextUsageTests {
 
     @Test func `sums cost across all runs`() throws {
         let messages = try [
-            self.message(usage: self.usage(total: 100, costTotal: 0.25)),
-            self.message(usage: self.usage(total: 200, costTotal: 0.5)),
+            self.message(usage: self.usage(costTotal: 0.25)),
+            self.message(usage: self.usage(costTotal: 0.5, contextUsage: self.snapshot(200))),
         ]
         let result = ChatContextUsageCalculator.usage(
             messages: messages,
@@ -245,41 +184,25 @@ struct ChatContextUsageTests {
             sessionRoutingContract: "global|main|main")
         vm.sessions = [OpenClawChatSessionEntry(
             key: "global",
-            kind: nil,
-            displayName: nil,
             agentId: "ops",
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
             totalTokens: 5000,
-            modelProvider: nil,
-            model: nil,
             contextTokens: 10000)]
 
         #expect(vm.contextUsage?.usedTokens == 5000)
         #expect(vm.contextUsage?.contextWindowTokens == 10000)
     }
 
-    @Test func overBudgetLabelAndRing() {
+    @Test func `over budget label and ring`() {
         let usage = OpenClawChatContextUsage(usedTokens: 718_852, contextWindowTokens: 600_000, totalCost: nil)
         #expect(usage.percentUsed == 120)
         #expect(usage.fractionUsed == 1)
     }
 
-    @Test @MainActor func olderChatUsesItsOwnWindow() throws {
+    @Test @MainActor func `older chat uses its own window`() throws {
         let key = "agent:main:older-chat"
         let vm = OpenClawChatViewModel(sessionKey: key, transport: ContextUsageTestTransport())
         vm.sessionDefaults = OpenClawChatSessionsDefaults(model: "default-model", contextTokens: 600_000)
-        vm.messages = try [self.message(usage: self.usage(total: 718_852))]
+        vm.messages = try [self.message(usage: self.usage(contextUsage: self.snapshot(718_852)))]
         // The recent roster omits this chat. Until history supplies its row, the window is unknown.
         #expect(vm.contextUsage?.contextWindowTokens == nil)
         vm.retainedActiveSession = OpenClawChatSessionEntry(key: key, model: "session-model", contextTokens: 1_000_000)
@@ -293,7 +216,8 @@ struct ChatContextUsageTests {
             output: 13400,
             cacheRead: 2_200_000,
             cacheWrite: 43900,
-            costTotal: 0.01234))
+            costTotal: 0.01234,
+            contextUsage: self.snapshot(2_243_959)))
 
         let presentation = try #require(ChatMessageUsagePresentation.make(
             message: message,
@@ -343,7 +267,7 @@ struct ChatContextUsageTests {
 
     @Test func `usage footer sizes context from the marker and keeps whole-turn counters`() throws {
         let marked = try self.message(usage: self.wholeTurnUsage(
-            contextUsage: ["state": "available", "promptTokens": 74000, "totalTokens": 75000]))
+            contextUsage: self.snapshot(74000, total: 75000)))
         let unmarked = try self.message(usage: self.wholeTurnUsage())
 
         let markedPresentation = try #require(ChatMessageUsagePresentation.make(
@@ -360,8 +284,8 @@ struct ChatContextUsageTests {
         let segmentTotal: Double = budget.segments.map(\.fraction).reduce(0, +)
         #expect(abs(segmentTotal - 74000.0 / 150_000) < 0.000_001)
         #expect(markedPresentation.pressure == .normal)
-        #expect(unmarkedPresentation.context?.percent == 98)
-        #expect(unmarkedPresentation.pressure == .danger)
+        #expect(unmarkedPresentation.context == nil)
+        #expect(unmarkedPresentation.pressure == .normal)
         #expect(markedPresentation.rows == unmarkedPresentation.rows)
     }
 
@@ -370,8 +294,12 @@ struct ChatContextUsageTests {
             input: 700,
             output: 900_000,
             cacheRead: 50,
-            cacheWrite: 50))
-        let danger = try self.message(usage: self.usage(input: 1200, output: 900_000))
+            cacheWrite: 50,
+            contextUsage: self.snapshot(800)))
+        let danger = try self.message(usage: self.usage(
+            input: 1200,
+            output: 900_000,
+            contextUsage: self.snapshot(1200)))
 
         let warningPresentation = try #require(ChatMessageUsagePresentation.make(
             message: warning,
@@ -389,7 +317,10 @@ struct ChatContextUsageTests {
     }
 
     @Test func `extreme decoded usage clamps without integer overflow`() throws {
-        let message = try self.message(usage: self.usage(input: Int.max, cacheRead: 1))
+        let message = try self.message(usage: self.usage(
+            input: Int.max,
+            cacheRead: 1,
+            contextUsage: self.snapshot(Int.max)))
 
         let presentation = try #require(ChatMessageUsagePresentation.make(
             message: message,

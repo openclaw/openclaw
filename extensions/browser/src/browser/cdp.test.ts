@@ -328,7 +328,6 @@ it.each(["closed", "declined", "missing", "cancelled"] as const)(
       closeTrackedCdpTarget({
         ...params,
         expectedProfileFingerprint: ownership.profileFingerprint,
-        // Fixed pre-upgrade identity: connections normalize localhost, fingerprints do not.
         expectedBrowserInstanceFingerprint:
           "sha256:e40b808cae2f166a9e1e0f0fc45e3600f01f6dfd5265d9ff59d13de95356dae2",
         ...(outcome === "cancelled"

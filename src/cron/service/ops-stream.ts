@@ -7,14 +7,14 @@ import type {
   CronExternalStateChange,
 } from "../store/runtime-worker.types.js";
 import { CronStreamSourceRetirementError } from "../stream-schedule.js";
-import type { CronJob } from "../types.js";
+import type { CronFailureNotificationDetail, CronJob } from "../types.js";
 import { failureNotificationDeliveryFromJobState } from "./failure-alerts.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
 import { runCronRuntimeMutation } from "./runtime-mutation.js";
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
 import { refreshCronScheduler } from "./scheduler-actor.js";
-import { prepareCronServiceStore, type CronServiceState } from "./state.js";
+import { emit, prepareCronServiceStore, type CronServiceState } from "./state.js";
 import {
   captureCronJobMutationSource,
   ensureLoaded,
@@ -60,7 +60,6 @@ async function mutateExternalState(
         type: "cron.mutateExternalState",
         input: { storeKey: source.storeKey, jobId, change },
         assertCurrent: () => source.assertCurrent(),
-        // A config reload may race this submitted mutation; the worker uses this snapshot.
         snapshot: {
           nowMs: state.deps.nowMs(),
           cronConfig: change.kind === "failure" ? state.deps.cronConfig : undefined,
@@ -74,7 +73,6 @@ async function mutateExternalState(
         },
       });
     } catch (error) {
-      // A missing outcome cannot certify that the resident row is still current.
       noteCronJobsStoreCommit(source.storeKey);
       failure = { error };
     }
@@ -105,6 +103,14 @@ async function mutateExternalState(
             source.assertCurrent();
           }
           applyCronRuntimeRowsToState(state, [committed.job]);
+          if (change.kind === "review") {
+            emit(state, {
+              jobId,
+              action: "updated",
+              job: committed.job,
+              nextRunAtMs: committed.job.state.nextRunAtMs,
+            });
+          }
           if (change.kind === "retire") {
             retiredIdentity = committed.job.state.streamSourceIdentity;
           }
@@ -127,7 +133,6 @@ async function mutateExternalState(
     if (failure) {
       if (change.kind === "retire" && retiredIdentity === undefined) {
         try {
-          // A lost reply can hide a committed retirement; read its chosen identity once.
           const loaded = await loadCronJobsStoreWithConfigJobsReadOnlyByKey(
             state.deps.storeKey,
             source.context.environment,
@@ -165,11 +170,11 @@ export async function recordExternalFailure(
   error: string,
   statePatch: Partial<CronJob["state"]>,
   source?: { scheduleKey: string; identity: string },
+  detail?: CronFailureNotificationDetail,
 ): Promise<void> {
-  await mutateExternalState(state, id, { kind: "failure", error, statePatch, source });
+  await mutateExternalState(state, id, { kind: "failure", error, detail, statePatch, source });
 }
 
-/** Source-qualified state cannot overwrite the identity of its replacement. */
 export async function updateExternalState(
   state: CronServiceState,
   id: string,
@@ -200,7 +205,14 @@ export async function retireExternalStreamSource(
   return job?.state.streamSourceIdentity;
 }
 
-/** Loss counters remain monotonic across logical source replacement. */
+export async function recordReview(
+  state: CronServiceState,
+  id: string,
+  review: NonNullable<CronJob["state"]["review"]>,
+): Promise<void> {
+  await mutateExternalState(state, id, { kind: "review", review });
+}
+
 export async function updateExternalCounters(
   state: CronServiceState,
   id: string,

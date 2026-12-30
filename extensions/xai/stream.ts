@@ -17,10 +17,6 @@ import { XAI_BASE_URL } from "./model-definitions.js";
 import { isXaiGrokProxyBaseUrl } from "./provider-catalog.js";
 import { isXaiProviderId } from "./provider-id.js";
 
-/**
- * Floor advertised by the Grok OAuth proxy. A missing `x-grok-client-version`
- * is reported as `(none)`; an OpenClaw version is rejected the same way.
- */
 export const XAI_GROK_OAUTH_CLIENT_VERSION = "1.0.13";
 
 function isXaiEndpoint(model: Parameters<StreamFn>[0], endpoint: string): boolean {
@@ -33,8 +29,6 @@ function createXaiGrokOAuthHeadersWrapper(baseStreamFn: StreamFn | undefined): S
     if (!isXaiProviderId(model.provider) || !isXaiGrokProxyBaseUrl(model.baseUrl)) {
       return underlying(model, context, options);
     }
-    // The Grok OAuth proxy requires its CLI identity and a concrete catalog model.
-    // Keep these proxy-only so ordinary xAI API-key traffic retains its public contract.
     return underlying(model, context, {
       ...options,
       headers: mergeTransportHeaders(options?.headers, {
@@ -119,7 +113,6 @@ function normalizeXaiResponsesToolResultPayload(
   payloadObj: Record<string, unknown>,
   model: Parameters<StreamFn>[0],
 ): void {
-  // The native API accepts call-bound media; retain the existing replay contract on other routes.
   if (
     model.api !== "openai-responses" ||
     isXaiEndpoint(model, XAI_BASE_URL) ||
@@ -136,7 +129,6 @@ function normalizeXaiResponsesToolResultPayload(
     if (itemObj?.type !== "function_call_output") {
       return [item];
     }
-    // String outputs also occupy a result position, even though they carry no images.
     toolResultIndex += 1;
     let normalizedItem = item;
     if (Array.isArray(itemObj.output)) {
@@ -148,7 +140,6 @@ function normalizeXaiResponsesToolResultPayload(
           textOutput += part.text;
         }
         if (includeImages && isReplayableInputImagePart(part)) {
-          // Emit one ownership label before this result's first replayable image.
           if (imageContentParts.length === imageStart) {
             imageContentParts.push({
               type: "input_text",
@@ -163,7 +154,6 @@ function normalizeXaiResponsesToolResultPayload(
         output: textOutput || describeXaiFunctionOutputMediaPlaceholder(outputParts) || "",
       };
     }
-    // Keep parallel outputs together, then anchor their images before later history.
     if (
       imageContentParts.length === 0 ||
       asOptionalRecord(input[index + 1])?.type === "function_call_output"
@@ -216,7 +206,6 @@ async function normalizeXaiGifPayload(payload: Record<string, unknown>) {
       if (!canonical?.startsWith("data:image/gif;base64,")) {
         continue;
       }
-      // Encode the first frame in this request projection, never in retained history.
       const { resizeToJpeg } = await import("openclaw/plugin-sdk/media-runtime");
       const bytes = await resizeToJpeg({
         buffer: Buffer.from(canonical.slice(canonical.indexOf(",") + 1), "base64"),
@@ -294,7 +283,6 @@ export function wrapXaiProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
   );
 }
 
-/** Probes and other tool-less completions never enter `wrapStreamFn`. */
 export function wrapXaiSimpleCompletionStream(
   ctx: ProviderWrapStreamFnContext,
 ): StreamFn | undefined {

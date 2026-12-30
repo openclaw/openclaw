@@ -20,6 +20,7 @@ type PluginActivationParams = {
   env?: NodeJS.ProcessEnv;
   workspaceDir?: string;
   applyAutoEnable?: boolean;
+  scopedAllowlist?: boolean;
   discovery?: PluginDiscoveryResult;
   manifestRegistry?: PluginManifestRegistry;
 };
@@ -121,8 +122,6 @@ export function resolveBundledCompatActivationInputs(params: BundledCompatActiva
       (!params.manifestRegistry
         ? (currentSnapshot?.discovery ?? defaultDiscoverySnapshot?.discovery)
         : undefined);
-    // Only the runtime owner can extend preparation beyond a mutable setup turn.
-    // Config policy receives these identities without importing the snapshot owner.
     const runtimePreparation =
       capturedConfig &&
       currentSnapshot &&
@@ -142,6 +141,7 @@ export function resolveBundledCompatActivationInputs(params: BundledCompatActiva
       env,
       manifestRegistry: currentManifestRegistry,
       discovery,
+      ...(params.scopedAllowlist ? { scopedAllowlist: true } : {}),
       ...(runtimePreparation ? { runtimePreparation } : {}),
     });
     resolvedConfig = autoEnabled.config;

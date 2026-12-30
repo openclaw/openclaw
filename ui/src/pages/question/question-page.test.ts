@@ -13,6 +13,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { questionPanelIn } from "../chat/components/chat-question-card.test-support.ts";
 import "./question-page.tsx";
@@ -33,7 +34,11 @@ async function mount(request: GatewayRequestHandler) {
   const { gateway, publish } = createApplicationGateway();
   const update = (patch: Partial<ApplicationGatewaySnapshot>) =>
     publish({ ...gateway.snapshot, ...patch });
-  update({ client: createTestGatewayClient(request), phase: "connected" });
+  update({
+    client: createTestGatewayClient(request),
+    phase: "connected",
+    hello: gatewayHelloForMethods([], ["operator.questions"]),
+  });
   const provider = createApplicationContextProvider({ gateway } as ApplicationContext);
   const page = document.createElement("openclaw-question-page");
   page.questionId = "q1";

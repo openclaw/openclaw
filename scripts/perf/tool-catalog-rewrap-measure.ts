@@ -1,11 +1,3 @@
-/**
- * Synthetic embedded-attempt catalog, with 64 native and 32 bundle MCP tools.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-catalog-rewrap-measure.ts
- *   [--baseline <saved tool-search-catalog.ts>] [--count] [--iterations 600]
- *   [--deployment-policy [--baseline-dir <saved src/agents directory>]]
- *   [--execute] (measure repeated calls to a prepared catalog tool)
- * Use independent processes and alternate five A/A and five A/B pairs.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -36,7 +28,6 @@ const gc = globalThis.gc;
 assert(gc, "Run with --expose-gc");
 const calls = { hook: 0, caller: 0, abort: 0, header: 0, availability: 0 };
 if (values.count || values.baseline || values["baseline-dir"]) {
-  // Count constructor calls in a separate process from the timing and heap measurements.
   const agents = new URL("../../src/agents/", import.meta.url);
   const catalog = new URL("tool-search-catalog.ts", agents).href;
   const counters = new Map([
@@ -207,8 +198,6 @@ function attempt(index: number, captureBytes = false) {
     }),
     config,
     hookContext: { ...hookContext, workspaceDir: "/synthetic" },
-    // Match embedded assembly: the candidate binds this generation at bundle
-    // projection, while the baseline also binds it before caller identity.
     abortSignal: !values["deployment-policy"] || values["baseline-dir"] ? abortSignal : undefined,
   }).map((tool) => wrapToolWithGatewayCallerIdentity(tool, identity));
   const bundle = buildBundleMcpToolsFromCatalog({ catalog: mcp, createExecute: () => execute }).map(
@@ -235,7 +224,6 @@ function attempt(index: number, captureBytes = false) {
   const prompt = buildCodeModeCatalogPrompt({ config, catalogRef: ref }, ref.current.entries);
   if (values["deployment-policy"]) {
     const first = getPreparedCodeModeCatalog(ref.current.entries).namespaceRuntime;
-    // Simulate a listing projection change over the same MCP descriptors.
     const second = getPreparedCodeModeCatalog(
       ref.current.entries.map((entry) =>
         entry.source === "mcp" ? { ...entry, directVisible: true } : entry,
@@ -348,8 +336,6 @@ if (values.execute) {
     abort: calls.abort - before.abort,
     header: calls.header - before.header,
   };
-  // Each wrapped fixture tool has a preparer. Count the execute/preparer and
-  // reapplication callbacks created by the three constructors, excluding policy.
   console.log(
     JSON.stringify({
       perRun,

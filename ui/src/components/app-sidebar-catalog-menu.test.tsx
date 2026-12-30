@@ -14,7 +14,7 @@ const item = (menu: Element, action: string) =>
 const expectOpen = (view: ReturnType<typeof mountSolid>) =>
   waitForSolid(() => expect(view.container.querySelector('[data-value="viewer"]')).not.toBeNull());
 
-async function mountMenu(props: Partial<HTMLElementTagNameMap[typeof popupSelector]> = {}) {
+async function mountMenu(props: Partial<HTMLElementTagNameMap[typeof popupSelector]>) {
   const menu = document.createElement(popupSelector);
   Object.assign(menu, props);
   document.body.append(menu);
@@ -126,10 +126,34 @@ it("opens and focuses the native menu while keeping unavailable terminal selecti
   expect(menu.querySelector(".session-menu__info")?.textContent?.trim()).toBe("Last active 57d");
   expect(terminal).toMatchObject({
     disabled: true,
-    title: "Terminal opening is unavailable for this session.",
+    title:
+      "You can’t open this session in a terminal from this menu. Choose Open in OpenClaw instead.",
   });
   terminal.click();
   expect(onAction).not.toHaveBeenCalled();
+});
+
+it("links each unavailable action to its visible reason and removes stale hints", async () => {
+  const menu = await mountMenu({ canOpenOriginal: false, terminalDisabled: true });
+  for (const id of ["original", "terminal"]) {
+    const action = item(menu, id);
+    const description = action.getAttribute("aria-describedby");
+    expect(description).toBeTruthy();
+    const hint = document.getElementById(description!);
+    expect(hint).not.toBeNull();
+    expect(action.nextElementSibling).toBe(hint);
+    expect(hint?.textContent).toBe(action.title);
+    expect(action.disabled).toBe(true);
+  }
+  expect(item(menu, "viewer").hasAttribute("aria-describedby")).toBe(false);
+  menu.canOpenOriginal = true;
+  menu.terminalDisabled = false;
+  await menu.updateComplete;
+  await waitForSolid(() => expect(menu.querySelector("[aria-describedby]")).toBeNull());
+  expect(menu.querySelector(".session-menu__info")).toBeNull();
+  for (const id of ["original", "terminal"]) {
+    expect(item(menu, id)).toMatchObject({ disabled: false, title: "" });
+  }
 });
 
 it("retargets an adopted row without remounting its open popup", async () => {

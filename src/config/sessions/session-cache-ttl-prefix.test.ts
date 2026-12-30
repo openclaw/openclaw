@@ -7,7 +7,10 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
 import { clearHistoryNavigation } from "./session-accessor.sqlite-history.test-support.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
+import {
+  bindCacheTtlProjectionPrefixes,
+  readCacheTtlProjectionPrefix,
+} from "./session-cache-ttl-prefix.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
 import { reconcileSessionTranscriptIndexes } from "./session-transcript-reconcile.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -89,13 +92,11 @@ it.each([
             { scheduleProjectionReconcile: false },
           );
           if (legacy) {
-            // Imported prefixes can have a canonical header without an auxiliary identity.
             database.db
               .prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq = 0")
               .run(scope.sessionId);
           }
           if (analyzed) {
-            // The same type-index seek must cover transcripts admitted without a backfill.
             clearHistoryNavigation(database, scope.sessionId);
           }
         },
@@ -120,7 +121,6 @@ it.each([
             observed[method] = new Proxy(observed[method], {
               apply(invoke, receiver: StatementSync, args) {
                 const result = Reflect.apply(invoke, receiver, args);
-                // Capture bindings before the executor releases the statement.
                 statements.set(statement, observed.expandedSQL);
                 return result;
               },
@@ -159,6 +159,46 @@ it.each([
     });
   },
 );
+
+it("reads the branch only once when missing cache-TTL anchors need rebinding", () => {
+  const entries = [checkpoint("marker", null, frozenData("before"))];
+  const indexed = { anchorIds: ["omitted", "leaf"], entries };
+  const bounded = {
+    activeLeafEntryId: "leaf",
+    parents: new Map([
+      ["leaf", "gap"],
+      ["retained", "anchor"],
+      ["anchor", null],
+    ]),
+    opaqueParents: new Map([
+      ["gap", "retained"],
+      ["anchor", "unreachable"],
+    ]),
+    cacheTtlProjectionPrefixes: [indexed],
+  };
+  const visible = [{ id: "retained" }, { id: "leaf" }];
+  const view = {
+    getBranch: vi.fn(() => visible),
+    getEntry: (id: string) => visible.find((entry) => entry.id === id),
+  };
+
+  expect(bindCacheTtlProjectionPrefixes(bounded, view)).toEqual([indexed]);
+  expect(view.getBranch).not.toHaveBeenCalled();
+
+  const rebound = bindCacheTtlProjectionPrefixes(
+    {
+      ...bounded,
+      cacheTtlProjectionPrefixes: [
+        indexed,
+        { anchorIds: ["anchor"], entries },
+        { anchorIds: ["unreachable"], entries },
+      ],
+    },
+    view,
+  );
+  expect(rebound).toEqual([indexed, { anchorIds: ["retained"], entries }]);
+  expect(view.getBranch).toHaveBeenCalledTimes(1);
+});
 
 it("reads the live cache-TTL prefix without decoding obsolete checkpoints", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -199,7 +239,6 @@ it("reads the live cache-TTL prefix without decoding obsolete checkpoints", asyn
     const decompress = vi.spyOn(resolveZstdCodec(), "decompress");
     try {
       const prefix = withCurrentProjectionSnapshot(scope, (projection) => {
-        // Observe event-table reads inside the selector, including work hidden by a sorter.
         db.exec(`CREATE TEMP VIEW transcript_events AS
           SELECT * FROM main.transcript_events WHERE observe_cache_ttl_event(seq)`);
         try {
@@ -240,8 +279,6 @@ it("hydrates a checkpoint-heavy transcript within the native worker heap limit",
       { database, scope },
       (function* () {
         yield { type: "session", id: scope.sessionId, version: 3 };
-        // The append owner flushes each MiB; neither fixture memory nor disk
-        // contains a materialized GiB of obsolete checkpoint text.
         for (let index = 0; index < obsoleteCount; index++) {
           yield checkpoint(`obsolete-${index}`, index === 0 ? null : `obsolete-${index - 1}`, data);
         }
@@ -258,8 +295,6 @@ it("hydrates a checkpoint-heavy transcript within the native worker heap limit",
       signal,
     });
 
-    // The production owner launches its real transcript worker with unchanged
-    // resourceLimits; only the newest checkpoint belongs in this small read.
     const result = await withSessionHistoryWorkerDatabase(
       { agentId: scope.agentId, path: database.path, env: state.env },
       (owner) =>

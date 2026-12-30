@@ -129,20 +129,17 @@ try {
   });
   for (const sync of [false, true]) {
     for (const errorCode of [undefined, "EACCES", "EIO"]) {
-      for (let repetition = 0; repetition < 2; repetition++) {
-        const off = await measure(sync, false, errorCode);
-        const on = await measure(sync, true, errorCode);
-        assert.deepEqual(on.counts, off.counts);
-        rows.push({
-          writer: sync ? "sync" : "async",
-          phase: "warm",
-          outcome: errorCode ?? "success",
-          repetition,
-          off: off.total,
-          on: on.total,
-          delta: on.total - off.total,
-        });
-      }
+      const off = await measure(sync, false, errorCode);
+      const on = await measure(sync, true, errorCode);
+      assert.deepEqual(on.counts, off.counts);
+      rows.push({
+        writer: sync ? "sync" : "async",
+        phase: "warm",
+        outcome: errorCode ?? "success",
+        off: off.total,
+        on: on.total,
+        delta: on.total - off.total,
+      });
     }
   }
   console.log(

@@ -1,7 +1,6 @@
 import type { SessionsSearchHit } from "../../../../packages/gateway-protocol/src/index.js";
 import { sessionNavigationTarget } from "./route-navigation.ts";
 
-// Search-result links load with their views, not the startup search capability.
 export function messageSearchDestination(
   hit: SessionsSearchHit,
   scope: { basePath: string; fallbackAgentId: string; mainKey?: string | null },
@@ -16,7 +15,6 @@ export function messageSearchDestination(
   query.set("message", hit.messageId);
   query.set("transcript", hit.sessionId);
   const search = "?" + query.toString();
-  // Keep excerpts and search terms out of copied links.
   const location = new URLSearchParams({ hit: "entry" });
   for (const line of hit.matchLines ?? []) {
     location.append("line", String(line));

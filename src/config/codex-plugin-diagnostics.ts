@@ -71,7 +71,6 @@ function configuredRuntimeNeedsCodex(params: {
   );
 }
 
-/** Resolves effective runtime policy for one canonical provider/model route. */
 export function configuredModelRouteNeedsCodex(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -162,7 +161,6 @@ function configuredRefIsEffectiveForAgent(params: {
   if (!configuredRefTargetsAgent(params)) {
     return false;
   }
-  // Keep only main/subagent refs reachable through this agent's native policy.
   if (
     /^agents\.(?:defaults|list\.\d+|entries\.[^.]+)\.(?:model|subagents\.model)(?:\.|$)/.test(
       params.path,
@@ -327,7 +325,6 @@ function configNeedsCodexForOpenAi(
   return configuredRefs.complete ? false : defaultOpenAiRouteNeedsCodex(cfg, env, agentIds);
 }
 
-/** Suppresses missing Codex diagnostics when no effective OpenAI route selects it. */
 export function shouldSuppressMissingCodexPluginDiagnostics(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -337,7 +334,6 @@ export function shouldSuppressMissingCodexPluginDiagnostics(
   if (entryEnabled === true) {
     return false;
   }
-  // A disabled entry is an explicit opt-out; doctor reports selected-route conflicts.
   return (
     entryEnabled === false || !configNeedsCodexForOpenAi(cfg, env, sourceConfigBeforeMigrations)
   );

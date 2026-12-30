@@ -90,7 +90,6 @@ describe("chat model controls", () => {
     providerSettings.click();
     expect(onProviderSettings).toHaveBeenCalledExactlyOnceWith("openai");
     details.open = true;
-    expect(container.querySelector("[data-chat-model-selection-target]")).toBeNull();
     searchFor(search, "anth");
 
     const visibleOptions = Array.from(

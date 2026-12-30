@@ -40,7 +40,14 @@ const fixtures = vi.hoisted(() => ({
   sandboxes: [] as { sessionKey: string; workspaceDir: string; backendId: string }[],
   librarySelections: undefined as SessionEntry["skillLibrarySelections"],
   records: undefined as
-    | { id: string; path: string; createdAt?: number; ownerKind?: string; ownerId?: string }[]
+    | {
+        id: string;
+        path: string;
+        createdAt?: number;
+        removedAt?: number;
+        ownerKind?: string;
+        ownerId?: string;
+      }[]
     | undefined,
 }));
 // mock-isolation: Fixture inventory supplies local projection paths; run custody remains real.
@@ -357,7 +364,6 @@ it.each(["running", "queued", "mailbox"] as const)(
       expect(live()).toEqual([path.resolve("/fixture/busy")]);
       await release();
       expect(live()).toEqual([]);
-      // Recent, unarchived sessions alone do not retain scratch.
       expect(
         prepared.targets.find((target) => target.root === path.resolve("/fixture/idle"))?.isLive(),
       ).toBe(false);
@@ -403,7 +409,6 @@ it("keeps unrelated checkouts eligible when another worktree acquires a lease", 
 
 it("publishes a late-bound queue workspace without rereading session metadata", async () => {
   const prepared = await prepareScratchMaintenanceTargets(config);
-  // First check consumes the prepared facts before a new source arrives.
   expect(prepared.targets[0]!.isLive()).toBe(false);
   const input = reserveSessionControllerSource("agent:main:new", { policy: { mode: "followup" } });
   await prepared.targets[0]!.prepare?.();
@@ -478,7 +483,6 @@ it("reclaims old scratch across restarts before a newer checkout exhausts the ca
   const root = await fs.realpath(await tempDirs.make("scratch-restart-order-"));
   const recent = path.join(root, "recent");
   const older = path.join(root, "older");
-  // The registry publishes newest-created worktrees first.
   fixtures.records = [
     { id: "recent", path: recent },
     { id: "older", path: older },
@@ -573,8 +577,6 @@ it.each(["missing", "stale", "unmapped"] as const)(
         assertCurrent: () => {},
         pause: async () => {},
       });
-      // Missing identity protects only roots newer than its registration. A known
-      // session protects its own old root even while metadata churn stays continuous.
       expect(result).toMatchObject({ entriesRemoved: 2, skippedLive: 1, deferred: 0, errors: [] });
       const retained = binding === "stale" ? 1 : 2;
       for (let index = 0; index < files.length; index++) {
@@ -650,7 +652,6 @@ it("preserves a successor's existing project scratch while its changed binding i
           { trackOwner: true },
         );
       }
-      // Stored-row publications invalidate the captured reply during both cleanup prepares.
       sessionChanges.emit({ sessionKey, scope: "session-entry" });
     }
     return snapshot;
@@ -681,6 +682,69 @@ it("preserves a successor's existing project scratch while its changed binding i
     releaseAgentRunContext("successor", successor);
     await closeScratchCleanupCursor(cursor);
     prepared?.release();
+    await tempDirs.cleanup();
+  }
+});
+
+it("expires scratch in the sandbox copy of a removed worktree until it is restored", async () => {
+  const tempDirs = createTrackedTempDirs();
+  const state = await fs.realpath(await tempDirs.make("scratch-removed-projection-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  const now = Date.now();
+  const removed = "00000000-0000-4000-8000-000000000001";
+  const active = "00000000-0000-4000-8000-000000000002";
+  const orphan = "00000000-0000-4000-8000-000000000003";
+  fixtures.records = [
+    { id: removed, path: "/fixture/removed", removedAt: now },
+    { id: active, path: "/fixture/live" },
+  ];
+  const expired = new Date(now - SCRATCH_TTL_MS - 1);
+  const workspace = (id: string) => path.join(state, "worktree-projections", id, "workspace");
+  const write = async (id: string, name: string) => {
+    const file = path.join(workspace(id), name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "synthetic");
+    await fs.utimes(file, expired, expired);
+    return file;
+  };
+  const scratch = await write(removed, ".openclaw/tmp/proof.txt");
+  const edit = await write(removed, "src/edit.ts");
+  const live = await write(active, ".openclaw/tmp/proof.txt");
+  const unknown = await write(orphan, ".openclaw/tmp/proof.txt");
+  const sweep = async (beforeClean = () => {}) => {
+    const { targets, release } = await prepareScratchMaintenanceTargets(config);
+    const cursor: ScratchCleanupCursor = {};
+    try {
+      beforeClean();
+      return await cleanScratch({
+        targets: targets.filter((target) => target.root.startsWith(state)),
+        now,
+        cursor,
+        assertCurrent() {},
+        pause: async () => {},
+      });
+    } finally {
+      release();
+      await closeScratchCleanupCursor(cursor);
+    }
+  };
+  try {
+    const stat = vi.spyOn(fs, "stat").mockImplementationOnce(async () => {
+      fixtures.revisions.set(removed, 1);
+      throw new Error("missing fixture");
+    });
+    await sweep().catch(() => {});
+    expect(fixtures.revisions.get(removed)).toBe(1);
+    stat.mockRestore();
+    expect(await fs.readFile(scratch, "utf8")).toBe("synthetic");
+    await sweep(() => fixtures.revisions.set(removed, 2)).catch(() => {});
+    expect(await fs.readFile(scratch, "utf8")).toBe("synthetic");
+    expect((await sweep()).entriesRemoved).toBe(1);
+    await expect(fs.stat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const file of [edit, live, unknown]) {
+      expect(await fs.readFile(file, "utf8")).toBe("synthetic");
+    }
+  } finally {
     await tempDirs.cleanup();
   }
 });

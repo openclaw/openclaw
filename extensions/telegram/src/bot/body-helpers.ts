@@ -2,6 +2,7 @@ import type { Chat, Message, RichBlock, RichBlockCaption, RichText } from "gramm
 import {
   createChannelCommandSource,
   joinChannelCommandSources,
+  projectChannelCommandText,
   replaceChannelCommandSource,
   trimChannelCommandSource,
   type ChannelCommandSource,
@@ -14,7 +15,10 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { renderTelegramTextEntities } from "./inbound-text-entities.js";
+import {
+  renderTelegramCommandSource,
+  renderTelegramTextEntities,
+} from "./inbound-text-entities.js";
 
 type TelegramMediaMessage = Pick<
   Message,
@@ -81,10 +85,12 @@ export type TelegramTextEntity = NonNullable<Message["entities"]>[number];
 
 const TELEGRAM_RICH_MESSAGE_PLACEHOLDER = "[unsupported Telegram rich_message received]";
 
+type TelegramInboundRichBlock = RichBlock | (RichBlockCaption & { type: "expandable_blockquote" });
+
 type TelegramTextMessage = Pick<
   Message,
-  "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact"
-> & { rich_message?: Message.RichMessageMessage["rich_message"] };
+  "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact" | "checklist" | "game"
+> & { rich_message?: { blocks: readonly TelegramInboundRichBlock[] } };
 
 function compactRichText(value: ChannelCommandSource): ChannelCommandSource {
   const trimmedLines = replaceChannelCommandSource(value, /^[^\S\n]+|[^\S\n]+$/gm, () => "");
@@ -143,7 +149,7 @@ function renderRichCaption(caption: RichBlockCaption | undefined): ChannelComman
     : createChannelCommandSource("");
 }
 
-function renderRichBlock(block: RichBlock): ChannelCommandSource {
+function renderRichBlock(block: TelegramInboundRichBlock): ChannelCommandSource {
   switch (block.type) {
     case "paragraph":
     case "heading":
@@ -152,6 +158,12 @@ function renderRichBlock(block: RichBlock): ChannelCommandSource {
     case "thinking":
       return renderRichInlineCommandSource(block.text);
     case "expandable_blockquote":
+      return "blocks" in block
+        ? joinRichText([
+            renderRichBlocks(block.blocks),
+            renderRichInlineCommandSource(block.credit),
+          ])
+        : renderRichCaption(block);
     case "pullquote":
       return renderRichCaption(block);
     case "mathematical_expression":
@@ -200,11 +212,10 @@ function renderRichBlock(block: RichBlock): ChannelCommandSource {
   return createChannelCommandSource("");
 }
 
-function renderRichBlocks(blocks: readonly RichBlock[]): ChannelCommandSource {
+function renderRichBlocks(blocks: readonly TelegramInboundRichBlock[]): ChannelCommandSource {
   return joinRichText(blocks.map(renderRichBlock));
 }
 
-// A quote of a rich message arrives with empty `text`; the selection is in `rich_texts`.
 export function resolveTelegramQuoteText(
   quote: (NonNullable<Message["quote"]> & { rich_texts?: RichText[] }) | undefined,
 ): string | undefined {
@@ -258,6 +269,16 @@ function formatTelegramPollText(poll: NonNullable<Message["poll"]>): string {
   ].join("\n");
 }
 
+function telegramCardText(lines: (string | undefined)[]) {
+  const text = lines.filter(Boolean).join("\n");
+  const commandSource = createChannelCommandSource(text, [{ start: 0, end: text.length }]);
+  return { text, entities: [], commandSource };
+}
+
+export function isTelegramSharedCard(msg: TelegramTextMessage) {
+  return Boolean(msg.contact || msg.checklist || msg.game);
+}
+
 export function getTelegramTextParts(msg: TelegramTextMessage): {
   text: string;
   entities: TelegramTextEntity[];
@@ -278,17 +299,33 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
       entities: [],
     };
   }
+  if (msg.checklist) {
+    const title = renderTelegramTextEntities(msg.checklist.title, msg.checklist.title_entities);
+    const tasks = msg.checklist.tasks.map(
+      (task) =>
+        `[${task.completion_date ? "x" : " "}] ${renderTelegramTextEntities(task.text, task.text_entities)}`,
+    );
+    return telegramCardText([`[Checklist] ${title}`, ...tasks]);
+  }
+  if (msg.game) {
+    const { title, description, text: score, text_entities } = msg.game;
+    const detail = score && renderTelegramTextEntities(score, text_entities);
+    return telegramCardText([`[Game] ${title}`, description, detail]);
+  }
   if (msg.poll) {
     return { text: formatTelegramPollText(msg.poll), entities: [] };
   }
-  // A rich message has no text/caption; its rendered blocks are its text for the
-  // prompt, debounce, history and reply context alike. A rich message without
-  // text blocks stays empty, and callers fall back to the rich placeholder.
   if (!msg.rich_message) {
     return { text: "", entities: [] };
   }
   const commandSource = renderRichBlocks(msg.rich_message.blocks);
   return { text: commandSource.text, entities: [], commandSource };
+}
+
+export function projectTelegramCommandText(parts: ReturnType<typeof getTelegramTextParts>): string {
+  return projectChannelCommandText(
+    renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
+  );
 }
 
 export function joinTelegramTextParts(
@@ -361,7 +398,7 @@ function isBotCommandAddressedToMention(command: string, mention: string): boole
 }
 
 export function hasBotMention(msg: Message, botUsername: string, botId?: number) {
-  if (msg.contact) {
+  if (isTelegramSharedCard(msg)) {
     return false;
   }
   const { text, entities } = getTelegramTextParts(msg);
@@ -377,7 +414,6 @@ export function hasBotMention(msg: Message, botUsername: string, botId?: number)
     if (ent.type === "bot_command" && isBotCommandAddressedToMention(slice, mention)) {
       return true;
     }
-    // Text mentions identify the bot by ID rather than username.
     if (ent.type === "text_mention" && botId !== undefined && ent.user?.id === botId) {
       return true;
     }
@@ -386,7 +422,7 @@ export function hasBotMention(msg: Message, botUsername: string, botId?: number)
 }
 
 export function hasLeadingBotCommandAddressedToOtherBot(
-  msg: Message,
+  msg: Pick<Message, "text" | "caption" | "entities" | "caption_entities">,
   botUsername: string,
 ): boolean {
   const { text, entities } = getTelegramTextParts(msg);
@@ -470,12 +506,10 @@ export function normalizeForwardedContext(msg: Message): TelegramForwardedContex
   }
 }
 
-/** Location counts as user text downstream and is forwarded structurally; dice is neither. */
 export type TelegramNonTextBody =
   | { kind: "location"; text: string; location: NormalizedLocation }
   | { kind: "dice"; text: string };
 
-/** Shared by inbound bodies, cached messages, and reply targets. */
 export function resolveTelegramNonTextBody(msg: Message): TelegramNonTextBody | undefined {
   const location = extractTelegramLocation(msg);
   if (location) {

@@ -28,8 +28,6 @@ export const pullPreviewResponse = {
 export const PULL_HREF = "https://github.com/openclaw/openclaw/pull/99816";
 export const PULL_COMMENT_HREF = `${PULL_HREF}#issuecomment-123`;
 
-// Headless Chromium suppresses modifier-opened windows even for plain anchors.
-// Observe the browser handoff after application handlers, then suppress navigation.
 export async function expectModifiedNavigation(
   page: Page,
   activate: () => Promise<void>,

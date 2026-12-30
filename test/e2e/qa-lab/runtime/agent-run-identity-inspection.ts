@@ -1,4 +1,3 @@
-// QA Lab producer proves exact-run identity inspection through a real local turn and Gateway.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -384,7 +383,6 @@ async function runRepeatedIngressTurns(
 ): Promise<void> {
   const workers = createVitestWorkerRun(process.env);
   try {
-    // Compile the maintained child before its fixed cold-process execution deadline.
     await workers.prepare();
     const childUrl = resolveRuntimeWorkerUrl({
       ...identityRepeatedTurnEntrypoint,
@@ -674,8 +672,6 @@ async function runProof(options: QaProducerOptions): Promise<string> {
     } finally {
       await globalDisableConnection.client.stopAndWait({ timeoutMs: 2_000 });
     }
-    // A later identity and terminal event have crossed the same writer FIFO;
-    // agent.wait alone does not settle queued audit persistence.
     if (inspectExecutionIdentityStorage(gateway).rowCount !== retainedBeforeGlobalDisable + 1) {
       throw new Error(
         "global audit disable unexpectedly retained or backfilled an execution context",

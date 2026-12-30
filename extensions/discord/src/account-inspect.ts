@@ -20,7 +20,6 @@ function inspectDiscordAccountPrimary(params: {
 }): InspectedDiscordAccount {
   return inspectDiscordAccountConfig(params, {
     includeName: true,
-    // Known divergence: doctor inspection must use its injected environment snapshot.
     resolveFallbackToken: (accountId) => {
       const allowEnv = accountId === DEFAULT_ACCOUNT_ID;
       const envToken = allowEnv
@@ -40,7 +39,6 @@ export function inspectDiscordAccount(
   const account = inspectDiscordAccountPrimary(params);
   return {
     ...account,
-    // Keep the injected inspection environment; never switch to runtime-resolved secrets here.
     ...resolveDiscordAccountAvailability({
       account,
       resolveAccounts: () =>

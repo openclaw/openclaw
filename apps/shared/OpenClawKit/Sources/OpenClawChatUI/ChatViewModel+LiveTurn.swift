@@ -92,6 +92,10 @@ public struct OpenClawChatLiveTurn: Equatable, Sendable {
 }
 
 extension OpenClawChatViewModel {
+    private var liveQuestion: OpenClawQuestionCardModel? {
+        self.visibleQuestionCards.first { [.pending, .submitting].contains($0.status()) }
+    }
+
     /// Reading this registers observation on every input, so `withObservationTracking` around it
     /// fires when the turn changes.
     public var liveTurn: OpenClawChatLiveTurn {
@@ -116,12 +120,16 @@ extension OpenClawChatViewModel {
             }
             return OpenClawChatLiveTurn.PlanStep(text: text, status: status)
         }
-        let card = self.questionCards.first { $0.record.status == .pending }
+        let card = self.liveQuestion
         let question = card.flatMap { card in
             ChatPayloadDecoding.trimmedNonEmptyString(card.record.questions.first?.question) ??
                 ChatPayloadDecoding.trimmedNonEmptyString(card.record.message)
         }
-        let reply = self.messages.last { $0.role == "assistant" }
+        _ = self.messages // A cached reply still observes the transcript.
+        if self.cachedLiveReply == nil {
+            let reply = self.conversationMessages.last { $0.role == "assistant" }
+            self.cachedLiveReply = (reply?.id, reply.flatMap(Self.liveTurnReplyText))
+        }
         return OpenClawChatLiveTurn(
             sessionKey: self.sessionKey,
             sessionTitle: self.currentSessionEntry().map(ChatSessionSidebarModel.displayName(for:)),
@@ -134,8 +142,8 @@ extension OpenClawChatViewModel {
             questionOptions: card.map { Self.liveTurnOptions($0.record) } ?? [],
             workingSubagents: self.activityChildren.rows.values.count { !ChatActivityChild.state(of: $0).isFinished },
             errorText: ChatPayloadDecoding.trimmedNonEmptyString(self.errorText),
-            lastReply: reply.flatMap(Self.liveTurnReplyText),
-            lastReplyID: reply?.id)
+            lastReply: self.cachedLiveReply?.text,
+            lastReplyID: self.cachedLiveReply?.id)
     }
 
     /// The visible answer, without reasoning or markup, flattened to one paragraph.
@@ -174,7 +182,7 @@ extension OpenClawChatViewModel {
     /// Returns false when the question is gone or already answered.
     @discardableResult
     public func answerLiveQuestion(id: String, optionNumber: Int) async -> Bool {
-        guard let card = self.questionCards.first(where: { $0.id == id && $0.record.status == .pending }),
+        guard let card = self.liveQuestion, card.id == id, card.status() == .pending,
               (1...2).contains(optionNumber), Self.liveTurnOptions(card.record).count == 2,
               let question = card.record.questions.first
         else { return false }

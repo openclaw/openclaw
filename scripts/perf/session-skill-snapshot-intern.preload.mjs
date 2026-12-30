@@ -1,7 +1,3 @@
-// Synthetic fixture seeding + aggregate residency for team-shape-stress.ts.
-// Use --sessions 10000 --output "$PWD/.local/<new-directory>"
-// --gateway-preload "$PWD/scripts/perf/session-skill-snapshot-intern.preload.mjs".
-// Run against already-built revisions. No source runtime imports or retained graphs.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -72,7 +68,6 @@ if (isMainThread) {
       const insert = database.prepare(
         "INSERT INTO session_entry_snapshots (session_key, field, value_json) VALUES (?, 'skillsSnapshot', ?) ON CONFLICT(session_key, field) DO UPDATE SET value_json = excluded.value_json",
       );
-      // Small sequential batches; existing snapshot-revision triggers remain active.
       for (let offset = 0; offset < rows.length; offset += 100) {
         database.exec("BEGIN IMMEDIATE");
         try {
@@ -108,7 +103,6 @@ if (isMainThread) {
   }
 
   function sample() {
-    // All graph references are local to this call; only aggregate scalars escape.
     const pool = globalThis[poolKey];
     const identities = new Set();
     const content = new Map();

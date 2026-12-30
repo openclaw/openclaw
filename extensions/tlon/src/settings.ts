@@ -1,4 +1,3 @@
-// Settings in Urbit's %settings agent hot-reload without restarting the Gateway.
 import {
   asBoolean,
   asNullableRecord,
@@ -22,19 +21,9 @@ export type PendingApproval = {
   channelNest?: string;
   groupFlag?: string;
   messagePreview?: string;
-  /**
-   * Set when the request came from a group DM (club). The requesting ship is then only an
-   * unverified author claim, so approval replays must keep the club-scoped, non-owner identity.
-   */
   clubId?: string;
-  /** Only new club requests may grant standing conversation access. */
   clubMode?: "once" | "message";
-  /**
-   * Set when a DM request came from a verified 1:1 DM. DM requests stored before this marker
-   * existed cannot be told apart from group DM claims, so their messages are never replayed.
-   */
   verifiedDirect?: boolean;
-  /** Full message context for processing after approval */
   originalMessage?: {
     messageId: string;
     messageText: string;
@@ -55,7 +44,6 @@ export type TlonSettingsStore = {
   autoAcceptDmInvites?: boolean;
   autoDiscoverChannels?: boolean;
   autoAcceptGroupInvites?: boolean;
-  /** Ships allowed to invite us to groups (when autoAcceptGroupInvites is true) */
   groupInviteAllowlist?: string[];
   channelRules?: Record<
     string,
@@ -66,7 +54,6 @@ export type TlonSettingsStore = {
     }
   >;
   defaultAuthorizedShips?: string[];
-  /** Ship that receives approval requests for DMs, channel mentions, and group invites */
   ownerShip?: string;
   pendingApprovals?: PendingApproval[];
 };
@@ -74,7 +61,6 @@ export type TlonSettingsStore = {
 const SETTINGS_DESK = "moltbot";
 const SETTINGS_BUCKET = "tlon";
 
-// The settings store encodes nested structures as JSON strings.
 function parseJsonSetting(value: unknown): unknown {
   if (typeof value !== "string") {
     return value;
@@ -91,10 +77,6 @@ function parseChannelRules(value: unknown): TlonSettingsStore["channelRules"] {
   return isChannelRulesObject(parsed) ? parsed : undefined;
 }
 
-/**
- * Parse settings from the raw Urbit settings-store response.
- * The response shape is: { [bucket]: { [key]: value } }
- */
 function parseSettingsResponse(raw: unknown): TlonSettingsStore {
   if (!raw || typeof raw !== "object") {
     return {};
@@ -229,14 +211,12 @@ export function createSettingsManager(api: UrbitSSEClient, logger?: SettingsLogg
     async load(): Promise<TlonSettingsStore> {
       try {
         const raw = await api.scry("/settings/all.json");
-        // Response shape: { all: { [desk]: { [bucket]: { [key]: value } } } }
         const allData = raw as { all?: Record<string, Record<string, unknown>> };
         const deskData = allData?.all?.[SETTINGS_DESK];
         current = parseSettingsResponse(deskData ?? {});
         logger?.log?.("[settings] Loaded");
         return current;
       } catch (err) {
-        // Settings desk may not exist yet - that's fine, use defaults
         logger?.log?.(`[settings] No settings found (using defaults): ${String(err)}`);
         current = {};
         return current;

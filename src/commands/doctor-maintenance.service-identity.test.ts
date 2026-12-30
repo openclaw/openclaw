@@ -73,7 +73,6 @@ it.each([
           isLoaded: vi.fn(async () => !appOwned || running),
           readRuntime: vi.fn(async () => ({
             status: running ? "running" : "stopped",
-            // App payload ownership requires native manager identity; the CLI control stays unverified.
             ...(appOwned ? { systemd: { managerUid: process.getuid?.() ?? 501 } } : {}),
           })),
           readCommand: vi.fn(async () => ({

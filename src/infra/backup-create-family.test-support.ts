@@ -46,7 +46,6 @@ export async function isolateBackupScratch(state: State) {
   state.applyEnv();
   const cleanup = state.cleanup;
   let cleanupPromise: Promise<void> | undefined;
-  // Scratch can contain the retained broker socket; join native custody before removal.
   state.cleanup = () =>
     (cleanupPromise ??= Promise.resolve().then(async () => {
       await state.restoreEnv();

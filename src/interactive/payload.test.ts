@@ -231,7 +231,6 @@ describe("interactive payload helpers", () => {
     );
     expect(
       resolveMessagePresentationButtonAction({
-        // Boundary input missing both url and widgetId; the union forbids this statically.
         action: { type: "web-app" } as unknown as MessagePresentationAction,
       }),
     ).toBeUndefined();

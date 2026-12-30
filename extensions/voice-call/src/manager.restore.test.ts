@@ -53,8 +53,6 @@ function completedCall(overrides: Parameters<typeof makePersistedCall>[0] = {}) 
 beforeEach(() => {
   resetPluginStateStoreForTests();
   installStateRuntime();
-  // Finish hooks are LIFO: managers must persist terminal state before stores
-  // close, and clear fake timers before the clock is restored.
   onTestFinished(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -275,7 +273,6 @@ it.each([
       reason: "hangup-bot",
     });
     expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(0);
-    // Speech still arriving on the carrier leg starts no turn, even if the hangup did not land.
     await expect(
       manager.processEvent({
         id: "late-speech",
@@ -446,4 +443,46 @@ it("resolves a late Plivo request alias to the terminal snapshot after restart",
   expect(provider.playTtsCalls).toHaveLength(1);
   expect(provider.hangupCalls).toHaveLength(1);
   expect(provider.startListeningCalls).toEqual([]);
+});
+
+it("restores open calls under new settings only after publication admits the call store", async () => {
+  const storePath = createTestStorePath();
+  await writeCallsToStore(storePath, [makePersistedCall({ answeredAt: Date.now() - 120_000 })]);
+  const admittedState = createVoiceCallStateRuntimeForTests();
+  let admitted = false;
+  const state: VoiceCallStateRuntime["state"] = {
+    ...admittedState,
+    openKeyedStoreV2: (options) => {
+      if (!admitted) {
+        throw new Error('Plugin "voice-call" runtime is no longer active.');
+      }
+      return admittedState.openKeyedStoreV2(options);
+    },
+  };
+  let publish = () => {};
+  const published = new Promise<void>((resolve) => {
+    publish = resolve;
+  });
+  const provider = new FakeProvider();
+  const config = normalizeVoiceCallConfig({
+    enabled: true,
+    provider: "plivo",
+    fromNumber: "+15550000000",
+    maxDurationSeconds: 60,
+  });
+  const manager = registerTestManagerCleanup(
+    new CallManager(config, storePath, undefined, state, () => published),
+  );
+  const initializing = manager.initialize(provider, "https://example.com/voice/webhook");
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+
+  expect(provider.hangupCalls).toEqual([]);
+  expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(1);
+
+  admitted = true;
+  publish();
+  await initializing;
+  await expectExpired(manager, provider, storePath);
 });

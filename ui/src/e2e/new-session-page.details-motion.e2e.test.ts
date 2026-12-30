@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { timedText } from "./chat-flow-fixtures.test-support.ts";
 import { nextPaint } from "./chat-session-diff.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
@@ -126,7 +127,6 @@ suite.define(() => {
     expect(await trigger.isVisible()).toBe(false);
     expect(await details.isVisible()).toBe(false);
 
-    // Empty Details runs discovery without requesting its desktop composition.
     discovery.release();
     await gateway.waitForRequest("cron.list", { match: { sessionKey: key } });
     await nextPaint(page);
@@ -151,6 +151,11 @@ suite.define(() => {
         repoRoot: "/workspace/demo",
       },
     };
+    await gateway.setSessionRow({
+      ...(await gateway.getSessionRow(key)),
+      ...row,
+      snapshotAt: undefined,
+    });
     await gateway.emitGatewayEvent("sessions.changed", {
       ...row,
       session: row,
@@ -161,6 +166,10 @@ suite.define(() => {
     composition.release();
     await details.locator("section.chat-details-session").waitFor({ state: "attached" });
     await details.getByText("demo/review-layout", { exact: true }).waitFor();
+    await evaluateControlUiContext(page, async (application) => {
+      await application.sessions.refreshList({ force: true });
+    });
+    await nextPaint(page);
     await expect
       .poll(() => details.evaluate((panel) => panel.getAnimations({ subtree: true }).length))
       .toBe(0);
@@ -237,8 +246,6 @@ suite.define(() => {
           }
           return width;
         };
-        // CI can skip every middle frame. Sample the actual transition timeline
-        // when it starts, then restore playback for the final geometry check.
         const captureTransition = (event: Event) => {
           if (
             !(event instanceof TransitionEvent) ||

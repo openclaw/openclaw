@@ -21,6 +21,9 @@ import type {
   UsageOverviewSlice,
 } from "./usage-types.js";
 
+export const usageOverviewRowKey = (row: Pick<SessionUsageEntry, "agentId" | "key">) =>
+  `${row.agentId ?? ""}\u0000${row.key}`;
+
 function matchesGlob(value: string, pattern: string): boolean {
   const text = value.toLowerCase();
   let cursor = 0;
@@ -28,8 +31,6 @@ function matchesGlob(value: string, pattern: string): boolean {
   let star = -1;
   let retry = 0;
   const matchesWildcard = (index: number) => !/[\r\n\u2028\u2029]/.test(text[index]!);
-  // Revisit only the most recent star, bounding work by text length × pattern length.
-  // A regexp's overlapping .* groups can instead backtrack exponentially.
   while (cursor < text.length) {
     if (pattern[token] === "*") {
       star = token++;
@@ -233,21 +234,26 @@ const filterSessionsByQuery = (sessions: SessionUsageEntry[], query: string) => 
 
   const warnings: string[] = [];
   const categoricalTerms = new Map<string, UsageQueryPredicate[]>();
-  const predicates = terms.map((term) => {
+  const predicates: UsageQueryPredicate[] = [];
+  for (const term of terms) {
     const key = normalizeLowercaseStringOrEmpty(term.key ?? "");
     const predicate = prepareUsageQuery(term, key, warnings);
     if (!MULTI_VALUE_QUERY_KEYS.has(key)) {
-      return predicate;
+      predicates.push(predicate);
+      continue;
     }
-    const alternatives = categoricalTerms.get(key) ?? [];
+    const existing = categoricalTerms.get(key);
+    const alternatives = existing ?? [];
+    if (!existing) {
+      categoricalTerms.set(key, alternatives);
+      predicates.push(
+        (session) => alternatives.length === 0 || alternatives.some((match) => match(session)),
+      );
+    }
     if (term.value) {
       alternatives.push(predicate);
     }
-    categoricalTerms.set(key, alternatives);
-    // Every original term still revisits its completed OR group, including empty terms.
-    return (session: SessionUsageEntry) =>
-      alternatives.length === 0 || alternatives.some((match) => match(session));
-  });
+  }
 
   const filtered = sessions.filter((session) => predicates.every((match) => match(session)));
   return { sessions: filtered, warnings };
@@ -284,17 +290,13 @@ function visitHours(
 type SessionHours = {
   tokens: ArrayLike<number>;
   weekdayTokens: ArrayLike<number>;
-  /** Hour-level activity: tokens per hour are positive only where quarters had tokens. */
   precise: boolean;
   messages?: { total: ArrayLike<number>; errors: ArrayLike<number> };
 };
 
-// Filtering and chart folding read the same profile; detail rows map UTC quarters once per calendar.
 const hourProfiles = new WeakMap<UsageCalendar, WeakMap<object, SessionHours>>();
-// Report-local hours already follow the request calendar; their views are reused across reads.
 const localProfiles = new WeakMap<object, SessionHours>();
 
-/** Worker-folded rows carry report-calendar hours; detail rows still carry UTC quarters. */
 function sessionHours(
   usage: NonNullable<SessionUsageEntry["usage"]>,
   calendar: UsageCalendar,
@@ -380,7 +382,6 @@ export function compactUsageOverviewSession(
   }
   const source = session.usage;
   const row = sessionRowTotals(session, days);
-  // Build the retained table record directly; deleting history fields makes it a dictionary.
   const usage = {
     input: row.input,
     output: row.output,
@@ -435,7 +436,6 @@ function selectUsageOverviewSessions(
   return { days, queried, matched, selected, scoped, roster };
 }
 
-/** Selects rows for context hydration without calculating the full report twice. */
 export function selectUsageOverviewPage(params: {
   rows: SessionUsageEntry[];
   options: UsageOverviewOptions;
@@ -457,7 +457,6 @@ export function buildUsageOverview(params: {
 }): UsageOverviewSlice {
   const { options, rows: sessions } = params;
   const calendar = createUsageCalendar(params.dayBucket);
-  // Each option counts the sessions that carry it, once per session.
   const filters = {
     agent: new Map<string, number>(),
     channel: new Map<string, number>(),
@@ -533,7 +532,7 @@ export function buildUsageOverview(params: {
   );
   const toRow = (session: SessionUsageEntry) =>
     params.compact === false ? session : compactUsageOverviewSession(session, days);
-  const accumulator = createUsageAggregateAccumulator();
+  const accumulator = createUsageAggregateAccumulator(days);
   const overview: SessionsUsageOverview = {
     total: roster.length,
     unfilteredSessionCount: sessions.length,
@@ -596,8 +595,6 @@ export function buildUsageOverview(params: {
   }
   const totals = days.size ? accumulator.totalsForDays(days) : accumulator.totals;
   if (days.size) {
-    // Only the calendar ignores its own day selection. Already accumulated rows
-    // retain their totals and provider attribution without being processed twice.
     const accumulated = new Set(scoped);
     for (const session of queried.sessions) {
       if (!accumulated.has(session) && (!selected.size || selected.has(session.key))) {
@@ -629,7 +626,6 @@ export function buildUsageOverview(params: {
   };
 }
 
-/** Adds one row's usage, or usage summed over rows, to the overview's hour profiles. */
 function addOverviewHours(
   overview: SessionsUsageOverview,
   session: Pick<SessionUsageEntry, "usage" | "updatedAt">,
@@ -672,11 +668,6 @@ function addOverviewHours(
   }
 }
 
-/**
- * The unfiltered overview from usage already summed over the population: `usage` carries
- * the sums and hour profiles, `attribution` the per-session counts and the agent, channel,
- * and creator groups. `rows` holds the page candidates and the selected sessions' rows.
- */
 export function buildSummedUsageOverview(params: {
   usage: ReadonlyArray<NonNullable<SessionUsageEntry["usage"]>>;
   attribution: SessionsUsageAggregates;
@@ -685,7 +676,16 @@ export function buildSummedUsageOverview(params: {
   durationMs: number;
   durationCount: number;
   filterOptionCounts: UsageFilterOptionCounts;
+  pageKeys: readonly string[];
   rows: SessionUsageEntry[];
+  matched?: {
+    usage: ReadonlyArray<NonNullable<SessionUsageEntry["usage"]>>;
+    attribution: SessionsUsageAggregates;
+    population: number;
+    tableTotals: SessionsUsageOverview["tableTotals"];
+    durationMs: number;
+    durationCount: number;
+  };
   options: UsageOverviewOptions;
   dayBucket: UsageDailyBucket;
 }): UsageOverviewSlice {
@@ -729,15 +729,88 @@ export function buildSummedUsageOverview(params: {
   accumulator.merge({ totals: createEmptyCostUsageTotals(), aggregates: params.attribution });
   const aggregates = accumulator.finish();
   overview.selectedSessionCount = aggregates.sessionCount ?? 0;
+  const { matched: matchedRows } = params;
+  if (options.selectedDays?.length && matchedRows && !options.selectedSessions?.length) {
+    const days = new Set(options.selectedDays);
+    const view: SessionsUsageOverview = {
+      ...overview,
+      total: matchedRows.population,
+      selectedRowCount: matchedRows.population,
+      tableSessionCount: matchedRows.population,
+      tableTotals: matchedRows.tableTotals,
+      hourTokens: Array.from({ length: 24 }, () => 0),
+      weekdayTokens: Array.from({ length: 7 }, () => 0),
+      hasTimelineData: false,
+      durationMs: matchedRows.durationMs,
+      durationCount: matchedRows.durationCount,
+      hourlyMessages: Array.from({ length: 24 }, () => 0),
+      hourlyErrors: Array.from({ length: 24 }, () => 0),
+    };
+    const scoped = createUsageAggregateAccumulator(days);
+    for (const usage of matchedRows.usage) {
+      scoped.addUsage(usage);
+      addOverviewHours(view, { usage, updatedAt: undefined }, calendar);
+    }
+    scoped.merge({ totals: createEmptyCostUsageTotals(), aggregates: matchedRows.attribution });
+    const totals = scoped.totalsForDays(days);
+    const matchedAggregates = scoped.finish();
+    view.selectedSessionCount = matchedAggregates.sessionCount ?? 0;
+    for (const creator of matchedAggregates.byCreator ?? []) {
+      creator.daily = creator.daily.filter((day) => days.has(day.date));
+      creator.totals = createEmptyCostUsageTotals();
+      for (const day of creator.daily) {
+        addCostUsageTotals(creator.totals, day);
+      }
+      creator.sessionCount = creator.sessionActivity.reduce(
+        (count, activity) =>
+          count + (activity.dates.some((day) => days.has(day)) ? activity.sessionCount : 0),
+        0,
+      );
+    }
+    const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
+    return {
+      sessions: params.pageKeys.flatMap((key) => {
+        const row = rowsByKey.get(key);
+        return row ? [compactUsageOverviewSession(row, days)] : [];
+      }),
+      totals,
+      aggregates: {
+        ...matchedAggregates,
+        costDaily: aggregates.costDaily,
+        modelDaily: aggregates.modelDaily,
+      },
+      overview: view,
+    };
+  }
+  if (options.selectedDays?.length) {
+    const matched = buildUsageOverview({ rows: params.rows, options, dayBucket: params.dayBucket });
+    return {
+      ...matched,
+      aggregates: options.selectedSessions?.length
+        ? matched.aggregates
+        : {
+            ...matched.aggregates,
+            costDaily: aggregates.costDaily,
+            modelDaily: aggregates.modelDaily,
+          },
+      overview: {
+        ...matched.overview,
+        unfilteredSessionCount: params.population,
+        filterOptions: overview.filterOptions,
+        filterOptionCounts: counts,
+      },
+    };
+  }
   const days = new Set<string>();
-  const sessions = usageOverviewPage(params.rows, options).map((row) =>
-    compactUsageOverviewSession(row, days),
-  );
+  const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
+  const sessions = params.pageKeys.flatMap((key) => {
+    const row = rowsByKey.get(key);
+    return row ? [compactUsageOverviewSession(row, days)] : [];
+  });
   const selected = new Set(options.selectedSessions);
   if (!selected.size) {
     return { sessions, totals: accumulator.totals, aggregates, overview };
   }
-  // A session selection narrows the sums to its rows; the table keeps the whole population.
   const scoped = buildUsageOverview({
     rows: params.rows.filter((row) => selected.has(row.key)),
     options,
@@ -762,4 +835,30 @@ export function buildSummedUsageOverview(params: {
       hourlyErrors: scoped.overview.hourlyErrors,
     },
   };
+}
+
+export function rankUsageOverviewPageRows(
+  rows: ReadonlyMap<string, { metric: number; updatedAt: number; sessionKey: string }>,
+  page: {
+    ascending: boolean;
+    days?: readonly string[];
+    selected: readonly string[];
+    offset: number;
+    limit: number;
+  },
+): string[] {
+  if (page.days && page.selected.length > 0) {
+    return [...rows.keys()];
+  }
+  const direction = page.ascending ? -1 : 1;
+  return [...rows]
+    .toSorted(
+      ([, left], [, right]) =>
+        direction *
+        (right.metric - left.metric ||
+          right.updatedAt - left.updatedAt ||
+          (left.sessionKey < right.sessionKey ? -1 : left.sessionKey > right.sessionKey ? 1 : 0)),
+    )
+    .slice(page.offset, page.offset + page.limit)
+    .map(([id]) => id);
 }

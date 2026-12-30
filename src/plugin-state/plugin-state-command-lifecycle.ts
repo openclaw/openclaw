@@ -15,7 +15,7 @@ type PluginStateCommand = SqliteWorkerCommand<PluginStateWorkerOperations>;
 
 export function publicationScope(
   command: PluginStateCommand,
-): PluginStatePublicationScope | undefined {
+): PluginStatePublicationScope | readonly PluginStatePublicationScope[] | undefined {
   switch (command.type) {
     case "pluginState.register":
     case "pluginState.registerIfAbsent":
@@ -36,13 +36,18 @@ export function publicationScope(
       const { pluginId, namespace } = command.input;
       return { pluginId, namespace };
     }
+    case "pluginState.executeOperation": {
+      const { stores, writeStores } = command.input;
+      return writeStores.flatMap((index) => {
+        const store = stores[index];
+        return store ? [{ pluginId: store.pluginId, namespace: store.namespace }] : [];
+      });
+    }
     default:
-      // Compound operations retain database-wide denial without an exact write scope.
       return undefined;
   }
 }
 
-/** Scope of a keyed registration, which may evict other keys only under an evicting policy. */
 export function registrationPublicationScope(input: {
   pluginId: string;
   namespace: string;
@@ -50,7 +55,6 @@ export function registrationPublicationScope(input: {
   overflowPolicy?: string;
 }): PluginStatePublicationScope {
   const { pluginId, namespace, key, overflowPolicy } = input;
-  // These policies cannot evict another live key; readers already filter expiry.
   return {
     pluginId,
     namespace,
@@ -97,14 +101,14 @@ export function prepareCommandOrder(
 
 export function publicationEffect(
   command: PluginStateCommand,
-  scope: PluginStatePublicationScope | undefined,
 ): PluginStatePublicationEffect | undefined {
   if (command.type === "pluginState.observe") {
     return Object.freeze({ kind: "unchanged" });
   }
-  // Only exact-key CAS writes have a bounded set of possible values: the
-  // committed row on conflict/rollback, or this immutable serialized postimage.
-  if (command.type === "pluginState.compareUpdate" && scope?.key !== undefined) {
+  if (
+    command.type === "pluginState.compareUpdate" &&
+    registrationPublicationScope(command.input).key !== undefined
+  ) {
     if (command.input.action === "keep") {
       return Object.freeze({ kind: "unchanged" });
     }

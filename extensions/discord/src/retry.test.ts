@@ -1,5 +1,4 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-// Discord tests cover retry plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { DiscordError } from "./internal/rest-errors.js";
 import { createDiscordRetryRunner } from "./retry.js";

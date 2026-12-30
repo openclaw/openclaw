@@ -109,6 +109,24 @@ it.each(["command", "list", "memory"] as const)(
   },
 );
 
+it("suggests listing providers for an unknown provider without loading other plugins", async () => {
+  const fixture = createFixture();
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
+  await expect(
+    migrateDefaultCommand(createNonExitingRuntime(), {
+      provider: "bogus",
+      dryRun: true,
+      configOverride: fixture.config,
+    }),
+  ).rejects.toThrow(
+    new Error(
+      'Unknown migration provider "bogus". Run openclaw --profile default migrate list to check which providers are available.',
+    ),
+  );
+  expect(fixture.state.connections).toEqual([]);
+});
+
 it.each([false, true])(
   "keeps native plan resources through apply and releases them after completion (failure: %s)",
   async (failApply) => {
@@ -126,7 +144,6 @@ it.each([false, true])(
       },
       applyOptions(fixture),
     );
-    // Early failure must also release a test waiting for the provider rendezvous.
     const completion = settled(command);
     try {
       await Promise.race([state.applying.promise, completion]);

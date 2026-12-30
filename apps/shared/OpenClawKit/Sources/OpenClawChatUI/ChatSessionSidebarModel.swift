@@ -4,6 +4,12 @@ import OpenClawProtocol
 /// Pure grouping/filtering shared by the Apple sessions sidebars. Kept UI-free
 /// so pin/search/ordering rules stay unit-testable across macOS and iOS.
 public enum ChatSessionSidebarModel {
+    static func isSidebarRun(_ key: String) -> Bool {
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = key.split(separator: ":")
+        return key.hasPrefix("subagent:") || (parts.count >= 4 && parts[0] == "agent" && parts[2] == "subagent")
+    }
+
     enum ActivityKind: Equatable, Sendable {
         case attention, running, queued, failed, finished, idle, unknown
     }
@@ -151,33 +157,24 @@ public enum ChatSessionSidebarModel {
         }
     }
 
-    /// A depth-preserving projection for flat native row containers.
-    public struct Row: Identifiable, Equatable, Sendable {
-        public let node: Node
-        public let depth: Int
-        public var id: String {
-            self.node.id
-        }
+    private static func moreRecent(_ lhs: Node, _ rhs: Node) -> Bool {
+        let left = self.activityTimestamp(for: lhs.session) ?? 0
+        let right = self.activityTimestamp(for: rhs.session) ?? 0
+        return left == right ? lhs.id.utf16.lexicographicallyPrecedes(rhs.id.utf16) : left > right
     }
 
-    /// Rows with a parent's sub-sessions left out unless `showsChildren` says they are open.
-    public static func rows(
-        _ nodes: [Node], depth: Int = 0, byConversationActivity: Bool = false, showsChildren: (Node) -> Bool) -> [Row]
-    {
-        let siblings = byConversationActivity ? nodes.sorted { lhs, rhs in
-            let left = self.activityTimestamp(for: lhs.session) ?? 0
-            let right = self.activityTimestamp(for: rhs.session) ?? 0
-            return left == right ? lhs.id.utf16.lexicographicallyPrecedes(rhs.id.utf16) : left > right
-        } : nodes
-        return siblings.flatMap { node in
-            [Row(node: node, depth: depth)] + (showsChildren(node)
-                ? self.rows(
-                    node.children,
-                    depth: depth + 1,
-                    byConversationActivity: byConversationActivity,
-                    showsChildren: showsChildren)
-                : [])
+    public static func recentRoots(in sections: [Section], limit: Int) -> [Node] {
+        guard limit > 0 else { return [] }
+        var positions: [(section: Int, node: Int)] = []
+        for section in sections.indices {
+            for node in sections[section].nodes.indices {
+                positions.append((section, node))
+            }
         }
+        positions.sort { lhs, rhs in
+            self.moreRecent(sections[lhs.section].nodes[lhs.node], sections[rhs.section].nodes[rhs.node])
+        }
+        return positions.prefix(limit).map { sections[$0.section].nodes[$0.node] }
     }
 
     public struct Section: Identifiable, Equatable, Sendable {
@@ -449,7 +446,8 @@ public enum ChatSessionSidebarModel {
         let declaredAttention = agentStatus?.attention == nil ? nil : agentStatus?.note
         let failedAttention = self.unreadFailureReason(for: session)
         let statusNote = agentStatus?.note
-        let queued = ChatPayloadDecoding.trimmedNonEmptyString(session.status)?.lowercased() == "queued"
+        let queued = !session.awaitsPromisedResult &&
+            ChatPayloadDecoding.trimmedNonEmptyString(session.status)?.lowercased() == "queued"
             ? String(localized: "Waiting for a concurrency slot")
             : nil
         let observer = self.visibleObserverDigest(for: session)?.headline
@@ -477,10 +475,11 @@ public enum ChatSessionSidebarModel {
         }
         var session = scopedSessions[index]
         let candidate = OpenClawChatSessionObserverDigest(digest)
-        let activeRunIds = self.normalizedActiveRunIds(session.activeRunIds)
         guard self.isRunning(session),
               let runId = ChatPayloadDecoding.trimmedNonEmptyString(candidate.runId),
-              activeRunIds.contains(runId)
+              session.activeRunIds?.contains(where: {
+                  ChatPayloadDecoding.trimmedNonEmptyString($0) == runId
+              }) == true
         else { return scopedSessions }
 
         if let previous = session.observerDigest,

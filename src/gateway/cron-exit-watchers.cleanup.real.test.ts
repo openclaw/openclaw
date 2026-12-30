@@ -5,12 +5,9 @@ import {
   type FixtureReceiptChannel,
 } from "../../test/helpers/fixture-receipts.js";
 import { isProcessAlive, waitForDead } from "../../test/helpers/process-wait.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
@@ -44,7 +41,6 @@ afterAll(async () => {
 
 afterEach(async ({ signal }) => {
   try {
-    // A failed cleanup join is expected; observe it without turning it into success.
     const watcherSettlement = Promise.allSettled([watchers?.cancelAll()]);
     for (const run of activeRuns) {
       run.cancel("manual-cancel");
@@ -53,7 +49,6 @@ afterEach(async ({ signal }) => {
     if (activePidFile && existsSync(activePidFile)) {
       activePids.add(Number(readFileSync(activePidFile, "utf8")));
     }
-    // Kill only identities retained by this fixture, including partial startup.
     for (const pid of activePids) {
       killPidIfAlive(pid);
     }
@@ -114,7 +109,6 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
   },
 );
 
-// Linux's native subreaper retains descendants even after they change groups.
 it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
   "confirms physical extinction of an escaped descendant before retiring cancellation",
   async ({ signal }) => {
@@ -125,7 +119,6 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
     activePidFile = leakPidPath;
     const native = (nativeSupervisor = createProcessSupervisor());
     const spawned = createDeferred<ManagedRun>();
-    // Observe native admission without replacing its process or cleanup owner.
     const supervisor: ProcessSupervisor = {
       ...native,
       spawn: async (input) => {
@@ -157,12 +150,10 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
 
     watchers.reconcile([job]);
     const run = await withinTest(spawned.promise, signal);
-    await withinTest(
-      awaitGateBeforeSettlement(
-        receipts.waitFor(leakReadyPath, "ready"),
-        run.wait(),
-        "watched command settled before its escaped descendant was ready",
-      ),
+    await waitForGate(
+      receipts.waitFor(leakReadyPath, "ready"),
+      run.wait(),
+      "watched command settled before its escaped descendant was ready",
       signal,
     );
     const leakedPid = Number(readFileSync(leakPidPath, "utf8"));

@@ -87,7 +87,6 @@ describe("session catalog provider admission", () => {
       }
       discovery.resolve();
       try {
-        // Revocation applies to the next request; a started discovery finishes.
         await expect(result).resolves.toEqual(hosts);
         expect(connection.signal.aborted).toBe(false);
         expect(sourceReleased).toHaveBeenCalledOnce();

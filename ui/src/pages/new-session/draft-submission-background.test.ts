@@ -270,7 +270,7 @@ it("previews a background start on its route, retries in place, and admits the r
   refused.resolve(null);
   await submission;
   const failure = context.chatSubmissions.readCreateFor(key)?.failure;
-  expect(failure?.error).toBe("Couldn't create the session.");
+  expect(failure?.error).toBe("OpenClaw couldn’t confirm the session was created.");
   expect(flow.message).toBe("Fix the automation timing");
   expect(flow.pendingMessage).toBeNull();
   expect(creation?.admitted).toBe(false);
@@ -279,7 +279,6 @@ it("previews a background start on its route, retries in place, and admits the r
   create.mockReturnValueOnce(accepted.promise);
   failure?.retry();
   await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-  // Try again keeps the route's session and clears its error.
   expect(create.mock.calls[1]?.[0]?.key).toBe(key);
   expect(context.chatSubmissions.creationFor(key)).toBe(creation);
   expect(context.chatSubmissions.readCreateFor(key)?.failure).toBeUndefined();
@@ -293,7 +292,6 @@ it("previews a background start on its route, retries in place, and admits the r
   });
   accepted.resolve({ key, initialRun: { status: "started", runId: "background-run" } });
   await vi.waitFor(() => expect(creation?.admitted).toBe(true));
-  // The route never mounts an empty conversation between preview and transcript.
   expect(retainedAtAdmission).toBe(true);
   expect(context.chatSubmissions.creationFor(key)).toBeUndefined();
 });

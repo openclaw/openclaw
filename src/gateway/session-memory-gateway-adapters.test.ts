@@ -37,7 +37,6 @@ import {
 } from "./session-utils-read-lifetime.js";
 import { withIncognitoGatewaySessionStoreTarget } from "./session-utils-store-retained.js";
 
-// Real adapter reads and writes must not use SQLite or database workers.
 vi.mock("node:sqlite", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:sqlite")>()),
   DatabaseSync: vi.fn(function () {
@@ -46,7 +45,6 @@ vi.mock("node:sqlite", async (importOriginal) => ({
 }));
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
-  // Gateway adapters prepare actor writes on the main thread, including under Vitest's pool.
   isMainThread: true,
   Worker: vi.fn(function () {
     throw new Error("Memory adapter allocated a worker");
@@ -248,7 +246,6 @@ it("projects unbound memory watches from current facts with the existing recipie
   await fixture(siblingKey);
   await fixture(otherKey);
   const person = { text: "watcher", ts: 1 };
-  // A durable revision cannot certify memory-session lifetime across recipients.
   const projection = {
     getPolicyConfig: () => cfg,
     sharingRevision: {},

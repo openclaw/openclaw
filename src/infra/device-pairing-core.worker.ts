@@ -29,7 +29,6 @@ export const devicePairingOperations = {
   "devicePairing.removeOpenClawIdNodes": devicePairingMutation(
     removeOpenClawIdNodePairingsInWorker,
   ),
-  // Persistence rewrites the paired table, so the receipt reads every device, not one.
   "devicePairing.setOpenClawIdMemberGrant": devicePairingMutation(
     setOpenClawIdMemberOperatorGrantInWorker,
   ),
@@ -75,8 +74,9 @@ export const devicePairingOperations = {
     (input: { requestId: string; nowMs: number }, { database }) =>
       core.rejectDevicePairingInWorker(database, input.requestId, input.nowMs),
   ),
-  "devicePairing.remove": devicePairingMutation((input: { deviceId: string; nowMs: number }) =>
-    core.removePairedDeviceInWorker(input.deviceId, input.nowMs),
+  "devicePairing.remove": devicePairingMutation(
+    (input: { deviceId: string; nowMs: number }, { database }) =>
+      core.removePairedDeviceInWorker(database, input.deviceId, input.nowMs),
   ),
   "devicePairing.pruneSilent": devicePairingMutation(
     core.pruneSupersededSilentPairedDevicesInWorker,
@@ -145,7 +145,6 @@ export const devicePairingOperations = {
     (input: Parameters<typeof tokens.ensureDeviceTokenInWorker>[0], { database }) => {
       const token = tokens.ensureDeviceTokenInWorker(input);
       if (token?.role === "node" && token.approval) {
-        // Same transaction as issuance: explicit removal must not restore this listing's eligibility.
         consumeOpenClawIdNodePairingInWorker(database.db, token.approval);
       }
       return token;

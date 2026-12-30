@@ -7,7 +7,6 @@ import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lo
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 
-/** Doctor reads model identity under source custody; an official npm provider owns that policy. */
 export async function withInstalledOfficialProviderCustody<T>(
   root: string,
   run: (snapshot: PluginMetadataSnapshot) => Promise<T>,

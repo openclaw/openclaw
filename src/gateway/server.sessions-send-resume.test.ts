@@ -1,4 +1,3 @@
-/** Real isolated Gateway: model-facing resume transfers a paused task before execution. */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -68,7 +67,6 @@ beforeAll(async () => {
   );
 });
 afterAll(async () => {
-  // Stop registry timers before the Gateway releases their database lifecycle.
   await resetSubagentRegistryForTests({ persist: false });
   await server.close();
 });
@@ -82,7 +80,6 @@ async function mockSubagentAnnounce() {
     .mockResolvedValue("delivered");
 }
 
-// Each case owns distinct durable identities while sharing the isolated Gateway.
 async function arrangeAuthorityProof(
   name: string,
   root = tempDirs.make(`openclaw-resume-${name}-`),
@@ -129,7 +126,7 @@ async function arrangeAuthorityProof(
   const send = (
     caller = parent,
     approvalSignal?: AbortSignal,
-    options: { mode?: "resume"; timeoutSeconds?: number; watch?: boolean } = {},
+    options: { mode?: "resume"; timeoutSeconds?: number } = {},
     idempotencyKey: string | null = runId,
   ) => {
     const tool = createSessionsSendTool({
@@ -368,8 +365,6 @@ it.for(resumeChanges)("checks resume input custody after %s", async (scenario, {
       expect(subagentRuns.get("queued-parent-report")?.execution.status).toBe("queued");
       return;
     }
-    // Use registry cancellation without aborting the Gateway signal: the successor
-    // ownership fence, not a generic aborted-signal check, must stop dispatch.
     expect(
       await markSubagentRunTerminated({
         runId: proof.runId,
@@ -389,7 +384,6 @@ it.for(resumeChanges)("checks resume input custody after %s", async (scenario, {
       ],
       expect.anything(),
     );
-    // Custody remains unconsumed while cancellation records an ordinary failed send.
     await proof.expectInputs("cancelled");
     await proof.expectReceipts([{ state: "pending", cancelled: true }]);
     expect(agentCommandMock).not.toHaveBeenCalled();
@@ -414,7 +408,6 @@ it.each(["explicit", "automatic"] as const)(
     try {
       const proof = await arrangeAuthorityProof(`resume-gateway-${mode}`, root);
       const { parent, child, previousRunId } = proof;
-      // Success follows real input custody; admission and recorder fences stay production code.
       agentCommandMock.mockImplementation(async (opts) => {
         const command = opts as AgentCommandGatewayIngressOpts;
         const runId = expectDefined(command.runId, "resume execution run id");
@@ -455,7 +448,7 @@ it.each(["explicit", "automatic"] as const)(
           proof.send(
             parent,
             undefined,
-            mode === "explicit" ? { mode: "resume" } : { timeoutSeconds: 30, watch: true },
+            mode === "explicit" ? { mode: "resume" } : { timeoutSeconds: 30 },
             null,
           ),
       );

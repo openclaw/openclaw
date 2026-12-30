@@ -31,7 +31,6 @@ function sanitizeNpmLines(lines: readonly string[], context: SupportRedactionCon
   });
 }
 
-/** Capture npm's error lines before command tails or permission guidance replace them. */
 export function createNpmFailureFacts(
   stdout: string,
   stderr: string,
@@ -49,8 +48,6 @@ export function createNpmFailureFacts(
   const npmErrorCode = UPDATE_NPM_ERROR_CODES.find((entry) => entry === code) ?? "unknown";
   const packageSpec = npmFailurePackageSpec(output);
   const context = { env, stateDir: resolveStateDir(env) };
-  // The existing ledger admits five 200-character facts. Stay within that contract
-  // and a stricter UTF-8 budget instead of introducing a second diagnostic store.
   return sanitizeNpmLines(
     lines.length ? lines : [`${manager} error (no error lines captured)`],
     context,
@@ -63,7 +60,6 @@ export function createNpmFailureFacts(
   }));
 }
 
-/** OpenClaw release versions, including corrections and a Git tag's leading `v`. */
 export function isPublicReleaseVersion(value: string): boolean {
   const version = value.replace(/^v(?=\d)/u, "");
   return (
@@ -72,7 +68,6 @@ export function isPublicReleaseVersion(value: string): boolean {
   );
 }
 
-/** Release versions and OpenClaw's own channel tags; any other selector can name private work. */
 export function isPublicUpdateSelector(value: string): boolean {
   return (
     isPublicReleaseVersion(value) ||
@@ -82,7 +77,6 @@ export function isPublicUpdateSelector(value: string): boolean {
   );
 }
 
-/** Only OpenClaw's own packages are known public; other names may live on a private registry. */
 export function publicNpmPackageSpec(spec: string | undefined): string | undefined {
   const parsed = spec ? parseRegistryNpmSpec(spec) : null;
   if (
@@ -104,6 +98,5 @@ export function formatNpmFailureFacts(facts: readonly UpdateFailureFact[]): stri
   const remedy = updatePreflightDetailMessage(
     `npm-${code === "EPERM" ? "EACCES" : code === "E404" ? "ETARGET" : code}`,
   )?.replace("<spec>", spec ? quoteCliArg(spec) : "<spec>");
-  // npm output is third-party text (registry URLs, accounts, paths); it stays in the local record.
   return [`${npm[0]?.check} failure code: ${code}`, ...(remedy ? [`Next step: ${remedy}`] : [])];
 }

@@ -31,7 +31,6 @@ export function onDecodedOutput(
   stream.once("end", flush);
   stream.once("close", flush);
   return () => {
-    // A queued close may still invoke its copied listener, so suppress flush before detaching.
     flushed = true;
     stream.off("data", onData);
     stream.off("end", flush);
@@ -39,7 +38,6 @@ export function onDecodedOutput(
   };
 }
 
-/** One consumer holds native pipe backpressure until each decoded chunk settles. */
 export function createAwaitedDecodedOutput(stream: Readable, onFailure: (error: unknown) => void) {
   type Consumer = (chunk: string) => void | Promise<void>;
   const subscription = createDeferredCore<Consumer | undefined>();
@@ -83,7 +81,6 @@ export function createAwaitedDecodedOutput(stream: Readable, onFailure: (error: 
   stream.once("close", onSourceClose);
   const done = (async () => {
     try {
-      // A queued finish can precede destroy's error event; retain its listener through close.
       await finished(sink);
       if (sink.errored) {
         throw sink.errored;
@@ -102,7 +99,6 @@ export function createAwaitedDecodedOutput(stream: Readable, onFailure: (error: 
             },
           );
         } finally {
-          // Stop owns the failure; discard remaining bytes so the native pipe can reach EOF.
           stream.unpipe(sink);
           stream.resume();
         }
@@ -111,14 +107,12 @@ export function createAwaitedDecodedOutput(stream: Readable, onFailure: (error: 
     } finally {
       stream.unpipe(sink);
       subscription.resolve(undefined);
-      // Destroy may settle the stream before its accepted consumer has returned.
       await inFlight.catch(() => undefined);
       stream.off("error", onSourceError);
       stream.off("close", onSourceClose);
     }
   })();
   void done.catch(() => undefined);
-  // Node resumes child pipes on exit, so own writes before the caller subscribes.
   stream.pipe(sink);
   if (stream.errored) {
     sink.destroy(stream.errored);
@@ -147,7 +141,6 @@ export function createAwaitedDecodedOutput(stream: Readable, onFailure: (error: 
   };
 }
 
-/** Output failure requests stop separately; both completion paths settle before returning. */
 export async function joinProcessCompletionAndOutput<T>(
   completion: Promise<T>,
   output: Promise<void>,

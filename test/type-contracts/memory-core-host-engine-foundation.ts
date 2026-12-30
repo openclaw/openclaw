@@ -7,8 +7,6 @@ import {
 
 type IsOptional<T, K extends keyof T> = Pick<T, K> extends Required<Pick<T, K>> ? false : true;
 
-// memory core host engine foundation contracts
-// preserves the released resolved-config authoring shapes
 expectTypeOf<IsOptional<ResolvedMemorySearchConfig, "inputType">>().toEqualTypeOf<true>();
 expectTypeOf<IsOptional<ResolvedMemorySearchConfig, "queryInputType">>().toEqualTypeOf<true>();
 expectTypeOf<IsOptional<ResolvedMemorySearchConfig, "documentInputType">>().toEqualTypeOf<true>();
@@ -28,7 +26,6 @@ const vector: ResolvedMemorySearchConfig["store"]["vector"] = { enabled: true };
 expectTypeOf(local).toMatchTypeOf<ResolvedMemorySearchConfig["local"]>();
 expectTypeOf(vector).toMatchTypeOf<ResolvedMemorySearchConfig["store"]["vector"]>();
 
-// preserves the released resolver return contracts
 expectTypeOf<
   ReturnType<typeof resolveMemorySearchConfig>
 >().toEqualTypeOf<ResolvedMemorySearchConfig | null>();

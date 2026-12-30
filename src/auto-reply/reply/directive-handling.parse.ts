@@ -1,4 +1,4 @@
-import { extractModelDirective } from "../model.js";
+import { extractModelDirective, scanModelDirective } from "../model.js";
 import { isSessionDefaultDirectiveValue } from "../thinking.shared.js";
 import type { DirectiveRemoval } from "./directive-parsing.js";
 import {
@@ -26,10 +26,8 @@ const REPLY_DIRECTIVE_COMMANDS = {
 } as const;
 const SESSION_DIRECTIVE_ENTRIES = Object.entries(REPLY_DIRECTIVE_COMMANDS);
 
-/** Canonical command-registry keys that share the session-directive execution pipeline. */
 type ReplyDirectiveCommand = keyof typeof REPLY_DIRECTIVE_COMMANDS;
 
-/** Resolves a registered command key without inferring directive ownership from slash text. */
 export function resolveReplyDirectiveCommand(
   commandKey: string | undefined,
 ): ReplyDirectiveCommand | undefined {
@@ -38,31 +36,36 @@ export function resolveReplyDirectiveCommand(
     : undefined;
 }
 
-/** Shares the server's directive/prose boundary with browser command admission. */
 export function isModelIndependentDirectiveCommand(
   name: ReplyDirectiveCommand,
   args: string,
 ): boolean {
-  const directives = parseInlineSessionDirectives(`/${name} ${args}`, {
-    command: { kind: "text", name },
-  });
+  const directives = scanSessionDirectives(
+    `/${name} ${args}`,
+    {
+      command: { kind: "text", name },
+    },
+    scanModelDirective,
+  );
   return directives.command !== undefined || directives.cleaned.trim() === "";
 }
 
-/** Parses supported inline directives in the same order they are stripped from text. */
-export function parseInlineSessionDirectives(
+type SessionDirectiveOptions = {
+  modelAliases?: string[];
+  isKnownInlineModel?: (raw: string) => boolean;
+  allowStatusDirective?: boolean;
+  onRemove?: DirectiveRemoval;
+  command?: { kind: "native" | "text"; name: ReplyDirectiveCommand };
+};
+
+type DirectiveMatch = { cleaned: string; hasDirective: boolean };
+
+function scanSessionDirectives<TModel extends DirectiveMatch>(
   body: string,
-  options?: {
-    modelAliases?: string[];
-    isKnownInlineModel?: (raw: string) => boolean;
-    allowStatusDirective?: boolean;
-    onRemove?: DirectiveRemoval;
-    command?: { kind: "native" | "text"; name: ReplyDirectiveCommand };
-  },
+  options: SessionDirectiveOptions | undefined,
+  parseModel: (value: string) => TModel,
 ) {
   const invocation = options?.command;
-  // Inspect raw exec arguments before sibling directives can remove tokens and
-  // turn an invalid positional argument into a recognized option or state change.
   const textExec =
     invocation?.kind === "text" && invocation.name === "exec"
       ? extractExecDirective(body)
@@ -75,7 +78,7 @@ export function parseInlineSessionDirectives(
         : undefined;
   let cleaned = body;
   let hasAnyDirective = false;
-  const parseScopedDirective = <T extends { cleaned: string; hasDirective: boolean }>(
+  const parseScopedDirective = <T extends DirectiveMatch>(
     commandName: ReplyDirectiveCommand,
     extract: (value: string, options: { strict: boolean; onRemove?: DirectiveRemoval }) => T,
   ): T => {
@@ -87,7 +90,22 @@ export function parseInlineSessionDirectives(
     hasAnyDirective ||= parsed.hasDirective;
     return parsed;
   };
-  const think = parseScopedDirective("think", extractThinkDirective);
+  // A quoted model or account ID can contain the spelling of another directive.
+  const initialModel = parseScopedDirective("model", parseModel);
+  let exposesCompactDirective = false;
+  const think = parseScopedDirective("think", (value, parseOptions) =>
+    extractThinkDirective(value, {
+      ...parseOptions,
+      onRemove: (start, end, syntaxStart, syntaxEnd) => {
+        exposesCompactDirective = value[syntaxEnd] === "/";
+        parseOptions.onRemove?.(start, end, syntaxStart, syntaxEnd);
+      },
+    }),
+  );
+  const model =
+    !initialModel.hasDirective && think.thinkLevel && exposesCompactDirective
+      ? parseScopedDirective("model", parseModel)
+      : initialModel;
   const verbose = parseScopedDirective("verbose", extractVerboseDirective);
   const trace = parseScopedDirective("trace", extractTraceDirective);
   const fast = parseScopedDirective("fast", extractFastDirective);
@@ -100,18 +118,47 @@ export function parseInlineSessionDirectives(
     : { cleaned, hasDirective: false };
   cleaned = statusCleaned;
   hasAnyDirective ||= hasStatusDirective;
-  const model = parseScopedDirective("model", (value) =>
+  const queue = parseScopedDirective("queue", extractQueueDirective);
+  return {
+    cleaned,
+    command: hasAnyDirective ? command : undefined,
+    think,
+    verbose,
+    trace,
+    fast,
+    reasoning,
+    elevated,
+    exec,
+    hasStatusDirective,
+    model,
+    queue,
+  };
+}
+
+export function parseInlineSessionDirectives(body: string, options?: SessionDirectiveOptions) {
+  const {
+    cleaned,
+    command,
+    think,
+    verbose,
+    trace,
+    fast,
+    reasoning,
+    elevated,
+    exec,
+    hasStatusDirective,
+    model,
+    queue,
+  } = scanSessionDirectives(body, options, (value) =>
     extractModelDirective(value, {
       aliases: options?.modelAliases,
       isKnownInlineModel: options?.isKnownInlineModel,
       onRemove: options?.onRemove,
     }),
   );
-  const queue = parseScopedDirective("queue", extractQueueDirective);
-  // Later directives see text cleaned by earlier directives; preserve that ordering.
   return {
     cleaned,
-    ...(command && hasAnyDirective
+    ...(command
       ? {
           command: {
             name: command,
@@ -157,6 +204,7 @@ export function parseInlineSessionDirectives(
     hasModelDirective: model.hasDirective,
     rawModelDirective: model.rawModel,
     rawModelProfile: model.rawProfile,
+    ...(model.numericProfileConflict ? { numericProfileConflict: true } : {}),
     rawModelRuntime: model.rawRuntime,
     modelDirectiveSource: model.source,
     modelScope: model.scope,
@@ -175,10 +223,8 @@ export function parseInlineSessionDirectives(
   };
 }
 
-/** Parsed inline directives removed from a user message before agent execution. */
 export type InlineDirectives = ReturnType<typeof parseInlineSessionDirectives>;
 
-/** Status is an inline shortcut, not a session-setting directive. */
 export function hasSessionDirectives(
   directives: InlineDirectives,
   except?: ReplyDirectiveCommand,

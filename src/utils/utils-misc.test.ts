@@ -1,4 +1,3 @@
-// Misc utility tests cover small shared helper behavior.
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { asBoolean, parseBooleanValue } from "./boolean.js";
@@ -44,7 +43,6 @@ describe("splitShellArgs", () => {
     expect(splitShellArgs(String.raw`echo "\$HOME"`)).toEqual(["echo", "$HOME"]);
   });
 
-  // Expectations below match `bash 5.2` word splitting for the same inputs.
   it("removes backslash-newline line continuations without breaking the word", () => {
     expect(splitShellArgs("ba\\\nsh")).toEqual(["bash"]);
     expect(splitShellArgs("echo a\\\nb")).toEqual(["echo", "ab"]);

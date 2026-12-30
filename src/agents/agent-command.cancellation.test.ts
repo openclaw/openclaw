@@ -1,10 +1,17 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../test/helpers/promise.js";
+import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { runExclusiveSessionStoreWrite } from "../config/sessions/store-writer.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { getCurrentSessionControllerOwner as currentOwner } from "../sessions/session-controller.context.js";
 import * as controllerDiagnostics from "../sessions/session-controller.diagnostics.js";
@@ -19,6 +26,8 @@ import {
   registerAgentCommandCompactionTestHooks,
   requireCompactionStorePath,
 } from "./agent-command.compaction.test-support.js";
+import { ensureAgentWorkspace } from "./workspace.js";
+import * as worktrees from "./worktrees/run-lease.js";
 
 afterEach(() => clearRuntimeConfigSnapshot());
 
@@ -98,7 +107,6 @@ it.each(["revoked while queued", "revoked after starting"] as const)(
         command = runInDetachedAsyncContext(() =>
           agentCommandFromGatewayIngress(opts, ...GATEWAY_INGRESS_ARGS),
         );
-        // Observe the real mailbox waiting before withdrawing source authority.
         void command.catch(() => {});
         await awaitGateBeforeSettlement(queued.promise, command, "Ingress did not queue");
         expect(state.runAgentAttemptMock).not.toHaveBeenCalled();
@@ -122,6 +130,76 @@ it.each(["revoked while queued", "revoked after starting"] as const)(
     }
   },
 );
+
+it("admits a new reply after the watchdog stops a stalled workspace lookup", async () => {
+  const entered = createDeferred<Owner>();
+  const release = createDeferred();
+  using lookup = vi.spyOn(worktrees, "resolveWorktreeForPath").mockImplementationOnce(async () => {
+    entered.resolve(expectDefined(currentOwner(), "queued command"));
+    await release.promise;
+    return undefined;
+  });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const command = withCommandTarget(async (owner) => {
+    await agentCommandFromGatewayIngress(
+      { ...commandOptions, allowModelOverride: false, abortSignal: owner.abortSignal },
+      ...GATEWAY_INGRESS_ARGS,
+    );
+  });
+  const outcome = command.catch((error: unknown) => error);
+  try {
+    const owner = await awaitGateBeforeSettlement(entered.promise, command, "Lookup did not start");
+    expect(owner.phase).toBe("queued");
+    vi.setSystemTime(owner.watchdog.snapshot().semanticDeadlineAtMs);
+    await owner.watchdog.tick();
+    expect(owner.result).toMatchObject({ kind: "failed", code: "run_stalled" });
+    await nextEventLoopTurn();
+    const next = await admitReplyTurn({
+      ...identity,
+      agentId: "main",
+      storePath: requireCompactionStorePath(),
+      kind: "visible",
+      resetTriggered: false,
+      waitForActive: false,
+    });
+    if (next.status === "owned") {
+      next.operation.complete();
+    }
+    expect(next.status).toBe("owned");
+  } finally {
+    vi.useRealTimers();
+    release.resolve();
+    await outcome;
+  }
+  await lookup.mock.results[0]?.value;
+  expect(state.runAgentAttemptMock).not.toHaveBeenCalled();
+  expect(ensureAgentWorkspace).not.toHaveBeenCalled();
+});
+
+it("starts a command while a different session holds its store writer", async ({ signal }) => {
+  await withCommandTarget(async () => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    const writer = runExclusiveSessionStoreWrite(
+      requireCompactionStorePath(),
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+      { identities: ["agent:main:other"] },
+    );
+    await entered.promise;
+    state.runAgentAttemptMock.mockResolvedValueOnce(result(identity.sessionId));
+    const command = agentCommand(commandOptions);
+    try {
+      await withinTest(command, signal);
+      expect(state.runAgentAttemptMock).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([writer, command]);
+    }
+  });
+});
 
 it("cancels a nested command without aborting its outer turn", async () => {
   const caller = new AbortController();

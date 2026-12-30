@@ -92,6 +92,25 @@ async function prepareBoth(payload: ReplyPayload, to = DIRECT_TARGET) {
 }
 
 describe("LINE rich-message boundaries", () => {
+  it.each([
+    { args: { message: "hello" }, expected: "local" },
+    { args: { media: "https://example.com/image.png" }, expected: "local" },
+    { args: { media: "/workspace/image.png" }, expected: "gateway" },
+    {
+      args: { buffer: "aW1hZ2U=", media: "buffer://message-send/attachment" },
+      expected: "gateway",
+    },
+    {
+      args: {
+        media: "https://example.com/video.mp4",
+        channelData: { line: { previewImageUrl: "/workspace/preview.png" } },
+      },
+      expected: "gateway",
+    },
+  ])("routes send $args to $expected", ({ args, expected }) => {
+    expect(lineMessageActions.resolveExecutionMode?.({ action: "send", args })).toBe(expected);
+  });
+
   it("exposes a validating rich-message schema for configured accounts", () => {
     const discovery = lineMessageActions.describeMessageTool({
       cfg: { channels: { line: { channelAccessToken: "token", channelSecret: "secret" } } },

@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { bindGroupThreadToolReply } from "../../auto-reply/group-thread-context.js";
 import {
   captureExternalSessionCommitGuard,
   composePreparedOnlySessionSource,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { readScheduledRequesterProfileId } from "../../cron/execution-context-registry.js";
 import { createCronMutationCompletion } from "../../cron/mutation-completion.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
@@ -52,12 +54,12 @@ import { runWithGatewaySessionSpawnContext } from "./gateway-session-spawn-conte
 import { callGatewayTool } from "./gateway.js";
 
 type InProcessGatewayCallOptions = {
+  scopes?: CallGatewayOptions["scopes"];
   onExecution?: (execution: Promise<void>) => void;
   resolveGatewayContext?: GatewayContextResolver;
   sessionMutationCommitGuard?: () => void;
   signal?: AbortSignal;
   timeoutMs?: number | null;
-  /** Spawn creation only: the requesting tool's fence, checked by the Gateway at commit. */
   requesterCommitGuard?: () => void;
 };
 
@@ -82,19 +84,15 @@ type AgentToolGatewayRequest = Pick<
   | "scopes"
   | "timeoutMs"
 > & {
-  /** In-process result intake can finish without owing another answer. */
   replyExpectation?: ReplyExpectation;
   agentRunTracking?: GatewayAgentRunTaskOwner;
   agentToolCaller?: TrustedAgentToolCaller;
-  /** Host-authored provenance; never serialized into Gateway RPC parameters. */
   sessionCreation?: TrustedSessionCreation;
-  /** Target policy checked at the mutation boundary, not after its own committed change. */
   sessionMutationCommitGuard?: () => void;
 };
 
 const agentToolGatewayRuntimeIdentities = new WeakMap<object, AgentRuntimeIdentity>();
 
-/** Carry trusted runtime identity without making it enumerable or transportable. */
 export function withAgentToolGatewayRuntimeIdentity<T extends object>(
   request: T,
   identity: AgentRuntimeIdentity | undefined,
@@ -119,7 +117,6 @@ function callerGatewayContextResolver(
   return explicit ?? getGatewayToolCallerIdentity()?.gatewayContextResolver;
 }
 
-/** Transfer already-owned cleanup to its Gateway, without retaining the finished turn. */
 export function runWithGatewayToolCleanupContext<T>(
   run: () => T,
   explicitResolver?: GatewayContextResolver,
@@ -134,7 +131,6 @@ export function runWithGatewayToolCleanupContext<T>(
   );
 }
 
-/** Transfers accepted reply work to a bounded source-authority hold, not the tool lifetime. */
 export async function runWithGatewayToolContinuationContext<T>(
   run: () => Promise<T>,
   options?: { retainRequester?: true; agentId?: string },
@@ -200,13 +196,10 @@ export function hasInProcessGatewayToolContext(): boolean {
   return Boolean(getInProcessGatewayRequestContext(callerGatewayContextResolver()));
 }
 
-/** Whether Gateway routing belongs to this caller or the hosting process. */
 export function hasGatewayToolRoutingContext(): boolean {
   const resolver =
     callerGatewayContextResolver() ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
   const context = getInProcessGatewayRequestContext(resolver);
-  // A retired binding still owns routing: dispatch must reject it instead of
-  // letting optional Gateway-backed tools switch to standalone host execution.
   return context?.localEmbedded !== true && Boolean(resolver || context);
 }
 
@@ -216,11 +209,6 @@ export function getInProcessGatewayToolContext(
   return getInProcessGatewayRequestContext(callerGatewayContextResolver(explicitResolver));
 }
 
-/**
- * Dispatches a request-shaped built-in tool call through the local Gateway
- * router without opening a loopback transport. Outside a Gateway process, the
- * same request falls back to the ordinary Gateway client.
- */
 async function callAgentToolGatewayRequestBound<T>(
   request: AgentToolGatewayRequest,
   resolveGatewayContext: GatewayContextResolver | undefined,
@@ -322,7 +310,6 @@ async function callAgentToolGatewayRequestBound<T>(
     request.timeoutMs === null
       ? undefined
       : (request.timeoutMs ?? DEFAULT_IN_PROCESS_GATEWAY_REQUEST_TIMEOUT_MS);
-  // Creation transfers caller custody when initial input commits; opaque guards remain enforced.
   const transfersCreatedInput =
     method === "sessions.create" &&
     (sessionCreation?.via === "spawn" ||
@@ -378,7 +365,6 @@ async function callAgentToolGatewayRequestBound<T>(
             ),
         }
       : {}),
-    // Committed Cron outcomes survive cancellation; uncommitted work remains signal-fenced.
     ...(request.signal && forwardAbortSignal && !completion ? { signal: request.signal } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(boundGateway ? { resolveGatewayContext: boundGateway.resolve } : {}),
@@ -411,11 +397,9 @@ async function callAgentToolGatewayRequestBound<T>(
   );
 }
 
-/** Capture one Gateway and caller for a multi-request operation. */
 export function bindAgentToolGatewayRequest(options?: {
   resolveGatewayContext?: GatewayContextResolver;
   hostedOnly?: boolean;
-  /** False keeps cancellation in pre-commit guards instead of aborting the dispatch wait. */
   forwardAbortSignal?: boolean;
 }): AgentToolGatewayRequestCaller {
   const scope = getPluginRuntimeGatewayRequestScope();
@@ -430,18 +414,18 @@ export function bindAgentToolGatewayRequest(options?: {
   const assertCallerCurrent = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
   const runInCallerContext = AsyncLocalStorage.snapshot();
   return async <T>(request: AgentToolGatewayRequest): Promise<T> =>
-    // Caller authority was captured when the tool was bound; durable delivery
-    // facts are created later for this exact invocation, not that earlier scope.
     await runInCallerContext(
-      bindSessionSendDeliveryContext(() =>
-        callAgentToolGatewayRequestBound<T>(
-          request,
-          resolveGatewayContext,
-          agentToolGatewayRuntimeIdentities.get(request),
-          assertCallerCurrent,
-          (!resolver && !admitted) ||
-            (options?.hostedOnly === true && admitted?.localEmbedded === true),
-          options?.forwardAbortSignal,
+      bindSessionSendDeliveryContext(
+        bindGroupThreadToolReply(() =>
+          callAgentToolGatewayRequestBound<T>(
+            request,
+            resolveGatewayContext,
+            agentToolGatewayRuntimeIdentities.get(request),
+            assertCallerCurrent,
+            (!resolver && !admitted) ||
+              (options?.hostedOnly === true && admitted?.localEmbedded === true),
+            options?.forwardAbortSignal,
+          ),
         ),
       ),
     );
@@ -461,7 +445,9 @@ async function callInProcessGatewayToolBound<T>(
   const caller = getGatewayToolCallerIdentity();
   const assertCallerCurrent = composePreparedOnlySessionSource(caller);
   const agentToolCaller =
-    options.sessionCreation?.via === "spawn" && caller && assertCallerCurrent
+    (options.sessionCreation?.via === "spawn" || options.sessionCreation?.via === "operator") &&
+    caller &&
+    assertCallerCurrent
       ? {
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
@@ -480,6 +466,7 @@ async function callInProcessGatewayToolBound<T>(
     {
       method,
       params,
+      scopes: options.scopes,
       agentToolCaller,
       sessionMutationCommitGuard: options.sessionMutationCommitGuard,
       signal: options.signal,
@@ -495,6 +482,9 @@ async function callInProcessGatewayToolBound<T>(
       onExecution: options.onExecution,
       fallback: async (scopes) => {
         const creation = options.sessionCreation;
+        if (creation?.via === "operator") {
+          throw new Error("Creating sessions as the user requires the live in-process Gateway.");
+        }
         if (creation?.childSessionPublication) {
           throw new Error("Automatic public work sessions require the live in-process Gateway.");
         }
@@ -505,7 +495,6 @@ async function callInProcessGatewayToolBound<T>(
             ...(requireAgentRuntimeIdentity ? { requireAgentRuntimeIdentity } : {}),
             ...(options.signal ? { signal: options.signal } : {}),
           });
-        // The fallback carries spawn policy in the signed runtime identity, never model params.
         if (creation?.via !== "spawn" || !creation.inheritedToolPolicy) {
           return await dispatch();
         }
@@ -550,11 +539,12 @@ export async function callInProcessGatewayToolWithCreation<T = Record<string, un
   creation: TrustedSessionCreation,
   options: Omit<InProcessGatewayCallOptions, "onExecution"> = {},
 ): Promise<T> {
-  // Selected operators retain responsibility; linked nonadmins contribute identity, not authority.
+  const caller = getGatewayToolCallerIdentity();
   const requesterProfileId =
     resolveGatewayToolOperatorSelection().operatorAuthority?.profileId ??
+    readScheduledRequesterProfileId(caller) ??
     creation.requesterProfileId ??
-    requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin);
+    requesterCreatorProfileId(caller?.requesterOrigin);
   const trustedCreation =
     creation.via === "spawn" && requesterProfileId ? { ...creation, requesterProfileId } : creation;
   return await callInProcessGatewayToolBound(method, params, {

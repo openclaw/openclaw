@@ -1,4 +1,3 @@
-// Exercises the durable batch owner through Discord's real RequestClient boundary.
 import { ChannelType, Routes } from "discord-api-types/v10";
 import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import {

@@ -22,8 +22,6 @@ export function shouldUseMainOwnerForLocalOAuthCredential(params: {
   if (!isSafeToCopyOAuthRoutingScope(params.local, params.main)) {
     return false;
   }
-  // One single-use refresh generation has one durable owner even when access
-  // tokens, identity metadata, or expiry drift between copied agent stores.
   if (
     isSameOAuthRefreshGeneration({
       profileId: params.profileId,

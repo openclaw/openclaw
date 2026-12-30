@@ -1,4 +1,5 @@
-import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
+import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
+import { resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import { buildDmGroupAccountAllowlistAdapter } from "openclaw/plugin-sdk/allowlist-config-edit";
 import { createActionGate, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type {
@@ -10,6 +11,7 @@ import {
   createChatChannelPlugin,
   type ChannelPlugin,
 } from "openclaw/plugin-sdk/channel-core";
+import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
@@ -62,7 +64,6 @@ function resolveEnabledWhatsAppAgentReactions(cfg: OpenClawConfig, accountId?: s
 }
 
 function resolveWhatsAppChatJidDeliveryTarget({ args }: { args: Record<string, unknown> }) {
-  // Use the same spelling and precedence rules as both action handlers.
   const chatJid = readStringParam(args, "chatJid");
   return chatJid ? normalizeWhatsAppMessagingTarget(chatJid) : undefined;
 }
@@ -92,6 +93,7 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
     },
     outbound: whatsappChannelOutbound,
     threading: {
+      directReplyToPreservesRecipient: true,
       scopedAccountReplyToMode: {
         resolveAccount: (cfg, accountId) => resolveWhatsAppAccount({ cfg, accountId }),
         resolveReplyToMode: (account) => account.replyToMode,
@@ -142,6 +144,7 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
         },
       },
       messaging: {
+        defaultMarkdownTableMode: "bullets",
         targetPrefixes: ["whatsapp"],
         normalizeTarget: normalizeWhatsAppMessagingTarget,
         resolveOutboundSessionRoute: (params) => {
@@ -252,7 +255,6 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           actions.push("upload-file");
           return {
             actions,
-            // All-configured keeps the flag for WhatsApp sends from bound or scheduled turns.
             schema: {
               actions: ["send", "upload-file"],
               visibility: "all-configured",
@@ -387,8 +389,6 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           const auth = await channelRuntime.readWebAuthSnapshot(account.authDir);
           ctx.abortSignal.throwIfAborted();
           const { e164, jid } = auth.selfId;
-          // A fresh QR link on the owner's own phone admits that number. The write is not awaited:
-          // this start must not wait on a config reload, and the allowlist reloads in place.
           void channelRuntime
             .recordQrLinkedOwner({ cfg: ctx.cfg, accountId: account.accountId, e164 })
             .catch((err: unknown) =>
@@ -432,7 +432,16 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           await (
             await loadWhatsAppChannelRuntime()
           ).waitForWebLogin({ accountId, timeoutMs, currentQrDataUrl }),
-        logoutAccount: async ({ account, runtime }) => {
+        logoutAccount: async ({ cfg, accountId, account, runtime }) => {
+          if (
+            !resolveAccountKey(cfg.channels?.whatsapp?.accounts, accountId) &&
+            !normalizeOptionalAccountId(accountId)
+          ) {
+            runtime.error(
+              `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Run \`${formatCliCommand("openclaw channels list")}\` to see configured account IDs.`,
+            );
+            return { cleared: false };
+          }
           const cleared = await (
             await loadWhatsAppChannelRuntime()
           ).logoutWeb({

@@ -32,7 +32,7 @@ suite.define(() => {
       });
 
       await page.goto(`${suite.server.baseUrl}sessions`);
-      const row = page.locator(".session-data-row").filter({ hasText: target.label });
+      const row = page.locator(".session-row").filter({ hasText: target.label });
       await ui.visible(row);
       await ui.archiveSession(page, row, "list");
       const undo = ui.button(page, "Undo");
@@ -43,7 +43,6 @@ suite.define(() => {
       await page.waitForURL((url) => url.pathname.endsWith("/usage"));
       await page.locator("openclaw-sessions-page").waitFor({ state: "detached" });
       const destination = new URL(page.url()).pathname;
-      // The window outlives the page; nothing is written until it closes.
       await ui.visible(undo);
       expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
 
@@ -86,7 +85,6 @@ suite.define(() => {
           .poll(() => new URL(page.url()).pathname)
           .toBe(controlUiSessionPath(target.key));
         if (reconnect) {
-          // Accepted edge: a reconnect retires the held archive, so the row returns.
           await undo.hover();
           await reconnectMockGateway(page, gateway);
           await ui.visible(rowFor(archived.key));
@@ -163,7 +161,9 @@ suite.define(() => {
         }
 
         await ui.visible(rowFor(researchRows[1].key));
-        await ui.button(sidebar, "Show more").click();
+        await ui
+          .button(sidebar.locator(".sidebar-session-pagination--roster"), "Load more sessions")
+          .click();
         await gateway.waitForRequest("sessions.list", {
           match: { agentId: "research", offset: 2 },
         });
@@ -171,7 +171,6 @@ suite.define(() => {
 
         await ui.switchAgent(sidebar, "Main");
         await ui.visible(rowFor(archived.key));
-        // Cancelling the held archive does not author a personal navigation pin.
         await ui.button(rowFor(archived.key), "Pin session").waitFor({ state: "attached" });
         expect(
           await page
@@ -214,7 +213,7 @@ suite.define(() => {
           await evaluateControlUiContext(page, (context) => context.navigate("sessions"));
           await ui.archiveSession(
             page,
-            page.locator(".session-data-row").filter({ hasText: target.label }),
+            page.locator(".session-row").filter({ hasText: target.label }),
             surface,
           );
         } else {
@@ -222,7 +221,6 @@ suite.define(() => {
         }
         const undo = ui.button(page, "Undo");
         await undo.waitFor();
-        // Holding the archive changes nothing yet, including the personal pin.
         expect(await readEntries()).toContain(`session:${key}`);
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         if (restore === "undo") {
@@ -234,13 +232,11 @@ suite.define(() => {
           await ui.sessionPatch(gateway, key, { archived: true });
           await expect.poll(readEntries).not.toContain(`session:${key}`);
           await evaluateControlUiContext(page, (context) => context.navigate("sessions"));
-          await page.getByRole("button", { name: "Filters", exact: true }).click();
           await page
-            .locator(".sessions-view-segment label")
-            .filter({ has: page.locator('input[value="archived"]') })
+            .getByRole("group", { name: "Session state" })
+            .getByRole("button", { name: "Archived", exact: true })
             .click();
-          await page.keyboard.press("Escape");
-          const archivedRow = page.locator(".session-data-row").filter({ hasText: target.label });
+          const archivedRow = page.locator(".session-row").filter({ hasText: target.label });
           await archivedRow.getByRole("button", { name: "Open session menu" }).click();
           await ui.menuItem(page.locator("openclaw-session-menu"), "Restore session").click();
           await ui.sessionPatch(gateway, key, { archived: false });

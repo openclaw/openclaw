@@ -107,7 +107,6 @@ try {
         }
         signal.addEventListener("abort", () => process.stdout.write("interrupted\n"));
         database = openOpenClawStateDatabase({ env });
-        // Accepted work outlives the command; custody must cover it and native close.
         void scope.run(async () => {
           process.stdout.write(`pending:${scope.ownsSchemaMaintenance}\n`);
           await once(process.stdin, "data");

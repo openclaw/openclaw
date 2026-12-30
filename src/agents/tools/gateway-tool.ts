@@ -10,6 +10,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
+import { isScheduledOwnerChecked } from "../../cron/execution-context-registry.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "../../gateway/operator-scopes.js";
@@ -37,7 +38,6 @@ import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 import { callGatewayTool, readGatewayCallOptions } from "./gateway.js";
 import { callInProcessGatewayTool, getInProcessGatewayToolContext } from "./in-process-gateway.js";
 
-// Keep complete JSON below the smallest default tool-result presentation budget.
 const MAX_GATEWAY_CONFIG_GET_TEXT_CHARS = 12_000;
 const CONFIG_SCHEMA_PATH_NOT_FOUND_MESSAGE = "config schema path not found";
 
@@ -225,7 +225,6 @@ export function createGatewayTool(options?: {
           );
           return jsonResult(result);
         }
-        // Routing comes from the admitted caller, never model-authored destinations or credentials.
         const deliveryContext = caller
           ? {
               channel: caller.turnSourceChannel,
@@ -237,7 +236,6 @@ export function createGatewayTool(options?: {
         const result = await callInProcessGatewayTool(
           "update.run",
           {
-            // Scheduled delivery can target a chat without making it the update requester.
             requester: operatorSchedule
               ? undefined
               : {
@@ -250,7 +248,6 @@ export function createGatewayTool(options?: {
             note: readToolStringParam(params, "note"),
           },
           {
-            // An explicit binding prevents the standalone client's remote fallback.
             resolveGatewayContext: getInProcessGatewayToolContext,
             timeoutMs: DEFAULT_UPDATE_TIMEOUT_MS,
             signal,
@@ -262,7 +259,10 @@ export function createGatewayTool(options?: {
         throw new ToolInputError(`Action not available: ${action}`);
       }
       if (action === "users.getRole" || action === "users.setRole") {
-        if (!readOperatorToolRunAuthority()) {
+        if (
+          !readOperatorToolRunAuthority() &&
+          !isScheduledOwnerChecked(getGatewayToolCallerIdentity())
+        ) {
           throw new ToolInputError("Profile roles require an authenticated Gateway operator.");
         }
         const localGateway = { resolveGatewayContext: getInProcessGatewayToolContext, signal };
@@ -312,7 +312,6 @@ export function createGatewayTool(options?: {
 
       if (action === "config.get") {
         const path = readToolStringParam(params, "path");
-        // Owner turns read the redacted snapshot; a non-admin operator's turn keeps its own tier.
         const snapshot = await callGatewayTool(
           "config.get",
           gatewayOpts,

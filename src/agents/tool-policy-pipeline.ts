@@ -1,9 +1,4 @@
 import { rememberBoundedKey } from "../infra/dedupe.js";
-/**
- * Applies layered tool policy in runtime resolution order. Policy diagnostics
- * stay tied to the layer that introduced them, while plugin groups are
- * expanded only after unknown core/plugin entries are classified.
- */
 import { isFrozenTemplateToolAllowPolicy } from "../templates/tool-policy-runtime.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { CORE_TOOL_GROUPS, isKnownCoreToolId, isRunGrantedCoreToolId } from "./core-tool-facts.js";
@@ -21,7 +16,6 @@ import {
 const MAX_TOOL_POLICY_WARNING_CACHE = 256;
 const seenToolPolicyWarnings = new Set<string>();
 
-/** Provenance travels with the decision; consumers never infer it from log labels. */
 type ToolPolicySource = {
   kind: "profile" | "config" | "session" | "runtime";
   path?: string;
@@ -36,8 +30,6 @@ export type ConfiguredToolPolicySources = Partial<
   >
 >;
 
-// Built-in groups stay core entries even when the inspected subset lacks every
-// member, such as the bundle-tool pass that runs after core tools are validated.
 function isKnownCoreToolPolicyEntry(entry: string): boolean {
   return isKnownCoreToolId(entry) || Object.hasOwn(CORE_TOOL_GROUPS, entry);
 }
@@ -52,7 +44,6 @@ export type ToolPolicyPipelineStep = {
   unavailableCoreToolReason?: string;
 };
 
-/** One policy application, exposed for diagnostics that need exclusion provenance. */
 export type ToolPolicyFilterEvent<TTool extends { name: string } = AnyAgentTool> = {
   step: ToolPolicyPipelineStep;
   policy: ToolPolicyLike;
@@ -60,7 +51,6 @@ export type ToolPolicyFilterEvent<TTool extends { name: string } = AnyAgentTool>
   after: readonly TTool[];
 };
 
-/** Builds the default profile, provider, agent, group, and sender policy layers. */
 export function buildDefaultToolPolicyPipelineSteps(params: {
   profilePolicy?: ToolPolicyLike;
   profile?: string;
@@ -124,7 +114,6 @@ export function buildDefaultToolPolicyPipelineSteps(params: {
   return steps;
 }
 
-/** Applies configured policy layers to a tool list and emits deduped warnings/audit events. */
 export function applyToolPolicyPipeline<TTool extends { name: string }>(params: {
   tools: TTool[];
   toolMeta: (tool: TTool) => { pluginId: string; ownerUnverified?: boolean } | undefined;
@@ -154,8 +143,6 @@ export function applyToolPolicyPipeline<TTool extends { name: string }>(params: 
     const policy = step.policy;
     const frozenAllow = isFrozenTemplateToolAllowPolicy(policy);
     if (step.stripPluginOnlyAllowlist) {
-      // Plugin-only allowlists are valid for deferred tools; warn only for entries that cannot match.
-      // Read declarations per layer because callbacks can update the next layer.
       const resolved = analyzeAllowlistByToolType(
         policy,
         pluginGroups,

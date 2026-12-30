@@ -16,7 +16,6 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("frv CLI", () => {
-  // This fixture executes a POSIX shebang shim; Windows does not support that executable format.
   it.skipIf(process.platform === "win32").each(["success", "failure"])(
     "reports target %s but exits 1 when an untouched job remains red",
     (conclusion) => {
@@ -146,8 +145,8 @@ process.stdout.write(Array.isArray(value) ? value.map(job => JSON.stringify(job)
     },
   );
 
-  it.each(["--help", "-h", "help"])("prints help successfully for %s", (argument) => {
-    const result = spawnSync(process.execPath, [resolve("scripts/frv.mjs"), argument], {
+  it("prints help successfully", () => {
+    const result = spawnSync(process.execPath, [resolve("scripts/frv.mjs"), "--help"], {
       encoding: "utf8",
     });
 

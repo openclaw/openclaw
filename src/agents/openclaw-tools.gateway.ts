@@ -1,22 +1,26 @@
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createGatewayTool } from "./tools/gateway-tool.js";
-import { createOpenClawDelegateToolsForRun } from "./tools/openclaw-delegate-tool.js";
+import {
+  createOpenClawDelegateToolsForRun,
+  type OpenClawDelegation,
+} from "./tools/openclaw-delegate-tool.js";
 import { createPersonalInstructionsTool } from "./tools/personal-instructions-tool.js";
 import { createPluginsTool } from "./tools/plugins-tool.js";
 import { createPresenceTool } from "./tools/presence-tool.js";
 
-/** Gateway-owned operations are not standalone embedded-host capabilities. */
 export function createHostedGatewayTools(
   embedded: boolean,
   sessionAgentId: string,
   options?: OpenClawToolsOptions,
-  preparedDelegateTools?: AnyAgentTool[],
+  preparedDelegation?: OpenClawDelegation,
   personalInstructionsEnabled = false,
 ): AnyAgentTool[] {
   if (embedded) {
     return [];
   }
+  const delegation =
+    preparedDelegation ?? createOpenClawDelegateToolsForRun({ ...options, sessionAgentId });
   return [
     createPresenceTool({ runId: options?.runId }),
     createGatewayTool({
@@ -29,8 +33,9 @@ export function createHostedGatewayTools(
       sessionId: options?.sessionId,
       runId: options?.runId,
       onYield: options?.onYield,
+      assertAutoApproveChangesCurrent: delegation.assertAutoApproveChangesCurrent,
     }),
-    ...(preparedDelegateTools ?? createOpenClawDelegateToolsForRun({ ...options, sessionAgentId })),
+    ...delegation.tools,
     ...(personalInstructionsEnabled ? [createPersonalInstructionsTool(sessionAgentId)] : []),
   ];
 }

@@ -192,7 +192,7 @@ it("only streams the admitted direct inline tool, retracts a late destination, a
     message,
     assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: "", partial: message },
   });
-  expect(h.events()).toHaveLength(1); // Keep the last drawing when the input budget is exhausted.
+  expect(h.events()).toHaveLength(1);
   tool.arguments = { widget_code: html, presentation: { target: "node_panel" } };
   delete tool.partialJson;
   await h.receive({
@@ -218,4 +218,19 @@ it("only streams the admitted direct inline tool, retracts a late destination, a
     },
   });
   expect(h.events()).toHaveLength(2);
+});
+
+it("keeps a streamed widget title whole at the preview limit", async () => {
+  const h = subscriber();
+  const html = "<b>Report</b>";
+  const title = "a".repeat(255);
+  const tool: ToolCall = { type: "toolCall", id: "news", name: "show_widget", arguments: {} };
+  const message = makeAgentAssistantMessage({ content: [tool] });
+  tool.partialJson = JSON.stringify({ title: title + "🦀", widget_code: html });
+  await h.receive({
+    type: "message_update",
+    message,
+    assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: "", partial: message },
+  });
+  expect(h.events().map((event) => event.data.preview)).toEqual([{ title, html }]);
 });

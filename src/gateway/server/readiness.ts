@@ -33,7 +33,6 @@ type GatewayStartupStateDeps = {
 
 const DEFAULT_READINESS_CACHE_TTL_MS = 1_000;
 
-/** Startup waits for admission settlement; readiness retains its own agent policy. */
 export function createStartupChecker(
   deps: GatewayStartupStateDeps & { gatewayBootId?: string },
   getAgentDatabaseAdmissionRefusals?: () => readonly AgentDatabaseAdmissionRefusal[],
@@ -75,12 +74,6 @@ function shouldIgnoreReadinessFailure(
   if (health.reason === "unmanaged" || health.reason === "stale-socket") {
     return true;
   }
-  // Channel restarts spend time in backoff with running=false before the next
-  // lifecycle re-enters startup grace. Keep readiness green during that handoff
-  // window, but still surface hard failures once restart attempts are exhausted.
-  // A failed ingress start lands in the same backoff window, so it gets the same
-  // grace: the next start re-proves ingress, and once the ladder stops setting
-  // restartPending the account stays red instead of hiding dead inbound.
   const restartableReason =
     health.reason === "not-running" || health.reason === "ingress-unavailable";
   const inRestartHandoff =
@@ -111,6 +104,7 @@ export function createReadinessChecker(
     agentDatabases: readonly AgentDatabaseAdmissionRefusal[] | undefined,
     childRuntime: ChildRuntimeViability | undefined,
     startup: StartupResult,
+    coreOnly?: boolean,
   ): ReadinessResult => {
     const uptimeMs = startup.uptimeMs;
     const now = startedAt + uptimeMs;
@@ -151,6 +145,9 @@ export function createReadinessChecker(
     if (deps.isChatSendAvailable?.() === false) {
       cachedState = null;
       return { ready: false, coreReady: false, failing: ["chat-startup"], uptimeMs };
+    }
+    if (coreOnly) {
+      return { ready: true, coreReady: true, failing: [], uptimeMs };
     }
     if (
       cachedState &&
@@ -212,11 +209,15 @@ export function createReadinessChecker(
     };
     return { ...cachedState, uptimeMs };
   };
-  const read = (childRuntime?: ChildRuntimeViability, startup?: StartupResult) => {
+  const read = (
+    childRuntime?: ChildRuntimeViability,
+    options?: { coreOnly?: boolean },
+    startup = getStartup(),
+  ) => {
     const refusals = deps.getAgentDatabaseAdmissionRefusals?.();
     const agentDatabases = refusals?.filter(({ code }) => code !== "agent-deletion");
     const agentDeletions = refusals?.filter(({ code }) => code === "agent-deletion");
-    const result = readReadiness(agentDatabases, childRuntime, startup ?? getStartup());
+    const result = readReadiness(agentDatabases, childRuntime, startup, options?.coreOnly);
     const getEventLoopHealth = deps.getEventLoopHealth;
     const eventLoop = getEventLoopHealth?.();
     return {
@@ -233,8 +234,7 @@ export function createReadinessChecker(
         return {
           publish: () => {
             const current = getStartup();
-            // An unprepared refusal cannot become ready without observing the runtime.
-            return read(undefined, current.status === "started" ? startup : current);
+            return read(undefined, undefined, current.status === "started" ? startup : current);
           },
         };
       }
