@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, 
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { recordInboundSession } from "../../channels/session.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -51,6 +52,7 @@ import {
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import { listSessionStateEventsSince } from "../../sessions/session-state-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -3006,7 +3008,10 @@ describe("initSessionState internal channel routing preservation", () => {
       OriginatingTo: sessionKey,
     };
 
-    async function seedTelegramTopic(accountId = "default") {
+    const topic = "telegram:-1001234567890:topic:3";
+    const chat = "telegram:-1001234567890";
+
+    async function seedTelegramTopic(accountId = "default", to = topic) {
       const storePath = await makeStorePath("webchat-rollover-");
       const lastActive = Date.now() - 48 * 60 * 60_000;
       await seedSession(storePath, sessionKey, {
@@ -3016,7 +3021,7 @@ describe("initSessionState internal channel routing preservation", () => {
         lastInteractionAt: lastActive,
         route: {
           channel: "telegram",
-          target: { to: "telegram:-1001234567890:topic:3" },
+          target: { to },
           accountId,
           thread: { id: 3, source: "turn" },
         },
@@ -3046,27 +3051,55 @@ describe("initSessionState internal channel routing preservation", () => {
       });
     });
 
-    it("keeps group details when webchat delivers its reply to the topic", async () => {
-      const { storePath, seeded } = await seedTelegramTopic();
-      const result = await initSessionState({
-        ctx: {
-          ...webchatTurn,
-          Body: "/reset",
-          OriginatingChannel: "telegram",
-          OriginatingTo: "telegram:-1001234567890:topic:3",
-          AccountId: "default",
-          MessageThreadId: 3,
-          ExplicitDeliverRoute: true,
-        },
-        cfg: { session: { store: storePath } },
+    async function registerTelegram() {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
       });
+      setActivePluginRegistry(
+        createTestRegistry([
+          {
+            pluginId: "telegram",
+            plugin: {
+              ...createChannelTestPluginBase({ id: "telegram", label: "Telegram" }),
+              messaging: telegramPlugin.messaging,
+            },
+            source: "test",
+          },
+        ]),
+      );
+      onTestFinished(() => resetPluginRuntimeStateForTest());
+    }
 
-      expect(result.isNewSession).toBe(true);
-      expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject({
-        ...identity,
-        delivery: seeded.delivery,
-      });
-    });
+    it.each([
+      { name: "an explicit thread", to: topic, threadId: 3 },
+      { name: "only the topic address", to: topic, threadId: undefined },
+      { name: "the chat and a separate thread", to: chat, threadId: 3 },
+    ])(
+      "keeps group details when webchat targets the topic using $name",
+      async ({ to, threadId }) => {
+        await registerTelegram();
+        const { storePath, seeded } = await seedTelegramTopic();
+        const result = await initSessionState({
+          ctx: {
+            ...webchatTurn,
+            Body: "/reset",
+            OriginatingChannel: "telegram",
+            OriginatingTo: to,
+            AccountId: "default",
+            MessageThreadId: threadId,
+            ExplicitDeliverRoute: true,
+          },
+          cfg: { session: { store: storePath } },
+        });
+
+        expect(result.isNewSession).toBe(true);
+        expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject({
+          ...identity,
+          delivery: seeded.delivery,
+        });
+      },
+    );
 
     it("lets a sessions_send handoff reach the saved thread after a reset", async () => {
       const { storePath } = await seedTelegramTopic();
@@ -3094,6 +3127,14 @@ describe("initSessionState internal channel routing preservation", () => {
     it.each([
       { name: "another chat", to: "telegram:-1009876543210" },
       {
+        name: "the bare chat without its stored thread",
+        storedTo: chat,
+        to: chat,
+        accountId: "default",
+      },
+      { name: "a conflicting thread", to: topic, accountId: "default", threadId: "8" },
+      { name: "another topic", to: "telegram:-1001234567890:topic:8", accountId: "default" },
+      {
         name: "another chat with its own account and thread",
         to: "telegram:-1009876543210:topic:8",
         accountId: "work",
@@ -3107,8 +3148,9 @@ describe("initSessionState internal channel routing preservation", () => {
       },
     ])(
       "does not mix in the old route when a reset names $name",
-      async ({ to, accountId, threadId }) => {
-        const { storePath } = await seedTelegramTopic("retired");
+      async ({ to, accountId, threadId, storedTo }) => {
+        await registerTelegram();
+        const { storePath } = await seedTelegramTopic("default", storedTo);
         await initSessionState({
           ctx: {
             ...webchatTurn,

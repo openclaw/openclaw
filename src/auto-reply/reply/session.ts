@@ -11,6 +11,7 @@ import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resetRegisteredAgentHarnessSessions } from "../../agents/harness/registry.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { resolveSessionParentSessionKey } from "../../channels/plugins/session-conversation.js";
 import { conversationIdentityFromSessionEntry } from "../../config/sessions/conversation-identity.js";
 import { conversationRouteContextFromMsgContext } from "../../config/sessions/conversation-route-context.js";
@@ -61,6 +62,7 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  type ChannelRouteRef,
   channelRoutesMatchExact,
   normalizeChannelRouteTarget,
 } from "../../plugin-sdk/channel-route.js";
@@ -155,6 +157,28 @@ import { withoutThreadDelivery } from "./session-route-reset.js";
 const log = createSubsystemLogger("session-init");
 
 export { resolveReplySessionPreprocessingState } from "./session-initialization-admission.js";
+
+function matchesStoredDeliveryRoute(
+  stored?: ChannelRouteRef,
+  requested?: ChannelRouteRef,
+): boolean {
+  if (
+    !stored?.channel ||
+    !stored.target?.to ||
+    !requested?.target?.to ||
+    stored.channel !== requested.channel ||
+    stored.accountId !== requested.accountId
+  ) {
+    return false;
+  }
+  return (
+    deliveryRoutesShareConversation({
+      channel: stored.channel,
+      left: { to: stored.target.to, threadId: stored.thread?.id, transport: true },
+      right: { to: requested.target.to, threadId: requested.thread?.id, transport: true },
+    }) ?? channelRoutesMatchExact({ left: stored, right: requested })
+  );
+}
 
 export async function initSessionState(params: InitSessionStateParams): Promise<SessionInitResult> {
   prepareChannelParticipantObservation(params.ctx);
@@ -582,10 +606,11 @@ async function initSessionStateAttemptLocked(
   const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
   const storedRoute = isNewSession && !isSystemEvent ? sessionDeliveryRoute(entry) : undefined;
   const requestsStoredRoute =
+    storedRoute &&
     isInternalMessageChannel(ctx.Provider) &&
-    channelRoutesMatchExact({
-      left: storedRoute,
-      right: normalizeChannelRouteTarget({
+    matchesStoredDeliveryRoute(
+      storedRoute,
+      normalizeChannelRouteTarget({
         channel: originatingChannelRaw,
         to: ctx.OriginatingTo,
         accountId: resolveSessionDefaultAccountId({
@@ -595,7 +620,7 @@ async function initSessionStateAttemptLocked(
         }),
         threadId: ctx.MessageThreadId,
       }),
-    });
+    );
   const retainedExternalEntry =
     storedRoute?.target?.to &&
     storedRoute.target.to !== sessionKey &&
