@@ -516,7 +516,6 @@ describe("native delegation session facade", () => {
     );
     try {
       expect(Object.hasOwn(request, "handleDelegationInput")).toBe(true);
-      // Buffered native input can arrive after adoption but before any ready event.
       expect(request.handleDelegationInput?.("status", respond)).toBe("control");
       expect(handleDelegationInput).toHaveBeenCalledTimes(1);
       expect(respond).not.toHaveBeenCalled();

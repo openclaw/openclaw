@@ -101,7 +101,7 @@ describe("delivery queue health publication", () => {
       input: { entry },
     });
     expect(await countFailedDeliveryQueueEntries(stateDir, context)).toEqual([
-      { queueName, count: 1, oldestFailedAt: expect.any(Number) },
+      { queueName, count: 1, oldestFailedAt: expect.any(Number), retainedCount: 1 },
     ]);
     completeDeliveryQueueEntryInDatabase(openTestDatabase(), queueName, entry.id);
     expect(await countFailedDeliveryQueueEntries(stateDir, context)).toEqual([]);
@@ -129,7 +129,9 @@ describe("delivery queue health publication", () => {
           stateDir,
         });
       }
-      expect(await countFailedDeliveryQueueEntries(stateDir)).toMatchObject([{ count: 2 }]);
+      expect(await countFailedDeliveryQueueEntries(stateDir)).toMatchObject([
+        { count: 2, retainedCount: 2 },
+      ]);
       if (policy === "age") {
         await pruneExpiredDeliveryQueueTombstones(stateDir);
       } else {
@@ -141,7 +143,9 @@ describe("delivery queue health publication", () => {
           }),
         );
       }
-      expect(await countFailedDeliveryQueueEntries(stateDir)).toMatchObject([{ count: 1 }]);
+      expect(await countFailedDeliveryQueueEntries(stateDir)).toMatchObject([
+        { count: 1, retainedCount: 1 },
+      ]);
     },
   );
 

@@ -1,3 +1,4 @@
+import { resolveSessionKeyBySessionIdAsync } from "../../config/sessions/session-accessor.transcript-target.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -6,6 +7,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import type { GatewaySessionStoreTargetWithStore } from "../../gateway/session-utils-store.types.js";
 import { isIncognitoSessionKey, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import {
+  isCronSessionKey,
+  isCronRunSessionKey,
+  parseCronRunScopeSuffix,
+} from "../../sessions/session-key-utils.js";
 import { withSubagentSessionSource } from "../subagents/spawn/subagent-session-source.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
@@ -24,7 +30,22 @@ export function withSessionsSendRequesterSource<T>(
     : consume();
 }
 
-/** Incognito requesters read the selected memory owner; durable targets use the worker. */
+export async function resolveCronTranscriptKey(
+  target: GatewaySessionStoreTargetWithStore,
+  requesterSessionKey: string | undefined,
+) {
+  const { agentId, canonicalKey, storePath } = target;
+  const sessionId = target.store[canonicalKey]?.sessionId;
+  if (!sessionId || !isCronSessionKey(canonicalKey) || isCronRunSessionKey(canonicalKey)) {
+    return undefined;
+  }
+  const ownerKey = await resolveSessionKeyBySessionIdAsync({ agentId, storePath, sessionId });
+  const { baseSessionKey, runId } = parseCronRunScopeSuffix(ownerKey);
+  return runId && baseSessionKey === canonicalKey && ownerKey !== requesterSessionKey
+    ? ownerKey
+    : undefined;
+}
+
 export function createSessionsSendSessionReaders(cfg: OpenClawConfig) {
   const readTarget = (key: string, agentId: string) =>
     resolveGatewaySessionStoreTargetInWorker({

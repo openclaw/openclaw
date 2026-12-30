@@ -7,7 +7,6 @@ import {
 
 export const IMAGE_GENERATION_TASK_KIND = "image_generation";
 
-/** Image generation keeps multi-task status and prompt-specific duplicate lookup. */
 export const {
   listActiveTasksForSession: listActiveImageGenerationTasksForSession,
   findDuplicateGuardTaskForSession: findDuplicateGuardImageGenerationTaskForSession,
@@ -53,12 +52,12 @@ export const {
   promptCompletionLabel: "videos",
 });
 
-/** Shared by embedded and CLI prompts; all sections use this turn's owner snapshot. */
+export const MEDIA_TASKS_HEADING = "## Media Generation Tasks";
+
 export async function buildMediaTaskRuntimeContext(params: {
   capabilityToolNames: ReadonlySet<string>;
   sessionKey?: string;
   agentId: string;
-  /** Retained carriers need explicit empty snapshots to supersede older facts. */
   includeEmptySnapshots?: boolean;
 }): Promise<string | undefined> {
   const sections = [
@@ -81,5 +80,5 @@ export async function buildMediaTaskRuntimeContext(params: {
     });
     return text ? [text] : params.includeEmptySnapshots ? [`- tool=${tool}; none`] : [];
   });
-  return facts.length ? ["## Media Generation Tasks", ...facts].join("\n") : undefined;
+  return facts.length ? [MEDIA_TASKS_HEADING, ...facts].join("\n") : undefined;
 }

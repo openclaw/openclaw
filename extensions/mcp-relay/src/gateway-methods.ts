@@ -76,7 +76,12 @@ export function registerMcpRelayGatewayMethods(
               }
               result = await active.revoke(params.grantId, assertCurrent);
             } else if (operation === "pair") {
-              result = await active.pair(assertCurrent, consentAuthority(caller, params.ceiling));
+              const ingress = client?.internal?.remoteIngressPrincipal;
+              result = await active.pair(
+                assertCurrent,
+                consentAuthority(caller, params.ceiling),
+                ingress?.pluginId === "mcp-relay" ? ingress.audienceId : undefined,
+              );
             } else {
               if (
                 typeof params.requestId !== "string" ||
@@ -148,7 +153,6 @@ export function registerMcpRelayConnectRoute(api: OpenClawPluginApi, relayUrl: s
           res.end("Invalid connection link. Start connecting again from your app.");
           return;
         }
-        // This public redirect reveals no request details. The destination uses normal Control UI auth.
         const query = new URLSearchParams({
           plugin: "mcp-relay",
           id: "connected-apps",

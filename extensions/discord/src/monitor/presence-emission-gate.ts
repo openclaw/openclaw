@@ -48,15 +48,9 @@ type DiscordPresenceBurstDecision =
   | { allowed: true; reservation: DiscordPresenceBurstEntry }
   | { allowed: false; reason: "burst" | "burst-pending"; shouldLog: boolean };
 
-/**
- * Per-account lifecycle gate for online-presence events. Reconnect state belongs to the Gateway
- * session, while burst state follows the guild-owned configuration that supplies its limits.
- */
 export class DiscordPresenceEmissionGate {
   private lastSessionResetAtMs?: number;
   private reconnectLogged = false;
-  // Sharing this history across guilds lets one guild's settings prune or consume another's
-  // window. Keep each configured guild's rate-limit state and logging episode independent.
   private readonly burstByGuild = new Map<string, DiscordPresenceBurstState>();
 
   noteGatewaySessionReset(nowMs: number): void {
@@ -105,8 +99,6 @@ export class DiscordPresenceEmissionGate {
   }
 
   commitBurst(entry: DiscordPresenceBurstEntry, nowMs: number): void {
-    // Admission reservations cap concurrent Discord lookups. Start the sliding window only when
-    // an event is actually queued so slow lookups do not shorten the configured emission window.
     entry.atMs = nowMs;
     entry.committed = true;
   }

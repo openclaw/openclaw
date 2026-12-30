@@ -90,7 +90,6 @@ type Workflow = {
 };
 const workflowSource = readFileSync(workflowPath, "utf8");
 const workflow = parse(workflowSource) as Workflow;
-// Retained pre-admission fixtures are explicit historical workflow sources.
 const historicalWorkflow = parse(
   workflowSource.replace(/^ {2}FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT:.*\n/mu, ""),
 ) as Workflow;
@@ -230,7 +229,7 @@ describe("publication dispatch transport", () => {
     },
     {
       name: "invalid intent",
-      value: { ...envelope, validationPurpose: "diagnostic" },
+      value: { ...envelope, validationPurpose: "main-qualification" },
       error: "nonpublish purpose must omit publication selection",
     },
     {
@@ -242,7 +241,7 @@ describe("publication dispatch transport", () => {
     {
       name: "conflicting representation",
       value: envelope,
-      extra: { validation_purpose: "diagnostic" },
+      extra: { validation_purpose: "main-qualification" },
       error: "source intent must use only the trusted_workflow_json envelope",
     },
     { name: "malformed JSON", value: "{", error: "JSON at position 1" },
@@ -436,7 +435,7 @@ async function fixture(
     qualification?: "valid" | "wrong-input" | "wrong-archive" | "expired";
     legacyGhArchive?: boolean;
     toolingFullRef?: string;
-    androidPin?: string;
+    androidPin?: string | null;
     legacyPlatforms?: "absent-helper" | "dormant-helper";
     registry?:
       | "healthy"
@@ -506,7 +505,9 @@ async function fixture(
   const androidVersion = JSON.stringify({
     version: options.androidPin ?? version.split("-")[0],
   });
-  write(target, "apps/android/version.json", androidVersion);
+  if (options.androidPin !== null) {
+    write(target, "apps/android/version.json", androidVersion);
+  }
   const writePlugins = (directory: string) => {
     for (let index = 0; index < (options.pluginCount ?? 1); index += 1) {
       const plugin = writePublishablePluginFixture(directory, {
@@ -543,7 +544,6 @@ async function fixture(
   };
   writePlugins(target);
   if (options.nearLimitPack) {
-    // Binary README data stays inert; reserve raw space for trees and other metadata.
     for (let index = 0; index < 4; index += 1) {
       write(
         target,
@@ -585,15 +585,12 @@ async function fixture(
     git(target, "commit", "-qm", "non-utf8 fixture");
     targetSha = git(target, "rev-parse", "HEAD");
   }
-  // These faults delete individual loose blobs; other cases copy compact packed history.
   const template = ["tooling-object", "platform-helper-object", "worker-object"].includes(
     options.fault ?? "",
   )
     ? toolingTemplate.loose
     : toolingTemplate.packed;
   cpSync(template, tooling, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
-  // Retained main/cross-revision cases explicitly model a pre-admission workflow.
-  // The candidate case below keeps the current marker and full P proof.
   if (!options.qualification) {
     const path = join(tooling, workflowPath);
     writeFileSync(
@@ -634,8 +631,6 @@ async function fixture(
     },
   }));
   {
-    // This is committed trusted fixture code, not a candidate preload or a
-    // production injection flag. Every attempted public read stays in memory.
     write(
       tooling,
       "scripts/tsx.mjs",
@@ -842,7 +837,9 @@ globalThis.fetch = async (input, init = {}) => {
     const manifest = readJson(join(tooling, "package.json"));
     writeJson(tooling, "package.json", { ...manifest, version, dependencies: { yaml: "2.9.1" } });
     writePlugins(tooling);
-    write(tooling, "apps/android/version.json", androidVersion);
+    if (options.androidPin !== null) {
+      write(tooling, "apps/android/version.json", androidVersion);
+    }
   }
   let toolingSha = commit(tooling);
   let toolingFullRef = options.toolingFullRef ?? "refs/heads/main";
@@ -992,8 +989,6 @@ process.stdout.write(${JSON.stringify(
       options.qualification,
     );
   }
-  // These commands start after the existing target-identity owner; retain its
-  // real version/context contract without claiming to exercise remote ancestry.
   check(resolveReleaseContextIdentity(inputs.target_context_ref, version)).not.toBeNull();
   const steps: Record<string, { outputs: Record<string, string>; outcome: string }> = {
     resolve: successfulStep({ sha: targetSha }),
@@ -1052,8 +1047,6 @@ process.stdout.write(${JSON.stringify(
     ),
     ...resolveTarget.steps.slice(start, end),
   ]) {
-    // These controls exercise publication after accepted C/D prerequisites.
-    // C/D's complete selected-contract fixture is maintained separately.
     if (
       (options.sameSha || options.registry) &&
       [
@@ -1108,8 +1101,6 @@ process.stdout.write(${JSON.stringify(
       continue;
     }
     if (step.name === "Provision trusted admission parser") {
-      // Installation is a separate prerequisite proof; this fixture exercises its
-      // actual selection predicate and the producer's verified runtime consumer.
       check(step["working-directory"]).toBe("workflow");
       check(step.run.trim()).toBe(
         "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
@@ -1264,8 +1255,6 @@ globalThis.Date = class extends OriginalDate {
   const workerBoundary = registryTrace.find((entry) => entry.kind === "worker-boundary");
   let scratchCleanedByOwner = true;
   if (options.registry === "parent-interrupt" && workerBoundary) {
-    // The admission parent settles only after its worker's close event; that joins
-    // the worker's synchronous exit record and exact process before the shell returns.
     check(registryTrace).toContainEqual(settledWorker);
     const proc = `/proc/${workerBoundary.pid}/stat`;
     const live = () => {
@@ -1437,7 +1426,6 @@ describe("FRV publication source metadata acquisition", () => {
         ),
         "publication metadata step",
       );
-      // Lazy fetches stay disabled, so success proves the batched prefetch supplied every blob.
       const result = await processFixture.run(
         workflowBash,
         ["-c", expectDefined(step.run, "publication metadata command")],
@@ -2162,7 +2150,7 @@ describe("FRV publication source admission", () => {
     }),
   );
 
-  publicationIt.concurrent.for(["diagnostic"])(
+  publicationIt.concurrent.for(["main-qualification"])(
     "retains %s without publication bootstrap or added installation",
     { timeout: 30_000 },
     withCase(async (purpose, processFixture, check) => {
@@ -2320,6 +2308,7 @@ describe("FRV publication source admission", () => {
   );
 
   publicationIt.concurrent.for([
+    { version: stable, pin: null, core: true, selected: false },
     { version: stable, pin: stable, core: true, selected: true },
     { version: "2026.9.9-1", pin: stable, core: true, selected: true },
     { version: stable, pin: "2026.8.1", core: true, selected: false },
@@ -2401,31 +2390,63 @@ describe("FRV publication source admission", () => {
 });
 
 describe("publication source intent and durable binding", () => {
-  publicationIt.concurrent.for([
-    "scripts/full-release-publication-contract.mjs",
-    "scripts/full-release-publication-admission.mts",
-  ])(
-    "imports %s from stdin without entering its CLI",
-    withCase(async (path, processFixture, check) => {
-      const result = await processFixture.run(
-        process.execPath,
-        ["--import", "./scripts/tsx.mjs", "--input-type=module", "-"],
-        {
-          cwd: repo,
-          input: `await import(${JSON.stringify(pathToFileURL(join(repo, path)).href)}); process.stdout.write("imported\\n");`,
-          env: { PATH: process.env.PATH },
-          encoding: "utf8",
-        },
+  publicationIt(
+    "preserves empty source coverage and binds explicit selection to the manifest",
+    () => {
+      const request = publicationSourceRequest(publicationSourceEnv());
+      const source = createPublicationSourceFact(
+        request,
+        { packages: [], platforms: [] },
+        { version: stable, packages: [], platforms: [] },
       );
-      if (result.error !== undefined) {
-        throw result.error instanceof Error
-          ? result.error
-          : new Error("Unexpected publication command failure", { cause: result.error });
+      source.coverage.publication_artifact_source_json = "";
+      refreshDigest(source);
+      const bytes = publicationSourceJson(source);
+      const validationInputs = {
+        ...publicationIntentInputs(source),
+        targetContextRef: source.targetContextRef,
+        extensionTestExcludePatternsJson: "[]",
+        allowUnreleasedChangelog: "false",
+      };
+      expect(bindSource(source, { validationInputs })).toBe(source);
+      expect(
+        bindSource(source, {
+          validationInputs: { ...validationInputs, publicationArtifactSourceJson: "" },
+        }),
+      ).toBe(source);
+      expect(publicationSourceJson(source)).toBe(bytes);
+
+      const missingField = structuredClone(source);
+      delete missingField.coverage.publication_artifact_source_json;
+      expect(() => bindSource(missingField)).toThrow("source admission digest mismatch");
+      const pin = '{"runId":"123","runAttempt":1}';
+      const selected = structuredClone(source);
+      selected.coverage.publication_artifact_source_json = pin;
+      refreshDigest(selected);
+      expect(
+        bindSource(selected, {
+          validationInputs: { ...validationInputs, publicationArtifactSourceJson: pin },
+        }),
+      ).toBe(selected);
+      expect(() => bindSource(selected, { validationInputs })).toThrow(
+        "coverage publicationArtifactSourceJson differs from manifest",
+      );
+      expect(() =>
+        bindSource(source, {
+          validationInputs: { ...validationInputs, publicationArtifactSourceJson: pin },
+        }),
+      ).toThrow("coverage publicationArtifactSourceJson differs from manifest");
+      for (const value of ["{}", " ", '{"runAttempt":1,"runId":"123"}']) {
+        const malformed = structuredClone(source);
+        malformed.coverage.publication_artifact_source_json = value;
+        refreshDigest(malformed);
+        expect(() => bindSource(malformed)).toThrow();
       }
-      check(result.status, result.stderr).toBe(0);
-      check(result.stdout).toBe("imported\n");
-      check(result.stderr).toBe("");
-    }),
+      const unknown = structuredClone(source);
+      unknown.coverage.unknown_artifact_source_json = "";
+      refreshDigest(unknown);
+      expect(() => bindSource(unknown)).toThrow("invalid source admission coverage");
+    },
   );
 
   publicationIt.each([
@@ -2466,14 +2487,14 @@ describe("publication source intent and durable binding", () => {
       expect(() =>
         publicationSourceContract('env:\n  FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "2"\n'),
       ).toThrow();
-      const diagnosticIntent = {
+      const nonpublishIntent = {
         trustedWorkflow: null,
-        validationPurpose: "diagnostic",
+        validationPurpose: "main-qualification",
         publicationSelection: null,
       };
       const environment = publicationSourceEnv(
         {
-          trusted_workflow_json: JSON.stringify(diagnosticIntent),
+          trusted_workflow_json: JSON.stringify(nonpublishIntent),
           ref: "main",
           release_profile: "full",
           rerun_group: undefined,
@@ -2495,7 +2516,7 @@ describe("publication source intent and durable binding", () => {
           PUBLICATION_INPUTS_JSON: JSON.stringify({
             ...JSON.parse(environment.PUBLICATION_INPUTS_JSON),
             trusted_workflow_json: JSON.stringify({
-              ...diagnosticIntent,
+              ...nonpublishIntent,
               laneInputs: { known_flaky_jobs_json: '["normalCi:test"]' },
             }),
           }),

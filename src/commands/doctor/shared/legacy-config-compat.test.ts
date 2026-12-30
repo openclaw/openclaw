@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { coerceConfig } from "../../../config/io.read-helpers.js";
+import { readPluginDoctorContracts } from "../../../plugins/doctor-contract-registry.js";
 import * as nativeModuleRequire from "../../../plugins/native-module-require.js";
 import * as pluginModuleLoader from "../../../plugins/plugin-module-loader-cache.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
@@ -20,7 +22,12 @@ it.each([
       bindings: [{ agentId: "", match: { channel: "discord" } }],
     },
   },
-])("migrates $name without loading the channel ownership runtime", ({ config }) => {
+])("migrates $name without loading the channel ownership runtime", async ({ config }) => {
+  const source = { ...config, gateway: { bind: "localhost" } };
+  const pluginCompatibility = await readPluginDoctorContracts({
+    config: coerceConfig(source),
+    surface: "configRepair",
+  });
   const loadNative = nativeModuleRequire.tryNativeRequireModule;
   vi.spyOn(nativeModuleRequire, "tryNativeRequireModule").mockImplementation(
     (modulePath, options) => {
@@ -37,15 +44,22 @@ it.each([
     }
     return load(options);
   });
-  const source = { ...config, gateway: { bind: "localhost" } };
 
-  const migrated = applyLegacyDoctorMigrations(source, { sourceConfigBeforeMigrations: source });
+  const migrated = applyLegacyDoctorMigrations(source, {
+    sourceConfigBeforeMigrations: source,
+    pluginCompatibility,
+  });
 
   expect(migrated.next?.gateway).toMatchObject({ bind: "loopback" });
   expect(source.gateway.bind).toBe("localhost");
 });
 
-it.each(["unsupported", "failed"])("handles %s native binding repair loading", (outcome) => {
+it.each(["unsupported", "failed"])("handles %s native binding repair loading", async (outcome) => {
+  const source = { agents: { entries: { main: {}, ops: {} } } };
+  const pluginCompatibility = await readPluginDoctorContracts({
+    config: coerceConfig(source),
+    surface: "configRepair",
+  });
   const failure = new Error("Native binding repair dependency failed");
   const loadNative = nativeModuleRequire.tryNativeRequireModule;
   vi.spyOn(nativeModuleRequire, "tryNativeRequireModule").mockImplementation(
@@ -71,9 +85,11 @@ it.each(["unsupported", "failed"])("handles %s native binding repair loading", (
     }
     return () => ({ repairUnownedChannelAccountBindings: repair });
   });
-  const source = { agents: { entries: { main: {}, ops: {} } } };
   const migrate = () =>
-    applyLegacyDoctorMigrations(source, { sourceConfigBeforeMigrations: source });
+    applyLegacyDoctorMigrations(source, {
+      sourceConfigBeforeMigrations: source,
+      pluginCompatibility,
+    });
   if (outcome === "failed") {
     expect(migrate).toThrow(failure);
   } else {

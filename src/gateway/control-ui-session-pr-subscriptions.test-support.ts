@@ -10,7 +10,6 @@ type SubscriptionDeps = Parameters<typeof createControlUiSessionPullRequestSubsc
 const nativeLoadSessionPullRequests = preparedReadRuntime.loadSessionPullRequests;
 export type SessionPrLoader = typeof nativeLoadSessionPullRequests;
 
-/** Lifetime-only fixtures retain a real physical source without opening a database. */
 export function createTestSessionPrReadSource(
   registerCleanup: Parameters<typeof useAutoCleanupTempDirTracker>[0] = onTestFinished,
 ) {
@@ -20,14 +19,12 @@ export function createTestSessionPrReadSource(
   return { agentId: "main", path: sourcePath };
 }
 
-/** Replace repository I/O after native source admission, never the source authority. */
 export function spyOnSessionPrLoader(load: SessionPrLoader = nativeLoadSessionPullRequests) {
   const loader = vi.spyOn(preparedReadRuntime, "loadSessionPullRequests").mockImplementation(load);
   onTestFinished(() => loader.mockRestore());
   return loader;
 }
 
-/** Resource-owner fixtures supply a stable visible target; access fixtures use the real reader. */
 export function createTestControlUiSessionPrSubscriptions(
   options: Omit<SubscriptionDeps, "prepareRead"> &
     Partial<Pick<SubscriptionDeps, "prepareRead">> & {

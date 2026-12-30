@@ -102,7 +102,6 @@ describe("copyBundledPluginMetadata", () => {
       const svg =
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4Z"/></svg>';
       writeFiles(pluginDir, { "artwork/panel.svg": svg });
-      // The browser-build owner publishes JS separately from metadata/artwork.
       writeFiles(distDir, { [controlUi.entry]: "export default {};" });
       if (generated) {
         writeJsonFile(path.join(pluginDir, "package.json"), {
@@ -116,6 +115,8 @@ describe("copyBundledPluginMetadata", () => {
 
       const declaration = normalizeManifestControlUi(
         readBundledManifest(repoRoot, "panel-fixture").controlUi,
+        [],
+        "panel-fixture",
       );
       if (!declaration.ok || !declaration.value) {
         throw new Error("Bundled Control UI declaration is missing");
@@ -131,7 +132,14 @@ describe("copyBundledPluginMetadata", () => {
       const controlUi = {
         entry: "dist/control-ui/fixture/index.js",
         activation: "settings-only",
-        settingsViews: [{ section: "channels", panel: "detail", channelId: "custom" }],
+        settingsViews: [
+          {
+            section: "channels",
+            panel: "detail",
+            channelId: "custom",
+            settings: { "channels.custom.enabled": { label: "Enabled" } },
+          },
+        ],
       };
       const { repoRoot, pluginDir } = fixture("profile-fixture", {
         channels: ["custom"],

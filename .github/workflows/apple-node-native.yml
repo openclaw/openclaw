@@ -45,7 +45,7 @@ jobs:
       - name: Setup Node for Swift build inputs
         uses: ./.github/actions/setup-node-env
         with:
-          node-version: "26.12.1"
+          node-version: "26.15.1"
           install-bun: "false"
           install-deps: "false"
           cache-mode: "off"

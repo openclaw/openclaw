@@ -183,8 +183,6 @@ export function shouldSkipActiveMemoryForHarnessSession(
   if (!sessionKey) {
     return false;
   }
-  // A failed read or missing reserved key must not synthesize work. Unlocked
-  // rows are grandfathered user sessions from before the namespace existed.
   return (
     params.readFailed ||
     params.entry?.modelSelectionLocked === true ||
@@ -203,13 +201,9 @@ export function isEligibleInteractiveSession(ctx: {
   if (ctx.trigger !== "user") {
     return false;
   }
-  // Inter-session deliveries retain the user trigger. Their typed origin keeps
-  // them out of human-message recall.
   if (ctx.inputProvenance?.kind === "inter_session") {
     return false;
   }
-  // Match internal helper namespaces, not chat peer ids such as
-  // "agent:main:feishu:group:dreaming-narrative-light-room".
   const sessionKey = ctx.sessionKey?.trim() ?? "";
   if (
     /^agent:[^:]+:internal-session-effects:/i.test(sessionKey) ||
@@ -270,8 +264,6 @@ export function resolveChatType(ctx: {
   return undefined;
 }
 
-// Canonical peer keys end with <chatType>:<peerId...>, after optional channel
-// and account prefixes. Main sessions have no embedded peer; legacy dm is accepted.
 function resolveConversationId(ctx: {
   sessionKey?: string;
   messageProvider?: string;
@@ -280,7 +272,6 @@ function resolveConversationId(ctx: {
   if (!rawSessionKey) {
     return undefined;
   }
-  // Strip generic threads while retaining provider-specific topics inside the peer id.
   const { baseSessionKey } = parseThreadSessionSuffix(rawSessionKey);
   const baseKey = (baseSessionKey ?? rawSessionKey).trim();
   if (!baseKey) {
@@ -317,8 +308,6 @@ export function isAllowedChatId(
   if (!hasAllowlist && !hasDenylist) {
     return true;
   }
-  // dmScope=main direct sessions omit the peer id from the key. Fall back to
-  // the trusted hook chat id so allow/deny lists still apply.
   const conversationId =
     (resolveConversationId(ctx) ?? ctx.channelId?.trim())?.toLowerCase() || undefined;
   if (hasAllowlist && (!conversationId || !config.allowedChatIds.includes(conversationId))) {

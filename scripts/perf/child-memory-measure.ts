@@ -1,15 +1,3 @@
-// Source-owner measurement; fixtures use real Linux procfs and worker-spawned descendants.
-// node --import ./scripts/tsx.mjs scripts/perf/child-memory-measure.ts --owner <module> --seconds 120 --output <json>
-// Pair baseline/candidate on interleaved CPUs, then swap placement. Run --allocations
-// and --work-counts separately: their instrumentation is not timing-gate evidence.
-// On Node 26, --work-counts --assert-promise-budget checks promises per native read job.
-// For crossover runs, start child-memory-fixture.cjs forest 20 9 <roots.json> once,
-// then use --roots <roots.json> --trees 20 --watched 1|2|4|8|12|20 against each owner.
-// --trees 1 --descendants 9 measures an unchanged ten-process tree. All descendants
-// originate on nonleader threads; normal Node threads remain in every process.
-// For a native thread-heavy forest, compile child-memory-thread-fixture.c and use
-// its roots file with --trees 20 --descendants 13. --buffer-allocations counts
-// Buffer allocation requests separately; these captures are not timing evidence.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage, createHook } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -26,6 +14,7 @@ import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
 import { startGatewayBenchDiagnostics } from "../lib/gateway-bench-diagnostics.ts";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -225,7 +214,6 @@ try {
     assert.equal(pids.size, trees * (descendants + 1), "Fixture process count changed");
     forestShape = { processes: pids.size, threads, nonleaderChildren };
   }
-  // Prepare each identical tree sequentially. Setup allocation is outside capture.
   for (let index = 0; index < trees; index++) {
     const child: ChildProcess | undefined = roots
       ? undefined
@@ -289,7 +277,6 @@ try {
     }
   }
   if (values.runaway) {
-    // Census the real forest before the automatic owner first resolves its budget.
     const pending = new Set(children.map((child) => child.pid!));
     for (const pid of pending) {
       const status = fs.readFileSync(`/proc/${pid}/status`, "utf8");
@@ -305,14 +292,12 @@ try {
         }
       }
     }
-    // Match the automatic owner's whole-MiB budget while retaining 384 MiB of headroom.
     const target = Math.ceil((runawayBaselineBytes + 384 * 1024 ** 2) / 1024 ** 2) * 1024 ** 2;
     const constrainedBytes = Math.ceil(Math.max(target / 0.75, (target + 256 * 1024 ** 2) / 0.875));
     const constrainedMemory = Object.getOwnPropertyDescriptor(process, "constrainedMemory");
     const rss = Object.getOwnPropertyDescriptor(process.memoryUsage, "rss");
     assert.ok(constrainedMemory && rss);
     try {
-      // Task-contained qualification, restored before normal sampling begins.
       process.constrainedMemory = () => constrainedBytes;
       process.memoryUsage.rss = () => 0;
       runawayBudgetBytes = getHostExecMemoryBudget()!.memoryBytes;
@@ -325,7 +310,6 @@ try {
       "The physical host cannot fit the forest plus 384 MiB shared headroom",
     );
   }
-  // Supervisor callers carry request context in both benchmark arms.
   startWatches.forEach((startWatch) => stops.push(watcherContext.run(true, startWatch)));
   await delay(warmupSeconds * 1000);
   fs.writeSync(
@@ -341,12 +325,7 @@ try {
     await delay(start - Date.now());
   }
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   diagnosticsStop = startGatewayBenchDiagnostics();
   const hostLoadBefore = os.loadavg();

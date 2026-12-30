@@ -1,7 +1,6 @@
 import path from "node:path";
 import { relativeStandaloneEntry } from "./bun-standalone-contract.mjs";
 
-/** Emit the shared launcher for the CLI and its embedded child entrypoints. */
 export function createStandaloneEntrySource({ runtimeBootstrap, runtimeRoot, workerEntries }) {
   const workerMap = workerEntries
     .map(

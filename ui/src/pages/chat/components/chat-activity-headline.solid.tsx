@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show, useContext } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { resolveToolDisplayIcon } from "../../../lib/chat/tool-display-icon.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createInterval } from "../../../lib/reactive/timers.ts";
@@ -8,7 +9,7 @@ import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
 import type { ActivityHeadline } from "./chat-activity-headline-selection.ts";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 
-export type ChatActivityHeadlineProps = {
+type ChatActivityHeadlineProps = {
   bubbleMode?: boolean;
   contentRef?: (element: HTMLSpanElement) => void;
   activity: ActivityHeadline | undefined;
@@ -17,12 +18,10 @@ export type ChatActivityHeadlineProps = {
   outcomes?: readonly string[];
 };
 
-/** One cadence owner for both the group's arrival and its changing headline. */
 export function createActivityHeadlinePresentation(props: {
   scope: string;
   activity: ActivityHeadline | undefined;
   resolveActivity?: (key: string) => ActivityHeadline | undefined;
-  /** Eligible live disclosure; history and expanded content bypass the hold. */
   active: boolean;
 }) {
   const presented = useContext(ContentPresentation);
@@ -58,8 +57,6 @@ export function createActivityHeadlinePresentation(props: {
       !urgent &&
       !(previous?.scope === scope && previous.revealed) &&
       now < initialDeadline;
-    // Give transient replacements time to settle, but keep advancing during a
-    // continuous burst. The displayed operation's outcome always refreshes immediately.
     const nextAt = Math.max(
       (previous?.shownAt ?? now) + 1_000,
       Math.min(candidateAt + 200, pendingAt + 1_000),
@@ -111,7 +108,7 @@ export function createActivityHeadlinePresentation(props: {
 
 export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
   const shown = () => props.activity;
-  const name = () => shown()?.name;
+  const name = () => (shown()?.compaction ? undefined : shown()?.name);
   return (
     <>
       <Show
@@ -123,7 +120,10 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
             aria-label={name()}
             aria-hidden={name() ? undefined : "true"}
           >
-            <Show when={name()} fallback={<Icon name="listTree" />}>
+            <Show
+              when={name()}
+              fallback={<Icon name={shown()?.compaction ? "layers" : "listCollapse"} />}
+            >
               {(tool) => (
                 <ChatToolIcon
                   style={{ display: "contents" }}
@@ -151,6 +151,10 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
             ]}
           >
             {shown()?.title || props.summary}
+            <ShimmerLight
+              active={shown()?.status === "running"}
+              text={shown()?.title || props.summary}
+            />
           </span>
         </Show>
       </span>

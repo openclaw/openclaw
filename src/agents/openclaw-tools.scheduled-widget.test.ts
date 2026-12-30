@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
-import { createOpenClawCodingTools } from "./agent-tools.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
+import { createOpenClawCodingTools, createOpenClawCodingToolsAsync } from "./agent-tools.js";
 import { resolveEmbeddedAttemptToolConstructionPlan } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import * as gateway from "./tools/in-process-gateway.js";
 
+const { logWarn } = vi.hoisted(() => ({ logWarn: vi.fn<(message: string) => void>() }));
+vi.mock("../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../logger.js")>()),
+  logWarn,
+}));
 vi.mock("./openclaw-plugin-tools.js", () => ({
   resolveOpenClawPluginToolsForOptions: () => [],
 }));
@@ -36,13 +42,18 @@ it.each([undefined, "agent:main:cron:job:run:detached"])(
   },
 );
 
-it("applies tool policy to recovered dashboard authoring", () => {
+it("applies tool policy to recovered dashboard authoring", async () => {
   const options = {
     sessionKey: "agent:main:dashboard:recovered",
     pinnedWidgetAuthoring: true,
     toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
   };
   expectPinnedOnlySchema(createOpenClawCodingTools(options));
+  expectPinnedOnlySchema(await createOpenClawCodingToolsAsync({ ...options, clientCaps: [] }));
+  for (const listingClientCaps of [[], ["tool-events"]]) {
+    const listed = widget(createOpenClawCodingTools({ ...options, listingClientCaps }));
+    expect(listed && isAgentToolExecutionAvailable(listed)).toBe(false);
+  }
   const deniedTools = createOpenClawCodingTools({
     ...options,
     config: { tools: { deny: ["show_widget"] } },
@@ -57,13 +68,12 @@ it.each([
     config: { tools: { deny: ["show_widget"] } },
   },
 ])("applies scheduled widget capability and deny policy: %j", (options) => {
-  expect(
-    createWidget({
-      agentSessionKey: "agent:main:dashboard:scheduled",
-      gatewayCallerScheduled: true,
-      ...options,
-    }),
-  ).toBeUndefined();
+  const listed = createWidget({
+    agentSessionKey: "agent:main:dashboard:scheduled",
+    gatewayCallerScheduled: true,
+    ...options,
+  });
+  expect(listed && isAgentToolExecutionAvailable(listed)).toBe(false);
 });
 
 it("lets a server-authorized canvas cap select pinned widget authoring", () => {
@@ -151,3 +161,26 @@ it.each([undefined, []] as Array<string[] | undefined>)(
     );
   },
 );
+
+it.each([
+  { agentId: "cron-implied", allow: ["group:openclaw", "canvas"], unknown: "canvas" },
+  {
+    agentId: "cron-literal",
+    allow: ["group:openclaw", "canvas", "show_widget"],
+    unknown: "canvas, show_widget",
+  },
+])("names $unknown as unavailable in a cron run that allows $allow", (testCase) => {
+  const { agentId, allow, unknown } = testCase;
+  const tools = createOpenClawCodingTools({
+    agentId,
+    sessionKey: `agent:${agentId}:cron:job:run:1`,
+    config: { agents: { entries: { [agentId]: { tools: { allow } } } } },
+    toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+  });
+  expect(widget(tools)).toBeUndefined();
+  expect(
+    logWarn.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.includes(`agents.${agentId}.tools.allow`)),
+  ).toEqual([expect.stringContaining(`entries (${unknown})`)]);
+});

@@ -29,7 +29,6 @@ describe("Telegram widget request gate", () => {
     let now = 0;
     const admit = createTelegramWidgetRequestGate(() => now);
     expect(admit("1:10", "refresh", "q1")).toBe(true);
-    // A widget polling with the same data in the background reaches the agent once.
     now = 5_000;
     expect(admit("1:10", "refresh", "q2")).toBe(false);
     expect(admit("1:10", "vote:2", "q3")).toBe(true);
@@ -144,7 +143,6 @@ describe("widget query router", () => {
     update_id: messageId,
     widget_query: { ...query, id: `q${messageId}`, message_id: messageId },
   });
-  // Ingress and the bot middleware prepare the origin before sequentialization.
   const routePrepared = async (
     router: ReturnType<typeof createRouter>,
     update: ReturnType<typeof tapUpdate>,

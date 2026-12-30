@@ -9,6 +9,7 @@ import {
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
@@ -23,6 +24,7 @@ import {
 } from "../model-auth.js";
 import { isCliRuntimeAliasForProvider, isCliRuntimeProvider } from "../model-runtime-aliases.js";
 import { isOpenAIProvider } from "../openai-routing.js";
+import { assertParticipationRuntime } from "../participation-ceiling.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
@@ -42,7 +44,7 @@ import type {
   PreparedAgentRuntimeAuthAttempt,
   AgentRuntimeAuthPlan,
 } from "../runtime-plan/types.js";
-import { prepareAgentHarnessNativeToolPolicyRestricted } from "./execution-environment.js";
+import { prepareAgentHarnessNativeToolPolicies } from "./execution-environment.js";
 import {
   assertCompactionSource,
   type AgentHarnessCompactionSourceAuthority,
@@ -55,7 +57,7 @@ import {
 import { selectAgentHarness, selectAgentHarnessForPreparedModelProviders } from "./selection.js";
 import { projectPreparedModelProvider } from "./support.js";
 import type {
-  AgentHarness,
+  AgentHarnessImplementation,
   AgentHarnessCompactParamsV2,
   AgentHarnessNativeCompactionRequest,
 } from "./types.js";
@@ -112,13 +114,13 @@ function stripHarnessOwnedAuthInputs(
 async function resolveHarnessCompactApiKey(params: {
   agentDir: string;
   compactParams: CompactEmbeddedAgentSessionParams;
-  initialHarness: AgentHarness;
+  initialHarness: AgentHarnessImplementation;
   agentId: string;
   sessionKey?: string;
   pinnedHarnessId?: string;
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
 }): Promise<{
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   apiKey?: string;
   runtimeModel?: Model;
   runtimeAuthPlan?: AgentRuntimeAuthPlan;
@@ -140,14 +142,12 @@ async function resolveHarnessCompactApiKey(params: {
   const preparedStores = params.preparedModelRuntime.createStores();
   const callerRuntimeModel = compactParams.runtimeModel;
   const fallbackResolution = (
-    harness: AgentHarness,
+    harness: AgentHarnessImplementation,
     runtimeModel?: Model,
     runtimeAuthPlan?: AgentRuntimeAuthPlan,
   ) => {
     const apiKey = compactParams.resolvedApiKey?.trim() || undefined;
     if (harness.authBootstrap === "harness" && !runtimeAuthPlan && apiKey) {
-      // Ambient keys need a verified route before crossing into harness-owned auth.
-      // With no key, the harness can safely use its own native auth store.
       throw new Error(
         `Unable to prepare a route-locked native compaction attempt for ${provider}/${modelId}; refusing harness-owned ambient auth.`,
       );
@@ -240,7 +240,7 @@ async function resolveHarnessCompactApiKey(params: {
         profileId: compactParams.authProfileId ?? reusableRuntimeAuthPlan?.forwardedAuthProfileId,
         allowKeychainPrompt: false,
       });
-  const prepareRuntimeAuth = (harness: AgentHarness) =>
+  const prepareRuntimeAuth = (harness: AgentHarnessImplementation) =>
     prepareAgentRuntimeAuth({
       provider,
       modelId,
@@ -386,7 +386,6 @@ async function resolveHarnessCompactApiKey(params: {
   };
 }
 
-/** Runs harness-provided compaction when the selected runtime supports it. */
 export async function maybeCompactAgentHarnessSession(
   params: CompactEmbeddedAgentSessionParams,
   options: InternalAgentHarnessCompactionOptions,
@@ -527,7 +526,8 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     });
     assertSourceCurrent();
     harness = resolved.harness;
-    const nativeToolPolicyRestricted = await prepareAgentHarnessNativeToolPolicyRestricted(
+    assertParticipationRuntime(sourceAuthority.operatorAuthority?.participationCeiling, harness.id);
+    const nativeToolPolicies = await prepareAgentHarnessNativeToolPolicies(
       {
         ...params,
         agentId: compactIdentity.agentId,
@@ -537,7 +537,11 @@ async function maybeCompactAgentHarnessSessionInGeneration(
       },
       harness,
     );
+    const nativeToolPolicyRestricted = nativeToolPolicies.toolPolicyRestricted;
     compactParams.nativeToolSurface = nativeToolPolicyRestricted ? "host-isolated" : "unrestricted";
+    if (nativeToolPolicies.safeDeniedToolNames.length > 0) {
+      compactParams.pluginHarnessToolPolicySafeDeniedTools = nativeToolPolicies.safeDeniedToolNames;
+    }
     const resolvedRuntimeAuthPlan = resolved.runtimeAuthPlan ?? runtimeAuthPlan;
     const nativeCompaction = resolveCodexAgentHarnessNativeCompaction(harness);
     if (options.nativeCompactionRequest === "after_context_engine" && !nativeCompaction) {
@@ -555,8 +559,6 @@ async function maybeCompactAgentHarnessSessionInGeneration(
         `Agent harness ${harness.id} cannot enforce the host-isolated tool policy required for compaction`,
       );
     }
-    // Native runtimes own subscription login, but a provider-locked Platform
-    // route must receive the exact host-prepared key selected for this attempt.
     const harnessOwnsAuth =
       harness.authBootstrap === "harness" &&
       !runtimePlanRequiresHostApiKey(resolvedRuntimeAuthPlan);
@@ -607,10 +609,16 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     const { createAgentHarnessHostCapabilities } = await import("./host-capability.js");
     const admittedRunContext = await admission.admit("plugin-harness", harness.id);
     assertSourceCurrent();
-    // Compaction reasons are not agent-run triggers.
     const { model: modelId, trigger: _compactionTrigger, ...hostAttempt } = resolvedCompactParams;
+    const grant = projectToolGrant(hostAttempt.toolsAllow);
     const host = createAgentHarnessHostCapabilities({
-      attempt: { ...hostAttempt, modelId, runId, admittedRunContext },
+      attempt: {
+        ...hostAttempt,
+        ...grant,
+        modelId,
+        runId,
+        admittedRunContext,
+      },
       pluginId: resolveAgentHarnessOwnerPluginId(harness),
       nativeModelPolicySupport: harness.nativeModelPolicySupport,
     });
@@ -624,6 +632,7 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     resources.releaseUnqualifiedModelSource = unqualifiedModelSource?.release;
     const dispatchParams: AgentHarnessCompactParamsV2 = {
       ...resolvedCompactParams,
+      toolsAllow: grant.toolsAllow,
       ...(unqualifiedModelSource?.signal
         ? {
             abortSignal: AbortSignal.any([
@@ -646,8 +655,6 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     assertProviderAuthAuthority(dispatchParams.runtimeModel);
     if (options.nativeCompactionRequest) {
       if (nativeCompaction) {
-        // Registry ownership, not a public harness property or result, grants
-        // the Codex-only fallback authority recorded at this dispatch boundary.
         options.onNativeCompactionCapabilityUsed?.();
         return await nativeCompaction({
           ...dispatchParams,

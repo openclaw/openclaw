@@ -10,7 +10,7 @@ describe("release validation intent", () => {
     ["release-stable", "stable", true, true],
     ["main-daily", "beta", false, false],
     ["main-weekly", "full", true, false],
-    ["diagnostic-full", "full", true, false],
+    ["postpublish-full", "full", true, false],
   ] as const)(
     "defines %s as profile=%s soak=%s publishable=%s",
     (intent, profile, soak, publishable) => {
@@ -26,8 +26,7 @@ describe("release validation intent", () => {
   it.each([
     ["beta-publish", "release-beta"],
     ["stable-publish", "release-stable"],
-    ["diagnostic", "diagnostic-full"],
-    ["postpublish-confidence", "diagnostic-full"],
+    ["postpublish-confidence", "postpublish-full"],
   ] as const)("maps %s to %s", (purpose, intent) => {
     expect(releaseValidationIntentForPurpose(purpose)).toBe(intent);
   });
@@ -43,7 +42,7 @@ describe("release validation intent", () => {
       "main-weekly",
     );
     expect(() =>
-      releaseValidationIntentForPurpose("main-qualification", "diagnostic-full"),
+      releaseValidationIntentForPurpose("main-qualification", "postpublish-full"),
     ).toThrow("does not allow validation intent");
   });
 

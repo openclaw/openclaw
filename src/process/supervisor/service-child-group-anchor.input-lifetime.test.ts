@@ -39,7 +39,6 @@ it
     child.stderr!.resume();
     onMessage((message) => {
       if (message.type === "prepared") {
-        // Ordered control frames prove that this end request precedes launch and EOF.
         if (mode === "end-before-eof") {
           send({ type: "stdin-end" });
         }

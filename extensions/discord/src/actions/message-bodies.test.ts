@@ -27,6 +27,7 @@ let server: Server;
 let baseUrl: string;
 let requests: { method: string; path: string; body: Record<string, unknown> }[];
 let current: { content: string; attachments: (typeof attachment)[] };
+let acceptedEditContent: string | undefined;
 let unexpectedUrls: string[];
 let parentChannelType: number;
 let threadMessageIds: string[];
@@ -63,6 +64,9 @@ beforeAll(async () => {
                   ...(parentChannelType === 1 ? {} : { guild_id: guildId }),
                 }
             : { id: messageId, channel_id: channelId, ...current, ...body };
+        if (method === "PATCH" && acceptedEditContent !== undefined) {
+          result.content = acceptedEditContent;
+        }
         if (method === "GET" && path === `${messagePath()}/${messageId}`) {
           result = { id: messageId, reactions: [] };
         } else if (method === "POST" && path === "/v10/users/@me/channels") {
@@ -105,6 +109,7 @@ beforeEach(() => {
   lookupStarted = lookupResume = undefined;
   requests = [];
   unexpectedUrls = [];
+  acceptedEditContent = undefined;
   parentChannelType = 0;
   threadMessageIds = [];
   current = { content: "Initial caption", attachments: [attachment] };
@@ -273,6 +278,8 @@ describe("Discord action message bodies", () => {
       ok: true,
       threadSnapshot: "creation",
       thread: { id: threadId },
+      messageId: threadMessageIds[0],
+      receipt: { platformMessageIds: threadMessageIds, threadId },
       initialMessageDelivery: {
         status: "delivered",
         starterMessageDelivered: type !== 0,
@@ -287,6 +294,8 @@ describe("Discord action message bodies", () => {
     const result = await createThread();
     expect(threadMessageIds).toEqual([]);
     expect(result.details).not.toHaveProperty("initialMessageDelivery");
+    expect(result.details).not.toHaveProperty("messageId");
+    expect(result.details).not.toHaveProperty("receipt");
     expect(writes()).toHaveLength(1);
   });
 
@@ -329,11 +338,31 @@ describe("Discord action message bodies", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("deletes the exact message through the same target projection", async () => {
-    await mutate("delete", { to: `channel:${channelId}`, messageId });
-    expect(writes()).toEqual([
+  it("keeps edit and delete evidence private and uses Discord's accepted edit content", async () => {
+    acceptedEditContent = "accepted <@444>";
+    const edited = await edit("requested @name");
+    expectEdit(channelId, "requested @name");
+    const deleted = await mutate("delete", { to: `channel:${channelId}`, messageId });
+    expect(writes().slice(1)).toEqual([
       { method: "DELETE", path: `${messagePath()}/${messageId}`, body: {} },
     ]);
+    const message = {
+      id: messageId,
+      channel_id: channelId,
+      content: acceptedEditContent,
+      attachments: [attachment],
+    };
+    const target = { channelId, messageId, accountId: "default" };
+    for (const [result, payload, mutation] of [
+      [edited, { ok: true, message }, { ...target, text: message.content }],
+      [deleted, { ok: true }, target],
+    ] as const) {
+      expect(result.content).toEqual([{ type: "text", text: JSON.stringify(payload) }]);
+      expect(result.details).toEqual(payload);
+      expect(Reflect.get(result, Symbol.for("openclaw.messageAction.appliedMutation"))).toEqual(
+        mutation,
+      );
+    }
   });
 
   it.each(["send", "thread-reply", "thread-create", "sticker"] as const)(

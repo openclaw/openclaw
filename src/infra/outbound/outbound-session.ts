@@ -1,5 +1,3 @@
-// Outbound session routing maps send targets back into route/session metadata
-// so outbound-only messages can be mirrored into conversation state.
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -51,16 +49,12 @@ import type { ResolvedMessagingTarget } from "./target-resolver.js";
 export type OutboundSessionRoute = {
   sessionKey: string;
   baseSessionKey: string;
-  /** Route authority for explicit recipient session selection. */
   recipientSessionExact?: boolean | "direct-alias" | "delivery-identity";
   peer: RoutePeer;
   chatType: "direct" | "group" | "channel";
-  /** Canonical conversation identity mirrored into MsgContext.From. */
   from: string;
-  /** Routable delivery address mirrored into MsgContext.To. */
   to: string;
   threadId?: string | number;
-  /** Trusted human-readable target name resolved before delivery. */
   displayName?: string;
 };
 
@@ -72,6 +66,7 @@ export type ResolveOutboundSessionRouteParams = {
   accountId?: string | null;
   target: string;
   deliveryPurpose?: "heartbeat-owner";
+  requireExactSession?: boolean;
   currentSessionKey?: string;
   resolvedTarget?: ResolvedMessagingTarget;
   replyToId?: string | null;
@@ -209,8 +204,6 @@ export async function resolveOutboundSessionRoute(
     : (params.cfg.session?.groupScope ?? "per-group");
   const bindingScope = isDirect ? bindingRoute.dmScope : bindingRoute.groupScope;
   if (normalizeAgentId(bindingRoute.agentId) !== normalizeAgentId(params.agentId)) {
-    // Another agent owns the canonical inbound session. Keep the transport
-    // route, but never authorize this agent-local candidate as exact.
     return { ...namedRoute, recipientSessionExact: false };
   }
   if (bindingScope === globalScope) {
@@ -234,7 +227,6 @@ type OutboundSessionEntryParams = {
   channel: ChannelId;
   accountId?: string | null;
   route: OutboundSessionRoute;
-  /** A distinct transcript needs an identity, never the destination delivery route. */
   mirrorSessionKey?: string;
   creation?: MsgContext["SessionCreation"];
   sourceSessionKey?: string;
@@ -250,7 +242,6 @@ type PreparedOutboundSessionBinding = Omit<CapturedOutboundSessionBinding, "sour
   source?: SessionAccessScope & { databaseAgentId: string };
 };
 
-/** Capture logical locators without opening a source store that a completed retry never needs. */
 export function captureOutboundSessionBinding(params: {
   cfg: OpenClawConfig;
   scope: CapturedOutboundSessionBinding["destination"];
@@ -284,7 +275,6 @@ export function captureOutboundSessionBinding(params: {
   };
 }
 
-/** Resolve source ownership only when binding is needed, before asynchronous plugin routing. */
 export function prepareOutboundSessionBinding(
   captured: CapturedOutboundSessionBinding,
 ): PreparedOutboundSessionBinding {
@@ -362,13 +352,9 @@ async function persistOutboundSessionEntry(
     GroupSubject: params.route.peer.kind === "direct" ? undefined : params.route.displayName,
     SessionCreation: creation,
   };
-  // Shared-main context may still point at another channel. Commit route and
-  // origin together so its conversation identity binds the exact destination.
   const update = {
     storePath,
     sessionKey: params.route.sessionKey,
-    // Creation is part of this helper's contract: directory-discovered peers
-    // may not have a local session row until their first outbound turn.
     createIfMissing: true,
     channel: params.channel,
     to: params.route.to,
@@ -408,7 +394,6 @@ async function persistOutboundSessionEntry(
   return entry;
 }
 
-/** Persists best-effort session metadata for an outbound-only route. */
 export async function ensureOutboundSessionEntry(
   params: OutboundSessionEntryParams,
 ): Promise<void> {
@@ -420,11 +405,9 @@ export async function ensureOutboundSessionEntry(
         `Failed to preserve outbound session creation policy for ${params.route.sessionKey}: ${String(error)}`,
       );
     }
-    // Do not block outbound sends on session meta writes.
   }
 }
 
-/** Persists the route required to bind an exact conversation address to local context. */
 export async function bindOutboundSessionEntry(
   params: OutboundSessionEntryParams,
   prepared?: PreparedOutboundSessionBinding,

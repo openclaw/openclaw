@@ -128,7 +128,6 @@ it("settles an accepted personal account write across the real close prelude", a
   const action = { owner: owner.id, assertCurrent() {} };
   const shared = openOpenClawStateDatabase({ env: fixture.state.env }).db;
   race.holdWrite("userProfiles.modelAccount.connect");
-  // The Wizard outlives its initiating request but inherits that request's work scope.
   await kernel.gatewayRequestContext.trackExecution(() =>
     service.start(action, "example", "api-key"),
   );
@@ -184,7 +183,6 @@ it("persists accepted mentions before Gateway close resolves", async ({ signal }
   let fenced = false;
   vi.spyOn(kernel.mentionInbox, "dispose").mockImplementation(() => {
     const pending = dispose();
-    // The prelude fences first; observe the later join without settling its work.
     if (fenced) {
       joining.abort();
     }

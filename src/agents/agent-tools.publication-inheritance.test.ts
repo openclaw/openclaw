@@ -6,7 +6,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { resolveSandboxToolPolicyForAgent } from "./sandbox/tool-policy.js";
@@ -70,11 +70,10 @@ describe("publication policy inherited by a managed child", () => {
       {
         agentId: "main",
         sessionKey: parentKey,
-        operatorAuthority: createAdmittedRunOperatorAuthority({
+        operatorAuthority: createTestOperatorAuthority({
           profileId: "publication-policy-test",
           scopes: ["operator.write"],
           signal: new AbortController().signal,
-          assertCurrent: () => {},
         }),
       },
       () =>
@@ -189,13 +188,10 @@ describe("publication policy inherited by a managed child", () => {
         expected || tools.gatewayPolicy?.actions?.github_publish?.includes("inspect") === true,
       );
 
-      // Child construction has its own valid publication fact. The captured parent
-      // ceiling remains authoritative even when the child's local policy permits it.
       const childConfig: OpenClawConfig = {
         agents: config.agents,
         tools: { allow: allowed, gatewayPolicy: tools.gatewayPolicy },
       };
-      // PR preparation is offered only to a writable managed sandbox.
       const childSandbox: SandboxContext = {
         ...sandbox,
         workspaceSource: "managed-worktree",

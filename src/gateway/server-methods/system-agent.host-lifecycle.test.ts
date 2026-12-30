@@ -1,4 +1,3 @@
-// Register shared mocks before loading the engine and request handlers.
 import "./system-agent.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -6,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createGatewayHostLifecycle } from "../../cli/gateway-cli/host-lifecycle.js";
 import { prepareHostedGatewayStop, type HostedGatewayStop } from "../../daemon/hosted-stop.js";
@@ -62,11 +62,9 @@ it.for([
   "settles delegated $action through host acceptance (Full Access=$fullPermission, loss=$loss)",
   async ({ action, fullPermission, loss }, testContext) => {
     const approvalRequested = createDeferred();
-    const sameOwnerHandled = createDeferred();
-    const preparationStarted = createDeferred();
-    const releasePreparation = createDeferred();
-    const auditStarted = createDeferred();
-    const releaseAudit = createDeferred();
+    const sameOwnerHandled = createTestCheckpoint();
+    const preparationGate = createEnteredGate();
+    const auditGate = createEnteredGate();
     const delegation = { agentId: "main", sessionKey: "agent:main:main" };
     const stateDir = systemAgentTempDirs.make("openclaw-delegated-gateway-lifecycle-");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
@@ -79,9 +77,7 @@ it.for([
     const dispose = vi.fn<HostedGatewayStop["dispose"]>().mockResolvedValue(undefined);
     vi.mocked(prepareHostedGatewayStop).mockImplementation(async (_owner, assertCaller) => {
       assertCaller();
-      preparationStarted.resolve();
-      await releasePreparation.promise;
-      // The real host owner must revalidate before accepting this prepared intent.
+      await preparationGate.hold();
       return { execute: nativeEffect, dispose };
     });
     let serving = true;
@@ -100,8 +96,7 @@ it.for([
         : {
             async request(_action, assertCaller) {
               assertCaller();
-              preparationStarted.resolve();
-              await releasePreparation.promise;
+              await preparationGate.hold();
               assertCaller();
               return { ok: true, value: { outcome: "scheduled" } };
             },
@@ -109,8 +104,9 @@ it.for([
     const requestLifecycle = vi.spyOn(gatewayHostLifecycle, "request");
     const appendAudit = systemAgentAudit.appendSystemAgentAuditEntry;
     vi.spyOn(systemAgentAudit, "appendSystemAgentAuditEntry").mockImplementation(async (entry) => {
-      auditStarted.resolve();
-      await releaseAudit.promise;
+      if (entry.operation === `gateway.${action}`) {
+        await auditGate.hold();
+      }
       return await appendAudit(entry);
     });
     installVerifiedConfigReader();
@@ -217,7 +213,19 @@ it.for([
       }
       expect(systemAgentLane()).toMatchObject({ activeCount, queuedCount: 0 });
     };
+    const expectNoLifecycleAudit = () => {
+      const latest = readLastSystemAgentAuditEntry();
+      if (fullPermission) {
+        expect(latest).toMatchObject({
+          operation: "approval.automatic",
+          details: { decision: "allow-once", source: "delegation", proposalHash },
+        });
+      } else {
+        expect(latest).toBeUndefined();
+      }
+    };
     let sameOwnerChat: Promise<RespondCall> | undefined;
+    const completes = loss !== "tool" && loss !== "session";
     try {
       if (!fullPermission) {
         await beforeReply(approvalRequested.promise, "approval publication");
@@ -246,8 +254,7 @@ it.for([
               delegation,
             }),
           );
-          await awaitGateBeforeSettlement(
-            sameOwnerHandled.promise,
+          await sameOwnerHandled.waitBefore(
             sameOwnerChat,
             "Same-owner chat replied before engine handling",
           );
@@ -256,7 +263,7 @@ it.for([
         }
         expect(await manager.resolve(proposalId, "allow-once", "operator-ui")).toBe(true);
       }
-      await beforeReply(preparationStarted.promise, "host preparation");
+      await beforeReply(preparationGate.entered, "host preparation");
       expectPending(1);
       expect(delegatedSession.pendingApproval).toBeUndefined();
       expect(acceptStop).not.toHaveBeenCalled();
@@ -277,7 +284,7 @@ it.for([
       } else if (loss === "session") {
         sessions.set("delegate-1", { ...delegatedSession });
       }
-      releasePreparation.resolve();
+      preparationGate.release();
       expect(resolveOperatorApproval).toHaveBeenCalledWith(
         "allow-once",
         proposalHash,
@@ -285,20 +292,19 @@ it.for([
         undefined,
       );
       expect(requestLifecycle).toHaveBeenCalledExactlyOnceWith(action, expect.any(Function));
-      if (loss === "none") {
-        await auditStarted.promise;
+      if (completes) {
+        await auditGate.entered;
         expect(acceptStop).toHaveBeenCalledTimes(action === "stop" ? 1 : 0);
         expect(nativeEffect).not.toHaveBeenCalled();
         expect(requestResponses.calls).toHaveLength(0);
         expect(getActiveGatewayRootWorkCount()).toBeGreaterThan(0);
-        expect(readLastSystemAgentAuditEntry()).toBeUndefined();
+        expectNoLifecycleAudit();
       }
-      releaseAudit.resolve();
+      auditGate.release();
       await pendingChat;
-      const expectedReply =
-        loss === "none"
-          ? `[openclaw] done: gateway.${action}`
-          : "system-agent approval authority is no longer active";
+      const expectedReply = completes
+        ? `[openclaw] done: gateway.${action}`
+        : "system-agent approval ended";
       expect(requestResponses.calls).toHaveLength(1);
       expect(rootsAtResponse).toEqual([expect.any(Number)]);
       expect(rootsAtResponse[0]).toBeGreaterThan(0);
@@ -319,9 +325,9 @@ it.for([
       expect(appendHistory).toHaveBeenCalledWith(expectedTurn);
       expect(engine.getPendingOperatorProposal()).toBeNull();
       expect(nativeEffect).not.toHaveBeenCalled();
-      if (loss !== "none") {
+      if (!completes) {
         expect(acceptStop).not.toHaveBeenCalled();
-        expect(readLastSystemAgentAuditEntry()).toBeUndefined();
+        expectNoLifecycleAudit();
         expect(dispose).toHaveBeenCalledOnce();
         await expect(host.finishStop()).resolves.toEqual({ outcome: "retired" });
         expect(nativeEffect).not.toHaveBeenCalled();
@@ -331,16 +337,15 @@ it.for([
           summary: `Scheduled Gateway ${action}`,
         });
         if (action === "stop") {
-          // The accepted intent survives its caller; run-loop tests own drain/close ordering.
           controller.abort();
-          expect(releaseAgentRunDelegatedAuthority(authority)).toBe(true);
+          expect(releaseAgentRunDelegatedAuthority(authority)).toBe(loss !== "run");
           await expect(host.finishStop()).resolves.toEqual({ outcome: "accepted" });
           expect(nativeEffect).toHaveBeenCalledOnce();
         }
       }
     } finally {
-      releasePreparation.resolve();
-      releaseAudit.resolve();
+      preparationGate.release();
+      auditGate.release();
       controller.abort();
       for (const record of await manager.listPendingRecords()) {
         await manager.expire(record.id);

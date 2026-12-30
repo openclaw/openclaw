@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { setImmediate as nextCheckPhase } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
 import type { LaneState } from "../../scripts/lib/cross-os-release-checks/config.ts";
 import {
@@ -12,6 +13,7 @@ import {
   verifyFreshShellCommand,
 } from "../../scripts/lib/cross-os-release-checks/installed.ts";
 import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
+import { isProcessAlive } from "../helpers/process-wait.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.ts";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -77,7 +79,11 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
     const env = {
       ...process.env,
       ...(windows
-        ? { TEMP: dir, TMP: dir }
+        ? {
+            TEMP: dir,
+            TMP: dir,
+            PSModuleAnalysisCachePath: join(dir, "ModuleAnalysisCache"),
+          }
         : {
             TMPDIR: dir,
             OPENCLAW_PROOF_HEALTHY_MARKER: healthyMarker,
@@ -87,9 +93,16 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
     const scripts = [installer(baseUrl, "healthy"), installer(baseUrl, "stalled")];
     const result = await runShell(
       windows
-        ? scripts.join("\nif (-not $?) { throw 'Healthy installer command failed' }\n")
-        : // Each POSIX installer owns an EXIT trap; subshells keep their cleanup separate.
-          ["set -e", ...scripts.map((script) => `(\n${script}\n)`)].join("\n"),
+        ? `
+${scripts[0]}
+if (-not $?) { throw 'Healthy installer command failed' }
+try {
+${scripts[1]}
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+}`
+        : ["set -e", ...scripts.map((script) => `(\n${script}\n)`)].join("\n"),
       dir,
       env,
       logPath,
@@ -100,18 +113,46 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
     );
     expect(requests).toEqual(["/healthy", "/stalled"]);
     if (windows) {
-      expect(result.exitCode).not.toBe(0);
-      expect(`${result.stdout}\n${result.stderr}`).toContain("exit 28");
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        "curl.exe failed to download the OpenClaw installer (exit 28)",
+      );
     } else {
       expect(result.exitCode).toBe(28);
     }
     expect(existsSync(stalledMarker)).toBe(false);
-    // Each installer uses a distinct GUID, so the final inventory covers both cleanups.
     expect(installerTempFiles(dir)).toEqual([]);
   } finally {
     await closeHttpServer(server);
   }
 }, 15_000);
+
+it.runIf(windows)(
+  "keeps the real command result when exit delivery is late",
+  async () => {
+    const dir = tempDirs.make("openclaw-command-late-exit-");
+    await nextCheckPhase();
+    const result = runCommand(
+      process.execPath,
+      [
+        "-e",
+        "require('node:fs').writeFileSync(String(process.pid), ''); console.error('done'); process.exitCode = 28",
+      ],
+      { cwd: dir, logPath: join(dir, "command.log"), check: false, timeoutMs: 1 },
+    );
+    const wait = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const pid = Number(readdirSync(dir).find((name) => /^\d+$/u.test(name)));
+      if (pid && !isProcessAlive(pid)) {
+        break;
+      }
+      Atomics.wait(wait, 0, 0, 10);
+    }
+    await expect(result).resolves.toEqual({ exitCode: 28, stdout: "", stderr: "done\n" });
+  },
+  15_000,
+);
 
 it.runIf(!windows)(
   "preserves the provisioned Node PATH for installation but still verifies a fresh login shell",
@@ -133,8 +174,6 @@ it.runIf(!windows)(
         mode: 0o755,
       });
     }
-    // Model login startup replacing setup-node's PATH without touching the host's profiles.
-    // BASH_ENV observes the real shell mode; both launch owners and runCommand stay real.
     const bashEnv = join(dir, "bash-env");
     writeFileSync(
       bashEnv,

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Builds OpenClaw packages and plugin SDK artifacts with cache-aware orchestration.
 
 import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import fs from "node:fs";
@@ -39,11 +38,11 @@ import {
   tsdownPackageOutputRoot,
 } from "./lib/tsdown-output-roots.mts";
 import {
-  TSDOWN_MAX_OLD_SPACE_MB_ENV,
   TSDOWN_DECLARATION_EXTENSIONS,
   TSDOWN_PACKAGES_CACHE_INPUT,
   listTsdownOutputRoots,
   resolveTsdownBuildPlan,
+  resolveTsdownEnv,
 } from "./tsdown-build.mts";
 
 const nodeBin = resolveNodeRuntimeExecutable() ?? process.execPath;
@@ -110,6 +109,7 @@ export const BUILD_ALL_STEPS: BuildAllStep[] = [
     "--check",
   ]),
   nodeStep("native-protocol", ["scripts/prepare-native-protocol.mjs"]),
+  nodeStep("protocol-validators", ["scripts/prepare-protocol-validators.mjs"]),
   nodeStep("clean:dist", [
     "-e",
     'require("node:fs").rmSync("dist", { recursive: true, force: true })',
@@ -145,7 +145,6 @@ export const BUILD_ALL_STEPS: BuildAllStep[] = [
   {
     ...nodeStep("ui:build", ["scripts/ui.js", "build"]),
     env: { OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS: "1" },
-    // The UI owner caches its bundles and refreshes release identity before publication.
     cache: undefined,
   },
   tsxStep("write-build-info", "scripts/write-build-info.ts"),
@@ -173,34 +172,25 @@ const RUNTIME_FINALIZE_STEP_LABELS = [
   "runtime-postbuild-stamp",
 ] as const;
 const RUNTIME_STEP_LABELS = [...RUNTIME_SETUP_STEP_LABELS, ...RUNTIME_FINALIZE_STEP_LABELS];
-const RUNTIME_SOURCE_CHECK_STEP_LABELS = ["runtime:scripts:check"];
+const RUNTIME_SOURCE_CHECK_STEP_LABELS = ["runtime:scripts:check", "protocol-validators"];
 const ASSET_RUNTIME_STEP_LABELS = [
   ...RUNTIME_SOURCE_CHECK_STEP_LABELS,
   "plugins:assets:build",
   "tsdown",
   ...RUNTIME_SETUP_STEP_LABELS,
-  // Copy after compiler cleanup, before postbuild records the generated asset inventory.
   "plugins:assets:copy",
   ...RUNTIME_FINALIZE_STEP_LABELS,
 ];
 const BUILD_METADATA_STEP_LABELS = ["write-build-info", "write-cli-startup-metadata"] as const;
-const FINAL_BUILD_ARTIFACTS_STEP_LABELS = [
-  "check-plugin-sdk-exports",
-  "ui:build",
-  ...BUILD_METADATA_STEP_LABELS,
-] as const;
-// The final runtime pass rewrites package JS without declaration modules, whose
-// shared helpers otherwise change chunk boundaries between full/runtime builds.
-// Isolated plugin assets finish before declarations capture their inputs.
+const FINAL_BUILD_ARTIFACTS_STEP_LABELS = ["ui:build", ...BUILD_METADATA_STEP_LABELS] as const;
 const PACKAGE_DECLARATION_RUNTIME_STEP_LABELS = ASSET_RUNTIME_STEP_LABELS.flatMap((step) =>
   step === "tsdown" ? ["tsdown-ai", "tsdown-packages", "tsdown"] : [step],
 );
-// Each package declaration program sees only its own `/// <reference lib>`
-// directives; the shared core typecheck admits every directive in the repo.
 const CI_ARTIFACT_STEP_LABELS = [
   "native-protocol",
   ...PACKAGE_DECLARATION_RUNTIME_STEP_LABELS,
   "write-plugin-sdk-entry-dts",
+  "check-plugin-sdk-exports",
   ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
 ];
 const FULL_RUNTIME_STEP_LABELS = PACKAGE_DECLARATION_RUNTIME_STEP_LABELS.flatMap((step) =>
@@ -220,10 +210,15 @@ const RUNTIME_ONLY_STEP_LABELS = [
 
 const BUILD_ALL_PROFILES: Record<string, string[]> = {
   full: [...FULL_BUILD_STEP_LABELS],
-  package: ["clean:dist", ...FULL_BUILD_STEP_LABELS],
+  package: [
+    "clean:dist",
+    "native-protocol",
+    ...FULL_RUNTIME_STEP_LABELS,
+    "check-plugin-sdk-exports",
+    ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
+  ],
   runtime: RUNTIME_ONLY_STEP_LABELS,
   ciArtifacts: [...CI_ARTIFACT_STEP_LABELS],
-  // Smoke builds retain typed compilation and publication checks without the UI/metadata tail.
   strictSmoke: [...FULL_RUNTIME_STEP_LABELS, "check-plugin-sdk-exports"],
   pluginSdkStrictSmoke: [
     ...FULL_RUNTIME_STEP_LABELS.filter((step) => !step.startsWith("plugins:assets:")),
@@ -249,14 +244,9 @@ const BUILD_ALL_PROFILE_STEP_ENV: Record<string, Record<string, NodeJS.ProcessEn
   full: FULL_BUILD_PROFILE_STEP_ENV,
   package: FULL_BUILD_PROFILE_STEP_ENV,
   ciArtifacts: {
-    // PR CI's only package declaration check; an ambient skip must not disable it.
     "tsdown-ai": { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "0" },
     "tsdown-packages": { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "0" },
     tsdown: {
-      // Global declaration emission is ~95% of the tsdown wall clock and PR
-      // CI's dist consumers are runtime JS only; the plugin-sdk gate below
-      // stages the canonical SDK-only declaration graph instead. Release/package builds
-      // (full profile, docker packaging) keep canonical dts.
       OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
       OPENCLAW_PRESERVE_CLI_STARTUP_METADATA: "1",
     },
@@ -336,8 +326,6 @@ export function resolveBuildAllSteps(
   if (!profileLabels) {
     throw new Error(`Unknown build profile: ${profile}`);
   }
-  // A cold runtime-only build has no declarations for the canonical SDK gates.
-  // Its uncached graph cannot seed the declaration-only caches used by full builds.
   const runtimeOnly = buildEnv[RUN_NODE_SKIP_DTS_BUILD_ENV] === "1";
   const labels =
     profile === "full" && runtimeOnly
@@ -346,8 +334,6 @@ export function resolveBuildAllSteps(
         ? ["clean:dist", ...RUNTIME_ONLY_STEP_LABELS]
         : profileLabels;
   const envOverrides = BUILD_ALL_PROFILE_STEP_ENV[profile === "runtime" ? "full" : profile] ?? {};
-  // Only runtime-only builds may omit the sealed worker deploy bundle. Full, package and
-  // CI artifact builds run tsdown without declarations too, so pin the bundle on for them.
   const keepsWorkerBundle =
     (profile === "full" && !runtimeOnly) || profile === "package" || profile === "ciArtifacts";
   return labels.map((label) => {
@@ -366,8 +352,6 @@ export function resolveBuildAllSteps(
     if (profile === "runtime") {
       mergedEnv[RUN_NODE_SKIP_DTS_BUILD_ENV] = "1";
     }
-    // Source-run rebuilds share qaRuntime but retain the caller's explicit
-    // declaration choice. The other partial profiles remain runtime-only.
     if (profile === "qaRuntime" && step.label === "tsdown") {
       mergedEnv[RUN_NODE_SKIP_DTS_BUILD_ENV] =
         buildEnv[RUN_NODE_SKIP_DTS_BUILD_ENV] ?? mergedEnv[RUN_NODE_SKIP_DTS_BUILD_ENV];
@@ -376,7 +360,6 @@ export function resolveBuildAllSteps(
   });
 }
 
-/** Pin one source identity for every child process that contributes to this build. */
 export function resolveBuildAllEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   now: () => Date = () => new Date(),
@@ -388,10 +371,7 @@ export function resolveBuildAllEnvironment(
     now,
     readGitCommit,
   });
-  // Older installed updaters already send this marker to candidate builds.
   if (buildEnv.OPENCLAW_UPDATE_IN_PROGRESS === "1") {
-    // Published updaters can still pass the serving checkout's source root.
-    // Rebind before plugin asset hooks resolve SDK aliases in this candidate.
     buildEnv.OPENCLAW_DEV_SOURCE_ROOT = process.cwd();
   }
   return buildEnv;
@@ -414,8 +394,7 @@ function resolveBuildAllTsdownPlan(
   }
   const plan = resolveTsdownBuildPlan({ ...params, env });
   return {
-    // Direct Node steps need NODE_OPTIONS; tsdown descendants also need the frozen budget.
-    env: { ...plan.env, [TSDOWN_MAX_OLD_SPACE_MB_ENV]: String(plan.maxOldSpaceMb) },
+    env: plan.env,
     heapShortfall: plan.heapShortfall,
   };
 }
@@ -438,8 +417,6 @@ export function resolveBuildAllStep(step: BuildAllStep, params: BuildAllStepPara
     options: {
       stdio: "inherit",
       env,
-      // Managed commands default to a Windows shell; Node needs literal argv,
-      // including percent-encoded file URLs passed to --import.
       shell: false,
     } satisfies SpawnSyncOptions,
   };
@@ -508,17 +485,16 @@ export async function runBuildAllSteps(
   params.signal?.throwIfAborted();
   await preflightInstalledSourceArtifacts(params.env ?? process.env);
   params.signal?.throwIfAborted();
+  const inputEnv = resolveBuildAllEnvironment(params.env);
   const { env: buildEnv, heapShortfall } = resolveBuildAllTsdownPlan(
     profile,
-    resolveBuildAllEnvironment(params.env),
+    inputEnv,
     params.memoryLimit,
   );
   const steps = params.steps ?? resolveBuildAllSteps(profile, buildEnv);
   const deferIsolatedAssets = steps.some((step) => step.label === "external-plugins:local-dist");
   const cacheEnabled = params.cacheEnabled ?? buildEnv.OPENCLAW_BUILD_CACHE !== "0";
   const logger = params.logger ?? console;
-  // One owner for both `pnpm build` and run-node dirty-tree auto-build: both
-  // enter here before clean:dist can delete hashed modules a live Gateway still imports.
   const fence = await resolveLiveManagedGatewayDistFence(params.cwd ?? process.cwd(), {
     env: buildEnv,
     requireVerified: params.requireVerifiedGatewayFence,
@@ -562,7 +538,6 @@ export async function runBuildAllSteps(
       : null;
   let stampsInvalidated = false;
   const invalidateInputStamps = () => {
-    // Injected steps own their fixture writes; native writers share this lifecycle.
     if (
       stampsInvalidated ||
       params.runStep ||
@@ -648,7 +623,16 @@ export async function runBuildAllSteps(
       }
       logger.error(`[build-all] ${step.label}${reusedCache ? " (cache restored)" : ""}`);
       const invocation = resolveBuildAllStep(stepToRun, {
-        env: buildEnv,
+        // Preserve caller tuning and the assigned heap. The shared resolver
+        // checks current headroom before expanding the SDK Go budget.
+        env:
+          step.label === "write-plugin-sdk-entry-dts"
+            ? resolveTsdownEnv(
+                inputEnv,
+                { ...params.memoryLimit, env: buildEnv },
+                "sdk-declarations",
+              )
+            : buildEnv,
         deferIsolatedAssets,
         controlUiAssetsPrepared,
       });
@@ -673,8 +657,6 @@ export async function runBuildAllSteps(
           );
         }
       }
-      // Runtime-only tsdown cleans its output roots. Cache hits restore
-      // declarations again after that pass so the full build stays complete.
       if (!finalizeCache(step, cacheState, { env: buildEnv, reusedCache })) {
         throw new Error(`Build cache changed during ${step.label}; rerun the build`);
       }
@@ -698,8 +680,6 @@ export async function runBuildAllSteps(
   if (runtimeIndex > 0 && uiIndex > runtimeIndex) {
     exitCode = await runSteps(steps.slice(0, runtimeIndex));
     if (exitCode === 0) {
-      // Compilers and plugin bundles retain the serial memory budget. UI owns
-      // its staged subtree; join it with runtime checks before final metadata.
       const results = await Promise.allSettled([
         runSteps(steps.slice(runtimeIndex, uiIndex)),
         runSteps([steps[uiIndex]!]),

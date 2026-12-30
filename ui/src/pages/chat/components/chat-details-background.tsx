@@ -15,10 +15,12 @@ import {
   type ChatSubagentActivity as ChatSubagentActivityRow,
 } from "../chat-subagent-wait.ts";
 import type { ProcessesPanelData } from "../processes-panel-data.ts";
+import { ReportDesktopDetailsContent } from "./chat-details-content-presence.ts";
 import {
   ChatDetailsDesktopSection,
   createDetailsDesktopReveal,
 } from "./chat-details-desktop-section.tsx";
+import { ChatDetailsMore } from "./chat-details-more.tsx";
 import { ChatDetailsProcessRow } from "./chat-details-process-row.tsx";
 import { createDetailsProcessesPresentation } from "./chat-details-processes-presentation.ts";
 import { ChatDetailsSubagents, type ChatDetailsSubagentsProps } from "./chat-details-subagents.tsx";
@@ -32,9 +34,7 @@ registerEnglishCatalog(registerChatDetailsEnglish);
 type Props = {
   details: ChatDetailsProps;
   presented: boolean;
-  /** Desktop renders its own process list; other consumers retain the native summary. */
   showProcesses?: boolean;
-  /** Supplied only by the native desktop composition; mobile keeps its own body. */
   desktopSubagents?: {
     expanded: boolean;
     onExpandedChange: (expanded: boolean) => void;
@@ -44,42 +44,13 @@ type Props = {
 type State = "running" | "queued" | "failed" | "stopped" | "done";
 type Tally = Record<State, number>;
 
-// The bar fills settled work from the start; the text leads with what is still going.
 const SEGMENTS = ["done", "failed", "stopped", "running", "queued"] as const;
 const SUMMARY = ["running", "queued", "done", "failed", "stopped"] as const;
-// Rows list what still needs attention first: live work, then failures.
 const ORDER: Record<State, number> = { running: 0, queued: 1, failed: 2, stopped: 3, done: 4 };
 
 const subagentState = (row: ChatSubagentActivityRow): State =>
   row.status === "waiting" ? "running" : row.status;
 
-function BackgroundMore(props: {
-  hidden: number;
-  expanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <Show when={props.hidden > 0}>
-      <button
-        type="button"
-        class="chat-details__more"
-        disabled={props.disabled}
-        aria-expanded={props.expanded ? "true" : "false"}
-        onClick={() => props.onExpandedChange(!props.expanded)}
-      >
-        {props.expanded
-          ? t("chat.sessionDetails.showLess")
-          : t("chat.sessionDetails.showMore", { count: String(props.hidden) })}
-      </button>
-    </Show>
-  );
-}
-
-/**
- * One collapsible kind of background work. The heading keeps the observed counts
- * and their bar visible while collapsed; the body previews the first rows.
- */
 function BackgroundGroup(props: {
   kind: "subagents" | "processes";
   title: string;
@@ -123,7 +94,7 @@ function BackgroundGroup(props: {
   const content = () => (
     <>
       {props.children}
-      <BackgroundMore
+      <ChatDetailsMore
         hidden={props.total - PREVIEW_ROWS}
         expanded={props.expanded}
         onExpandedChange={props.onExpandedChange}
@@ -165,7 +136,6 @@ function BackgroundGroup(props: {
   );
 }
 
-/** Keep the native fallback's tally/actions while giving desktop the same reveal. */
 function DesktopBackgroundGroup(props: {
   kind: "subagents" | "processes";
   desktop: NonNullable<Props["desktopSubagents"]>;
@@ -187,6 +157,7 @@ function DesktopBackgroundGroup(props: {
           }
         }}
       >
+        <ReportDesktopDetailsContent />
         {props.heading}
       </summary>
       <div
@@ -201,7 +172,6 @@ function DesktopBackgroundGroup(props: {
   );
 }
 
-/** The subagents and background processes this session started, as two groups. */
 export function ChatDetailsBackground(
   props: Props,
   processes: () => ProcessesPanelData | undefined,
@@ -334,7 +304,6 @@ export function ChatDetailsBackground(
   );
 }
 
-/** Render the native host's shared process observation. */
 function DetailsProcesses(
   props: Pick<Props, "details" | "presented"> & {
     processes: () => ProcessesPanelData | undefined;

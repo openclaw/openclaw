@@ -1,15 +1,14 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type {
   AgentHarnessModelCatalogParams,
   AgentHarnessModelCatalogResult,
 } from "./harness/types.js";
+import { harnessRegistry, snapshot } from "./model-catalog-fixtures.test-support.js";
 import { scopePreparedModelRuntimeLease } from "./prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
@@ -23,7 +22,6 @@ const fixture = usePreparedModelRuntimeHarness({ label: "catalog-concurrency" })
 const { mocks } = fixture;
 const selection = { provider: "demo", modelId: "native-model", runtime: "native-test" };
 const providerRow = { provider: "custom", id: "api-model", name: "API model" };
-const providerCatalog = { entries: [providerRow], routeVariants: [providerRow] };
 
 async function setup() {
   const agentIds = ["alpha", "beta", "gamma"];
@@ -51,25 +49,15 @@ async function setup() {
     return [nativeRow(agentDir)];
   });
   mocks.resolveNativeModelPrimary.mockReturnValue("demo/native-model");
-  mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() => {
-    const registry = createEmptyPluginRegistry();
-    registry.agentHarnesses.push({
-      pluginId: selection.runtime,
-      source: "fixture",
-      harness: {
-        id: selection.runtime,
-        label: "Native test",
-        authBootstrap: "harness",
-        supports: () => ({ supported: true }),
-        runAttempt: vi.fn(),
-        loadModelCatalog: loadNative,
-        readModelCatalogReadiness: ({ agentDir }) =>
-          observed.has(agentDir) ? { accountType: "apiKey" } : undefined,
-      },
-    });
-    return registry;
-  });
-  mocks.runPreparedModelCatalogWorker.mockResolvedValue(providerCatalog);
+  mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() =>
+    harnessRegistry(selection.runtime, {
+      authBootstrap: "harness",
+      loadModelCatalog: loadNative,
+      readModelCatalogReadiness: ({ agentDir }) =>
+        observed.has(agentDir) ? { accountType: "apiKey" } : undefined,
+    }),
+  );
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([providerRow]));
   await refreshPreparedModelRuntimeSnapshots(config, {
     gatewayLifecycle: true,
     catalogMode: "static",
@@ -79,7 +67,23 @@ async function setup() {
   for (const owner of owners) {
     await owner.loadFullModelCatalog!({ changedOnly: true });
   }
-  return { inputs, owners, observed, loadNative, nativeRow };
+  function holdFirstDiscovery(failure?: Error) {
+    const started = createDeferred();
+    const release = createDeferred();
+    const native = loadNative.getMockImplementation()!;
+    loadNative.mockImplementation(async (params) => {
+      if (params.agentDir === inputs[0]!.agentDir) {
+        started.resolve();
+        await release.promise;
+        if (failure) {
+          throw failure;
+        }
+      }
+      return await native(params);
+    });
+    return { started, release };
+  }
+  return { inputs, owners, observed, loadNative, nativeRow, holdFirstDiscovery };
 }
 
 it.each(["selected", "full"] as const)(
@@ -159,7 +163,7 @@ it.each(["native", "provider"] as const)(
     mocks.runPreparedModelCatalogWorker.mockImplementation(async () => {
       await holdFirst("provider");
       const renewed = { ...providerRow, name: "Renewed API model" };
-      return { entries: [renewed], routeVariants: [renewed] };
+      return snapshot([renewed]);
     });
     const renewProvider = async () => {
       const owner = owners[1]!;
@@ -200,19 +204,9 @@ it.each(["native", "provider"] as const)(
 );
 
 it("skips an owner retired while queued and continues after another owner's discovery fails", async () => {
-  const { inputs, owners, loadNative } = await setup();
-  const native = loadNative.getMockImplementation()!;
-  const started = createDeferred();
-  const release = createDeferred();
+  const { inputs, owners, loadNative, holdFirstDiscovery } = await setup();
   const failure = new Error("Native discovery failed");
-  loadNative.mockImplementation(async (params) => {
-    if (params.agentDir === inputs[0]!.agentDir) {
-      started.resolve();
-      await release.promise;
-      throw failure;
-    }
-    return await native(params);
-  });
+  const { started, release } = holdFirstDiscovery(failure);
   const first = owners[0]!.loadNativeModelCatalog!(selection);
   const reads = [first];
   try {
@@ -243,20 +237,11 @@ it("skips an owner retired while queued and continues after another owner's disc
 });
 
 it.each([false, true])("rechecks queued borrow authority (closed=%s)", async (closed) => {
-  const { inputs, owners, loadNative, nativeRow } = await setup();
+  const { inputs, owners, loadNative, nativeRow, holdFirstDiscovery } = await setup();
   const lease = scopePreparedModelRuntimeLease(
     await acquirePreparedModelRuntimeSnapshot(inputs[1]!),
   );
-  const native = loadNative.getMockImplementation()!;
-  const started = createDeferred();
-  const release = createDeferred();
-  loadNative.mockImplementation(async (params) => {
-    if (params.agentDir === inputs[0]!.agentDir) {
-      started.resolve();
-      await release.promise;
-    }
-    return await native(params);
-  });
+  const { started, release } = holdFirstDiscovery();
   const reads = [owners[0]!.loadNativeModelCatalog!(selection)];
   let disposal: Promise<void> | undefined;
   try {
@@ -295,17 +280,8 @@ it.each([false, true])("rechecks queued borrow authority (closed=%s)", async (cl
 });
 
 it("retains the native slot after a foreground catalog wait expires", async () => {
-  const { inputs, owners, loadNative } = await setup();
-  const native = loadNative.getMockImplementation()!;
-  const started = createDeferred();
-  const release = createDeferred();
-  loadNative.mockImplementation(async (params) => {
-    if (params.agentDir === inputs[0]!.agentDir) {
-      started.resolve();
-      await release.promise;
-    }
-    return await native(params);
-  });
+  const { owners, loadNative, holdFirstDiscovery } = await setup();
+  const { started, release } = holdFirstDiscovery();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const foreground = owners[0]!.loadNativeModelCatalog!();
   const reads = [foreground];

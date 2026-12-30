@@ -14,17 +14,16 @@ import {
 import type { OperatorApprovalKind } from "./operator-approval-store.js";
 import type { ExecApprovalPreparedConsumption } from "./operator-approval-store.types.js";
 
-/** Prepare consumption using the manager's exact live binding and grace lifecycle. */
 export function prepareExecApprovalConsumption<TPayload>(params: {
   id: string;
   record: ExecApprovalRecord<TPayload>;
   consumerId: string;
   kind: OperatorApprovalKind;
   persistence: ExecApprovalManagerOptions<TPayload>["persistence"];
-  isCurrent: () => boolean;
+  isBindingCurrent: () => boolean;
   resolvedGraceAnchorMs: (nowMs: number) => number | null;
 }): ExecApprovalPreparedConsumption | null {
-  if (!params.isCurrent() || params.record.consumedDecision !== undefined) {
+  if (!params.isBindingCurrent() || params.record.consumedDecision !== undefined) {
     return null;
   }
   const nowMs = Date.now();
@@ -57,12 +56,14 @@ export function prepareExecApprovalConsumption<TPayload>(params: {
       const currentNowMs = Date.now();
       const currentGraceAnchorMs = params.resolvedGraceAnchorMs(currentNowMs);
       if (
-        !params.isCurrent() ||
+        !params.isBindingCurrent() ||
         params.record.consumedDecision !== undefined ||
         currentGraceAnchorMs === null ||
         currentNowMs - currentGraceAnchorMs >= EXEC_APPROVAL_RESOLVED_ENTRY_GRACE_MS
       ) {
-        throw new ApprovalMutationRefusedError("approval authority is no longer active");
+        throw new ApprovalMutationRefusedError(
+          "This approval is no longer available. Start a new turn to request approval again.",
+        );
       }
     },
     markCommitted: (record) => {
@@ -77,7 +78,6 @@ export function prepareExecApprovalConsumption<TPayload>(params: {
       ) {
         throw new Error("Committed approval consumption differs from its live owner");
       }
-      // Commit is authoritative even if cancellation arrives before its publication.
       params.record.consumedDecision = "allow-once";
       params.record.consumedAtMs = record.consumedAtMs;
       params.record.consumedBy = record.consumedBy;

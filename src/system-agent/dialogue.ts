@@ -4,6 +4,10 @@ import type { SystemAgentTurnDirective } from "./agent-turn.js";
 import type { SystemAgentAssistantPlan } from "./assistant.js";
 import type { SystemAgentChatReply } from "./chat-wizard-host.js";
 import {
+  describeSystemAgentConfigApproval,
+  formatSystemAgentConfigApprovalRefusal,
+} from "./config-redaction.js";
+import {
   SystemAgentInferenceUnavailableError,
   isSystemAgentInferenceUnavailableError,
 } from "./inference-error.js";
@@ -26,8 +30,28 @@ type SystemAgentDialogueOptions = {
   readonly verifiedInference: SystemAgentVerifiedInferenceBinding;
 };
 
-export function approvalQuestion(operation: SystemAgentOperation): string {
-  return `Apply this operation: ${describeSystemAgentPersistentOperation(operation)}?`;
+export function createSystemAgentApprovalReply(
+  operation: SystemAgentOperation,
+  notice?: string,
+  description?: string,
+): SystemAgentChatReply {
+  const question = `Apply this operation: ${
+    description || describeSystemAgentPersistentOperation(operation)
+  }?`;
+  return {
+    text: [notice ?? "", question].filter(Boolean).join("\n\n"),
+    action: "none",
+    question: {
+      id: "operation-approval",
+      header: "Apply change",
+      question,
+      options: [
+        { label: "Yes", reply: "yes" },
+        { label: "No", reply: "no" },
+      ],
+      isOther: true,
+    },
+  };
 }
 
 export async function resolveSystemAgentOperation(
@@ -40,7 +64,6 @@ export async function resolveSystemAgentOperation(
   }
   const operation = parseSystemAgentOperation(input);
   const trimmed = input.trim().toLowerCase();
-  // Direct commands and invalid config writes must never enter the assistant planner.
   if (
     operation.kind !== "none" ||
     isInvalidConfigSetOperation(operation) ||
@@ -80,15 +103,21 @@ export async function resolveSystemAgentOperation(
   }
   const planned = parseSystemAgentOperation(plan.command);
   if (planned.kind === "none") {
+    if (isInvalidConfigSetOperation(planned)) {
+      return planned;
+    }
     throw new SystemAgentInferenceUnavailableError("planner");
   }
-  // Assistant plans are echoed before execution so the user can see the interpreted command.
+  const review = describeSystemAgentConfigApproval(planned);
+  if (review && "unavailable" in review) {
+    return { kind: "none", message: formatSystemAgentConfigApprovalRefusal(planned, review.retry) };
+  }
   const modelLabel = plan.modelLabel ?? overview.defaultModel ?? "configured model";
   runtime.log(`[openclaw] planner: ${modelLabel}`);
-  if (plan.reply) {
+  if (plan.reply && !review) {
     runtime.log(plan.reply);
   }
-  runtime.log(`[openclaw] interpreted: ${plan.command}`);
+  runtime.log(`[openclaw] interpreted: ${review?.description ?? plan.command}`);
   return planned;
 }
 
@@ -125,38 +154,41 @@ export function formatSystemAgentTurnInput(
   }`;
 }
 
-/** Translate host directives into replies; Template review failures never stage a write. */
 export async function applyTurnDirective(params: {
-  loopReply: { text: string; directive?: SystemAgentTurnDirective };
+  loopReply: {
+    text: string;
+    directive?: SystemAgentTurnDirective;
+  };
   runOperation: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
   applyApproved: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
 }): Promise<SystemAgentChatReply> {
   const { loopReply, runOperation, applyApproved } = params;
   const directive = loopReply.directive;
   if (!directive) {
-    return { text: loopReply.text, action: "none" };
+    return {
+      text: loopReply.text,
+      action: "none",
+    };
   }
-  let reply: SystemAgentChatReply;
+  if (directive.kind === "approved-operation") {
+    return await applyApproved(directive.operation);
+  }
   if (directive.kind === "template-operation") {
     try {
-      reply = await runOperation(directive.operation);
+      return await runOperation(directive.operation);
     } catch (error) {
       if (isSystemAgentInferenceUnavailableError(error)) {
         throw error;
       }
-      reply = {
+      return {
         text:
           "That did not go through: " + (error instanceof Error ? error.message : String(error)),
         action: "none",
         applied: false,
       };
     }
-  } else {
-    reply =
-      directive.kind === "approved-operation"
-        ? await applyApproved(directive.operation)
-        : await runOperation(directive);
   }
+  const reply = await runOperation(directive);
   return {
     ...reply,
     text:
@@ -166,7 +198,6 @@ export async function applyTurnDirective(params: {
   };
 }
 
-/** Config verification is local; only conversational proposals request a model repair. */
 export async function verifySystemAgentConfigAfterWrite(
   repair: (issuesText: string, applied: boolean) => Promise<string>,
   exactConfig = false,
@@ -198,7 +229,6 @@ export async function verifySystemAgentConfigAfterWrite(
     : await repair(issuesText, true);
 }
 
-/** Keep inference failure distinct from a config write's already-recorded outcome. */
 export async function resolveSystemAgentConfigWriteRepair(
   issuesText: string,
   applied: boolean,
@@ -223,7 +253,6 @@ export async function resolveSystemAgentConfigWriteRepair(
     : `${notice}\nUse \`config schema <path>\` here to check the expected shape. Or, with OpenClaw stopped, run \`openclaw doctor --fix\` on the machine running it.`;
 }
 
-/** Present the executor's outcome without inventing a second application path. */
 export async function finishSystemAgentPersistentOperation(params: {
   operation: SystemAgentOperation;
   result: SystemAgentOperationResult | undefined;
@@ -296,7 +325,6 @@ export function createCaptureRuntime(): CaptureRuntime {
   };
 }
 
-/** Only the terminal chat uses /openclaw for navigation; web chat stays in place. */
 export function agentHandoffReturnHint(surface?: "cli" | "gateway"): string {
   return surface === "gateway"
     ? "You can return through Settings → Ask OpenClaw."

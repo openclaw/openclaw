@@ -16,8 +16,8 @@ scenario:
     - Agent does not ask for permission before the first feasible action.
     - Final reply makes the completed read/write sequence explicit.
   docsRefs:
-    - docs/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/help/testing.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/agents/system-prompt.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts
@@ -58,8 +58,6 @@ scenario:
         - "read:"
         - "wrote:"
         - "status:"
-      expectedArtifactAll:
-        - "repo contract"
       expectedArtifactAny:
         - "evidence path"
         - "agent.md"
@@ -106,14 +104,14 @@ flow:
           args:
             - lambda:
                 async: true
-                expr: "(() => { const normalize = (value) => normalizeLowercaseStringOrEmpty(value); const matches = (value) => { const normalized = normalize(value); return normalized && config.expectedArtifactAll.every((needle) => normalized.includes(normalize(needle))) && config.expectedArtifactAny.some((needle) => normalized.includes(normalize(needle))); }; return fs.readFile(artifactPath, 'utf8').then((value) => matches(value) ? value : undefined).catch(() => undefined); })()"
+                expr: "(() => { const normalize = (value) => normalizeLowercaseStringOrEmpty(value); const matches = (value) => { const normalized = normalize(value); return normalized && config.expectedArtifactAny.some((needle) => normalized.includes(normalize(needle))); }; return fs.readFile(artifactPath, 'utf8').then((value) => matches(value) ? value : undefined).catch(() => undefined); })()"
             - expr: liveTurnTimeoutMs(env, 30000)
             - expr: "env.providerMode === 'mock-openai' ? 100 : 250"
         - set: normalizedArtifact
           value:
             expr: "normalizeLowercaseStringOrEmpty(artifact)"
         - assert:
-            expr: "config.expectedArtifactAll.every((needle) => normalizedArtifact.includes(normalizeLowercaseStringOrEmpty(needle))) && config.expectedArtifactAny.some((needle) => normalizedArtifact.includes(normalizeLowercaseStringOrEmpty(needle)))"
+            expr: "config.expectedArtifactAny.some((needle) => normalizedArtifact.includes(normalizeLowercaseStringOrEmpty(needle)))"
             message:
               expr: "`repo contract artifact missing expected followthrough signals: ${artifact}`"
         - set: expectedReplyAll

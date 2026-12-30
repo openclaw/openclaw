@@ -87,6 +87,11 @@ it("reads catalog titles and cursor pages in workers and observes later transcri
       expect(latest.items.map((item) => item.text)).toEqual(["The worker now owns the read"]);
       expect(historyReads).toHaveBeenCalledTimes(1);
       expect(reads).toEqual([]);
+
+      expect(catalog.readLegacySessionTranscriptCatalogTitle({ ...target, entry })).toBe(
+        "Plan the migration",
+      );
+      expect(reads.some((sql) => sql.includes('as "header_type"'))).toBe(false);
     } finally {
       historyReads.mockRestore();
       observers.forEach((observer) => observer.mockRestore());

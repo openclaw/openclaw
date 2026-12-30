@@ -38,6 +38,47 @@ function successfulMessage(contextUsage?: ContextUsage): AssistantMessage {
 
 describe("provider overflow messages", () => {
   it.each([
+    [
+      "invalid_request_error",
+      "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
+    ],
+    [
+      "server_error",
+      "Upstream request failed: [400003] Input tokens exceed the model context limit.",
+    ],
+  ])("recognizes a compatible provider's %s overflow", (type, message) => {
+    const text = JSON.stringify({ error: { type, param: null, code: null, message } });
+    expect(isContextOverflow(errorMessage(text))).toBe(true);
+    expect(matchesContextOverflowMessage(text, "failover-explicit")).toBe(true);
+  });
+  it.each([
+    ["1048576 bytes", false],
+    ["1,048,576 bytes", false],
+    ["8192 tokens", true],
+    ["8192", true],
+  ] as const)("distinguishes a request limit of %s from a byte cap", (limit, overflow) => {
+    expect(isContextOverflow(errorMessage(`Request exceeds the limit of ${limit}`))).toBe(overflow);
+  });
+
+  it.each(
+    [400, 413].flatMap((status) =>
+      ["", "status code"].flatMap((label) =>
+        [" ", "  ", "\t"].flatMap((separator) =>
+          [false, true].map((uppercase) => {
+            const text = [status, label, "(no body)"].filter(Boolean).join(separator);
+            return { text: uppercase ? text.toUpperCase() : text, overflow: status === 413 };
+          }),
+        ),
+      ),
+    ),
+  )(
+    "classifies bodyless HTTP status without inventing context evidence: $text",
+    ({ text, overflow }) => {
+      expect(isContextOverflow(errorMessage(text), 262_144)).toBe(overflow);
+    },
+  );
+
+  it.each([
     { type: "provider_refusal", overflow: false },
     { type: "provider_fallback", overflow: true },
   ])("preserves $type when the error text mentions overflow", ({ type, overflow }) => {
@@ -80,7 +121,6 @@ describe("provider overflow messages", () => {
   it.each<[ContextUsage, number, boolean]>([
     [{ state: "available", promptTokens: 148_874, totalTokens: 163_978 }, 1_000_000, false],
     [{ state: "unavailable" }, 1_000_000, false],
-    // input + cacheRead is below this window; cacheWrite must also count.
     [undefined, 1_150_000, true],
   ])("uses context %j before billing usage", (context, window, overflow) => {
     expect(isContextOverflow(successfulMessage(context), window)).toBe(overflow);

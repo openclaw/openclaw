@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
+import { defaultRuntime } from "../../runtime.js";
+import { ReplyRunLifecycleAdmissionBlockedError } from "../../sessions/session-controller.contracts.js";
 import {
   abortSessionControllerInput,
   captureSessionControllerSourceSettlement,
@@ -10,7 +13,11 @@ import {
   getFollowupQueueDepth,
   scheduleFollowupDrain,
 } from "./queue.js";
-import { createQueueTestRun as createRun, createQueueSettings } from "./queue.test-helpers.js";
+import {
+  createQueueTestRun as createRun,
+  createQueueSettings,
+  rejectQueuePreparation,
+} from "./queue.test-helpers.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
 import type { FollowupRun, QueueDropPolicy, QueueSettings } from "./queue/types.js";
 
@@ -19,7 +26,7 @@ let key: string;
 beforeEach(() => {
   key = `test-in-flight-${++sequence}`;
 });
-afterEach(() => clearFollowupQueue(key));
+afterEach(() => clearFollowupQueue(key, "reset"));
 
 function expectPending(prompts: string[], depth: number) {
   expect(getExistingFollowupQueue(key)?.items.map((item) => item.prompt)).toEqual(prompts);
@@ -71,6 +78,77 @@ describe("followup queue in-flight ownership", () => {
   const createSettings = (dropPolicy: QueueDropPolicy) =>
     createQueueSettings({ mode: "followup", cap: 1, dropPolicy });
 
+  it.each(["deferred", "adopting", "retiring", "terminal", "canceled", "unrelated"] as const)(
+    "classifies %s mailbox admission after releasing the input",
+    async (outcome) => {
+      const reportError = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      const warn = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+      const source = createRun({ prompt: "queued input" });
+      const error =
+        outcome === "unrelated"
+          ? new Error("preparation failed")
+          : new ReplyRunLifecycleAdmissionBlockedError(key);
+      const adoption =
+        outcome === "adopting" || outcome === "retiring" ? createDeferred() : undefined;
+      const retried = outcome === "deferred" || outcome === "adopting";
+      let attempts = 0;
+      try {
+        expect(
+          enqueueFollowupRun(key, source, createSettings("old"), "none", undefined, false),
+        ).toBe(true);
+        scheduleFollowupDrain(key, async (run) => {
+          attempts++;
+          if (attempts > 1) {
+            return;
+          }
+          if (outcome === "terminal") {
+            throw error;
+          }
+          if (outcome === "canceled") {
+            abortSessionControllerInput(source.controllerInput!, new Error("canceled"));
+          }
+          if (adoption) {
+            source.controllerInput!.custody.adopting = adoption.promise;
+          }
+          rejectQueuePreparation(run, error);
+        });
+        if (adoption) {
+          const input = source.controllerInput!;
+          try {
+            await vi.waitFor(() => expect(input.claim?.releaseRequested).toBe(true));
+            expect(input.phase).toBe("claimed");
+            expect(reportError).not.toHaveBeenCalled();
+            expect(warn).not.toHaveBeenCalled();
+            if (outcome === "retiring") {
+              abortSessionControllerInput(input, new Error("canceled during adoption"));
+            }
+          } finally {
+            input.custody.adopting = undefined;
+            adoption.resolve();
+          }
+        }
+        await settleSources(source);
+        expect(attempts).toBe(retried || outcome === "unrelated" ? 2 : 1);
+        expect(getFollowupQueueDepth(key)).toBe(0);
+        if (retried) {
+          expect(reportError).not.toHaveBeenCalled();
+          expect(warn).toHaveBeenCalledExactlyOnceWith(
+            "mailbox turn admission deferred after a session change",
+            { queuedInputs: 1 },
+          );
+        } else {
+          expect(reportError).toHaveBeenCalledExactlyOnceWith(
+            "mailbox execution failed for " + key + ": " + String(error),
+          );
+          expect(warn).not.toHaveBeenCalled();
+        }
+      } finally {
+        reportError.mockRestore();
+        warn.mockRestore();
+      }
+    },
+  );
+
   it.each(["old", "summarize", "new"] as const)(
     "excludes active delivery from %s overflow capacity and victims",
     async (dropPolicy) => {
@@ -100,7 +178,7 @@ describe("followup queue in-flight ownership", () => {
           await settleSources(pending);
         }
         expect(pendingComplete).toHaveBeenCalledTimes(dropPolicy === "old" ? 1 : 0);
-        expect(queue?.summaryEntries.map(({ source }) => source.prompt)).toEqual(
+        expect(queue?.summarySources.map((source) => source.prompt)).toEqual(
           dropPolicy === "summarize" ? ["pending"] : [],
         );
         if (rejectNew) {
@@ -225,7 +303,7 @@ describe("followup queue in-flight ownership", () => {
       expect(calls).toHaveLength(3);
     } finally {
       releaseActive.resolve();
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
       await settleSources(active, pending, tail);
     }
   });

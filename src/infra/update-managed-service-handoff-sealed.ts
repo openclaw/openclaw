@@ -30,6 +30,7 @@ routeLogsToStderr();
 registerSealedRuntimeProcessEntrypoints("managedHandoff", import.meta.url);
 
 export { parseLaunchctlJob } from "../daemon/launchctl-job.js";
+export { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 export { classifyUpdateOutcome } from "../shared/update-outcome-classification.js";
 
 export { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
@@ -43,7 +44,6 @@ export {
   readManagedHandoffGatewayStop,
 } from "./update-managed-service-handoff-interrupted.js";
 export { findUpdateGatewayStop } from "./update-run-gateway-stop.js";
-/** The detached one-shot resolves its own canonical store before adopting the run. */
 export async function prepareManagedHandoffLedger(isCurrent: () => boolean) {
   const assertCurrent = () => {
     if (!isCurrent()) {
@@ -51,8 +51,6 @@ export async function prepareManagedHandoffLedger(isCurrent: () => boolean) {
     }
   };
   assertCurrent();
-  // As with authored store discovery, reuse config resolution without pulling
-  // plugin validation, migrations or writers into this installation-independent runtime.
   const env = cloneEnvWithPlatformSemantics(process.env);
   const deps = normalizeConfigIoDeps({ env, observe: false });
   const configPath = resolveConfigPathForDeps(deps);
@@ -97,6 +95,7 @@ export {
   recordManagedHandoffSentinelOutcomeRowSync,
 } from "./restart-sentinel-store.js";
 export { extractSqliteTableSchema } from "./sqlite-schema-sql.js";
+export { readStagedWindowsProcessBirth } from "./update-managed-service-handoff-native-loader.js";
 export {
   createManagedHandoffLeaseStore,
   prepareManagedHandoffLeaseStore,

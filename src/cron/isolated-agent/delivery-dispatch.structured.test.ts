@@ -49,7 +49,6 @@ function notificationParams(deps: Parameters<typeof dispatchCronDelivery>[0]["de
     payload: { kind: "agentTurn", message: "Report progress", includeReasoning: true },
     delivery: { mode: "announce", channel: "matrix", to: "!room:example" },
   };
-  // This synthetic transport has no conversation route; notification custody is still real.
   params.resolvedDelivery = { ok: true, mode: "explicit", channel: "matrix", to: "!room:example" };
   params.synthesizedText = undefined;
   params.summary = params.outputText = "Prepared final";
@@ -70,6 +69,18 @@ it("keeps admitted isolated reasoning in the physical notification", async () =>
       "Admitted reasoning",
       "Prepared final",
     ]);
+  });
+});
+
+it("does not deliver or count a directive-only report", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { common, send } = fixture();
+    const params = notificationParams(common.deps);
+    params.deliveryPayloads = [{ text: "[[reply_to:42]]" }];
+    params.summary = params.outputText = "[[reply_to:42]]";
+    const result = await dispatchCronDelivery(params);
+    expect(result.delivered).toBe(false);
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

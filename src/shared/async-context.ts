@@ -3,13 +3,11 @@ import { resolveGlobalSingleton } from "./global-singleton.js";
 
 type Context = Readonly<Record<symbol, unknown>>;
 
-// Runtime chunks share the private carrier; fresh frames are never mutated or exposed.
 const context = resolveGlobalSingleton(
   Symbol.for("openclaw.asyncContext"),
   () => new AsyncLocalStorage<Context | undefined>(),
 );
 
-/** A field in the immutable async frame, retaining its owner's value by reference. */
 export class AsyncContext<T> {
   constructor(private readonly key: symbol) {}
 
@@ -30,7 +28,6 @@ export class AsyncContext<T> {
       return run();
     } finally {
       const current = context.getStore();
-      // Native run restores its own value without undoing a sibling's enterWith.
       context.enterWith(current === entered ? prior : { ...current, [this.key]: priorValue });
     }
   }
@@ -39,7 +36,6 @@ export class AsyncContext<T> {
     return this.run(undefined, run);
   }
 
-  /** Used by the single-copy runner, which owns restoration of the entire frame. */
   enterWith(value: T | undefined): void {
     context.enterWith({ ...context.getStore(), [this.key]: value });
   }

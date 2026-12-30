@@ -22,7 +22,6 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** Every file under a directory with its bytes, to prove a release was not written. */
 function snapshotTree(root: string): Record<string, string> {
   const files: Record<string, string> = {};
   const visit = (directory: string) => {
@@ -64,14 +63,12 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
         order.push("record");
         records.push({ record, selectedAtRecord: selected(fixture.slot) });
       },
-      // Database rollback compares against the transaction's capture; the record precedes it.
       onTransaction: () => {
         order.push("capture");
       },
     });
 
     expect(result.status).toBe("committed");
-    // The updater's result root is the stable package path, not a release path.
     expect(result.activePackageRoot).toBe(fixture.slot);
     expect(selected(fixture.slot)).toBe(params.stage.packageRoot);
     expect(stoppedWhileOld).toBe(true);
@@ -110,7 +107,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
     expect(rollback.activePackageRoot).toBe(fixture.slot);
     expect(selected(fixture.slot)).toBe(previous);
     expect(await transaction!.complete({ activationVerified: false }, current)).toBeUndefined();
-    // The rejected candidate stays for collection; nothing deleted it in the window.
     expect(fs.existsSync(params.stage.packageRoot)).toBe(true);
   });
 
@@ -121,7 +117,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
     const params = await stagePackageRelease(fixture, "2026.12.1");
     const sync = durability.syncDirectoryIfSupported;
     let calls = 0;
-    // The temporary link is synced, then the directory after the rename; fail the second.
     vi.spyOn(durability, "syncDirectoryIfSupported").mockImplementation(async (directory) => {
       calls += 1;
       if (calls === 2) {
@@ -138,7 +133,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
       },
     });
     expect(result.status).toBe("failed");
-    // The rename happened, so the link names the candidate despite the failure.
     expect(selected(fixture.slot)).toBe(params.stage.packageRoot);
     vi.restoreAllMocks();
 
@@ -159,7 +153,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
         transaction = retained;
       },
     });
-    // A published updater swapped another build into the directory behind the old link.
     fs.writeFileSync(
       path.join(previous, "dist", "build-info.json"),
       JSON.stringify({ buildId: "x" }),
@@ -197,7 +190,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
     expect([adopted.dev, adopted.ino]).toEqual([oldIdentity.dev, oldIdentity.ino]);
 
     expect((await transaction!.rollback(current)).exitCode).toBe(0);
-    // Rollback keeps the adopted layout: the link names the old tree in its release.
     expect(selected(fixture.slot)).toBe(record!.from.path);
     expect(
       JSON.parse(fs.readFileSync(path.join(fixture.slot, "package.json"), "utf8")),
@@ -218,7 +210,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
           throw new Error("lease lost");
         }
       },
-      // Ownership is lost while the Gateway stops, before adoption moves anything.
       beforeActivate: async () => {
         owned = false;
       },
@@ -233,7 +224,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
     const rollback = await transaction!.rollback(current);
     expect(rollback.exitCode).toBe(0);
     expect(fs.lstatSync(fixture.slot).isDirectory()).toBe(true);
-    // The prefix allocated for adoption held nothing and is gone.
     expect(fs.readdirSync(path.join(fixture.prefix, "releases"))).toEqual([
       path.basename(params.stage.prefix),
     ]);
@@ -271,7 +261,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
     expect(result.step.advisory?.message).toMatch(/release layout.*launcher openclaw/su);
     expect(stops).toBe(1);
     expect(recorded).toBe(false);
-    // The swap replaced the link with the candidate and its launcher; r1 is untouched.
     expect(fs.lstatSync(fixture.slot).isDirectory()).toBe(true);
     expect(
       JSON.parse(fs.readFileSync(path.join(fixture.slot, "package.json"), "utf8")),
@@ -298,7 +287,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
     fixture.addRelease("r1", "2026.11.3");
     fixture.linkTo("r1");
     const params = await stagePackageRelease(fixture, "2026.12.1");
-    // Neither the switch nor the swap publishes this launcher, so it rules out nothing.
     fs.symlinkSync(
       "../lib/node_modules/openclaw/openclaw.mjs",
       path.join(params.stage.layout.binDir, "openclaw-extra"),
@@ -316,8 +304,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
     fixture.writePlainPackage("2026.11.3", "build-old");
     const params = await stagePackageRelease(fixture, "2026.12.1");
     const mkdir = fsp.mkdir.bind(fsp);
-    // The adoption prefix (labelled with the installed version) is allocated, then its
-    // package directory cannot be created.
     vi.spyOn(fsp, "mkdir").mockImplementation(async (target, options) => {
       const name = path.relative(path.join(fixture.prefix, "releases"), String(target));
       if (name.startsWith("2026.11.3-") && name.endsWith(path.join("lib", "node_modules"))) {
@@ -337,7 +323,6 @@ describe.skipIf(process.platform === "win32")("package release switch", () => {
     expect(result.status).toBe("committed");
     expect(result.step.advisory?.message).toMatch(/release layout.*EACCES/su);
     expect(recorded).toBe(false);
-    // The allocated adoption prefix is gone; only the candidate's stage remains for cleanup.
     expect(fs.readdirSync(path.join(fixture.prefix, "releases"))).toEqual([
       path.basename(params.stage.prefix),
     ]);
@@ -379,7 +364,6 @@ describe.skipIf(process.platform === "win32")("package release stage", () => {
     label: "2026.12.1",
   });
 
-  /** Install a candidate into the prepared stage, as npm leaves it. */
   function installInto(stage: NonNullable<Awaited<ReturnType<typeof prepare>>["stagedInstall"]>) {
     fs.mkdirSync(path.join(stage.packageRoot, "dist"), { recursive: true });
     fs.writeFileSync(
@@ -405,7 +389,6 @@ describe.skipIf(process.platform === "win32")("package release stage", () => {
   it("stages beside the package path when releases/ cannot be created, then swaps", async () => {
     const fixture = createPackageReleasePrefixFixture(dir);
     fixture.writePlainPackage("2026.11.3");
-    // Something that is not a directory occupies the releases path.
     fs.writeFileSync(path.join(fixture.prefix, "releases"), "");
 
     const prepared = await prepare(fixture);
@@ -431,7 +414,6 @@ describe.skipIf(process.platform === "win32")("package release stage", () => {
     const fixture = createPackageReleasePrefixFixture(dir);
     const releaseRoot = fixture.addRelease("r1", "2026.11.3");
     fixture.linkTo("r1");
-    // A service bound to the release path that this run cannot rebind selects the release itself.
     const target = {
       ...createNpmTarget(fixture.globalRoot),
       globalRoot: path.dirname(releaseRoot),
@@ -466,7 +448,6 @@ describe.skipIf(process.platform === "win32")("package release stage", () => {
     const fixture = createPackageReleasePrefixFixture(dir);
     fixture.writePlainPackage("2026.11.3");
     const stat = fsp.stat.bind(fsp);
-    // The release directory reports another device than the package path's parent.
     vi.spyOn(fsp, "stat").mockImplementation(async (target, options) => {
       const value = await stat(target, options as never);
       return String(target).includes(`${path.sep}releases${path.sep}`)
@@ -480,7 +461,6 @@ describe.skipIf(process.platform === "win32")("package release stage", () => {
     expect(stage.release).toBeUndefined();
     expect(stage.releaseUnavailable).toMatch(/another filesystem/u);
     expect(path.dirname(stage.prefix)).toBe(fixture.globalRoot);
-    // The allocated release directory held nothing and is gone.
     expect(fs.readdirSync(path.join(fixture.prefix, "releases"))).toEqual([]);
   });
 });

@@ -5,8 +5,13 @@ import "../../components/tooltip.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { parseSessionLog, prepareUsageDateRange } from "./helpers.ts";
-import { charsToTokens, formatUsageCost, formatUsageTokens } from "./metrics.ts";
+import {
+  parseSessionLog,
+  prepareUsageDateRange,
+  usageSessionKeyLabel,
+  usageSessionName,
+} from "./helpers.ts";
+import { charsToTokens, formatPartialCost, formatUsageTokens } from "./metrics.ts";
 import { renderUsageRefreshStatus } from "./page-shell.tsx";
 import { createUsageRead, UsagePending, UsageReadStatus } from "./read-status.tsx";
 import type { UsageContextDetail, UsageProps, UsageSessionEntry } from "./types.ts";
@@ -78,11 +83,9 @@ export function SessionDetailPanel(props: {
     const high = Math.max(start, end);
     const matches = range().matches;
     return entries().filter(({ log }) => {
-      // Keep undated entries visible; interval totals count dated entries separately.
       if (!(log.timestamp > 0)) {
         return true;
       }
-      // Log timestamps can be seconds or milliseconds.
       const timestamp = log.timestamp < 1e12 ? log.timestamp * 1000 : log.timestamp;
       return timestamp >= low && timestamp <= high && (!matches || matches(timestamp));
     });
@@ -90,16 +93,16 @@ export function SessionDetailPanel(props: {
   const state = createMemo(() => {
     const session = props.session;
     const detail = props.detail;
-    const label = session.label || session.key;
+    const name = usageSessionName(session);
+    const label = name ?? usageSessionKeyLabel(session.key);
     const displayLabel = label.length > 50 ? truncateUtf16Safe(label, 50) + "…" : label;
     const usage = session.usage;
     const { timeSeriesCursorStart, timeSeriesCursorEnd } = detail;
 
     const hasRange = timeSeriesCursorStart !== null && timeSeriesCursorEnd !== null;
     const filteredUsage = series().filteredUsage;
-    const headerStats = filteredUsage
-      ? { totalTokens: filteredUsage.totalTokens, totalCost: filteredUsage.totalCost }
-      : { totalTokens: usage?.totalTokens ?? 0, totalCost: usage?.totalCost ?? 0 };
+    const headerStats = filteredUsage ?? usage;
+    const costPartial = filteredUsage?.costPartial ?? (usage?.missingCostEntries ?? 0) > 0;
     const cursorIndicator = filteredUsage ? t("usage.details.filtered") : "";
 
     const filteredLogs = hasRange
@@ -113,8 +116,10 @@ export function SessionDetailPanel(props: {
       includedSessionCount,
       filteredLogs,
       displayLabel,
+      fullName: displayLabel === label ? undefined : name,
       cursorIndicator,
-      headerStats,
+      totalTokens: headerStats?.totalTokens ?? 0,
+      costLabel: formatPartialCost(headerStats?.totalCost ?? 0, costPartial),
       filteredUsage,
     };
   });
@@ -123,7 +128,7 @@ export function SessionDetailPanel(props: {
       <div class="session-detail-header">
         <div class="session-detail-header-left">
           <div class="session-detail-title">
-            {state().displayLabel}
+            <span title={state().fullName}>{state().displayLabel}</span>
             {state().cursorIndicator ? (
               <>
                 {" "}
@@ -136,12 +141,12 @@ export function SessionDetailPanel(props: {
           {props.session.usage ? (
             <>
               <span>
-                <strong>{formatUsageTokens(state().headerStats.totalTokens)}</strong>{" "}
+                <strong>{formatUsageTokens(state().totalTokens)}</strong>{" "}
                 {normalizeLowercaseStringOrEmpty(t("usage.metrics.tokens"))}
                 {state().cursorIndicator}
               </span>
               <span>
-                <strong>{formatUsageCost(state().headerStats.totalCost)}</strong>
+                <strong>{state().costLabel}</strong>
                 {state().cursorIndicator}
               </span>
             </>

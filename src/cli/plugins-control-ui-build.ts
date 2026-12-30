@@ -25,8 +25,6 @@ export async function writePluginBuildManifest(
   manifest: Record<string, unknown>,
 ): Promise<void> {
   const realRootDir = await fs.realpath(rootDir);
-  // Keep package directory permissions intact and retain ordinary umask-based
-  // creation for new manifests while preserving existing manifest permissions.
   await replaceFileAtomic({
     filePath: path.join(realRootDir, PLUGIN_MANIFEST_FILENAME),
     content: `${JSON.stringify(manifest, null, 2)}\n`,
@@ -58,6 +56,7 @@ export async function buildPluginControlUi(params: {
   const presentation = normalizeManifestControlUi(
     isRecord(authored) ? authored.controlUi : undefined,
     isRecord(authored) ? authored.channels : undefined,
+    isRecord(authored) ? authored.id : undefined,
   );
   if (!presentation.ok) {
     throw new Error(presentation.error);
@@ -82,20 +81,12 @@ export async function buildPluginControlUi(params: {
     tsconfigRaw: {
       compilerOptions: { experimentalDecorators: true, useDefineForClassFields: false },
     },
-    // Browser bundles embed the host SDK and workspace packages, so resolve them
-    // from source whenever a source checkout is present. NODE_ENV=production would
-    // otherwise prefer compiled dist left behind by an earlier build, and stale
-    // bytes change the content hash that openclaw.plugin.json commits.
     alias: buildPluginLoaderAliasMap(entry, process.argv[1], import.meta.url, "src"),
   });
-  // esbuild hashes input paths into JS chunk names, including physical package
-  // store paths. Preserve module graph identity without binding asset identity
-  // to checkout location; the generation hash below covers every final byte.
   const rawFiles = outputs.map((file) => ({
     name: path.relative(buildDir, file.path),
     contents: file.contents,
   }));
-  // Reject unsafe or oversized raw output before graph parsing or renaming.
   validateControlUiFiles(rawFiles);
   const files = nameControlUiChunks(rawFiles);
   validateControlUiFiles(files);
@@ -103,6 +94,9 @@ export async function buildPluginControlUi(params: {
   const outputDir = path.join(rootDir, output);
   const declaration = {
     ...(presentation.value?.panelIcon ? { panelIcon: presentation.value.panelIcon } : {}),
+    ...(presentation.value?.navigationIcon
+      ? { navigationIcon: presentation.value.navigationIcon }
+      : {}),
     ...(presentation.value?.activation ? { activation: presentation.value.activation } : {}),
     ...(presentation.value?.settingsViews
       ? { settingsViews: presentation.value.settingsViews }
@@ -120,12 +114,8 @@ export async function buildPluginControlUi(params: {
     return declaration;
   }
 
-  // Publish an immutable directory before its manifest pointer. A failed build
-  // cannot change the previous activation or expose a mixed JS/CSS generation.
   const generations = path.dirname(outputDir);
   await fs.mkdir(generations, { recursive: true });
-  // The builder owns this parent too; a restrictive umask would otherwise leave
-  // it owner-only and block traversal before the generation is ever reached.
   await fs.chmod(generations, 0o755);
   const staging = await fs.mkdtemp(path.join(generations, ".build-"));
   try {
@@ -139,7 +129,6 @@ export async function buildPluginControlUi(params: {
         minDelayMs: 100,
         maxDelayMs: 1600,
         sleep: sleepWithAbort,
-        // Scanners can hold a fresh Windows tree; an existing generation is a collision.
         shouldRetry: (error) =>
           (params.platform ?? process.platform) === "win32" &&
           isRecord(error) &&
@@ -147,7 +136,6 @@ export async function buildPluginControlUi(params: {
           !existsSync(outputDir),
       });
     } catch (error) {
-      // Windows reports an existing destination directory as EPERM; reuse still requires matching bytes.
       if (
         !isRecord(error) ||
         (error.code !== "EEXIST" && error.code !== "ENOTEMPTY" && error.code !== "EPERM") ||
@@ -164,7 +152,6 @@ export async function buildPluginControlUi(params: {
           );
         }
       }
-      // A generation published by an earlier build may still carry owner-only modes.
       await normalizeGenerationPermissions(outputDir, files);
     }
   } finally {
@@ -198,8 +185,6 @@ function validateControlUiFiles(files: Array<{ name: string; contents: Uint8Arra
   }
 }
 
-// mkdtemp is owner-only and file creation follows umask. Normalize generated
-// asset modes before publication or after validating a reused generation.
 async function normalizeGenerationPermissions(directory: string, files: Array<{ name: string }>) {
   await fs.chmod(directory, 0o755);
   for (const file of files) {

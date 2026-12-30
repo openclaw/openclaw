@@ -33,7 +33,6 @@ import {
 } from "./src/session-state.js";
 
 type AuthoredAgents = NonNullable<OpenClawConfig["agents"]>;
-// Doctor state migrations receive raw pre-migration config, including retired rosters.
 type RawLegacyDoctorAgents = AuthoredAgents & { list?: Array<{ id: string }> };
 const legacyCredentials = {
   imei: "imei-1",
@@ -83,7 +82,6 @@ describe("zalouser doctor state migration", () => {
   });
 
   afterEach(async () => {
-    // Plugin-state reset leaves agent handles open; close them before removal on Windows.
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
     resetPluginStateStoreForTests();

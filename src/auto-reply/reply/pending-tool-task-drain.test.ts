@@ -1,4 +1,3 @@
-// Tests pending tool task drain ordering, settlement, and failure handling.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { logVerbose } from "../../globals.js";

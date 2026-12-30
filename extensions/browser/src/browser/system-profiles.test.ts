@@ -72,7 +72,6 @@ function createSystemProfileFixture(): string {
         is_httponly INTEGER, has_expires INTEGER, samesite INTEGER)
     `);
     const insert = database.prepare("INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    // v10 AES-CBC fixtures include the host SHA-256 prefix and use "fixture-value".
     const session = "djEw8FLknA8Ona/SEEK8MTWrp/+ee1iVrGr3X9Yj7z27UVFg6JceGIrbjRVGGZ+bWFdL";
     const other = "djEwp3ELZgi3xCQ4ldhiSMXq3DesWjG+/zPQvHcoUFFBAQnyJofxh4DlFFHdHo97Urjj";
     for (const [host, name, encrypted] of [
@@ -118,7 +117,6 @@ function createManagedProfileFixture() {
 
 function expectSnapshotScratchRemoved() {
   const root = path.join(profileMocks.tempRoot, "openclaw");
-  // SQLite retains the installation namespace after disposing each snapshot.
   const contents = fs.readdirSync(root).map((name) => fs.readdirSync(path.join(root, name)));
   expect(contents).toEqual([[]]);
 }
@@ -142,11 +140,9 @@ it.skipIf(process.platform === "win32")(
     const homeDir = tempDirs.make("openclaw-system-profile-parked-");
     const root = path.join(homeDir, "Library", "Application Support", "Google", "Chrome");
     fs.mkdirSync(root, { recursive: true });
-    // A FIFO parks open() until a writer arrives, like macOS App Data consent awaiting an answer.
     const localState = path.join(root, "Local State");
     execFileSync("mkfifo", [localState]);
     vi.spyOn(os, "homedir").mockReturnValue(homeDir);
-    // Releases a synchronous reader so a regression fails the assertion instead of hanging.
     const valve = spawn(
       "sh",
       ["-c", 'sleep 3; while :; do printf "{}" > "$1"; done', "sh", localState],

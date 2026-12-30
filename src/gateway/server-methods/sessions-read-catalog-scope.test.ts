@@ -25,7 +25,7 @@ import {
   readPreparedGatewayModelCatalog,
   readPreparedGatewayModelCatalogBatch,
 } from "../server-model-catalog.js";
-import { agentsHandlers } from "./agents.js";
+import { agentListHandlers } from "./agents-list.js";
 import {
   identifiedClient,
   initializeSessionReadContext,
@@ -227,7 +227,6 @@ it.each([
         entries,
         thinkingRegistry("openai", resolveProviderPolicySurface("openai")!.resolveThinkingProfile!),
       );
-      // The Gateway startup registry need not contain the model-selected provider.
       setActivePluginRegistry(createEmptyPluginRegistry());
       const context = publishedCatalogContext(config, new Map([["main", owner]]));
       const prepared = await context.readPreparedGatewayModelCatalog?.({ agentId: "main" });
@@ -293,7 +292,7 @@ it("keeps identical catalogs owner-scoped across registry replacement and full c
     expect((await listSessions(request)).sessions).toEqual(first.sessions);
     expect(catalogs).not.toHaveBeenCalled();
     const rosterResponse = vi.fn();
-    await agentsHandlers["agents.list"]?.({
+    await agentListHandlers["agents.list"]?.({
       params: {},
       client: request.client,
       context,
@@ -311,7 +310,6 @@ it("keeps identical catalogs owner-scoped across registry replacement and full c
       "ultra",
     ]);
 
-    // An empty replacement restores the generic native ladder without disabling harness Ultra.
     owners.set("main", { ...mainOwner, pluginRegistry: createEmptyPluginRegistry() });
     notifyPreparedModelRuntimePublication({ phase: "published" });
     const replaced = await listSessions(request);

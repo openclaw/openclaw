@@ -15,7 +15,11 @@ import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveDefaultGoogleChatAccountId, resolveGoogleChatAccount } from "./accounts.js";
+import {
+  resolveDefaultGoogleChatAccountId,
+  resolveGoogleChatAccount,
+  validateServiceAccountJson,
+} from "./accounts.js";
 
 const t = createSetupTranslator();
 
@@ -77,7 +81,12 @@ function createServiceAccountTextInput(params: {
     shouldPrompt: ({ credentialValues }) =>
       credentialValues[USE_ENV_FLAG] !== "1" &&
       credentialValues[AUTH_METHOD_FLAG] === params.authMethod,
-    validate: ({ value }) => (normalizeStringifiedOptionalString(value) ? undefined : "Required"),
+    validate: ({ value }) =>
+      !normalizeStringifiedOptionalString(value)
+        ? "Required"
+        : params.authMethod === "inline"
+          ? (validateServiceAccountJson(value) ?? undefined)
+          : undefined,
     normalizeValue: ({ value }) => normalizeStringifiedOptionalString(value) ?? "",
     applySet: async ({ cfg, accountId, value }) =>
       applySetupAccountConfigPatch({

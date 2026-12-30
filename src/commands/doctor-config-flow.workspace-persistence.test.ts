@@ -95,7 +95,6 @@ it(
     expect(await fs.readdir(path.dirname(configPath))).not.toEqual(
       expect.arrayContaining([expect.stringContaining(".clobbered.")]),
     );
-    // Gateway startup promotes the accepted config; the meta-less reseed must qualify.
     expect(await promoteConfigSnapshotToLastKnownGood(await readConfigFileSnapshot())).toBe(true);
 
     const invalidRaw = '{ "gateway": { "mode": 123 } }';
@@ -160,7 +159,6 @@ it.each([
         if (included) {
           expect(await fs.readFile(includePath, "utf8")).toBe(includeRaw);
         }
-        // A later root-owned repair must leave included steering policy untouched.
         if (!otherRepair) {
           ctx.cfg = { ...ctx.cfg, gateway: { ...ctx.cfg.gateway, port: 18880 } };
         }
@@ -266,11 +264,9 @@ it(
       "123",
       456,
     ];
-    // Unavailable channel contracts cannot prove it is safe to drop a target kind.
     const canonical = ["discord:user:100000000000000001", "telegram:user:123", "slack:user:U123"];
     const configPath = await writeConfig(home, {
       agents: { list: [{ id: "main" }] },
-      // v2026.7.1-beta.1 (published July 2 UTC) admits this roster and ownerAllowFrom shape.
       meta: { lastTouchedVersion: "2026.7.1-beta.1" },
       commands: {
         ownerAllowFrom: [...canonical, ...preserved],

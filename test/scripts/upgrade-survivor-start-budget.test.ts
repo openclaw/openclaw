@@ -25,6 +25,7 @@ it.each([
 source scripts/lib/openclaw-e2e-instance.sh
 ${startGateway}
 SCENARIO=base
+serving_candidate_identity=""
 ticks=0
 # Model process liveness and the clock without booting a Gateway or sleeping.
 node() { printf '0'; }

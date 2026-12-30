@@ -49,7 +49,6 @@ export async function readPublicationCommit(
   };
 }
 
-/** Synthetic Git/GitHub transport for coordinator tests; real-Git fixtures wrap it below. */
 export function createSyntheticPublicationTransport(params: {
   root: string;
   syntheticIndex: string;
@@ -75,8 +74,6 @@ export function createSyntheticPublicationTransport(params: {
     commandResult,
   } = params;
   const replies: Record<string, [string?, number?]> = {
-    "git symbolic-ref --quiet --short HEAD": [`${branch}\n`],
-    [`git symbolic-ref --quiet refs/heads/${branch}`]: ["", 1],
     "git rev-parse --verify --quiet MERGE_HEAD": ["", 1],
     "git rev-parse --verify HEAD^{commit}": [`${oldHead}\n`],
     "git show -s --no-show-signature --format=%H%n%T%n%P%n%B HEAD": [
@@ -88,9 +85,11 @@ export function createSyntheticPublicationTransport(params: {
     "git var GIT_ATTR_GLOBAL": [path.join(root, "missing-global-attributes")],
     "git var GIT_ATTR_SYSTEM": [path.join(root, "missing-global-attributes")],
     [`git rev-parse ${baseHead}^{tree}`]: ["e".repeat(40) + "\n"],
+    [`git rev-parse ${oldHead}^{tree}`]: [`${workspaceTree}\n`],
     "git rev-parse --verify --end-of-options origin/main^{commit}": [`${baseHead}\n`],
   };
   let remotePublished = false;
+  let pullRequestCreated = false;
   let publicationMessage = "";
   const pullRequest = {
     html_url: "https://github.com/openclaw/openclaw/pull/125200",
@@ -104,7 +103,9 @@ export function createSyntheticPublicationTransport(params: {
   return async (argv: string[], options?: { input?: string }) => {
     commands.push(argv);
     commandCalls.push({ argv, input: options?.input });
-    const command = argv.join(" ");
+    const command = argv
+      .join(" ")
+      .replace(`git -c core.fsmonitor=false -c core.hooksPath=${os.devNull} `, "git ");
     if (replies[command]) {
       return commandResult(...replies[command]);
     }
@@ -140,7 +141,7 @@ export function createSyntheticPublicationTransport(params: {
     if (command.endsWith("write-tree")) {
       return commandResult(`${workspaceTree}\n`);
     }
-    if (command.startsWith("git commit-tree ")) {
+    if (argv.includes("commit-tree")) {
       publicationMessage = options?.input ?? "";
       return commandResult(`${newHead}\n`);
     }
@@ -150,14 +151,25 @@ export function createSyntheticPublicationTransport(params: {
         "git -c credential.helper= -c credential.helper=!gh auth git-credential ls-remote",
       )
     ) {
-      return commandResult(remotePublished ? `${newHead}\trefs/heads/${branch}\n` : "");
+      if (argv.at(-1) === `refs/heads/${branch}`) {
+        return commandResult(remotePublished ? `${newHead}\trefs/heads/${branch}\n` : "");
+      }
+      return commandResult(`${baseHead}\t${argv.at(-1)}\n`);
+    }
+    if (argv.includes("merge-base")) {
+      if (argv.includes("--is-ancestor")) {
+        const [ancestor, descendant] = argv.slice(-2);
+        const older = ancestor === baseHead || ancestor === oldHead;
+        return commandResult("", older && descendant === newHead ? 0 : 1);
+      }
+      return commandResult(`${baseHead}\n`);
     }
     if (argv.includes("push")) {
       remotePublished = true;
       return commandResult();
     }
-    if (command.includes(" repos/openclaw/openclaw/pulls ") && command.includes("state=all")) {
-      return commandResult("[]\n");
+    if (argv.some((arg) => arg.startsWith("repos/openclaw/openclaw/pulls?head="))) {
+      return commandResult(pullRequestCreated ? JSON.stringify([pullRequest]) : "[]\n");
     }
     if (argv.includes("GET") && argv.includes("repos/openclaw/openclaw/pulls/125200")) {
       return commandResult(JSON.stringify(pullRequest));
@@ -177,13 +189,13 @@ export function createSyntheticPublicationTransport(params: {
       "gh api --hostname github.com --method POST repos/openclaw/openclaw/pulls --input -"
     ) {
       pullRequest.body = JSON.parse(options!.input!).body;
+      pullRequestCreated = true;
       return commandResult(JSON.stringify(pullRequest));
     }
     return commandResult();
   };
 }
 
-/** Real local Git/index with synthetic remote effects; no credential helper reaches a subprocess. */
 export async function createRealPublicationWorkspace(params: {
   root: string;
   branch: string;
@@ -192,14 +204,12 @@ export async function createRealPublicationWorkspace(params: {
   mocks: ReturnType<typeof githubPublicationTestMocks>;
   commandResult: typeof publicationCommandResult;
   interruptAt?: "push" | "observe" | "index" | "create";
+  initialChanges?: boolean;
 }) {
   const { root, branch, sessionKey, realWorktree, mocks, commandResult, interruptAt } = params;
   const json = (value: unknown) => commandResult(JSON.stringify(value));
   const { runCommandBuffered } =
     await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
-  const { updateGitHubPublicationBranchAndIndex } = await vi.importActual<
-    typeof import("./github-publication-git-index.js")
-  >("./github-publication-git-index.js");
   const cwd = path.join(root, "repository");
   const home = path.join(root, "git-home");
   await fs.mkdir(cwd);
@@ -244,9 +254,11 @@ export async function createRealPublicationWorkspace(params: {
   await git("commit", "-m", "base");
   const baseHead = await git("rev-parse", "HEAD");
   await git("checkout", "-b", branch);
-  await fs.writeFile(path.join(cwd, "artifact.txt"), "staged\n");
-  await git("add", "artifact.txt");
-  await fs.writeFile(path.join(cwd, "artifact.txt"), "accepted\n");
+  if (params.initialChanges !== false) {
+    await fs.writeFile(path.join(cwd, "artifact.txt"), "staged\n");
+    await git("add", "artifact.txt");
+    await fs.writeFile(path.join(cwd, "artifact.txt"), "accepted\n");
+  }
   const worktree = { ...mocks.findWorktree("session", sessionKey), path: cwd, repoRoot: cwd };
   mocks.findWorktree.mockReturnValue(worktree);
   mocks.findWorktreeById.mockReturnValue(worktree);
@@ -277,14 +289,21 @@ export async function createRealPublicationWorkspace(params: {
     fingerprint: worktree.repoFingerprint,
     originUrl: "git@github.com:openclaw/openclaw.git",
   });
-  mocks.updateIndex.mockImplementation(updateGitHubPublicationBranchAndIndex);
   const remote = mocks.runCommand.getMockImplementation()!;
   let interrupted = false;
   let remoteHead = "";
   let remoteBranch = branch;
-  const remoteHeads = new Map<string, string>();
-  let publishedPullRequest: PublicationPullRequestFixture | undefined;
+  const remoteHeads = new Map<string, string>([["refs/heads/main", baseHead]]);
+  let publishedPullRequest: (PublicationPullRequestFixture & { draft: boolean }) | undefined;
   const remoteCommits = new Set([baseHead]);
+  const repository = {
+    id: 10,
+    full_name: "openclaw/openclaw",
+    private: false,
+    archived: false,
+    owner: { type: "Organization" },
+    permissions: { push: true },
+  };
   const effects: string[] = [];
   function interrupt(at: typeof interruptAt, message: string, ready = true) {
     if (!interrupted && interruptAt === at && ready) {
@@ -295,18 +314,30 @@ export async function createRealPublicationWorkspace(params: {
   mocks.runCommand.mockImplementation(async (argv: string[], options?: CommandOptions) => {
     if (argv[0] === "gh") {
       const pr = publishedPullRequest;
+      if (argv.includes("GET") && argv.includes("repos/openclaw/openclaw")) {
+        return json(repository);
+      }
+      if (
+        pr &&
+        argv.includes("GET") &&
+        argv.includes(`repos/openclaw/openclaw/branches/${encodeURIComponent(remoteBranch)}`)
+      ) {
+        return json({ name: remoteBranch, commit: { sha: remoteHead }, protected: false });
+      }
       if (
         pr &&
         argv.includes("GET") &&
         argv.some((arg) => arg === `repos/openclaw/openclaw/pulls/${pr.url.split("/").at(-1)}`)
       ) {
-        return json(
-          publicationPullRequestResponse({
-            ...pr,
-            headSha: remoteHead,
-            headRef: remoteBranch,
-          }),
-        );
+        return json({
+          ...publicationPullRequestResponse(pr),
+          user: { id: pr.userId, login: "roboclaw-bot" },
+          draft: pr.draft,
+          merged: false,
+          maintainer_can_modify: false,
+          head: { ref: remoteBranch, sha: remoteHead, repo: repository },
+          base: { ref: pr.baseRef, sha: baseHead, repo: repository },
+        });
       }
       const commitPath = "repos/openclaw/openclaw/git/commits/";
       const commit = argv.find((arg) => arg.startsWith(commitPath))?.slice(commitPath.length);
@@ -329,6 +360,7 @@ export async function createRealPublicationWorkspace(params: {
             url: JSON.parse(response.stdout.toString()).html_url,
             userId: 42,
             state: "open",
+            draft: input.draft === true,
             body: input.body,
             headSha: remoteHead,
             headRef: remoteBranch,
@@ -365,5 +397,5 @@ export async function createRealPublicationWorkspace(params: {
     interrupt("index", "synthetic ref update response lost", argv.includes("update-ref"));
     return result;
   });
-  return { cwd, git, effects };
+  return { cwd, git, local, effects };
 }

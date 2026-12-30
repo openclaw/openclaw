@@ -3,6 +3,7 @@ import { setImmediate as yieldToGateway } from "node:timers/promises";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   getOpenClawAgentDatabaseIfOpen,
@@ -30,7 +31,13 @@ import {
   publishUnchangedSessionTranscriptAuthority,
   publishUnchangedSessionTranscriptReceipts,
 } from "./session-transcript-authority.js";
-import { drainTranscriptIndexStatus } from "./session-transcript-index-maintenance.js";
+import {
+  drainTranscriptIndexStatus,
+  resumeTranscriptIndexScan,
+  type TranscriptIndexProgress,
+  type TranscriptIndexScan,
+  type TranscriptIndexScanPage,
+} from "./session-transcript-index-maintenance.js";
 import { isSessionTranscriptIndexReady } from "./session-transcript-index-readiness.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
@@ -48,6 +55,8 @@ import {
   type PreparedSessionTranscriptProjectionMetadata,
 } from "./session-transcript-projection-rebuild.js";
 import type { EncodedTranscriptFtsChunk } from "./session-transcript-reconcile.worker.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
 const PROJECTION_WRITE_CHUNK_ROWS = 512;
 export type ReconcileDatabaseOptions = OpenClawAgentDatabaseOptions & {
@@ -59,29 +68,79 @@ export type ActivePreparedProjection = {
   claimId: number;
   plan: PreparedSessionTranscriptProjectionMetadata;
 };
-type ProjectionStatus = TranscriptProjectionPublicationOperations["preflight"]["output"];
+type ProjectionStatus = TranscriptProjectionPublicationOperations["listPendingSessions"]["output"];
 type ProjectionRows = Parameters<
   typeof appendPreparedSessionTranscriptProjectionChunkInTransaction
 >[1];
-/** Enumerate the admission backlog without waiting for a quiet revision. */
+const SCAN_FINDINGS_PER_WRITE = 128;
+
+/** Reads ahead of the writer's cursor so an idle traversal does not hold up session writes. */
+function createTranscriptIndexScanner(
+  options: ReconcileDatabaseOptions,
+  assertCurrent: () => void,
+  signal: AbortSignal,
+) {
+  let scan: TranscriptIndexScan | undefined;
+  let busyTraversal: number | undefined;
+  return async (
+    traversal: TranscriptIndexProgress["traversal"],
+  ): Promise<TranscriptIndexScan | undefined> => {
+    scan = resumeTranscriptIndexScan(scan, traversal);
+    if (!scan) {
+      return undefined;
+    }
+    const current = scan;
+    while (
+      busyTraversal !== current.from.completedTraversals &&
+      !current.end &&
+      current.sessionIds.length < SCAN_FINDINGS_PER_WRITE
+    ) {
+      let page: TranscriptIndexScanPage;
+      try {
+        page = await withSessionHistoryWorkerDatabase(
+          options,
+          (owner) => owner.scanProjections({ env: options.env, after: current.through }, signal),
+          sessionStoreLane,
+        );
+      } catch (error) {
+        // The writer can page by itself. Asking again would repeat the capacity wait on every page.
+        if (error instanceof WorkerTaskError && error.code === "overloaded") {
+          busyTraversal = current.from.completedTraversals;
+          break;
+        }
+        throw error;
+      }
+      assertCurrent();
+      current.sessionIds.push(...page.sessionIds);
+      current.through = page.through;
+      current.end = page.end;
+    }
+    return current.end || current.through !== current.from.after ? current : undefined;
+  };
+}
+
 export async function readTranscriptIndexBacklog(
+  options: ReconcileDatabaseOptions,
   client: OpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>,
   assertCurrent: () => void,
   signal: AbortSignal,
 ): Promise<ProjectionStatus> {
   let traversal: ProjectionStatus["traversal"];
+  const scanAhead = createTranscriptIndexScanner(options, assertCurrent, signal);
   while (true) {
     assertCurrent();
     const status = await drainTranscriptIndexStatus<ProjectionStatus>(async () => {
+      const scan = await scanAhead(traversal);
       const receipt = await client.executeExisting(
-        { type: "preflight", input: undefined },
+        { type: "listPendingSessions", input: { previous: traversal, scan } },
         assertCurrent,
         { signal },
       );
+      // A turn lost to a busy database reports no position; keep the scan for the retry.
+      traversal = receipt?.value.traversal ?? traversal;
       return receipt?.value ?? { sessionIds: [], hasMore: false, traversalComplete: true };
     }, traversal);
     assertCurrent();
-    traversal = status.traversal;
     if (!status.hasMore || status.traversalComplete) {
       return status;
     }
@@ -131,6 +190,7 @@ export async function claimPreparedSessionTranscriptProjection(
   let deleteResult = { hasMore: true };
   while (deleteResult.hasMore) {
     const input = {
+      claimId,
       maxRowsPerTable: PROJECTION_WRITE_CHUNK_ROWS,
       sessionId: plan.sessionId,
     };
@@ -166,6 +226,7 @@ export async function appendPreparedProjectionChunk(
   publication?: ProjectionPublisher,
 ): Promise<void> {
   const input = {
+    claimId: active.claimId,
     ...("activeRows" in rows ? rows : { ftsRows: decodeFtsChunk(rows.ftsChunk) }),
     sessionId: active.plan.sessionId,
   };
@@ -236,11 +297,11 @@ export async function finalizePreparedProjection(
   );
 }
 
-/** Consume the projection writer's committed readiness before borrowing a native writer. */
 export async function readSessionTranscriptIndexStatus(
   params: OpenClawAgentDatabaseOptions,
   assertCurrent?: () => void,
   signal?: AbortSignal,
+  onTraversalLimit?: () => void,
 ): Promise<boolean> {
   signal?.throwIfAborted();
   assertCurrent?.();
@@ -250,7 +311,6 @@ export async function readSessionTranscriptIndexStatus(
       { assertCurrent() {}, authorize() {} },
     )
   ) {
-    // Memory history is derived from the committed actor, without an asynchronous index.
     return false;
   }
   const options: ReconcileDatabaseOptions = {
@@ -281,7 +341,7 @@ export async function readSessionTranscriptIndexStatus(
         },
       );
     }
-    const status = client
+    const status: TranscriptProjectionPublicationOperations["preflight"]["output"] = client
       ? await drainTranscriptIndexStatus(async () => {
           const receipt = await client!.executeExisting(
             { type: "preflight", input: undefined },
@@ -291,7 +351,7 @@ export async function readSessionTranscriptIndexStatus(
             },
             { signal },
           );
-          return receipt?.value ?? { sessionIds: [], hasMore: false, traversalComplete: true };
+          return receipt?.value ?? { hasPending: false, hasMore: false, traversalComplete: true };
         })
       : await runProjectionWrite(
           options,
@@ -299,14 +359,18 @@ export async function readSessionTranscriptIndexStatus(
           (database) => {
             deleteOrphanedTranscriptIndexRowsInTransaction(database.db);
             return {
-              sessionIds: listSessionsNeedingTranscriptIndexReconcile(database.db),
+              hasPending: listSessionsNeedingTranscriptIndexReconcile(database.db, 1).length > 0,
               hasMore: false,
+              traversalComplete: true,
             };
           },
           signal,
         );
     assertCurrent?.();
-    return status.hasMore || status.sessionIds.length > 0;
+    if (status.hasMore && !status.hasPending && status.traversal && !status.traversalComplete) {
+      onTraversalLimit?.();
+    }
+    return status.hasMore || status.hasPending;
   } finally {
     try {
       await client?.close();

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import path from "node:path";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { startGatewayBenchDiagnostics } from "../lib/gateway-bench-diagnostics.ts";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { registerSessionMeasureSources } from "./session-measure-sources.ts";
 
 const { values } = parseArgs({
   options: {
@@ -73,26 +73,8 @@ const sourceFiles = [
   "src/agents/sessions/session-manager-codec.ts",
   "src/config/sessions/transcript-snapshot.ts",
 ];
-const sources = sourceFiles.map((file) => ({
-  file,
-  canonicalUrl: new URL(`../../${file}`, import.meta.url).href,
-  replacementUrl: pathToFileURL(path.join(sourceRoot, file)),
-  sha256: hash("sha256", readFileSync(path.join(sourceRoot, file)), "hex"),
-  loads: 0,
-}));
-registerHooks({
-  load(url, context, nextLoad) {
-    const source = sources.find((entry) => entry.canonicalUrl === url);
-    if (!source) {
-      return nextLoad(url, context);
-    }
-    source.loads++;
-    const loaded = nextLoad(source.replacementUrl.href, context);
-    return { format: loaded.format, source: loaded.source, shortCircuit: true };
-  },
-});
+const { sources, verifySources } = registerSessionMeasureSources(sourceRoot, sourceFiles);
 
-// Preserve canonical module identity and normal worker/admission paths on both arms.
 const { SessionManager } = await import("../../src/agents/sessions/session-manager.js");
 const sessionManagerReadInitialContext: typeof import("../../src/agents/sessions/session-manager-current-turn.js").sessionManagerReadInitialContext =
   (await import("../../src/agents/sessions/session-manager-current-turn.js"))
@@ -114,17 +96,6 @@ const liveCount = 20;
 const warmupOperations = values.mode === "cost" ? 32 : 1;
 const intervalMs = 1;
 const digest = (value: unknown) => hash("sha256", JSON.stringify(value), "hex");
-
-function verifySources() {
-  for (const source of sources) {
-    assert(source.loads > 0, `Source hook did not load ${source.file}`);
-    assert.equal(
-      hash("sha256", readFileSync(source.replacementUrl), "hex"),
-      source.sha256,
-      `Source changed during measurement: ${source.file}`,
-    );
-  }
-}
 
 async function open(withContext: boolean): Promise<Root> {
   const manager = await SessionManager.openBoundedAsync(target, bounds);
@@ -279,7 +250,6 @@ async function retentionSample(sample: number, withContext: boolean, goldenSha25
   }
   await collect();
   const retainedBytes = process.memoryUsage().heapUsed;
-  // These traversals happen only after the heap reading and return primitive summaries.
   const { shape, refs } = inspectRetained(live, withContext, goldenSha256);
   live.length = 0;
   await collect();

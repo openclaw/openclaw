@@ -63,11 +63,11 @@ except Exception:
 - Reproduce with the smallest command/test first.
 - Disable parallel test workers for pdb; interactive stdin usually breaks inside worker pools.
 - Keep `debugpy` in the active env; do not add it as a project dependency unless the project already wants it.
-- Bind debug servers to `127.0.0.1`; do not expose `0.0.0.0` unless isolated or tunnelled.
+- Bind debug servers to `127.0.0.1`.
 - Use unique ports for parallel sessions.
 - `debugpy --pid` injects into a running process; confirm the target pid before attaching.
 - If PID attach fails on Linux, check ptrace/container privileges before changing the target.
-- Cleanup before commit: `rg -n 'breakpoint\\(|pdb\\.set_trace|debugpy\\.' --type py`.
+- Cleanup before commit: `rg -n 'breakpoint\(|pdb\.set_trace|debugpy\.' --type py`.
 - Rerun the normal project test/gate without the debugger.
 - `PYTHONBREAKPOINT=0` disables `breakpoint()`.
 - If a process is stuck after debugger detach, confirm it is not still paused at a breakpoint.

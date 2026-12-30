@@ -45,7 +45,7 @@ function catalogProvider(run: NonNullable<ProviderPlugin["catalog"]>["run"], id 
 
 function runCatalog(
   provider: ProviderPlugin,
-  options: Partial<Omit<Parameters<typeof runProviderCatalog>[0], "provider">> = {},
+  options: Partial<Omit<Parameters<typeof runProviderCatalog>[0], "provider">>,
 ) {
   return runProviderCatalog({
     provider,

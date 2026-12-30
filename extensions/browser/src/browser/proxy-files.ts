@@ -54,7 +54,6 @@ function validateBrowserProxyFiles(result: unknown, files: unknown): BrowserProx
 function decodeBrowserProxyFileBase64(file: BrowserProxyFile, totalBytes: number): Buffer {
   const estimatedBytes = estimateBase64DecodedBytes(file.base64);
   assertBrowserProxyFileBytesWithinLimits(estimatedBytes, totalBytes + estimatedBytes);
-  // The shared validator rejects empty input, but zero-byte downloads are valid files.
   const canonicalBase64 = file.base64 === "" ? "" : canonicalizeBase64(file.base64);
   if (canonicalBase64 === undefined) {
     throw new Error("browser proxy file contains malformed base64 data");
@@ -62,7 +61,6 @@ function decodeBrowserProxyFileBase64(file: BrowserProxyFile, totalBytes: number
   return Buffer.from(canonicalBase64, "base64");
 }
 
-/** Validate, persist, and rewrite every route-owned file in a node result. */
 export async function persistBrowserProxyResultFiles(result: unknown, files: unknown) {
   const validatedFiles = validateBrowserProxyFiles(result, files);
   if (validatedFiles.length === 0) {

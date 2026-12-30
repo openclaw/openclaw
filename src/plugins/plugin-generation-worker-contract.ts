@@ -3,8 +3,8 @@ import type { PluginInstallRoots } from "./install-root-context.js";
 import type { BundledPluginReloadSource } from "./plugin-bundled-reload.js";
 import type { PluginGenerationMetrics } from "./plugin-generation-metrics.js";
 import type { GenerationWireValue } from "./plugin-generation-worker-codec.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
-import type { AdmissionState } from "./plugin-native-admission-state.js";
+import type { AdmissionState } from "./plugin-native-admission-state.types.js";
+import type { PluginSourceCaptureStorage } from "./plugin-native-root.types.js";
 import type { PluginSourceSnapshotDescriptor } from "./plugin-source-snapshot.types.js";
 
 type PluginGenerationInspection =
@@ -24,11 +24,13 @@ export type GenerationWorkerInput = (
       captureId: number;
       rootDir: string;
       entryFile?: string | readonly string[];
+      hostRoot?: string;
       bundledReloadSource?: BundledPluginReloadSource;
       storage: PluginSourceCaptureStorage;
       installRoots: PluginInstallRoots;
       readOnly: boolean;
       retainSourceCustody?: boolean;
+      independentOperationSource?: true;
       sourceCustodyId?: number;
       sourceCustodyDigest?: string;
       inspection?: PluginGenerationInspection;

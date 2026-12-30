@@ -4,15 +4,12 @@ import { isSecretRefObject, type ConfigNodeRenderParams } from "./config-form.no
 import { resolveConfigFieldMeta } from "./config-form.search.ts";
 import { pathKey, schemaType } from "./config-form.shared.ts";
 
-/** One editable setting from a flattened config object, labeled with its ancestors. */
 export type ConfigLeafField = ConfigNodeRenderParams & {
   label: string;
   help?: string;
-  /** The top-level property the leaf belongs to, for grouping and filtering. */
   property: string;
 };
 
-/** Expands closed config objects into leaf rows so no row hosts a nested object form. */
 export function flattenConfigLeafFields(
   params: ConfigNodeRenderParams,
   rootProperty: string,
@@ -21,7 +18,6 @@ export function flattenConfigLeafFields(
   const { label, help } = resolveConfigFieldMeta(params.path, params.schema, params.hints);
   const labels = [...ancestors, label];
   const initial = resolveStructuredDraftInitialValue(params);
-  // SecretRef metadata stays atomic; source/provider/id are not child settings.
   if (
     schemaType(params.schema) === "object" &&
     params.schema.properties &&

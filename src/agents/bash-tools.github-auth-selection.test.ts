@@ -35,7 +35,6 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-// Synthetic credential probe: missing/foreign tokens report the native-account sentinel.
 const authContractFixture = String.raw`
 const fs = require("node:fs");
 const suppliedProfile = process.argv[2];

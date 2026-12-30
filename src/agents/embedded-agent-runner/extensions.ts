@@ -1,13 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
+import { resolveAssistantMessagePhase } from "../../shared/chat-message-content.js";
 import { normalizeAcceptedSessionSpawnResult } from "../accepted-session-spawn.js";
-import { setCompactionSafeguardRuntime } from "../agent-hooks/compaction-safeguard-runtime.js";
-import compactionSafeguardExtension, {
-  runCompactionSafeguard,
-} from "../agent-hooks/compaction-safeguard.js";
-import { resolveEffectiveCompactionMode } from "../agent-settings.js";
 import {
   finalizeToolTerminalPresentation,
   peekAdjustedParamsForToolCall,
@@ -17,63 +11,58 @@ import type { AgentToolResult } from "../runtime/index.js";
 import type { ToolResultEvent } from "../sessions/extensions/types.js";
 import type { ExtensionFactory, SessionManager } from "../sessions/index.js";
 import { isToolResultError } from "../tool-result-error.js";
+import { resolveProviderRefusal } from "./run/provider-refusal.js";
 import { recordEmbeddedToolReceipt } from "./tool-send-receipts.js";
 
-/** The private loader knows the builtin it installs; generic extension paths do not. */
-export function resolveEmbeddedCompactionSafeguard(params: {
-  cfg: OpenClawConfig | undefined;
-  workspaceDir: string;
-  model: ProviderRuntimeModel | undefined;
-}) {
-  if (resolveEffectiveCompactionMode(params.cfg) !== "safeguard") {
-    return undefined;
-  }
-  const compactionCfg = params.cfg?.agents?.defaults?.compaction;
-  const qualityGuardCfg = compactionCfg?.qualityGuard;
-  return {
-    factory: compactionSafeguardExtension,
-    execute: runCompactionSafeguard,
-    runtime: {
-      identifierPolicy: compactionCfg?.identifierPolicy,
-      qualityGuardEnabled: qualityGuardCfg?.enabled ?? true,
-      qualityGuardMaxRetries: qualityGuardCfg?.maxRetries,
-      model: params.model,
-      recentTurnsPreserve: compactionCfg?.recentTurnsPreserve,
-      workspaceDir: params.workspaceDir,
-      postCompactionSections: compactionCfg?.postCompactionSections,
-      provider: compactionCfg?.provider,
-    },
-  };
-}
-
 export function buildEmbeddedExtensionFactories(params: {
-  cfg: OpenClawConfig | undefined;
   sessionManager: SessionManager;
-  workspaceDir: string;
-  model: ProviderRuntimeModel | undefined;
   agentId?: string;
   sessionId?: string;
   sessionKey?: string;
   runId?: string;
+  formatScribeReport?: (text: string) => string | undefined;
 }): ExtensionFactory[] {
   const factories: ExtensionFactory[] = [];
-  const safeguard = resolveEmbeddedCompactionSafeguard(params);
-  if (safeguard) {
-    setCompactionSafeguardRuntime(params.sessionManager, safeguard.runtime);
-    factories.push(safeguard.factory);
-  }
   const { agentId, sessionKey, runId, sessionManager } = params;
-  // Snapshot the prepared session once; tool results must never rediscover
-  // mutable session identity after a later turn has started.
-  const sessionId = params.sessionId ?? sessionManager.getSessionId?.();
+  const capturedSessionId = params.sessionId ?? sessionManager.getSessionId?.();
   const applyToolResultMiddleware = createAgentToolResultMiddlewareApplier({
     runtime: "openclaw",
     ...(agentId ? { agentId } : {}),
-    ...(sessionId ? { sessionId } : {}),
+    ...(capturedSessionId ? { sessionId: capturedSessionId } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     ...(runId ? { runId } : {}),
   });
   factories.push((agent) => {
+    const { formatScribeReport } = params;
+    if (formatScribeReport) {
+      agent.on("message_end", ({ message }) => {
+        if (
+          message.role !== "assistant" ||
+          message.stopReason !== "stop" ||
+          asOptionalRecord(message)?.endTurn === false ||
+          resolveAssistantMessagePhase(message) === "commentary" ||
+          resolveProviderRefusal(message)
+        ) {
+          return undefined;
+        }
+        const reportBlock = message.content.findLast((part) => part.type === "text");
+        const report = formatScribeReport(
+          message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+        );
+        if (reportBlock?.type !== "text" || report === undefined) {
+          return undefined;
+        }
+        const content: typeof message.content = [];
+        for (const part of message.content) {
+          if (part === reportBlock) {
+            content.push({ ...reportBlock, text: report });
+          } else if (part.type !== "text") {
+            content.push(part);
+          }
+        }
+        return { message: { ...message, content } };
+      });
+    }
     agent.on("tool_result", async (rawEvent: unknown, ctx) => {
       const event = (asOptionalRecord(rawEvent) ?? {}) as Partial<ToolResultEvent> & {
         threadId?: string;
@@ -92,7 +81,6 @@ export function buildEmbeddedExtensionFactories(params: {
         details: event.details,
       };
       if (eventToolCallId) {
-        // Delivery evidence stays private so middleware may fully replace result details.
         recordEmbeddedToolReceipt(
           sessionManager,
           eventToolCallId,
@@ -129,7 +117,6 @@ export function buildEmbeddedExtensionFactories(params: {
           isError,
         });
       }
-      // No middleware ran, so classification alone must not rewrite the tool's outcome.
       if (update === undefined && isError === event.isError) {
         return undefined;
       }

@@ -2,7 +2,6 @@ import { internSessionEntryField } from "./session-skill-snapshot-intern.js";
 import type { SessionEntry } from "./types.js";
 
 const reportFields = ["systemPrompt", "injectedWorkspaceFiles", "skills", "tools"] as const;
-/** Only immutable, content-addressed subtrees; per-session report provenance stays inline. */
 export function shareSessionActorEntryFields(
   entry: SessionEntry | undefined,
 ): SessionEntry | undefined {

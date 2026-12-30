@@ -65,8 +65,7 @@ behavior contracts. Run focused checks, dependency-cycle/unused-code checks,
 T1 and dialect ratchets, and affected SDK/prompt-prefix checks as applicable.
 
 Complete two isolated Codex reviews of the production change. Report net
-production and test LOC; more than approximately 150 added production lines
-requires coordinator disposition before READY. Check open-PR overlap through
+production and test LOC. Check open-PR overlap through
 the campaign index and prove no new conflicts.
 
 Before landing, request PostgreSQL review with the exact head and answers for

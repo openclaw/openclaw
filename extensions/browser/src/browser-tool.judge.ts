@@ -49,7 +49,6 @@ const questions: Record<string, DecisionQuestionV2> = Object.fromEntries(
   ]),
 );
 
-/** Explicit inference uses the caller-bound Decision owner, never browser-owned auth or model selection. */
 export async function judgeBrowserPage(params: {
   target: Parameters<typeof browserPageText>[0];
   targetId?: string;
@@ -75,7 +74,6 @@ export async function judgeBrowserPage(params: {
     maxChars: 6000,
   });
   const observation = { chars: page.text.length, truncated: page.truncated || wrapped.truncated };
-  // Empty evidence cannot establish either a loading page or usable content.
   const judgment = page.text.trim()
     ? await params.decisions.evaluateV2(
         { state: { type: "text", text: wrapped.text }, questions },

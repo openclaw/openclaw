@@ -66,15 +66,9 @@ export function stripProgressCardRawContentBlocks(input: string): string {
     if (tag) {
       tags.push(tag);
     }
-    // A candidate tag can contain another '<' before its closing '>'. Keep
-    // inspecting those starts so an embedded raw-block closer remains visible
-    // to the pairing pass, matching the previous regex's search semantics.
     searchFrom = start + 1;
   }
 
-  // Pair each opener with the first compatible close after the opener ends.
-  // Closing-tag positions are monotonic, so binary search avoids rescanning the
-  // remaining message for every unmatched opening tag.
   const closingTagsByName = new Map<string, ProgressCardRawContentTag[]>();
   for (const tag of tags) {
     if (tag.isClosing) {

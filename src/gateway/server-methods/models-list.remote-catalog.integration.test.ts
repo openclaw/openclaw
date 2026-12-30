@@ -19,7 +19,10 @@ import * as bundledStamp from "../../model-catalog/bundled-catalog-stamp.js";
 import * as pricing from "../../model-catalog/pricing.js";
 import { setRemoteModelCatalogOverlaySourcesForTest } from "../../model-catalog/remote-overlay.test-support.js";
 import { refreshRemoteModelCatalog } from "../../model-catalog/remote-refresh.js";
-import { captureModelCostPricing, resolveModelCostConfig } from "../../utils/usage-format.js";
+import {
+  captureModelCostPricing,
+  resolveModelCostConfig,
+} from "../../model-catalog/usage-pricing.js";
 import {
   createCatalogState,
   createCatalogModel,
@@ -234,7 +237,6 @@ it.for([1, 2])(
           );
         };
         expect(kimiIds(await list(true))).toContain("remote-first");
-        // Remote rows can precede executable provider publication; admit only its completed pair.
         await waitForRows(
           "remote-first",
           (catalog) =>
@@ -263,7 +265,6 @@ it.for([1, 2])(
         expect((await refresh()).status).toBe("updated");
         expect(kimiIds(await list(true))).not.toContain("remote-next");
         await withinTest(preparing.promise, signal);
-        // The candidate's commit stays held below; a picker read that joined it never settles.
         const saved = await withinTest(Promise.all([list(), list(), list()]), signal);
         for (const catalog of saved) {
           expect(kimiIds(catalog)).toContain("remote-first");

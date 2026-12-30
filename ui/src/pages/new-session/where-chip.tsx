@@ -1,4 +1,5 @@
 import { createMemo, lazy } from "solid-js";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { resolveCloudProfileIconData } from "../../components/cloud-profile-icon-data.ts";
 import { CloudProfileIcon } from "../../components/solid/cloud-profile-icon.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -9,9 +10,10 @@ import type { NewSessionPlaceControlsOptions } from "./target-controls.ts";
 import { DevicePoolIcon, EnvironmentDeviceIcon } from "./where-chip-icons.tsx";
 import type { resolveWhereChip } from "./where-chip.ts";
 
-const WherePickerContent = lazy(() => import("./where-picker-content.tsx"), {
-  export: "WherePickerContent",
-});
+const WherePickerContent = lazy(
+  () => retryControlUiImport(() => import("./where-picker-content.tsx")),
+  { export: "WherePickerContent" },
+);
 
 export type WhereChipProps = {
   params: NewSessionPlaceControlsOptions;
@@ -62,17 +64,20 @@ export function WhereChip(props: WhereChipProps) {
         : "";
     return { cloudSelection, cloudPresentation, label, configurationSummary };
   });
+  const labelPending = () =>
+    props.state.kind === "local" && props.params.gateway.gatewayNamePending;
+  const label = () =>
+    labelPending() ? t("newSession.where") : `${t("newSession.where")}: ${view().label}`;
   return (
     <SessionPicker
       lazy
       ref={props.ref}
       kind="where"
-      label={`${t("newSession.where")}: ${view().label}`}
-      value={view().label}
+      label={label()}
+      value={labelPending() ? undefined : view().label}
       icon={triggerIcon()}
       summary={view().configurationSummary}
       triggerAttributes={{
-        "aria-label": `${t("newSession.where")}: ${view().label}${view().configurationSummary ? `, ${view().configurationSummary}` : ""}`,
         "aria-description":
           props.state.kind === "cloud" && view().cloudPresentation.label
             ? t("newSession.cloudWorkerProvider", { provider: view().cloudPresentation.label })

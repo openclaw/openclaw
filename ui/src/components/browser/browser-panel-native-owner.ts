@@ -6,7 +6,11 @@ import {
   type NativeBrowserMessage,
   type NativeBrowserTab,
 } from "../../app/native-browser-bridge.ts";
-import { subscribeNativeOverlayOcclusion } from "../../lib/native-overlay-occlusion.ts";
+import { isNativeMacWebChromeHost } from "../../app/native-web-chrome.ts";
+import {
+  subscribeNativeOverlayOcclusion,
+  type NativeOverlayOcclusion,
+} from "../../lib/native-overlay-occlusion.ts";
 import { observeDocumentScroll } from "../../lib/reactive/document-scroll.ts";
 import { observeIntersection, observeResize } from "../../lib/reactive/observers.ts";
 import { observeWindowResize } from "../../lib/reactive/window-resize.ts";
@@ -61,16 +65,14 @@ const presenters = new Set<{
 }>();
 const popupScopes = new Map<string, string>();
 
-/** Project the native owner's retained tabs into this session's panel. */
 export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
-  // The web panel owns geometry and occlusion; native owns the actual views.
-  // Every panel has a scope, including insecure HTTP origins without randomUUID.
   const scope = generateUUID();
   let presentedTabId: string | null = null;
   let lastPresented = 0;
   let presentationStage: HTMLElement | null = null;
   let intersecting = true;
-  let occluded = false;
+  let occlusion: NativeOverlayOcclusion = "live";
+  let backdrop: { tab: NativeBrowserTab; image?: HTMLImageElement } | null = null;
   let frame: number | null = null;
   let lastPresentation: { key: string } | null = null;
   let connected = false;
@@ -90,31 +92,72 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
     });
   }
 
-  function canPresent(): boolean {
+  function hasLiveStage(): boolean {
     return Boolean(
       connected &&
       controller.host.isConnected &&
       controller.host.browserPanelIsOpen() &&
       controller.native.activeTab &&
       controller.mode === "interact" &&
-      !occluded &&
       intersecting,
     );
+  }
+
+  function clearBackdrop(): void {
+    backdrop?.image?.remove();
+    backdrop = null;
+  }
+
+  async function captureBackdrop(stage: HTMLElement, tab: NativeBrowserTab): Promise<void> {
+    if (
+      backdrop?.image?.parentElement === stage &&
+      backdrop.tab.id === tab.id &&
+      backdrop.tab.url === tab.url
+    ) {
+      return;
+    }
+    clearBackdrop();
+    const capture: NonNullable<typeof backdrop> = { tab };
+    backdrop = capture;
+    const reply = await postNativeBrowserMessage({ type: "snapshot", tabId: tab.id });
+    if (backdrop !== capture || !reply?.ok || !reply.dataUrl) {
+      return;
+    }
+    const image = await loadBrowserPanelImage(reply.dataUrl).catch(() => null);
+    const activeTab = controller.native.activeTab;
+    if (
+      !image ||
+      backdrop !== capture ||
+      (occlusion !== "backdrop" && occlusion !== "hidden-backdrop") ||
+      stage !== presentationStage ||
+      !hasLiveStage() ||
+      activeTab?.id !== tab.id ||
+      activeTab.url !== tab.url
+    ) {
+      return;
+    }
+    image.className = "bp-native-backdrop";
+    image.alt = "";
+    image.draggable = false;
+    image.hidden = occlusion === "hidden-backdrop";
+    stage.append(image);
+    capture.image = image;
   }
 
   function report(): void {
     if (!connected) {
       return;
     }
-    if (!presentationStage || !canPresent()) {
+    if (!presentationStage || !hasLiveStage()) {
       presentation.hide();
+      return;
+    }
+    if (occlusion !== "live") {
       return;
     }
     const rect = presentationStage.getBoundingClientRect();
     const host = hostElement();
     let hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    // document hit-testing stops at shadow hosts. Descend to distinguish this
-    // panel from a dialog or another panel within the same application root.
     while (hit?.shadowRoot && typeof hit.shadowRoot.elementFromPoint === "function") {
       const inner = hit.shadowRoot.elementFromPoint(
         rect.x + rect.width / 2,
@@ -160,11 +203,12 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
     const sessionKey = controller.host.sessionKey;
     presentedTabId = tabId;
     if (tabId) {
-      // Native resolves duplicate presentations of one tab in favor of the
-      // most recent scope; this order also selects a popup's web presenter.
       lastPresented = ++presentationOrder;
     }
     void postNativeBrowserMessage(payload).then((reply) => {
+      if (lastPresentation === presentation && reply?.ok && tabId && occlusion === "live") {
+        clearBackdrop();
+      }
       if (
         reply &&
         !reply.ok &&
@@ -187,13 +231,28 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
     },
     mount(): () => void {
       connected = true;
-      // Native responder focus can route back to this panel without DOM events.
       hostElement()?.setAttribute("data-native-browser-scope", scope);
       const stopOcclusion = subscribeNativeOverlayOcclusion(
         (value) => {
-          occluded = value;
-          if (value) {
-            presentation.hide();
+          occlusion = value;
+          if (value === "hidden") {
+            clearBackdrop();
+          } else if (backdrop?.image) {
+            backdrop.image.hidden = value === "hidden-backdrop";
+          }
+          if (
+            (value === "backdrop" || value === "hidden-backdrop") &&
+            isNativeMacWebChromeHost() &&
+            presentationStage &&
+            presentedTabId
+          ) {
+            const tab = controller.native.activeTab;
+            if (tab?.id === presentedTabId) {
+              void captureBackdrop(presentationStage, tab);
+            }
+          }
+          if (value !== "live") {
+            send(null, null);
           }
           schedule();
         },
@@ -217,8 +276,12 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       if (!connected) {
         return;
       }
-      if (!canPresent()) {
+      if (!hasLiveStage()) {
         presentation.hide();
+      }
+      const tab = controller.native.activeTab;
+      if (backdrop && (backdrop.tab.id !== tab?.id || backdrop.tab.url !== tab.url)) {
+        clearBackdrop();
       }
       schedule();
     },
@@ -247,11 +310,11 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       };
     },
     renew(): void {
-      // Explicit selection reclaims a tab that another panel scope may now own.
       lastPresentation = null;
       schedule();
     },
     hide(): void {
+      clearBackdrop();
       if (connected) {
         send(null, null);
       }
@@ -262,7 +325,6 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
   let allNativeTabs: NativeBrowserTab[] = [];
   let pendingActivation: string | null = null;
   let pendingCommand: NativeBrowserMessage | null = null;
-  /** New-tab request whose address field should be cleared and focused once it is selected. */
   let pendingAddressFocus: string | null = null;
   let captureGeneration = 0;
   let inspectionGeneration = 0;
@@ -328,12 +390,9 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       controller.setState("activeTargetId", null);
       controller.setState("view", null);
       controller.exitCaptureModes();
-      // A pending open selects its own tab when its state lands; an automatic
-      // fallback would cancel that activation and strand the newer request.
       if (next && !pendingActivation) {
         void controller.selectTab(next.id);
       } else if (!next) {
-        // The closed tab's address must not linger in the empty panel.
         controller.syncUrlDraft("");
       }
     } else if (!controller.activeTargetId && !pendingActivation && firstNative) {
@@ -414,8 +473,6 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       if (reply && !reply.ok) {
         controller.reportError(reply.error);
       } else if (reply?.ok && request.type === "close") {
-        // The native close commits before its scheduled state push. Publish the
-        // acknowledged removal before callers decide whether to close the panel.
         acceptTabs(
           allNativeTabs.filter((tab) => tab.id !== request.tabId),
           false,
@@ -423,10 +480,6 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       }
       return reply?.ok === true;
     },
-    /**
-     * A selection supersedes any in-flight open. Selecting a different tab also
-     * drops a pending address focus; selecting the awaited tab keeps it.
-     */
     cancelPendingActivation(selectedTabId?: string): void {
       pendingActivation = null;
       pendingCommand = null;
@@ -434,11 +487,6 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
         pendingAddressFocus = null;
       }
     },
-    /**
-     * Resolves with the tab this request still owns once it is selected, or null
-     * when the request was superseded, failed, or its activation already landed
-     * through a state push (the push path finishes any pending address focus).
-     */
     async open(url: string, newTab: boolean, focusAfterOpen = false): Promise<string | null> {
       controller.setState("errorText", null);
       controller.setState("pendingNewTab", false);

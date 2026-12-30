@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { createCodexSessionInitializationFixtureForTest } from "../extensions/codex/test-api.js";
+import { setRuntimeConfigSnapshot } from "../src/config/runtime-snapshot.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -177,6 +178,8 @@ it.each([
       registry.agentHarnesses.push({ pluginId: "codex", source: "runtime", harness });
       markPluginRegistryActive(registry);
       const invokeFork = async () => {
+        const config = {};
+        setRuntimeConfigSnapshot(config);
         writeLink({
           sessionKey: params.source.sessionKey,
           agentId: "main",
@@ -193,7 +196,7 @@ it.each([
           { sessionKey: params.source.sessionKey, entryId: params.source.entryId },
           {
             context: {
-              getRuntimeConfig: () => ({}),
+              getRuntimeConfig: () => config,
               getSessionEventSubscriberConnIds: () => new Set(),
               broadcastToConnIds: vi.fn(),
             },
@@ -239,7 +242,6 @@ it.each([
               patch = await input.afterCreate!(context);
             } finally {
               if (failure === "import") {
-                // The import fault must not alter schema admission during rollback.
                 openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
                   "DROP TRIGGER reject_import",
                 );
@@ -336,7 +338,6 @@ it.each([
       });
 
       if (failure === "import") {
-        // Allow the child header so the callback captures identity before imported messages fail.
         openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
           "CREATE TRIGGER reject_import BEFORE INSERT ON transcript_events WHEN NEW.navigation_type = 'message' BEGIN SELECT RAISE(ABORT, 'injected import failure'); END",
         );

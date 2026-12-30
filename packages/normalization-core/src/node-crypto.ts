@@ -27,7 +27,6 @@ export function sha256StableValue(
     },
     normalizeString,
   );
-  // Whole JSON string tokens keep surrogate pairs together at every UTF-8 boundary.
   byteWeight += Buffer.byteLength(text);
   return {
     digest: digest ? digest.update(text).digest("hex") : sha256Hex(text),
@@ -39,7 +38,6 @@ export function sha256HexPrefixCore(input: string | Uint8Array, length: number):
   return sha256Hex(input).slice(0, length);
 }
 
-/** Redacts an identifier to a stable hash label, or "-" for missing values. */
 export function redactIdentifier(value: string | undefined, opts?: { len?: number }): string {
   const trimmed = normalizeOptionalString(value);
   if (!trimmed) {

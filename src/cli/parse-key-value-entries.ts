@@ -10,7 +10,7 @@ export function parseKeyValueEntries(
   for (const raw of values ?? []) {
     const separatorIndex = raw.indexOf("=");
     if (separatorIndex <= 0) {
-      fail(`${label} entries must use KEY=VALUE.`);
+      fail(`${label} entries must use NAME=VALUE.`);
     }
     const key = raw.slice(0, separatorIndex).trim();
     if (!key) {

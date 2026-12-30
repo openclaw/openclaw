@@ -1,7 +1,9 @@
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 
-/** Internal Hook adapter; the public Cron facade retains its existing wake contract. */
+export type DeferredHookAction = "wake" | "agent";
+
 export type DeferredHookWake = (opts: {
+  hookAction: DeferredHookAction;
   text: string;
   agentId: string;
   expectedTarget?: SessionEventTarget;

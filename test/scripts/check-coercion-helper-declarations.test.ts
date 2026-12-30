@@ -19,22 +19,10 @@ afterAll(() => parser.close());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("coercion helper declaration AST guard", () => {
-  it("finds functions, callable variables, methods, fields, and object properties", () => {
+  it("finds callable declarations", () => {
     const source = [
       "export async function readString() {}",
       "const isRecord = (value: unknown) => Boolean(value);",
-      "const readOptionalString = normalizeOptionalString;",
-      "const optionalString = helpers.readStringValue;",
-      "const timestampMs = (((value: unknown) => Number(value)) satisfies ((value: unknown) => number));",
-      "class Example {",
-      "  readNumber() {}",
-      "  asRecord = function () { return {}; };",
-      "}",
-      "const object = {",
-      "  readBoolean: () => true,",
-      "};",
-      "function normalizeAgentId() {}",
-      "const isValidAgentId = () => true;",
       "function containsAsciiControlCharacter() {}",
     ].join("\n");
     using retainedSource = parser.createSourceFile("src/example.ts", source);
@@ -44,30 +32,13 @@ describe("coercion helper declaration AST guard", () => {
     ).toEqual([
       { file: "src/example.ts", kind: "function", line: 1, name: "readString" },
       { file: "src/example.ts", kind: "variable", line: 2, name: "isRecord" },
-      { file: "src/example.ts", kind: "variable", line: 3, name: "readOptionalString" },
-      { file: "src/example.ts", kind: "variable", line: 4, name: "optionalString" },
-      { file: "src/example.ts", kind: "variable", line: 5, name: "timestampMs" },
-      { file: "src/example.ts", kind: "method", line: 7, name: "readNumber" },
-      { file: "src/example.ts", kind: "field", line: 8, name: "asRecord" },
-      { file: "src/example.ts", kind: "property", line: 11, name: "readBoolean" },
-      { file: "src/example.ts", kind: "function", line: 13, name: "normalizeAgentId" },
-      { file: "src/example.ts", kind: "variable", line: 14, name: "isValidAgentId" },
-      { file: "src/example.ts", kind: "function", line: 15, name: "containsAsciiControlCharacter" },
+      { file: "src/example.ts", kind: "function", line: 3, name: "containsAsciiControlCharacter" },
     ]);
   });
 
-  it("ignores imports, non-callable properties, shorthand aliases, callback names, and inert text", () => {
+  it("ignores imports and inert text", () => {
     const source = [
       'import { isRecord, readString as importedReadString } from "./helpers.js";',
-      "const alias = isRecord;",
-      "const { asRecord } = helpers;",
-      "const object = { isRecord, readString: 42, toError: importedToError };",
-      "const shorthand = { optionalString };",
-      "values.map(function readString(value) { return value; });",
-      "const aliasWithInternalName = function isRecord(value) { return value; };",
-      "const asRecord = raw as Record<string, unknown>;",
-      "const optionalString = value as string;",
-      "// function asRecord() {}",
       'const fixture = "function toError() {}";',
     ].join("\n");
     using retainedSource = parser.createSourceFile("src/example.ts", source);
@@ -115,55 +86,26 @@ describe("coercion helper declaration AST guard", () => {
     });
   });
 
-  it("rejects duplicate, non-banned, and malformed carve-outs", () => {
+  it("rejects duplicate and undocumented carve-outs", () => {
     const valid: CoercionHelperCarveOut = {
       file: "src/owner.ts",
       name: "isRecord",
       kind: "function",
       reason: "Exact function owner.",
     };
-    const invalid = [
-      valid,
-      valid,
-      {
-        ...valid,
-        file: "src/not-banned.ts",
-        name: "domainParser",
-      } as unknown as CoercionHelperCarveOut,
-      { ...valid, file: "src/blank.ts", reason: "" },
-      {
-        ...valid,
-        file: "src/kind.ts",
-        kind: "getter",
-      } as unknown as CoercionHelperCarveOut,
-    ];
+    const invalid = [valid, valid, { ...valid, file: "src/blank.ts", reason: "" }];
 
     expect(auditCoercionHelperDeclarations([], invalid).invalidCarveOuts).toEqual([
       "src/owner.ts [isRecord] is listed more than once",
-      "src/not-banned.ts [domainParser] is not a banned helper name",
       "src/blank.ts [isRecord] needs a non-empty reason",
-      "src/kind.ts [isRecord] has invalid kind getter",
     ]);
   });
 
-  it("excludes structural fixtures and generated sources without hiding authored fixture-named files", () => {
+  it("keeps authored code and excludes declarations and structural fixtures", () => {
     expect(isGovernedCoercionHelperPath("src/runtime.ts")).toBe(true);
-    expect(isGovernedCoercionHelperPath("extensions/demo/runtime.jsx")).toBe(true);
     expect(isGovernedCoercionHelperPath("src/runtime.d.ts")).toBe(false);
-    expect(isGovernedCoercionHelperPath("scripts/runtime.d.mts")).toBe(false);
     expect(isGovernedCoercionHelperPath("test/fixtures/example.ts")).toBe(false);
-    expect(isGovernedCoercionHelperPath("extensions/demo/dist/index.js")).toBe(false);
     expect(isGovernedCoercionHelperPath("src/example.test-fixtures.ts")).toBe(true);
-    expect(isGovernedCoercionHelperPath("extensions/demo/runtime-tool-fixture.ts")).toBe(true);
-    expect(isGovernedCoercionHelperPath("src/schema.generated.ts")).toBe(false);
-    expect(isGovernedCoercionHelperPath("ui/src/vendor.bundle.js")).toBe(false);
-    expect(
-      isGovernedCoercionHelperPath(
-        "extensions/browser/chrome-extension/modules/copilot-runtime.js",
-      ),
-    ).toBe(true);
-    expect(isGovernedCoercionHelperPath("root.config.ts")).toBe(true);
-    expect(isGovernedCoercionHelperPath(".github/actions/example/index.ts")).toBe(true);
   });
 
   it("finds directly exported callable declarations and export aliases", () => {

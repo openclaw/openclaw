@@ -15,7 +15,6 @@ import {
   workspaceRepairsEnabled,
 } from "./policy-runtime.js";
 
-// Policy review-required repairs surface proposed config changes without applying them.
 type PolicyCheckId = (typeof POLICY_CHECK_IDS)[number];
 
 const REVIEW_REQUIRED_REPAIR_CHECK_IDS = new Set<PolicyCheckId>([

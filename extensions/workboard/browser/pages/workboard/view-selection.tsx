@@ -3,7 +3,6 @@ import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coe
 import { createMemo, Show } from "solid-js";
 import { Dialog, SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import {
@@ -33,14 +32,13 @@ import { DraftChoices } from "./view-draft-choices.tsx";
 import {
   canMutate,
   formatPriorityLabel,
-  workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
   renderPriorityIcon,
   formatStatusLabel,
   type WorkboardProps,
 } from "./view-helpers.tsx";
-import { liveInputValue } from "./view-input-value.ts";
+import { LabelChoices } from "./view-label-choices.tsx";
 const KEEP_AGENT = "workboard:keep-agent";
 type CardPatch = Partial<Pick<WorkboardCard, "priority" | "labels" | "agentId">>;
 type SelectionAction =
@@ -100,11 +98,15 @@ export function reconcileSelectionScope(workboard: WorkboardProps) {
     }
   }
 }
+function observeSelection(cards: readonly WorkboardCard[], cardIds: readonly string[]) {
+  const selected = new Set(cardIds);
+  return cards.filter((card) => selected.has(card.id));
+}
 async function applySelection(
   props: WorkboardProps,
   cardIds: string[],
   action: SelectionAction,
-  observedCards = getWorkboardState(props.host).cards.filter((card) => cardIds.includes(card.id)),
+  observedCards = observeSelection(getWorkboardState(props.host).cards, cardIds),
 ) {
   const state = getWorkboardState(props.host);
   if (
@@ -232,9 +234,7 @@ async function applySelection(
       })} ${state.error}`;
       if (state.bulkDialog) {
         state.bulkDialog.cardIds = cardIds.filter((id) => state.selectedCardIds.has(id));
-        state.bulkDialog.observedCards = state.cards.filter((card) =>
-          state.bulkDialog?.cardIds.includes(card.id),
-        );
+        state.bulkDialog.observedCards = observeSelection(state.cards, state.bulkDialog.cardIds);
       }
     } else {
       state.bulkDialog = null;
@@ -273,21 +273,22 @@ export function SelectionActions(input: {
   );
   const openDialog = (kind: "edit" | "delete") => {
     state().error = null;
-    const observedCards = state().cards.filter((card) => cardIds().includes(card.id));
+    const ids = cardIds();
+    const observedCards = observeSelection(state().cards, ids);
     state().bulkDialog =
       kind === "delete"
         ? {
             kind,
-            cardIds: cardIds(),
+            cardIds: ids,
             observedCards,
           }
         : {
             kind,
-            cardIds: cardIds(),
+            cardIds: ids,
             observedCards,
             priority: "",
             agentId: KEEP_AGENT,
-            labels: "",
+            labels: [],
             labelMode: "keep",
           };
     input.workboard.onRequestUpdate?.();
@@ -418,7 +419,7 @@ function editPatch(
   if (draft.agentId !== KEEP_AGENT) {
     patch.agentId = draft.agentId;
   }
-  const labels = normalizeUniqueTrimmedStringList(draft.labels.split(","));
+  const labels = normalizeUniqueTrimmedStringList(draft.labels);
   switch (draft.labelMode) {
     case "keep":
       break;
@@ -445,29 +446,6 @@ export function SelectionDialog(props: { workboard: WorkboardProps }) {
     </Show>
   );
 }
-function SelectionLabelsInput(props: {
-  draft: Extract<
-    WorkboardBulkDialog,
-    {
-      kind: "edit";
-    }
-  >;
-  disabled: boolean;
-}) {
-  const bindValue = liveInputValue(() => props.draft.labels);
-  return (
-    <input
-      class="settings-input"
-      aria-label={t("workboard.fieldLabels")}
-      placeholder={t("workboard.bulkLabelsPlaceholder")}
-      ref={bindValue}
-      disabled={props.disabled}
-      onInput={(event) => {
-        props.draft.labels = event.currentTarget.value;
-      }}
-    />
-  );
-}
 function SelectionDialogContent(props: { workboard: WorkboardProps; draft: WorkboardBulkDialog }) {
   const state = workboardViewState(() => props.workboard);
   const draft = () => {
@@ -489,6 +467,19 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
       Boolean(current.priority || current.agentId !== KEEP_AGENT || current.labelMode !== "keep")
     );
   };
+  const labelsTooMany = () => {
+    const current = editDraft();
+    if (current?.labelMode === "replace") {
+      return current.labels.length > 12;
+    }
+    if (current?.labelMode !== "add") {
+      return false;
+    }
+    const remainingIds = new Set(current.cardIds);
+    return current.observedCards.some(
+      (card) => remainingIds.has(card.id) && new Set([...card.labels, ...current.labels]).size > 12,
+    );
+  };
   const close = () => {
     if (state().bulkSaving) {
       return false;
@@ -498,6 +489,9 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
     return true;
   };
   const save = () => {
+    if (labelsTooMany()) {
+      return;
+    }
     const current = draft();
     void applySelection(
       props.workboard,
@@ -617,12 +611,24 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
                     }}
                   />
                   <Show when={edit().labelMode !== "keep"}>
-                    <SelectionLabelsInput draft={edit()} disabled={state().bulkSaving} />
+                    <LabelChoices
+                      owner={props.workboard}
+                      value={edit().labels}
+                      limit={edit().labelMode === "remove" ? undefined : 12}
+                      disabled={state().bulkSaving}
+                      onChange={(labels) => {
+                        edit().labels = labels;
+                        props.workboard.onRequestUpdate?.();
+                      }}
+                    />
                   </Show>
                 </div>
               </>
             );
           }}
+        </Show>
+        <Show when={labelsTooMany()}>
+          <p role="alert">{t("workboard.bulkLabelLimit")}</p>
         </Show>
         <openclaw-modal-actions class="workboard-modal__actions">
           <button class="btn" type="button" autofocus disabled={state().bulkSaving} onClick={close}>
@@ -634,6 +640,7 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
             disabled={
               state().bulkSaving ||
               !changed() ||
+              labelsTooMany() ||
               !props.workboard.connected ||
               !canMutate(props.workboard)
             }
@@ -644,10 +651,6 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
           </button>
         </openclaw-modal-actions>
       </form>
-      <WorkboardErrorToast
-        owner={state()}
-        error={workboardErrorMessage(state(), props.workboard.pageError)}
-      />
     </Dialog>
   );
 }

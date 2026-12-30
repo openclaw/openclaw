@@ -4,7 +4,7 @@ export * from "./bash-executor.js";
 export * from "./compaction/compaction.js";
 export * from "./event-bus.js";
 export * from "./extensions/index.js";
-export type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "./extensions/types.js";
+export type { ExtensionFactory } from "./extensions/types.js";
 export * from "./model-registry.js";
 export * from "./resource-loader.js";
 export * from "./session-manager.js";

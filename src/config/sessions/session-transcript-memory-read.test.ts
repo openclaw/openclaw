@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../../packages/agent-core/src/operator-messages.js";
 import { readRecentSessionConversationTextAsync } from "../../gateway/session-transcript-readers.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { contextBudgetStatusFixture } from "./context-budget.test-support.js";
@@ -32,18 +33,11 @@ import { readSessionTranscriptWatermarkAsync } from "./session-transcript-waterm
 import { readRecentUserAssistantTextForSession as recentText } from "./transcript.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type InternalSessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory transcript read opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory transcript read allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory transcript read opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory transcript read allocated a worker"));
 
 const env = { OPENCLAW_STATE_DIR: "/synthetic/memory-transcript-read" };
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };
@@ -158,7 +152,9 @@ describe("memory transcript read adapters", () => {
     );
     expect(result).toMatchObject([
       { entryId: "root", message: { content: "Root" }, carriers: [{ content: "Root facts" }] },
+      { entryId: "current", message: { content: "Current input" }, carriers: [] },
     ]);
+    expect(result).toHaveLength(2);
     await expect(
       runWithSessionTranscriptReadFence({ ...receipt, generation: "stale" }, read),
     ).rejects.toThrow("anchor changed");
@@ -252,6 +248,7 @@ describe("memory transcript read adapters", () => {
   it.each(["restart", "compaction", "reset"] as const)(
     "does not revive prompt updates retired by %s while retaining runtime facts",
     async (boundary) => {
+      const carriedUpdate = `${SYSTEM_PROMPT_UPDATE_HEADER}\n\nRetired carried rule`;
       const { scope } = await fixture("retired-update", "main", [
         message("user", null, "user", "Retained input"),
         control("custom_message", "update", "user", {
@@ -266,10 +263,23 @@ describe("memory transcript read adapters", () => {
           details: { kind: "runtime-context", turnScoped: true },
           display: false,
         }),
+        control("custom_message", "carrier", "runtime", {
+          customType: "openclaw.runtime-context",
+          content: `Carrier facts\n\n${carriedUpdate}`,
+          details: {
+            source: "openclaw-runtime-context",
+            runtimeContextCarrier: true,
+            fragments: [
+              { kind: "conversation-data", text: "Carrier facts" },
+              { kind: "runtime-instruction", text: carriedUpdate },
+            ],
+          },
+          display: false,
+        }),
         control(
           boundary === "restart" ? "custom" : boundary,
           "boundary",
-          "runtime",
+          "carrier",
           boundary === "restart"
             ? {
                 customType: "openclaw.system-prompt",
@@ -279,13 +289,16 @@ describe("memory transcript read adapters", () => {
         ),
       ]);
       const context = await readSessionTranscriptModelContextAsync(scope, (value) => value);
-      expect(
+      const modelContext = JSON.stringify(
         buildSessionContext(context.events.filter(isIndexedSessionEntry)).messages,
-      ).not.toContainEqual(expect.objectContaining({ content: "Retired override" }));
+      );
+      expect(modelContext).not.toContain("Retired override");
+      expect(modelContext).not.toContain("Retired carried rule");
       await withSessionTranscriptDeltaReader(scope, async (reader) => {
         const groups = await reader.replayGroups({ entryIds: ["user"] });
         expect(groups[0]?.carriers).toEqual([
           expect.objectContaining({ role: "custom", content: "Retained facts" }),
+          expect.objectContaining({ role: "custom", content: "Carrier facts" }),
         ]);
       });
     },
@@ -513,11 +526,55 @@ describe("memory transcript read adapters", () => {
           const visible = await reader.visible({});
           assert(visible.kind === "page");
           expect(ids(visible.events.map((row) => row.event))).toEqual(["user", "answer"]);
-          expect(await reader.replayGroups({ entryIds: ["user", "current-user"] })).toMatchObject([
-            { entryId: "user", message: { role: "user", content: "Question" }, carriers: [] },
+          expect(
+            await reader.replayGroups({ entryIds: ["user", "current-user", "future"] }),
+          ).toEqual([
+            expect.objectContaining({
+              entryId: "user",
+              message: expect.objectContaining({ role: "user", content: "Question" }),
+              carriers: [],
+            }),
+            expect.objectContaining({
+              entryId: "current-user",
+              message: expect.objectContaining({ role: "user", content: "Current input" }),
+              carriers: [],
+            }),
           ]);
         });
       }),
     );
+  });
+});
+
+it("preflights incognito compaction through the explicit memory adapter without SQLite or workers", async () => {
+  const { scope, binding, actor } = await fixture("compaction", "main", [
+    message("first", null, "user", "Earlier request"),
+    message("last", "first", "user", "Current request"),
+  ]);
+  const { prepareGatewaySessionCompaction } =
+    await import("../../gateway/server-methods/sessions-compaction-runner.js");
+  const { attachCompactionAccountingRecorder, readCompactionAccountingRecorder } =
+    await import("../../agents/embedded-agent-runner/run/compaction-accounting-bridge.js");
+  await runWithSessionActorStorage(binding, async () => {
+    const entry = actor.storage!.readCurrent({ type: "session.entry.read", input: {} }, authority)!;
+    const prepared = await prepareGatewaySessionCompaction({
+      ...scope,
+      cfg: { agents: { defaults: { model: { primary: "fixture/model" } } } },
+      sessionStoreKey: scope.sessionKey,
+      entry,
+    });
+    expect(prepared.reason).toBeUndefined();
+    const memory = prepared.preparedSession?.memoryTranscript;
+    expect(memory?.sessionManager.getBranch().map((row) => row.id)).toEqual(["first", "last"]);
+    expect(memory?.sessionTarget).toMatchObject({
+      sessionId: scope.sessionId,
+      storePath: scope.storePath,
+    });
+    const runtimeContext = {};
+    attachCompactionAccountingRecorder(runtimeContext, {
+      preparedSession: prepared.preparedSession,
+    });
+    expect(readCompactionAccountingRecorder(runtimeContext)?.memoryTranscript).toBe(memory);
+    memory!.assertActive();
   });
 });

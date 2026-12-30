@@ -107,8 +107,6 @@ export class ReefSqliteReplayStore implements ReplayStore {
       namespace: REEF_REPLAY_NAMESPACE,
       maxEntries: REEF_REPLAY_MAX_ENTRIES,
       overflowPolicy: "reject-new" as const,
-      // Once this expires, the protocol rejects the original envelope by age.
-      // The margin covers clock skew and delayed local processing.
       defaultTtlMs: REEF_REPLAY_TTL_MS,
     };
     this.#store = runtime.state.openKeyedStoreV2<ReefReplayRecord>(options);
@@ -117,12 +115,9 @@ export class ReefSqliteReplayStore implements ReplayStore {
   #mutate<T>(key: string, prepare: () => ReplayMutation<T>): Promise<T> {
     const comparison = this.#store;
     return this.#enqueue(async () => {
-      // Keep invocation order through durable settlement and local owner publication.
       const mutation = prepare();
       let observation = await comparison.observe(key);
       for (;;) {
-        // A validation/preparation failure has no write to settle. A concurrent
-        // repair can take effect on the next request instead of retrying the error.
         const decision = mutation.decide(parseReplayRecord(observation.value));
         const result = await comparison.compareAndApply(
           key,

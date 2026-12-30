@@ -108,8 +108,6 @@ export function assertSolePluginPolicy(config, specimen, baseline) {
     false,
     "retirement disabled permitted channel or slot plugins",
   );
-  // Selected slots and configured bundled channels can bypass this list; the
-  // Gateway inventory comparison below owns equality of effective eligibility.
   const allow = config.plugins?.allow;
   assert(
     Array.isArray(allow) &&
@@ -219,7 +217,6 @@ async function run(mode, expectedVersion) {
       specimen.plugins,
       "baseline policy changed before observation",
     );
-    // The published 9.2 RPC exposes policy eligibility; runtime.state is a later addition.
     const enabledPlugins = readEnabledPolicyPlugins(gatewayInventory("baseline-runtime"));
     writeJson(artifact("baseline-activation.json"), {
       baselineVersion: expectedVersion,
@@ -236,7 +233,6 @@ async function run(mode, expectedVersion) {
   if (mode === "live") {
     const inventory = gatewayInventory("candidate-runtime");
     const activePlugins = assertPreservedPluginActivation(inventory, baseline);
-    // Unauthorized hook traffic proves the preserved core route without scheduling a turn.
     const response = await fetch(`http://127.0.0.1:18789${specimen.hooks.path}/wake`, {
       method: "POST",
       body: "{}",

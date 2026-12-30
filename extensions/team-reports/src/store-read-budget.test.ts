@@ -51,7 +51,6 @@ it("aggregates across payload pages without paging metadata already retained for
     totals: { github: { issueComments: 1 } },
     members: [{ login: "alice", github: { items: [{ title: "Comment 200" }] } }],
   });
-  // Two source metadata reads plus three bounded payload reads.
   expect(reads.mock.calls.length).toBeLessThanOrEqual(5);
   const payloadSizes = reads.mock.results.flatMap((result) =>
     result.type === "return" &&

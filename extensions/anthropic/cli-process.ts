@@ -1,22 +1,22 @@
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 import { attachErrorDiagnostic } from "openclaw/plugin-sdk/error-runtime";
 import { redactSensitiveFieldValue, redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
 import {
   createOwnedStdioProcess,
   type OwnedStdioProcess,
 } from "openclaw/plugin-sdk/process-runtime";
-import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 
 type ClaudeCliSpawnOptions = Pick<
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   "command" | "argv0" | "args" | "cwd" | "env"
 > & {
   signal?: AbortSignal;
 };
 
 export type ClaudeCliProcessContext = Pick<
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   "command" | "argv0" | "args" | "cwd" | "env" | "abortSignal" | "assertCurrent"
 > & { prepareCredentialUse?: () => Promise<void> };
 
@@ -26,7 +26,6 @@ const STDERR_CAPTURE_CHARS = 8_192;
 const STDERR_PREVIEW_CHARS = 2_000;
 const STDERR_DRAIN_GRACE_MS = 200;
 
-/** Owns process-wide diagnostics and the credentials needed to redact warm turns. */
 export function createClaudeCliProcessOwner(
   currentContext: () => ClaudeCliProcessContext | undefined,
   secretInput?: ClaudeCliSecretInput,
@@ -39,7 +38,6 @@ export function createClaudeCliProcessOwner(
     context.assertCurrent?.();
   };
   assertCurrent();
-  // Prepared credentials are destroyed after each turn; a warm child outlives that preparation.
   const credential = secretInput?.createData();
   let environment: ClaudeCliSpawnOptions["env"] = {};
   let child: OwnedStdioProcess | undefined;
@@ -69,7 +67,6 @@ export function createClaudeCliProcessOwner(
       if (tail.length > STDERR_CAPTURE_CHARS) {
         const bounded = sliceUtf16Safe(tail, -STDERR_CAPTURE_CHARS);
         const newline = bounded.indexOf("\n");
-        // Drop a clipped line in full: its missing prefix may identify a credential.
         tail = newline < 0 ? "" : bounded.slice(newline + 1);
         dropPartialLine = newline < 0;
       }
@@ -106,7 +103,6 @@ export function createClaudeCliProcessOwner(
       if (disposed || !context || context.abortSignal?.aborted) {
         return error;
       }
-      // Process exit can precede stderr EOF. Descendants may keep the pipe open.
       if (child && exited) {
         await raceWithTimeout(
           child.wait().catch(() => undefined),
@@ -118,8 +114,6 @@ export function createClaudeCliProcessOwner(
         return error;
       }
       let diagnostic = tail;
-      // Known opaque credentials need exact-value masking as well as pattern redaction.
-      // Warm turns can mint new grants while the child retains its original environment.
       const secrets = [environment, context.env].flatMap((env) =>
         Object.entries(env).flatMap(([name, value]) =>
           value && redactSensitiveFieldValue(name, value, { mode: "tools" }) !== value
@@ -144,7 +138,6 @@ export function createClaudeCliProcessOwner(
         -STDERR_PREVIEW_CHARS,
       ).trim();
       if (diagnostic && error instanceof Error) {
-        // Independent pipes cannot attribute warm stderr to a turn or classify its failure.
         attachErrorDiagnostic(
           error,
           `stderr (process-wide; may include earlier turns): ${diagnostic}`,

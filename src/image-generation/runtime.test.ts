@@ -1,31 +1,18 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
 
-type ImageGenerationRuntimeDeps = NonNullable<Parameters<typeof generateImage>[1]>;
 type Geometry = NonNullable<ImageGenerationProvider["capabilities"]["geometry"]>;
-
-let providers: ImageGenerationProvider[] = [];
-
-const runtimeDeps: ImageGenerationRuntimeDeps = {
-  getProvider: (providerId) => providers.find((provider) => provider.id === providerId),
-  listProviders: () => providers,
-  log: { warn() {} },
-};
 
 function imageConfig(primary: string, fallbacks: string[] = [], timeoutMs?: number) {
   return { agents: { defaults: { mediaModels: { image: { primary, fallbacks, timeoutMs } } } } };
-}
-
-function runGenerateImage(params: Partial<GenerateImageParams> = {}) {
-  return generateImage({ cfg: {}, prompt: "draw a cat", ...params }, runtimeDeps);
 }
 
 const imageResult = {
   images: [{ buffer: Buffer.from("png-bytes"), mimeType: "image/png", fileName: "sample.png" }],
   model: "img-v1",
 };
-let seenRequest: ImageGenerationRequest | undefined;
 
 const referenceImage = { buffer: Buffer.from("reference"), mimeType: "image/png" };
 function geometryCapabilities(
@@ -35,54 +22,52 @@ function geometryCapabilities(
   return { generate: mode, edit: { enabled: true, ...mode }, geometry };
 }
 
-function createProvider(
-  id: string,
-  overrides: Partial<Omit<ImageGenerationProvider, "id">> = {},
-): ImageGenerationProvider {
+type ProviderFixture = Pick<ImageGenerationProvider, "id"> & Partial<ImageGenerationProvider>;
+
+function imageRuntime(...fixtures: ProviderFixture[]) {
+  const requests: ImageGenerationRequest[] = [];
+  const providers: ImageGenerationProvider[] = [];
+  for (const fixture of fixtures) {
+    providers.push({
+      capabilities: { generate: {}, edit: { enabled: false } },
+      ...fixture,
+      async generateImage(request) {
+        requests.push(request);
+        return fixture.generateImage ? fixture.generateImage(request) : imageResult;
+      },
+    });
+  }
   return {
-    id,
-    capabilities: { generate: {}, edit: { enabled: false } },
-    async generateImage(req) {
-      seenRequest = req;
-      return imageResult;
-    },
-    ...overrides,
+    requests,
+    run: (params: Partial<GenerateImageParams>) =>
+      generateImage(
+        { cfg: {}, prompt: "draw a cat", ...params },
+        {
+          getProvider: (id) => providers.find((provider) => provider.id === id),
+          listProviders: () => providers,
+          log: { warn() {} },
+        },
+      ),
   };
 }
 
-function createBufferedImageProvider(id: string, buffers: Buffer[]): ImageGenerationProvider {
-  return createProvider(id, {
-    generateImage: async () => ({
-      images: buffers.map((buffer) => ({ buffer, mimeType: "image/png" })),
-    }),
-  });
-}
-
-function useProvider(id: string, overrides?: Partial<Omit<ImageGenerationProvider, "id">>) {
-  providers = [createProvider(id, overrides)];
-}
-
 describe("image-generation runtime", () => {
-  beforeEach(() => {
-    providers = [];
-    seenRequest = undefined;
-  });
-
   it.each(["grok-imagine-image-unknown", "xai/"])(
     "rejects unknown explicit model %s",
     async (modelOverride) => {
-      useProvider("xai", {
+      const { run, requests } = imageRuntime({
+        id: "xai",
         defaultModel: "grok-imagine-image",
         models: ["grok-imagine-image"],
       });
 
       await expect(
-        runGenerateImage({
+        run({
           cfg: imageConfig("xai/grok-imagine-image"),
           modelOverride,
         }),
       ).rejects.toThrow(`Unknown model override: ${modelOverride}`);
-      expect(seenRequest).toBeUndefined();
+      expect(requests).toHaveLength(0);
     },
   );
 
@@ -92,19 +77,28 @@ describe("image-generation runtime", () => {
   ])(
     "resolves configured %s or provider %s timeout",
     async (configured, providerDefault, expected) => {
-      useProvider("image-plugin", { defaultTimeoutMs: providerDefault });
-      await runGenerateImage({ cfg: imageConfig("image-plugin/img-v1", [], configured) });
-      expect(seenRequest).toMatchObject({ timeoutMs: expected });
+      const { run, requests } = imageRuntime({
+        id: "image-plugin",
+        defaultTimeoutMs: providerDefault,
+      });
+      await run({ cfg: imageConfig("image-plugin/img-v1", [], configured) });
+      expect(requests[0]).toMatchObject({ timeoutMs: expected });
     },
   );
 
   it("falls through when an image provider returns an empty buffer", async () => {
-    providers = [
-      createBufferedImageProvider("empty", [Buffer.from("partial"), Buffer.alloc(0)]),
-      createBufferedImageProvider("valid", [Buffer.from("png-bytes")]),
-    ];
+    const buffered = (id: string, buffers: Buffer[]) => ({
+      id,
+      generateImage: async () => ({
+        images: buffers.map((buffer) => ({ buffer, mimeType: "image/png" })),
+      }),
+    });
+    const { run } = imageRuntime(
+      buffered("empty", [Buffer.from("partial"), Buffer.alloc(0)]),
+      buffered("valid", [Buffer.from("png-bytes")]),
+    );
 
-    const result = await runGenerateImage({ cfg: imageConfig("empty/img-v1", ["valid/img-v2"]) });
+    const result = await run({ cfg: imageConfig("empty/img-v1", ["valid/img-v2"]) });
 
     expect(result.provider).toBe("valid");
     expect(result.images[0]?.buffer).toEqual(Buffer.from("png-bytes"));
@@ -117,57 +111,91 @@ describe("image-generation runtime", () => {
     ]);
   });
 
-  it("applies inferred resolution only to compatible fallback candidates", async () => {
-    const seenResolutions: Array<string | undefined> = [];
-    let unavailableProvider = "";
-    function resolutionProvider(
-      id: string,
-      supportsResolution: boolean,
-      resolutionsByModel?: Geometry["resolutionsByModel"],
-    ) {
-      return createProvider(id, {
-        capabilities: geometryCapabilities(
-          supportsResolution ? { resolutions: ["1K", "2K", "4K"], resolutionsByModel } : undefined,
-          { supportsResolution },
-        ),
-        async generateImage(req) {
-          seenResolutions.push(req.resolution);
-          if (unavailableProvider === id) {
-            throw new Error(`${id} unavailable`);
-          }
-          return { images: imageResult.images };
+  it("keeps an explicit ratio distinct from a discarded size on fallback", async () => {
+    const { run, requests } = imageRuntime(
+      {
+        id: "canvas",
+        capabilitiesByModel: {
+          precise: {
+            ...geometryCapabilities(undefined, { supportsSize: true, supportsAspectRatio: true }),
+            output: { formats: ["webp"] },
+          },
         },
-      });
-    }
-    providers = [
-      resolutionProvider("openai", false),
-      resolutionProvider("google", true),
-      resolutionProvider("fal", true, { image: [] }),
-    ];
-    for (const [primary, fallback, unavailable, winner, expected] of [
-      ["google/image", "fal/image", "google", "fal", ["2K", undefined]],
-      ["fal/image", "google/image", "fal", "google", [undefined, "2K"]],
-      ["openai/image", "google/image", "openai", "google", [undefined, "2K"]],
-      ["openai/image", undefined, "", "openai", [undefined]],
-    ] as const) {
-      unavailableProvider = unavailable;
-      seenResolutions.length = 0;
-      const result = await runGenerateImage({
-        cfg: imageConfig(primary, fallback ? [fallback] : []),
+        async generateImage() {
+          throw new Error("incompatible geometry");
+        },
+      },
+      {
+        id: "ratio",
+        capabilities: geometryCapabilities(
+          { aspectRatios: ["16:9", "9:16"] },
+          { supportsSize: false, supportsAspectRatio: true },
+        ),
+      },
+    );
+    const hints = { size: "1280x720", aspectRatio: "9:16", outputFormat: "webp" } as const;
+    const result = await run({
+      cfg: imageConfig("canvas/precise", ["ratio/image"]),
+      autoProviderFallback: false,
+      ...hints,
+    });
+    expect(requests[0]).toMatchObject(hints);
+    expect(requests[1]).toMatchObject({
+      provider: "ratio",
+      size: undefined,
+      aspectRatio: "9:16",
+      outputFormat: undefined,
+    });
+    expect(result.normalization?.aspectRatio?.derivedFrom).toBeUndefined();
+    expect(result.metadata).not.toHaveProperty("aspectRatioDerivedFromSize");
+    expect(result.ignoredOverrides).toEqual([
+      { key: "size", value: "1280x720" },
+      { key: "outputFormat", value: "webp" },
+    ]);
+  });
+
+  it.each([
+    ["google", "fal", "fal", ["2K", undefined]],
+    ["fal", "google", "google", [undefined, "2K"]],
+    ["openai", "google", "google", [undefined, "2K"]],
+    ["openai", undefined, "openai", [undefined]],
+  ] as const)(
+    "applies inferred resolution only to compatible candidates (primary %s, fallback %s)",
+    async (primary, fallback, winner, expected) => {
+      function resolutionProvider(id: string, geometry?: Geometry) {
+        return {
+          id,
+          capabilities: geometryCapabilities(geometry, { supportsResolution: Boolean(geometry) }),
+          async generateImage() {
+            if (fallback && primary === id) {
+              throw new Error(`${id} unavailable`);
+            }
+            return { images: imageResult.images };
+          },
+        };
+      }
+      const geometry: Geometry = { resolutions: ["1K", "2K", "4K"] };
+      const { run, requests } = imageRuntime(
+        resolutionProvider("openai"),
+        resolutionProvider("google", geometry),
+        resolutionProvider("fal", { ...geometry, resolutionsByModel: { image: [] } }),
+      );
+      const result = await run({
+        cfg: imageConfig(`${primary}/image`, fallback ? [`${fallback}/image`] : []),
         inferredResolution: "2K",
         inputImages: [referenceImage],
       });
       expect(result.provider).toBe(winner);
-      expect(seenResolutions).toEqual(expected);
+      expect(requests.map((request) => request.resolution)).toEqual(expected);
       if (!fallback) {
         expect(result.ignoredOverrides).toEqual([]);
       }
-    }
-  });
+    },
+  );
 
   it("skips candidates whose model-specific reference limit is too low", async () => {
-    const attemptedModels: string[] = [];
-    useProvider("fal", {
+    const { run, requests } = imageRuntime({
+      id: "fal",
       capabilities: {
         generate: {},
         edit: {
@@ -179,18 +207,15 @@ describe("image-generation runtime", () => {
           },
         },
       },
-      async generateImage(req) {
-        attemptedModels.push(req.model);
-        return { images: imageResult.images };
-      },
+      generateImage: async () => ({ images: imageResult.images }),
     });
-    const result = await runGenerateImage({
+    const result = await run({
       cfg: imageConfig("fal/xai/grok-imagine-image", ["fal/google/nano-banana-2-lite"]),
       prompt: "combine references",
       inputImages: Array.from({ length: 14 }, () => referenceImage),
     });
     expect(result.model).toBe("google/nano-banana-2-lite");
-    expect(attemptedModels).toEqual(["google/nano-banana-2-lite"]);
+    expect(requests.map((request) => request.model)).toEqual(["google/nano-banana-2-lite"]);
     expect(result.attempts).toEqual([
       {
         provider: "fal",
@@ -206,7 +231,8 @@ describe("image-generation runtime", () => {
     ["family/basic", 5],
     ["other", 1],
   ] as const)("enforces the reference limit for %s", async (model, limit) => {
-    useProvider("test", {
+    const { run, requests } = imageRuntime({
+      id: "test",
       capabilities: {
         generate: {},
         edit: {
@@ -218,27 +244,27 @@ describe("image-generation runtime", () => {
       },
     });
     const modelOverride = `test/${model}`;
-    const result = await runGenerateImage({
+    const result = await run({
       modelOverride,
       inputImages: Array.from({ length: limit }, () => referenceImage),
     });
     expect(result.images).toEqual(imageResult.images);
-    expect(seenRequest?.model).toBe(model);
+    expect(requests[0]?.model).toBe(model);
 
-    seenRequest = undefined;
     await expect(
-      runGenerateImage({
+      run({
         modelOverride,
         inputImages: Array.from({ length: limit + 1 }, () => referenceImage),
       }),
     ).rejects.toThrow(
       `${modelOverride} supports at most ${limit} reference image${limit === 1 ? "" : "s"}, ${limit + 1} requested`,
     );
-    expect(seenRequest).toBeUndefined();
+    expect(requests).toHaveLength(1);
   });
 
   it("preserves flexible-model dimensions for reference-image edits", async () => {
-    useProvider("canvas", {
+    const { run, requests } = imageRuntime({
+      id: "canvas",
       capabilities: geometryCapabilities(
         {
           sizes: ["1024x1024", "2048x1152", "1152x2048", "1536x1024"],
@@ -248,13 +274,13 @@ describe("image-generation runtime", () => {
       ),
     });
 
-    const result = await runGenerateImage({
+    const result = await run({
       cfg: imageConfig("canvas/flexible-image"),
       aspectRatio: "9:16",
       inputImages: [referenceImage],
     });
 
-    expect(seenRequest).toMatchObject({ aspectRatio: undefined, size: "1152x2048" });
+    expect(requests[0]).toMatchObject({ aspectRatio: undefined, size: "1152x2048" });
     expect(result.ignoredOverrides).toStrictEqual([]);
     expect(result.normalization?.size).toEqual({
       applied: "1152x2048",
@@ -262,9 +288,25 @@ describe("image-generation runtime", () => {
     });
   });
 
+  it("compares returned dimensions against the preset sent by the provider", async () => {
+    const buffer = createSolidPngBuffer(3, 2, { r: 255, g: 0, b: 0 });
+    const { run } = imageRuntime({
+      id: "canvas",
+      capabilities: geometryCapabilities(undefined, { supportsSize: true }),
+      generateImage: async () => ({
+        images: [{ buffer, mimeType: "image/png" }],
+        metadata: { requestedSize: "6x4", normalizedSize: "3x2" },
+      }),
+    });
+    const result = await run({ modelOverride: "canvas/image", size: "6x4" });
+    expect(result.ignoredOverrides).toEqual([]);
+    expect(result.normalization?.size).toEqual({ requested: "6x4", applied: "3x2" });
+  });
+
   it("uses model-specific geometry lists before provider normalization", async () => {
     const model = "krea/v2/medium/text-to-image";
-    useProvider("fal", {
+    const { run, requests } = imageRuntime({
+      id: "fal",
       capabilities: geometryCapabilities(
         {
           sizes: ["1024x1024", "1536x1024", "1024x1536"],
@@ -278,14 +320,14 @@ describe("image-generation runtime", () => {
       ),
     });
 
-    await runGenerateImage({
+    await run({
       cfg: imageConfig(`fal/${model}`),
       size: "1024x768",
       aspectRatio: "20:9",
       resolution: "4K",
     });
 
-    expect(seenRequest).toMatchObject({
+    expect(requests[0]).toMatchObject({
       size: "1024x768",
       aspectRatio: "20:9",
       resolution: "2K",
@@ -293,19 +335,20 @@ describe("image-generation runtime", () => {
   });
 
   it("ignores an explicit resolution for a model with no resolutions", async () => {
-    useProvider("minimax", {
+    const { run, requests } = imageRuntime({
+      id: "minimax",
       capabilities: geometryCapabilities(
         { resolutions: [], resolutionsByModel: { "image-hd": ["1K", "4K"] } },
         { supportsResolution: true },
       ),
     });
 
-    const result = await runGenerateImage({
+    const result = await run({
       cfg: imageConfig("minimax/image-01"),
       resolution: "4K",
     });
 
-    expect(seenRequest?.resolution).toBeUndefined();
+    expect(requests[0]).toMatchObject({ resolution: undefined });
     expect(result.ignoredOverrides).toEqual([{ key: "resolution", value: "4K" }]);
   });
 
@@ -317,16 +360,46 @@ describe("image-generation runtime", () => {
     formatsByModel: { extended: ["webp"] },
     backgroundsByModel: { extended: ["transparent"] },
   };
+  it.each([undefined, "webp"] as const)(
+    "reapplies %s output format for the fallback model",
+    async (outputFormat) => {
+      const { run, requests } = imageRuntime({
+        id: "image-plugin",
+        capabilities: { generate: {}, edit: { enabled: false }, output: legacyOutput },
+        async generateImage(req) {
+          if (req.model === "legacy") {
+            throw new Error("primary unavailable");
+          }
+          return { images: imageResult.images };
+        },
+      });
+      const result = await run({
+        cfg: imageConfig("image-plugin/legacy", ["image-plugin/extended"]),
+        autoProviderFallback: false,
+        outputFormat,
+      });
+      expect(result.model).toBe("extended");
+      expect(requests.map((req) => [req.model, req.outputFormat])).toEqual([
+        ["legacy", undefined],
+        ["extended", outputFormat],
+      ]);
+      expect(result.ignoredOverrides).toEqual([]);
+    },
+  );
+
   it.each([
     ["missing", undefined, "low", "jpeg", false],
     ["legacy", legacyOutput, "max", "webp", true],
   ] as const)(
     "filters output hints against %s capabilities",
     async (_kind, output, quality, outputFormat, edit) => {
-      useProvider("test", { capabilities: { generate: {}, edit: { enabled: edit }, output } });
+      const { run, requests } = imageRuntime({
+        id: "test",
+        capabilities: { generate: {}, edit: { enabled: edit }, output },
+      });
       const hints = { quality, outputFormat, background: "transparent" } as const;
-      const result = await runGenerateImage({ modelOverride: "test/legacy", ...hints });
-      expect(seenRequest).toMatchObject({
+      const result = await run({ modelOverride: "test/legacy", ...hints });
+      expect(requests[0]).toMatchObject({
         quality: undefined,
         outputFormat: undefined,
         background: undefined,

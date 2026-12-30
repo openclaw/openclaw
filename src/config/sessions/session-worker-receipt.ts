@@ -18,7 +18,6 @@ export function throwSessionWorkerOutcomeUnknown(message: string, cause: unknown
   throw wrapSqliteWorkerError(message, "outcome-unknown", cause);
 }
 
-/** An acknowledged native receipt survives failed result delivery; FIFO stays held until settlement. */
 export async function settleSessionWorkerReceipt<T>(
   run: () => Promise<unknown>,
   getAdmission: () => SessionWorkerReceiptAdmission | undefined,

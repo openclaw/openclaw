@@ -30,8 +30,6 @@ function recordedServingCandidate(record: UpdateRunRecord): UpdateRunRecord["aft
     record.origin.admission?.candidateVersion ??
     record.target.version;
   const buildId = installed?.buildId ?? record.after.buildId;
-  // Released Gateway observers can record the serving candidate before the
-  // orchestrator completes its step. Recovery's matching previous version is not success.
   if (
     !["activating", "restarting", "verifying"].includes(record.phase) ||
     record.reason ||
@@ -88,7 +86,7 @@ export function reconcileUpdateRunCandidatesInWorker(
           history.incomplete
         ) {
           throw new Error(
-            "Update history changed during inspection and now needs post-core maintenance. Retry openclaw update repair; if the managed Gateway cannot stop, run openclaw gateway stop first.",
+            "Update history changed during inspection and now needs post-core maintenance. Retry openclaw update repair; if the managed Gateway cannot stop, run openclaw gateway stop --force first.",
           );
         }
       }

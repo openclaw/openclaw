@@ -157,7 +157,6 @@ export function canonicalizeLegacyAuthProfileEntries(
         : legacyId
           ? allocateLegacyAuthProfileId(profileId, new Set([...occupied, ...reservedMappedIds]))
           : profileId;
-    // Keep ids deterministic across config and store rewrites so references can be updated once.
     occupied.add(nextProfileId);
     const nextProfile = {
       ...rawProfile,
@@ -300,7 +299,6 @@ export function canonicalizeLegacyAuthStore(
     profileIdMap,
     preserveUnmappedLegacyIds: true,
   });
-  // Config-only and store-only profiles must keep the collision decision made before import.
   const effectiveProfileIdMap = new Map([...profileIdMap, ...rewrite.profileIdMap]);
   const rotation = canonicalizeLegacyAuthRotationState(raw, effectiveProfileIdMap);
   if (isRecord(stateRaw)) {
@@ -313,8 +311,6 @@ function canonicalizeLegacyAuthRotationState(
   auth: Record<string, unknown>,
   profileIdMap: Map<string, string>,
 ): boolean {
-  // Rotation state has no credential identity of its own. Keep unpaired legacy references
-  // unresolved instead of associating them with a canonical credential that shares the suffix.
   const options = { preserveUnmappedLegacyIds: true };
   const orderChanged = canonicalizeLegacyAuthOrder(auth, profileIdMap, options);
   let usageChanged = false;

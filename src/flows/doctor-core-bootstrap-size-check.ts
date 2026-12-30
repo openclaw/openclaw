@@ -19,8 +19,6 @@ export const bootstrapSizeCheck: Omit<DoctorHealthCheck, "kind" | "source"> = {
       workspaceDir,
       tryResolveSoleAgentId(ctx.cfg),
     );
-    // USER.md's fixed cap makes per-file tuning advice a dead end: name the cap
-    // and the compaction action instead, matching the interactive Doctor note.
     const fixedCapHint = `Reduce the file size; USER.md has a fixed ${USER_BOOTSTRAP_MAX_CHARS.toLocaleString("en-US")}-character bootstrap cap that \`bootstrapMaxChars\` cannot raise.`;
     const findings: HealthFinding[] = [];
     for (const file of analysis.truncatedFiles) {

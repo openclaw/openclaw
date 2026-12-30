@@ -35,11 +35,11 @@ import {
   withSessionManagerAppend,
   type SessionManagerAppendAdmission,
 } from "./session-manager-append-admission.js";
+import { transcriptAppendNeedsReload } from "./session-manager-append-codec.js";
 import { SessionManagerNativePersistence } from "./session-manager-native-persistence.js";
 import {
   adoptCommittedMessagePayload,
   canonicalizeSessionEntry,
-  transcriptAppendNeedsReload,
   type PersistRecordOptions,
   type PersistRecordResult,
   type PersistWorkerRecordResult,
@@ -151,7 +151,10 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           event: entry,
           ...(appendIntent ? { appendIntent } : {}),
           expectedMutationAt:
-            expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt,
+            expectedMutationAt !== undefined || appendIntent === "active-branch"
+              ? expectedMutationAt
+              : this.transcriptMutationAt,
+          expectedVersion: this.transcriptVersion,
           ...(initialWriter && !initialWriter.committedFence ? { initializeEntry: true } : {}),
         }),
       ).catch((error: unknown) => {
@@ -187,7 +190,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     } else {
       wireEvent = JSON.stringify(entry);
     }
-    // Fresh receipts reuse this exact prepared object across the worker handoff.
     if (message) {
       Object.freeze(message.prepared.persistedMessage);
     }
@@ -216,12 +218,14 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       const adoptedMessage = "messageId" in receipt && receipt.messageId !== entry.id;
       const reloadAfterAppend =
         receipt.appended &&
-        (transcriptAppendNeedsReload(committed.before, loadedVersion) ||
+        (transcriptAppendNeedsReload(committed.before, loadedVersion, adoptedMessage) ||
           (initialModelParentId !== undefined && initialModelParentId !== initialModel?.parentId));
       if (
         requireReload &&
         !this.hasNewerPublishedTranscriptView(committed.after) &&
-        (adoptedMessage || reloadAfterAppend || effectiveParentId !== entry.parentId) &&
+        ((adoptedMessage && !receipt.appended) ||
+          reloadAfterAppend ||
+          effectiveParentId !== entry.parentId) &&
         !reload
       ) {
         throw new Error("Session actor omitted the committed transcript reload");
@@ -269,6 +273,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           beforeFreshMessageCommit,
           toolResult: entry.type === "message" && entry.message.role === "toolResult",
           message: entry.type === "message" ? entry.message : null,
+          preparedMessage: message?.prepared.persistedMessage,
           append: {
             kind: "metadata",
             ...(modelPromptProjection ? { modelPromptProjection } : {}),
@@ -279,7 +284,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
               ...(wireMessage ? { message: wireMessage } : {}),
               options: {
                 ...(appendIntent ? { appendIntent } : {}),
-                // The atomic header checks the preimage; this event follows its new watermark.
                 ...(!this.persistenceHeaderPending && mutationAt !== undefined
                   ? { expectedMutationAt: mutationAt }
                   : {}),
@@ -328,7 +332,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
               this.persistenceHeaderPending = false;
               loadedVersion = committedHeader.value.after;
             }
-            // Identity observers may cancel the run; retain its claim and header first.
             const committedIdentity = committed.initialEntry?.identity;
             if (committedIdentity) {
               const databaseIdentity = actor.target.database;
@@ -348,9 +351,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       let mutationAt =
         expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt;
       if (retryMutationConflicts && expectedMutationAt === undefined) {
-        // Rewrites can publish a watermark before the manager adopts it. This pre-adoption
-        // matches the retry below: same parent/content, with the DB check authoritative.
-        // Remove it if retries ever recompute parent/content from a fresh view.
         const current = actor.snapshot(authority);
         if (current) {
           mutationAt = current.transcript.version.updatedAt;
@@ -578,7 +578,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     entry: SessionEntry,
     options?: PersistRecordOptions,
   ): Promise<PersistRecordResult> {
-    // Raw callers retain their envelope; only nested immutable payloads are shared.
     const canonical = { ...canonicalizeSessionEntry(entry) };
     return await withSessionManagerAppend(
       this,

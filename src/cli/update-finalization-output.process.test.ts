@@ -33,7 +33,6 @@ function expectText(text: string, failure: string, ...markers: string[]) {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const testNodeExecPath = resolveTestNodeExecPath();
-// Children share a fixture-owned temporary root; each case still owns its state.
 const childTempDir = useAutoCleanupTempDirTracker(afterAll).make("openclaw-update-child-tmp-");
 const fixture = resolveRuntimeWorkerUrl(updateFinalizationOutputEntrypoint);
 const doctorDiagnostics = [
@@ -53,6 +52,7 @@ const scenarios = [
   "json",
   "inherited-json",
   "doctor-error",
+  "doctor-hang",
   "doctor-warning",
   "plugin-error",
   "human",
@@ -122,7 +122,6 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
         "dev",
         ...(scenario === "human-recovery-plugin-error" ? [] : ["--yes"]),
         "--no-restart",
-        // The slow fixture phase gets its own budget; Doctor admission keeps the normal budget.
         "--timeout",
         "9",
         ...(json && scenario !== "inherited-json" ? ["--json"] : []),
@@ -271,7 +270,7 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
         check(output).toMatchObject({ status: "failed", stuckPhase: "doctor" });
         for (const marker of ["STEP completed fixture-schema", "STEP active fixture-validation"]) {
           check(JSON.stringify(output.doctorOutput)).toContain(marker);
-          check(result.stderr).toContain(marker);
+          check(result.stderr.split(marker)).toHaveLength(2);
           check(readRun()).toMatchObject({
             status: "failed",
             steps: containingStep({
@@ -285,8 +284,6 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
           (entry: { phase: string }) => entry.phase === "doctor",
         );
         check(timing.durationMs).toBeGreaterThanOrEqual(1_000);
-        // Exact deadline/nonrenewal timing lives in update-finalization-lifecycle.test.ts;
-        // this duration also includes service custody, diagnostics, and joined cleanup.
         check(timing.outcome).toBe("failed");
         check(readRun()).toMatchObject({ reason: "finalization-timeout" });
         if (scenario === "doctor-progress") {
@@ -336,7 +333,6 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
           const pid = Number(await fs.readFile(path.join(root, "completion.pid"), "utf8"));
           expect(pid).toBeGreaterThan(0);
           expect(isPidAlive(pid)).toBe(false);
-          // The failed refresh is owed; it is reported without changing the status above.
           expect(output.owedSteps).toMatchObject([{ id: "shell-completion" }]);
         }
         expect(output.phaseTimings).toContainEqual(
@@ -405,8 +401,6 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
             { phase: "exit-listeners-return", pid: tracedChildPid, exitCode: 1 },
           ]);
           const nativeExit = `(node:${tracedChildPid}) WARNING: Exited the environment with code 1`;
-          // Listener ordering still must be complete; normal completion must not
-          // invoke process.exit merely to produce Node's --trace-exit diagnostic.
           check(exitBoundaries).toHaveLength(2);
           check(result.stderr).not.toContain(nativeExit);
         }
@@ -439,7 +433,6 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
         }
         return;
       }
-      // Parse the whole pipe: accepting a suffix would hide Clack's direct stdout writes.
       const output = JSON.parse(result.stdout);
       if (scenario.endsWith("error")) {
         check(result.stderr).not.toContain("Process still alive after terminal output");
@@ -467,14 +460,10 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
           target: { kind: "package", version: "2026.9.4" },
           steps: containingStep({ step: "finalize:doctor", status: "failed", exitCode: 1 }),
         });
-        const report = await prepareUpdateFailureReport(
-          {
-            attemptId: run.runId,
-            recordedRun: run,
-            result: { status: "error", mode: "unknown", steps: [], durationMs: 0 },
-          },
-          { env: { HOME: root, OPENCLAW_STATE_DIR: state }, stateDir: state },
-        );
+        const report = await prepareUpdateFailureReport(run, {
+          env: { HOME: root, OPENCLAW_STATE_DIR: state },
+          stateDir: state,
+        });
         expectText(
           report.body,
           failure,
@@ -482,8 +471,7 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
           "Update mode: package",
           "Reason code: doctor-failed",
           "Failed phase finalize-doctor: exit 1",
-          "Recovery outcome: readiness unverified (timeout)",
-          "Gateway readiness was not verified; service status: unknown. Check openclaw gateway status --deep.",
+          "Result: failed",
         );
         expect(run.steps.filter((step) => step.step === "gateway recovery verification")).toEqual([
           {

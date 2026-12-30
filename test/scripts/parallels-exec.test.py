@@ -16,7 +16,7 @@ spec = importlib.util.spec_from_file_location("parallels_exec", CLIENT_PATH)
 client = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(client)
 
-# Independent constants from the verified installation and official SDK docs.
+
 VERIFIED_HASH = "759030a682c31ae71878ab71f1bf1560957ff89308c9de621d1b9bee4b9fcd80"
 VERIFIED_2702_HASH = "aa112c4e83bb63ae4fe88ef3fbc76aeba643cb7e1fcd3acdc12f00b4ac3d45b3"
 VERIFIED_2710_HASH = "2f61a1c60db2d51591fb8479a248a982a81658f136f1501a94733b7a81731c57"
@@ -495,7 +495,7 @@ with fixture['boundaries'](fake, [*guest_args, '--', 'exec', 'Synthetic VM', 'sy
                 return 2
             return original_call(name, args)
 
-        # Substitute behavior only in the external C API fake, not client methods.
+
         fake.call = with_cleanup_failure
         code, error = self.invoke(fake)
         self.assertEqual(code, 125)

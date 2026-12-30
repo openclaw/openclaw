@@ -34,7 +34,6 @@ function resolveMatrixChunkOverflow(chunk: string, limit: number): number {
   const body = markdownToMatrixBody(chunk);
   const renderedLength = Math.max(chunk.length, body.length);
   if (limit === 1 && Array.from(chunk).length === 1 && Array.from(body).length === 1) {
-    // One astral code point occupies two UTF-16 units but cannot be split into a valid event.
     return 0;
   }
   return Math.max(0, renderedLength - limit);

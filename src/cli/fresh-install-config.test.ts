@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { ConfigFileSnapshot } from "../config/types.openclaw.js";
 import { isUnconfiguredConfigSource, shouldStartLocalOnboarding } from "./fresh-install-config.js";
 
-// Shape captured from a real first run interrupted with Ctrl-C at the Quick start prompt.
 const interruptedFirstRun = {
   wizard: { securityAcknowledgedAt: "2026-11-02T22:11:29.390Z" },
   plugins: {

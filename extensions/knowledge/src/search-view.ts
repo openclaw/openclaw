@@ -1,11 +1,11 @@
 import { summaryLink } from "./claim-view.js";
+import { t } from "./i18n/index.js";
 import { identityTag } from "./knowledge-presentation.js";
 import type { Page } from "./page-context.js";
 import { button, el, tile } from "./page-dom.js";
 import { temporalQuery, temporalSelectionError } from "./search-date-filters.js";
 import { icon } from "./ui-icons.js";
 
-/** Search box with exact-name suggestions; submitting runs ranked text search. */
 export function searchForm(ui: Page, compact = false) {
   const { s, feature, searchPlaceholder, open, load, renderToolbar } = ui;
   const form = el("form", undefined, "knowledge-search"),
@@ -18,18 +18,24 @@ export function searchForm(ui: Page, compact = false) {
   input.maxLength = 200;
   input.placeholder = searchPlaceholder();
   input.value = s.query;
-  input.setAttribute("aria-label", "Search knowledge");
+  input.setAttribute("aria-label", t("knowledge.search.label"));
   if (compact) {
-    input.placeholder = "Search names, aliases, or text";
+    input.placeholder = t("knowledge.search.compactPlaceholder");
   }
   const submit = el("button", undefined, "knowledge-search-submit");
   submit.type = "submit";
-  submit.setAttribute("aria-label", "Search all text");
-  submit.title = "Search all text";
+  submit.setAttribute("aria-label", t("knowledge.search.allText"));
+  submit.title = t("knowledge.search.allText");
   submit.append(s.query ? icon("cornerDownLeft", 14) : el("kbd", "/"));
   const searchIcon = el("span", undefined, "knowledge-search-icon");
   searchIcon.append(icon("search", compact ? 14 : 16));
   form.append(searchIcon, input, submit, suggestions);
+  const dismissSuggestions = () => {
+    clearTimeout(s.timer);
+    s.timer = undefined;
+    ++s.suggestGeneration;
+    suggestions.replaceChildren();
+  };
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     s.query = input.value.trim();
@@ -37,20 +43,17 @@ export function searchForm(ui: Page, compact = false) {
     s.browseBack = [];
     s.searchSnapshot = undefined;
     s.tab = "search";
-    suggestions.replaceChildren();
     renderToolbar();
     void load();
   });
   input.addEventListener("input", () => {
     s.query = input.value;
     submit.replaceChildren(s.query ? icon("cornerDownLeft", 14) : el("kbd", "/"));
-    const token = ++s.suggestGeneration;
-    clearTimeout(s.timer);
-    suggestions.replaceChildren();
+    dismissSuggestions();
+    const token = s.suggestGeneration;
     if (!s.query.trim()) {
       return;
     }
-    // Exact identity lookup is supported today. Do not present it as prefix search.
     s.timer = setTimeout(() => {
       void feature
         .invoke("lookup", { query: s.query.trim(), limit: 10 })
@@ -64,10 +67,10 @@ export function searchForm(ui: Page, compact = false) {
             return;
           }
           suggestions.replaceChildren();
-          suggestions.append(el("small", "Exact matches"));
+          suggestions.append(el("small", t("knowledge.search.exactMatches")));
           const hits = result.hits;
           if (!hits.length) {
-            suggestions.append(el("p", `No page is named exactly "${s.query}".`));
+            suggestions.append(el("p", t("knowledge.search.noExactMatch", { query: s.query })));
           }
           for (const hit of hits) {
             const item = button(
@@ -81,36 +84,45 @@ export function searchForm(ui: Page, compact = false) {
           }
           suggestions.append(
             button(
-              `Search all text for "${s.query}" · ranked`,
+              t("knowledge.search.allTextFor", { query: s.query }),
               () => form.requestSubmit(),
               "knowledge-suggestion",
             ),
           );
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (token === s.suggestGeneration) {
+            s.timer = undefined;
+          }
+        });
     }, 200);
   });
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      ++s.suggestGeneration;
-      suggestions.replaceChildren();
+  suggestions.addEventListener("mousedown", (event) => event.preventDefault());
+  form.addEventListener("focusout", (event) => {
+    if (!(event.relatedTarget instanceof Node && form.contains(event.relatedTarget))) {
+      dismissSuggestions();
+    }
+  });
+  form.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && (s.timer !== undefined || suggestions.childElementCount)) {
+      event.preventDefault();
+      input.focus();
+      dismissSuggestions();
     }
   });
   return form;
 }
 
-/** Ranked text-search results for the current query and date filters. */
 export async function searchResults(ui: Page, n: number, target: HTMLElement) {
   const { s, feature, live, empty, load, writeLocation, temporalSelection } = ui;
   if (!s.query.trim()) {
-    target.replaceChildren(
-      empty("Search knowledge", "Enter a name or a few words to search all saved text."),
-    );
+    target.replaceChildren(empty(t("knowledge.search.label"), t("knowledge.search.emptyBody")));
     return;
   }
   const invalid = temporalSelectionError(temporalSelection());
   if (invalid) {
-    target.replaceChildren(empty("Invalid date range", invalid));
+    target.replaceChildren(empty(t("knowledge.search.invalidDates"), invalid));
     return;
   }
   const result = await feature.invoke("grep", {
@@ -123,16 +135,14 @@ export async function searchResults(ui: Page, n: number, target: HTMLElement) {
     return;
   }
   if (result.index.state !== "ready") {
-    target.replaceChildren(empty("Search unavailable", result.index.message));
+    target.replaceChildren(empty(t("knowledge.search.failed"), result.index.message));
     return;
   }
   if (s.offset && s.searchSnapshot && s.searchSnapshot !== result.index.snapshot) {
     s.offset = 0;
     s.searchSnapshot = undefined;
     writeLocation(true);
-    target.replaceChildren(
-      empty("Knowledge changed", "Run the search again to restart from the current snapshot."),
-    );
+    target.replaceChildren(empty(t("knowledge.search.changed"), t("knowledge.search.changedBody")));
     return;
   }
   s.searchSnapshot = result.index.snapshot;
@@ -140,7 +150,9 @@ export async function searchResults(ui: Page, n: number, target: HTMLElement) {
   list.append(
     el(
       "p",
-      `${result.total} matches · Ranked text search, not a complete inventory`,
+      t(result.total === 1 ? "knowledge.search.totalOne" : "knowledge.search.total", {
+        count: (result.total ?? 0).toLocaleString(),
+      }),
       "knowledge-list-note",
     ),
   );
@@ -154,38 +166,37 @@ export async function searchResults(ui: Page, n: number, target: HTMLElement) {
       el("p", hit.snippet.text),
       el(
         "small",
-        `${hit.snippet.matchLocated === false ? "Opening excerpt · " : ""}Revision ${hit.citation.revision} · ${hit.citation.path}`,
+        t(
+          hit.snippet.matchLocated === false
+            ? "knowledge.search.hitOpeningExcerpt"
+            : "knowledge.search.hitMeta",
+          { revision: String(hit.citation.revision), path: hit.citation.path },
+        ),
       ),
     );
     list.append(row);
   }
   if (!result.total) {
-    list.append(empty("No matches", "Try another name or phrase, or browse by type."));
+    list.append(empty(t("knowledge.search.noMatches"), t("knowledge.search.noMatchesBody")));
   }
   const pages = el("div", undefined, "knowledge-pagination");
   if (s.offset) {
     pages.append(
-      button("Previous", () => {
+      button(t("knowledge.common.previous"), () => {
         s.offset = Math.max(0, s.offset - 20);
-        void load();
+        void load("page");
       }),
     );
   }
   if (result.nextOffset !== null) {
-    const next = button("Next", () => {
+    const next = button(t("knowledge.common.next"), () => {
       s.offset = result.nextOffset!;
-      void load();
+      void load("page");
     });
     next.disabled = result.nextOffset > 500;
     pages.append(next);
     if (next.disabled) {
-      list.append(
-        el(
-          "p",
-          "This server cannot page beyond 520 search results. Refine your query to see more.",
-          "knowledge-notice",
-        ),
-      );
+      list.append(el("p", t("knowledge.search.pageLimit"), "knowledge-notice"));
     }
   }
   list.append(pages);

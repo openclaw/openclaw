@@ -14,6 +14,27 @@ it("matches across possessives and simple plurals, ignoring stopwords", () => {
   ]);
 });
 
+it("matches English inflections across message and page", () => {
+  const pages = [
+    page("a", "Release log", "Nova deployed the changes on Monday."),
+    page("b", "Thing", "A string of things."),
+  ];
+  expect(keywordCandidates("Who is deploying the changed code?", pages, 10, budget)).toMatchObject([
+    { id: "a" },
+  ]);
+  for (const [note, query] of [
+    ["cookie", "cookies"],
+    ["rose", "roses"],
+    ["menu", "menus"],
+    ["emoji", "emojis"],
+    ["ache", "aches"],
+    ["story", "stories"],
+  ] as const) {
+    expect(keywordCandidates(query, [page("p", note, "")], 1, budget)).toMatchObject([{ id: "p" }]);
+  }
+  expect(keywordCandidates("thing strings", pages, 10, budget)).toMatchObject([{ id: "b" }]);
+});
+
 it("ranks by BM25 with a title boost and keeps only pages sharing a word", () => {
   const pages = [
     page("a", "Pizza oven", "Firebrick order placed."),
@@ -21,7 +42,6 @@ it("ranks by BM25 with a title boost and keeps only pages sharing a word", () =>
     page("c", "Nova", "Puppy notes."),
   ];
   const ids = keywordCandidates("how is nova", pages, 10, budget).map((e) => e.id);
-  // The title match outranks body mentions; the unrelated page is dropped.
   expect(ids).toEqual(["c", "b"]);
   expect(keywordCandidates("nova", pages, 1, budget).map((e) => e.id)).toEqual(["c"]);
   expect(keywordCandidates("the of", pages, 10, budget)).toEqual([]);
@@ -34,8 +54,6 @@ it("quotes the best passages within the per-passage and per-page budgets", () =>
   );
   const [entry] = keywordCandidates("gamma beta", [page("p", "Doc", body)], 10, budget);
   const parts = entry!.text!.split("\n");
-  // Rank: "beta gamma" first, then the gamma passages in page order; 1,000 chars
-  // each and at most 2,800 per page, so the third long one is skipped for the short one.
   expect(parts.map((p) => p.slice(0, 10))).toEqual(["beta gamma", "gamma xxxx", "short gamm"]);
   expect(parts[0]).toHaveLength(1_000);
   expect(entry!.text!.length).toBeLessThanOrEqual(2_800 + parts.length);

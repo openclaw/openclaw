@@ -14,7 +14,6 @@ import { shouldUseFromAsSenderFallback } from "../sender-identity.js";
 import type { MsgContext } from "../templating.js";
 export { formatElevatedUnavailableMessage } from "./elevated-unavailable.js";
 
-/** Explicit allowFrom fields supported by elevated sender matching. */
 type ExplicitElevatedAllowField = "id" | "from" | "e164" | "name" | "username" | "tag";
 const INTERNAL_ALLOWLIST_CHANNEL = "webchat";
 
@@ -36,10 +35,8 @@ const SENDER_PREFIXES = [
 ];
 const SENDER_PREFIX_RE = new RegExp(`^(${SENDER_PREFIXES.join("|")}):`, "i");
 
-/** Channel-specific formatter for allowFrom identity values. */
 type AllowFromFormatter = (values: string[]) => string[];
 
-/** Parses explicit elevated allowlist entries such as `id:telegram:123`. */
 function parseExplicitElevatedAllowEntry(
   entry: string,
 ): { field: ExplicitElevatedAllowField; value: string } | null {
@@ -73,7 +70,6 @@ function addTokenVariants(tokens: Set<string>, value: string): void {
   }
 }
 
-/** Builds the channel-formatted identity variants used on both sides of matching. */
 function buildFormattedTokens(params: {
   formatAllowFrom: AllowFromFormatter;
   value: string;
@@ -89,7 +85,6 @@ function buildFormattedTokens(params: {
   return tokens;
 }
 
-/** Checks a value against formatted identity tokens. */
 function matchesFormattedTokens(params: {
   formatAllowFrom: AllowFromFormatter;
   value: string;
@@ -111,12 +106,10 @@ function buildMutableTokenVariants(value: string): Set<string> {
   return tokens;
 }
 
-/** Builds normalized variants for mutable labels such as names and tags. */
 function buildMutableTokens(value?: string): Set<string> {
   return buildMutableTokenVariants(normalizeOptionalString(value) ?? "");
 }
 
-/** Checks mutable label text against normalized token variants. */
 function matchesMutableTokens(value: string, tokens: Set<string>): boolean {
   if (!value || tokens.size === 0) {
     return false;
@@ -176,7 +169,6 @@ function isApprovedElevatedSender(params: {
     value
       ? buildFormattedTokens({ formatAllowFrom: params.formatAllowFrom, value, includeStripped })
       : new Set<string>();
-  // Identity fields use channel formatting; mutable labels use normalized text matching.
   const fieldTokens: Record<ExplicitElevatedAllowField, Set<string>> = {
     id: identityTokens(senderId, true),
     from: identityTokens(

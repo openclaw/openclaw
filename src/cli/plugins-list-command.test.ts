@@ -12,6 +12,7 @@ function mockPluginListSnapshot(
   plugins: SnapshotPlugin[],
   config: OpenClawConfig = {},
   workspaceWarning?: string,
+  diagnostics: unknown[] = [],
 ): void {
   // mock-isolation: Each plugin-list fixture supplies its config without loading operator state.
   vi.doMock("../config/config.js", () => ({
@@ -27,7 +28,7 @@ function mockPluginListSnapshot(
       plugins,
       diagnostics: workspaceWarning
         ? [{ level: "warn", code: "workspace-scope-omitted", message: workspaceWarning }]
-        : [],
+        : diagnostics,
     }),
   }));
 }
@@ -164,4 +165,37 @@ it.each([80, 120])("shows trust provenance within a %s-column table", async (wid
   expect(trustCells).toContain("provenance-missing");
   expect(table.split("\n").every((line) => line.length <= width)).toBe(true);
   expect(writes.join("\n")).toContain("Trust is provenance, not a code-safety guarantee.");
+});
+
+it("renders path repair hints for the current selection without changing the snapshot", async () => {
+  const hint = "Restore access, then run `openclaw doctor --fix`.";
+  const diagnostic = Object.freeze({
+    level: "warn",
+    code: "configured-plugin-path-inspection-failed",
+    message: "Inspection failed. " + hint,
+    fixHint: hint,
+  });
+  const entry = "extension entry not found: example/`openclaw doctor --fix`.";
+  mockPluginListSnapshot([], {}, undefined, [diagnostic, { ...diagnostic, message: entry }]);
+  try {
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    const scoped = "Restore access, then run `openclaw --profile work doctor --fix`.";
+    expect(await runList({ json: true })).toMatchObject([
+      {
+        diagnostics: [
+          {
+            message: "Inspection failed. " + scoped,
+            fixHint: scoped,
+          },
+          { message: entry, fixHint: scoped },
+        ],
+      },
+    ]);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", "demo");
+    expect((await runList({})).join("\n")).toContain("openclaw --container demo doctor --fix");
+    expect(diagnostic.fixHint).toBe(hint);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

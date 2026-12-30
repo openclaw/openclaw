@@ -15,7 +15,6 @@ import type {
 import { assertAcpSessionMutationEntry } from "./session-meta-entry.kernel.js";
 import { resolveReadableAcpSessionRow, selectAcpSessionRowForRead } from "./session-meta-keys.js";
 
-/** Reuse the metadata writer's exact physical-source and lifecycle admission. */
 export function readAcpSessionSourceInWorker(
   input: AcpSessionSourceReadInput,
   phase: "metadata preparation" | "legacy source consumption" | "control read",
@@ -54,7 +53,6 @@ export function readAcpSessionSourceInWorker(
   return current;
 }
 
-/** Session mutations consume current rows; this constraint never grants authority. */
 export function readAcpSessionControlInWorker(
   database: OpenClawStateDatabase,
   input: AcpSessionControlConstraint,

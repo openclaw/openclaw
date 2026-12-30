@@ -28,23 +28,15 @@ Look for:
 
 ## Prepared model runtime publication timeout
 
-If startup reports `prepared model runtime publication (...) timed out`, the
-parenthesized detail identifies the pending stage and, during workspace
-preparation, its agent. Collect that error together with
-`openclaw gateway status --deep` and the startup logs.
+If startup reports `prepared model runtime publication (...) timed out`, the text in parentheses names the step that is stuck, and sometimes the agent. Collect it with `openclaw gateway status --deep` and the startup logs. A successful `/health` response does not mean that models are ready.
 
-An `ambient credentials` stage can be waiting for a plugin's external login
-check even when the Gateway process uses little CPU. For Claude CLI, run
-`claude auth status --json` as the Gateway user with the same environment.
-Startup shares this check across workspaces; a large roster should not launch
-one native-login subprocess per agent. A successful `/health` response alone
-does not establish that model runtime publication completed.
+`ambient credentials` means that a plugin's login check is slow. For Claude CLI, run `claude auth status --json` as the Gateway user, with the same environment.
 
 ## Split brain installs and newer config guard
 
 Use when a gateway service unexpectedly stops after an update, or logs show one `openclaw` binary is older than the version that last wrote `openclaw.json`.
 
-OpenClaw stamps config writes with `meta.lastTouchedVersion`. Read-only commands can inspect a config written by a newer OpenClaw, but process and service mutations refuse to run from an older binary. Blocked actions: gateway service start/stop/restart/uninstall, forced service reinstall, service-mode gateway startup, and `gateway --force` port cleanup.
+OpenClaw records the version that last wrote the config in `meta.lastTouchedVersion`. An older `openclaw` can read that config, but it refuses to start, stop, restart, reinstall, or uninstall the Gateway service, or to run `gateway --force`.
 
 ```bash
 which openclaw
@@ -80,7 +72,7 @@ the guard to run older code against migrated state.
 
 ## Protocol mismatch after rollback
 
-Use when logs keep printing `protocol mismatch` after a downgrade or rollback. An older Gateway is running, but a newer local client process is still reconnecting with a protocol range the older Gateway cannot speak.
+Use when logs keep printing `protocol mismatch` after a downgrade or rollback. The older Gateway is running, but a newer client is still trying to connect.
 
 ```bash
 openclaw --version
@@ -93,7 +85,7 @@ openclaw logs --follow
 Look for:
 
 - `protocol mismatch ... client=... v<version> min=<n> max=<n> expected=<n>` in Gateway logs.
-- `Established clients:` in `openclaw gateway status --deep` or `Gateway clients` in `openclaw doctor --deep`: active TCP clients connected to the Gateway port, with PIDs and command lines when the OS allows it.
+- `Established clients:` in `openclaw gateway status --deep` or `Gateway clients` in `openclaw doctor --deep`, which list connected processes.
 - A client process whose command line points at the newer OpenClaw install or wrapper you rolled back from.
 
 Fix:
@@ -101,5 +93,3 @@ Fix:
 1. Stop or restart the stale OpenClaw client process shown by `gateway status --deep`.
 2. Restart apps or wrappers that embed OpenClaw: local dashboards, editors, app-server helpers, or long-running `openclaw logs --follow` shells.
 3. Re-run `openclaw gateway status --deep` or `openclaw doctor --deep` and confirm the stale client PID is gone.
-
-Do not make an older Gateway accept a newer incompatible protocol. Protocol bumps protect the wire contract; rollback recovery is a process/version cleanup problem.

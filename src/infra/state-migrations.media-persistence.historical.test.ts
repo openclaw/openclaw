@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync as NativeDatabaseSync, type DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
-import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import { expect, it, vi } from "vitest";
 import { listSessionEntriesCore } from "../config/sessions/session-accessor.js";
 import * as transcriptFts from "../config/sessions/session-transcript-fts.js";
 import { createTranscriptEventInserter } from "../config/sessions/transcript-payload.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { assertAgentDatabaseMaintenanceAuthority } from "../state/openclaw-agent-db-maintenance-authority.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
@@ -42,12 +42,17 @@ import type { SqlConnection } from "./sql-connection.js";
 import { corruptSqliteIndexKey } from "./sqlite-index-corruption.test-support.js";
 import { admitSqliteSchema } from "./sqlite-schema-facts.js";
 import { GATEWAY_STARTUP_MAINTENANCE_REQUIRED_REASON } from "./startup-maintenance-required.js";
-import { historicalV14AgentSchemaSql } from "./state-migrations.media-persistence.historical-schema.test-support.js";
+import {
+  historicalV14AgentSchemaSql,
+  historicalV16AgentSchemaSql,
+} from "./state-migrations.media-persistence.historical-schema.test-support.js";
 import { migrateLegacyMediaPersistence } from "./state-migrations.media-persistence.js";
 import { createLegacyDatabaseFixture } from "./state-migrations.media-persistence.test-support.js";
 import { repairDoctorSessionWindowsBeforeMigration } from "./state-migrations.session-window-repair.js";
 
-const tempDirs: string[] = [];
+const tempDirs = useAgentDatabaseDirectories(() => {
+  vi.restoreAllMocks();
+});
 const get = (db: Pick<SqlConnection, "prepare">, sql: string) => db.prepare(sql).get();
 const all = (db: Pick<SqlConnection, "prepare">, sql: string) => db.prepare(sql).all();
 const schemaVersionSql = "SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'";
@@ -59,7 +64,7 @@ const schemaObjectSql = (type: string, name: string) =>
   `SELECT name FROM sqlite_schema WHERE type = '${type}' AND name = '${name}'`;
 
 function createAgentPaths(prefix: string) {
-  const stateDir = makeTempDir(tempDirs, prefix);
+  const stateDir = tempDirs.make(prefix);
   const env = { OPENCLAW_STATE_DIR: stateDir };
   openOpenClawStateDatabase({ env });
   const dbPath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
@@ -191,9 +196,10 @@ it.each([
                 source: "registry",
               },
             ],
+            fullCheck: true,
           })
         : [];
-      const result = await migrateLegacyMediaPersistence({ env });
+      const result = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });
       result.changes.unshift(...preMigrationChanges);
       if (scenario === "cleanup failure") {
         expect(removedSearchRows).toBe(1);
@@ -243,13 +249,6 @@ it.each([
       });
     }),
 );
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
-  cleanupTempDirs(tempDirs);
-});
 
 function createHistoricalFixture() {
   const { env, dbPath } = createAgentPaths("media-persistence-historical-v14-");
@@ -312,10 +311,7 @@ it.each([
   "Doctor migrates published beta.6 v16 only with valid rows and known schema: %s",
   async (scenario) => {
     const { env, dbPath } = createAgentPaths("media-persistence-beta6-v16-");
-    const schema = fs.readFileSync(
-      new URL("../../test/fixtures/sqlite/openclaw-agent-schema-v16.sql", import.meta.url),
-      "utf8",
-    );
+    const schema = historicalV16AgentSchemaSql();
     const entry = JSON.stringify({ sessionId: "beta6", updatedAt: 1000 });
     expect(createHash("sha256").update(schema).digest("hex")).toBe(
       "7463624a2f664f2af1dd130da09110cfc617c30a2219c4a1ef6f152b011a5c83",
@@ -372,8 +368,6 @@ it.each([
           buildSqliteMemoryBodyFtsSchema({ tableName: "memory_index_chunks_fts", tokenizer }),
         );
         db.exec(buildSqliteMemoryPathFtsSchema({ tokenizer }));
-        // The lazy index can already carry the current body triggers. They
-        // address chunk_rowid before this published table has that column.
         ensureMemoryChunkFtsTriggers(db);
         ensureMemoryPathFtsTriggers(db);
         db.prepare(
@@ -473,7 +467,7 @@ it("migrates the exact v2026.7.2-beta.4 schema without losing its session or med
     "955889668707fbccab70b80b5058af5a1587fd35ae32a80f8605179a68fb5117",
   );
   const { dbPath, env } = createHistoricalFixture();
-  const pristinePath = path.join(makeTempDir(tempDirs, "historical-source-"), "v14.sqlite");
+  const pristinePath = path.join(tempDirs.make("historical-source-"), "v14.sqlite");
   fs.copyFileSync(dbPath, pristinePath);
   const pristineBytes = fs.readFileSync(pristinePath);
 
@@ -609,7 +603,6 @@ it("keeps media bytes and v16 markers when registered coverage rejects before co
       expect.stringContaining("Recovery backup coverage is no longer current"),
     ]);
     using db = openFixtureDatabase(dbPath, true);
-    // The v14→v16 prerequisite commits independently of media retirement.
     expectVersion(db, 16);
     for (const [table, json] of [
       ["transcript_events", eventJson],
@@ -629,7 +622,7 @@ it("keeps media bytes and v16 markers when registered coverage rejects before co
 function createV17AdditiveFixture(
   options: { schemaDrift?: "missing-cache-table" | "missing-memory-trigger" } = {},
 ) {
-  const stateDir = makeTempDir(tempDirs, "media-persistence-v17-additive-");
+  const stateDir = tempDirs.make("media-persistence-v17-additive-");
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const dbPath = createLegacyDatabaseFixture({ env, eventsBySession: {}, schemaVersion: 17 });
   closeOpenClawStateDatabaseForTest();
@@ -687,7 +680,7 @@ it.each([undefined, "missing-cache-table", "missing-memory-trigger"] as const)(
 );
 
 it("leaves maintenance completion to Doctor after a successful media migration", async () => {
-  const stateDir = makeTempDir(tempDirs, "media-persistence-startup-recovery-");
+  const stateDir = tempDirs.make("media-persistence-startup-recovery-");
   const env = { OPENCLAW_STATE_DIR: stateDir };
   createLegacyDatabaseFixture({ env, eventsBySession: {}, schemaVersion: 14 });
 
@@ -740,7 +733,7 @@ it("Doctor preserves and rebuilds a quarantined corrupt agent index", () =>
       });
     quarantine();
 
-    const result = await migrateLegacyMediaPersistence({ env });
+    const result = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });
 
     expect(result.warnings).toEqual([]);
     expect(result.changes).toContain(
@@ -766,7 +759,7 @@ it("Doctor preserves and rebuilds a quarantined corrupt agent index", () =>
 
     closeOpenClawAgentDatabasesForTest();
     quarantine();
-    const resumed = await migrateLegacyMediaPersistence({ env });
+    const resumed = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });
     expect(resumed).toEqual({ changes: [], warnings: [] });
     expect(openOpenClawAgentDatabase(options).db.prepare(payloadSql).all()).toEqual(rows);
   }));

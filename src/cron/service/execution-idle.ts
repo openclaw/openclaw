@@ -6,7 +6,6 @@ import { markCronJobWaitingForIdle, type CronActiveJobMarker } from "../active-j
 import type { CronJob } from "../types.js";
 import type { CronServiceState } from "./state.js";
 
-/** Retain source custody while existing execution owners settle, without treating peer idle waits as active work. */
 export async function waitForCronExecutionIdle(
   state: CronServiceState,
   job: CronJob,
@@ -39,7 +38,6 @@ export async function waitForCronExecutionIdle(
           state.deps.isExecutionIdle?.(job, options.ownSessionKey, options.ownReplyOperation) !==
           false
         ) {
-          // Claim readiness synchronously so the next resumed waiter observes this owner.
           endWait();
           return;
         }

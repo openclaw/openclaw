@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   cleanupPreparedModelRuntimeHarness,
@@ -104,7 +103,6 @@ async function createRenewalLifecycle() {
   await owner.loadFullModelCatalog!({ refresh: true });
   const observedCatalogs: ModelCatalogSnapshot[] = [];
   const broadcast = vi.fn(() => {
-    // A connected consumer receives serialized status, not the owner's live status getters.
     const current = getPublishedPreparedModelCatalogOwnerSnapshot({ config, agentId: "main" });
     if (!current) {
       throw new Error("Metadata publication omitted its model owner");
@@ -202,9 +200,7 @@ it.for(["usage", "removed", "failed"] as const)(
     try {
       await entered.promise;
       const pendingCatalog = structuredClone(original);
-      // A background expiry renewal shows no pending check.
       expect(pendingCatalog.pendingProviders).toBeUndefined();
-      // An unrelated refresh during discovery must not turn progress into a metadata change.
       await harness.lifecycle.refresh();
       await harness.lifecycle.read({ agentId: "main" });
       expect.soft([harness.broadcast.mock.calls.length, ...buildCounts()]).toEqual([0, 0, 0]);
@@ -217,7 +213,6 @@ it.for(["usage", "removed", "failed"] as const)(
       const published = publications.mock.calls.flatMap(([event]) =>
         event.phase === "catalog-published" ? [event] : [],
       );
-      // A silent renewal had no pending status, so settling it changes no refresh status.
       expect(published).toEqual(
         change === "failed" ? [] : [publication(change !== "usage", false)],
       );
@@ -273,3 +268,35 @@ it.for(["usage", "removed", "failed"] as const)(
     }
   },
 );
+
+it("backs off consecutive expiry renewal failures instead of spinning at 0ms", async () => {
+  const harness = await createRenewalLifecycle();
+  const inventoryOwner = resolvePreparedModelRuntimeOwnerBySnapshot(owner)!;
+  const acquisitions = mocks.runPreparedModelCatalogWorker.mock.calls.length;
+  mocks.runPreparedModelCatalogWorker.mockRejectedValue(new Error("synthetic expiry failure"));
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    vi.setSystemTime(1_000_000);
+    inventoryOwner.catalogInventory!.providers.get("custom")!.expiresAt = 999_999;
+
+    owner.refreshExpiredModelCatalog!();
+    for (const [elapsed, failures, expiresAt] of [
+      [0, 1, 1_030_000],
+      [29_999, 1, 1_030_000],
+      [1, 2, 1_090_000],
+      [59_999, 2, 1_090_000],
+      [1, 3, 1_210_000],
+    ] as const) {
+      await vi.advanceTimersByTimeAsync(elapsed);
+      expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(acquisitions + failures);
+      expect(inventoryOwner.catalogInventory!.providers.get("custom")).toMatchObject({
+        discoveryFailures: failures,
+        expiresAt,
+      });
+      expect(harness.broadcast).toHaveBeenCalledTimes(1);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});

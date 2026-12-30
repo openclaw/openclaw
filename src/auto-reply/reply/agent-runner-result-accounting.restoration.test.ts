@@ -53,7 +53,6 @@ it.each(["ordinary", "followup"] as const)(
       },
     ]);
     expect(f.read()?.fallbackNotice).toBeUndefined();
-    // Replay after the transcript commit but before fallback bookkeeping must adopt the same event.
     await f.patch({ fallbackNotice: f.activeNotice });
     await f.account(lane, primary);
     await f.account(lane, primary);
@@ -100,6 +99,14 @@ it.each(["failed", "aborted", "error", "error payload", "exhausted", "synthetic"
     expect(f.read()?.fallbackNotice).toBeUndefined();
   },
 );
+
+it("records no second restoration when the runner already recorded the return to the selected model", async () => {
+  const f = await fixture();
+  f.context.execution.result.meta.modelFallbackTranscriptToModel = `${primary.provider}/${primary.model}`;
+  await f.account("ordinary", primary);
+  expect(await f.notices()).toEqual([]);
+  expect(f.read()?.fallbackNotice).toBeUndefined();
+});
 
 it("does not restore on user cancellation before the success owner", async () => {
   const f = await fixture("followup");

@@ -41,7 +41,6 @@ export function waitForGatewayClient(
       cleanup();
       reject(abortError(signal));
     };
-    // The Gateway owner registers listeners without synchronous replay.
     const unsubscribe = gateway.subscribe((snapshot) => {
       if (snapshot.phase === "connected" && snapshot.client) {
         cleanup();

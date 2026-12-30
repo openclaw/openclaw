@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../test/helpers/promise.js";
 import type { CliDeps } from "../cli/deps.types.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { createMockCronStateForJobs } from "../cron/service.test-harness.js";
 import { listPage } from "../cron/service/ops-read.js";
 import type { CronJob } from "../cron/types.js";
@@ -85,7 +89,9 @@ describe("createLazyGatewayCronState", () => {
     expect(buildGatewayCronService).not.toHaveBeenCalled();
     expect(lazy.cron.getJob("demo")).toBeUndefined();
     expect(lazy.cron.getLoadedJobs()).toBeUndefined();
-    expect(lazy.cron.getDefaultAgentId()).toBeUndefined();
+    const lineage = { clawId: "claw", rootPub: "root" };
+    expect(lazy.cron.openClawIdResetImpact?.(lineage)).toBeNull();
+    expect(buildGatewayCronService).not.toHaveBeenCalled();
     try {
       await runInDetachedAsyncContext(() => lazy.cron.status());
     } finally {
@@ -95,11 +101,29 @@ describe("createLazyGatewayCronState", () => {
     const residentJobs: CronJob[] = [];
     cron.getLoadedJobs.mockReturnValue(residentJobs);
     expect(lazy.cron.getLoadedJobs()).toBe(residentJobs);
+    const check = { scriptOwnerKey: "agent:main:fork:room" };
+    cron.readCreatorChannels.mockResolvedValueOnce(check);
+    await expect(lazy.cron.readCreatorChannels("job", check)).resolves.toBe(check);
+    expect(cron.readCreatorChannels).toHaveBeenCalledWith("job", check);
+    expect(lazy.cron.openClawIdResetImpact?.(lineage)).toEqual({ enabled: 1, disabled: 2 });
+    expect(cron.openClawIdResetImpact).toHaveBeenCalledWith(lineage);
     expect(lazy.readHeartbeatSummary).toBe(state.readHeartbeatSummary);
     expect(observedBroker === broker).toBe(true);
     expect(observedReadOnlyScope).toBe(true);
     expect(observedInstallation).toEqual(installation);
     expect(observedOperationInstallation).toEqual(installation);
+  });
+
+  it("resolves the current automation owner before the scheduler loads", ({ onTestFinished }) => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const agents = { ownership: "explicit", entries: { ops: {}, research: {} } } as const;
+    setRuntimeConfigSnapshot({
+      agents: { ...agents, defaults: { systemAgent: { agentId: "ops" } } },
+    });
+    expect(lazy.cron.getDefaultAgentId()).toBe("ops");
+    setRuntimeConfigSnapshot({ agents });
+    expect(lazy.cron.getDefaultAgentId()).toBeUndefined();
+    expect(buildGatewayCronService).not.toHaveBeenCalled();
   });
 
   it("keeps visibility filtering inside the loaded service's page snapshot", async () => {
@@ -205,6 +229,7 @@ describe("createLazyGatewayCronState", () => {
       return { ok: true, eventOutcome: "queued" };
     };
     const request = lazy.deferHookWake!({
+      hookAction: "wake",
       text: "Scheduled notice",
       agentId: "main",
       commitGuard() {},
@@ -342,8 +367,12 @@ function createCronService() {
     runEvent: vi.fn<GatewayCronServiceContract["runEvent"]>(async () => ({ kind: "invalidated" })),
     waitForManualRun: vi.fn(async () => true),
     getJob: vi.fn(() => undefined),
+    acceptsScriptPayload: vi.fn(() => false),
+    recordReview: vi.fn(async () => {}),
+    openClawIdResetImpact: vi.fn(() => ({ enabled: 1, disabled: 2 })),
     getLoadedJobs: vi.fn<GatewayCronServiceContract["getLoadedJobs"]>(() => undefined),
     readJob: vi.fn(async () => undefined),
+    readCreatorChannels: vi.fn<GatewayCronServiceContract["readCreatorChannels"]>(),
     readScratch: vi.fn(async () => ({ currentRevision: 0 })),
     writeScratch: vi.fn(async () => ({ ok: true, currentRevision: 1 }) as never),
     getDefaultAgentId: vi.fn(() => "default"),

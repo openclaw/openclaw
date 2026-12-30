@@ -16,7 +16,6 @@ type CronOwnerRefusalDeps = Pick<
 const RETRY = ' Run "openclaw doctor --fix", then retry.';
 const CRON_OWNER_REFUSAL = "cron-owner-safety";
 
-/** Only a disposable config can defer data ownership lost by a released update driver. */
 export async function canDeferRehearsalCronMigration(
   cfg: OpenClawConfig,
   configPath: string,

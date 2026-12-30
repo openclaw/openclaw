@@ -13,7 +13,6 @@ import {
 import { attachEventBridge, type SessionLike } from "./event-bridge.js";
 import type { CopilotClientPool, PooledClient } from "./runtime.js";
 
-/** Deletion follows disconnect even when disconnect fails; the first cleanup failure wins. */
 export async function disconnectCopilotSession(params: {
   session: SessionLike;
   client: PooledClient["client"];
@@ -117,7 +116,6 @@ export async function deferBackgroundCompactionCleanup(params: {
       });
     }
   } catch {
-    // A failed wait follows the same bounded cancellation path as its deadline.
   } finally {
     if (outcome !== "completed") {
       await cancelBackgroundCompactionBeforeTeardown(params.session);
@@ -142,7 +140,6 @@ export async function deferBackgroundCompactionCleanup(params: {
             : undefined,
       });
     } catch (error) {
-      // Disposable owners await this cleanup; ordinary checkpoints retain best effort.
       if (params.deleteSessionOnCleanup) {
         cleanupError ??= toCopilotError(error);
       }
@@ -150,7 +147,6 @@ export async function deferBackgroundCompactionCleanup(params: {
     try {
       await params.pool.release(params.handle);
     } catch (error) {
-      // Ordinary deferred teardown cannot replace an already-returned turn outcome.
       if (params.deleteSessionOnCleanup) {
         cleanupError ??= toCopilotError(error);
       }

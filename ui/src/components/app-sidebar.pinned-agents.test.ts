@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { loadSettings } from "../app/settings.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
@@ -12,6 +12,7 @@ import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
 } from "../test-helpers/gateway-methods.ts";
+import { waitForConfirmDialogActions } from "../test-helpers/modal-dialog.ts";
 
 const pinned = (sidebar: Element) => sidebar.querySelector('[data-pinned-agent="main"]');
 const menuItem = (sidebar: Element, value: string) =>
@@ -25,10 +26,15 @@ const rightClick = (element: Element) =>
   element.dispatchEvent(
     new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }),
   );
-const modalButton = (text: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>("openclaw-modal-dialog button")].find(
-    (button) => button.textContent === text,
-  )!;
+
+async function answerDeleteDialog(sidebar: Element, label: "Cancel" | "Delete") {
+  (await openMenu(sidebar, "delete")).click();
+  const actions = await waitForConfirmDialogActions();
+  expect(actions.closest("openclaw-modal-dialog")?.textContent).toContain("Delete Harbor?");
+  const button = [...actions.querySelectorAll("button")].find((item) => item.textContent === label);
+  assert.isDefined(button);
+  button.click();
+}
 
 it("persists pins across remounts without removing the other agents", async () => {
   const { sidebar, context, provider } = await mountRoster(roster, []);
@@ -111,13 +117,7 @@ it("offers agent sessions and settings without a create action, and confirms age
     pathname: "/settings/agents/main",
   });
 
-  (await openMenu(sidebar, "delete")).click();
-  await vi.waitFor(() =>
-    expect(document.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-      "Delete Harbor?",
-    ),
-  );
-  modalButton("Cancel").click();
+  await answerDeleteDialog(sidebar, "Cancel");
   expect(request).not.toHaveBeenCalledWith("agents.delete", expect.anything());
 
   const previousRequest = request.getMockImplementation()!;
@@ -126,9 +126,7 @@ it("offers agent sessions and settings without a create action, and confirms age
       ? Promise.resolve({ ok: true, agentId: "main", removedBindings: 0 })
       : previousRequest(...args),
   );
-  (await openMenu(sidebar, "delete")).click();
-  await vi.waitFor(() => expect(document.querySelector("openclaw-modal-dialog")).not.toBeNull());
-  modalButton("Delete").click();
+  await answerDeleteDialog(sidebar, "Delete");
   await vi.waitFor(() => {
     expect(request).toHaveBeenCalledWith("agents.delete", {
       agentId: "main",
@@ -165,6 +163,7 @@ it("offers Create Template from the pinned agent menu", async () => {
   rightClick(pinned(sidebar)!);
   await vi.waitFor(() => expect(menuItem(sidebar, "create-template")).not.toBeNull());
   menuItem(sidebar, "create-template").click();
+  await vi.dynamicImportSettled();
   await vi.waitFor(() =>
     expect(request).toHaveBeenCalledWith("templates.drafts.create", { agentId: "main" }),
   );

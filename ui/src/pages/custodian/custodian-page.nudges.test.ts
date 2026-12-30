@@ -4,10 +4,9 @@ import type { SystemAgentChatResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import * as uuid from "../../lib/uuid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { createContext, mountPage } from "./custodian-page.test-harness.ts";
+import { createContext, mountPage, pageHooks } from "./custodian-page.test-harness.ts";
 
 type Reply = SystemAgentChatResult;
 function chatReply(reply: string, patch: Partial<Reply> = {}): Reply {
@@ -98,14 +97,8 @@ function rejectAfterSend(
 }
 
 describe("custodian page nudges", () => {
-  beforeEach(() => {
-    vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
-  });
-
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-  });
+  beforeEach(pageHooks.stubUuid);
+  afterEach(pageHooks.teardown);
 
   it("keeps a focused question answer usable across unrelated Gateway events", async () => {
     const initialReply = createDeferred<SystemAgentChatResult>();
@@ -163,7 +156,7 @@ describe("custodian page nudges", () => {
         },
       },
     });
-    expect(nudge(page)?.textContent).toContain("Telegram just disconnected");
+    expect(nudge(page)?.textContent).toContain("Telegram disconnected. Ask what happened.");
   });
 
   it.each([
@@ -198,7 +191,7 @@ describe("custodian page nudges", () => {
     });
     const card = nudge(page);
     if (degraded) {
-      expect(card?.textContent).toContain("Telegram is degraded");
+      expect(card?.textContent).toContain("There’s a problem with Telegram. Ask what happened.");
     } else {
       expect(card).toBeNull();
     }
@@ -208,7 +201,7 @@ describe("custodian page nudges", () => {
     const { request, page, emitHealth } = await mountCaretaker();
 
     await emitHealth({ configReload: { hotReloadStatus: "disabled" }, channels: {} });
-    expect(page.textContent).toContain("Configuration reload stopped");
+    expect(page.textContent).toContain("Automatic configuration reload is off. Ask what happened.");
     page.querySelector<HTMLButtonElement>(".custodian__nudge-dismiss")!.click();
     await page.updateComplete;
 
@@ -315,7 +308,6 @@ describe("custodian page nudges", () => {
       if (chatCalls === 1) {
         return Promise.resolve(questionReply());
       }
-      // Rejoin supplies the authoritative state after an unknown outcome.
       return Promise.resolve(chatReply("Welcome back.", { sessionId: params.sessionId }));
     });
     const { page, setGatewaySnapshot, emitHealth } = await mountCaretaker(request);
@@ -330,7 +322,6 @@ describe("custodian page nudges", () => {
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
     pendingQuestion.resolve(chatReply("Moving on."));
 
-    // The authoritative rejoin wins over the interrupted reply.
     await waitForFast(() => expect(page.textContent).toContain("Welcome back."));
     expect(page.textContent).not.toContain("Moving on.");
     const action = nudgeAction(page);
@@ -350,7 +341,7 @@ describe("custodian page nudges", () => {
     await waitForFast(() => expect(page.querySelector('[role="alert"]')).not.toBeNull());
     await page.updateComplete;
     expect(page.querySelector(".custodian__nudge")?.textContent).toContain(
-      "Telegram authentication degraded",
+      "Telegram has an unavailable credential. Ask what happened.",
     );
   });
 
@@ -396,7 +387,9 @@ describe("custodian page nudges", () => {
 
     await waitForFast(() => expect(page.textContent).toContain("Telegram checked."));
     await page.updateComplete;
-    expect(nudge(page)?.textContent).toContain("Discord is degraded");
+    expect(nudge(page)?.textContent).toContain(
+      "There’s a problem with Discord. Ask what happened.",
+    );
   });
 
   it("consumes an in-flight incident that becomes current again before completion", async () => {

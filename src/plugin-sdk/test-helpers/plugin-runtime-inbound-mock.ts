@@ -161,9 +161,7 @@ export function createPluginInboundRuntimeMock(
     } catch (err) {
       try {
         await params.onPreDispatchFailure?.(err);
-      } catch {
-        // Preserve the original session-recording error.
-      }
+      } catch {}
       throw err;
     }
     const admission = params.admission ?? { kind: "dispatch" as const };

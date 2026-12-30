@@ -1,4 +1,3 @@
-// Real branch/history/sidebar RPC cohorts against synthetic team-shaped state.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -209,7 +208,6 @@ async function phase(name: string, startAt: number, count = cohorts) {
   };
   for (let cohort = 0; cohort < count; cohort++) {
     const started = performance.now();
-    // A completed unrelated write defeats the database-token shortcut each cohort.
     await rpc(clients[0]!, "sessions.patch", {
       key: "agent:main:team-shape-session-1",
       verboseLevel: ++mutations % 2 === 1 ? "on" : "off",
@@ -384,8 +382,6 @@ try {
   const retirement = { before: retirementBefore, after: retirementAfter };
   phases.push(await phase("cold", coldStartAt));
   const recoveryBefore = await lifecycle("sample");
-  // Label-owner discovery deliberately uses the maintenance reader and recreates
-  // its scoped connection, distinguishing recovery from a quieter request stream.
   await rpc(clients[0]!, "sessions.patch", {
     key: "agent:main:team-shape-session-1",
     label: `Branch rotation recovery ${startAt}`,

@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -33,7 +34,6 @@ const MAX_ENTRIES = 16;
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_AGE_MS = 5_000;
 
-/** Retire in-flight work before the event can cause a new client read. */
 export function invalidateSharedReadResponses(owner: GatewayBroadcastFn, event?: string): void {
   const entries = owners.get(owner);
   for (const entry of entries?.values() ?? []) {
@@ -71,7 +71,6 @@ function createEntry(
   key: string,
   facts: Pick<Entry, "handler" | "sharing" | "current" | "publishRows">,
 ): Entry {
-  // Cached promises and expiry timers must not retain the producer's request authority.
   return runInDetachedAsyncContext(() => {
     const completion = createDeferredCore();
     const duration = Math.min(facts.sharing.shareMaxAgeMs, MAX_AGE_MS);
@@ -95,7 +94,6 @@ function createEntry(
   });
 }
 
-/** Share only a method-declared read, after each caller prepares its own authority. */
 export async function dispatchSharedRead(
   handler: GatewayRequestHandler,
   options: GatewayRequestHandlerOptions,
@@ -141,7 +139,6 @@ export async function dispatchSharedRead(
       ) {
         deliver(...existing.result);
       } else {
-        // A retired or failed producer must not turn a slow burst into serial retries.
         assertCurrent();
         read.assertCurrent?.();
         await read.run(deliver);
@@ -164,9 +161,14 @@ export async function dispatchSharedRead(
         assertCurrent();
         if (response[0]) {
           read.assertCurrent?.();
-          // Row preparation may advance its own publication. Config/access fences
-          // still belong to admission, and encoding may itself execute toJSON.
           entry.publishRows();
+          const activityExpiresAt =
+            options.req.method === "sessions.list"
+              ? asOptionalRecord(response[1])?.activityExpiresAt
+              : undefined;
+          if (typeof activityExpiresAt === "number" && Number.isFinite(activityExpiresAt)) {
+            entry.expires = Math.min(entry.expires, activityExpiresAt + 1);
+          }
           const payload = new SerializedJsonPayload(response[1]);
           retainGatewayRpcResponseDiagnostics(options.req.method, response[1], payload);
           response[1] = payload;

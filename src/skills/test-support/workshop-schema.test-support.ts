@@ -1,4 +1,3 @@
-// Fixed historical schema: entry-point contracts must not derive fixtures from the current owner.
 export const historicalWorkshopChangesSchema = `CREATE TABLE IF NOT EXISTS skill_workshop_changes (
 cursor_id INTEGER NOT NULL,
 change_id TEXT NOT NULL PRIMARY KEY,

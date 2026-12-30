@@ -3,10 +3,8 @@ import type { ChannelSetupMetadata } from "../channels/plugins/setup-contract.js
 import type { MANIFEST_KEY } from "../compat/legacy-names.js";
 import type { PluginManifestChannelCommandDefaults } from "./manifest-types.js";
 
-/** package.json OpenClaw metadata used for plugin setup and catalog discovery. */
 export type PluginPackageChannel = Partial<Omit<ChannelMeta, "id">> & {
   id?: string;
-  /** Closed manifest flags for approval behavior available before the channel runtime loads. */
   approvalFlags?: readonly "native"[];
   commands?: PluginManifestChannelCommandDefaults;
   configuredState?: {
@@ -20,12 +18,10 @@ export type PluginPackageChannel = Partial<Omit<ChannelMeta, "id">> & {
   persistedAuthState?: {
     specifier?: string;
     exportName?: string;
-    /** Awaited checker preferred by runtime discovery; the synchronous export remains for older hosts. */
     exportNameAsync?: string;
     backingStore?: "plugin-state";
   };
   doctorCapabilities?: PluginPackageChannelDoctorCapabilities;
-  /** Typed, serializable setup fields available before plugin runtime load. */
   setup?: ChannelSetupMetadata;
   /** @deprecated Use setup.fields. */
   cliAddOptions?: readonly PluginPackageChannelCliOption[];
@@ -33,7 +29,8 @@ export type PluginPackageChannel = Partial<Omit<ChannelMeta, "id">> & {
 
 export type PluginPackageChannelDoctorCapabilities = {
   dmAllowFromMode?: "topOnly" | "topOrNested" | "nestedOnly";
-  /** Whether dmPolicy="open" requires an explicit "*" in allowFrom. Defaults to true. */
+  dmAllowFromKey?: string;
+  dmSupportsPairing?: boolean;
   openDmRequiresAllowFromWildcard?: boolean;
   groupModel?: "sender" | "route" | "hybrid";
   groupAllowFromFallbackToAllowFrom?: boolean;

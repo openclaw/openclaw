@@ -12,7 +12,12 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
 
 const MIGRATION_TABLE = "transcript_events_payload_migration";
-const KNOWN_CHILDREN = new Set(["transcript_event_identities", "session_transcript_active_events"]);
+const KNOWN_CHILDREN = new Set([
+  "transcript_event_identities",
+  "session_transcript_active_events",
+  "transcript_report_runs",
+  "transcript_report_run_coverage",
+]);
 
 function assertTranscriptRebuildInputs(database: DatabaseSync): void {
   assertSqliteSchemaContains(
@@ -62,7 +67,6 @@ function assertTranscriptRebuildInputs(database: DatabaseSync): void {
   }
 }
 
-/** Convert original bytes under the admitted agent migration; never hydrate oversized identity rows. */
 export function migrateTranscriptPayloadStorageInTransaction(
   database: DatabaseSync,
   schemaSql: string,
@@ -124,9 +128,7 @@ export function migrateTranscriptPayloadStorageInTransaction(
       let text: string | undefined;
       try {
         text = decoder.decode(bytes);
-      } catch {
-        // Invalid historical UTF-8 remains native TEXT, preserving its exact stored bytes.
-      }
+      } catch {}
       if (text !== undefined) {
         const payload = prepareTranscriptPayload(database, text, undefined, "UTF-8");
         navigation = payload.navigation_json;

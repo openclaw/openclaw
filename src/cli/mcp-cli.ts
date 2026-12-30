@@ -13,6 +13,7 @@ import {
   readMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "../agents/mcp-oauth.js";
+import { resolveStdioTraceTarget } from "../agents/mcp-trace-target.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { parseConfigValue } from "../auto-reply/reply/config-value.js";
 import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-substitution.js";
@@ -58,6 +59,29 @@ const disposeAllSessionMcpRuntimes = createLazyRuntimeMethod(
   () => import("../agents/agent-bundle-mcp-manager-api.js"),
   (runtime) => runtime.disposeAllSessionMcpRuntimes,
 );
+
+const traceTargetHints = {
+  launcher:
+    "Launchers such as env can select another program. Set the trusted executable's absolute path as command and pass its arguments in args. Local MCP spans are still available.",
+  "non-native":
+    "OpenClaw cannot verify this command as a native executable. For scripts, set the interpreter's absolute path as command and pass the script in args, then run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
+  unreadable:
+    "Cannot inspect the executable for trace sharing. Check its file permissions. Local MCP spans are still available.",
+  "empty-path":
+    "Bun can use a different search path when PATH is empty. Set command to the absolute path of the executable you trust. Local MCP spans are still available.",
+  ambiguous:
+    "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
+  docker:
+    "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available.",
+  shell:
+    "OpenClaw cannot verify the program started by this shell command. Automatic trace sharing is off. Local MCP spans are still available.",
+  "windows-cwd":
+    "Windows trace sharing needs an absolute working directory. Set cwd to the full directory path and run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
+  "windows-suffix":
+    "Windows launchers can resolve this command differently. Set command to the absolute path of the trusted executable, including its .exe or .com extension. Local MCP spans are still available.",
+  "windows-wrapper":
+    "Windows command wrappers and script entrypoints cannot share trace context automatically. Local MCP spans are still available.",
+};
 
 const PROBE_ONLINE_ALTERNATIVE =
   "Probing a server needs the Gateway stopped. Save without probing (mcp add --no-probe, or mcp configure without --probe) to use the running Gateway.";
@@ -181,8 +205,12 @@ function resolveConfiguredPath(filePath: string, cwd: unknown): string {
   if (path.isAbsolute(filePath)) {
     return filePath;
   }
-  const base = typeof cwd === "string" && cwd.trim() ? cwd.trim() : process.cwd();
-  return path.resolve(base, filePath);
+  if (process.platform === "win32") {
+    const base = typeof cwd === "string" && cwd.trim() ? cwd.trim() : process.cwd();
+    return path.resolve(base, filePath);
+  }
+  const base = readNonBlankString(cwd) ?? process.cwd();
+  return base.endsWith("/") ? `${base}${filePath}` : `${base}/${filePath}`;
 }
 
 function executableCandidates(command: string): string[] {
@@ -219,7 +247,11 @@ async function commandExists(
       ? pathEntry
       : resolveConfiguredPath(pathEntry, cwd);
     for (const candidate of executableCandidates(command)) {
-      if (await executableFileExists(path.join(resolvedPathEntry, candidate))) {
+      const candidatePath =
+        process.platform === "win32"
+          ? path.join(resolvedPathEntry, candidate)
+          : resolveConfiguredPath(candidate, resolvedPathEntry);
+      if (await executableFileExists(candidatePath)) {
         return true;
       }
     }
@@ -393,8 +425,6 @@ async function buildMcpStatusEntries(
         asRecord(server.oauth)?.identity !== "per-requester"
       ) {
         const identity = operatorMcpOAuthIdentity(name, resolved.url);
-        // Documented `mcp status --json` contract: the six legacy authStatus
-        // booleans stay for existing scripts; `state` is the additive shape.
         const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
         entry.authStatus = {
           hasTokens: Boolean(store.tokens),
@@ -491,8 +521,39 @@ export function registerMcpCli(program: Command) {
     .description("Show one OpenClaw-managed MCP server or the full mcp.servers config")
     .argument("[name]", "MCP server name")
     .option("--json", "Print JSON")
-    .action(async (name: string | undefined, opts: { json?: boolean }) => {
+    .option("--trace-target", "Print the trace-sharing target for one configured MCP server")
+    .action(async (name: string | undefined, opts: { json?: boolean; traceTarget?: boolean }) => {
       const loaded = await loadMcpConfig(opts);
+      if (opts.traceTarget) {
+        if (!name) {
+          fail("Supply a server name: openclaw mcp show <name> --trace-target", opts.json);
+        }
+        if (!Object.hasOwn(loaded.mcpServers, name)) {
+          failUnknownMcpServer(name, loaded.path, opts);
+        }
+        const server = requireMcpServer(loaded, name, opts);
+        const launch = resolveMcpTransportConfig(name, server, { logWarnings: false });
+        const resolved =
+          launch?.kind === "http"
+            ? { target: new URL(launch.url).origin }
+            : resolveStdioTraceTarget(name, server);
+        if (resolved && "reason" in resolved) {
+          fail(traceTargetHints[resolved.reason], opts.json);
+        }
+        const target = resolved?.target;
+        if (!target) {
+          fail(
+            "Cannot determine a trace target. Check the command or URL with openclaw mcp doctor <name>.",
+            opts.json,
+          );
+        }
+        if (opts.json) {
+          defaultRuntime.writeJson(target);
+        } else {
+          defaultRuntime.log(target);
+        }
+        return;
+      }
       const value = redactMcpServersForDisplay(selectMcpServers(loaded, name, opts));
       if (!opts.json) {
         defaultRuntime.log(
@@ -575,8 +636,6 @@ export function registerMcpCli(program: Command) {
               opts.json,
             );
           }
-          // Empty and disabled-only registries have no live probe rows to print.
-          // Explain the intentional non-outcome; JSON keeps its existing empty envelope.
           if (!opts.json && Object.values(servers).every((server) => server.enabled === false)) {
             defaultRuntime.log(
               terminalText`No enabled MCP servers in ${loaded.path}. Add one with ${formatCliCommand("openclaw mcp add <name> --command <command>")} or enable one with ${formatCliCommand("openclaw mcp configure <name> --enable")}.`,
@@ -640,8 +699,6 @@ export function registerMcpCli(program: Command) {
               issues,
             };
           });
-        // A probe can start one process or connection per server. Keep large
-        // registries from fanning out every transport at once.
         const {
           results: servers,
           firstError,
@@ -770,7 +827,6 @@ export function registerMcpCli(program: Command) {
           }
           return setMcpServer({ name, server, createOnly: true });
         };
-        // Probes launch the server under offline custody; unprobed saves use the running Gateway.
         const result = probing
           ? await offlineMcpAction("add", save, PROBE_ONLINE_ALTERNATIVE)()
           : await save();
@@ -816,12 +872,11 @@ export function registerMcpCli(program: Command) {
       }
       const result = await updateMcpTools({
         name,
-        tools: opts.clear
-          ? null
-          : {
-              include: parseCsvList(opts.include),
-              exclude: parseCsvList(opts.exclude),
-            },
+        replace: opts.clear,
+        tools: {
+          include: parseCsvList(opts.include),
+          exclude: parseCsvList(opts.exclude),
+        },
       });
       if (!result.ok) {
         fail(result.error);
@@ -880,7 +935,6 @@ export function registerMcpCli(program: Command) {
             });
           }
           if (opts.enable && Object.keys(next).length === 0) {
-            // Removing an emptied override only applies to the definition read above.
             const result = await unsetMcpServer({ name, expectedServer: current });
             if (!result.ok) {
               fail(result.error);
@@ -890,8 +944,6 @@ export function registerMcpCli(program: Command) {
             );
             return;
           }
-          // Apply flags to the definition the write is bound to, so an edit that landed after
-          // the read above is kept rather than overwritten.
           const result = await configureMcpServer({
             name,
             update: (server) => applyMcpConfigureControls(server, opts, fail),
@@ -904,7 +956,6 @@ export function registerMcpCli(program: Command) {
           }
           defaultRuntime.log(terminalText`Updated MCP server "${name}" in ${result.path}.`);
         };
-        // Probes launch the server under offline custody; unprobed saves use the running Gateway.
         await (opts.probe
           ? offlineMcpAction("configure", apply, PROBE_ONLINE_ALTERNATIVE)()
           : apply());
@@ -930,17 +981,21 @@ export function registerMcpCli(program: Command) {
     .command("unset")
     .description("Remove one OpenClaw-managed MCP server")
     .argument("<name>", "MCP server name")
-    .action(async (name: string) => {
+    .option("--json", "Print JSON", false)
+    .action(async (name: string, opts: { json?: boolean }) => {
       const result = await unsetMcpServer({ name });
       if (!result.ok) {
-        fail(result.error);
+        fail(result.error, opts.json);
       }
       if (!result.removed) {
-        failUnknownMcpServer(name, result.path);
+        failUnknownMcpServer(name, result.path, opts);
+      }
+      if (opts.json) {
+        defaultRuntime.writeJson({ ok: true, name: name.trim(), path: result.path, removed: true });
+        return;
       }
       defaultRuntime.log(terminalText`Removed MCP server "${name}" from ${result.path}.`);
     });
 
   applyParentDefaultHelpAction(mcp);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

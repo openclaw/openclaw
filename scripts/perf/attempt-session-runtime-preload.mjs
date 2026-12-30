@@ -1,8 +1,4 @@
 import assert from "node:assert/strict";
-// Synthetic Gateway attribution only; pair with transcript-broadcast-measure
-// --turn-start-phases --gateway-preload scripts/perf/attempt-session-runtime-preload.mjs.
-// Reservation publication runs in the requesting continuation, so these existing
-// owner durations join the chat's run identity without another clock or SQL probe.
 import { channel } from "node:diagnostics_channel";
 import { readdirSync } from "node:fs";
 import path from "node:path";
