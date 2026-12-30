@@ -26,6 +26,7 @@ import type { ReadFileConflict } from "../worker-environments/local-workspace-ty
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import {
   openSessionFileReadCandidate,
+  resolvePreparedSessionFileRoot,
   resolveSessionFileReadCandidate,
   type SessionFileReadBoundary,
 } from "./session-file-read.js";
@@ -183,6 +184,7 @@ async function toSessionFileEntry(
     admitRead?: boolean;
     workspaceRoot?: WorkspaceRoot;
     readRoot?: string;
+    preparedRoot?: SessionFileReadBoundary["preparedRoot"];
     readFileConflict?: ReadFileConflict;
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
@@ -191,7 +193,13 @@ async function toSessionFileEntry(
   } = {},
 ): Promise<SessionFileEntry | undefined> {
   const candidate = await resolveSessionFileReadCandidate(
-    { root, fileRoot, readRoot: opts.readRoot, authorizeHostRead: opts.authorizeHostRead },
+    {
+      root,
+      fileRoot,
+      readRoot: opts.readRoot,
+      preparedRoot: opts.preparedRoot,
+      authorizeHostRead: opts.authorizeHostRead,
+    },
     opts.resolvedPath ?? touched.path,
   );
   const base = {
@@ -211,17 +219,21 @@ async function toSessionFileEntry(
       ...(candidate.outside ? {} : { rootDir: candidate.root }),
       path: candidate.outside ? candidate.absolutePath : candidate.path,
     };
+    const prepared = candidate.outside ? undefined : candidate.preparedRoot;
     let probeStat;
     if (candidate.outside || process.platform === "win32") {
       const reply = await runFsSafeFilesystemTask({
         type: "probe-workspace-file",
         nativeMode: getFsSafeNativeConfig().mode,
+        ...(prepared
+          ? { rootIdentity: { ...prepared.identity, path: prepared.identity.realPath } }
+          : {}),
         ...probe,
       });
       assertFsSafeFilesystemSuccess(reply);
       probeStat = reply.stat;
     } else {
-      probeStat = await probeWorkspaceFile(probe);
+      probeStat = await probeWorkspaceFile(probe, prepared?.root);
     }
     opts.assertCurrent?.();
     return probeStat
@@ -356,6 +368,7 @@ export function createWorkspaceFileSearchBudget(): WorkspaceFileSearchBudget {
 
 export async function searchWorkspaceFileNames(params: {
   rootDir: string;
+  rootIdentity?: WorkspaceObservationRoot;
   names: ReadonlySet<string>;
   budget: WorkspaceFileSearchBudget;
   assertCurrent: () => void;
@@ -364,7 +377,7 @@ export async function searchWorkspaceFileNames(params: {
   const deadline = (budget.deadline ??=
     performance.timeOrigin + performance.now() + MAX_FILE_NAME_SEARCH_MS);
   const matches = new Map<string, string | null>();
-  let rootIdentity: WorkspaceObservationRoot | undefined;
+  let rootIdentity = params.rootIdentity;
   const pending = [""];
   for (const directory of pending) {
     const remaining = Math.ceil(deadline - (performance.timeOrigin + performance.now()));
@@ -437,7 +450,11 @@ export async function listSessionWorkspaceFiles(
       filePath: file.path,
       resolveActivity,
     });
-  const workspaceRoot = root ? await openWorkspaceRoot(params.readRoot ?? root) : undefined;
+  const preparedRoot = resolvePreparedSessionFileRoot(params);
+  const workspaceRoot =
+    root && preparedRoot !== null
+      ? (preparedRoot?.root ?? (await openWorkspaceRoot(params.readRoot ?? root)))
+      : undefined;
   const gitCheckout =
     workspaceRoot && "access" in workspaceRoot
       ? undefined
@@ -456,6 +473,7 @@ export async function listSessionWorkspaceFiles(
     workspaceFiles.map((file) =>
       toSessionFileEntry(file, params.root, params.fileRoot, {
         workspaceRoot,
+        preparedRoot: params.preparedRoot,
         assertCurrent: params.assertCurrent,
         authorizeHostRead: params.authorizeHostRead,
         ...(resolveActivity && root ? { resolvedPath: activityPath(file) } : {}),
@@ -464,7 +482,7 @@ export async function listSessionWorkspaceFiles(
   );
   const { assertCurrent, fileRoot, path: requestedPath, search: requestedSearch } = params;
   const browser = await (async (): Promise<SessionFileBrowserResult | undefined> => {
-    if (!root) {
+    if (!root || preparedRoot === null) {
       return undefined;
     }
     const search = normalizeOptionalString(requestedSearch);
@@ -540,6 +558,7 @@ export async function getSessionWorkspaceFile(
   let outsideBoundary = false;
   const options = {
     readRoot: params.readRoot,
+    preparedRoot: params.preparedRoot,
     readFileConflict: params.readFileConflict,
     includeContent: params.includeContent !== false,
     admitRead: params.admitRead,

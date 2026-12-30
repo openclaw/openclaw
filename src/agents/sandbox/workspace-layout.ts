@@ -9,6 +9,7 @@ import {
 } from "@openclaw/fs-safe/advanced";
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { WORKSPACE_PREVIEW_MAX_BYTES } from "../../gateway/workspace-file-limits.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
@@ -37,6 +38,7 @@ import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
 import {
   acquireSandboxRuntimeUse,
   getSandboxWorkspaceDirectoryCache,
+  type SandboxWorkspaceFileRoot,
 } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths, slugifySessionKey } from "./shared.js";
@@ -106,15 +108,32 @@ async function hasReservedDirectoryAlias(pathname: string): Promise<boolean> {
   return false;
 }
 
+async function openSandboxWorkspaceFileRoot(workspaceDir: string, identity: DirectoryIdentity) {
+  const root = await openFsSafeRoot(workspaceDir, {
+    hardlinks: "reject",
+    maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
+    symlinks: "reject",
+  });
+  const current = await root.stat(".");
+  if (
+    root.rootReal !== identity.realPath ||
+    !current.exactIdentity ||
+    !sameFileIdentity(current.exactIdentity, identity)
+  ) {
+    throw new Error(`Managed sandbox workspace ${workspaceDir} changed during admission.`);
+  }
+  return root;
+}
+
 export async function prepareManagedSandboxWorkspaceDirectory(params: {
   rootDir: string;
   workspaceDir: string;
   assertCurrent?: () => void;
   guard?: WorkspaceStateGuard;
   create?: boolean;
-  fileAccess?: "refresh" | "reuse";
+  fileAccess?: "refresh" | "reuse" | "read" | "layout";
   shared?: { config?: OpenClawConfig; agentWorkspaceDir: string; sandbox: SandboxConfig };
-}): Promise<void> {
+}): Promise<SandboxWorkspaceFileRoot | undefined> {
   const assertCurrent = () => {
     params.assertCurrent?.();
     params.guard?.assertHost?.();
@@ -176,6 +195,24 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       }
     };
     const prepared = directories?.get(params.workspaceDir);
+    if (
+      params.fileAccess === "layout" &&
+      params.create === false &&
+      prepared?.geometry === geometry
+    ) {
+      return undefined;
+    }
+    if (params.fileAccess === "read" && prepared?.geometry === geometry) {
+      await assertAccount();
+      const root =
+        prepared.fileRoot ??
+        (await openSandboxWorkspaceFileRoot(params.workspaceDir, prepared.identity));
+      assertCurrent();
+      if (directories?.peek(params.workspaceDir) === prepared) {
+        prepared.fileRoot = root;
+        return { root, identity: prepared.identity };
+      }
+    }
     if (params.fileAccess === "reuse" && prepared?.geometry === geometry) {
       let workspace: BigIntStats | undefined;
       try {
@@ -197,7 +234,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       if (workspace && directories?.peek(params.workspaceDir) === prepared) {
         await assertAccount(workspace);
         assertCurrent();
-        return;
+        return undefined;
       }
     }
     directories?.delete(params.workspaceDir);
@@ -219,12 +256,14 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       throw error;
     });
     await assertRoot(existingRoot ?? resolvePathViaExistingAncestorSync(params.rootDir));
-    const existing = await fs.lstat(params.workspaceDir).catch((error: unknown) => {
-      if (hasErrnoCode(error, "ENOENT")) {
-        return undefined;
-      }
-      throw error;
-    });
+    const existing = await fs
+      .lstat(params.workspaceDir, { bigint: true })
+      .catch((error: unknown) => {
+        if (hasErrnoCode(error, "ENOENT")) {
+          return undefined;
+        }
+        throw error;
+      });
     if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) {
       throw new Error(
         `Managed sandbox workspace ${params.workspaceDir} must be a real directory. Fix the path or choose another sandbox workspace root.`,
@@ -287,19 +326,34 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       await root.mkdir(path.relative(params.rootDir, params.workspaceDir));
       await assertSharedRoots?.(true);
     }
-    if (directories && (existing || params.create !== false)) {
+    await assertAccount(existing);
+    if ((directories || params.fileAccess === "read") && (existing || params.create !== false)) {
       identity ??=
-        params.fileAccess === "reuse"
-          ? await readDirectoryIdentity(params.workspaceDir)
-          : prepared?.geometry === geometry
+        params.fileAccess === "refresh"
+          ? prepared?.geometry === geometry &&
+            existing &&
+            (process.platform !== "win32" || (existing.dev !== 0n && existing.ino !== 0n)) &&
+            sameFileIdentity(prepared.identity, existing)
             ? prepared.identity
-            : undefined;
+            : undefined
+          : await readDirectoryIdentity(params.workspaceDir);
       if (identity) {
+        let fileRoot =
+          prepared?.geometry === geometry &&
+          prepared.identity.realPath === identity.realPath &&
+          sameFileIdentity(prepared.identity, identity)
+            ? prepared.fileRoot
+            : undefined;
+        if (params.fileAccess === "read") {
+          fileRoot ??= await openSandboxWorkspaceFileRoot(params.workspaceDir, identity);
+        }
         assertCurrent();
-        directories.set(params.workspaceDir, { geometry, identity });
+        directories?.set(params.workspaceDir, { geometry, identity, fileRoot });
+        if (fileRoot && params.fileAccess === "read") {
+          return { root: fileRoot, identity };
+        }
       }
     }
-    await assertAccount(existing);
   } catch (error) {
     assertCurrent();
     if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
@@ -308,6 +362,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
     throw new SandboxWorkspaceRecoveryError(error);
   }
   assertCurrent();
+  return undefined;
 }
 
 export async function ensureSandboxWorkspaceLayout(

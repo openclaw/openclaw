@@ -98,7 +98,12 @@ export type FsSafeCanonicalPathsReply = { type: "canonical-path-pair"; paths: [s
 
 export type WorkspaceObservationRoot = ExactFileIdentity & { path: string };
 export type FsSafeWorkspaceObservationCommand = { nativeMode: FsSafeNativeMode } & (
-  | { type: "probe-workspace-file"; rootDir?: string; path: string }
+  | {
+      type: "probe-workspace-file";
+      rootDir?: string;
+      rootIdentity?: WorkspaceObservationRoot;
+      path: string;
+    }
   | {
       type: "inspect-workspace-directory";
       rootDir: string;

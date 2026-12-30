@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import { execEmptySandboxContainerInventory } from "../../agents/sandbox/container-engine.inventory.test-support.js";
 import * as engine from "../../agents/sandbox/container-engine.js";
@@ -25,6 +26,7 @@ import {
 } from "../../config/sessions/session-sharing-store.native.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as safeFs from "../../infra/fs-safe.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as checkoutDiff from "../../sessions/session-diff.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -48,7 +50,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       using inventory = vi
         .spyOn(engine, "execContainer")
         .mockImplementation(execEmptySandboxContainerInventory);
-      const cfg: OpenClawConfig = {
+      let cfg: OpenClawConfig = {
         ...rolePolicyConfig(),
         agents: {
           defaults: { sandbox: { workspaceRoot: state.path("sandboxes") } },
@@ -232,10 +234,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         } finally {
           owner.connect.scopes = ["operator.sessions.write"];
         }
-        const cold = await ok("list");
-        expect(cold.root).toBe(layout.workspaceDir);
-        expect(cold.browser).toBeUndefined();
-        await error("get", { path: "host-only.txt" });
+        {
+          using openedRoots = vi.spyOn(safeFs, "root");
+          const cold = await ok("list");
+          expect(cold.root).toBe(layout.workspaceDir);
+          expect(cold.browser).toBeUndefined();
+          await error("get", { path: "host-only.txt" });
+          expect(
+            openedRoots.mock.calls.filter(([file]) => file === layout.workspaceDir),
+          ).toHaveLength(0);
+        }
         await fs.mkdir(layout.workspaceDir, { recursive: true });
         await fs.mkdir(foreign.workspaceDir, { recursive: true });
         await write(layout.workspaceDir, "guest.txt", "guest work");
@@ -481,6 +489,94 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           });
           await fs.mkdir(shared.sandboxWorkspaceDir, { recursive: true });
           gateway = prepareSandboxRegistryClose();
+          using openedRoots = vi.spyOn(safeFs, "root");
+          {
+            const originalConfig = cfg;
+            const lateSelection = createEnteredGate();
+            const pendingInventory = createEnteredGate();
+            const currentInventory = createEnteredGate();
+            const canceled = createTestCheckpoint();
+            const currentCanceled = createTestCheckpoint();
+            const attachment = resolveSubagentSessionAttachmentRootDir({
+              agentId: "main",
+              childSessionKey: adminKey,
+            });
+            const stat = fs.stat.bind(fs);
+            let delayed = false;
+            using attachmentStat = vi.spyOn(fs, "stat");
+            attachmentStat.mockImplementation(async (...args) => {
+              if (!delayed && args[0] === attachment) {
+                delayed = true;
+                await lateSelection.hold();
+              }
+              return stat(...args);
+            });
+            let lists = 0;
+            inventory.mockImplementation(async (selected, args, options) => {
+              if (args[0] === "ps") {
+                lists++;
+                if (lists === 1) {
+                  options?.signal?.addEventListener("abort", canceled.resolve, { once: true });
+                  await pendingInventory.hold();
+                } else if (lists === 2) {
+                  options?.signal?.addEventListener("abort", currentCanceled.resolve, {
+                    once: true,
+                  });
+                  await currentInventory.hold();
+                }
+              }
+              return execEmptySandboxContainerInventory(selected, args);
+            });
+            const late = request("list", { sessionKey: adminKey }, admin);
+            const requests = [late];
+            try {
+              await lateSelection.waitForEntry(late, "the delayed Files request did not start");
+              const first = request("list", { sessionKey: adminKey }, admin);
+              requests.push(first);
+              await pendingInventory.waitForEntry(
+                first,
+                "the first Files request did not start inventory",
+              );
+              cfg = structuredClone(cfg);
+              const sandbox = cfg.agents!.defaults!.sandbox!;
+              sandbox.docker = { ...sandbox.docker, containerPrefix: "fresh-" };
+              setRuntimeConfigSnapshot(cfg);
+              const fresh = ok("list", { sessionKey: adminKey }, admin);
+              requests.push(fresh);
+              const settled = Promise.allSettled([first, fresh]);
+              await canceled.waitBefore(
+                fresh,
+                "the new Files request did not cancel the previous inventory",
+              );
+              pendingInventory.release();
+              await currentInventory.waitForEntry(fresh, "current Files did not start inventory");
+              lateSelection.release();
+              const delayedResult = await Promise.race([
+                late.then(
+                  () => "fulfilled",
+                  () => "rejected",
+                ),
+                currentCanceled.promise.then(() => "current inventory canceled"),
+              ]);
+              expect(delayedResult).toBe("rejected");
+              currentInventory.release();
+              const [superseded, current] = await settled;
+              expect(superseded.status).toBe("rejected");
+              expect(current.status).toBe("fulfilled");
+              expect(lists).toBe(2);
+              expect(
+                openedRoots.mock.calls.filter(([file]) => file === shared.sandboxWorkspaceDir),
+              ).toHaveLength(0);
+            } finally {
+              lateSelection.release();
+              pendingInventory.release();
+              currentInventory.release();
+              await Promise.allSettled(requests);
+              inventory.mockImplementation(execEmptySandboxContainerInventory);
+              cfg = originalConfig;
+              setRuntimeConfigSnapshot(cfg);
+            }
+          }
           const stat = fs.stat.bind(fs);
           const workspaceOwnerStat = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
             const result = await stat(...args);
@@ -509,7 +605,9 @@ it("keeps real guest file requests in their session's private sandbox", async ()
               "shared-a4d26868",
             );
             using layoutRead = vi.spyOn(fs, "lstat");
+            using resolvedPaths = vi.spyOn(safeFs, "resolveAbsolutePathForRead");
             layoutRead.mockClear();
+            openedRoots.mockClear();
             await ok("list", { sessionKey: adminKey }, admin);
             await expectContent("library.txt", "library session work");
             defaults.sandbox.workspaceAccess = "ro";
@@ -530,6 +628,12 @@ it("keeps real guest file requests in their session's private sandbox", async ()
                 admin,
               );
               expect(availability.files).toEqual([{ path: "shared.txt", status: "file" }]);
+              for (const managed of [shared.sandboxWorkspaceDir, libraryLayout.workspaceDir]) {
+                expect(openedRoots.mock.calls.filter(([file]) => file === managed)).toHaveLength(0);
+                expect(resolvedPaths.mock.calls.filter(([file]) => file === managed)).toHaveLength(
+                  0,
+                );
+              }
               if (process.platform !== "win32") {
                 for (const calls of [syncLstat.mock.calls, syncRealpath.mock.calls]) {
                   expect(
@@ -542,6 +646,17 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             await fs.rename(shared.sandboxWorkspaceDir, saved);
             await fs.symlink(state.workspaceDir, shared.sandboxWorkspaceDir, "dir");
             try {
+              expect(
+                await error("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
+              ).toMatchObject({ details: { type: "session_file_not_found" } });
+              const availability = await ok(
+                "stat",
+                { sessionKey: adminKey, files: [{ path: "host-only.txt" }] },
+                admin,
+              );
+              expect(availability.files).toEqual([{ path: "host-only.txt", status: "unknown" }]);
+              await gateway.drain();
+              gateway = prepareSandboxRegistryClose();
               await expect(
                 request("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
               ).rejects.toThrow(/must be a real directory/u);

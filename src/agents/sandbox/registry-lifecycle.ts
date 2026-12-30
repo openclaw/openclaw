@@ -1,6 +1,7 @@
 import type { DirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import type { Root } from "../../infra/fs-safe.js";
 import { LruCache } from "../../infra/lru-cache.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
@@ -43,7 +44,8 @@ type RuntimeSlot = {
   idle?: Deferred;
 };
 type EngineId = SandboxContainerEngine["id"];
-type PreparedDirectory = { geometry: string; identity: DirectoryIdentity };
+export type SandboxWorkspaceFileRoot = { root: Root; identity: DirectoryIdentity };
+type PreparedDirectory = { geometry: string; identity: DirectoryIdentity; fileRoot?: Root };
 
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const key = admission.identity.canonicalPath;
@@ -57,6 +59,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   let workspaceCheck:
     | {
         engines: readonly EngineId[];
+        selectionSignal: AbortSignal;
         callerOwned: boolean;
         privatePrune: Promise<true | { error: unknown } | undefined>;
         result: Promise<{ error: unknown } | undefined>;
@@ -186,19 +189,27 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         resetWorkspaceChecks();
         workspaceSelection = selection;
       }
+      const selectionSignal = workspaceController.signal;
       for (;;) {
+        selectionSignal.throwIfAborted();
         if (workspaceInventoryComplete && engines.every((engine) => workspaceChecks.has(engine))) {
           return true;
         }
+        if (workspaceCheck && workspaceCheck.selectionSignal !== selectionSignal) {
+          await racePromiseWithAbortSignal(
+            workspaceCheck.result.catch(() => undefined),
+            signal,
+          );
+          assertCurrent();
+          admission.assertCurrent();
+          continue;
+        }
         const startedCheck = !workspaceCheck;
         if (!workspaceCheck) {
-          const controller = workspaceController;
           const gatewayOwned = work.hasGateways;
           const privatePrune = createDeferredCore<true | { error: unknown } | undefined>();
           const checkSignal =
-            signal && !gatewayOwned
-              ? AbortSignal.any([controller.signal, signal])
-              : controller.signal;
+            signal && !gatewayOwned ? AbortSignal.any([selectionSignal, signal]) : selectionSignal;
           const assertCheckCurrent = () => {
             checkSignal.throwIfAborted();
             admission.assertCurrent();
@@ -251,6 +262,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           });
           workspaceCheck = {
             engines: [...engines],
+            selectionSignal,
             callerOwned: !gatewayOwned,
             privatePrune: privatePrune.promise,
             result,

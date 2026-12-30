@@ -1,5 +1,6 @@
 import path from "node:path";
 import { resolveSandboxPathMapping } from "../../agents/path-policy.js";
+import type { SandboxWorkspaceFileRoot } from "../../agents/sandbox/registry-lifecycle.js";
 import { expandFileToolPath, resolveToCwd } from "../../agents/sessions/tools/path-utils.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { resolveAbsolutePathForRead, root as fsSafeRoot } from "../../infra/fs-safe.js";
@@ -14,8 +15,18 @@ export type SessionFileReadBoundary = {
   root?: string;
   fileRoot?: string;
   readRoot?: string;
+  preparedRoot?: SandboxWorkspaceFileRoot | null;
   authorizeHostRead?: () => Promise<boolean>;
 };
+
+export function resolvePreparedSessionFileRoot(boundary: SessionFileReadBoundary) {
+  return boundary.root &&
+    boundary.preparedRoot !== undefined &&
+    !boundary.readRoot &&
+    !getAgentWorkspaceAccess(boundary.root)
+    ? boundary.preparedRoot
+    : undefined;
+}
 
 export async function prepareSessionFileReadPath(
   params: SessionFileReadBoundary & {
@@ -119,7 +130,13 @@ export async function prepareSessionFileReadPath(
 }
 
 type SessionFileReadCandidate =
-  | { root: string; path: string; absolutePath: string; outside: false }
+  | {
+      root: string;
+      path: string;
+      absolutePath: string;
+      outside: false;
+      preparedRoot?: SandboxWorkspaceFileRoot;
+    }
   | { absolutePath: string; outside: true };
 
 export async function resolveSessionFileReadCandidate(
@@ -131,8 +148,13 @@ export async function resolveSessionFileReadCandidate(
   }
   const absolutePath = resolveToCwd(filePath, boundary.fileRoot ?? boundary.root);
   if (isPathInside(boundary.root, absolutePath)) {
+    const preparedRoot = resolvePreparedSessionFileRoot(boundary);
+    if (preparedRoot === null) {
+      return undefined;
+    }
     return {
       root: boundary.readRoot ?? boundary.root,
+      preparedRoot,
       path: literalHomeRelativePath(path.relative(boundary.root, absolutePath)),
       absolutePath,
       outside: false,
@@ -150,7 +172,7 @@ export async function openSessionFileReadCandidate(
   { root: string | WorkspaceRoot; path: string; absolutePath: string; outside: boolean } | undefined
 > {
   if (!candidate.outside) {
-    return candidate;
+    return { ...candidate, root: candidate.preparedRoot?.root ?? candidate.root };
   }
   const { absolutePath } = candidate;
   try {

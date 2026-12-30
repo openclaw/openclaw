@@ -191,7 +191,7 @@ export async function prepareSessionFileWorkspace(
     sandboxWorkspace,
     historical,
     prepareFiles: localSandbox
-      ? async (assertCurrent: () => void, administrator = false) => {
+      ? async (assertCurrent: () => void, administrator = false, access?: "read") => {
           try {
             const { prepareSandboxWorkspaceAdmission } =
               await import("../agents/sandbox/registry-lifecycle.js");
@@ -202,11 +202,12 @@ export async function prepareSessionFileWorkspace(
             if (sandbox && layout && sandbox.cfg.workspaceAccess !== "rw") {
               const { prepareManagedSandboxWorkspaceDirectory } =
                 await import("../agents/sandbox/workspace-layout.js");
-              await prepareManagedSandboxWorkspaceDirectory({
+              const prepared = await prepareManagedSandboxWorkspaceDirectory({
                 rootDir: layout.workspaceRoot,
                 workspaceDir: layout.sandboxWorkspaceDir,
                 create: layout.scopeKey === "shared" && sandbox.cfg.workspaceAccess === "none",
-                fileAccess: "reuse",
+                fileAccess:
+                  roots.root === layout.sandboxWorkspaceDir ? (access ?? "reuse") : "layout",
                 guard: { assertHost: assertCurrent, beforeLegacyApply: assertCurrent },
                 ...(layout.scopeKey === "shared"
                   ? {
@@ -218,7 +219,11 @@ export async function prepareSessionFileWorkspace(
                     }
                   : {}),
               });
+              if (access === "read" && roots.root === layout.sandboxWorkspaceDir) {
+                return prepared ?? null;
+              }
             }
+            return undefined;
           } catch (error) {
             if (error instanceof SessionMutationAuthorizationChangedError) {
               throw error;

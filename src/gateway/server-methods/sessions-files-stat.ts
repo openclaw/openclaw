@@ -11,7 +11,7 @@ import {
   createSessionFileReadAuthority,
   sessionFileWorkspaceMatches,
 } from "./session-file-read-authority.js";
-import { prepareSessionFileReadPath } from "./session-file-read.js";
+import { prepareSessionFileReadPath, resolvePreparedSessionFileRoot } from "./session-file-read.js";
 import {
   loadSessionFiles,
   requireSessionFilesAgentId,
@@ -169,10 +169,14 @@ export async function handleSessionFilesStat(
           } else if (loaded.root && bareMisses.length > 0) {
             const names = new Set(bareMisses.filter((name) => normalizeOptionalString(name)));
             const rootDir = loaded.readRoot ?? loaded.root;
+            const preparedRoot = resolvePreparedSessionFileRoot(loaded);
             const matches =
-              names.size > 0 && !getAgentWorkspaceAccess(rootDir)
+              names.size > 0 && preparedRoot !== null && !getAgentWorkspaceAccess(rootDir)
                 ? await searchWorkspaceFileNames({
                     rootDir,
+                    rootIdentity: preparedRoot
+                      ? { ...preparedRoot.identity, path: preparedRoot.identity.realPath }
+                      : undefined,
                     names,
                     budget: searchBudget,
                     assertCurrent,

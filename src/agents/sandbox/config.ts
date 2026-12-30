@@ -3,10 +3,16 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import {
+  getPublishedRuntimeConfigSource,
+  getRuntimeConfigCapture,
+} from "../../config/runtime-config-capture-state.js";
+import { runtimeConfigPublication } from "../../config/runtime-config-publication.js";
 import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SandboxSshSettings } from "../../config/types.sandbox.js";
 import { normalizeSecretInputString } from "../../config/types.secrets.js";
+import { createAbortError } from "../../infra/abort-signal.js";
 import {
   listAgentIds,
   readAgentConfigEntry,
@@ -279,10 +285,34 @@ export type SandboxWorkspaceAdmissionConfig = {
   browserPrefix: string;
 };
 
+function sandboxWorkspacePrefixes(defaults: AgentSandboxConfig | undefined) {
+  return {
+    containerPrefix: defaults?.docker?.containerPrefix ?? DEFAULT_SANDBOX_CONTAINER_PREFIX,
+    browserPrefix: defaults?.browser?.containerPrefix ?? DEFAULT_SANDBOX_BROWSER_PREFIX,
+  };
+}
+
 export function resolveSandboxWorkspaceAdmissionConfig(
   cfg?: OpenClawConfig,
   requested?: string,
 ): SandboxWorkspaceAdmissionConfig {
+  const defaults = cfg?.agents?.defaults?.sandbox;
+  const prefixes = sandboxWorkspacePrefixes(defaults);
+  const current = runtimeConfigPublication.current?.config;
+  if (
+    cfg &&
+    current &&
+    cfg !== current &&
+    (getPublishedRuntimeConfigSource(cfg) || getRuntimeConfigCapture(cfg)?.runtimeOwned)
+  ) {
+    const active = sandboxWorkspacePrefixes(current.agents?.defaults?.sandbox);
+    if (
+      prefixes.containerPrefix !== active.containerPrefix ||
+      prefixes.browserPrefix !== active.browserPrefix
+    ) {
+      throw createAbortError("Sandbox workspace configuration changed");
+    }
+  }
   const engines = new Set<"docker" | "podman">();
   const add = (backend?: string) => {
     if (backend === "docker" || backend === "podman") {
@@ -290,7 +320,6 @@ export function resolveSandboxWorkspaceAdmissionConfig(
     }
   };
   add(requested);
-  const defaults = cfg?.agents?.defaults?.sandbox;
   if (cfg) {
     withAgentRosterFactsBatch(cfg, () => {
       for (const agentId of listAgentIds(cfg)) {
@@ -307,11 +336,7 @@ export function resolveSandboxWorkspaceAdmissionConfig(
       }
     });
   }
-  return {
-    engines: [...engines],
-    containerPrefix: defaults?.docker?.containerPrefix ?? DEFAULT_SANDBOX_CONTAINER_PREFIX,
-    browserPrefix: defaults?.browser?.containerPrefix ?? DEFAULT_SANDBOX_BROWSER_PREFIX,
-  };
+  return { engines: [...engines], ...prefixes };
 }
 
 type SandboxWorkspaceMountConfig = Pick<

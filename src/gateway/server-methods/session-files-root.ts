@@ -203,10 +203,14 @@ export async function loadSessionFiles(
       repository: await resolveWorkspaceAccess(),
     };
   }
-  await loaded.fileWorkspace?.prepareFiles?.(() => {
-    assertSourceCurrent();
-    assertReaderCurrent();
-  }, options.administrator);
+  const preparedRoot = await loaded.fileWorkspace?.prepareFiles?.(
+    () => {
+      assertSourceCurrent();
+      assertReaderCurrent();
+    },
+    options.administrator,
+    "read",
+  );
   const preparedPath = await prepareSessionFileReadPath({
     root: loaded.root,
     fileRoot: loaded.fileRoot,
@@ -225,6 +229,7 @@ export async function loadSessionFiles(
     repository: await resolveWorkspaceAccess(),
     readPath: preparedPath,
     readRoot: preparedPath.readRoot,
+    preparedRoot,
     root: loaded.root,
     fileRoot: loaded.fileRoot,
     diffCwd: loaded.diffCwd,
