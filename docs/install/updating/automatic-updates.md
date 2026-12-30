@@ -78,6 +78,19 @@ openclaw update
 openclaw node start
 ```
 
+If `openclaw update` reports a newer database and you installed OpenClaw with npm, run these instead, with the
+version the message names or a newer one. They also start the node (omit `--allow-scripts=openclaw` on
+npm 11.15 and earlier):
+
+```bash
+npm install -g openclaw@<version> --allow-scripts=openclaw
+openclaw node install --force
+```
+
+Use the npm that installed OpenClaw. A second npm on the machine can have a different global folder.
+
+If the node uses a custom `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH`, set the same values when you run `openclaw node install --force`. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
+
 **Service added with `npx`.** A node can share the Gateway's copy of OpenClaw in the same profile and state directory. If the installer says they share a copy, it stops before replacing it.
 
 To update both, update the Gateway first. Then run the node command below with the same version.
