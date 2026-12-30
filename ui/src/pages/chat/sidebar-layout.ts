@@ -31,6 +31,7 @@ export {
   fitSidebarLayout,
   initializeBrowserSidebarWidth,
   stackSidebarLayout,
+  unstackSidebarLayout,
   stackedPanelHeightLimit,
   SIDEBAR_MIN_WIDTH_PX,
   SIDEBAR_MIN_HEIGHT_PX,

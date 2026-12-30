@@ -54,6 +54,7 @@ import {
   isSidebarSlotVisible,
   openDashboardPresentation,
   resizeSidebarPanel,
+  unstackSidebarLayout,
   sidebarDock,
   sidebarDashboardPresentation,
   type SidebarLayout,
@@ -280,8 +281,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       );
       return;
     }
-    const { stackedFrom, ...presented } = fittedProjection;
-    this.commitSidebarLayout(stackedFrom ? { ...presented, dock: stackedFrom } : presented, {
+    this.commitSidebarLayout(unstackSidebarLayout(fittedProjection), {
       geometryOnly: true,
       persist: options?.persist,
     });

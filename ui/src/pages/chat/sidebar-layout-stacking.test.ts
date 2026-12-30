@@ -90,6 +90,15 @@ describe("narrow pane stacking", () => {
     expect(conversation(611)).toBe(312);
   });
 
+  it("keeps the conversation above the panel when the saved layout is swapped", () => {
+    const saved = layout("workspace", 430);
+    const stacked = stackSidebarLayout(saved, 600);
+    expect(stacked.mainPanelId).toBe("conversation");
+    expect(stacked.columns[0]!.activePanelId).toBe("workspace");
+    expect(saved.mainPanelId).toBe("workspace");
+    expect(sidebarConversationProjection(stacked, "desktop")!(900)).toBe(430);
+  });
+
   it("remembers the saved dock without changing the saved width or layout", () => {
     const saved = layout("conversation", 430, { dock: "left" });
     const stacked = stackSidebarLayout(saved, 400);

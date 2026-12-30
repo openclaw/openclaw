@@ -135,14 +135,21 @@ export function hasChatPanel() {
 
 export function chatPanelCollapseWidth(centerWidth: number, foldedCenterWidth: number) {
   let available: number | null = chatPanels.size === 0 && restoredChatFold ? 0 : null;
+  let narrowestOpen = Infinity;
+  let narrowestFolded = Infinity;
   for (const { paneWidth, conversationWidth } of chatPanels.values()) {
     const open = conversationWidth(paneWidth(centerWidth));
     const folded = conversationWidth(paneWidth(foldedCenterWidth));
-    if (open !== null && folded !== null && folded > open) {
+    if (open === null || folded === null) {
+      continue;
+    }
+    narrowestOpen = Math.min(narrowestOpen, open);
+    narrowestFolded = Math.min(narrowestFolded, folded);
+    if (folded > open) {
       available = available === null ? open : Math.min(available, open);
     }
   }
-  return available;
+  return narrowestFolded < narrowestOpen ? null : available;
 }
 
 export function reserveChatPanel(chat: Element, reservation: ChatPanelReservation | null) {

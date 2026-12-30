@@ -142,7 +142,35 @@ export function stackSidebarLayout(
     ? besideWidth - width < SIDEBAR_MAIN_MIN_WIDTH_PX
     : savedWidth >= SIDEBAR_MAIN_MIN_WIDTH_PX &&
       Math.min(width, besideWidth) < SIDEBAR_MAIN_MIN_WIDTH_PX;
-  return squeezed ? { ...layout, dock: "bottom", stackedFrom: dock } : layout;
+  if (!squeezed) {
+    return layout;
+  }
+  const stacked: SidebarLayout = { ...layout, dock: "bottom", stackedFrom: dock };
+  const conversation = column.panels.find((panel) => panel.slot === "conversation");
+  return conversationInMain || !conversation
+    ? stacked
+    : {
+        ...stacked,
+        stackedMainPanelId: layout.mainPanelId,
+        mainPanelId: conversation.id,
+        columns: [{ ...column, activePanelId: layout.mainPanelId! }],
+      };
+}
+
+export function unstackSidebarLayout(presented: SidebarLayout): SidebarLayout {
+  const { stackedFrom, stackedMainPanelId, ...layout } = presented;
+  if (!stackedFrom) {
+    return presented;
+  }
+  if (!stackedMainPanelId) {
+    return { ...layout, dock: stackedFrom };
+  }
+  return {
+    ...layout,
+    dock: stackedFrom,
+    mainPanelId: stackedMainPanelId,
+    columns: [{ ...layout.columns[0]!, activePanelId: layout.mainPanelId! }],
+  };
 }
 
 export function initializeBrowserSidebarWidth(
@@ -177,8 +205,7 @@ export function sidebarConversationProjection(
   presentation: "desktop" | "mobile" | undefined,
   paneHeight?: number,
 ): ((paneWidth: number) => number | null) | null {
-  const { stackedFrom, ...unstacked } = presented;
-  const layout = stackedFrom ? { ...unstacked, dock: stackedFrom } : presented;
+  const layout = unstackSidebarLayout(presented);
   const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
   if (
     presentation === "mobile" ||

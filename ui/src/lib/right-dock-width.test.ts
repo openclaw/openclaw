@@ -166,6 +166,18 @@ describe("chat panel navigation fit", () => {
     expect(chatPanelCollapseWidth(1600, 1800)).toBe(395);
   });
 
+  it("keeps Sessions open when folding would narrow the narrowest conversation", () => {
+    const pane = (open: number, folded: number) => ({
+      paneWidth: (center: number) => center,
+      paneKey: "pane",
+      conversationWidth: (center: number) => (center === 926 ? open : folded),
+      key: {},
+    });
+    reserve(pane(534, 312));
+    reserve(pane(386, 494));
+    expect(chatPanelCollapseWidth(926, 1182)).toBeNull();
+  });
+
   it("keeps session shell dock presence separate from chat panels", () => {
     const terminal = {
       prefix: "terminal",
