@@ -317,8 +317,22 @@ class GatewaySwitchFixture(GatewayFixture):
 
         expect_current_handler()
         preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
-        single_default = preferences.read_bytes()
+        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("First launch should register links through the index alone")
+        single_default = f"[Default Applications]\n{mime}={generated.name};\n".encode()
         cache = applications / "mimeinfo.cache"
+        # A generic XDG lookup can get stuck on the first stale entry
+        # even though GIO already finds the next usable handler.
+        cache.write_text(f"[MIME Cache]\n{mime}=missing.desktop;{generated.name};\n")
+        if self.chrome.command("xdg-mime", "query", "default", mime) != "missing.desktop":
+            raise RuntimeError("The stale handler did not take precedence in the test cache")
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("Repair left XDG pointing at a missing first handler")
+        record("restart repairs a stale first handler without persisting a default")
         preferences.write_text(f"[Default Applications]\n{mime}=\n")
         cache.unlink(missing_ok=True)
         generated.unlink()
@@ -334,6 +348,7 @@ class GatewaySwitchFixture(GatewayFixture):
         if opted_out == original:
             raise RuntimeError("No advertised URL scheme to remove")
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+        opted_out = opted_out.replace(b" %u\n", b" --user-option %u\n", 1)
         generated.write_bytes(opted_out)
         expect_handler(generated.name)
         app = restart()

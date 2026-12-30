@@ -356,6 +356,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 enum Registration {
     Keep,
     Repair,
+    Reindex,
     SetDefault,
 }
 
@@ -431,9 +432,6 @@ fn refresh_association(
     handler: &str,
     advertised: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if is_indexed(dir, mime, handler) == advertised {
-        return Ok(());
-    }
     match Command::new("update-desktop-database").arg(dir).status() {
         Ok(status) if status.success() => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -471,7 +469,13 @@ fn update_cached_handler(
         Err(err) if err.matches(gio::IOErrorEnum::NotFound) && advertised => None,
         Err(err) => return Err(err.into()),
     };
-    let mut ids = String::new();
+    // Generic xdg-mime takes the first cached ID without checking whether
+    // it still exists. Keep the other IDs in their original relative order.
+    let mut ids = if advertised {
+        format!("{handler};")
+    } else {
+        String::new()
+    };
     if cache.has_group(GROUP) && cache.has_key(GROUP, mime)? {
         for id in cache.value(GROUP, mime)?.split_terminator(';') {
             if id != handler && !id.is_empty() {
@@ -479,10 +483,6 @@ fn update_cached_handler(
                 ids.push(';');
             }
         }
-    }
-    if advertised {
-        ids.push_str(handler);
-        ids.push(';');
     }
     if ids.is_empty() {
         cache.remove_key(GROUP, mime)?;
@@ -514,7 +514,7 @@ fn saved_registration(
     generated: &str,
     package: &str,
     launcher: PackageLauncher,
-    query: Result<&str, String>,
+    query: Result<String, String>,
     gio: &str,
     installed: bool,
 ) -> Result<Registration, Box<dyn std::error::Error>> {
@@ -524,7 +524,7 @@ fn saved_registration(
     // Generic xdg-mime can return an offline ID straight from mimeinfo.cache.
     // Check that ID only when resolvers disagree. A working router need
     // not advertise the scheme, so a MIME-filtered lookup would miss it.
-    let xdg = query.as_ref().copied().unwrap_or_default();
+    let xdg = query.as_deref().unwrap_or_default();
     let installed_xdg = std::cell::LazyCell::new(|| {
         AppInfo::all()
             .iter()
@@ -538,13 +538,16 @@ fn saved_registration(
     // A stale cache can disagree with GIO even when GIO finds the old
     // package that drops URLs. Drop only the stale result. Saved choices
     // still count below, including a temporarily unavailable router.
-    if xdg != gio
+    let repair = if xdg != gio
         && others.contains(&xdg)
         && application_directories().any(|dir| is_indexed(&dir, mime, xdg))
         && !active(xdg)
     {
         others.retain(|id| *id != xdg);
-    }
+        Registration::Reindex
+    } else {
+        Registration::Repair
+    };
     let mut selected = false;
     let mut check_association = true;
     let mut offline_choice = false;
@@ -663,7 +666,7 @@ fn saved_registration(
             check_association = false;
         }
         if selected && others.is_empty() && !check_association {
-            return Ok(Registration::Repair);
+            return Ok(repair);
         }
     }
     if !selected && (offline_choice || !others.is_empty()) {
@@ -674,7 +677,7 @@ fn saved_registration(
     // cannot query this desktop. A failed query never authorizes assignment.
     Ok(
         if !assign || ((installed || gio == generated) && !replace_bare) {
-            Registration::Repair
+            repair
         } else {
             Registration::SetDefault
         },
@@ -692,26 +695,23 @@ pub(crate) fn register_linux(
     // Tauri sets the default unconditionally. Its is_registered() cannot
     // distinguish an unassigned scheme from another app's selection.
     let mime = format!("x-scheme-handler/{scheme}");
-    let query = Command::new("xdg-mime")
-        .args(["query", "default", &mime])
-        .output();
-    let default = match &query {
-        Ok(output) => {
-            let id = std::str::from_utf8(&output.stdout)?.trim();
-            // Some xdg-utils versions exit with 4 when no handler exists.
-            let unassigned =
-                output.status.code() == Some(4) && id.is_empty() && output.stderr.is_empty();
-            if !output.status.success() && !unassigned {
-                Err(format!("xdg-mime query failed: {}", output.status))
-            } else {
-                Ok(id)
-            }
+    let lookup = || -> Result<String, String> {
+        let output = Command::new("xdg-mime")
+            .args(["query", "default", &mime])
+            .output()
+            .map_err(|err| format!("xdg-mime query failed: {err}"))?;
+        let id = std::str::from_utf8(&output.stdout)
+            .map_err(|err| format!("Invalid desktop handler: {err}"))?
+            .trim();
+        // Some xdg-utils versions exit with 4 when no handler exists.
+        let unassigned =
+            output.status.code() == Some(4) && id.is_empty() && output.stderr.is_empty();
+        if !output.status.success() && !unassigned {
+            return Err(format!("xdg-mime query failed: {}", output.status));
         }
-        // GIO can still use the indexed launcher. Keep the missing utility
-        // error for the default write, which requires a successful query.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(""),
-        Err(err) => Err(format!("xdg-mime query failed: {err}")),
+        Ok(id.to_owned())
     };
+    let default = lookup();
     // Older xdg-utils can miss a valid quoted Exec. GIO can skip a missing
     // AppImage that is still in the xdg-mime cache. Respect both lookups.
     let current = AppInfo::default_for_uri_scheme(scheme);
@@ -778,6 +778,7 @@ pub(crate) fn register_linux(
         return Ok(());
     }
     let installed = file.try_exists()?;
+    let drops_url = matches!(package, PackageLauncher::DropsUrl);
     let action = saved_registration(
         &mime,
         &generated,
@@ -787,8 +788,9 @@ pub(crate) fn register_linux(
         current_id.as_deref().unwrap_or_default(),
         installed,
     )?;
+    let cached = is_indexed(&applications, &mime, &generated);
     let keep = matches!(action, Registration::Keep);
-    if keep && (!installed || !is_indexed(&applications, &mime, &generated)) {
+    if keep && (!installed || !cached) {
         return Ok(());
     }
     let entry = KeyFile::new();
@@ -809,6 +811,23 @@ pub(crate) fn register_linux(
             .has_key("Desktop Entry", REGISTERED_EXEC)?
             .then(|| entry.string("Desktop Entry", REGISTERED_EXEC))
             .transpose()?;
+        // GIO can still launch an opted-out handler from a stale cache.
+        // An edited Exec blocks command repair, not index maintenance.
+        if !entry.has_key("Desktop Entry", "MimeType")?
+            || !entry
+                .string_list("Desktop Entry", "MimeType")?
+                .iter()
+                .any(|value| value.as_str() == mime)
+        {
+            if cached
+                && (registered.is_some()
+                    || entry.value("Desktop Entry", "Name")?.as_str() == product)
+                && owns_entry(&generated, Some(&file), Some(OsStr::new(command.as_str())))?
+            {
+                refresh_association(&applications, &mime, &generated, false)?;
+            }
+            return Ok(());
+        }
         let Some(previous) =
             generated_target(&command, registered.as_deref(), name, product, target)
         else {
@@ -816,24 +835,13 @@ pub(crate) fn register_linux(
         };
         // Both registrars hide the handler. A missing NoDisplay key
         // makes a launcher visible just like an explicit false value.
-        if entry.value("Desktop Entry", "Name")?.as_str() != product
+        if keep
+            || entry.value("Desktop Entry", "Name")?.as_str() != product
             || !entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false)
             || custom_launch(&entry)?
             || !owns_entry(&generated, Some(&file), Some(OsStr::new(command.as_str())))?
+            || !can_repair_target(&entry, &previous, target, product, &mime, image_version)
         {
-            return Ok(());
-        }
-        // GIO can still launch an opted-out handler from a stale cache.
-        // Leave the edited launcher and any explicit preferences intact.
-        if !entry.has_key("Desktop Entry", "MimeType")?
-            || !entry
-                .string_list("Desktop Entry", "MimeType")?
-                .iter()
-                .any(|value| value.as_str() == mime)
-        {
-            return refresh_association(&applications, &mime, &generated, false);
-        }
-        if keep || !can_repair_target(&entry, &previous, target, product, &mime, image_version) {
             return Ok(());
         }
         // Switching away and back with Tauri can leave the original command
@@ -870,11 +878,17 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    refresh_association(&applications, &mime, &generated, true)?;
+    if !cached || matches!(action, Registration::Reindex) {
+        refresh_association(&applications, &mime, &generated, true)?;
+    }
     // Even replacing a missing package in the user's generic default can
     // shadow a working system preference on another desktop.
     if matches!(action, Registration::SetDefault) && !has_conflicting_default(&mime, &generated)? {
-        query?;
+        // Indexing alone is often sufficient on first launch. Persisting
+        // a default then would outlive an opt-out in the launcher.
+        if !drops_url && !lookup()?.is_empty() {
+            return Ok(());
+        }
         let status = Command::new("xdg-mime")
             .args(["default", &generated, &mime])
             .status()?;
@@ -1029,7 +1043,7 @@ mod tests {
         update(true).unwrap();
         assert!(std::fs::read_to_string(&file)
             .unwrap()
-            .ends_with("one.desktop;two.desktop;current.desktop;\n"));
+            .ends_with("current.desktop;one.desktop;two.desktop;\n"));
         update(false).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
         std::fs::write(&file, "invalid").unwrap();
