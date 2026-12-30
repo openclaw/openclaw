@@ -304,6 +304,7 @@ export async function sendPreparedChatQueueItem(
         return "failed";
       }
 
+      const requestOwner = chatOutboxOwner(host);
       const requestConnectionIsCurrent = captureChatConnectionOwner(host);
       const ownsRetry = (prepared.sendAttempts ?? 0) > 0 && captureOutboxPayloadOwner(host, scope);
       const runId = prepared.sendRunId ?? generateUUID();
@@ -347,6 +348,7 @@ export async function sendPreparedChatQueueItem(
       if (!sendingItem) {
         return storageFailed();
       }
+      let reviewedVersion = sendingItem;
       const recoverNativeRuntime =
         allowNativeRecovery && isVisible()
           ? captureChatNativeRuntimeRecovery(host, route)
@@ -457,15 +459,32 @@ export async function sendPreparedChatQueueItem(
           !sendingItem.localCommandName &&
           sendingItem.sessionId
             ? {
-                onReviewedSend: (leaf: string | null | undefined) => {
-                  if (!leaf || !requestConnectionIsCurrent()) {
-                    return;
+                commitReviewedSend: (leaf: string | null | undefined) => {
+                  const current = requestOwner.locate(host, id);
+                  if (
+                    !requestConnectionIsCurrent() ||
+                    chatOutboxOwner(host) !== requestOwner ||
+                    !current ||
+                    !sameQueuedDeliveryVersion(current.item, reviewedVersion) ||
+                    !retryOwnerIsCurrent() ||
+                    (reviewedVersion.expectedLeafEntryId !== undefined &&
+                      reviewedVersion.expectedLeafEntryId !== leaf)
+                  ) {
+                    throw new Error(INTERRUPTED_SETTINGS_WAIT_ERROR);
                   }
-                  updateQueuedSendItem(host, storageMode, id, (item) =>
-                    item.sendRunId === runId && item.sendState === "sending"
-                      ? { ...item, expectedLeafEntryId: leaf }
-                      : item,
-                  );
+                  if (storageMode === "durable" && !current.durable) {
+                    throw new Error(chatOfflineQueueStorageError());
+                  }
+                  if (leaf && !reviewedVersion.expectedLeafEntryId) {
+                    const saved = updateQueuedSendItem(host, storageMode, id, (item) => ({
+                      ...item,
+                      expectedLeafEntryId: leaf,
+                    }));
+                    if (!saved) {
+                      throw new Error(chatOfflineQueueStorageError());
+                    }
+                    reviewedVersion = saved;
+                  }
                 },
               }
             : {}),

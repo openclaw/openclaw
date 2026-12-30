@@ -18,6 +18,34 @@ import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 useTranscriptDom(resetChatViewState);
 useChatSendBrowserFixture();
 
+it("resumes an unanchored turn with its original session and key after reconnect", async () => {
+  const host = makeChatHost({
+    currentSessionId: "conversation",
+    chatDisplayedLeafEntryId: null,
+    chatMessage: "First question",
+    requestHandlers: {
+      "chat.send": vi
+        .fn()
+        .mockRejectedValueOnce(new Error("gateway closed (1006)"))
+        .mockResolvedValue({ status: "ok" }),
+    },
+  });
+  await handleSendChat(host);
+  const original = requireRecord(requestCalls(host.request, "chat.send")[0]?.[1], "first turn");
+  expect(original).toMatchObject({
+    sessionId: "conversation",
+    expectedLeafEntryId: null,
+    idempotencyKey: expect.any(String),
+  });
+  host.connectionEpoch++;
+  host.reconnectResumeSessionId = "conversation";
+  await resumeStoredChatOutboxes(host);
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([
+    original,
+    { ...original, __controlUiReconnectResume: true },
+  ]);
+});
+
 it("restores an attempted turn while reconnect history is held, then shows its consumed answer", async () => {
   const sent = createDeferred<string>();
   const ack = createDeferred();
@@ -67,7 +95,9 @@ it("restores an attempted turn while reconnect history is held, then shows its c
   host.connectionEpoch++;
   const subscription =
     createDeferred<Awaited<ReturnType<typeof host.sessions.subscribeMessages>>>();
-  vi.spyOn(host.sessions, "subscribeMessages").mockReturnValue(subscription.promise);
+  const subscribe = vi
+    .spyOn(host.sessions, "subscribeMessages")
+    .mockReturnValue(subscription.promise);
   const selected = syncSelectedSessionMessageSubscription(host, {
     force: true,
     initialHistory: true,
@@ -83,6 +113,7 @@ it("restores an attempted turn while reconnect history is held, then shows its c
   expect(host.chatQueue[0]).toMatchObject({ sendRunId: runId, sendAttempts: 1 });
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 
+  expect(subscribe.mock.calls[0]?.[1]?.initialHistory).toMatchObject({ inputRunIds: [runId] });
   subscription.resolve({
     key: host.sessionKey,
     agentId: null,
@@ -126,10 +157,12 @@ it("restores an attempted turn while reconnect history is held, then shows its c
   expect(host.chatQueue).toHaveLength(0);
   expect(host.chatMessage).toBe("Next draft");
   const calls = requestCalls(host.request, "chat.send");
-  expect(calls).toHaveLength(2);
-  expect(calls[1]?.[1]).toEqual({
-    ...requireRecord(calls[0]?.[1], "original send"),
-    expectedLeafEntryId: null,
-    __controlUiReconnectResume: true,
+  expect(calls).toHaveLength(1);
+  expect(requireRecord(calls[0]?.[1], "original send")).toMatchObject({
+    sessionKey: host.sessionKey,
+    sessionId: "conversation",
+    message: "Question",
+    idempotencyKey: runId,
+    expectedLeafEntryId: "origin",
   });
 });
