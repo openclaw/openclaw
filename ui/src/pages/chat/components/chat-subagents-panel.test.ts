@@ -433,36 +433,61 @@ it("keeps the original action and target through failed rechecks and conflicting
   expect(requests.slice(2)).toEqual([inspect, inspect, inspect]);
 });
 
-it("settles an off-screen rejection before opening the same child again", async () => {
-  const selected = finishedChild("selected", "failed");
-  const reply = createDeferred<unknown>();
-  onTestFinished(() => reply.resolve({ status: "rejected", actions: [] }));
-  const calls: Record<string, unknown>[] = [];
-  const f = mountRows(() => [selected], false, {
-    recovery: (request) => {
-      calls.push(request);
-      return request.action === "inspect"
-        ? { status: "available", actions: ["resume"], target: recoveryTarget }
-        : reply.promise;
-    },
-  });
-  await f.waitForCount(openSelector(false), 1);
-  f.find(openSelector(false))!.click();
-  await f.waitForCount(recoveryButtons, 1);
-  f.find(recoveryButtons)!.click();
-  f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
-  await f.waitForCount(recoveryButtons, 0);
-  reply.resolve({ status: "rejected", actions: [] });
-  await nextFrame();
-  f.find(openSelector(false))!.click();
-  await f.waitForCount(recoveryButtons, 1);
-  expect(f.find(recoveryButtons)?.textContent).toBe("Resume");
-  expect(calls).toEqual([
-    calls[0],
-    { ...calls[0], action: "resume", target: recoveryTarget },
-    calls[0],
-  ]);
-});
+it.each(["roster", "hidden", "reopened", "reconnected"])(
+  "settles the original recovery on its own connection when the panel is %s",
+  async (state) => {
+    const selected = finishedChild("selected", "failed");
+    const reply = createDeferred<unknown>();
+    onTestFinished(() => reply.resolve({ status: "rejected", actions: [] }));
+    const calls: Record<string, unknown>[] = [];
+    const f = mountRows(() => [selected], false, {
+      recovery: (request) => {
+        calls.push(request);
+        if (request.action !== "inspect") {
+          return reply.promise;
+        }
+        return request.target
+          ? { status: "unconfirmed", actions: [] }
+          : { status: "available", actions: ["resume"], target: recoveryTarget };
+      },
+    });
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    await f.waitForCount(recoveryButtons, 1);
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(true));
+    if (state === "roster") {
+      f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
+    } else {
+      f.panel.presented = false;
+    }
+    await f.waitForCount(recoveryButtons, 0);
+    if (state === "reconnected") {
+      f.connection.publish({ phase: "reconnecting" });
+      f.connection.publish({ phase: "connected" });
+    }
+    if (state === "reopened" || state === "reconnected") {
+      f.panel.presented = true;
+      await f.waitForCount(recoveryButtons, 1);
+      expect(f.find(recoveryButtons)?.disabled).toBe(state === "reopened");
+    }
+    reply.resolve({ status: "rejected", actions: [] });
+    await nextFrame();
+    if (state === "roster") {
+      f.find(openSelector(false))!.click();
+    } else if (state === "hidden") {
+      f.panel.presented = true;
+    }
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(false));
+    const disconnected = state === "reconnected";
+    expect(f.find(recoveryButtons)?.textContent).toBe(disconnected ? "Check again" : "Resume");
+    expect(calls).toEqual([
+      calls[0],
+      { ...calls[0], action: "resume", target: recoveryTarget },
+      disconnected ? { ...calls[0], operation: "resume", target: recoveryTarget } : calls[0],
+    ]);
+  },
+);
 
 it("shows a definitive refusal without suggesting the request might have succeeded", async () => {
   const f = mountRows(() => [finishedChild("selected")], false, {

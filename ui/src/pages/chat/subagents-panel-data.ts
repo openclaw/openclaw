@@ -106,7 +106,7 @@ type RecoveryCheck = {
   request: Recovery["request"];
   operation: SubagentRecoveryAction;
   target: NonNullable<SubagentRecoveryResult["target"]>;
-  pending?: Recovery;
+  pending?: { scope: SessionConnectionScope; recovery: Recovery };
 };
 
 type Metrics = SubagentActivitySnapshot & {
@@ -522,8 +522,9 @@ export class SubagentsPanelData {
         check.request.parentKey === parentKey &&
         (!request.lastRunId || check.target.runId === request.lastRunId),
     );
-    if (original?.pending) {
-      this.recovery = original.pending.version === version ? original.pending : undefined;
+    const pending = original?.pending;
+    if (pending && this.context.sessions.isConnectionScopeCurrent(pending.scope)) {
+      this.recovery = pending.recovery.version === version ? pending.recovery : undefined;
       return;
     }
     this.recovery = { request: original?.request ?? request, version };
@@ -611,7 +612,7 @@ export class SubagentsPanelData {
       request: recovery.request,
       target: offer.target,
       operation: action,
-      pending: recovery,
+      pending: { scope, recovery },
     };
     this.unresolved.add(check);
     recovery.pending = true;
@@ -633,15 +634,19 @@ export class SubagentsPanelData {
     } finally {
       check.pending = undefined;
     }
-    if (this.current(generation) && response && response.status !== "unconfirmed") {
+    if (this.disposed || !this.context.sessions.isConnectionScopeCurrent(scope)) {
+      return;
+    }
+    if (response && response.status !== "unconfirmed") {
       this.unresolved.delete(check);
     }
     if (this.recovery !== recovery || !this.current(generation)) {
       if (
-        !this.recovery &&
-        this.current(generation) &&
+        (!this.recovery || this.recovery === recovery) &&
+        this.current(this.generation) &&
         this.selection.selectedSession?.sessionId === recovery.request.sessionId
       ) {
+        this.recovery = undefined;
         this.refreshRecovery();
       }
       return;
@@ -1080,11 +1085,6 @@ export class SubagentsPanelData {
 
   private retire(hidden = false): void {
     this.recovery = undefined;
-    if (!hidden) {
-      for (const check of this.unresolved) {
-        check.pending = undefined;
-      }
-    }
     if (
       hidden &&
       this.scope &&
