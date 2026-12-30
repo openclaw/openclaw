@@ -316,7 +316,10 @@ export function executePluginStateCommand(
                   if (!isRecord(row)) {
                     throw new Error("Plugin state entry to patch is missing or is not an object");
                   }
-                  tx.set(0, key, { ...row, ...input.fields });
+                  tx.set(operationInput.writeStores.length - 1, key, { ...row, ...input.fields });
+                  if (operationInput.writeStores.length > 1) {
+                    tx.delete(0, key);
+                  }
                 }
                 return;
               }

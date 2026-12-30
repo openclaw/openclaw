@@ -219,6 +219,11 @@ export type CronServiceDeps = {
     to: DeferredNoticePickup,
     overflowForJobCreatedAtMs?: number,
   ) => Promise<void>;
+  moveDeferredSessionEvents?: (
+    from: CronStoredJob,
+    to: CronStoredJob,
+    notBeforeRunAtMs: number,
+  ) => Promise<void>;
   planDeferredSessionEventEdit?: (
     job: CronStoredJob,
   ) => Promise<{ overflow: ReadonlySet<string>; discardOnEdit: string[] }>;

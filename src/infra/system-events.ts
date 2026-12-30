@@ -47,7 +47,7 @@ export type SystemEvent = {
 };
 
 const MAX_EVENTS = 20;
-const AUTOMATION_NOTICE_PROMPT_CHARS = 2000;
+export const AUTOMATION_NOTICE_PROMPT_CHARS = 2000;
 const AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR =
   `Deferred automation notices for this scheduled occurrence exceed the prompt limit of ${AUTOMATION_NOTICE_PROMPT_CHARS} weighted characters. ` +
   'Shorten the notice or use mode "now".';

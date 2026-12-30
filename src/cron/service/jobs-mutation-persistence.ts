@@ -39,7 +39,7 @@ import {
 } from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
 import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
-import { rescheduleDeferredNotices } from "./wake.js";
+import { moveDeferredNotices, rescheduleDeferredNotices } from "./wake.js";
 
 function hasRepeatingChecks(job: CronStoredJob) {
   return isJobEnabled(job) && isRecurringTimeSchedule(job.schedule) && job.trigger?.once !== true;
@@ -310,15 +310,18 @@ export async function persistUpdatedJob(params: {
   const committedJob = findJobOrThrow(state, nextJob.id);
   if (discardAll || (!wasEnabled && pending)) {
     await discardCommittedJobNotices(state, committedJob.id, "live");
-  } else if (
-    touchesReceiver &&
-    wasEnabled &&
-    isTimeScheduledJob(previousJob) &&
-    (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
-      !isDeepStrictEqual(previousJob.pacing, committedJob.pacing) ||
-      !isDeepStrictEqual(previousJob.activeHours, committedJob.activeHours))
-  ) {
-    await rescheduleDeferredNotices(state, committedJob, previousJob);
+  } else if (touchesReceiver && wasEnabled) {
+    if (!previousJob.trigger && committedJob.trigger) {
+      await moveDeferredNotices(state, previousJob);
+    }
+    if (
+      isTimeScheduledJob(previousJob) &&
+      (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
+        !isDeepStrictEqual(previousJob.pacing, committedJob.pacing) ||
+        !isDeepStrictEqual(previousJob.activeHours, committedJob.activeHours))
+    ) {
+      await rescheduleDeferredNotices(state, committedJob, previousJob);
+    }
   }
   return committedJob;
 }

@@ -154,6 +154,142 @@ it("delivers a deferred webhook to the unconditional turn after a condition chec
   }
 });
 
+const conditionEditStart = Date.parse("2030-01-02T11:00:00Z");
+const falseCondition = { script: "return { fire: false };" };
+
+function openConditionEditService() {
+  let now = conditionEditStart;
+  return new CronService(noticeDeps(gateway(), { nowMs: () => now++ }));
+}
+
+it.each([
+  { edit: "condition only", patch: {} },
+  {
+    edit: "condition and schedule",
+    patch: { schedule: { kind: "every", everyMs: 3_600_000 } },
+  },
+] as const)("moves waiting webhooks to the next ordinary turn: $edit", async ({ patch }) => {
+  const cron = openConditionEditService();
+  try {
+    const first = await cron.add(cronTestInput(receiver));
+    const later = await cron.add(
+      cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
+    );
+    await sendWebhook(cron, "Bring the umbrella");
+    await sendWebhook(cron, "Parcel arrived");
+    await cron.update(first.id, { ...patch, trigger: falseCondition });
+    resetSystemEventsForTest();
+    const slot = later.state.nextRunAtMs!;
+    expect(await occurrenceNotices(later, slot - 1, false)).toEqual([]);
+    expect(await occurrenceNotices(later, slot)).toEqual(["Bring the umbrella", "Parcel arrived"]);
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(later, slot + 1)).toEqual([]);
+    const original = await cron.update(first.id, { trigger: null });
+    expect(await occurrenceNotices(original, slot + 7_200_000)).toEqual([]);
+  } finally {
+    cron.stop();
+  }
+});
+
+it.each(["none", "disabled", "other conversation", "conditional"] as const)(
+  "keeps waiting webhooks for the edited automation without another receiver: %s",
+  async (other) => {
+    const cron = openConditionEditService();
+    try {
+      const first = await cron.add(cronTestInput(receiver));
+      if (other !== "none") {
+        await cron.add(
+          cronTestInput({
+            ...receiver,
+            schedule: { kind: "every", everyMs: 120_000 },
+            ...(other === "disabled" && { enabled: false }),
+            ...(other === "other conversation" && { sessionTarget: "session:agent:main:other" }),
+            ...(other === "conditional" && { trigger: falseCondition }),
+          }),
+        );
+      }
+      await sendWebhook(cron);
+      await cron.update(first.id, { trigger: falseCondition });
+      const original = await cron.update(first.id, { trigger: null });
+      resetSystemEventsForTest();
+      const slot = original.state.nextRunAtMs!;
+      expect(await occurrenceNotices(original, slot)).toEqual(["Parcel arrived"]);
+      resetSystemEventsForTest();
+      expect(await occurrenceNotices(original, slot + 1)).toEqual([]);
+    } finally {
+      cron.stop();
+    }
+  },
+);
+
+it("does not move a webhook into a conversation that replaced its own", async () => {
+  const cron = openConditionEditService();
+  try {
+    const first = await cron.add(cronTestInput(receiver));
+    const later = await cron.add(
+      cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
+    );
+    await sendWebhook(cron);
+    replaceSessionEntrySync(
+      { sessionKey: SESSION },
+      { sessionId: "replacement", updatedAt: 2, lifecycleRevision: "new-chat" },
+    );
+    await cron.update(first.id, { trigger: falseCondition });
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual([]);
+  } finally {
+    cron.stop();
+  }
+});
+
+it("moves the oldest webhooks that fit a one-shot reminder", async () => {
+  const cron = openConditionEditService();
+  const [large, larger] = ["a".repeat(1200), "b".repeat(1200)];
+  try {
+    const first = await cron.add(cronTestInput(receiver));
+    await sendWebhook(cron, "Oldest");
+    await sendWebhook(cron, large);
+    await sendWebhook(cron, "Newest");
+    const oneShot = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule: { kind: "at", at: new Date(conditionEditStart + 30_000).toISOString() },
+      }),
+    );
+    await sendWebhook(cron, larger);
+    await cron.update(first.id, { trigger: falseCondition });
+    resetSystemEventsForTest();
+    const reminder = await occurrenceNotices(oneShot, oneShot.state.nextRunAtMs!);
+    expect(reminder.toSorted()).toEqual(["Oldest", larger]);
+    const original = await cron.update(first.id, { trigger: null });
+    expect(await occurrenceNotices(original, original.state.nextRunAtMs!)).toEqual([
+      large,
+      "Newest",
+    ]);
+  } finally {
+    cron.stop();
+  }
+});
+
+it("keeps a waiting webhook with the turn that is already starting", async () => {
+  const cron = openConditionEditService();
+  const first = await cron.add(cronTestInput(receiver));
+  const later = await cron.add(
+    cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
+  );
+  await sendWebhook(cron);
+  const marker = markCronJobActive(first.id);
+  try {
+    await cron.update(first.id, { trigger: falseCondition });
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual([]);
+    expect(await occurrenceNotices(first, first.state.nextRunAtMs!)).toEqual(["Parcel arrived"]);
+  } finally {
+    clearCronJobActive(first.id, marker);
+    cron.stop();
+  }
+});
+
 it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) => {
   const adapter = gateway();
   const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);

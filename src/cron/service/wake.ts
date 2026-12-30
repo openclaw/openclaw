@@ -15,6 +15,7 @@ import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronServiceContract } from "../service-contract.js";
+import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import { resolveCronStaggerMs } from "../stagger.js";
 import type { CronFailureNotificationDelivery, CronJob, CronStoredJob } from "../types.js";
 import type { DeferredHookAction } from "../wake-contract.js";
@@ -274,6 +275,123 @@ export async function rescheduleDeferredNotices(
   );
 }
 
+function findDeferredReceiver(
+  state: CronServiceState,
+  target: { agentId?: string; sessionKey?: string } | undefined,
+  nowMs: number,
+  userTimezone: string | undefined,
+  hookAction: DeferredHookAction | undefined,
+) {
+  type Receiver = { job: CronJob; runAtMs: number; notBeforeRunAtMs: number };
+  const earlierThan = (a: Receiver, b: Receiver | undefined) =>
+    !b || a.runAtMs < b.runAtMs || (a.runAtMs === b.runAtMs && a.job.id < b.job.id);
+  let awaitingNextCheck = false;
+  let receiver: Receiver | undefined;
+  let inWindow: Receiver | undefined;
+  const waiting = new Map<string, Receiver>();
+  const closedRepeating: Receiver[] = [];
+  for (const candidate of state.store?.jobs ?? []) {
+    if ((hookAction === "wake" && candidate.trigger) || isRunningOnceReceiver(candidate)) {
+      continue;
+    }
+    const occurrence = resolveDeferredReceiver(state, candidate, nowMs, userTimezone, hookAction);
+    if (!target?.agentId || !target.sessionKey || !occurrence) {
+      continue;
+    }
+    const jobTarget = state.deps.resolveSessionEventTarget?.({
+      agentId: candidate.agentId,
+      sessionKey: candidate.sessionTarget.startsWith("session:")
+        ? candidate.sessionTarget.slice(8)
+        : undefined,
+    });
+    if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
+      continue;
+    }
+    if (occurrence.awaitingNextCheck) {
+      awaitingNextCheck = true;
+      continue;
+    }
+    const { runAtMs } = occurrence;
+    const slot = { job: candidate, ...occurrence };
+    if (earlierThan(slot, receiver)) {
+      receiver = slot;
+    }
+    const pendingMs = Math.max(nowMs, runAtMs);
+    const active = candidate.activeHours;
+    if (!active || isCronWithinActiveHours(active, pendingMs, userTimezone)) {
+      if (earlierThan(slot, inWindow)) {
+        inWindow = slot;
+      }
+    } else if (candidate.schedule.kind === "at") {
+      const key = `${active.timezone ?? "user"}/${active.start}/${active.end}`;
+      if (earlierThan(slot, waiting.get(key))) {
+        waiting.set(key, slot);
+      }
+    } else {
+      closedRepeating.push(slot);
+    }
+  }
+  if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
+    let best = inWindow;
+    let receiverMayRunAtMs = Infinity;
+    let bestAtMs =
+      inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + ACTIVE_WINDOW_LOOKAHEAD_MS;
+    for (const slot of [...waiting.values(), ...closedRepeating]) {
+      const { job, runAtMs } = slot;
+      const pendingMs = Math.max(nowMs, runAtMs);
+      const cron = job.schedule.kind === "cron";
+      const next = cron ? computeJobNextRunAtMs(job, pendingMs) : pendingMs;
+      if (next === undefined || next > bestAtMs) {
+        continue;
+      }
+      const opening = firstCronActiveTimeInRange(job.activeHours, next, bestAtMs, userTimezone);
+      if (opening === undefined) {
+        continue;
+      }
+      const at = cron && opening !== next ? computeJobNextRunAtMs(job, opening - 1) : opening;
+      if (at === undefined || at > bestAtMs) {
+        continue;
+      }
+      if (
+        job.schedule.kind === "every" ||
+        (cron && at !== opening && !isCronWithinActiveHours(job.activeHours, at, userTimezone))
+      ) {
+        if (slot === receiver) {
+          receiverMayRunAtMs = at;
+        }
+      } else if (at < bestAtMs || earlierThan(slot, best)) {
+        best = slot;
+        bestAtMs = at;
+      }
+    }
+    if (best && bestAtMs < receiverMayRunAtMs) {
+      receiver = best;
+    }
+  }
+  return { receiver, awaitingNextCheck };
+}
+
+export async function moveDeferredNotices(state: CronServiceState, previousJob: CronStoredJob) {
+  const target = state.deps.resolveSessionEventTarget?.({
+    agentId: previousJob.agentId,
+    sessionKey: resolveCronSessionTargetSessionKey(previousJob.sessionTarget),
+  });
+  const { receiver } = findDeferredReceiver(
+    state,
+    target,
+    state.deps.nowMs(),
+    state.deps.resolveUserTimezone?.(),
+    "wake",
+  );
+  if (receiver) {
+    await state.deps.moveDeferredSessionEvents?.(
+      previousJob,
+      receiver.job,
+      receiver.notBeforeRunAtMs,
+    );
+  }
+}
+
 export async function enqueueCronNotification(
   state: CronServiceState,
   notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
@@ -443,92 +561,13 @@ export async function wake(
   const { hookAction } = opts;
   const nowMs = state.deps.nowMs();
   const userTimezone = state.deps.resolveUserTimezone?.();
-  type Receiver = { job: CronJob; runAtMs: number; notBeforeRunAtMs: number };
-  const earlierThan = (a: Receiver, b: Receiver | undefined) =>
-    !b || a.runAtMs < b.runAtMs || (a.runAtMs === b.runAtMs && a.job.id < b.job.id);
-  let awaitingNextCheck = false;
-  let receiver: Receiver | undefined;
-  let inWindow: Receiver | undefined;
-  const waiting = new Map<string, Receiver>();
-  const closedRepeating: Receiver[] = [];
-  for (const candidate of state.store?.jobs ?? []) {
-    if ((hookAction === "wake" && candidate.trigger) || isRunningOnceReceiver(candidate)) {
-      continue;
-    }
-    const occurrence = resolveDeferredReceiver(state, candidate, nowMs, userTimezone, hookAction);
-    if (!target?.agentId || !target.sessionKey || !occurrence) {
-      continue;
-    }
-    const jobTarget = state.deps.resolveSessionEventTarget?.({
-      agentId: candidate.agentId,
-      sessionKey: candidate.sessionTarget.startsWith("session:")
-        ? candidate.sessionTarget.slice(8)
-        : undefined,
-    });
-    if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
-      continue;
-    }
-    if (occurrence.awaitingNextCheck) {
-      awaitingNextCheck = true;
-      continue;
-    }
-    const { runAtMs } = occurrence;
-    const slot = { job: candidate, ...occurrence };
-    if (earlierThan(slot, receiver)) {
-      receiver = slot;
-    }
-    const pendingMs = Math.max(nowMs, runAtMs);
-    const active = candidate.activeHours;
-    if (!active || isCronWithinActiveHours(active, pendingMs, userTimezone)) {
-      if (earlierThan(slot, inWindow)) {
-        inWindow = slot;
-      }
-    } else if (candidate.schedule.kind === "at") {
-      const key = `${active.timezone ?? "user"}/${active.start}/${active.end}`;
-      if (earlierThan(slot, waiting.get(key))) {
-        waiting.set(key, slot);
-      }
-    } else {
-      closedRepeating.push(slot);
-    }
-  }
-  if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
-    let best = inWindow;
-    let receiverMayRunAtMs = Infinity;
-    let bestAtMs =
-      inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + ACTIVE_WINDOW_LOOKAHEAD_MS;
-    for (const slot of [...waiting.values(), ...closedRepeating]) {
-      const { job, runAtMs } = slot;
-      const pendingMs = Math.max(nowMs, runAtMs);
-      const cron = job.schedule.kind === "cron";
-      const next = cron ? computeJobNextRunAtMs(job, pendingMs) : pendingMs;
-      if (next === undefined || next > bestAtMs) {
-        continue;
-      }
-      const opening = firstCronActiveTimeInRange(job.activeHours, next, bestAtMs, userTimezone);
-      if (opening === undefined) {
-        continue;
-      }
-      const at = cron && opening !== next ? computeJobNextRunAtMs(job, opening - 1) : opening;
-      if (at === undefined || at > bestAtMs) {
-        continue;
-      }
-      if (
-        job.schedule.kind === "every" ||
-        (cron && at !== opening && !isCronWithinActiveHours(job.activeHours, at, userTimezone))
-      ) {
-        if (slot === receiver) {
-          receiverMayRunAtMs = at;
-        }
-      } else if (at < bestAtMs || earlierThan(slot, best)) {
-        best = slot;
-        bestAtMs = at;
-      }
-    }
-    if (best && bestAtMs < receiverMayRunAtMs) {
-      receiver = best;
-    }
-  }
+  const { receiver, awaitingNextCheck } = findDeferredReceiver(
+    state,
+    target,
+    nowMs,
+    userTimezone,
+    hookAction,
+  );
   if (
     !state.deps.cronEnabled ||
     state.stopped ||

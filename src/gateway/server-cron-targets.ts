@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { uuidv7 } from "../../packages/agent-core/src/harness/session/uuid.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
@@ -51,6 +52,7 @@ import { scheduledNoticeStores } from "../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
+  AUTOMATION_NOTICE_PROMPT_CHARS,
   automationEndsAfterSuccess,
   enqueueSystemEvent,
   enqueueAutomationSystemEvent,
@@ -116,6 +118,10 @@ function isParkedOverflow(job: CronStoredJob, notice: Notice) {
     notice.overflowForJobCreatedAtMs === job.createdAtMs &&
     (!isJobEnabled(job) || automationEndsAfterSuccess(job))
   );
+}
+
+function activeOccurrenceAtMs(job: CronStoredJob) {
+  return job.state.runningAtMs ?? (isCronJobActive(job.id) ? job.state.nextRunAtMs : undefined);
 }
 
 function interruptedNotice(job: CronStoredJob, notice: Notice) {
@@ -1265,9 +1271,7 @@ export function createGatewayCronTargetResolver(
           }
           moveFrom = Math.min(edit.nowMs, latestPickup);
         }
-        const runningAtMs =
-          previousJob?.state.runningAtMs ??
-          (previousJob && isCronJobActive(jobId) ? previousJob.state.nextRunAtMs : undefined);
+        const runningAtMs = previousJob && activeOccurrenceAtMs(previousJob);
         for (const { key: id, value } of entries) {
           const hook = value.revision !== undefined && value.custody?.kind === "scheduled";
           const pickup = hook ? hookTo : toMs;
@@ -1302,6 +1306,73 @@ export function createGatewayCronTargetResolver(
           }
         }
       });
+    },
+    async moveDeferredSessionEvents(
+      from: CronStoredJob,
+      to: CronStoredJob,
+      notBeforeRunAtMs: number,
+    ) {
+      const fromKey = jobKey(from.id);
+      const toKey = jobKey(to.id);
+      const { agentId, sessionKey } = resolveReceiver(from);
+      if (!agentId || !sessionKey) {
+        return;
+      }
+      await turns.enqueue(fromKey, () =>
+        turns.enqueue(toKey, async () => {
+          const source = inbox(fromKey);
+          const runningAtMs = activeOccurrenceAtMs(from) ?? -1;
+          const waiting = (await source.entries()).filter(
+            ({ key: id, value }) =>
+              value.revision !== undefined &&
+              value.overflowForJobCreatedAtMs === undefined &&
+              value.notBeforeRunAtMs > runningAtMs &&
+              waitingForRun(from, fromKey, id, value),
+          );
+          if (!waiting.length) {
+            return;
+          }
+          const target = await captureSessionEventTargetForHost(agentId, sessionKey, { env });
+          const conversation = conversationFor(from, target);
+          const destination = inbox(toKey);
+          const single = automationEndsAfterSuccess(to);
+          let room = single ? AUTOMATION_NOTICE_PROMPT_CHARS : Infinity;
+          if (single) {
+            for (const { value } of await destination.entries()) {
+              room -= estimateStringChars(value.text) + 1;
+            }
+          }
+          const ids: string[] = [];
+          for (const { key: id, value } of waiting) {
+            if (value.conversation !== conversation) {
+              continue;
+            }
+            room -= estimateStringChars(value.text);
+            if (room < 0) {
+              break;
+            }
+            ids.push(id);
+            room -= 1;
+          }
+          if (!ids.length) {
+            return;
+          }
+          await patchCorePluginStateEntries<Notice>(
+            source,
+            ids,
+            {
+              conversation: conversationFor(to, target),
+              notBeforeRunAtMs,
+              custody: single ? { kind: "scheduled", pendingHandoff: true } : { kind: "scheduled" },
+            },
+            () => {},
+            destination,
+          );
+          for (const id of ids) {
+            withdrawAutomationSystemEvents("durableKey", id);
+          }
+        }),
+      );
     },
     planDeferredSessionEventEdit(job: CronStoredJob) {
       const key = jobKey(job.id);
