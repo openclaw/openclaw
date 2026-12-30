@@ -289,24 +289,63 @@ describe("Chrome MCP open-tab budgets", () => {
     expect(pages).toEqual([{ id: 1, url: "about:blank" }]);
   });
 
-  it("closes only the new page when the deadline expires during final URL validation", async () => {
-    vi.useFakeTimers();
-    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 1_000 }));
-    const { routes, callTool, pages } = setup();
-    const validate = navigation.assertBrowserNavigationResultAllowed;
-    vi.spyOn(navigation, "assertBrowserNavigationResultAllowed").mockImplementationOnce(
-      async (options) => {
-        vi.advanceTimersByTime(1_001);
-        await validate(options);
-      },
-    );
-    const response = await routes.request("post", "/tabs/open", { body: { url } });
-    expect(response.body).toMatchObject({ error: expect.stringMatching(/timed out/i) });
-    expect(
-      callTool.mock.calls
+  it.each([
+    [999, "pending", true],
+    [1_000, "pending", false],
+    [1_001, "pending", false],
+    [1_001, "delivered", false],
+  ] as const)(
+    "settles final URL validation at %i ms with the timer %s",
+    async (elapsed, timer, accepted) => {
+      vi.useFakeTimers();
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 1_000 }));
+      const { routes, callTool, pages } = setup();
+      const validate = navigation.assertBrowserNavigationResultAllowed;
+      let aborted: boolean | undefined;
+      vi.spyOn(navigation, "assertBrowserNavigationResultAllowed").mockImplementationOnce(
+        async (options) => {
+          if (timer === "delivered") {
+            vi.advanceTimersByTime(elapsed);
+          } else {
+            vi.spyOn(performance, "now").mockReturnValue(performance.now() + elapsed);
+          }
+          aborted = options.signal?.aborted;
+          await validate(options);
+        },
+      );
+      const response = await routes.request("post", "/tabs/open", { body: { url } });
+      expect(aborted).toBe(timer === "delivered");
+      const closed = callTool.mock.calls
         .filter(([call]) => call.name === "close_page")
-        .map(([call]) => call.arguments),
-    ).toEqual([{ pageId: 2 }]);
+        .map(([call]) => call.arguments);
+      if (accepted) {
+        expect(response.body).toMatchObject({ url, resolvedProfile: "mcp" });
+        expect(closed).toEqual([]);
+        expect(pages).toEqual([
+          { id: 1, url: "about:blank" },
+          { id: 2, url },
+        ]);
+      } else {
+        expect(response.body).toMatchObject({ error: expect.stringMatching(/timed out/i) });
+        expect(closed).toEqual([{ pageId: 2 }]);
+        expect(pages).toEqual([{ id: 1, url: "about:blank" }]);
+      }
+    },
+  );
+
+  it("skips final URL validation when the navigation receipt exhausts the tab deadline", async () => {
+    vi.useFakeTimers();
+    const { open, callTool, transport, pages } = setup();
+    const validate = vi.spyOn(navigation, "assertBrowserNavigationResultAllowed");
+    callTool.mockImplementation(async (request, options) => {
+      const result = await transport(request, options);
+      if (request.name === "list_pages" && pages.length === 2) {
+        vi.spyOn(performance, "now").mockReturnValue(performance.now() + 1_000);
+      }
+      return result;
+    });
+    await expect(open(1_000)).rejects.toThrow(/timed out/i);
+    expect(validate).not.toHaveBeenCalled();
     expect(pages).toEqual([{ id: 1, url: "about:blank" }]);
   });
 
