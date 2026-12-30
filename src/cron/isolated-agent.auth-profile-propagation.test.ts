@@ -331,10 +331,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       const renew = scenario === "renewed" || scenario === "refused";
       const cfg = await claudeCliConfig(renew ? oauth("anthropic", 1) : claudeToken());
       await saveProfiles({ [key]: { ...apiKey(), provider: "claude-cli" } });
-      using refresh = vi.spyOn(
-        await import("../agents/auth-profiles/oauth-provider-operations.js"),
-        "refreshOAuthCredential",
-      );
+      const provider = await import("../agents/auth-profiles/oauth-provider-operations.js");
+      using _ = vi.spyOn(provider, "canRefreshOAuthCredential").mockResolvedValue(true);
+      using refresh = vi.spyOn(provider, "refreshOAuthCredential");
       if (scenario === "refused") {
         refresh.mockRejectedValue(new Error("invalid_grant"));
       } else {
@@ -384,6 +383,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         provider: "claude-cli",
         authProfileId: scenario === "refused" || scenario === "named backup" ? key : claudeProfile,
       });
+      expect(refresh).toHaveBeenCalledTimes(renew ? 1 : 0);
       expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
     },
   );
