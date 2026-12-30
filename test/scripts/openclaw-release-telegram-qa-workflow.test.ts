@@ -841,9 +841,23 @@ describe("release Telegram QA workflow", () => {
         throw new Error("Missing staged fixture");
       }
       rmSync(join(stage, missing));
+      const second = stages[1];
+      if (!second) {
+        throw new Error("Missing interrupted launch");
+      }
+      const interrupted = join(stage, second);
+      const key = Object.keys(JSON.parse(readFileSync(interrupted, "utf8")))[0];
+      if (!key) {
+        throw new Error("Missing launch key");
+      }
+      writeFileSync(
+        interrupted,
+        JSON.stringify({ [key]: [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0] }),
+      );
       const partial = run();
       expect(partial.status, partial.stderr).toBe(0);
       expect(partial.stderr).toContain("missing or rejected frame");
+      expect(partial.stderr).toContain("incomplete counters");
       expect(readdirSync(output)).toHaveLength(8);
       rmSync(output, { recursive: true });
       mkdirSync(output);
@@ -867,7 +881,19 @@ describe("release Telegram QA workflow", () => {
       const legacy = run();
       expect(legacy.status, legacy.stderr).toBe(0);
       expect(legacy.stderr).toContain("launch 1: no typed events");
-      expect(readdirSync(output)).toEqual([]);
+      expect(JSON.parse(readFileSync(join(output, "tail-0"), "utf8"))).toEqual({
+        countersUnavailable: { "no typed events": 1 },
+      });
+      const gate = capture.slice(
+        capture.indexOf("shopt -s nullglob", capture.indexOf("<<'SELECT'")),
+        capture.indexOf('for index in "${!gateway_logs[@]}"'),
+      );
+      expect(gate).toContain("${#gateway_logs[@]} > 0");
+      const failedLane = spawnSync("/bin/bash", ["-eu", "-c", gate], {
+        env: { RUN_LANE_OUTCOME: "failure", trusted_temp_root: output },
+        encoding: "utf8",
+      });
+      expect(failedLane.status, failedLane.stderr).toBe(0);
     },
   );
 

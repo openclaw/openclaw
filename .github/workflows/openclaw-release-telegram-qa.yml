@@ -2492,6 +2492,7 @@ jobs:
                   'abortRequested', 'cycleClosed', 'embeddedModelStarted']
           records = {}
           seen = set()
+          unavailable = {}
           for stage in children(runtime / 'diagnostics'):
               if re.fullmatch(r'pending\.[A-Za-z0-9]{8}', stage.name):
                   print('Telegram diagnostics: rejected stage; no contents published', file=sys.stderr)
@@ -2504,22 +2505,29 @@ jobs:
                   require(all(type(n) is int and n >= 0 for n in counts) and sum(counts) <= 131072)
                   seen.add(pid)
                   if not any(counts):
+                      unavailable[pid] = 'no typed events'
                       continue
                   record = dict(zip(keys, counts))
-                  require(any(record[k] for k in ('initFailed', 'pollEmpty', 'pollNonempty', 'pollError',
-                          'invalidUpdate', 'admitted', 'admissionFailed', 'stalled', 'workerFailed', 'embeddedModelStarted')))
-                  require(record['ingressStarted'] == record['cycleClosed'])
-                  require(record['pollEmpty'] + record['pollNonempty'] + record['pollError'] <= record['pollStarted'])
-                  require(record['ingressStarted'] or not any(counts[2:14]))
-                  require(record['batchReceived'] == record['invalidUpdate'] + record['admitted'] + record['admissionFailed'])
+                  terminal = any(record[k] for k in ('initFailed', 'pollEmpty', 'pollNonempty', 'pollError',
+                          'invalidUpdate', 'admitted', 'admissionFailed', 'stalled', 'workerFailed', 'embeddedModelStarted'))
+                  if not (terminal and record['ingressStarted'] == record['cycleClosed']
+                          and record['pollEmpty'] + record['pollNonempty'] + record['pollError'] <= record['pollStarted']
+                          and (record['ingressStarted'] or not any(counts[2:14]))
+                          and record['batchReceived'] == record['invalidUpdate'] + record['admitted'] + record['admissionFailed']):
+                      unavailable[pid] = 'incomplete counters'
+                      continue
                   records[pid] = record
           for ordinal, pid in enumerate(sorted(launches, key=lambda p: (launches[p], p)), 1):
               if pid not in records:
-                  reason = 'no typed events' if pid in seen else 'missing or rejected frame'
+                  reason = unavailable.setdefault(pid, 'missing or rejected frame')
                   print(f'Telegram diagnostics unavailable for launch {ordinal}: {reason}', file=sys.stderr)
           for index, pid in enumerate(sorted(records, key=lambda p: (launches[p], p), reverse=True)[:8]):
               with (target / f'tail-{index}').open('x') as out:
                   print(json.dumps(records[pid], separators=(',', ':')), file=out)
+          if not records and unavailable:
+              reasons = {reason: list(unavailable.values()).count(reason) for reason in sorted(set(unavailable.values()))}
+              with (target / 'tail-0').open('x') as out:
+                  print(json.dumps({'countersUnavailable': reasons}, separators=(',', ':')), file=out)
           SELECT
           shopt -s nullglob
           gateway_logs=("$trusted_temp_root"/tail-*)
