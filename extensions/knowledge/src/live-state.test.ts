@@ -61,13 +61,10 @@ it("external changes invalidate; events contain no data; authorized reads reconc
     f.context,
   );
   expect(watch).not.toHaveBeenCalled();
-  // Begin observation on a populated vault: the save's explicit hint cannot
-  // stand in for native delivery of its initial directory/file creation.
   await f.services[0].stop();
   f.service = createKnowledgeService(f.context.api, { emit: (...args) => f.emitted.push(args) });
   f.services[1].start();
   f.emitted.length = 0;
-  // Only the host's idle clock advances; native watchers still run in the worker.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const original = (await f.service.record_detail({ id: r.id, view: "raw" }, f.context)).record!
     .raw;
@@ -96,7 +93,7 @@ it("external changes invalidate; events contain no data; authorized reads reconc
   );
   await delay(200);
   f.emitted.length = 0;
-  await rm(file + "-renamed.md"); // Native watchers can coalesce rapid rename/delete; periodic UI reads cover this.
+  await rm(file + "-renamed.md");
   expect((await f.service.record_detail({ id: r.id }, f.context)).record).toBe(null);
   expect((await f.service.status({}, f.context)).live).toBe("watching");
   expect(watch).not.toHaveBeenCalled();

@@ -1,4 +1,3 @@
-/** Effect-free replay transforms shared by the host and transcript preparation worker. */
 import { withoutAnthropicProgressUpdateSignature } from "@openclaw/ai/internal/anthropic";
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
@@ -153,10 +152,6 @@ function hasReplayableThinkingSignature(block: AssistantContentBlock): boolean {
   );
 }
 
-/**
- * Providers decide opaque signature validity; only missing or blank signatures are stripped.
- * Preserve the latest assistant turn for provider recovery unless the caller appends a user turn.
- */
 export function stripInvalidThinkingSignatures(
   messages: AgentMessage[],
   options: { preserveLatestAssistant?: boolean } = {},
@@ -169,7 +164,6 @@ export function stripInvalidThinkingSignatures(
   );
 }
 
-/** Keep the latest assistant thinking; historical empty turns receive an omission marker. */
 export function dropThinkingBlocks(messages: AgentMessage[]): AgentMessage[] {
   return transformThinkingReplay(messages, thinkingArrayAdapter, "drop-thinking");
 }

@@ -45,7 +45,6 @@ it("persists an acknowledged migration through reads and a document reload", asy
   ).toEqual({ status: "ok", entries: { "fixture.migration.v1": true } });
 
   controls(gatewayPage.window).closeLatest();
-  // Reinstalling the serialized owner in the same storage partition models document reload.
   gatewayPage.execute(script);
   const reloaded = gatewayPage.connect();
   await flushMockTimers();

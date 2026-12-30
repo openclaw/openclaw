@@ -3,6 +3,8 @@ import { sleepWithAbort } from "../../../infra/backoff.js";
 import {
   handleAssistantFailureAfterRecovery,
   recoverAfterTransportDrop,
+  settledEffectsCoveringReply,
+  settledEffectsOwingReply,
   type TransportDropScenario,
 } from "./attempt-recovery.test-support.js";
 
@@ -69,6 +71,37 @@ it.each<[string, TransportDropScenario]>([
   expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
 });
 
+it.each(settledEffectsOwingReply)(
+  "continues once after a repetition stop that follows %s",
+  async (_name, priorEffects) => {
+    const fixture = await recoverAfterTransportDrop({
+      ...stopped,
+      config: forModel("continue-once"),
+      priorEffects,
+    });
+    expect(fixture.recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
+    expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+      unsettledTail: true,
+      transcript: fixture.attempt.messagesSnapshot,
+      afterRepetition: true,
+    });
+    expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
+  },
+);
+
+it.each(settledEffectsCoveringReply)(
+  "does not continue after a repetition stop with %s",
+  async (_name, scenario) => {
+    const fixture = await recoverAfterTransportDrop({
+      ...stopped,
+      config: forModel("continue-once"),
+      ...scenario,
+    });
+    expect(fixture.recovery).toEqual({ action: "proceed" });
+    expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+  },
+);
+
 it("continues settled tool results once per run after a repetition stop", async () => {
   const fixture = await recoverAfterTransportDrop({
     ...stopped,
@@ -79,6 +112,7 @@ it("continues settled tool results once per run after a repetition stop", async 
   expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
     unsettledTail: true,
+    transcript: fixture.attempt.messagesSnapshot,
     afterRepetition: true,
   });
   fixture.contextRecoveryState

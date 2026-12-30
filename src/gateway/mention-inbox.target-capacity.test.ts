@@ -10,7 +10,6 @@ import {
   withMentionInbox,
 } from "./mention-inbox.test-support.js";
 
-// Exercise the existing retention boundary with a small real store, not 10,000 worker reads.
 vi.mock("./mention-inbox-store.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./mention-inbox-store.js")>()),
   MAX_MENTION_SOURCES: 3,
@@ -81,7 +80,7 @@ it("keeps every retained mention visible when query-only target aliases fill the
         },
         f.aliceClient,
       ),
-    ).rejects.toThrow(/mention notifications could not be delivered/i);
+    ).rejects.toThrow(/may not get an Inbox notification/);
     expect(
       (await readMentionInbox(f.inbox, f.bobClient)).items.map((item) => item.sessionKey),
     ).toEqual(sessionKeys.toReversed());

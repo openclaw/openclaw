@@ -4,7 +4,6 @@ import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 
 const resolveProviderRuntimePluginMock = vi.hoisted(() => vi.fn());
 
-// Keep provider discovery out of this adapter test.
 vi.mock("../../../plugins/provider-hook-runtime.js", () => ({
   resolveProviderRuntimePlugin: resolveProviderRuntimePluginMock,
   resolveProviderRuntimePluginHandle: vi.fn(),

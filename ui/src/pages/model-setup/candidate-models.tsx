@@ -16,22 +16,23 @@ function candidateStatus(candidate: Candidate): string {
   if (candidate.modelTarget === "utility") {
     return t("modelSetup.utility.role");
   }
-  const status = candidate.kind.startsWith("saved-auth:")
-    ? "detected"
-    : candidate.recommended
-      ? "recommended"
-      : candidate.credentials === undefined
-        ? "detected"
-        : candidate.credentials
-          ? "credentialsReady"
-          : "signInNeeded";
+  const saved = candidate.kind.startsWith("saved-auth:");
+  const status =
+    saved && candidate.credentials !== false
+      ? "detected"
+      : candidate.recommended
+        ? "recommended"
+        : candidate.credentials === undefined
+          ? "detected"
+          : candidate.credentials
+            ? "credentialsReady"
+            : "signInNeeded";
   return t(`modelSetup.candidates.${status}`);
 }
 
 export function CandidateRows(
   props: ModelSetupViewProps & { result: SystemAgentSetupDetectResult },
 ) {
-  // Saved credentials can replace the current connection for the same model.
   const candidates = createMemo(() => {
     const result = props.result;
     return result.candidates
@@ -81,7 +82,7 @@ export function CandidateRows(
                   </Show>
                 </div>
                 <div class="settings-row__control">
-                  {/* Detection is never consent: each model activates only from this click. */}
+                  {}
                   <button
                     type="button"
                     class={["btn btn--sm", { primary: !failure() }]}

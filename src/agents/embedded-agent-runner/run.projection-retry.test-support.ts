@@ -84,7 +84,6 @@ describe("runEmbeddedAgent transcript projection retry", () => {
       .spyOn(reconcile, "waitForSessionTranscriptProjection")
       .mockImplementation(async (scope, abortSignal) => {
         await originalWaitForProjection(scope, abortSignal);
-        // The foreground startup barrier cannot settle a later compaction.
         if (!compactionFinished) {
           return;
         }

@@ -14,7 +14,6 @@ vi.mock("node:timers", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:timers")>();
   return {
     ...actual,
-    // Use the test clock for the reader's captured Node timers and 30-second flush deadline.
     setTimeout: (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
       globalThis.setTimeout(callback, delay, ...args),
     clearTimeout: (...args: Parameters<typeof actual.clearTimeout>) =>
@@ -57,7 +56,6 @@ async function withHttpServer(run: (url: string, requestStarted: Promise<void>) 
 async function readSocketResponse(socket: Socket): Promise<string> {
   let response = "";
   socket.setEncoding("utf8").on("data", (chunk) => (response += chunk.toString()));
-  // A reset can follow buffered rejection bytes; collect until the server closes.
   socket.on("error", () => {});
   await new Promise<void>((resolve) => {
     socket.once("close", () => resolve());
@@ -83,9 +81,31 @@ describe("admin-http-rpc plugin handler", () => {
       "gateway.suspend.prepare",
       "gateway.suspend.status",
       "gateway.suspend.resume",
+      "sandbox.recreate",
     ]);
     expect(result.json).toEqual({ id: "1", ok: true, payload: { methods } });
     expect(dispatchGatewayMethod).not.toHaveBeenCalled();
+  });
+
+  it("allows and dispatches sandbox.recreate over admin HTTP RPC", async () => {
+    dispatchGatewayMethod.mockResolvedValueOnce({
+      ok: true,
+      payload: { results: [] },
+      meta: { requestId: "req-1" },
+    });
+    const result = await invoke({
+      id: "sandbox-1",
+      method: "sandbox.recreate",
+      params: { agent: "work" },
+    });
+    expect(dispatchGatewayMethod).toHaveBeenCalledWith("sandbox.recreate", { agent: "work" });
+    expect(result.res.statusCode).toBe(200);
+    expect(result.json).toEqual({
+      id: "sandbox-1",
+      ok: true,
+      payload: { results: [] },
+      meta: { requestId: "req-1" },
+    });
   });
 
   it.each([

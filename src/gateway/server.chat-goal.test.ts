@@ -12,7 +12,8 @@ import * as embeddedAgent from "../agents/embedded-agent.js";
 import { registerAgentHarness, getRegisteredAgentHarness } from "../agents/harness/registry.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
+import { getRuntimeConfig } from "../config/config.js";
+import { createSessionGoal } from "../config/sessions/goals.js";
 import {
   appendTranscriptMessage,
   loadSessionEntry,
@@ -33,6 +34,7 @@ import { listSessionStateEventsSince } from "../sessions/session-state-events.js
 import * as skillLibrarySelection from "../skills/library/selection.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { progressCardStore } from "./progress-card-store.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { handleChatSend } from "./server-methods/chat-send-handler.js";
@@ -76,6 +78,13 @@ import { releaseGatewaySessionStoreFixture } from "./test/server-sessions-resour
 import { loseSessionSignalAcknowledgement } from "./test/session-signal-failure.test-support.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
+declare module "vitest" {
+  export interface TaskMeta {
+    goalSessionStore?: "empty";
+  }
+}
+
+const emptySessionFixture = { meta: { goalSessionStore: "empty" } } as const;
 const { captureSessionControllerSettlement } = sessionLifecycle;
 const runEmbeddedAgent = vi.spyOn(embeddedAgent, "runEmbeddedAgent");
 
@@ -101,12 +110,16 @@ afterAll(async () => {
   await harness.close();
 });
 
-beforeEach(async () => {
+beforeEach(async ({ task }) => {
+  const empty = task.meta.goalSessionStore === "empty";
   sessionKey = "agent:main:main";
-  storePath = path.join(temporaryDirs.make("openclaw-goal-chat-"), "sessions.json");
+  storePath = path.join(
+    temporaryDirs.make(empty ? "openclaw-fresh-goal-chat-" : "openclaw-goal-chat-"),
+    "sessions.json",
+  );
   testState.sessionStorePath = storePath;
   await writeSessionStore({
-    entries: { main: { sessionId, updatedAt: Date.now(), status: "done" } },
+    entries: empty ? {} : { main: { sessionId, updatedAt: Date.now(), status: "done" } },
   });
   await prepareGatewayReplyRuntimeForTest({ force: true });
   context = createDirectChatContext({ getRuntimeConfig });
@@ -117,7 +130,6 @@ beforeEach(async () => {
     context,
   });
   bindSessionRowProjection(context, () => projection);
-  // Keep reply admission and its cleanup real; only the embedded model execution is mocked.
   gatewayReplyMock.mockImplementation(getReplyFromConfig);
   dispatchInboundMessageMock.mockReset();
   runEmbeddedAgent.mockReset();
@@ -141,7 +153,6 @@ afterEach(async () => {
   temporaryDirs.cleanup();
   gatewayReplyMock.mockReset();
   runEmbeddedAgent.mockReset();
-  clearConfigCache();
 }, 31_000);
 
 function scope() {
@@ -159,19 +170,11 @@ function freshGoalStart(message: string, idempotencyKey?: string) {
   return request;
 }
 
-async function useFreshSessionStore() {
-  await releaseGatewaySessionStoreFixture(path.dirname(storePath));
-  storePath = path.join(temporaryDirs.make("openclaw-fresh-goal-chat-"), "sessions.json");
-  testState.sessionStorePath = storePath;
-  await writeSessionStore({ entries: {} });
-  await prepareGatewayReplyRuntimeForTest({ force: true });
-  expect(loadSessionEntry(scope())).toBeUndefined();
-}
-
 async function rpc(
   method:
     | "chat.send"
     | "chat.history"
+    | "progressCard.refresh"
     | "chat.abort"
     | "sessions.abort"
     | "sessions.goal.update"
@@ -337,6 +340,29 @@ describe("Goal chat admission and continuation", () => {
     },
   });
 
+  it("does not advance an idle goal when a progress refresh leaves the card unchanged", async () => {
+    await createSessionGoal({ ...scope(), objective: "Finish the checklist" });
+    await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
+    runEmbeddedAgent.mockImplementationOnce(async (params) => {
+      const reply = goalAgentResult(params.sessionId, "Status checked.");
+      return { ...reply, meta: { ...reply.meta, stopReason: "end_turn" } };
+    });
+    const response = await rpc("progressCard.refresh", {
+      sessionKey,
+      idempotencyKey: randomUUID(),
+    });
+    expect(response.mock.calls[0]?.[0]).toBe(true);
+    expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+    expect(runEmbeddedAgent.mock.calls[0]?.[0].inputProvenance?.sourceTool).toBe(
+      "progress_card_refresh",
+    );
+    expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({
+      status: "active",
+      continuationTurns: 0,
+    });
+  });
+
   registerGoalAutomaticContinuationCases(scope, runEmbeddedAgent, rpc, goalStart, userMessages);
 
   registerGoalChatRestartSettlementCase({
@@ -352,136 +378,149 @@ describe("Goal chat admission and continuation", () => {
     send: (request) => rpc("chat.send", request),
     assertOneModelRun: () => expect(runEmbeddedAgent).toHaveBeenCalledTimes(1),
   });
-  it("starts the first message as a Goal with an ACP-scoped hook and replays without a second session or run", async () => {
-    await useFreshSessionStore();
-    const acpDispatch = installReplyDispatchHook(["acp"]);
-    await prepareGatewayReplyRuntimeForTest({ force: true });
-    const profile = ensureProfileForEmail("goal-first-message@example.test");
-    const requestClient = profileClient(profile.id);
-    const request = freshGoalStart("/stop", sessionId);
-    const placements = createWorkerSessionPlacementStore();
-    context.workerSessionPlacementService = placements;
-    // The provisional run ID is not the new Goal incarnation. Its worker placement
-    // must not make the fresh local session ineligible for durable admission.
-    const provisionalPlacement = await placements.startDispatch({
-      agentId: "main",
-      sessionKey,
-      sessionId: request.idempotencyKey,
-    });
-    expect(provisionalPlacement.state).toBe("requested");
-    let entryAtAck: SessionEntry | undefined;
-    let messagesAtAck: ReturnType<typeof userMessages> = [];
-    const creationEvents = async () =>
-      (await listSessionStateEventsSince(sessionKey, "main", 0)).events.filter(
-        (event) =>
-          event.sessionId === entryAtAck?.sessionId &&
-          (event.kind === "created" || event.kind === "goal_changed"),
-      );
-    let eventsAtAck: ReturnType<typeof creationEvents> = Promise.resolve([]);
-    try {
-      await withHeldModel(async () => {
-        const signal = loseSessionSignalAcknowledgement();
-        const started = await rpc(
-          "chat.send",
-          request,
-          (ok) => {
-            if (ok) {
-              entryAtAck = loadSessionEntry(scope());
-              messagesAtAck = userMessages();
-              eventsAtAck = creationEvents();
-            }
-          },
-          requestClient,
-        ).finally(signal.restore);
-        const acknowledgedEvents = await eventsAtAck;
-        expect(entryAtAck, "fresh Goal commits its own local incarnation").toMatchObject({
-          sessionId: expect.any(String),
-          goal: { objective: request.message, status: "active" },
-        });
-        expect(entryAtAck?.status).toBeUndefined();
-        expect(signal.attempts()).toBe(2);
-        expect(started.mock.calls).toEqual([
-          [
-            true,
-            expect.objectContaining({ status: "started", runId: sessionId }),
-            undefined,
-            expect.anything(),
-          ],
-        ]);
-        expect(entryAtAck?.sessionId).not.toBe(request.idempotencyKey);
-        expect(messagesAtAck).toEqual([
-          expect.objectContaining({ role: "user", content: request.message }),
-        ]);
-        expect(messagesAtAck[0]).not.toHaveProperty("display", false);
-        expect(acknowledgedEvents.map((event) => event.kind)).toEqual(["created", "goal_changed"]);
-        await waitForModelRun();
-        expect(runEmbeddedAgent.mock.calls[0]?.[0].prompt).toContain(request.message);
-        context.dedupe.clear();
-        const retried = await rpc("chat.send", request, undefined, requestClient);
-        expect(retried.mock.calls[0]?.[0]).toBe(true);
-        expect(retried.mock.calls[0]?.[1]).toMatchObject({ runId: sessionId });
-        expect(userMessages()).toHaveLength(1);
-        expect(runEmbeddedAgent).toHaveBeenCalledOnce();
-        expect(await creationEvents()).toEqual(acknowledgedEvents);
-        expect(acpDispatch).not.toHaveBeenCalled();
-        expect(loadSessionEntry(scope())?.sessionId).toBe(entryAtAck?.sessionId);
-        const placementFacts = await placements.readProjection([request.idempotencyKey], {
-          current: true,
-        });
-        expect(placementFacts.placements.get(request.idempotencyKey)).toMatchObject({
-          agentId: "main",
-          sessionKey,
-          sessionId: request.idempotencyKey,
-          state: "requested",
-          generation: provisionalPlacement.generation,
-        });
-      });
-    } finally {
-      await placements.retireSessionPlacementAsync({
+  it(
+    "starts the first message as a Goal with an ACP-scoped hook and replays without a second session or run",
+    emptySessionFixture,
+    async () => {
+      expect(loadSessionEntry(scope())).toBeUndefined();
+      const acpDispatch = installReplyDispatchHook(["acp"]);
+      await prepareGatewayReplyRuntimeForTest({ force: true });
+      const profile = ensureProfileForEmail("goal-first-message@example.test");
+      const requestClient = profileClient(profile.id);
+      const request = freshGoalStart("/stop", sessionId);
+      const placements = createWorkerSessionPlacementStore();
+      context.workerSessionPlacementService = placements;
+      const provisionalPlacement = await placements.startDispatch({
+        agentId: "main",
+        sessionKey,
         sessionId: request.idempotencyKey,
-        expectedState: "requested",
-        expectedGeneration: provisionalPlacement.generation,
       });
-    }
-  });
+      expect(provisionalPlacement.state).toBe("requested");
+      let entryAtAck: SessionEntry | undefined;
+      let messagesAtAck: ReturnType<typeof userMessages> = [];
+      const creationEvents = async () =>
+        (await listSessionStateEventsSince(sessionKey, "main", 0)).events.filter(
+          (event) =>
+            event.sessionId === entryAtAck?.sessionId &&
+            (event.kind === "created" || event.kind === "goal_changed"),
+        );
+      let eventsAtAck: ReturnType<typeof creationEvents> = Promise.resolve([]);
+      try {
+        await withHeldModel(async () => {
+          const signal = loseSessionSignalAcknowledgement();
+          const started = await rpc(
+            "chat.send",
+            request,
+            (ok) => {
+              if (ok) {
+                entryAtAck = loadSessionEntry(scope());
+                messagesAtAck = userMessages();
+                eventsAtAck = creationEvents();
+              }
+            },
+            requestClient,
+          ).finally(signal.restore);
+          const acknowledgedEvents = await eventsAtAck;
+          expect(entryAtAck, "fresh Goal commits its own local incarnation").toMatchObject({
+            sessionId: expect.any(String),
+            goal: { objective: request.message, status: "active" },
+          });
+          expect(entryAtAck?.status).toBeUndefined();
+          expect(signal.attempts()).toBe(2);
+          expect(started.mock.calls).toEqual([
+            [
+              true,
+              expect.objectContaining({ status: "started", runId: sessionId }),
+              undefined,
+              expect.anything(),
+            ],
+          ]);
+          expect(entryAtAck?.sessionId).not.toBe(request.idempotencyKey);
+          expect(messagesAtAck).toEqual([
+            expect.objectContaining({ role: "user", content: request.message }),
+          ]);
+          expect(messagesAtAck[0]).not.toHaveProperty("display", false);
+          expect(acknowledgedEvents.map((event) => event.kind)).toEqual([
+            "created",
+            "goal_changed",
+          ]);
+          await waitForModelRun();
+          expect(runEmbeddedAgent.mock.calls[0]?.[0].prompt).toContain(request.message);
+          context.dedupe.clear();
+          const retried = await rpc("chat.send", request, undefined, requestClient);
+          expect(retried.mock.calls[0]?.[0]).toBe(true);
+          expect(retried.mock.calls[0]?.[1]).toMatchObject({ runId: sessionId });
+          expect(userMessages()).toHaveLength(1);
+          expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+          expect(await creationEvents()).toEqual(acknowledgedEvents);
+          expect(acpDispatch).not.toHaveBeenCalled();
+          expect(loadSessionEntry(scope())?.sessionId).toBe(entryAtAck?.sessionId);
+          const placementFacts = await placements.readProjection([request.idempotencyKey], {
+            current: true,
+          });
+          expect(placementFacts.placements.get(request.idempotencyKey)).toMatchObject({
+            agentId: "main",
+            sessionKey,
+            sessionId: request.idempotencyKey,
+            state: "requested",
+            generation: provisionalPlacement.generation,
+          });
+        });
+      } finally {
+        await placements.retireSessionPlacementAsync({
+          sessionId: request.idempotencyKey,
+          expectedState: "requested",
+          expectedGeneration: provisionalPlacement.generation,
+        });
+      }
+    },
+  );
 
-  it("does not revive another deleted session's retained window through a Goal retry ID", async () => {
-    await useFreshSessionStore();
-    const retainedScope = {
-      ...scope(),
-      sessionKey: "agent:main:retained-goal-history",
-      sessionId: randomUUID(),
-    };
-    await seedDeletedSessionTranscript(
-      { ...retainedScope, storePath },
-      "Keep this deleted conversation's history unchanged.",
-    );
-    expect(loadSessionEntry(retainedScope)).toBeUndefined();
-    const retainedEvents = loadTranscriptEventsSync(retainedScope);
-    expect(retainedEvents.length).toBeGreaterThan(0);
-    const request = freshGoalStart("Start a separate Goal", retainedScope.sessionId);
-    await withHeldModel(async () => {
-      const response = await rpc("chat.send", request);
-      expect(response.mock.calls[0]?.[0]).toBe(true);
-      const created = loadSessionEntry(scope());
-      expect(created?.sessionId).toEqual(expect.any(String));
-      expect(created?.sessionId).not.toBe(retainedScope.sessionId);
-      expect(created?.goal?.objective).toBe(request.message);
-      expect(userMessages()).toEqual([expect.objectContaining({ content: request.message })]);
+  it(
+    "does not revive another deleted session's retained window through a Goal retry ID",
+    emptySessionFixture,
+    async () => {
+      expect(loadSessionEntry(scope())).toBeUndefined();
+      const retainedScope = {
+        ...scope(),
+        sessionKey: "agent:main:retained-goal-history",
+        sessionId: randomUUID(),
+      };
+      await seedDeletedSessionTranscript(
+        { ...retainedScope, storePath },
+        "Keep this deleted conversation's history unchanged.",
+      );
       expect(loadSessionEntry(retainedScope)).toBeUndefined();
-      expect(loadTranscriptEventsSync(retainedScope)).toEqual(retainedEvents);
-      await waitForModelRun();
-    });
-  });
+      const retainedEvents = loadTranscriptEventsSync(retainedScope);
+      expect(retainedEvents.length).toBeGreaterThan(0);
+      const request = freshGoalStart("Start a separate Goal", retainedScope.sessionId);
+      await withHeldModel(async () => {
+        const response = await rpc("chat.send", request);
+        expect(response.mock.calls[0]?.[0]).toBe(true);
+        const created = loadSessionEntry(scope());
+        expect(created?.sessionId).toEqual(expect.any(String));
+        expect(created?.sessionId).not.toBe(retainedScope.sessionId);
+        expect(created?.goal?.objective).toBe(request.message);
+        expect(userMessages()).toEqual([expect.objectContaining({ content: request.message })]);
+        expect(loadSessionEntry(retainedScope)).toBeUndefined();
+        expect(loadTranscriptEventsSync(retainedScope)).toEqual(retainedEvents);
+        await waitForModelRun();
+      });
+    },
+  );
 
-  it("rejects a supplied stale session ID instead of creating a fresh Goal", async () => {
-    await useFreshSessionStore();
-    const response = await rpc("chat.send", goalStart("Do not recreate the old session"));
-    expect(response.mock.calls[0]?.[0]).toBe(false);
-    expect(response.mock.calls[0]?.[2]).toMatchObject({ code: "INVALID_REQUEST" });
-    expect(loadSessionEntry(scope())).toBeUndefined();
-    await expectNoDispatch();
-  });
+  it(
+    "rejects a supplied stale session ID instead of creating a fresh Goal",
+    emptySessionFixture,
+    async () => {
+      expect(loadSessionEntry(scope())).toBeUndefined();
+      const response = await rpc("chat.send", goalStart("Do not recreate the old session"));
+      expect(response.mock.calls[0]?.[0]).toBe(false);
+      expect(response.mock.calls[0]?.[2]).toMatchObject({ code: "INVALID_REQUEST" });
+      expect(loadSessionEntry(scope())).toBeUndefined();
+      await expectNoDispatch();
+    },
+  );
 
   it("refuses a Goal start on a session that reset would replace", async () => {
     const expiredAt = Date.now() - 120_000;
@@ -533,8 +572,9 @@ describe("Goal chat admission and continuation", () => {
 
   it.each(["expired", "replaced"] as const)(
     "does not register a fresh Goal after its reservation is %s during skill selection",
+    emptySessionFixture,
     async (change) => {
-      await useFreshSessionStore();
+      expect(loadSessionEntry(scope())).toBeUndefined();
       const profile = ensureProfileForEmail(`goal-selection-${change}@example.test`);
       const entered = createDeferred();
       const release = createDeferred();

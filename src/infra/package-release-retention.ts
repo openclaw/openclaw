@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fsSync, { constants, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { tryReadJson } from "@openclaw/fs-safe/json";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
@@ -17,11 +18,14 @@ import {
   type PackageReleaseSlot,
 } from "./package-release-slot-path.js";
 import { readPackageReleaseIdentity, type PackageReleaseIdentity } from "./package-release-slot.js";
+import { realpathOrResolve } from "./path-existence.js";
 import { isPathStrictlyInside } from "./path-guards.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 
-/** Covers a process that started from a release but has not taken its lease yet. */
 export const PACKAGE_RELEASE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+const OPEN_RUN_LIMIT = 100;
+class ReleaseInUse extends Error {}
+type CollectionSlot = Pick<PackageReleaseSlot, "slot" | "prefix"> & { releaseId: string | null };
 
 export type PackageReleaseEntry = PackageReleaseIdentity & {
   id: string;
@@ -29,18 +33,14 @@ export type PackageReleaseEntry = PackageReleaseIdentity & {
   leased: boolean;
 };
 
+const isInternalEntry = (id: string) => id.startsWith(".") && !id.startsWith(".staging-");
 const releasesDirOf = (prefix: string) => path.join(prefix, PACKAGE_RELEASES_DIR);
 
-/**
- * Where a release keeps its package: at the link's path below the prefix, or at npm's
- * `lib/node_modules/<name>`, where Git releases lived before they moved out.
- */
-function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): string[] {
+function packageRootsIn(releasePrefix: string, selected: CollectionSlot): string[] {
   return [
     ...new Set([
       path.join(releasePrefix, path.relative(selected.prefix, selected.slot)),
       path.join(packageReleaseGlobalRoot(releasePrefix), path.basename(selected.slot)),
-      // Windows `npm install -g --prefix` puts the package under `<prefix>/node_modules`.
       path.join(releasePrefix, "node_modules", path.basename(selected.slot)),
     ]),
   ];
@@ -103,12 +103,11 @@ function assertGitReleaseMarkerCurrent(lock: GitReleaseLock): void {
   }
 }
 
-/** Quarantine keeps interrupted deletion out of the release inventory. */
 async function removeReleaseContainer(
   releasePrefix: string,
   originalPrefix: string,
   doomed: string,
-  selected: PackageReleaseSlot,
+  selected: CollectionSlot,
   container: BigIntStats,
 ): Promise<string[]> {
   const warnings: string[] = [];
@@ -121,7 +120,6 @@ async function removeReleaseContainer(
   const worktrees = new Map<string, GitReleaseAdministration>();
   for (const root of packageRootsIn(releasePrefix, selected)) {
     const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
-    // Package aliases only own their link, never an outside checkout.
     if (!physicalRoot || !isPathStrictlyInside(physicalPrefix, physicalRoot)) {
       continue;
     }
@@ -133,7 +131,6 @@ async function removeReleaseContainer(
     const checkout = fsSync.lstatSync(physicalRoot, { bigint: true });
     const metadata = readGitMetadataDirectories(physicalRoot);
     if (!metadata) {
-      // A completed registration removal may precede an interrupted container deletion.
       if (markerStat.isFile()) {
         const admin = readGitDirectoryPointerTarget(marker, "gitdir: ", constants.O_NOFOLLOW ?? 0);
         if (
@@ -200,8 +197,6 @@ async function removeReleaseContainer(
   const locks = new Map<number, GitReleaseLock>();
   const failures: unknown[] = [];
   try {
-    // Git's existing marker protects cooperating remove/move/prune operations.
-    // Never adopt a surviving marker: interrupted retirement requires manual inspection.
     assertReleasePathCurrent(releasePrefix, container);
     for (const administration of worktrees.values()) {
       assertReleasePathCurrent(administration.gitDir, administration.directory);
@@ -226,26 +221,28 @@ async function removeReleaseContainer(
       assertReleasePathCurrent(path.join(lock.root, ".git"), lock.gitfile);
     }
     if (releasePrefix !== doomed) {
+      const id = path.basename(releasePrefix);
+      if (
+        readPackageReleaseSlotSync(selected.slot)?.releaseId === id ||
+        readPackageReleaseLeases(selected.prefix, id).live > 0
+      ) {
+        throw new ReleaseInUse();
+      }
       await fs.rename(releasePrefix, doomed);
     }
     for (const lock of locks.values()) {
       assertGitReleaseRetiredCurrent(lock);
-      // Only this registration is disposable. Never give Git a checkout pathname to delete.
       for (const child of await fs.readdir(lock.gitDir)) {
         if (child !== "locked" && child !== "gitdir") {
           assertGitReleaseRetiredCurrent(lock);
-          // Retire only the small Git administration synchronously after admission.
-          // Git repair ignores locked; concurrent external repair must be serialized by its caller.
           fsSync.rmSync(path.join(lock.gitDir, child), { recursive: true, force: true });
         }
       }
       assertGitReleaseRetiredCurrent(lock);
-      // Keep the backlink available for every check after an awaited deletion.
       fsSync.unlinkSync(path.join(lock.gitDir, "gitdir"));
       fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
       fsSync.closeSync(lock.fd);
       locks.delete(lock.fd);
-      // Once protection is gone, a recursive operation could delete a new registration.
       fsSync.rmdirSync(lock.gitDir);
     }
   } catch (error) {
@@ -253,7 +250,6 @@ async function removeReleaseContainer(
   }
   for (const lock of locks.values()) {
     try {
-      // This open descriptor proves which marker we created even if admission rejected the directory.
       assertGitReleaseMarkerCurrent(lock);
       fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
     } catch (error) {
@@ -275,7 +271,6 @@ async function removeReleaseContainer(
   return warnings;
 }
 
-/** Releases under the prefix, newest first, with what keeps each one. */
 export async function listPackageReleases(slot: string): Promise<PackageReleaseEntry[]> {
   const selected = readPackageReleaseSlotSync(slot);
   if (!selected) {
@@ -309,39 +304,102 @@ export async function listPackageReleases(slot: string): Promise<PackageReleaseE
 }
 
 function namedBy(run: UpdateRunRecord): string[] {
-  const release = run.origin.packageRelease;
-  return release ? [release.from.path, release.to.path] : [];
+  const { packageRelease, packageStage, updateRecoveryCapture } = run.origin;
+  const forward = updateRecoveryCapture?.forwardResolution;
+  return [
+    packageRelease?.from.path,
+    packageRelease?.to.path,
+    packageStage?.packageRoot,
+    updateRecoveryCapture?.retirement?.installRoot,
+    forward?.binding.installRoot,
+    forward?.repair.root,
+  ].filter((root) => root !== undefined);
 }
 
-/**
- * Remove a release only when the link does not name it, no lease holds it, no
- * open update run names it, and it was neither selected nor changed in the last
- * 24 hours. A switch stamps the release it deselects. Any doubt keeps the files.
- */
+async function declaresReleaseLeases(prefix: string, roots: string[]): Promise<boolean> {
+  const physicalPrefix = await fs.realpath(prefix);
+  for (const root of roots) {
+    const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
+    if (!physicalRoot || !isPathStrictlyInside(physicalPrefix, physicalRoot)) {
+      continue;
+    }
+    const manifest = path.join(physicalRoot, "package.json");
+    if (
+      (await fs.lstat(manifest).catch(ignoreMissingPath))?.isFile() &&
+      (await tryReadJson<{ name?: unknown; openclaw?: { releaseLeaseProtocol?: unknown } }>(
+        manifest,
+      ).then((pkg) => pkg?.name === "openclaw" && pkg.openclaw?.releaseLeaseProtocol === 1))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function externalFallbackSlot(slot: string, prefix: string): Promise<CollectionSlot | null> {
+  const canonicalSlot = path.join(await fs.realpath(path.dirname(slot)), path.basename(slot));
+  if (canonicalSlot !== path.join(prefix, "openclaw")) {
+    return null;
+  }
+  const owner = (await fs.stat(prefix)).uid;
+  const link = await fs.lstat(canonicalSlot).catch(ignoreMissingPath);
+  const releasesDir = releasesDirOf(prefix);
+  const releases = await fs.lstat(releasesDir).catch(ignoreMissingPath);
+  if (
+    !link?.isSymbolicLink() ||
+    link.uid !== owner ||
+    !releases?.isDirectory() ||
+    releases.uid !== owner
+  ) {
+    return null;
+  }
+  const target = await fs.realpath(canonicalSlot).catch(ignoreMissingPath);
+  return target && target !== releasesDir && !isPathStrictlyInside(releasesDir, target)
+    ? { slot: canonicalSlot, prefix, releaseId: null }
+    : null;
+}
+
 export async function collectPackageReleases(params: {
   slot: string;
   prefix: string;
-  /** Releases this process still runs or recovers from. */
+  env?: NodeJS.ProcessEnv;
+  reclaimSurplus?: boolean;
   keep?: readonly string[];
   readOpenRuns?: () => Promise<UpdateRunRecord[]>;
   now?: number;
 }): Promise<{ removed: string[]; warnings: string[] }> {
   const warnings: string[] = [];
   const removed: string[] = [];
-  const selected = readPackageReleaseSlotSync(params.slot);
-  if (!selected || selected.prefix !== params.prefix) {
+  const resolvedPrefix = await fs.realpath(params.prefix).catch(ignoreMissingPath);
+  const selected =
+    readPackageReleaseSlotSync(params.slot) ??
+    (params.reclaimSurplus && resolvedPrefix
+      ? await externalFallbackSlot(params.slot, resolvedPrefix)
+      : null);
+  if (!selected || selected.prefix !== resolvedPrefix) {
     return { removed, warnings };
   }
   const now = params.now ?? Date.now();
   let openRuns: UpdateRunRecord[];
   try {
-    openRuns = await (
-      params.readOpenRuns ??
-      (async () => {
-        const { listUpdateRunsAsync } = await import("./update-run-reader.js");
-        return await listUpdateRunsAsync({ active: true });
-      })
-    )();
+    if (params.readOpenRuns) {
+      openRuns = await params.readOpenRuns();
+    } else {
+      const { listUpdateRunsAsync } = await import("./update-run-reader.js");
+      openRuns = await listUpdateRunsAsync(
+        { active: true, limit: OPEN_RUN_LIMIT },
+        { env: params.env },
+        { current: true },
+      );
+    }
+    if (openRuns.length >= OPEN_RUN_LIMIT) {
+      return {
+        removed,
+        warnings: [
+          `Release collection skipped; active runs reached the ${OPEN_RUN_LIMIT} run limit.`,
+        ],
+      };
+    }
   } catch (error) {
     return {
       removed,
@@ -350,16 +408,24 @@ export async function collectPackageReleases(params: {
       ],
     };
   }
-  const kept = new Set(
-    [...(params.keep ?? []), ...openRuns.flatMap(namedBy)].map((root) => path.resolve(root)),
+  const kept = await Promise.all(
+    [...(params.keep ?? []), ...openRuns.flatMap(namedBy)].flatMap((root) => [
+      realpathOrResolve(root),
+      realpathOrResolve(path.dirname(root)).then((dir) => path.join(dir, path.basename(root))),
+    ]),
   );
+  const protects = (prefix: string) =>
+    kept.some((root) => root === prefix || isPathStrictlyInside(prefix, root));
   const releasesDir = releasesDirOf(selected.prefix);
   const ids = await fs.readdir(releasesDir);
   for (const leftover of ids.filter((id) => id.startsWith(".collecting-"))) {
     const releasePrefix = path.join(releasesDir, leftover);
+    if (protects(releasePrefix)) {
+      continue;
+    }
     const id = /^\.collecting-(.+)-[a-f0-9]+$/u.exec(leftover)?.[1];
     try {
-      if (!id || id.startsWith(".")) {
+      if (!id || isInternalEntry(id)) {
         throw new Error("Unrecognized interrupted release collection directory.");
       }
       warnings.push(
@@ -376,23 +442,28 @@ export async function collectPackageReleases(params: {
     }
   }
   for (const id of ids) {
-    if (id.startsWith(".") || id === selected.releaseId) {
+    if (isInternalEntry(id) || id === selected.releaseId) {
       continue;
     }
     const releasePrefix = path.join(releasesDir, id);
     const stat = await fs.lstat(releasePrefix, { bigint: true }).catch(ignoreMissingPath);
     const leases = readPackageReleaseLeases(selected.prefix, id);
-    if (
-      !stat?.isDirectory() ||
-      packageRootsIn(releasePrefix, selected).some((root) => kept.has(root)) ||
-      leases.live > 0 ||
-      now - Number(stat.mtimeNs) / 1_000_000 < PACKAGE_RELEASE_MIN_AGE_MS
-    ) {
+    if (!stat?.isDirectory() || protects(releasePrefix) || leases.live > 0) {
       continue;
     }
-    // Move the remaining container out of the release namespace before deleting it.
+    const age = now - Number(stat.mtimeNs) / 1_000_000;
+    const young = age < PACKAGE_RELEASE_MIN_AGE_MS;
+    if (young && (!params.reclaimSurplus || id.startsWith("."))) {
+      continue;
+    }
     const doomed = path.join(releasesDir, `.collecting-${id}-${randomBytes(4).toString("hex")}`);
     try {
+      if (
+        young &&
+        !(await declaresReleaseLeases(releasePrefix, packageRootsIn(releasePrefix, selected)))
+      ) {
+        continue;
+      }
       warnings.push(
         ...(await removeReleaseContainer(releasePrefix, releasePrefix, doomed, selected, stat)),
       );
@@ -402,6 +473,9 @@ export async function collectPackageReleases(params: {
       await fs.rm(packageReleaseLeaseDir(releasesDir, id), { recursive: true, force: true });
       removed.push(releasePrefix);
     } catch (error) {
+      if (error instanceof ReleaseInUse) {
+        continue;
+      }
       warnings.push(
         `Could not remove release ${releasePrefix} (collection path ${doomed}): ${formatErrorMessage(error)}`,
       );

@@ -1,14 +1,12 @@
-// Control UI tests cover how nested config objects read: in place, as one setting, or as a group.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectElement, renderAnalyzedFormFixture } from "../test-helpers/config-form-fixtures.tsx";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { analyzeConfigSchema } from "./config-form.analyze.ts";
 import type { JsonSchema } from "./config-form.shared.ts";
 
-const string = (title: string, description?: string): JsonSchema => ({
+const string = (title: string): JsonSchema => ({
   type: "string",
   title,
-  ...(description ? { description } : {}),
 });
 
 let container: HTMLElement;
@@ -55,7 +53,6 @@ function renderModel(value: Record<string, unknown>) {
 }
 
 function titles() {
-  // The form's Advanced settings row is not one of the settings under test.
   const rows = ".settings-row:not(.settings-disclosure__summary) .settings-row__title";
   return [...container.querySelectorAll(rows)].map((title) => title.textContent?.trim());
 }

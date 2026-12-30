@@ -19,7 +19,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
     it("bootstraps empty shared auth after reopening an unsealed legacy source", async () => {
       const source = admit(() => openOpenClawAgentDatabase({ agentId: "main" }));
       if (engine === "postgres") {
-        // An older server seal requires real schema verification on the next native open.
         admit(() =>
           source.db.exec("UPDATE openclaw_schema_meta SET server_major = 0 WHERE store = 'agent'"),
         );

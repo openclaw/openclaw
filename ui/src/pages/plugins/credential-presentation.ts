@@ -1,7 +1,6 @@
 import { onSettled } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 
-/** Shared by plugin and Search settings; writes outlive their route presentation. */
 export function createCredentialPresentation(router: ApplicationContext["router"]) {
   let lifetime = Promise.withResolvers<void>();
   function retire() {

@@ -38,7 +38,6 @@ export async function prepareMatrixMentionProgressGate(
     context.gatewayWorkspaceDir,
     MATRIX_QA_TOOL_PROGRESS_MENTION_GATE_DIRECTORY,
   );
-  // The command consumes this payload-free release directory.
   await rm(gatePath, { force: true, recursive: true });
   let closed = false;
   let consumptionPromise: Promise<boolean> | undefined;

@@ -23,7 +23,6 @@ import type { PersonalGitHubPublicationRow } from "./github-personal-publication
 import type { GitHubPublicationEffectTransition } from "./github-publication-execution-effects.js";
 import type { GitHubPublicationSourceCapability } from "./github-publication-source.js";
 
-/** Native callers retain live memory authority; durable execution predicates stay in the worker. */
 export type GitHubPublicationTransitionAuthority = {
   prepareSource(): Promise<GitHubPublicationSourceCapability>;
   assertAction(): void;
@@ -135,7 +134,6 @@ export async function claimPersonalGitHubPublicationAsync(
   );
   return {
     row: { ...claimed, gateway_instance_id: instanceId, execution_id: executionId },
-    // The coordinator owns this claim under workspace exclusion until settlement.
     ownsExecution() {
       scope.assertCurrent();
       return true;

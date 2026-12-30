@@ -30,6 +30,7 @@ export type ResolvedCliBackend = Pick<
   | "prepareExecution"
   | "resolveExecutionArgs"
   | "encodeInput"
+  | "openInputSession"
   | "validateExecution"
   | "resolveModelId"
   | "parseJsonlEvent"
@@ -61,7 +62,6 @@ type CliRuntimeModelBackendBinding = {
   runtime: string;
 };
 
-/** Match a profile's declared provider to a CLI binding without reading credential stores. */
 export function resolveCliRuntimeProfileAlias(params: {
   cfg?: OpenClawConfig;
   metadataSnapshot?: ProviderAuthAliasLookupParams["metadataSnapshot"];
@@ -87,7 +87,6 @@ export function resolveCliRuntimeProfileAlias(params: {
   })?.runtime;
 }
 
-/** Exact caps require both a selectable tool surface and its declared execution adapter. */
 export function cliBackendSupportsExactToolAvailability(
   backend: Pick<
     CliBackendPlugin,
@@ -158,9 +157,6 @@ export function listCliRuntimeProviderIds(
     includeSetupRegistry?: boolean;
   } = {},
 ): string[] {
-  // A runtime is hidden when it aliases a different canonical provider.
-  // A backend bound to its own id owns direct refs such as
-  // antigravity-cli/model and stays selectable.
   return [
     ...new Set(
       listCliRuntimeModelBackendBindings(params)
@@ -256,7 +252,6 @@ export function resolveCliBackendLiveTest(provider: string): ResolvedCliBackendL
   };
 }
 
-/** Whether the backend can branch a native session at a recorded checkpoint. */
 export function cliBackendSupportsSessionFork(provider: string, cfg?: OpenClawConfig): boolean {
   const config = resolveCliBackendConfig(provider, cfg)?.config;
   return Boolean(config?.forkArg && config.resumeAtArg);
@@ -308,6 +303,7 @@ export function resolveCliBackendConfig(
     prepareExecution: backend.prepareExecution,
     resolveExecutionArgs: backend.resolveExecutionArgs,
     encodeInput: backend.encodeInput,
+    openInputSession: backend.openInputSession,
     validateExecution: backend.validateExecution,
     resolveModelId: backend.resolveModelId,
     parseJsonlEvent: backend.parseJsonlEvent,

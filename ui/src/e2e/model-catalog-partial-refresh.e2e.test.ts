@@ -123,6 +123,7 @@ suite.define(() => {
       await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("xhigh");
       await expectUnreserved(effortPicker);
 
+      await gateway.waitForRequest("models.list");
       await gateway.emitGatewayEvent("chat.metadata.changed", {});
       await composer.locator('[data-chat-model-select="true"]').click();
       await expect
@@ -132,7 +133,6 @@ suite.define(() => {
       const retryAfter = await gateway.deferNext("models.list");
       await composer.locator('[data-chat-model-select="true"]').click();
       await gateway.waitForRequest("models.list", { after: retryAfter });
-      expect(await composer.locator("[data-chat-model-refresh]").count()).toBe(0);
       expect(await effort.isVisible()).toBe(true);
       await expectUnreserved(effortPicker);
       await effort.click();

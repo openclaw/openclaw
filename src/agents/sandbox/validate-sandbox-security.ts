@@ -1,10 +1,3 @@
-/**
- * Sandbox security validation — blocks dangerous Docker configurations.
- *
- * Threat model: local-trusted config, but protect against foot-guns and config injection.
- * Enforced at runtime when creating sandbox containers.
- */
-
 import os from "node:os";
 import path from "node:path";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
@@ -21,7 +14,6 @@ import { formatPodmanNetworkBlockedMessage, getBlockedNetworkModeReason } from "
 import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mount.js";
 import type { SandboxDockerConfig } from "./types.js";
 
-// Targeted denylist: host paths that should never be exposed inside sandbox containers.
 const BLOCKED_HOST_PATHS = [
   "/etc",
   "/private/etc",
@@ -30,7 +22,6 @@ const BLOCKED_HOST_PATHS = [
   "/dev",
   "/root",
   "/boot",
-  // Directories that commonly contain (or alias) the Docker socket.
   "/run",
   "/var/run",
   "/private/var/run",
@@ -85,21 +76,10 @@ type BlockedBindReason =
   | { kind: "outside_allowed_roots"; sourcePath: string; allowedRoots: string[] }
   | { kind: "reserved_target"; targetPath: string; reservedPath: string };
 
-/**
- * Parse the host/source path from a Docker bind mount string.
- * Format: `source:target[:mode]`
- */
 function parseBindSourcePath(bind: string): string {
   return splitSandboxBindSpec(bind)?.host ?? bind;
 }
 
-/**
- * Check lexical and canonical sources against blocked paths.
- * Blocks:
- * - binds that target blocked paths (equal or under)
- * - binds that cover the system root (mounting "/" is never safe)
- * - non-absolute source paths (relative / volume names) because they are hard to validate safely
- */
 export function getBlockedBindReason(bind: string): BlockedBindSourceReason | null {
   const sourceRaw = parseBindSourcePath(bind);
   if (!isSandboxHostPathAbsolute(sourceRaw)) {
@@ -131,8 +111,6 @@ function getBlockedReasonForSourcePath(
     if (isPathInsidePolicyPath(blocked, sourceNormalized)) {
       return { kind: "targets", blockedPath: blocked };
     }
-    // Parent mounts can expose blocked descendants such as HOME credentials or
-    // the Docker socket directory even when the source root itself is allowed.
     if (isPathInsidePolicyPath(sourceNormalized, blocked)) {
       return { kind: "covers", blockedPath: blocked };
     }
@@ -324,6 +302,20 @@ export function* iterateSandboxBindRefusals(cfg: BindValidationConfig, backend?:
         : "agents.defaults.sandbox.docker";
       yield { bind, kind: reason.kind, message: formatBindRefusal(bind, reason, dockerConfigPath) };
     }
+  }
+}
+
+// Engines resolve bind sources again on every start, so restarting a retained container
+// repeats the bind check that creating it ran.
+export function validateSandboxBindsBeforeRestart(
+  containerName: string,
+  cfg: BindValidationConfig,
+): void {
+  for (const refusal of iterateSandboxBindRefusals(cfg)) {
+    throw new Error(
+      `Sandbox container "${containerName}" was not restarted. ${refusal.message} ` +
+        "If a link now sits at that bind source path, put the original directory back at that path and retry.",
+    );
   }
 }
 

@@ -11,7 +11,6 @@ export type GatewayIdleTaskHandle = {
   stop: () => void | Promise<void>;
 };
 
-/** Runs low-priority work while idle, optionally repeating after completed passes. */
 export function scheduleGatewayIdleTask(params: {
   id: string;
   scheduler: GatewayScheduler;
@@ -48,8 +47,6 @@ export function scheduleGatewayIdleTask(params: {
         if (isClosing()) {
           return undefined;
         }
-        // Optional work retries admission instead of waiting behind a suspend fence
-        // that shutdown may never reopen.
         const admission = params.isBusy()
           ? null
           : tryBeginGatewayIndependentRootWorkAdmission("idle-task");

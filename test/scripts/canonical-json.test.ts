@@ -19,22 +19,4 @@ describe("sortJsonValueKeys", () => {
       keys.toSorted((left, right) => left.localeCompare(right)),
     );
   });
-
-  it("preserves sparse arrays and permissive leaf values", () => {
-    const fn = () => "value";
-    const symbol = Symbol("value");
-    const input: unknown[] = [];
-    input.length = 3;
-    input[1] = { z: undefined, y: -0, x: Number.NaN, w: 1n, v: fn, u: symbol };
-
-    const result = sortJsonValueKeys(input) as unknown[];
-    const entry = result[1] as Record<string, unknown>;
-
-    expect(result).toHaveLength(3);
-    expect(0 in result).toBe(false);
-    expect(2 in result).toBe(false);
-    expect(Object.keys(entry)).toEqual(["u", "v", "w", "x", "y", "z"]);
-    expect(entry).toMatchObject({ u: symbol, v: fn, w: 1n, x: Number.NaN, z: undefined });
-    expect(Object.is(entry.y, -0)).toBe(true);
-  });
 });

@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -7,6 +8,7 @@ import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js
 import type { createTtsDirectiveTextStreamCleaner } from "../../tts/directive-facts.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../get-reply-options.types.js";
+import type { AcpSourceRange } from "../reply-payload.js";
 import type { FinalizedMsgContext, FinalizedRuntimeMsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import type { BlockReplySource } from "./block-reply-source.types.js";
@@ -33,6 +35,7 @@ export type AcpBlockText = {
   payload: ReplyPayload;
   deliver: (kind: "block" | "final", skipTts?: boolean) => Promise<boolean>;
   transcriptText?: string;
+  sourceRange?: AcpSourceRange;
   source?: BlockReplySource;
   needsFinalDelivery: boolean;
   delivered?: "block" | "final";
@@ -108,4 +111,5 @@ export type AcpDispatchAttemptParams = Omit<
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   recordProcessed: InboundMessageAuditTerminalRecorder["note"];
   markIdle: (reason: string) => void;
+  chatOperatorAuthority?: AdmittedRunOperatorAuthority;
 };

@@ -1,7 +1,4 @@
-// Session checkout diff for operator clients, filtered against the exact
-// working-tree state captured when the logical session started.
 import { performance } from "node:perf_hooks";
-import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
   errorShape,
@@ -44,7 +41,6 @@ type DiffMetadataFlight = {
 };
 const metadataFlights = new WeakMap<OpenClawConfig, Map<string, DiffMetadataFlight>>();
 
-/** Only metadata preparation is shared; every poll keeps its own disclosure authority. */
 function prepareDiffMetadata(params: SessionsDiffParams, cfg: OpenClawConfig) {
   const prepare = () =>
     retainGatewaySessionEntryReadOnly(
@@ -52,12 +48,10 @@ function prepareDiffMetadata(params: SessionsDiffParams, cfg: OpenClawConfig) {
       params.agentId,
       (previous, current) =>
         !hasSessionReadAccessChanged(previous, current) &&
-        sessionFileWorkspaceMatches(previous, current) &&
-        isDeepStrictEqual(previous.sessionDiffBaseline, current.sessionDiffBaseline),
+        sessionFileWorkspaceMatches(previous, current),
       cfg,
       { projection: ["sessionDiffBaseline", "skillsSnapshot"] },
     );
-  // Memory actors belong to their caller's storage context.
   if (isIncognitoSessionKey(params.sessionKey)) {
     const pending = prepare();
     return {
@@ -92,7 +86,6 @@ function prepareDiffMetadata(params: SessionsDiffParams, cfg: OpenClawConfig) {
       (read) => {
         selected.read = read;
         if (selected.readers.size === 0) {
-          // A completed background read must survive the client's 500 ms retry gap.
           selected.handoff = setTimeout(() => {
             flights.delete(key);
             selected.handoff = undefined;
@@ -170,8 +163,8 @@ export async function loadSessionDiff(
       retained,
     },
     context?.getRuntimeConfig() ?? getRuntimeConfig(),
-    async (loaded, assertSourceCurrent) => {
-      const { agentId, entry, storePath } = loaded;
+    async (loaded, assertSourceCurrent, readEntry) => {
+      const { agentId, storePath } = loaded;
       const assertCurrent = () => {
         assertSourceCurrent();
         assertAuthorized();
@@ -184,15 +177,12 @@ export async function loadSessionDiff(
         }
       };
       assertCurrent();
-      // Same session scoping as sessions.files.*: an unknown session must not fall
-      // back to some agent workspace and surface another checkout's diff.
+      const entry = readEntry();
       if (!entry?.sessionId || !storePath || !agentId) {
         return empty("unknown_session");
       }
       const cwd = loaded.diffCwd;
       const hasLocalWorktreeBinding = Boolean(cwd && entry.worktree?.id);
-      // The first turn captures the pre-session baseline before any workspace write.
-      // A named commit does not use the baseline.
       const baselinePending =
         params.scope !== "commit" && entry.sessionDiffBaselineCapture?.status === "pending";
       if (baselinePending && !hasLocalWorktreeBinding) {
@@ -221,7 +211,6 @@ export async function loadSessionDiff(
           baseCommit: repository.repository.baseCommit,
         });
         assertCurrent();
-        // Remote paths are not Gateway-local checkout or native editor destinations.
         delete result.root;
         return result;
       }
@@ -242,7 +231,6 @@ export async function loadSessionDiff(
           })
         : undefined;
       assertCurrent();
-      // A pending baseline hides changes, not the managed checkout's Restore guidance.
       if (baselinePending) {
         return empty();
       }
@@ -253,6 +241,10 @@ export async function loadSessionDiff(
       }
       const input = {
         cwd,
+        workspaceRoot:
+          managedBase?.workspaceRoot ??
+          loaded.fileWorkspace.sandboxWorkspace?.hostRoot ??
+          (loaded.fileWorkspace.unscopedHostRoot ? undefined : cwd),
         sessionKey: params.sessionKey,
         baseCommit: managedBase?.baseCommit,
         summaryOnly: params.summaryOnly,
@@ -332,7 +324,6 @@ export const sessionsDiffHandlers: GatewayRequestHandlers = {
     };
     const cfg = context.getRuntimeConfig();
     const metadata = prepareDiffMetadata(input, cfg);
-    // Capture the requesting profile and routing before metadata yields, as for other scoped reads.
     const scopedRead = requestedAgent.agentId
       ? retainSessionScopedRead(options, params.sessionKey, requestedAgent.agentId, {
           requireMaterialized: true,

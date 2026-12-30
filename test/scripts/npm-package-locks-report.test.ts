@@ -48,7 +48,6 @@ function sourceFixture(packages: Record<string, Record<string, unknown>>) {
 
 function fixture() {
   const packages: Record<string, Record<string, unknown>> = { ".": {} };
-  // Reverse creation order ensures discovery, not fixture order, owns sorting.
   for (const [dir, dependencyKind, publishToNpm, bundleRuntimeDependencies] of [
     ["packages/zulu", "optionalDependencies", true, true],
     ["extensions/beta", "dependencies", true, undefined],
@@ -78,7 +77,6 @@ function lockFor(packageDir: string, bundled = false) {
         resolved: "https://registry.npmjs.org/npm/-/npm-11.20.0.tgz",
         integrity: "sha512-fixture-npm",
       },
-      // Reverse path order exercises report sorting, including scoped packages.
       [nestedPath]: { version: "2.0.0", inBundle: true },
       "node_modules/npm/node_modules/foo": { version: "1.0.0", inBundle: true },
       "node_modules/npm/node_modules/@gar/promise-retry": { version: "1.0.3", inBundle: true },

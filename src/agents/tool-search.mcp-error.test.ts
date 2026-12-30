@@ -101,7 +101,6 @@ describe("Tool Search MCP failures", () => {
       { content: [{ type: "text", text: "3 hits" }] },
       inputSchema,
     );
-    // Runs wrap bundle MCP tools with the before-tool-call hook, which validates after hooks.
     const callTool = createDeferredCall(wrapToolWithBeforeToolCallHook(target));
     await expect(
       callTool.execute("invalid", { id: target.name, args: { query: "x" } }),
@@ -156,7 +155,6 @@ describe("Tool Search MCP failures", () => {
       {
         model,
         convertToLlm: (agentMessages) => agentMessages as Message[],
-        // Match the embedded extension's lifecycle/transcript error classification.
         afterToolCall: async ({ result, isError }) => ({
           isError: isError || isToolResultError(result),
         }),

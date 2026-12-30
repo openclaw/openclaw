@@ -9,7 +9,6 @@ import type { UpdateRunResult } from "./update-runner-types.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(closeOpenClawStateDatabaseForTest);
 
-// The v2026.9.4 reader drops exitCode and joins ledger and sentinel by exact name.
 it.each([
   ["package-install", "global update"],
   ["package-install-omit-optional", "global update (omit optional)"],
@@ -76,7 +75,6 @@ it("retains bounded informational diagnostics without warnings or raw process ou
   expect(JSON.stringify(recorded)).not.toContain("RAW_PROCESS_OUTPUT");
 });
 
-// Settlement clears warnings, not the original process classification.
 it.each([{ warnings: undefined }, { warnings: [] }])(
   "projects an advisory with explicit warnings $warnings",
   ({ warnings }) => {

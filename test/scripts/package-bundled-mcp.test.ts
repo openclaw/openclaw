@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { collectPatchedMcpArtifactErrors as errors } from "../../scripts/lib/package-bundled-mcp.mts";
 
-// Independent hashes: columns are 1.8.0, 1.9.0, 1.10.1, 1.11.0, 1.12.0; a single hash applies to all.
 const HASH_ROWS =
   `build/src/bin/chrome-devtools-mcp.js 9f380d06e1ac05b257e27e708c0cc4b4ba190e285ed6eb6c8aa50978d98a12c5 9f380d06e1ac05b257e27e708c0cc4b4ba190e285ed6eb6c8aa50978d98a12c5 9f380d06e1ac05b257e27e708c0cc4b4ba190e285ed6eb6c8aa50978d98a12c5 e8b0290a8fe9a1edc31d595ccc870df926bfaaafe19fb14cd4d8d47bf6194979 e8b0290a8fe9a1edc31d595ccc870df926bfaaafe19fb14cd4d8d47bf6194979
 LICENSE 58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd

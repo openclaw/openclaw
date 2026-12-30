@@ -5,6 +5,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { registerDesktopEnglish } from "../../i18n/locales/en-desktop.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { Icon } from "../solid/icon.tsx";
+import { MiddleTruncated, splitEnd } from "../solid/middle-truncated.tsx";
 import { PanelEmptyState } from "../solid/panel-empty-state.tsx";
 import { PanelIconButton } from "../solid/panel-icon-button.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
@@ -181,7 +182,7 @@ export function DesktopPanelContent(props: {
         {(shown) => shown() && props.recovery()}
       </Show>
       <Show when={props.state === "credentials"}>{(shown) => shown() && props.credentials()}</Show>
-      {/* Connection transitions update siblings without remounting noVNC's island. */}
+      {}
       <Show when={props.state === "connecting" || props.state === "connected"}>
         {(shown) => shown() && props.connection()}
       </Show>
@@ -331,17 +332,12 @@ function DesktopEnvironment(props: {
     <div class="desktop-environment">
       <div class="desktop-environment__details">
         <div id={nameId} class="desktop-environment__id">
-          <span
-            class="desktop-environment__label"
-            data-identifier={props.name === props.environment.id ? "true" : undefined}
-            title={props.name}
-          >
-            <bdi>{props.name}</bdi>
-          </span>
+          <MiddleTruncated class="desktop-environment__label" {...splitEnd(props.name)} />
           {props.showId && props.name !== props.environment.id && (
-            <span class="desktop-environment__qualifier" title={props.environment.id}>
-              <bdi dir="ltr">{props.environment.id}</bdi>
-            </span>
+            <MiddleTruncated
+              class="desktop-environment__qualifier"
+              {...splitEnd(props.environment.id)}
+            />
           )}
         </div>
         <div class="desktop-environment__meta">
@@ -531,7 +527,7 @@ function DesktopConnection(
           stage = element;
         }}
       >
-        {/* noVNC owns this island's children for the entire connection. */}
+        {}
         <DesktopSurface bind={props.surfaceRef} />
         {!props.controlling && (
           <button
@@ -675,7 +671,6 @@ export function DesktopPanelRecovery(props: {
   );
 }
 
-/** Solid owns the target; noVNC owns its children for the whole connection. */
 export function DesktopSurface(props: { bind: (element: HTMLElement | undefined) => void }) {
   onSettled(() => {
     const bind = props.bind;

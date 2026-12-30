@@ -10,7 +10,6 @@ type ModelRegistryOptions = NonNullable<Parameters<typeof CoreModelRegistry.crea
 const create = CoreModelRegistry.create;
 const createAsync = CoreModelRegistry.createAsync;
 
-// Keep public default resolution out of workers that already captured their sources.
 export const ModelRegistry = Object.assign(CoreModelRegistry, {
   /** @deprecated Use createAsync or fromCapturedSources. Supported through 2026-12-31; removal ships in the first January 2027 stable release. */
   create(

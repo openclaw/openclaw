@@ -1,7 +1,3 @@
-import {
-  asNonNegativeFiniteNumber,
-  asPositiveFiniteNumber,
-} from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -11,7 +7,7 @@ import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
 import { getSystemdCgroupHygieneSummary } from "../daemon/service-runtime.js";
 import { formatRuntimeStatusWithDetails } from "../infra/runtime-status.ts";
 import type { SessionStatus } from "../status/types.js";
-import { formatTokenCount } from "../utils/token-format.js";
+import { formatTokenCount, resolvePromptCacheStats } from "../utils/token-format.js";
 
 export const formatStatusConfigDiagnosticEntries = (
   diagnostics: NonNullable<BestEffortConfigSnapshot["configDiagnostics"]>,
@@ -24,7 +20,13 @@ export const formatStatusConfigDiagnosticEntries = (
 export const formatTokensCompact = (
   sess: Pick<
     SessionStatus,
-    "inputTokens" | "totalTokens" | "contextTokens" | "percentUsed" | "cacheRead" | "cacheWrite"
+    | "inputTokens"
+    | "totalTokens"
+    | "contextTokens"
+    | "percentUsed"
+    | "cacheRead"
+    | "cacheWrite"
+    | "cacheUnmeasuredInput"
   >,
 ) => {
   const used = sess.totalTokens;
@@ -49,10 +51,13 @@ export const formatTokensCompact = (
 };
 
 export const formatPromptCacheCompact = (
-  sess: Pick<SessionStatus, "inputTokens" | "totalTokens" | "cacheRead" | "cacheWrite">,
+  sess: Pick<
+    SessionStatus,
+    "inputTokens" | "totalTokens" | "cacheRead" | "cacheWrite" | "cacheUnmeasuredInput"
+  >,
 ) => {
   const cacheStats = resolvePromptCacheStats(sess);
-  if (!cacheStats) {
+  if (!cacheStats || (cacheStats.cacheRead === 0 && cacheStats.cacheWrite === 0)) {
     return "";
   }
   const parts = [`${cacheStats.hitRate}% hit`];
@@ -64,27 +69,6 @@ export const formatPromptCacheCompact = (
   }
   return parts.join(" · ");
 };
-
-function resolvePromptCacheStats(
-  sess: Pick<SessionStatus, "inputTokens" | "totalTokens" | "cacheRead" | "cacheWrite">,
-) {
-  const cacheRead = asNonNegativeFiniteNumber(sess.cacheRead) ?? 0;
-  const cacheWrite = asNonNegativeFiniteNumber(sess.cacheWrite) ?? 0;
-  if (cacheRead <= 0 && cacheWrite <= 0) {
-    return null;
-  }
-  const inputTokens = asNonNegativeFiniteNumber(sess.inputTokens);
-  const promptTokensFromParts =
-    inputTokens != null ? inputTokens + cacheRead + cacheWrite : undefined;
-  const total =
-    promptTokensFromParts ??
-    Math.max(asPositiveFiniteNumber(sess.totalTokens) ?? 0, cacheRead + cacheWrite);
-  return {
-    cacheRead,
-    cacheWrite,
-    hitRate: total > 0 ? Math.round((cacheRead / total) * 100) : 0,
-  };
-}
 
 export const formatDaemonRuntimeShort = (runtime?: GatewayServiceRuntime) => {
   if (!runtime) {

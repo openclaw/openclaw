@@ -75,7 +75,6 @@ export function seleneMoon(phaseIndex: number): JSX.Element {
   );
 }
 
-// Main cells keep the palette variable so offline and mood-style tinting still read.
 const PIXEL_PARTS = staticSprite(`
 <g class="lob-pixel-antennae" fill="#d84c3e">
   <rect x="30" y="0" width="6" height="6"></rect>
@@ -132,16 +131,10 @@ export function PIXEL_LOBSTER(props: LobsterEyeProps): JSX.Element {
   );
 }
 
-// Split two-tone: the right half of the body (down to the belly midline)
-// repainted in the second shell color; the right claw and antenna follow via
-// CSS. Mirrors the famous bilateral half-and-half lobsters.
 export const SPLIT_HALF = staticSprite(`
 <path class="lob-split-half" d="M60 8 C88 8 104 32 104 52 C104 72 90 90 76 95 L76 104 L66 104 L66 96 C64 96.8 62 97.1 60 97.1 L60 8 Z" fill="var(--lob-shell2, #46536b)"></path>
 `);
 
-// Retro homage parts (classic OpenClaw logo): one oversized raised claw with
-// a pincer notch, tall V antennae, angry brows, and a smirk. The mega claw
-// lives inside the .lob-claw--r group so wave/snip acts swing it.
 export const RETRO_MEGA_CLAW = staticSprite(`
 <path d="M95 55 C112 53 119 39 116 25 C113 11 99 5 91 12 C88 15 87 19 88 23 C83 27 83 36 88 43 C91 49 93 52 95 55 Z" fill="var(--lob-claw)"></path>
 <path d="M92 14 C97 22 99 31 95 41" class="lob-retro-claw-line" stroke="#b8151b" stroke-width="3" stroke-linecap="round" fill="none"></path>
@@ -166,8 +159,6 @@ function browedFace(mouth: string): JSX.Element {
 
 export const RETRO_FACE = () => browedFace("M49 45 Q59 51 69 45 L72 42");
 
-// Tail-fan lobes peek out diagonally behind the lower body (drawn before the
-// body path so they read as "behind"). Fill color lives in lobster-pet.css.
 export const TAIL_FAN = staticSprite(`
 <g class="lob-tail">
   <ellipse cx="16" cy="84" rx="11" ry="7" transform="rotate(-32 16 84)"></ellipse>
@@ -185,9 +176,6 @@ export const BINDLE = staticSprite(`
 </g>
 `);
 
-// On lobster days (see src/shared/lobster-day.ts, shared with the CLI
-// banner cousin) the pet wears a little sailor cap - unless the seed already
-// rolled headwear, which keeps its place.
 export const HEADWEAR: ReadonlySet<LobsterPetAccessory> = new Set([
   "crown",
   "sprout",
@@ -300,8 +288,6 @@ const OPEN_BOTTLE = staticSprite(`
 <rect x="43" y="30" width="4.5" height="8" rx="1.6" fill="#8a5a2b" transform="rotate(38 45 34)"></rect>
 `);
 
-// While hovering, a closed bottle keeps its secret; opening swaps the title
-// to the fortune — the pet-name tooltip channel, so no i18n surface.
 export function BottleSvg(props: { opened: boolean }) {
   return (
     <svg class="lobster-bottle__svg" viewBox="0 0 48 44" aria-hidden="true">
@@ -321,8 +307,6 @@ export function BottleSvg(props: { opened: boolean }) {
   );
 }
 
-// Balloon entrance rig: rendered inside the body while the descent plays,
-// then unmounts with the entering flag.
 export const Balloon = staticSprite(`
 <svg class="lobster-pet__balloon" viewBox="0 0 40 62" aria-hidden="true">
   <path d="M20 34 Q23 46 18 60" stroke="#8a949d" stroke-width="1.5" fill="none"></path>

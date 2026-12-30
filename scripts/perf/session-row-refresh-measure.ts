@@ -1,26 +1,3 @@
-/**
- * Resident row refresh microbenchmark, not a Gateway/WebSocket load test.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-refresh-measure.ts \
- *   --state-dir .local/row-refresh/candidate --sessions 10000 --iterations 3000
- * Repeat with --allocation for a separate allocation pass; alternate baseline/candidate arms.
- * Run each revision in a separate process; output records hashes of both measured owners.
- * Each operation publishes an equivalent completed catalog, reads its prepared metadata,
- * then refreshes one resident row through an automation publication. Most stored rows are
- * archived; 64 resident rows and 40 plugin metadata records model the warm sidebar workload.
- * Accept byte-identical final rows and unchanged refresh counts with lower CPU/allocation.
- * Setup, warmup, digest construction, and cleanup are outside the measured interval.
- * --mixed --sessions 5000 uses 500 resident rows and a deterministic mix of real writes,
- * no-op refreshes, fact reconciliation and archive demotion/re-promotion. --instrument
- * counts owner work in a separate process. --replica-base overlays the saved original
- * session-actor-replica.ts without swapping the checkout or dependency installation.
- * --changed uses three agents and replaces no-op events with changed-row events.
- * --child-labels --sessions 2000 warms four stores, then commits one label-only
- * child update per operation. Compare refresh attempts, rebuilt rows and digests.
- * --child-timestamps uses the same roster and updates timestamps to refresh parents.
- * --owner also replays 10,000 metadata changes through captured real row inputs.
- * --source-base overlays the changed owner modules saved by basename from the
- * baseline revision. It leaves the benchmark and dependency installation identical.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -67,8 +44,6 @@ const iterations = parseStrictIntegerOption({
   min: 1,
   fallback: 3000,
 });
-// Mixed owner proof: 500 resident rows, real metadata/transcript writes, no-op refreshes,
-// and archive demotion/re-promotion. Instrumentation is separate from timing/allocation.
 const childLabels = values["child-labels"];
 const childTimestamps = values["child-timestamps"];
 assert(!(childLabels && childTimestamps), "Choose one kind of child write");
@@ -121,7 +96,6 @@ const ownerInputs = new Map<string, RowParams>();
 Reflect.set(globalThis, "sessionRowOwnerInputs", ownerInputs);
 const freezeShapes: object[] = [];
 if (values["freeze-fixture"]) {
-  // Separate diagnostic process: captures real producer rows before any cleanup.
   const fast = compileFunction("return %HasFastProperties(row)", ["row"]);
   const sameMap = compileFunction("return %HaveSameMap(a, b)", ["a", "b"]);
   const shapes = new Map<string, (frozen: object) => void>();
@@ -663,8 +637,6 @@ try {
           digest: ownerDigest.digest("hex"),
         };
       }
-      // Separate hot/missing replica reads: the bounded replica pool is smaller than the roster.
-      // This excludes projection writes, worker I/O, and observer bookkeeping from lookup cost.
       let replicaHits = 0;
       if (values.allocation) {
         await inspector.post("HeapProfiler.startSampling", {

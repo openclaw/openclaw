@@ -8,23 +8,11 @@ read_when:
   - Debugging provider-specific card/block/component rendering regressions
 ---
 
-Message presentation is OpenClaw's shared contract for rich outbound chat UI.
-It lets agents, CLI commands, approval flows, and plugins describe the message
-intent once, while each channel plugin renders the best native shape it can.
+Message presentation is OpenClaw's shared contract for rich outbound chat UI. Agents, CLI commands, approval flows, and plugins describe the message once, and each channel plugin renders the best native shape it can.
 
-Use presentation for portable message UI: text sections, small context/footer
-text, dividers, charts, tables, buttons, select menus, and card title/tone.
-
-Do not add provider-native fields to the shared message tool by default. A
-native extension requires explicit maintainer approval, a channel-owned schema,
-documented cross-channel behavior, and capabilities that `presentation` cannot
-express. Discord `components` is the approved built-in exception for modal
-forms, media galleries, file blocks, sections with accessories, and styled
-containers. Use `presentation` for portable rich messages.
+Do not add provider-native fields to the shared message tool by default. A native extension requires maintainer approval, a channel-owned schema, and capabilities that `presentation` cannot express. Discord `components` is the approved exception for modal forms, media galleries, file blocks, sections with accessories, and styled containers.
 
 ## Contract
-
-Plugin authors import the public contract from:
 
 ```ts
 import type {
@@ -32,8 +20,6 @@ import type {
   ReplyPayloadDelivery,
 } from "openclaw/plugin-sdk/interactive-runtime";
 ```
-
-Shape:
 
 ```ts
 type MessagePresentation = {
@@ -139,132 +125,66 @@ type ReplyPayloadDelivery = {
 };
 ```
 
-Button semantics:
+### Button actions
 
-- `action.type: "command"` runs a native slash command through core's command
-  path. Use this for built-in command buttons and menus.
-- `action.type: "callback"` carries opaque data through the channel's
-  interaction path. Channel plugins must not reinterpret callback data as slash
-  commands. When the agent or an operator authors the control through a
-  `message` action, core marks the value as owned by the conversation's agent.
-  A plugin interactive handler that registers the value's namespace still gets
-  the tap first, with the mark removed. A tap that no handler claims reaches the
-  agent as `callback_data: <value>`, on every channel and without expiry.
-  Channels decode a tapped value with `agentControlText(data)` from
-  `openclaw/plugin-sdk/interactive-runtime`: it returns that agent input for a
-  marked value and `undefined` for any other value. The mark takes 2 bytes of the
-  channel's value limit.
-  Official plugins published on the 2026.11.12 stable line import the same
-  helpers from the JavaScript-only `openclaw/plugin-sdk/agent-control-runtime`.
-  The runtime keeps that path available when a core update retains an older plugin.
-- `action.type: "approval"` identifies one durable operator approval, its
-  explicit `exec` or `plugin` kind, and the requested decision. Channel plugins
-  encode that action into a transport-private callback and resolve it through
-  the approval service; they must not parse `/approve` command text or infer
-  kind from the ID.
-- `action.type: "question"` identifies one choice for a live, runtime-authored
-  question. Like `approval`, this is an OpenClaw runtime action;
-  agents and plugins must not synthesize question IDs. Telegram, Discord,
-  Slack, Mattermost, and LINE direct chats map it to transport-private native
-  callbacks and resolve the choice through the Gateway. When the question becomes answered,
-  expired, or cancelled, Telegram, Discord, and Slack edit the delivered
-  message, remove its actions, and append the terminal status. Mattermost
-  retires its prompt only on the click it accepts, so a question that ends
-  elsewhere keeps its buttons; a later click gets private feedback. Denied
-  Mattermost clicks also receive private feedback and leave the prompt unchanged.
-  LINE group and multi-person chats keep readable choices because their postbacks
-  do not include the sender identity needed to admit an answer. Unknown LINE
-  destinations also use text. LINE cannot edit a message it already delivered, so a
-  tap after the question ends receives a notice.
-  LINE draws at most four controls on one card, matching its two-to-four option
-  bound. Other question shapes degrade to label text, and the user can answer
-  with a plain-text reply. These renderer contracts are separate from tool
-  availability: OpenClaw's built-in [`ask_user`](/tools/ask-user) is exposed only
-  on Discord, Slack, Telegram, and WebChat. Native agent runtimes can have their
-  own question tools. Bundled channels no longer use question reactions.
-- `intent: "custom-input"` switches a live question to its free-text answer
-  path without resolving it. Producers must also state the free-text route in
-  visible text. A channel can omit this one native control while keeping
-  declared-choice controls native when it cannot target a text composer safely.
-  Telegram maps it to **Other…** and Force Reply. Discord, Slack, Mattermost,
-  and LINE keep the visible text route.
-- `action.type: "url"` opens a normal link.
-- `action.type: "web-app"` launches a channel-native web app. Set `url` for a
-  URL-backed app or `widgetId` for an OpenClaw-hosted widget whose launch
-  mechanics are owned by the channel; at least one is required. When both are
-  present, a channel can prefer its native hosted-widget launch and use the URL
-  where that mechanism is unavailable.
-- `value` is the legacy opaque callback value. New controls should use `action`
-  so channel plugins can map commands and callbacks without guessing from text.
-- `url`, `webApp`, and `web_app` remain accepted as deprecated boundary inputs.
-  Normalizers preserve these fields so renderers can distinguish shipped legacy
-  semantics from explicit typed actions. New producers should use `action`.
-- `label` is required and is also used in text fallback.
-- `style` is advisory. Renderers should map unsupported styles to a safe
-  default, not fail the send.
-- `priority` is optional. When a channel advertises action limits and controls
-  must be dropped, core keeps higher-priority buttons first and preserves
-  original order among equal priority buttons. When all controls fit, authored
-  order is preserved.
-- `disabled` is optional. Channels must opt in with `supportsDisabled`; otherwise
-  core degrades the disabled control to non-interactive fallback text. A
-  disabled button always renders label-only in fallback text, even when it
-  carries a `command` action.
-- `reusable` is optional. Channels that support reusable native callbacks may
-  keep the action available after a successful interaction. Use it for
-  actions safe to repeat such as refresh, inspect, or more details;
-  leave it unset for normal one-shot approvals and destructive actions.
+| `action.type` | Behavior                                                                                                                                                                                                |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command`     | Runs a native slash command through core's command path.                                                                                                                                                |
+| `callback`    | Carries opaque data through the channel's interaction path. Channels must not treat it as a slash command.                                                                                              |
+| `approval`    | Identifies a durable operator approval, its `exec` or `plugin` kind, and the decision. Channels resolve it through the approval service; they must not parse `/approve` text or infer kind from the ID. |
+| `question`    | One choice for a live OpenClaw question. Runtime-authored only; agents and plugins must not create question IDs. `intent: "custom-input"` switches to a free-text answer.                               |
+| `url`         | Opens a normal link.                                                                                                                                                                                    |
+| `web-app`     | Opens a channel-native web app. Set `url`, or `widgetId` for an OpenClaw-hosted widget; at least one is required. With both, a channel can prefer the hosted widget.                                    |
 
-Select semantics:
+A tap sends a command or value as the tapper's own input. The `message` action therefore refuses a control whose text carries an `/exec` directive that sets `security=full` or `ask=off`. Directives that tighten exec settings still send.
 
-- `options[].action` accepts only `command` or `callback`; approval and link actions are button-only.
-- `options[].value` is the legacy selected application value.
-- `placeholder` is advisory and may be ignored by channels without native
-  select support.
-- If a channel does not support selects, fallback text lists the labels.
+**Agent-owned callbacks.** When an agent or operator authors a callback through a `message` action, core marks the value. A plugin interactive handler registered for the namespace gets the tap first, without the mark. Otherwise the agent receives `callback_data: <value>`, without expiry. Channels decode it with `agentControlText(data)` from `openclaw/plugin-sdk/interactive-runtime`, which returns `undefined` for other values. The mark uses 2 bytes of the channel's value limit. The JavaScript-only `openclaw/plugin-sdk/agent-control-runtime` exports the same helpers for plugins built on the 2026.11.12 stable line.
 
-Chart semantics:
+**Questions by channel.** Other question shapes show label text, and users can answer in plain text. Always state the free-text route in visible text.
 
-- `pie` requires positive segment values.
-- `bar`, `area`, and `line` use one ordered `categories` array. Every series
-  supplies exactly one finite value per category, in the same order.
-- Category labels and series names must be unique. Invalid or incomplete chart
-  blocks are dropped during normalization rather than silently changing data.
-- Native chart rendering is opt-in through `presentationCapabilities.charts`.
-  Other channels receive the chart title, axes, categories, series, and values
-  as plain text in a fixed format. This is also the accessibility fallback.
+| Channel        | Choice buttons                                                  | After the question ends                                                                 |
+| -------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Telegram       | Yes, plus **Other…** with Force Reply for free text             | Message is edited and its actions removed                                               |
+| Discord, Slack | Yes                                                             | Message is edited and its actions removed                                               |
+| Mattermost     | Yes                                                             | Buttons stay unless that click answered it; later or denied clicks get private feedback |
+| LINE           | Direct chats only, up to four controls per card; text elsewhere | Message cannot be edited; a later tap gets a notice                                     |
 
-Table semantics:
+The built-in [`ask_user`](/tools/ask-user) tool is available only on Discord, Slack, Telegram, and WebChat.
 
-- `caption` is a required short heading. `headers` must contain at least one
-  unique, non-empty column label.
-  The `message` tool rejects a table without a non-empty `caption` before
-  sending any part of the message.
-- `rows` must contain at least one row. Every row must have exactly one cell per
-  header, and every cell must be a non-empty string or a finite number.
-- `rowHeaderColumnIndex` is an optional zero-based index identifying the column
-  whose cells should be exposed as row headers by native renderers.
-- Table normalization is atomic. An invalid caption, header, row width, cell,
-  or row-header index drops the table block instead of truncating or repairing
-  its data.
-- Native table rendering is opt-in through `presentationCapabilities.tables`.
-  Other channels receive the caption and every row as plain
-  text in a fixed format, with internal whitespace collapsed:
+### Other button fields
 
-  ```text
-  Open pipeline (table)
-  - Account: Acme; Stage: Won; ARR: 125000
-  - Account: Globex; Stage: Review; ARR: 82000
-  ```
+| Field                               | Behavior                                                                                                                                  |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `label`                             | Required. Also used in text fallback.                                                                                                     |
+| `style`                             | Advisory. Map unsupported styles to a safe default; do not fail the send.                                                                 |
+| `priority`                          | When action limits force drops, higher-priority buttons are kept first. Otherwise authored order is preserved.                            |
+| `disabled`                          | Needs `supportsDisabled`; otherwise the button becomes label-only text, even with a `command` action.                                     |
+| `reusable`                          | Keeps the action available after use, where supported. Use it for safe repeats such as refresh, not for approvals or destructive actions. |
+| `value`, `url`, `webApp`, `web_app` | Legacy inputs, still accepted. Use `action` in new code.                                                                                  |
 
-There is no separate `report` discriminator. Compose a report from `title`,
-`tone`, `text`, `context`, `chart`, `table`, and action blocks. This keeps each
-block independently renderable and gives the complete report the same
-plain-text fallback in a fixed format.
+### Selects, charts, and tables
+
+| Block  | Rules                                                                                                                                                                                                                                 |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Select | `options[].action` accepts only `command` or `callback`; `options[].value` is legacy. `placeholder` is advisory.                                                                                                                      |
+| Chart  | `pie` requires positive segment values. `bar`, `area`, and `line` need one finite value per category in every series, in order. Category labels and series names must be unique.                                                      |
+| Table  | `caption` is required and non-empty. `headers` needs at least one unique, non-empty label, and `rows` at least one row with one cell per header. Cells are non-empty strings or finite numbers. `rowHeaderColumnIndex` is zero-based. |
+
+Invalid chart and table blocks are dropped, not repaired. The `message` tool rejects the whole send when a table has no `caption`.
+
+Native charts and tables are opt-in through `presentationCapabilities.charts` and `presentationCapabilities.tables`. Other channels receive all the data as plain text:
+
+```text
+Open pipeline (table)
+- Account: Acme; Stage: Won; ARR: 125000
+- Account: Globex; Stage: Review; ARR: 82000
+```
+
+There is no separate `report` type. Compose a report from `title`, `tone`, and blocks.
 
 ## Producer examples
 
-Simple card:
+Card with buttons:
 
 ```json
 {
@@ -292,66 +212,23 @@ Simple card:
 }
 ```
 
-URL-only link button:
+For a link button, use `{ "type": "url", "url": "https://example.com/release" }` as the action. For a Telegram Mini App, use `{ "type": "web-app", "url": "https://example.com/app" }`.
+
+Select menu, chart, and table blocks:
 
 ```json
 {
-  "blocks": [
-    { "type": "text", "text": "Release notes are ready." },
-    {
-      "type": "buttons",
-      "buttons": [
-        {
-          "label": "Open notes",
-          "action": { "type": "url", "url": "https://example.com/release" }
-        }
-      ]
-    }
-  ]
-}
-```
-
-Telegram Mini App button:
-
-```json
-{
-  "blocks": [
-    {
-      "type": "buttons",
-      "buttons": [
-        {
-          "label": "Launch",
-          "action": { "type": "web-app", "url": "https://example.com/app" }
-        }
-      ]
-    }
-  ]
-}
-```
-
-Select menu:
-
-```json
-{
-  "title": "Choose environment",
+  "title": "Pipeline report",
+  "tone": "info",
   "blocks": [
     {
       "type": "select",
       "placeholder": "Environment",
       "options": [
-        { "label": "Canary", "value": "env:canary" },
-        { "label": "Production", "value": "env:prod" }
+        { "label": "Canary", "action": { "type": "callback", "value": "env:canary" } },
+        { "label": "Production", "action": { "type": "callback", "value": "env:prod" } }
       ]
-    }
-  ]
-}
-```
-
-Chart:
-
-```json
-{
-  "blocks": [
+    },
     {
       "type": "chart",
       "chartType": "line",
@@ -363,19 +240,7 @@ Chart:
       ],
       "xLabel": "Quarter",
       "yLabel": "Revenue"
-    }
-  ]
-}
-```
-
-Table report:
-
-```json
-{
-  "title": "Pipeline report",
-  "tone": "info",
-  "blocks": [
-    { "type": "text", "text": "Current opportunities by stage." },
+    },
     {
       "type": "table",
       "caption": "Open pipeline",
@@ -385,40 +250,23 @@ Table report:
         ["Globex", "Review", 82000]
       ],
       "rowHeaderColumnIndex": 0
-    },
-    { "type": "context", "text": "Updated from the CRM snapshot." }
+    }
   ]
 }
 ```
 
-CLI send:
+CLI send, and a pinned send:
 
 ```bash
 openclaw message send --channel slack \
   --target channel:C123 \
   --message "Deploy approval" \
-  --presentation '{"title":"Deploy approval","tone":"warning","blocks":[{"type":"text","text":"Canary is ready."},{"type":"buttons","buttons":[{"label":"Approve","value":"deploy:approve","style":"success"},{"label":"Decline","value":"deploy:decline","style":"danger"}]}]}'
-```
+  --presentation '{"title":"Deploy approval","tone":"warning","blocks":[{"type":"text","text":"Canary is ready."},{"type":"buttons","buttons":[{"label":"Approve","action":{"type":"callback","value":"deploy:approve"},"style":"success"}]}]}'
 
-Pinned delivery:
-
-```bash
 openclaw message send --channel telegram \
   --target -1001234567890 \
   --message "Topic opened" \
   --pin
-```
-
-Pinned delivery with explicit JSON:
-
-```json
-{
-  "pin": {
-    "enabled": true,
-    "notify": true,
-    "required": false
-  }
-}
 ```
 
 ## Renderer contract
@@ -471,13 +319,7 @@ const adapter: ChannelOutboundAdapter = {
 };
 ```
 
-When a capability depends on per-account configuration or the delivery's text
-funnel — for example Telegram only renders native tables on `richMessages`
-accounts and only on the markdown path — declare the optional
-`resolvePresentationCapabilities({ cfg, accountId, formatting })` hook next to
-the static object. Core resolves capabilities once per delivery and the hook
-takes precedence over the static declaration; keep the static object as the
-account-independent baseline.
+When a capability depends on account configuration or formatting, add `resolvePresentationCapabilities({ cfg, accountId, formatting })`. It takes precedence for each delivery; keep the static object as the baseline. For example, Telegram renders native tables only on `richMessages` accounts and only for Markdown:
 
 ```ts
 const adapter: ChannelOutboundAdapter = {
@@ -490,9 +332,7 @@ const adapter: ChannelOutboundAdapter = {
 };
 ```
 
-Capability booleans describe what the renderer can make interactive. Optional
-`limits` describe the generic envelope core can adapt before calling the
-renderer:
+Capability booleans say what the renderer supports natively. Optional `limits` tell core what to adapt first:
 
 ```ts
 type ChannelPresentationCapabilities = {
@@ -529,282 +369,113 @@ type ChannelPresentationCapabilities = {
 };
 ```
 
-Core applies generic limits to semantic controls before rendering. Renderers
-still own final provider-specific validation and clipping for native block
-count, card size, URL limits, and provider quirks that cannot be expressed in
-the generic contract. If limits remove every control from a block, core keeps
-the labels as non-interactive context text so the delivered message still has a
-visible fallback.
+Renderers still own provider-specific validation such as native block counts, card size, and URL limits. If limits remove every control from a block, core keeps the labels as text.
 
 ## Core render flow
 
-On the standard outbound path used by CLI and standard message actions, core:
+For CLI sends and standard message actions, core:
 
-1. Normalizes the presentation payload.
-2. Resolves the target channel's outbound adapter.
-3. Reads `presentationCapabilities`.
-4. Applies generic capability limits such as action count, label length, and
-   select option count when the adapter advertises them. Chart and table blocks
-   become plain text in a fixed format unless the adapter explicitly advertises
-   `charts: true` or `tables: true`, respectively.
-5. Calls `renderPresentation` when the adapter can render the payload. Its
-   `presentation` is adapted for native limits; `sourcePresentation` retains
-   the normalized original for channel-specific text fallbacks.
-6. Falls back to conservative text when the adapter is absent or cannot render.
-7. Sends the resulting payload through the normal channel delivery path.
-8. Applies delivery metadata such as `delivery.pin` after the first successful
-   sent message.
+1. Normalizes the presentation and resolves the channel's adapter and capabilities.
+2. Applies limits. Charts and tables become text unless the adapter sets `charts: true` or `tables: true`.
+3. Calls `renderPresentation`. `presentation` is adapted to the limits; `sourcePresentation` keeps the normalized original.
+4. Falls back to text when the adapter is absent or cannot render.
+5. Sends the payload, then applies delivery metadata such as `delivery.pin`.
 
-Channel-local reply or preview funnels that consume `ReplyPayload` directly
-must either enter that standard path or materialize the same presentation
-fallback before projecting the payload down to plain text/media.
-
-Core owns fallback behavior so producers can stay channel-agnostic. Channel
-plugins own native rendering and interaction handling. When a renderer falls
-back to text because its complete native card cannot fit, use
-`sourcePresentation` to preserve full labels and apply the channel's text and
-URL sanitation. Continue using `presentation` for native controls.
+If your renderer falls back to text because a native card cannot fit, use `sourcePresentation` to keep full labels, and apply the channel's text and URL sanitation. Channel-local reply or preview paths that read `ReplyPayload` directly must use this flow or produce the same fallback.
 
 ## Degradation rules
 
-Presentation must be safe to send on limited channels.
+Unsupported controls should degrade, not fail the send. The exception is `delivery.pin.required: true`, which reports a failure when the channel cannot pin.
 
-Producers that hand-author the plain rendering of the same facts can mark it
-with `presentationTextMode: "fallback"` on the reply payload. Channels that
-render the presentation's data blocks natively drop that text; when every
-`table` and `chart` block degrades and no interactive block remains, the
-authored text ships verbatim instead of the generic flatten below.
+Fallback text contains, in order, `title`, then blocks, then `titleUrl`:
 
-Fallback text includes:
+| Content                      | Fallback                                                                                                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `text`, `context`, `divider` | Paragraphs, compact lines, and a visual separator                                                                      |
+| Charts                       | Title, type, axes, categories, series, and values                                                                      |
+| Tables                       | Caption, headers, and every row value                                                                                  |
+| `titleUrl`                   | A linked title on channels that declare `titleLinks` (Slack, Telegram, Discord); otherwise a URL line after the blocks |
 
-- `title` as the first line
-- `titleUrl` as the last line
-- `text` blocks as normal paragraphs
-- `context` blocks as compact context lines
-- `divider` blocks as a visual separator
-- button labels, including URLs for link buttons
-- select option labels
-- chart title, type, axes, categories, series, and values
-- table caption, headers, and every row value
+To supply your own plain-text version, set `presentationTextMode: "fallback"` on the reply payload. Channels that render the data blocks natively drop that text. It is sent as written when every `table` and `chart` degrades and no interactive block remains.
 
 ### Button value fallback visibility
 
-When a channel cannot render interactive controls, button and select values
-fall back to plain text. The fallback behavior preserves usability while
-keeping opaque callback data private:
+| Action                                                               | Fallback text                                                               |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `command`                                                            | `` label: `command` ``, so users can run it manually                        |
+| `callback` and legacy `value`                                        | Label only. The value is never exposed                                      |
+| `approval`                                                           | Label only. Approval IDs and decisions are never exposed                    |
+| `url`, URL-backed `web-app`, deprecated `url` / `webApp` / `web_app` | Label and URL                                                               |
+| Hosted-widget-only `web-app`                                         | Label only                                                                  |
+| Select options                                                       | Same rules: commands include the command text, other values stay label-only |
 
-- **`command`-typed actions** render as `` label: `command` `` so users can
-  copy the command and run it manually in the channel input.
-- **`callback`-typed actions** and legacy **`value`** fields render as
-  label-only. The opaque callback value is not exposed in fallback text.
-- **`approval`-typed actions** render label-only. Approval IDs and decisions are
-  transport data and are not exposed through generic scalar helpers or fallback
-  text.
-- **`url` actions**, URL-backed **`web-app` actions**, and deprecated **`url` /
-  `webApp` / `web_app`** inputs render the URL text alongside the button label,
-  since the URL is user-facing. Hosted-widget-only actions render label-only on
-  channels without a native widget launch.
-- **Select options** follow the same rule: typed commands include the command
-  text; opaque callback actions and legacy values remain label-only.
-
-Channel adapters that add manual-command guidance in their fallback UI (e.g.
-Feishu document-comment instructions) must derive the command-present check
-from the same presentation blocks that the fallback renderer uses, so the
-guidance text only appears when a manual command is actually shown.
-
-Unsupported native controls should degrade rather than fail the whole send.
-Examples:
-
-- Telegram with inline buttons disabled sends text fallback.
-- A channel without select support lists select options as text.
-- A channel without native chart support lists the chart data as text.
-- A channel without native table support lists every table row as text.
-- A URL-only button becomes either a native link button or a fallback URL line.
-- A `titleUrl` becomes a linked title on channels whose capabilities declare
-  `titleLinks` (Slack, Telegram, Discord); elsewhere the URL follows the blocks
-  as a text block.
-- Optional pin failures do not fail the delivered message.
-
-The main exception is `delivery.pin.required: true`; if pinning is requested as
-required and the channel cannot pin the sent message, delivery reports failure.
+Manual-command guidance should appear only when the fallback text shows a command.
 
 ## Provider mapping
 
-Current bundled renderers:
-
-| Channel         | Native render target                      | Notes                                                                                                                                                                                                   |
-| --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Discord         | Components and component containers       | Supports the documented Discord-specific `components` extension for native layouts that `presentation` cannot express. Portable shared sends should use `presentation`.                                 |
-| Feishu          | Interactive cards                         | Card header uses `title` once. Within native cards, disabled or unsupported buttons retain label-only text; rejected URL targets and opaque callback values are omitted.                                |
-| Matrix          | Text fallback plus structured event field | Buttons/selects advertise as supported, but every block renders as `renderMessagePresentationFallbackText` output carried in a `com.openclaw.presentation` event field, not native interactive widgets. |
-| Mattermost      | Text plus interactive props               | Selects and dividers are not supported; those blocks degrade to text.                                                                                                                                   |
-| Microsoft Teams | Adaptive Cards                            | Plain `message` text is included with the card when both are provided. Selects, styles, and disabled state are not supported.                                                                           |
-| Slack           | Block Kit                                 | Renders `chart` as native `data_visualization` and `table` as native `data_table`; preserves legacy `channelData.slack.blocks`, but new shared sends should use `presentation`.                         |
-| Telegram        | Text plus inline keyboards                | Buttons/selects require inline button capability for the target surface; otherwise text fallback is used.                                                                                               |
-| Plain channels  | Text fallback                             | Channels without a renderer still get readable output.                                                                                                                                                  |
-
-Provider-native payload compatibility is kept for existing reply producers only.
-New native fields require the explicit exception review above.
+| Channel         | Native render target                | Notes                                                                                                            |
+| --------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Discord         | Components and component containers | Also accepts Discord-specific `components` for layouts `presentation` cannot express.                            |
+| Feishu          | Interactive cards                   | Disabled or unsupported buttons become label-only text; rejected URLs and callback values are omitted.           |
+| Matrix          | Text plus structured event field    | Every block renders as fallback text, carried in a `com.openclaw.presentation` event field. No native widgets.   |
+| Mattermost      | Text plus interactive props         | Selects and dividers degrade to text.                                                                            |
+| Microsoft Teams | Adaptive Cards                      | Plain `message` text is included with the card. No selects, styles, or disabled state.                           |
+| Slack           | Block Kit                           | Charts render as `data_visualization` and tables as `data_table`. Legacy `channelData.slack.blocks` still works. |
+| Telegram        | Text plus inline keyboards          | Buttons and selects need inline button capability; otherwise text.                                               |
+| Plain channels  | Text fallback                       | Readable output without a renderer.                                                                              |
 
 ## Presentation vs InteractiveReply
 
-`InteractiveReply` is the older internal subset used by approval and interaction
-helpers. It supports:
+`InteractiveReply` is the older subset (text, buttons, selects) used by approval and interaction helpers. New code should accept or produce `MessagePresentation`. Existing `interactive` payloads are deprecated but still work.
 
-- text
-- buttons
-- selects
+Current helpers from `openclaw/plugin-sdk/interactive-runtime`:
 
-`MessagePresentation` is the shared send contract. It adds:
+| Helper                                                                                                   | Use                                                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `normalizeMessagePresentation(raw)`, `hasMessagePresentationBlocks(value)`                               | Validate untyped input, such as JSON from `--presentation`.                                                                                                 |
+| `isMessagePresentationInteractiveBlock(block)`                                                           | Narrows a block to `buttons` or `select`.                                                                                                                   |
+| `resolveMessagePresentationButtonAction(button)`, `resolveMessagePresentationOptionAction(option)`       | Return the typed action, accepting deprecated fields. An explicit `action` wins.                                                                            |
+| `resolveMessagePresentationActionValue(action)`, `resolveMessagePresentationControlValue(control)`       | Read command or callback values only, never approval IDs or link targets.                                                                                   |
+| `renderMessagePresentationFallbackText(...)`                                                             | Renders the whole presentation as text. Returns an empty string when nothing has a fallback, such as divider-only; pass `emptyFallback` if you need a body. |
+| `renderMessagePresentationChartFallbackText(block)`, `renderMessagePresentationTableFallbackText(block)` | Render one data block as text.                                                                                                                              |
+| `adaptMessagePresentationForChannel`, `applyPresentationActionLimits`, `presentationPageSize`            | Adapt to channel limits.                                                                                                                                    |
+| `agentControlText(data)`                                                                                 | Decodes agent-owned callbacks.                                                                                                                              |
 
-- title
-- tone
-- context
-- divider
-- chart
-- table
-- URL-only buttons
-- generic delivery metadata through `ReplyPayload.delivery`
+These are `@deprecated`, recorded as `message-presentation-legacy-bridges` on 2026-07-25 with a `removeAfter` date of 2026-10-01:
 
-Use helpers from `openclaw/plugin-sdk/interactive-runtime` when bridging older
-code:
+- `InteractiveReply`, `InteractiveReplyBlock`, `InteractiveReplyButton`, and `InteractiveReplyOption`
+- `normalizeInteractiveReply(...)`, `hasInteractiveReplyBlocks(...)`, `resolveInteractiveTextFallback(...)`, and `reduceInteractiveReply(...)`
+- `interactiveReplyToPresentation(...)`, `presentationToInteractiveReply(...)`, and `presentationToInteractiveControlsReply(...)`
 
-```ts
-import {
-  adaptMessagePresentationForChannel,
-  agentControlText,
-  applyPresentationActionLimits,
-  hasMessagePresentationBlocks,
-  interactiveReplyToPresentation,
-  isMessagePresentationInteractiveBlock,
-  normalizeMessagePresentation,
-  presentationPageSize,
-  presentationToInteractiveControlsReply,
-  presentationToInteractiveReply,
-  renderMessagePresentationChartFallbackText,
-  renderMessagePresentationFallbackText,
-  renderMessagePresentationTableFallbackText,
-  resolveMessagePresentationActionValue,
-  resolveMessagePresentationButtonAction,
-  resolveMessagePresentationControlValue,
-  resolveMessagePresentationOptionAction,
-} from "openclaw/plugin-sdk/interactive-runtime";
-```
+For approvals:
 
-New code should accept or produce `MessagePresentation` directly. Existing
-`interactive` payloads are a deprecated subset of `presentation`; runtime
-support remains for older producers.
+| Instead of                               | Use                                  |
+| ---------------------------------------- | ------------------------------------ |
+| `buildApprovalInteractiveReply(...)`     | `buildApprovalPresentation(...)`     |
+| `buildExecApprovalInteractiveReply(...)` | `buildExecApprovalPresentation(...)` |
 
-Non-deprecated helpers worth knowing:
-
-- `normalizeMessagePresentation(raw)` / `hasMessagePresentationBlocks(value)`
-  validate and coerce an untyped payload (for example, JSON from the CLI
-  `--presentation` flag) into `MessagePresentation`.
-- `isMessagePresentationInteractiveBlock(block)` narrows a block to the
-  `buttons` | `select` union.
-- `resolveMessagePresentationButtonAction(button)` and
-  `resolveMessagePresentationOptionAction(option)` return the normalized typed
-  action while accepting deprecated boundary fields. An explicit `action`
-  always wins.
-- `resolveMessagePresentationActionValue(action)` /
-  `resolveMessagePresentationControlValue(control)` read command/callback
-  scalar values only. A non-scalar normalized action never falls through to a
-  legacy shadow `value`, so approval IDs and link targets stay typed.
-- `renderMessagePresentationChartFallbackText(block)` /
-  `renderMessagePresentationTableFallbackText(block)` render one structured
-  data block as plain text in a fixed format for channel-specific fallback paths.
-
-The legacy `InteractiveReply*` types and conversion helpers are marked
-`@deprecated` in the SDK. The compatibility registry records them as
-`message-presentation-legacy-bridges`, deprecated on 2026-07-25 with a
-`removeAfter` date of 2026-10-01:
-
-- `InteractiveReply`, `InteractiveReplyBlock`, `InteractiveReplyButton`, and
-  `InteractiveReplyOption`
-- `normalizeInteractiveReply(...)`
-- `hasInteractiveReplyBlocks(...)`
-- `interactiveReplyToPresentation(...)`
-- `presentationToInteractiveReply(...)`
-- `presentationToInteractiveControlsReply(...)`
-- `resolveInteractiveTextFallback(...)`
-- `reduceInteractiveReply(...)`
-
-`presentationToInteractiveReply(...)` and
-`presentationToInteractiveControlsReply(...)` remain available as renderer
-bridges for legacy channel implementations. New producer code should not call
-them; send `presentation` and let core/channel adaptation handle rendering.
-
-Approval helpers also have presentation-first replacements:
-
-- use `buildApprovalPresentation(...)` instead of
-  `buildApprovalInteractiveReply(...)`
-- use `buildExecApprovalPresentation(...)` instead of
-  `buildExecApprovalInteractiveReply(...)`
-
-Those shipped builders remain command-backed for plugin compatibility. Gateway
-and bundled channel code that owns a durable approval kind should use
-`buildTypedApprovalPresentation(...)`,
-`buildTypedExecApprovalPendingReplyPayload(...)`, or
-`buildTypedPluginApprovalPendingReplyPayload(...)` so transports receive an
-explicit `approval` action instead of inferring semantics from `/approve` text.
-
-`renderMessagePresentationFallbackText(...)` returns an empty string for
-presentation blocks that have no text fallback, such as a divider-only
-presentation. Transports that require a non-empty send body can pass
-`emptyFallback` to opt into a minimal body without changing the default fallback
-contract.
+These builders produce `/approve` commands. Code that owns a durable approval kind should use `buildTypedApprovalPresentation(...)`, `buildTypedExecApprovalPendingReplyPayload(...)`, or `buildTypedPluginApprovalPendingReplyPayload(...)`, which emit explicit `approval` actions.
 
 ## Delivery pin
 
-Pinning is delivery behavior, not presentation. Use `delivery.pin` instead of
-provider-native fields such as `channelData.telegram.pin`.
+Use `delivery.pin`, not provider-native fields such as `channelData.telegram.pin`.
 
-Semantics:
+- `pin: true` pins the first successfully delivered message or chunk.
+- `pin.notify` and `pin.required` default to `false`.
+- A failed optional pin leaves the sent message intact. A failed required pin reports a partial delivery failure and keeps the sent message and its receipt.
 
-- `pin: true` pins the first successfully delivered message.
-- `pin.notify` defaults to `false`.
-- `pin.required` defaults to `false`.
-- Optional pin failures degrade and leave the sent message intact.
-- Required pin failures report a partial delivery failure while preserving the
-  accepted message and its receipt.
-- Chunked messages pin the first delivered chunk, not the tail chunk.
+Manual `pin`, `unpin`, and `pins` message actions work on existing messages where the provider supports them.
 
-Manual `pin`, `unpin`, and `pins` message actions still exist for existing
-messages where the provider supports those operations.
-
-The `pinDeliveredMessage` context includes an optional
-`assertDirectAdapterHandoff` callback. A successful send does not keep its owner
-active indefinitely: the owner can close while the adapter prepares or waits to
-pin that message. Core checks the assertion before entering the pin hook, and
-the adapter must retain it through preparation, rate-limit queues, and retries,
-checking it synchronously immediately before each provider request. If the
-native pin helper performs those waits, forward the assertion into its existing
-request guard too.
-
-Let a submitted pin request settle even if authority closes while awaiting its
-response. Do not discard an accepted pin or repeat the message send. This
-optional context field preserves older callers that do not supply an assertion;
-it adds no configuration or pin permission and must not be serialized into a
-payload.
+In `pinDeliveredMessage`, call the optional `assertDirectAdapterHandoff` synchronously immediately before each provider request, including after queues and retries. Once a pin request is submitted, let it finish; do not discard an accepted pin or resend the message.
 
 ## Plugin author checklist
 
-- Declare `presentation` from `describeMessageTool(...)` when the channel can
-  render or safely degrade semantic presentation.
-- Add `presentationCapabilities` to the runtime outbound adapter.
-- Implement `renderPresentation` in runtime code, not control-plane plugin
-  setup code.
-- Keep native UI libraries out of hot setup/catalog paths.
-- Declare generic capability limits on `presentationCapabilities.limits` when
-  they are known.
-- Preserve final platform limits in the renderer and tests.
-- Add fallback tests for unsupported charts, tables, buttons, selects, URL
-  buttons, title/text duplication, and mixed `message` plus `presentation`
-  sends.
-- Add delivery pin support through `deliveryCapabilities.pin` and
-  `pinDeliveredMessage` only when the provider can pin the sent message id.
-- Do not expose provider-native card/block/component/button fields through the
-  shared message action schema without the explicit exception review above.
+- Declare `presentation` from `describeMessageTool(...)` when the channel can render or safely degrade it.
+- Add `presentationCapabilities`, including known `limits`, to the runtime outbound adapter.
+- Implement `renderPresentation` in runtime code, and keep native UI libraries out of setup and catalog paths.
+- Enforce final platform limits in the renderer and tests.
+- Test fallback for charts, tables, buttons, selects, URL buttons, title/text duplication, and mixed `message` plus `presentation` sends.
+- Set `deliveryCapabilities.pin` and `pinDeliveredMessage` only when the provider can pin the sent message id.
 
 ## Related docs
 

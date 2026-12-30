@@ -10,7 +10,6 @@ export type TemporalSelection = {
 };
 const fields = ["occurred_at", "recorded_at", "updated_at", "due_at"] as const;
 
-/** Validate explicit dates without silently widening an invalid query. */
 export function temporalSelectionError(value: TemporalSelection): string {
   for (const key of ["since", "until"] as const) {
     if (value[key] && !validTemporalDate(value[key])) {
@@ -23,7 +22,6 @@ export function temporalSelectionError(value: TemporalSelection): string {
     : "";
 }
 
-/** Build the explicit date predicates for text search. */
 export function temporalQuery(value: TemporalSelection) {
   return {
     timeField: value.timeField,
@@ -32,7 +30,6 @@ export function temporalQuery(value: TemporalSelection) {
   };
 }
 
-/** Explicit-submit filters keep draft edits intact during background refreshes. */
 export function temporalFilterForm(
   value: TemporalSelection,
   apply: (next: TemporalSelection) => void,
@@ -53,7 +50,6 @@ export function temporalFilterForm(
   }
   field.value = value.timeField;
   wrap(t("knowledge.dates.field"), field);
-  // Text inputs accept both authored calendar dates and timezone-bearing instants.
   const inputs = { since: el("input"), until: el("input") };
   for (const key of ["since", "until"] as const) {
     const input = inputs[key];

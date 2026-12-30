@@ -15,22 +15,23 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { ProcessesPanelData } from "../processes-panel-data.ts";
 import type { ChatProcessShowRequest } from "./chat-details-types.ts";
 import { createProcessesPresentation } from "./chat-processes-presentation.ts";
+import "../../../styles/session-panel-rail.css";
+import "./chat-session-panels.css";
+import "./chat-processes-panel.css";
 import {
   syncSessionPanelInputs,
   useSessionPanel,
   type SessionPanelProps,
 } from "./chat-session-panel.tsx";
-import "../../../styles/session-panel-rail.css";
-import "./chat-session-panels.css";
-import "./chat-processes-panel.css";
 
-export type ChatProcessesPanelProps = SessionPanelProps & {
+type ChatProcessesPanelProps = SessionPanelProps & {
   mobile: boolean;
   showRequest?: () => ChatProcessShowRequest | undefined;
   onBackToDetails?: (instanceId: string, source: HTMLButtonElement) => void;
@@ -75,11 +76,9 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
     );
     const presentation = createProcessesPresentation(panel);
     const data = () => panel().snapshot;
-    // Full Processes keeps its failed-read empty/loading states; compact Details retains rows.
     const rows = () => (data().readError ? [] : data().rows);
     const visibleError = (loading: boolean) =>
       data().readError ? (loading ? null : data().readError) : data().error;
-    // Only local return targets/offsets reset on denied access; output remains with the data owner.
     const emptyNavigation = (): {
       listTop: number;
       selected: string | null;
@@ -101,7 +100,6 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
         Object.assign(draft, emptyNavigation());
       }
     }, emptyNavigation());
-    // Rendered selection observes denial transitions even while the detail is closed.
     const selected = () => navigation.selected;
     const open = (row: SessionProcessSummary) => {
       setNavigation((draft) => {
@@ -242,6 +240,10 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                         {data().stopping.has(row().instanceId)
                           ? status(row())
                           : t("chat.processesPanel.runningFor")}
+                        <ShimmerLight
+                          active={!data().stopping.has(row().instanceId)}
+                          text={t("chat.processesPanel.runningFor")}
+                        />
                       </span>{" "}
                       {elapsed(row())}
                     </span>
@@ -611,7 +613,6 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
       </div>
     );
     const retry = () => void panel().refresh();
-    // Read fallbacks must not replace the retained content's navigation refs.
     const ReadFallback = (fallbackProps: {
       loading: boolean;
       retry: (button: HTMLButtonElement) => void;

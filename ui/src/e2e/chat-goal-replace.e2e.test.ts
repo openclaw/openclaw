@@ -105,7 +105,6 @@ suite.define(() => {
         if (artifacts) {
           await captureFrame(artifacts, "saved.png", page.locator("body"), [card, input]);
         }
-        // The ordinary Goal entry path submits a structured, literal objective.
         await input.fill("/goal");
         await input.press("Enter");
         await page.locator(".agent-chat__goal-mode").waitFor();
@@ -235,7 +234,7 @@ suite.define(() => {
           });
           await gateway.emitGatewayEvent("sessions.changed", { ...row, goal, reason: "goal" });
           await expect.poll(() => input.inputValue()).toBe("");
-          await card.getByText("Pursuing goal", { exact: true }).waitFor();
+          await card.getByText("Goal active", { exact: true }).waitFor();
           expect(await card.locator(".agent-chat__goal-objective").textContent()).toBe(
             "Write the rollout notes",
           );
@@ -323,7 +322,6 @@ suite.define(() => {
             input,
           ]);
         }
-        // The ordinary picker must remain usable while the same turn is executing.
         await input.press("Escape");
         await input.fill("/goal");
         await input.press("Enter");
@@ -362,7 +360,7 @@ suite.define(() => {
         await expect
           .poll(() => card.locator(".agent-chat__goal-objective").textContent())
           .toBe(proposal);
-        await card.getByText("Pursuing goal", { exact: true }).waitFor();
+        await card.getByText("Goal active", { exact: true }).waitFor();
         await exactButton(page, "Stop").waitFor();
         expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);

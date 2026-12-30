@@ -67,13 +67,19 @@ describe("cron view run history", () => {
             completionStatus: "failed",
             deliveryStatus: "not-delivered",
             deliveryError: "Destination unavailable",
+            summary: "Source access required\n\nKept local versions.",
             result: { outcome: "blocked", summary: "Source access required" },
+          }),
+          createRun({
+            ts: 0,
+            summary: "Done",
+            result: { outcome: "done", summary: "Report filed" },
           }),
         ],
       },
       "job",
     );
-    const [failed, blocked] = [...container.querySelectorAll(".cron-run-entry")];
+    const [failed, blocked, earlier] = [...container.querySelectorAll(".cron-run-entry")];
     expect(entryText(failed, "status")).toBe("Error");
     expect(failed?.getAttribute("data-tone")).toBe("danger");
     expect(failed?.textContent).toContain("Execution interrupted");
@@ -81,6 +87,8 @@ describe("cron view run history", () => {
     expect(entryText(blocked, "status")).toBe("Not delivered");
     expect(blocked?.getAttribute("data-tone")).toBe("danger");
     expect(entryText(blocked, "facts")).toContain("Blocked");
+    expect(blocked?.textContent).toContain("Kept local versions.");
+    expect(earlier?.textContent).toContain("Report filed");
     expect(entryText(blocked, "delivery-error")).toContain("Destination unavailable");
   });
 
@@ -196,7 +204,6 @@ describe("cron view run history", () => {
     expect(entryText(split, "facts")).toContain("500ms");
     expect(entryText(zero, "facts")).toContain("0ms");
     expect(entryText(invalid, "facts")).toContain("n/a");
-    // A run without a recorded duration omits it rather than printing a placeholder.
     expect(entryText(unknown, "facts")).not.toContain("n/a");
   });
 

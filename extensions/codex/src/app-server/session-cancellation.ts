@@ -6,10 +6,6 @@ import type { CodexAppServerBindingStore } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import { isSameCodexAppServerThreadOwner } from "./thread-ownership.js";
 
-/**
- * Stop owns admitted descendants and, for session-wide Stop, native commands its
- * finished turns left running, without retiring the session or its native history.
- */
 export async function withCodexSessionDescendantCancellation<T>(
   bindingStore: CodexAppServerBindingStore,
   params: Parameters<NonNullable<AgentHarness["withDescendantCancellation"]>>[0],
@@ -27,20 +23,19 @@ export async function withCodexSessionDescendantCancellation<T>(
   if (!binding?.clientId) {
     return run(async () => ({ killed: 0, cancelledRequesters: [] }));
   }
-  const prepared = await bindingStore.prepareRead(identity);
-  if (!prepared) {
-    throw new Error("Codex descendant cancellation binding reader is unavailable");
-  }
-  using reader = { read: prepared.read, [Symbol.dispose]: prepared.release };
-  const lease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId, {
-    waitForExit: false,
-  });
-  const assertBindingCurrent = () => {
-    const current = reader.read();
+  const guard = await bindingStore.prepareGuard(identity, (current) => {
     if (!current || !isSameCodexAppServerThreadOwner(current, binding)) {
       throw new Error("Codex descendant cancellation binding changed");
     }
-  };
+  });
+  if (!guard) {
+    throw new Error("Codex descendant cancellation binding reader is unavailable");
+  }
+  using prepared = { ...guard, [Symbol.dispose]: guard.release };
+  const lease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId, {
+    waitForExit: false,
+  });
+  const assertBindingCurrent = prepared.assertCurrent;
   try {
     params.assertCurrent();
     assertBindingCurrent();
@@ -54,7 +49,6 @@ export async function withCodexSessionDescendantCancellation<T>(
       (cancel) =>
         run(async () => {
           const descendants = await cancel();
-          // Run-scoped Stop leaves other turns' retained work with its own owners.
           if (params.requesterTurnRunId !== undefined) {
             return descendants;
           }

@@ -9,7 +9,6 @@ import {
   resolveHeadersOrThrow,
 } from "./resolve-config-value.js";
 
-/** Authored request settings apply only to their captured provider routes. */
 export function scopeModelProviderRequestConfig(
   config: ProviderRequestConfig | undefined,
   model: Model,
@@ -25,7 +24,6 @@ export function scopeModelProviderRequestConfig(
   return config;
 }
 
-/** Resolves registry request auth after the registry has scoped the provider to this route. */
 export async function resolveModelRegistryRequestAuth(params: {
   model: Model;
   providerConfig: ProviderRequestConfig | undefined;
@@ -60,7 +58,6 @@ export async function resolveModelRegistryRequestAuth(params: {
           )
         : undefined);
 
-    // Unused Authorization values must not trigger environment or command credential resolution.
     const resolveHeaders = (headers: Record<string, string> | undefined, description: string) =>
       resolveHeadersOrThrow(
         noAuth && headers
@@ -105,7 +102,6 @@ export async function resolveModelRegistryRequestAuth(params: {
   }
 }
 
-/** Provider-only callers share the same native-only credential boundary as model requests. */
 export async function resolveModelRegistryProviderApiKey(params: {
   provider: string;
   readProviderConfig: () => ProviderRequestConfig | undefined;
@@ -122,7 +118,6 @@ export async function resolveModelRegistryProviderApiKey(params: {
   return providerApiKey ? resolveConfigValueUncached(providerApiKey) : undefined;
 }
 
-/** Registry availability describes host credentials, never a native runtime's command. */
 export function hasModelRegistryConfiguredAuth(params: {
   model: Model;
   providerConfig: ProviderRequestConfig | undefined;

@@ -154,8 +154,6 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
                   ...cfg.agents?.defaults,
                   timeoutSeconds: Math.ceil(REQUEST_TIMEOUT_MS / 1_000),
                   mediaModels: undefined,
-                  // Authored QA transport params select the built-in runtime.
-                  // Keep the official route unmodified to prove the default Codex harness.
                   models: { [MODEL_REF]: {} },
                 },
                 entries: {
@@ -211,13 +209,13 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
         ]);
         const gatewayMarker = `gateway-${randomUUID()}`;
         const nodeMarker = `node-${randomUUID()}`;
-        const expectedToken = `MCP_LIVE_OK_${randomUUID().replaceAll("-", "")}`;
+        const expectedToken = `MCP_LIVE_OK_${randomUUID()}`;
         const sessionKey = `agent:qa:mcp-live-${randomUUID()}`;
         const idempotencyKey = randomUUID();
         const prompt =
           `Call parity_probe on MCP server gatewayLive with marker ${gatewayMarker}. ` +
           `Call nodeLive_parity_probe with marker ${nodeMarker}. ` +
-          `Only after both calls return successfully, reply with exactly ${expectedToken} and nothing else.`;
+          `Only after both calls succeed, copy the next line verbatim as your entire reply. Keep every character and hyphen.\n${expectedToken}`;
         const completed = (await gateway.call(
           "agent",
           { sessionKey, message: prompt, deliver: false, idempotencyKey },
@@ -236,7 +234,6 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
           { runId, timeoutMs: REQUEST_TIMEOUT_MS },
           { timeoutMs: REQUEST_TIMEOUT_MS + 5_000 },
         );
-        // The run owner records the final reply; history below proves both MCP tool results.
         expect(terminal, gateway.logs()).toMatchObject({
           runId,
           status: "ok",
@@ -248,7 +245,6 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
         })) as { messages?: HistoryMessage[] };
         const messages = history.messages ?? [];
         expectCompletedTool(messages, {
-          // Codex owns configured Gateway MCP and records its native server.tool name.
           name: "gatewayLive.parity_probe",
           marker: gatewayMarker,
           label: "gateway-live",

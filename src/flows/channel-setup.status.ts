@@ -218,7 +218,6 @@ function localizeChannelSetupStatus<T extends { selectionHint?: string; statusLi
   };
 }
 
-// Bundled plugins already ship with the host, so only external sources show download hints.
 export function resolveCatalogChannelSelectionHint(
   entry: { install?: { npmSpec?: string } },
   options?: { bundledLocalPath?: string | null },
@@ -399,11 +398,6 @@ export async function noteChannelPrimer(
   );
 }
 
-/**
- * Asks which account to set up only once the channel has one saved. Account lists fall back
- * to `default` when nothing is saved, so a first setup would offer an account that does not
- * exist. Setup enables the channel before configuring it; `enabled` alone is not an account.
- */
 export function shouldPromptChannelAccountId(
   cfg: OpenClawConfig,
   channel: ChannelChoice,

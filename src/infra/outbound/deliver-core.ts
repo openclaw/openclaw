@@ -9,7 +9,7 @@ import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { diagnosticErrorCategory } from "../diagnostic-error-metadata.js";
 import {
-  emitInternalDiagnosticEvent as emitDiagnosticEvent,
+  emitInternalDiagnosticEvent,
   type DiagnosticMessageDeliveryKind,
 } from "../diagnostic-events.js";
 import { formatErrorMessage } from "../errors.js";
@@ -30,6 +30,7 @@ import {
 } from "./deliver-payload.js";
 import {
   OutboundDeliveryError,
+  OutboundDeliveryQueueStartError,
   type OutboundDeliveryResult,
   type OutboundPayloadDeliveryKind,
   type OutboundPayloadDeliveryOutcome,
@@ -369,7 +370,7 @@ export async function deliverOutboundPayloadsCore(
       deliveryKind = kind;
       deliveryStartedAt = Date.now();
       deliveryPending = true;
-      emitDiagnosticEvent({
+      emitInternalDiagnosticEvent({
         type: "message.delivery.started",
         channel,
         deliveryKind,
@@ -387,7 +388,7 @@ export async function deliverOutboundPayloadsCore(
         durationMs: Date.now() - deliveryStartedAt,
         ...(diagnosticSessionKey ? { sessionKey: diagnosticSessionKey } : {}),
       };
-      emitDiagnosticEvent(
+      emitInternalDiagnosticEvent(
         typeof result === "number"
           ? { type: "message.delivery.completed", ...delivery, resultCount: result }
           : {
@@ -586,6 +587,7 @@ export async function deliverOutboundPayloadsCore(
           err = rejection;
         }
       }
+      const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
       const failedPayloadResults = results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (effectivePayload && failedPayloadResults.length > 0) {
@@ -603,7 +605,7 @@ export async function deliverOutboundPayloadsCore(
         sentBeforeError:
           failedPayloadResults.length > 0 ||
           payloadEvidence.suppressionReason === "adapter_returned_no_identity",
-        stage: "platform_send",
+        stage,
         results: failedPayloadResults,
       });
       finishDeliveryDiagnostics({ error: err });
@@ -615,14 +617,14 @@ export async function deliverOutboundPayloadsCore(
           ? { messageId: failedPayloadResults.at(-1)!.messageId }
           : {}),
       });
-      if (!params.bestEffort) {
+      if (stage === "queue" || !params.bestEffort) {
         throw err instanceof OutboundDeliveryError
           ? err
           : new OutboundDeliveryError(formatErrorMessage(err), {
               cause: err,
               results,
               payloadOutcomes,
-              stage: "platform_send",
+              stage,
             });
       }
       params.onError?.(err, payloadSummary);
@@ -658,6 +660,7 @@ async function recordConfirmedTranscript(input: {
       signal: params.abortSignal,
       expectedGeneration: threadChanged ? undefined : params.transcriptExpectedGeneration,
       provenance: params.transcriptProvenance,
+      displayOnly: params.transcriptDisplayOnly,
       assertCurrent: params.assertTranscriptCurrent,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       stateDir: params.transcriptStateDir,

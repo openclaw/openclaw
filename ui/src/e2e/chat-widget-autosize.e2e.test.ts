@@ -20,7 +20,7 @@ const suite = createControlUiE2eSuite({
 });
 
 const documentId = "widget-autosize-proof";
-const tallContentHeight = 2520; // Exceeds every viewport, forcing reported-height sizing.
+const tallContentHeight = 2520;
 const scrollTop = (target: Locator) => target.evaluate((element) => element.scrollTop);
 const widgetFrame = (page: Page) => page.locator(".chat-tool-card__preview-frame");
 const innerWidget = (page: Page) => widgetFrame(page).contentFrame().frameLocator("iframe");
@@ -41,7 +41,6 @@ const video = readFileSync(new URL("./fixtures/video-poster.mp4", import.meta.ur
   "base64",
 );
 const trailer = `<div id="primetime-trailer"><video aria-label="Primetime official trailer" controls playsinline preload="auto" style="display:block;width:100%;aspect-ratio:16/9;background:#000;border-radius:12px"><source src="data:video/mp4;base64,${video}" type="video/mp4"></video><p id="trailer-status" style="font:13px var(--font-body);color:var(--muted)">Press play. <a href="https://www.youtube.com/watch?v=synthetic" target="_blank" rel="noopener noreferrer">Watch on YouTube</a></p></div>`;
-// Stored pre-fix shell and body reporter, independent of the current wrapper.
 const legacyTrailer = `<!doctype html><html><head><style>
   :root{color-scheme:dark;--font-body:Arial,sans-serif;--muted:#8b8b94}
   html,body{margin:0}body{font:14px/1.5 var(--font-body)}p{margin:0 0 8px}
@@ -131,7 +130,6 @@ suite.define(() => {
         const pendingPreview = page.locator('[data-content-kind="widget-input"]');
         await pendingPreview.waitFor({ state: "attached" });
         await expect.poll(async () => (await pendingPreview.boundingBox())?.height).toBe(0);
-        // Resize the pane in either direction after parking but before the saved document arrives.
         const fromWidth = toolSearch ? 668 : 420;
         const toWidth = toolSearch ? 420 : 668;
         const slotStyle = await page.addStyleTag({
@@ -140,7 +138,6 @@ suite.define(() => {
         await emit("widget_preview", { preview: { title: "Observations", html } }, 2);
         const preview = page.locator('[data-content-kind="widget-input"] iframe');
         await preview.contentFrame().getByText("Review complete.", { exact: true }).waitFor();
-        // Wait for the real document's size report instead of assuming a particular layout size.
         await expect
           .poll(async () =>
             Math.abs(
@@ -214,16 +211,12 @@ suite.define(() => {
             requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
           });
         });
-        // While the document read is held, people must still see the inert preview,
-        // not just its reserved height or a loading label.
         const resultCard = page.locator('[data-content-kind="canvas-html"]');
         const heldPreview = resultCard.locator('iframe[sandbox="allow-scripts"]');
         await heldPreview
           .contentFrame()
           .getByText("Review complete.", { exact: true })
           .waitFor({ timeout: 2000 });
-        // The saved row can provide a new preferred height before the real
-        // document is painted. Only the visible frame should size this card.
         const savedView = resultCard.locator("openclaw-canvas-widget-view").filter({
           hasNot: page.locator('iframe[sandbox="allow-scripts"]'),
         });
@@ -276,7 +269,6 @@ suite.define(() => {
       await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
         const html = buildWidgetDocument(
           "Route status",
-          // Exact heights at each width keep this independent of platform font metrics.
           "<style>body{padding:0;margin:0}main{height:197px}@media(max-width:400px){main{height:312px}}</style>" +
             "<script>document.body.dataset.firstWidth = String(innerWidth)</script><main>Route status</main>",
         );
@@ -320,7 +312,6 @@ suite.define(() => {
         const slot = proxy.locator("iframe");
         const body = innerWidget(page).locator("body[data-first-width]");
         if (initialWidth === 0) {
-          // If already navigated, let the parser record its actual width before resizing.
           if (await slot.getAttribute("srcdoc")) {
             await body.waitFor({ state: "attached" });
           }
@@ -600,8 +591,6 @@ suite.define(() => {
       const player = widget.getByLabel("Synthetic video");
       const thread = page.locator(".chat-thread");
       await readyMedia(player);
-      // Media readiness does not mean the trusted bridge has received host state.
-      // This deferred style is inserted only after receipt, without exposing its nonce.
       await expect
         .poll(() =>
           widget
@@ -632,7 +621,6 @@ suite.define(() => {
       await page.mouse.wheel(0, -100);
       await expect.poll(() => scrollTop(thread)).toBeLessThan(beforeUp);
 
-      // Playback uses the browser's own focused video controls after scrolling.
       for (const paused of [false, true]) {
         await player.press("Space");
         await expect

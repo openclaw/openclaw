@@ -285,8 +285,6 @@ export async function executePerplexitySearch(
     omitNullRequestHeaders(
       resolveProviderRequestHeaders({
         provider: "perplexity",
-        // The direct Perplexity API is this provider's default endpoint. Other hosts such as
-        // OpenRouter keep their own endpoint so the policy attributes them as that vendor.
         baseUrl:
           !structured && !isDirectPerplexityBaseUrl(runtime.baseUrl) ? runtime.baseUrl : undefined,
         capability: "other",

@@ -14,10 +14,6 @@ import { extractLatestScenarioFamilyPrompt } from "./mock-openai-input.js";
 import { MockResponseStream } from "./mock-openai-stream.js";
 import { buildMockFunctionCall, buildToolCallEventsWithArgs } from "./mock-openai-tooling.js";
 
-/**
- * Scripts group turns that reply through the message tool: a plain visible reply, a
- * progress send followed by an empty stop, and a progress send batched with a read.
- */
 export function planGroupMessageToolTurn(params: {
   userTexts: string[];
   body: Record<string, unknown>;
@@ -40,7 +36,6 @@ export function planGroupMessageToolTurn(params: {
     if (!canSend || !hasDeclaredTool(params.body, "read")) {
       return buildAssistantEvents("");
     }
-    // One assistant message: a progress send without `final` plus the read the reply needs.
     const send = buildMockFunctionCall("message", {
       action: "send",
       message: "Checking the evidence file now. QA-GROUP-BATCHED-PROGRESS",

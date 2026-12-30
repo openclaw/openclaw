@@ -20,10 +20,6 @@ export type ToolSearchCallOptions = CatalogVisibilityOptions &
     parentToolCallId?: string;
     signal?: AbortSignal;
     onUpdate?: AgentToolUpdateCallback;
-    /**
-     * Code Mode's MCP namespace guest expects a thrown denial for resource and
-     * prompt operations. Ordinary `dispatch_action` keeps the blocked result envelope.
-     */
     mcpNamespaceGuest?: boolean;
   };
 
@@ -34,14 +30,12 @@ export type ToolSearchExactCallOptions = Pick<
 
 export type ToolSearchCatalogToolExecutor = (params: {
   tool: CatalogTool;
-  /** Stable catalog identity captured by the catalog owner before execution. */
   toolId: string;
   toolName: string;
   source: CatalogSource;
   sourceName?: string;
   toolCallId: string;
   parentToolCallId?: string;
-  /** Exact registered-instance classification resolved by the catalog owner. */
   replaySafe?: boolean;
   input: unknown;
   signal?: AbortSignal;
@@ -51,8 +45,8 @@ export type ToolSearchCatalogToolExecutor = (params: {
   ) => Promise<AgentToolResult<unknown>>;
 }) => Promise<AgentToolResult<unknown>>;
 
-/** Per-run/session context used by Tool Search control tools. */
 export type ToolSearchToolContext = {
+  subagentResultSource?: "gateway" | { sessionKey: string };
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   modelContextWindowTokens?: number;
   config?: OpenClawConfig;
@@ -65,12 +59,10 @@ export type ToolSearchToolContext = {
   catalogRef?: ToolSearchCatalogRef;
   abortSignal?: AbortSignal;
   executeTool?: ToolSearchCatalogToolExecutor;
-  /** Set when the run executes only these tools; swarm globals gate on `sessions_spawn`. */
   toolExecutionAllow?: readonly string[];
   codeModeSkills?: Readonly<AgentToolSurfacePresentation["skills"]>;
 };
 
-/** Catalog entry retained behind compacted Tool Search control tools. */
 export type ToolSearchCatalogEntry = {
   id: string;
   source: CatalogSource;
@@ -79,13 +71,10 @@ export type ToolSearchCatalogEntry = {
   name: string;
   label?: string;
   description: string;
-  /** Recorded when the catalog owner also exposes this tool in the native surface. */
   directVisible?: boolean;
-  /** Its bare name also belongs to an eligible tool kept direct outside the catalog. */
+  deferredByPin?: true;
   requiresExactId?: boolean;
-  /** Runs only as a direct call by name; catalog bridges refuse it. */
   onDemand?: true;
-  /** Discovery only: a materialized tool's admitted listing, or null if no exact copy is available. */
   listedMcpInputSchema?: AnyAgentTool["parameters"] | null;
   parameters?: unknown;
   outputSchema?: TSchema;
@@ -107,19 +96,10 @@ export type ToolSearchCatalogTelemetry = Omit<ToolSearchCatalogSession, "entries
 
 export type ToolSearchCatalogRef = {
   current?: ToolSearchCatalogSession;
-  /**
-   * Set by a runner that loads an on-demand tool on its first direct call by name. Without it,
-   * compaction keeps on-demand tools direct, like direct-only ones.
-   */
   loadsOnDemandTools?: true;
-  /** On-demand tools this session already loaded; compaction keeps them direct. */
   promotedToolNames?: ReadonlySet<string>;
-  /**
-   * Set only by a runner that pins the session's tool listing: the names its pin sends, or on a
-   * series' first request the MCP tools chosen by size. Unset, every MCP tool stays deferred.
-   */
   sessionPinnedToolNames?: ReadonlySet<string>;
-  /** Set by a runner that loads an on-demand tool as soon as the model looks it up. */
+  hasSessionToolListing?: boolean;
   loadOnDemandTool?: (name: string) => void;
   directOnlyToolNames?: ReadonlySet<string>;
   baselineDirectOnlyToolNames?: ReadonlySet<string>;

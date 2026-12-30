@@ -54,7 +54,6 @@ export function createClaudeCliGatewayConfig(
   } satisfies OpenClawConfig;
 }
 
-// Synthetic Claude executable for the Gateway account-continuity scenarios.
 export const createClaudeAuthFixture = (workspaceDir: string, projectDir: string) => String.raw`
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");

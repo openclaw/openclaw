@@ -1,4 +1,3 @@
-// Shared authoring text for every Workshop writer: the tool description, reviews, and /learn.
 export const SKILL_AUTHORING_STANDARDS_PROMPT = [
   "Skill authoring standard:",
   "- Write this skill for an agent carrying out a future task of this kind. It may use a different model and may not have this conversation’s context. State the intended result and how to recognize success. Facts and general preferences belong in memory only where supported and authorized.",
@@ -9,7 +8,6 @@ export const SKILL_AUTHORING_STANDARDS_PROMPT = [
   "- Name the class of work. In the description, lead with the distinguishing situations and say what the skill produces; aim for ≤160 bytes and preserve valid triggers when editing.",
 ].join("\n");
 
-/** What counts as a skill lesson and how it lands; shared by background review, /learn and draft review. */
 export const SKILL_LEARNING_METHOD_PROMPT = [
   "The purpose of self-learning is to accumulate expertise, not instructions.",
   "For a task this user is likely to repeat, what would a capable agent otherwise miss, misunderstand or have to rediscover on a different request of that kind? Ground the lesson in a correction, demonstrated result or verified gap. Say what decision or action changes. A task-specific expectation, example or decision rule can be enough, even without a command, path or ID.",

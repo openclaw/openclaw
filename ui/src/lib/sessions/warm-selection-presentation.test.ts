@@ -32,7 +32,6 @@ const mainQuery = {
   force: true,
 };
 
-// Hold the returning agent's RPC so assertions cannot pass through network revalidation.
 async function createWarmSelectionHarness(holdObserver = false) {
   const pending = createDeferred<SessionsListResult>();
   const heldMainReadStarted = createDeferred();
@@ -150,7 +149,6 @@ it.each([
       h.emitEvent({ type: "event", event: "config.changed", payload: {} });
       stale.resolve(h.result("main"));
       await refresh;
-      // Navigate before the scheduled corrective read can repair the old agent.
     }
     h.select("writer");
     await vi.advanceTimersByTimeAsync(0);
@@ -178,7 +176,6 @@ it.each([
           expectedSessionId: "main-incarnation",
         }),
       );
-      // The delete promise waits on this held read; its start proves confirmation.
       await h.heldMainReadStarted;
       expect(h.sessions.deletionState("agent:main:main", "main", "main-incarnation")).toBe(
         "confirmed",
@@ -242,7 +239,6 @@ it.each([
       if (target.agentId === "other") {
         expect(h.sessions.state.result).toBe(before);
       }
-      // The retained window cannot cost a second full pass over the same rows.
       const projectedRows = project.mock.calls.reduce(
         (total, [, projected]) => total + projected.length,
         0,

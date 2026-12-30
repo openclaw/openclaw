@@ -492,7 +492,6 @@ conformance("transcript report navigation", (_fixture, engine) => {
         readSessionTranscriptJsonlBytesInDatabase(database, [scope.sessionId, "missing"]),
       ).toEqual(new Map([[scope.sessionId, payloadBytes + events.length]]));
       const visible = readCurrentProjectionSnapshot(database, resolved, (projection) =>
-        // Cold projections reconstruct the retained prefix without cached accounting facts.
         readVisibleTranscriptStats({
           ...projection,
           contextMetadata: undefined,
@@ -582,7 +581,6 @@ conformance("transcript report navigation", (_fixture, engine) => {
             .select(["event_json", "event_zstd"])
             .where("session_id", "=", scope.sessionId),
         ).rows;
-        // SQLite uses zstd navigation; PostgreSQL keeps canonical JSON and delegates to TOAST.
         expect(
           rows.filter((row) => row.event_json === null && row.event_zstd !== null),
         ).toHaveLength(engine === "sqlite" ? 2 : 0);

@@ -1,12 +1,3 @@
-// Sends unlinks this computer committed that Discovery has not confirmed (OCF-281). The claw is
-// already unlinked here; Discovery still lists it, admits its keys at the relay and keeps its name
-// live until it takes the ClawUnlink. Pending unlinks are sent at once, again after transient
-// failures with bounded exponential backoff, and at every start, until Discovery confirms each
-// one. This is the unlink's only retry.
-//
-// Only a success or Discovery's `unlinked` answer confirms an unlink; confirmed entries are
-// dropped. A refusal no resend can change (another 4xx) stays stored as refused, with its code,
-// so status keeps showing that the address was not retired; it is not sent again.
 import type {
   SignedStatement,
   StatementSigner,
@@ -17,22 +8,17 @@ import { PUBLICATION_RETRY_INITIAL_MS, PUBLICATION_RETRY_MAX_MS } from "./public
 
 type Logger = { info: (message: string) => void; warn: (message: string) => void };
 
-/** How one send ended. */
 export type UnlinkSendOutcome =
   | { kind: "confirmed" }
   | { kind: "refused"; code: string }
   | { kind: "retry" };
 
-/** Dependencies of {@link createPendingUnlinkSender}; delays and fetch are injectable for tests. */
 export type PendingUnlinkParams = {
-  /** The current claw record, holding `pending_unlinks`. */
   current: () => StoredClaw | undefined;
-  /** Durably records a confirmed (dropped) or refused (kept, not resent) pending unlink. */
   settle: (
     statement: SignedStatement<"ClawUnlink">,
     outcome: Exclude<UnlinkSendOutcome, { kind: "retry" }>,
   ) => Promise<void>;
-  /** Signs the requests (Discovery takes the statement as the credential). */
   signer: () => Promise<StatementSigner>;
   log: Logger;
   fetchImpl?: typeof fetch;
@@ -41,7 +27,6 @@ export type PendingUnlinkParams = {
   random?: () => number;
 };
 
-// What Discovery's answer means for this statement.
 function outcomeOf(error: unknown): UnlinkSendOutcome {
   if (!(error instanceof DiscoveryRequestError)) {
     return { kind: "retry" };
@@ -54,13 +39,6 @@ function outcomeOf(error: unknown): UnlinkSendOutcome {
     : { kind: "retry" };
 }
 
-/**
- * Creates the sender. `start` resumes delivery once per lifetime, joining an active run without
- * extending it. `flush` sends one newly committed unlink on its own request and resolves when that
- * attempt ends, so older pending unlinks never delay it; if it must be sent again the sender's
- * backoff takes it over. `stop` cancels retries and requests; a start after a stop waits for the
- * stopped run to end, then runs anew.
- */
 export function createPendingUnlinkSender(params: PendingUnlinkParams) {
   const initialDelay = params.initialDelayMs ?? PUBLICATION_RETRY_INITIAL_MS;
   const maxDelay = params.maxDelayMs ?? PUBLICATION_RETRY_MAX_MS;
@@ -70,9 +48,7 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lifetime = new AbortController();
-  // Statements a flush is sending right now; runs skip them so one statement has one request.
   const flushing = new Set<string>();
-  // A flush left work to retry while a run was in flight; that run arms the retry as it ends.
   let retryAfterRun = false;
 
   const cancelTimer = () => {
@@ -94,7 +70,6 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
     timer.unref?.();
   };
 
-  // Arms a retry for work a flush could not deliver, unless one is already coming.
   const retryLater = () => {
     if (!active) {
       return;
@@ -108,7 +83,6 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
 
   type Pending = NonNullable<StoredClaw["pending_unlinks"]>[number];
 
-  // Sends one pending unlink and records a final answer; true when it must be sent again.
   const sendOne = async (pending: Pending, signal: AbortSignal): Promise<boolean> => {
     const label = `${pending.hostname} (claw ${pending.statement.body.claw_id})`;
     let outcome: UnlinkSendOutcome;
@@ -141,7 +115,6 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
     return false;
   };
 
-  // Sends each unsettled pending unlink once; true when one must be sent again.
   const sendAll = async (signal: AbortSignal): Promise<boolean> => {
     let retry = false;
     for (const pending of params.current()?.pending_unlinks ?? []) {
@@ -165,9 +138,6 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
     }
   };
 
-  // One run sends everything pending. It decides on a retry in the same step that clears
-  // `inflight`, so a flush either sees the run and leaves the retry to it, or arms its own.
-  // A stopped run ends without arming anything.
   const run = (): Promise<void> => {
     if (!active) {
       return Promise.resolve();
@@ -204,12 +174,7 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
   };
 
   return {
-    /** Resumes delivery once per lifetime, joining active work or preserving its backoff. */
     start: resume,
-    /**
-     * Sends the newly committed `statement` now, on its own request, and resolves when that
-     * attempt ends. Other pending unlinks keep their own run and backoff.
-     */
     async flush(statement: SignedStatement<"ClawUnlink">): Promise<void> {
       const pending = params
         .current()

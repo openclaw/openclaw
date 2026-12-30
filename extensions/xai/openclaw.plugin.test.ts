@@ -14,7 +14,6 @@ const manifest = JSON.parse(
 describe("xAI plugin manifest", () => {
   it("owns the shipped x-ai auth and catalog aliases", () => {
     expect(manifest.providerAuthAliases).toEqual({ "x-ai": "xai" });
-    // Discovery also answers under x-ai; the catalog must publish those rows as xai.
     expect(manifest.modelCatalog?.aliases).toEqual({ "x-ai": { provider: "xai" } });
   });
 

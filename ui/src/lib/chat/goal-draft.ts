@@ -31,7 +31,6 @@ export function restoreGoalDraft({ goalMode, previousInput }: StoredGoalDraft = 
   return { ...goalMode, previousDraft: { chatMessage: goalMode.previousDraft, ...previousInput } };
 }
 
-/** Browser drafts keep their interpretation with their text, including after reload. */
 export function isChatGoalDraftMode(value: unknown): value is ChatGoalDraftMode<string> {
   if (!isRecord(value) || (value.sessionId !== undefined && typeof value.sessionId !== "string")) {
     return false;

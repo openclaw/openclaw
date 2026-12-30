@@ -1,4 +1,3 @@
-// Doctor-only import for retired per-server MCP OAuth JSON stores.
 import fs from "node:fs";
 import path from "node:path";
 import { root, type Root } from "@openclaw/fs-safe";
@@ -54,8 +53,6 @@ async function listLegacySourcePathsFromRoot(params: {
   stateRoot: Root;
   stateDir: string;
 }): Promise<string[]> {
-  // Validate the legacy directory through the pinned root before creating any
-  // retired-runtime lock sidecars. A symlinked directory must never escape stateDir.
   const entries = await params.stateRoot.list(LEGACY_MCP_OAUTH_DIR, {
     withFileTypes: true,
   });
@@ -64,7 +61,6 @@ async function listLegacySourcePathsFromRoot(params: {
   );
 }
 
-/** Detect exact retired MCP OAuth filenames only for an explicit Doctor flow. */
 export function detectLegacyMcpOAuthStores(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -212,7 +208,6 @@ async function migrateOneStore(params: {
         beforeClaim: () => params.beforeClaim?.(params.sourcePath),
       });
     }
-    // Only the worker's definite pre-commit outcome can release this claim back to legacy code.
     restoreSource = false;
     const outcome = await importLegacyMcpOAuthStore(params.context, {
       sourceKey,
@@ -266,7 +261,6 @@ async function migrateOneStore(params: {
   return { changes, warnings, notices };
 }
 
-/** Import retired MCP OAuth stores while excluding old Gateways that can recreate them. */
 export async function migrateLegacyMcpOAuthStores(params: {
   detected: LegacyMcpOAuthDetection;
   stateDir: string;
@@ -318,8 +312,6 @@ export async function migrateLegacyMcpOAuthStores(params: {
       const context = captureOpenClawStateWorkerContext({ env });
       for (const sourcePath of sourcePaths) {
         try {
-          // Retired releases serialize complete refresh/login flows on this exact
-          // path. Hold their lock while claiming bytes so an old CLI cannot race Doctor.
           params.beforeLegacyLock?.(sourcePath);
           const result = await withRootBoundedLegacyFileLock(
             {

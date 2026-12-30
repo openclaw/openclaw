@@ -35,9 +35,7 @@ if (phase === "seed") {
   await writeFile(fixturePath, JSON.stringify({ ...fixture, rows }));
 } else if (phase === "recall") {
   const fixture = JSON.parse(await readFile(fixturePath, "utf8"));
-  // Let chat.send be the first path that loads the archived conversation.
   await waitForArchives(context, [fixture.sessionId]);
-  // The HTTP case supplies get_weather externally; the agent recall uses no tools.
   const config = await gatewayCall(context, "config.get", {});
   const policy = await gatewayCall(context, "config.patch", {
     raw: JSON.stringify({ tools: { allow: [], deny: ["*"] } }),

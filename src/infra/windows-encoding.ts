@@ -1,6 +1,6 @@
-// Detects Windows console/OEM code pages and decodes console output encodings.
 import { spawnSync } from "node:child_process";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import iconv from "iconv-lite";
 import { resolveDiagnosticProcessEnv } from "./process-env.js";
 import { assertAppContainerSpawnSupported } from "./windows-appcontainer-spawn.js";
 import { getWindowsCmdExePath, queryWindowsRegistryValue } from "./windows-install-roots.js";
@@ -26,22 +26,16 @@ const WINDOWS_CODEPAGE_ENCODING_MAP: Record<number, string> = {
 };
 const WINDOWS_ENCODING_PROBE_TIMEOUT_MS = 5_000;
 
-// Task Scheduler launchers use the system OEM page. Interactive consoles can
-// override it, so generated scripts also declare this page before their body.
 const WINDOWS_NLS_CODEPAGE_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage";
 
 const WINDOWS_OEM_CODEPAGE_ENCODING_MAP: Record<number, string> = {
   65001: "utf-8",
-  // These locales use the same ANSI/OEM identifier; labels match the ANSI map.
   874: "windows-874",
   932: "shift_jis",
   936: "gbk",
   949: "euc-kr",
   950: "big5",
   1258: "windows-1258",
-  // OEM-only single-byte pages used by windows-125x ANSI hosts, iconv-lite
-  // `cp###` labels. 864 is omitted: real CP864 repurposes ASCII 0x25 "%",
-  // which generated cmd scripts contain. Unsupported OEM pages fail closed.
   437: "cp437",
   720: "cp720",
   737: "cp737",
@@ -70,13 +64,11 @@ let cachedWindowsConsoleEncoding: string | null | undefined;
 let cachedWindowsSystemEncoding: string | null | undefined;
 let cachedWindowsOemCodePage: number | null | undefined;
 
-/** Extracts a Windows console code page number from localized `chcp` output. */
 function parseWindowsCodePage(raw: string): number | null {
   const codePage = Number(raw.match(/\b(\d{3,5})\b/)?.[1]);
   return codePage > 0 ? codePage : null;
 }
 
-/** Resolves and caches the current Windows console encoding for subprocess output. */
 export function resolveWindowsConsoleEncoding(): string | null {
   if (process.platform !== "win32") {
     return null;
@@ -84,16 +76,14 @@ export function resolveWindowsConsoleEncoding(): string | null {
   if (cachedWindowsConsoleEncoding !== undefined) {
     return cachedWindowsConsoleEncoding;
   }
-  cachedWindowsConsoleEncoding = probeWindowsEncoding(getWindowsCmdExePath, [
-    "/d",
-    "/s",
-    "/c",
-    "chcp",
-  ]);
+  cachedWindowsConsoleEncoding = probeWindowsEncoding(
+    getWindowsCmdExePath,
+    ["/d", "/s", "/c", "chcp"],
+    { ...WINDOWS_CODEPAGE_ENCODING_MAP, ...WINDOWS_OEM_CODEPAGE_ENCODING_MAP },
+  );
   return cachedWindowsConsoleEncoding;
 }
 
-/** Resolves and caches the Windows system encoding used by legacy text files. */
 function resolveWindowsSystemEncoding(): string | null {
   if (process.platform !== "win32") {
     return null;
@@ -104,11 +94,16 @@ function resolveWindowsSystemEncoding(): string | null {
   cachedWindowsSystemEncoding = probeWindowsEncoding(
     () => "powershell.exe",
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Text.Encoding]::Default.CodePage"],
+    WINDOWS_CODEPAGE_ENCODING_MAP,
   );
   return cachedWindowsSystemEncoding;
 }
 
-function probeWindowsEncoding(command: () => string, args: string[]): string | null {
+function probeWindowsEncoding(
+  command: () => string,
+  args: string[],
+  encodings: Record<number, string>,
+): string | null {
   assertAppContainerSpawnSupported();
   try {
     const result = spawnSync(command(), args, {
@@ -120,19 +115,17 @@ function probeWindowsEncoding(command: () => string, args: string[]): string | n
       timeout: WINDOWS_ENCODING_PROBE_TIMEOUT_MS,
     });
     const codePage = parseWindowsCodePage(`${result.stdout ?? ""}\n${result.stderr ?? ""}`);
-    return codePage !== null ? (WINDOWS_CODEPAGE_ENCODING_MAP[codePage] ?? null) : null;
+    return codePage !== null ? (encodings[codePage] ?? null) : null;
   } catch {
     return null;
   }
 }
 
-/** Resolves and caches the boot-time Windows OEM encoding cmd.exe reads batch files with. */
 export function resolveWindowsOemEncoding(): string | null {
   const codePage = resolveWindowsOemCodePage();
   return codePage !== null ? (WINDOWS_OEM_CODEPAGE_ENCODING_MAP[codePage] ?? null) : null;
 }
 
-/** Resolves and caches the numeric boot-time Windows OEM code page. */
 export function resolveWindowsOemCodePage(): number | null {
   if (process.platform !== "win32") {
     return null;
@@ -145,12 +138,10 @@ export function resolveWindowsOemCodePage(): number | null {
   return cachedWindowsOemCodePage;
 }
 
-/** Returns the numeric Windows OEM page for one resolver encoding label. */
 export function resolveWindowsOemCodePageForEncoding(encoding: string): number | null {
   return WINDOWS_OEM_ENCODING_CODEPAGE_MAP.get(encoding) ?? null;
 }
 
-/** Decodes one complete subprocess output buffer, preferring valid UTF-8 before legacy code pages. */
 export function decodeWindowsOutputBuffer(params: {
   buffer: Buffer;
   platform?: NodeJS.Platform;
@@ -162,14 +153,12 @@ export function decodeWindowsOutputBuffer(params: {
   });
 }
 
-/** Decodes a text file, preferring valid UTF-8 before the Windows system encoding. */
 export function decodeWindowsTextFileBuffer(
   params: Parameters<typeof decodeWindowsOutputBuffer>[0],
 ): string {
   return createWindowsTextFileDecoder({ ...params, prefix: params.buffer }).decode(params.buffer);
 }
 
-/** Select once from the leading window; later pages keep the same file encoding. */
 export function createWindowsTextFileDecoder(params: {
   prefix: Buffer;
   complete?: boolean;
@@ -184,7 +173,6 @@ export function createWindowsTextFileDecoder(params: {
     return new TextDecoder("utf-8", { ignoreBOM: true });
   }
   try {
-    // A fixed window can end inside a valid multibyte character.
     new TextDecoder("utf-8", { fatal: true }).decode(params.prefix, {
       stream: params.complete === false,
     });
@@ -194,9 +182,7 @@ export function createWindowsTextFileDecoder(params: {
     if (encoding && normalizeLowercaseStringOrEmpty(encoding) !== "utf-8") {
       try {
         return new TextDecoder(encoding);
-      } catch {
-        // Unsupported system encodings retain the existing UTF-8 replacement behavior.
-      }
+      } catch {}
     }
     return new TextDecoder("utf-8", { ignoreBOM: true });
   }
@@ -209,6 +195,21 @@ function decodeUtf16BomBuffer(buffer: Buffer): string | undefined {
     : undefined;
 }
 
+type OutputTextDecoder = {
+  decode(buffer?: Buffer, options?: { stream?: boolean }): string;
+};
+
+function createLegacyDecoder(encoding: string): OutputTextDecoder {
+  try {
+    return new TextDecoder(encoding);
+  } catch (error) {
+    if (!iconv.encodingExists(encoding)) {
+      throw error;
+    }
+    return { decode: (buffer) => (buffer ? iconv.decode(buffer, encoding) : "") };
+  }
+}
+
 function decodeWindowsBufferWithFallback(params: {
   buffer: Buffer;
   platform?: NodeJS.Platform;
@@ -219,8 +220,6 @@ function decodeWindowsBufferWithFallback(params: {
     return params.buffer.toString("utf8");
   }
 
-  // Windows PowerShell files and command output can declare UTF-16 with a BOM;
-  // honor it before consulting either the system or console legacy code page.
   const utf16 = decodeUtf16BomBuffer(params.buffer);
   if (utf16 !== undefined) {
     return utf16;
@@ -236,13 +235,12 @@ function decodeWindowsBufferWithFallback(params: {
     return params.buffer.toString("utf8");
   }
   try {
-    return new TextDecoder(encoding).decode(params.buffer);
+    return createLegacyDecoder(encoding).decode(params.buffer);
   } catch {
     return params.buffer.toString("utf8");
   }
 }
 
-/** Creates a streaming decoder for subprocess output chunks that may split multibyte characters. */
 export function createWindowsOutputDecoder(params?: {
   platform?: NodeJS.Platform;
   preserveUtf8Bom?: boolean;
@@ -257,10 +255,10 @@ export function createWindowsOutputDecoder(params?: {
   const normalizedEncoding = normalizeLowercaseStringOrEmpty(encoding);
   const legacyDecoder =
     platform === "win32" && encoding && normalizedEncoding !== "utf-8"
-      ? new TextDecoder(encoding)
+      ? createLegacyDecoder(encoding)
       : null;
   const preserveUtf8Bom = params?.preserveUtf8Bom === true;
-  let decoder = new TextDecoder(
+  let decoder: OutputTextDecoder = new TextDecoder(
     "utf-8",
     legacyDecoder
       ? {
@@ -280,11 +278,8 @@ export function createWindowsOutputDecoder(params?: {
     if (!legacyDecoder || decoder === legacyDecoder) {
       return decoder.decode(buffer, options);
     }
-    // Stay on strict UTF-8 until it fails; replay any pending lead bytes through the legacy
-    // decoder so split GBK/Big5/etc. characters are not lost at the fallback boundary.
     try {
       const decoded = decoder.decode(buffer, options);
-      // Four trailing bytes contain every possible incomplete UTF-8 sequence.
       const trailingBuffer =
         buffer && buffer.length < 4 && pendingUtf8Bytes.length > 0
           ? Buffer.concat([pendingUtf8Bytes, buffer])
@@ -323,7 +318,6 @@ export function createWindowsOutputDecoder(params?: {
           ? buffer
           : Buffer.concat([Buffer.from([pendingBomByte]), buffer]);
       const [first, second] = candidate;
-      // Delay only an ambiguous UTF-16 lead byte; replay non-matches unchanged.
       if (second === undefined && (first === 0xff || first === 0xfe)) {
         pendingBomByte = first;
         return "";

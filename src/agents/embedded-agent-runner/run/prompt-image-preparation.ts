@@ -11,10 +11,8 @@ type PromptExecutionAttempt = Pick<
 > & { model: { input?: string[] } };
 type PromptImageResult = Awaited<ReturnType<typeof detectAndLoadPromptImages>>;
 
-/** Prepares ordered prompt images using the admitted media and filesystem policy. */
 export async function prepareEmbeddedAttemptPromptExecution(input: {
   attempt: PromptExecutionAttempt;
-  /** Prepared run owner; scopes media roots without re-resolving session identity. */
   mediaOwnerAgentId: string;
   effectiveFsWorkspaceOnly: boolean;
   effectiveWorkspace: string;
@@ -22,6 +20,7 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   sandbox?: SandboxContext | null;
   skipPromptSubmission: boolean;
   pluginHarness?: boolean;
+  signal?: AbortSignal;
 }): Promise<
   PromptImageResult & {
     imageOrder?: PromptExecutionAttempt["imageOrder"];
@@ -40,29 +39,32 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   }
 
   const { attempt } = input;
-  const result = await detectAndLoadPromptImages({
-    prompt: input.prompt,
-    workspaceDir: input.effectiveWorkspace,
-    agentWorkspaceDir: attempt.workspaceDir,
-    model: attempt.model,
-    existingImages: attempt.images,
-    imageOrder: attempt.imageOrder,
-    media: attempt.media,
-    userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
-    maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
-    workspaceOnly: input.effectiveFsWorkspaceOnly,
-    localRoots: input.effectiveFsWorkspaceOnly
-      ? undefined
-      : sessionMediaLocalRoots({
-          cfg: attempt.config,
-          agentId: input.mediaOwnerAgentId,
-          sessionWorkspaceDir: input.effectiveWorkspace,
-        }),
-    sandbox:
-      input.sandbox?.enabled && input.sandbox.fsBridge
-        ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
-        : undefined,
-  });
+  const result = await detectAndLoadPromptImages(
+    {
+      prompt: input.prompt,
+      workspaceDir: input.effectiveWorkspace,
+      agentWorkspaceDir: attempt.workspaceDir,
+      model: attempt.model,
+      existingImages: attempt.images,
+      imageOrder: attempt.imageOrder,
+      media: attempt.media,
+      userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
+      maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
+      workspaceOnly: input.effectiveFsWorkspaceOnly,
+      localRoots: input.effectiveFsWorkspaceOnly
+        ? undefined
+        : sessionMediaLocalRoots({
+            cfg: attempt.config,
+            agentId: input.mediaOwnerAgentId,
+            sessionWorkspaceDir: input.effectiveWorkspace,
+          }),
+      sandbox:
+        input.sandbox?.enabled && input.sandbox.fsBridge
+          ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
+          : undefined,
+    },
+    input.signal,
+  );
   if (!input.pluginHarness) {
     return result;
   }
@@ -73,7 +75,6 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   return {
     ...result,
     imageOrder: result.images.length ? result.images.map(() => "inline" as const) : undefined,
-    // Images are already inline; native harnesses still need admitted file sources.
     media: media?.length ? media : undefined,
   };
 }

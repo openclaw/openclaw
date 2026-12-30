@@ -50,7 +50,6 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 
 const GATEWAY_COPY_MODEL_LABEL_MAX_CHARS = 384;
 
-/** Resolve under ordinary read policy; navigation never creates, imports, or installs bindings. */
 export async function resolveSessionCatalogGatewayConversation(params: {
   request: SessionsCatalogContinueParams;
   provider: SessionCatalogProvider;
@@ -130,7 +129,6 @@ export async function resolveSessionCatalogGatewayConversation(params: {
         ),
       };
     }
-    // Carry the incarnation from the same row whose catalog provenance was verified.
     return {
       ok: true,
       destination: { sessionKey: binding.sessionKey, sessionId: entry.sessionId },
@@ -235,7 +233,6 @@ function gatewayCopyNotice(params: {
     : `${boundary}\n\nThe source model, ${sourceModel}, is not available to this Team agent, and it has no configured model.`;
 }
 
-/** Source-authorized plugin routes use the same Gateway adoption and creation owner. */
 export function createSessionCatalogGatewayCopyHandler(provider: SessionCatalogProvider) {
   return defineValidatedGatewayHandler(
     "sessions.catalog.continue",
@@ -337,8 +334,6 @@ export async function copySessionCatalogToGateway(params: {
     },
   };
   const continuation = continuationLease.continuation;
-  // Creation claims persist before dispatch. Only an unclaimed reservation or the
-  // lifecycle owner's proven rollback can retry; an absent row alone proves nothing.
   const commitGuard = () => {
     assertSourceCurrent();
     continuation?.assertCurrent();
@@ -545,8 +540,6 @@ export async function copySessionCatalogToGateway(params: {
   }
   const created = createdResult.value;
   if (!created.ok) {
-    // Only the lifecycle owner's explicit successful rollback permits another attempt.
-    // An arbitrary error or absent row cannot distinguish failure from later deletion.
     if (created.initializationRolledBack || created.initializationNotCommitted) {
       await continuation?.rollback();
     }

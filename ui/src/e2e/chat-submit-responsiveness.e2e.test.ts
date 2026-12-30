@@ -115,7 +115,6 @@ suite.define(() => {
       textarea.addEventListener(
         "keydown",
         function onSubmit(event) {
-          // Meta+Enter emits a modifier keydown first; only submission queues the next input.
           if (event.key !== "Enter") {
             return;
           }

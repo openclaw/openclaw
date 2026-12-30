@@ -71,16 +71,13 @@ async function listSources(params: MigrationInput): Promise<AuthSource[]> {
     }
     sources.set(name, source);
   }
-  return (
-    [...sources.values()]
-      .filter((source) => !explicitlyOwnsRoot(params) || source.claimPaths.length > 0)
-      // Publish the complete destination first; retain source identity until every key is removed.
-      .toSorted(
-        (left, right) =>
-          Number(left.name === "creds.json") - Number(right.name === "creds.json") ||
-          left.name.localeCompare(right.name),
-      )
-  );
+  return [...sources.values()]
+    .filter((source) => !explicitlyOwnsRoot(params) || source.claimPaths.length > 0)
+    .toSorted(
+      (left, right) =>
+        Number(left.name === "creds.json") - Number(right.name === "creds.json") ||
+        left.name.localeCompare(right.name),
+    );
 }
 
 export const whatsappLegacyStateMigration: PluginDoctorStateMigration = {
@@ -227,7 +224,6 @@ export const whatsappLegacyStateMigration: PluginDoctorStateMigration = {
         backup.assertUnchanged();
         expected.set(source.name, backup.snapshot.sha256);
       }
-      // Persist intent before publishing credentials, so a crash followed by logout cannot relink.
       if (
         !(await receipts.registerIfAbsent(sourceIdentity, {
           targetDigest: credentialSetDigest(expected),

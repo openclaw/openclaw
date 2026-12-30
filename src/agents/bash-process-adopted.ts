@@ -18,18 +18,14 @@ import {
   type ProcessSession,
 } from "./bash-process-registry.js";
 
-/** Declared services (`background: true`) are admitted, never evicted. Survivors are tracked, not counted. */
 const MAX_SERVICES_PER_SESSION = 16;
 const MAX_SERVICES_PER_GATEWAY = 64;
 
-// Background starts hold a slot from admission until their session is running
-// or startup fails, so concurrent starts cannot pass the limit together.
 const reservations = resolveGlobalSingleton(
   Symbol.for("openclaw.execServiceReservations"),
   () => new Set<{ scopeKey: string | undefined }>(),
 );
 
-/** Explain the limit when a new service would cross it; undefined when there is room. */
 function serviceCapacityError(scopeKey: string | undefined): string | undefined {
   const running = listRunningSessions().filter(
     (session) => session.independentService === true && !session.exited,
@@ -45,10 +41,6 @@ function serviceCapacityError(scopeKey: string | undefined): string | undefined 
   return `This session runs ${inSession} of ${MAX_SERVICES_PER_SESSION} allowed services (Gateway: ${total} of ${MAX_SERVICES_PER_GATEWAY}). Use process list to see them and process kill <sessionId> to stop ones you no longer need.`;
 }
 
-/**
- * Admit one new service or throw the limit error. Dispose the slot once the
- * service is a running session (it then counts itself) or startup failed.
- */
 export function reserveServiceSlot(
   scopeKey: string | undefined,
   isService = true,
@@ -73,7 +65,11 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
   return command ? `pid ${pid} (${command})` : `pid ${pid}`;
 }
 
-function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
+function adoptSurvivor(
+  parent: ProcessSession,
+  survivor: ReleasedProcess,
+  releaseEgress: () => void,
+) {
   const requestOwners = readExecRequestOwners(parent);
   const owners = parent.accessLossOwners ?? requestOwners;
   const session = createProcessSession({
@@ -82,6 +78,9 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
     sessionKey: parent.sessionKey,
+    startedByTaskRunId: parent.startedByTaskRunId,
+    taskOwnershipChecked: parent.taskOwnershipChecked,
+    pendingSubagentTask: parent.pendingSubagentTask,
     agentId: parent.agentId,
     cleanupMs: parent.cleanupMs,
     notifyOnExit: false,
@@ -114,6 +113,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
   };
   const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () => {
     signal?.removeEventListener("abort", cancel);
+    releaseEgress();
     session.cleanupUncertain = false;
     markExited(
       session,
@@ -124,12 +124,14 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     );
   });
   if (!adopted) {
+    releaseEgress();
     return undefined;
   }
   let stopping: ReturnType<typeof adopted.stop> | undefined;
   session.adopted = {
     stop: () =>
       (stopping ??= (async () => {
+        releaseEgress();
         const outcome = await adopted.stop();
         if (outcome.status === "uncertain") {
           session.cleanupUncertain = true;
@@ -152,18 +154,18 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
   return session;
 }
 
-/**
- * Adopt every process a completed command left running as a tracked background
- * session of its session. Capacity belongs to declared services only
- * (`reserveServiceSlot`): a survivor neither counts nor is stopped for capacity,
- * so nothing escapes custody and no helper is killed. Returns the lines for the tool result.
- */
 export function adoptExecSurvivors(
   parent: ProcessSession,
   survivors: readonly ReleasedProcess[],
+  revokeEgress?: () => void,
 ): string[] {
+  const egressHolders = new Set(survivors);
   const adopted = survivors.flatMap((survivor) => {
-    const session = adoptSurvivor(parent, survivor);
+    const session = adoptSurvivor(parent, survivor, () => {
+      if (egressHolders.delete(survivor) && egressHolders.size === 0) {
+        revokeEgress?.();
+      }
+    });
     return session ? [`${formatProcess(survivor)} as session ${session.id}`] : [];
   });
   return adopted.length > 0

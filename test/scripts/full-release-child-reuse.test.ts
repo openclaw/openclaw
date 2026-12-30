@@ -18,7 +18,6 @@ import { createReleaseEvidenceReplay } from "../../scripts/lib/release-evidence-
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-// Keep promise-based retry sleeps on the same clock as the deadline assertions.
 vi.mock("node:timers/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:timers/promises")>()),
   setTimeout: (delay: number) =>
@@ -421,7 +420,6 @@ describe("independent release child reuse", () => {
       expect(reused.run.conclusion).toBe(conclusion);
       expect(JSON.stringify(reused.receipt)).toBe(originalBytes);
       if (conclusion === "failure") {
-        // Exercise the workflow entrypoint and its real gh/ZIP transport, not only helpers.
         const directory = tempDirs.make("q-waiver-rerun-");
         writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "commonjs" }));
         const archive = await data.deps.downloadArchive();
@@ -645,7 +643,6 @@ else {
       }
       return Response.json(data.artifact);
     });
-    // The source parent retried after dispatch; its original attempt is still exact.
     const currentParent = { ...data.parent, run_attempt: 2 };
     let jobReads = 0;
     const github = async (endpoint: string) => {
@@ -728,7 +725,7 @@ else {
     const selection = await discoverReusableReleaseChild(data.request, data.deps);
     expect(selection).not.toBeNull();
     expect(selection!.inputs).toEqual(data.receipt.inputs);
-    expect(selection!.inputs.mode).toBe("kova");
+    expect(selection!.inputs.mode).toBe("qa-lab");
     await expect(
       validateReusableReleaseChild({ ...selection, inputs }, data.request, data.deps),
     ).resolves.toMatchObject({ receipt: { inputs: data.receipt.inputs } });
@@ -737,6 +734,55 @@ else {
     data.request.inputs = selection!.inputs;
     expect(await discoverReusableReleaseChild(data.request, data.deps)).not.toBeNull();
   });
+
+  it("does not reuse prior performance mode inputs as native QA evidence", async () => {
+    const inputs = releaseChildDispatchInputs(
+      readFileSync(".github/workflows/openclaw-performance.yml", "utf8"),
+      [
+        "target_ref=" + TARGET,
+        "mode=qa-lab",
+        "profile=release",
+        "repeat=3",
+        "publish_reports=false",
+      ].flatMap((field) => ["-f", field]),
+    );
+    const data = await fixture("productPerformance", { ...inputs, mode: "previous-engine" });
+    const selection = await discoverReusableReleaseChild(data.request, data.deps);
+    expect(selection).not.toBeNull();
+    const request = { ...data.request, inputs };
+    expect(await discoverReusableReleaseChild(request, data.deps)).toBeNull();
+    await expect(validateReusableReleaseChild(selection, request, data.deps)).rejects.toThrow(
+      /selection identity or dispatch inputs changed/,
+    );
+  });
+
+  it.each(["2099.1.1-beta.1", "2099.1.1"])(
+    "does not reuse a selected failed QA execution for %s",
+    async (policyTargetVersion) => {
+      const data = await fixture("productPerformance", { mode: "qa-lab", target_ref: TARGET });
+      const request = { ...data.request, policyTargetVersion };
+      const selection = await discoverReusableReleaseChild(request, data.deps);
+      expect(selection).not.toBeNull();
+      data.run.conclusion = "failure";
+      data.jobs[0]!.name = "QA Lab mock provider performance";
+      data.jobs[0]!.conclusion = "failure";
+      data.receipt.workloadConclusion = "failure";
+      Object.assign(data.receipt.jobs[0]!, {
+        name: data.jobs[0]!.name,
+        conclusion: "failure",
+      });
+      data.receipt.compositeJobsSha256 = jsonDigest({
+        effectiveRunAttempt: 1,
+        plannedRunAttempt: 1,
+        jobs: data.receipt.jobs,
+      });
+      await data.seal();
+      expect(await discoverReusableReleaseChild(request, data.deps)).toBeNull();
+      expect(data.deps.report).toHaveBeenCalledWith(
+        expect.stringContaining("workload does not pass recovery release policy"),
+      );
+    },
+  );
 
   it.each([
     { workflowSha: "", reason: "current parent workflow SHA is invalid" },
@@ -969,6 +1015,40 @@ else {
     ).toBeNull();
   });
 
+  it.each([7, 180])(
+    "honors the pinned waiver retry budget for a %is quota wait",
+    async (seconds) => {
+      const data = await fixture();
+      vi.useFakeTimers();
+      const start = Date.now();
+      const github = vi.fn(data.deps.github).mockRejectedValueOnce(
+        Object.assign(new Error("HTTP 429"), {
+          stdout: `HTTP/2 429\r\nRetry-After: ${seconds}\r\n\r\n{}`,
+        }),
+      );
+      const pin = `contents/scripts/lib/release-validation-waivers.json?ref=${data.request.workflowSha}`;
+      const pending = discoverReusableReleaseChild(
+        { ...data.request, policyTargetVersion: "2099.1.1" },
+        { ...data.deps, github },
+      );
+      if (seconds === 180) {
+        await expect(pending).rejects.toThrow(
+          `${pin} quota unavailable; retry at ${new Date(start + 180_000).toISOString()}`,
+        );
+        expect(github).toHaveBeenCalledOnce();
+        return;
+      }
+      await vi.runAllTimersAsync();
+      await expect(pending).resolves.toMatchObject({ runId: "101" });
+      expect(github.mock.calls.slice(0, 3)).toEqual([
+        [pin],
+        [pin],
+        [expect.stringContaining("actions/workflows/ci.yml/runs?")],
+      ]);
+      expect(Date.now() - start).toBe(7000);
+    },
+  );
+
   it.each([
     ["API rate limit exceeded for private-account", "primary-rate-limit"],
     ["You have exceeded a secondary rate limit", "secondary-rate-limit"],
@@ -978,7 +1058,6 @@ else {
     const data = await fixture();
     const selection = await discoverReusableReleaseChild(data.request, data.deps);
     const root = tempDirs.make("frv-child-gh-failure-");
-    // The fixture is a Node CommonJS executable, regardless of the test runner.
     writeFileSync(join(root, "package.json"), '{"type":"commonjs"}\n');
     const calls = join(root, "calls.txt");
     const gh = join(root, "gh");

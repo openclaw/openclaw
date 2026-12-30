@@ -239,7 +239,6 @@ describe("ChannelWizard", () => {
     expect(view.container.textContent).toContain("send a WhatsApp message to");
     expect(view.container.textContent).not.toContain("Your agent got your message");
     expect(buttonLabels(view.container)).not.toContain("Open chat");
-    // A group message or a failed dispatch still moves the transport timestamp.
     view.update({
       whatsappAccounts: [
         {
@@ -321,7 +320,6 @@ describe("ChannelWizard", () => {
     const reason = "pending DM access request no longer exists";
     const view = renderWizard(whatsappDone, {
       ...props,
-      // The channel owner records why approval failed and reports that nothing changed.
       onWhatsAppAllow: vi.fn(async () => {
         view.update({ pairingError: reason });
         return false;
@@ -355,5 +353,19 @@ describe("ChannelWizard", () => {
       "https://docs.openclaw.ai/channels/slack",
     );
     expect(container.querySelector(".channels-wizard__links")).toBeNull();
+  });
+
+  it("names the channel on its setup link", () => {
+    const externalUrl = "https://t.me/my_bot?start=code";
+    const { container } = renderWizard(
+      wizardStep(
+        { id: "link", type: "note", message: "Open the bot", externalUrl },
+        { channel: "telegram" },
+      ),
+      { channelLabel: () => "Telegram" },
+    );
+    const link = container.querySelector<HTMLAnchorElement>(".channels-wizard__links a");
+    expect(link?.textContent).toBe("Open Telegram");
+    expect(link?.href).toBe(externalUrl);
   });
 });

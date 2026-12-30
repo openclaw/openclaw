@@ -34,7 +34,6 @@ const changedExportMessage =
 const sortedKeys = (labels: string[]) =>
   labels.map((label) => `agent:main:${label}`).toSorted((a, b) => a.localeCompare(b));
 
-// The export owner tests the format matrix; exercise each menu action across distinct UI scopes.
 it.each<
   [string, string[], string, string[], number, "sessions-csv" | "json" | "daily-csv", boolean?]
 >([
@@ -107,7 +106,6 @@ it.each<
     const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
     const { page } = await loadUsagePage(request);
     await showRecentSessions(page);
-    // Match the fixture range so each export interaction renders only its populated day.
     page.read().callbacks.filters.onDatesChange({
       startDate: snapshot.result.startDate,
       endDate: snapshot.result.endDate,
@@ -148,7 +146,6 @@ it.each<
         .toBe(`${query} provider:openai `);
       expect.soft(texts(page.element, ".usage-metric-badge strong")).toEqual(["100", "$1.00", "1"]);
     }
-    // Selection narrows accounting and exports, not the roster available for comparison.
     expect(new Set(texts(page.element, ".session-bar-title"))).toEqual(
       new Set(
         (menuProvider ? expected : query ? ["first", "third"] : ["first", "second", "third"]).map(
@@ -230,6 +227,7 @@ async function loadSessionExport(
   const exportJson = () => selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
   return {
     page,
+    download,
     expectChanged: async (previousDownloads: number) => {
       await exportJson();
       await settleUsagePage(page);
@@ -247,6 +245,37 @@ async function loadSessionExport(
     },
   };
 }
+
+it("projects selected days only in Sessions CSV and preserves detailed exports", async () => {
+  const dailyBreakdown = [
+    { ...usageTotals(100, 1), cacheUnmeasuredInput: 40, date: "2026-08-06", tokens: 100, cost: 1 },
+    { ...usageTotals(300, 3), cacheUnmeasuredInput: 80, date: "2026-08-07", tokens: 300, cost: 3 },
+  ];
+  const dates = dailyBreakdown.map((day) => day.date);
+  const totals = { ...usageTotals(400, 4), cacheUnmeasuredInput: 120 };
+  const { page, download, downloadJson } = await loadSessionExport(totals, () => ({
+    key: "agent:main:planning",
+    usage: { ...totals, activityDates: dates, dailyBreakdown },
+  }));
+  page.read().callbacks.filters.onSelectDay(dates[0]!, false, dates);
+  await settleUsagePage(page);
+  expect(page.read().data.sessions[0]?.usage).toMatchObject({
+    ...usageTotals(100, 1),
+    cacheUnmeasuredInput: 40,
+  });
+  const json = await downloadJson();
+  expect(json.sessions[0]?.usage).toMatchObject({ ...totals, dailyBreakdown });
+  const menu = page.querySelector(".usage-export-menu")!;
+  await selectUsageExport(menu, "daily-csv");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+  expect(download.mock.calls[1]![1].split("\n").slice(1)).toEqual([
+    "2026-08-06,100,0,0,0,100,1,0,0,0,1,40",
+    "2026-08-07,300,0,0,0,300,3,0,0,0,3,80",
+  ]);
+  await selectUsageExport(menu, "sessions-csv");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(3));
+  expect(download.mock.calls[2]![1]).toMatch(/,100,0,0,0,100,1,40$/);
+});
 
 it.each([false, true])(
   "requires a refresh before exporting a replaced physical session (selected: %s)",
@@ -341,7 +370,6 @@ it("exports the detailed latency percentile after refreshing the overview", asyn
   const { page, expectChanged, downloadJson } = await loadSessionExport(
     totals,
     (overview, date) => {
-      // Two quarters contain 100 replies at 100 ms and one at 10,000 ms, respectively.
       const latency = {
         count,
         minMs: 100,

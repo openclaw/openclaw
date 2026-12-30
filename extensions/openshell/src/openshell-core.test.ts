@@ -1,4 +1,3 @@
-// Openshell tests cover openshell core plugin behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -715,6 +714,55 @@ describe("openshell backend manager", () => {
     await expectPathMissing(path.join(workspaceDir, ".openclaw", "sandbox-skills"));
   });
 
+  it.each(["file", "symlink"] as const)(
+    "restores materialized skills on the next mirror exec after guest replacement with %s",
+    async (replacement) => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      await using skills = await createOpenShellTestWorkspace("skills");
+      await using remote = await createOpenShellTestWorkspace("remote");
+      await using remoteAgent = await createOpenShellTestWorkspace("agent-remote");
+      await using outside = await createOpenShellTestWorkspace("outside");
+      await fs.writeFile(path.join(outside.dir, "sentinel"), "preserve");
+      sandboxMocks.remoteRoot = remote.dir;
+      sandboxMocks.remoteAgentRoot = remoteAgent.dir;
+      await fs.writeFile(path.join(skills.dir, "SKILL.md"), "# Skill\n");
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+        if (args[0] === "sandbox" && args[1] === "download") {
+          await fs.cp(remote.dir, expectDefined(args[4], "OpenShell download destination"), {
+            recursive: true,
+          });
+        }
+        return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        skillsWorkspaceDir: skills.dir,
+        mode: "mirror",
+      });
+      const execute = () => backend.buildExecSpec({ command: "true", env: {}, usePty: false });
+      const finish = (token: unknown) =>
+        backend.finalizeExec?.({ status: "completed", exitCode: 0, timedOut: false, token });
+      const first = await execute();
+      const materialized = path.join(remote.dir, ".openclaw", "sandbox-skills");
+      await fs.rm(materialized, { recursive: true });
+      if (replacement === "symlink") {
+        await fs.symlink(outside.dir, materialized, "dir");
+      } else {
+        await fs.writeFile(materialized, "guest replacement");
+      }
+      await finish(first.finalizeToken);
+      await expectPathMissing(path.join(workspace.dir, ".openclaw", "sandbox-skills"));
+      const second = await execute();
+      try {
+        expect((await fs.lstat(materialized)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(outside.dir, "sentinel"), "utf8")).toBe("preserve");
+        expect(await fs.readdir(outside.dir)).toEqual(["sentinel"]);
+      } finally {
+        await finish(second.finalizeToken);
+      }
+    },
+  );
+
   it("keeps a local shadow when the downloaded parent is a file", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     const shadow = ".openclaw/sandbox-skills/user-note";
@@ -868,6 +916,13 @@ describe("openshell fs bridges", () => {
         return;
       }
 
+      let uploadedText: string | undefined;
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+        if (args[1] === "upload" && args.at(-1) === "/sandbox/owner.txt") {
+          uploadedText = await fs.readFile(args.at(-2)!, "utf8");
+        }
+        return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
+      });
       await bridge.writeFile({ filePath: "owner.txt", data: "owner" });
       await expect(fs.readFile(path.join(workspaceDir, "owner.txt"), "utf8")).resolves.toBe(
         "owner",
@@ -880,11 +935,141 @@ describe("openshell fs bridges", () => {
             "upload",
             "--no-git-ignore",
             backend.runtimeId,
-            path.join(workspaceDir, "owner.txt"),
+            expect.stringMatching(/\/openclaw-openshell-upload-[^/]+\/owner\.txt$/),
             "/sandbox/owner.txt",
           ],
         }),
       );
+      expect(uploadedText).toBe("owner");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "uploads literal POSIX backslash filenames through the mirror bridge",
+    async () => {
+      await using workspace = await createOpenShellTestWorkspace("literal-upload");
+      const workspaceDir = workspace.dir;
+      sandboxMocks.remoteRoot = workspaceDir;
+      sandboxMocks.remoteAgentRoot = workspaceDir;
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({ workspaceDir, mode: "mirror" });
+      const sandbox = createSandboxTestContext({
+        overrides: {
+          backendId: "openshell",
+          workspaceDir,
+          agentWorkspaceDir: workspaceDir,
+          containerWorkdir: "/sandbox",
+        },
+      });
+      const bridge = backend.createFsBridge?.({ sandbox });
+      if (!bridge) {
+        throw new Error("Expected an OpenShell mirror filesystem bridge");
+      }
+      await bridge.writeFile({ filePath: "hooks\\notes.txt", data: "literal", mkdir: true });
+      await expect(fs.readFile(path.join(workspaceDir, "hooks\\notes.txt"), "utf8")).resolves.toBe(
+        "literal",
+      );
+      const uploadCall = cliMocks.runOpenShellCli.mock.calls.find(
+        ([params]) => params.args?.[1] === "upload",
+      );
+      expect(uploadCall).toBeDefined();
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "uploads literal POSIX backslash filenames with a nested remote agent root",
+    async () => {
+      await using workspace = await createOpenShellTestWorkspace("literal-nested-agent");
+      const workspaceDir = workspace.dir;
+      const agentWorkspaceDir = path.join(workspaceDir, "agent-workspace");
+      await fs.mkdir(agentWorkspaceDir, { recursive: true });
+      sandboxMocks.remoteRoot = workspaceDir;
+      sandboxMocks.remoteAgentRoot = agentWorkspaceDir;
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir,
+        agentWorkspaceDir,
+        mode: "mirror",
+        remoteAgentWorkspaceDir: "/sandbox/nested/agent",
+      });
+      const sandbox = createSandboxTestContext({
+        overrides: {
+          backendId: "openshell",
+          workspaceDir,
+          agentWorkspaceDir,
+          containerWorkdir: "/sandbox",
+        },
+      });
+      const bridge = backend.createFsBridge?.({ sandbox });
+      if (!bridge) {
+        throw new Error("Expected an OpenShell mirror filesystem bridge");
+      }
+      await bridge.writeFile({
+        filePath: "nested\\agent\\notes.txt",
+        data: "literal",
+        mkdir: true,
+      });
+      await expect(
+        fs.readFile(path.join(workspaceDir, "nested\\agent\\notes.txt"), "utf8"),
+      ).resolves.toBe("literal");
+      const uploadCall = cliMocks.runOpenShellCli.mock.calls.find(
+        ([params]) => params.args?.[1] === "upload",
+      );
+      expect(uploadCall).toBeDefined();
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "uploads a primary workspace path inside an overlapping local agent root",
+    async () => {
+      await using workspace = await createOpenShellTestWorkspace("overlap-local-roots");
+      const workspaceDir = workspace.dir;
+      const agentWorkspaceDir = path.join(workspaceDir, "agent-workspace");
+      await fs.mkdir(agentWorkspaceDir, { recursive: true });
+      sandboxMocks.remoteRoot = workspaceDir;
+      sandboxMocks.remoteAgentRoot = agentWorkspaceDir;
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir,
+        agentWorkspaceDir,
+        mode: "mirror",
+      });
+      const sandbox = createSandboxTestContext({
+        overrides: {
+          backendId: "openshell",
+          workspaceDir,
+          agentWorkspaceDir,
+          containerWorkdir: "/sandbox",
+        },
+      });
+      const bridge = backend.createFsBridge?.({ sandbox });
+      if (!bridge) {
+        throw new Error("Expected an OpenShell mirror filesystem bridge");
+      }
+      await bridge.writeFile({
+        filePath: "agent-workspace/hooks/report.txt",
+        data: "report",
+        mkdir: true,
+      });
+      await expect(
+        fs.readFile(path.join(workspaceDir, "agent-workspace/hooks/report.txt"), "utf8"),
+      ).resolves.toBe("report");
+      const uploadCall = cliMocks.runOpenShellCli.mock.calls.find(
+        ([params]) => params.args?.[1] === "upload",
+      );
+      expect(uploadCall).toBeDefined();
     },
   );
 

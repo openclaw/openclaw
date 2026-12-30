@@ -6,7 +6,6 @@ import { acpSessionRowMatchesEntry } from "./session-meta-keys.js";
 import { captureAcpSessionReadContext } from "./session-meta-read-context.js";
 import type { AcpSessionReadContextInput } from "./session-meta-read.types.js";
 
-/** Resolve only indexed resume candidates; canonical entries still own requester authorization. */
 export async function readAcpResumeSessionOwner(
   params: AcpSessionReadContextInput & {
     agentId: string;
@@ -54,7 +53,6 @@ export async function readAcpResumeSessionOwner(
         if (!read.value || !acpSessionRowMatchesEntry(row, read.value)) {
           return undefined;
         }
-        // Recheck ID, lifecycle, and indexed runtime identity before consuming ownership.
         const [current] = await lookup(row.sessionKey);
         return current &&
           acpSessionRowMatchesEntry(current, read.value) &&

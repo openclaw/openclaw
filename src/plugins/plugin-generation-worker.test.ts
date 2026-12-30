@@ -411,7 +411,7 @@ it.each(["rotation", "invalidation", "shared dependency invalidation"] as const)
   },
 );
 
-it("releases worker custody when the last native staging reader blocks cleanup", async () => {
+it("keeps native worker captures exclusive until invalidation releases custody", async () => {
   await withOpenClawTestState({ label: "worker-busy-retirement" }, async (state) => {
     await using cache = createPluginCache();
     await withPluginCache(cache, async () => {
@@ -422,14 +422,10 @@ it("releases worker custody when the last native staging reader blocks cleanup",
         throw new Error("Expected an idle native capture after worker preparation");
       }
       const instance = path.dirname(path.dirname(root.directory));
-      const unlock = acquireSqliteStagingToken(instance, "read");
-      try {
-        invalidatePluginCacheMetadata(cache);
-        await settlePluginNativeAdmissions(cache);
-        expect(fs.existsSync(instance)).toBe(true);
-      } finally {
-        unlock();
-      }
+      expect(() => acquireSqliteStagingToken(instance, "read")()).toThrow(/locked|busy/i);
+      invalidatePluginCacheMetadata(cache);
+      await settlePluginNativeAdmissions(cache);
+      expect(fs.existsSync(instance)).toBe(false);
       await withPrepared(prepare(fixture), (artifact) => {
         expectBytes(artifact.resolve(fixture.filename), fixture.bytes);
       });
@@ -864,7 +860,7 @@ it("finishes a capture after more than two minutes without retiring its worker",
   }
 });
 
-it("publishes native admission to pinned install roots while capture storage is redirected", async () => {
+it("keeps redirected capture storage receipts out of the pinned operator index", async () => {
   await withOpenClawTestState({ label: "worker-pinned-admission" }, async (state) => {
     const fixture = createFixture(state.path("installed"), false);
     const roots = { ...resolvePluginInstallRoots(state.env), stateDir: state.path("operator") };
@@ -880,15 +876,12 @@ it("publishes native admission to pinned install roots while capture storage is 
               expect(fs.existsSync(state.statePath("tmp", "plugin-captures"))).toBe(false);
               const captured = fs.realpathSync(artifact.resolve(fixture.filename));
               expectBytes(captured, fixture.bytes);
-              const persisted = await readPersistedInstalledPluginIndex({
-                stateDir: roots.stateDir,
-              });
-              const receipt = Object.values(persisted?.plugins[0]?.sourceAdmissions ?? {})[0];
-              expect(receipt?.nativeArtifacts[fixture.filename]?.capturedPath).toBe(captured);
-              const redirected = await readPersistedInstalledPluginIndex({
-                stateDir: state.stateDir,
-              });
-              expect(Object.keys(redirected?.plugins[0]?.sourceAdmissions ?? {})).toHaveLength(0);
+              // The worker keeps the live capture without publishing it to either index.
+              for (const stateDir of [roots.stateDir, state.stateDir]) {
+                const persisted = await readPersistedInstalledPluginIndex({ stateDir });
+                expect(persisted?.plugins).toHaveLength(1);
+                expect(Object.keys(persisted?.plugins[0]?.sourceAdmissions ?? {})).toHaveLength(0);
+              }
             });
           }),
         ),

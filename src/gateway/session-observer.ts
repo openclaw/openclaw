@@ -20,7 +20,6 @@ import {
 import { createSessionObserverCompanionSnapshotReader } from "./session-observer-companion.js";
 import {
   createSessionObserverCompletion,
-  reportSessionObserverDegradation,
   SessionObserverOwnerRefusal,
 } from "./session-observer-completion.js";
 import type { SessionObserverEvent, SessionObserverService } from "./session-observer-contract.js";
@@ -147,8 +146,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       connIds,
       audience.deliveryOptions(digest.sessionKey, agentId),
     );
-  // Narrow run-identity guard shared by persist paths: a digest may still land
-  // while its session is unwatched, but never after a newer run replaces it.
   const runStillCurrent = (runId: string, sessionKey: string, agentId: string) => () =>
     !work.disposed &&
     !supersededRuns.has(runId) &&
@@ -158,10 +155,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     persistDigest,
     stillCurrent: runStillCurrent,
     onMissingEntry: (state) => {
-      // An unpersistable session must not re-bill the utility model every cycle.
       disableModelForRun(state);
     },
-    // JSON logging drops Error's non-enumerable fields; format before serializing.
     onError: (state, error) =>
       observerLog.warn("session observer digest persistence failed", {
         sessionKey: state.sessionKey,
@@ -172,8 +167,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
   const preamblePublisher = createSessionObserverPreamblePublisher({
     isCurrent: (state) => audienceLifecycle.stateIsCurrent(state),
     preparePublication: work.preparePublication,
-    publish: (state, digest) => {
-      broadcastDigest(digest, audience.recipients(state.sessionKey, state.agentId), state.agentId);
+    broadcast: (state, digest) =>
+      broadcastDigest(digest, audience.recipients(state.sessionKey, state.agentId), state.agentId),
+    persist: (state, digest) => {
       work.background(() => persistAcceptedDigest(state, digest, false, "preamble"));
     },
   });
@@ -259,7 +255,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       state.timer ||
       state.terminalHealth ||
       state.digestCount >= MAX_LIVE_DIGESTS_PER_RUN ||
-      // Notes stay sequence-ordered even when the bounded buffer drops its oldest entries.
       (state.notes.at(-MIN_NOTES_PER_DIGEST)?.sequence ?? 0) <= state.lastDigestNoteSequence
     ) {
       return;
@@ -319,7 +314,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     state.lastRunAt = Date.now();
     const lastSelectedSequence = selectedNotes.at(-1)?.sequence ?? state.lastDigestNoteSequence;
     const retireSelectedNotes = () => {
-      // Run rollover replaces state; inFlight keeps its note retirement monotonic.
       state.lastDigestNoteSequence = Math.max(state.lastDigestNoteSequence, lastSelectedSequence);
     };
     const digestIsStale = () =>
@@ -371,8 +365,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
             const criticalTransition =
               (next === "stuck" || next === "waiting-on-user") && previous !== next;
             state.previousDigest = digest;
-            // The existing gateway.controlUi.sessionObserver=false gate prevents this
-            // run entirely, so the wider critical announce inherits the same opt-out.
             const recipients = criticalTransition
               ? audience.criticalRecipients(state.sessionKey, state.agentId)
               : audience.recipients(state.sessionKey, state.agentId);
@@ -392,12 +384,16 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           if (!acceptDigestPublication(session)) {
             return;
           }
-          // The owner's role refused: the run stays off quietly, with no retry and no alarm.
           const refused = error instanceof SessionObserverOwnerRefusal;
           state.consecutiveFailures += 1;
           if (refused || state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
             if (!refused) {
-              reportSessionObserverDegradation(state, error, deps.getConfig());
+              observerLog.warn("session observer disabled after consecutive failures", {
+                sessionKey: state.sessionKey,
+                runId: state.runId,
+                consecutiveFailures: state.consecutiveFailures,
+                error: formatErrorMessage(error),
+              });
             }
             if (final || state.finalPending || state.terminalHealth) {
               retireTerminalState(state);
@@ -422,8 +418,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
             schedule(state);
           }
         }
-        // Pending notes already belong to bounded observer states. Settlement,
-        // not a polling timer or logical eviction, makes their capacity available.
         for (const waiting of states.values()) {
           if (waiting !== state) {
             if (waiting.finalPending) {
@@ -477,16 +471,12 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       }
       return;
     }
-    // A terminal with no recoverable run context still closes the live run, but
-    // one routed terminal duplicate must pass later to finalize durable state.
     if (contextlessTerminalRuns.has(event.runId) && !terminal) {
       return;
     }
     const eventSessionKey = event.sessionKey?.trim();
     const eventAgentId = event.agentId?.trim();
     let knownRun: SessionObserverState | DormantSessionObserverRun | undefined;
-    // Context-reduced terminals may omit either routing field. Recover their
-    // tracked owner by run id before the agent-scoped fail-closed branch.
     if (terminal && (!eventSessionKey || !eventAgentId)) {
       for (const candidate of states.values()) {
         if (candidate.runId === event.runId) {
@@ -545,7 +535,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         (isPreamble || (watchesModel && lifecycle.mayUseModel(scopeKey, agentId, event)));
       if (isRunStart || mayAdmit) {
         session = yield { sessionKey, agentId, reader };
-        // Select revision history only after removing obsolete lifecycle owners.
         lifecycle.retireObsolete(scopeKey, session);
         if (
           !session ||
@@ -680,8 +669,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       state.terminalHealth = terminalHealthFor(event);
       disabledRuns.delete(event.runId);
       const endedAt = asFiniteNumber(event.data.endedAt) ?? Date.now();
-      // previousDigest is set on every ACCEPTED digest of this run; digestCount now
-      // counts attempts (budget), so it no longer implies any digest was published.
       const hasRunDigest = state.previousDigest?.runId === state.runId;
       if (!hasRunDigest && endedAt - state.startedAt < FINAL_DIGEST_MIN_RUN_MS) {
         dormantRuns.delete(state.runId);

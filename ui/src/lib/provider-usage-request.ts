@@ -1,16 +1,18 @@
-// A successful empty usage.status response is valid data, distinct from failure.
-// Cancellation still propagates so consumers can discard superseded work.
 import type { UsageSummary } from "../../../src/infra/provider-usage.types.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 
-export type ProviderUsageRequestResult = { ok: true; value: UsageSummary } | { ok: false };
+type ProviderUsageRequestResult = { ok: true; value: UsageSummary } | { ok: false };
 
 export async function requestProviderUsage(
   client: GatewayBrowserClient,
-  opts?: { signal?: AbortSignal },
+  opts?: { agentId?: string; signal?: AbortSignal },
 ): Promise<ProviderUsageRequestResult> {
   try {
-    const summary = await client.request<UsageSummary>("usage.status", undefined, opts);
+    const summary = await client.request<UsageSummary>(
+      "usage.status",
+      opts?.agentId ? { agentId: opts.agentId } : undefined,
+      opts && { signal: opts.signal },
+    );
     return { ok: true, value: summary };
   } catch (error) {
     if (opts?.signal?.aborted) {

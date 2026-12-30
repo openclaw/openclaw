@@ -1,9 +1,3 @@
-/**
- * Generated plugin model catalog discovery.
- *
- * The existing agent SQLite cache lets provider discovery reuse plugin-owned
- * catalogs without loading runtimes or creating parallel state files.
- */
 import { randomUUID } from "node:crypto";
 import { linkSync, renameSync, unlinkSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -84,7 +78,6 @@ function readPersistedPluginModelCatalogEntries(
   return result.found ? result.value : [];
 }
 
-/** Native Doctor inspection and the public synchronous ModelRegistry SDK contract. */
 export function loadPersistedPluginModelCatalogsReadOnly(
   agentDir: string,
   pluginIds?: readonly string[],
@@ -99,7 +92,6 @@ export function loadPersistedPluginModelCatalogsReadOnly(
   );
 }
 
-/** Applies Doctor's repair to unchanged persisted catalog bytes. */
 export function repairPersistedPluginModelCatalogs(params: {
   agentDir: string;
   catalogs: readonly PersistedPluginModelCatalog[];
@@ -126,8 +118,6 @@ export function repairPersistedPluginModelCatalogs(params: {
     (database) => {
       const kysely = getNodeSqliteKysely<PluginModelCatalogDatabase>(database.db);
       return repairs.flatMap((repair) => {
-        // Compare-and-set protects a concurrent provider refresh from being
-        // overwritten by repair work planned from an older catalog snapshot.
         const result = executeSqliteQuerySync(
           database.db,
           kysely
@@ -160,7 +150,6 @@ function readPersistedPluginModelCatalogMigrationPayloads(
   );
 }
 
-/** Doctor keeps its synchronous sidecar-claim and migration transaction. */
 function replacePersistedPluginModelCatalogEntries(
   agentDir: string,
   catalog: PersistedPluginModelCatalog,
@@ -269,8 +258,6 @@ function retireOrphanedPluginModelCatalogMigrations(params: {
     if (params.protectedPluginIds?.has(pluginId)) {
       continue;
     }
-    // A crashed claim can leave recovery bytes after its source was removed.
-    // The transaction retires them only while the canonical catalog still matches.
     retireCommittedPluginModelCatalogMigration({
       agentDir: params.agentDir,
       pluginId,
@@ -279,7 +266,6 @@ function retireOrphanedPluginModelCatalogMigrations(params: {
   }
 }
 
-/** Doctor-owned import of released sidecars into canonical agent SQLite state. */
 export function migrateLegacyPluginModelCatalogs(params: {
   agentDir: string;
   expectedContents?: ReadonlyMap<string, string>;
@@ -365,8 +351,6 @@ export function migrateLegacyPluginModelCatalogs(params: {
     params.beforeLegacyCatalogClaim?.(catalog.pathname);
     const claimPath = `${catalog.pathname}.doctor-importing-${process.pid}-${randomUUID()}`;
     try {
-      // Claim the exact inode before checking or deleting it; a legacy writer
-      // can safely recreate catalog.json without losing its newer credentials.
       renameSync(catalog.pathname, claimPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -390,14 +374,10 @@ export function migrateLegacyPluginModelCatalogs(params: {
         let published = false;
         try {
           if (readLegacyPluginModelCatalog(catalog.pathname) === catalog.contents) {
-            // A directory can permit reads while forbidding rename. Publish the
-            // verified credential, retain its source, and retry cleanup later.
             replacePersistedPluginModelCatalogEntries(agentDir, catalog);
             published = true;
           }
-        } catch {
-          // Preserve the original source and surface its migration warning.
-        }
+        } catch {}
         recordCatalogMigrationIssue(
           warnings,
           issues,
@@ -413,24 +393,18 @@ export function migrateLegacyPluginModelCatalogs(params: {
       if (readLegacyPluginModelCatalog(claimPath) !== catalog.contents) {
         throw new Error("legacy provider catalog changed before migration could claim it");
       }
-      // Never publish scanned bytes until the exact source inode is claimed.
-      // Catalog and temporary credential recovery commit in one transaction.
       replacePersistedPluginModelCatalogEntries(agentDir, catalog);
       if (!hasCommittedMigratedPluginModelCatalog(agentDir, catalog.pluginId, catalog.contents)) {
         throw new Error("committed provider catalog changed before migration could remove it");
       }
       unlinkSync(claimPath);
     } catch {
-      // linkSync restores without replacing a newer catalog.json created by a
-      // concurrent writer; retain the claim if that canonical path already exists.
       let retainedPath = claimPath;
       try {
         linkSync(claimPath, catalog.pathname);
         retainedPath = catalog.pathname;
         unlinkSync(claimPath);
-      } catch {
-        // Either canonical or claimed bytes remain available for Doctor repair.
-      }
+      } catch {}
       recordCatalogMigrationIssue(
         warnings,
         issues,
@@ -440,8 +414,6 @@ export function migrateLegacyPluginModelCatalogs(params: {
       );
       continue;
     }
-    // Retire the temporary secret only when the same SQLite transaction proves
-    // the authoritative catalog still contains every migrated credential.
     retireCommittedPluginModelCatalogMigration({
       agentDir,
       pluginId: catalog.pluginId,
@@ -452,7 +424,6 @@ export function migrateLegacyPluginModelCatalogs(params: {
   return { migrated, warnings, issues };
 }
 
-/** Replaces rebuildable provider catalogs in the existing per-agent SQLite cache. */
 export async function replacePersistedPluginModelCatalogs(params: {
   agentDir: string;
   pluginCatalogWrites: Readonly<Record<string, string>>;
@@ -494,7 +465,6 @@ export async function replacePersistedPluginModelCatalogs(params: {
   );
 }
 
-/** Removes only cached endpoints known to belong to a just-removed config entry. */
 export async function pruneRemovedProviderPluginModelCatalogs(params: {
   agentDir: string;
   removedProviderBaseUrls: Readonly<Record<string, string>>;
@@ -502,7 +472,6 @@ export async function pruneRemovedProviderPluginModelCatalogs(params: {
   if (Object.keys(params.removedProviderBaseUrls).length === 0) {
     return false;
   }
-  // Discovery plans hold this queue through publication; prune after older plans settle.
   return await MODELS_JSON_STATE.writeQueue.enqueue(
     path.join(params.agentDir, "models.json"),
     async () => {
@@ -537,11 +506,9 @@ export type PluginModelCatalogMetadataSnapshot = Pick<PluginMetadataSnapshot, "o
   normalizePluginId?: (pluginId: string) => string;
 };
 
-/** Resolves the sole enabled plugin that owns a provider's model catalog. */
 export function resolvePluginModelCatalogOwnerPluginId(params: {
   providerId: string;
   pluginMetadataSnapshot?: PluginModelCatalogMetadataSnapshot;
-  /** Generated catalogs may publish a CLI backend's models (claude-cli/<model>). */
   includeCliBackends?: boolean;
 }): string | undefined {
   const snapshot = params.pluginMetadataSnapshot;
@@ -571,7 +538,6 @@ export function resolvePluginModelCatalogOwnerPluginId(params: {
     : undefined;
 }
 
-/** Keeps generated catalog providers only when the catalog plugin still owns them. */
 export function filterGeneratedPluginModelCatalogProviders<T>(params: {
   catalogPluginId?: string;
   isProviderAvailable?: (providerId: string) => boolean;
@@ -606,7 +572,6 @@ export function filterGeneratedPluginModelCatalogProviders<T>(params: {
         }),
     ),
   );
-  // Captured auth, not the retained catalog's credentials, admits deferred inventory.
   if (
     plugin?.activation?.onStartup !== false ||
     !params.isProviderAvailable ||
@@ -614,7 +579,6 @@ export function filterGeneratedPluginModelCatalogProviders<T>(params: {
   ) {
     return providers;
   }
-  // An explicitly keyless connection admits its own route, not its owner's other providers.
   return Object.fromEntries(
     Object.entries(providers).filter(([id, source]) => {
       const configured = findNormalizedProviderValue(params.config?.models?.providers, id);

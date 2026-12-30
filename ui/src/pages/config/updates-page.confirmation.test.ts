@@ -98,7 +98,6 @@ it.each(["loading", "open"] as const)(
         await dialog.waitFor(() => expect(confirmButton()).not.toBeNull());
         expect(updateButton().disabled).toBe(true);
       }
-      // No await in the loading case: retire A before the lazy import can resume.
       harness.gateway.connection.gatewayUrl = "ws://other-gateway.test";
       harness.update({ client: client(requestB) });
       await vi.dynamicImportSettled();

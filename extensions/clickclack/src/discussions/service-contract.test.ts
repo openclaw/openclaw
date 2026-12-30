@@ -72,7 +72,6 @@ describe("ClickClack discussion binding retention", () => {
   it("retains only the newest 1,000 deleted-session bindings", async () => {
     const harness = createHarness(undefined);
     const seededKeys = Array.from({ length: 999 }, (_, i) => `agent:main:retained-detached-${i}`);
-    // Seed persisted rows before the binding owner hydrates its detached index.
     for (const [index, sessionKey] of seededKeys.entries()) {
       const binding = createInboundDiscussionBinding({
         serverBaseUrl: "https://clickclack.example",
@@ -287,6 +286,16 @@ describe("ClickClack discussion service contracts", () => {
   it("serializes local stale cleanup before a replacement open", async () => {
     await h.service.open(sessionKey);
     h.config.channels!.clickclack!.discussions!.workspace = "wsp_team";
+    h.workspaces.mockResolvedValue([
+      ...(await h.workspaces()),
+      {
+        id: "wsp_alias",
+        route_id: "alias-route",
+        slug: "alias",
+        name: "wsp_team",
+        created_at: "2026-07-19T00:00:00.000Z",
+      },
+    ]);
     expect(await h.service.info(sessionKey)).toEqual({ state: "available" });
     expect(await h.service.open(sessionKey)).toMatchObject({ state: "open" });
     expect(h.createChannel).toHaveBeenCalledTimes(2);
@@ -592,7 +601,6 @@ describe("ClickClack discussion service contracts", () => {
         } finally {
           reads.mockRestore();
         }
-        // Explicit synchronous SDK callers retain live file-backed grant semantics.
         expect(target(sideSessionKey, mainSessionKey)).toBeUndefined();
       });
     });

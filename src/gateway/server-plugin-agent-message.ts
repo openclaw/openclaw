@@ -31,10 +31,6 @@ function normalizePluginMessage(params: Pick<RuntimeAgentMessage, "text" | "ment
   return { text, mentions: normalized.value ?? [] };
 }
 
-/**
- * Append one plugin-written agent message, without a model run, to a session the bound
- * caller may write. The caller is the Inbox sender; mention policy stays with the Inbox.
- */
 export async function appendTrustedPluginAgentMessage(
   params: RuntimeAgentMessage,
   resolveGatewayContext?: GatewayContextResolver,
@@ -43,7 +39,6 @@ export async function appendTrustedPluginAgentMessage(
   if (!canTrustedOfficialPluginRequestScopes(scope ?? {})) {
     throw new Error("Agent messages are only available to bundled or trusted official plugins.");
   }
-  // Only an authenticated person's request can name a sender; background work cannot.
   const senderProfileId = scope?.client?.authenticatedUserProfile?.profileId;
   if (!senderProfileId) {
     throw new Error("Agent messages require a signed-in caller.");

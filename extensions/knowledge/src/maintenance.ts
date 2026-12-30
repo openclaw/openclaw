@@ -12,19 +12,10 @@ import type { Stores } from "./stores.js";
 
 type Logger = { info(message: string): void; warn(message: string): void };
 type State = { nextRunAt?: number; lastRun?: MaintenanceRun };
-/** Jobs in one pass, in order. Each is zero-LLM and bounded per call. */
 const JOBS = ["relink"];
 const RELINK_PAGE = 500;
-/** A missed run is caught up shortly after start, once the Gateway settles. */
 const CATCH_UP_DELAY_MS = 60_000;
 
-/**
- * Plugin-owned scheduled maintenance (SPEC §11). Uses the host service
- * scheduler; there is no job store or queue. One pass visits every
- * operator-defined store and partition; one failing store never stops the
- * others. The last pass and the next slot persist in the store registry so a
- * pass missed while the Gateway was down runs after restart.
- */
 export class Maintenance {
   private cron?: Cron;
   private configError?: string;
@@ -52,7 +43,6 @@ export class Maintenance {
     );
   }
 
-  /** Arm the schedule for this service lifetime. */
   start(scheduler: PluginServiceSchedulerV1): Promise<void> {
     this.scheduler = scheduler;
     const previous = this.starting;
@@ -65,7 +55,6 @@ export class Maintenance {
     epoch: number,
     previous?: Promise<void>,
   ) {
-    // A restart joins the preceding initialization, even when it failed.
     await previous?.catch(() => {});
     if (this.scheduler !== scheduler || this.stores.incarnation !== epoch) {
       return;
@@ -83,7 +72,6 @@ export class Maintenance {
     }
     const now = scheduler.now(),
       due = this.state.nextRunAt;
-    // A slot that passed without a recorded run was missed while stopped.
     if (
       due !== undefined &&
       due <= now &&
@@ -102,7 +90,6 @@ export class Maintenance {
     await this.arm(now, scheduler, epoch);
   }
 
-  /** End this lifetime and join initialization, passes and schedule persistence. */
   async stop() {
     this.scheduler = undefined;
     await Promise.allSettled([this.starting, this.running]);
@@ -131,7 +118,6 @@ export class Maintenance {
     });
   }
 
-  /** One pass for one slot, then arm the next slot. Never overlaps itself. */
   pass(trigger: MaintenanceRun["trigger"], slot: number): Promise<void> {
     if (!this.running) {
       const scheduler = this.scheduler,
@@ -199,13 +185,11 @@ export class Maintenance {
             result.failed += out.failed;
             cursor = out.nextCursor ?? undefined;
           } while (cursor);
-          // A pass that linked nothing changed nothing; do not make open views refresh.
           if (linked && scope.visibility === "private") {
             runtime.client.invalidate();
           }
         }
       } catch (e) {
-        // Reload or reassignment ends the whole pass; anything else is this store's failure.
         // SAFETY: the store runtime and storage client reject only with Error objects.
         if ((e as Error).message.includes("reloaded")) {
           throw e;
@@ -263,7 +247,6 @@ export class Maintenance {
       return {};
     }
   }
-  /** Best effort: an unrecorded slot only costs a catch-up pass after restart. */
   private async save() {
     try {
       await this.stores.registry.call("maintenance", this.state);

@@ -1,4 +1,3 @@
-// Vitest cron config wires the cron test shard.
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 
 export function createCronVitestConfig(
@@ -16,8 +15,6 @@ export function createCronVitestConfig(
     ...config,
     test: {
       ...config.test,
-      // Native SQLite workers compare hrtime deadlines with this host. Only
-      // scheduling clocks may advance independently of those worker deadlines.
       fakeTimers: {
         toFake: [
           "Date",

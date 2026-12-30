@@ -23,6 +23,7 @@ import {
   observeLaunch,
   runtimeCommand,
 } from "./runtime.test-support.js";
+import { resolveAcpxSessionResource } from "./session-owner.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const CODEX_ACP_COMMAND = "npx @agentclientprotocol/codex-acp@1.11.0";
@@ -521,6 +522,43 @@ describe("AcpxRuntime fresh reset wrapper", () => {
     expect(saved?.pid).toBe(888);
     expect(leaseStore.leases.size).toBe(1);
   });
+
+  it.each([true, false])(
+    "steers the saved session through its delegate when the host assertion is %s",
+    async (active) => {
+      const { runtime, delegate } = makeRuntime(sessionStore(persistentSession()));
+      const submitted: unknown[] = [];
+      const steer = vi.spyOn(delegate, "steerTurn").mockImplementation(async (request) => {
+        request.assertActive?.();
+        submitted.push(request);
+      });
+      const assertActive = vi.fn(() => {
+        if (!active) {
+          throw new Error("turn ended");
+        }
+      });
+      const request = runtime.steerTurn({
+        handle: testHandle,
+        requestId: "steer-1",
+        text: "Also check the tests",
+        assertActive,
+      });
+
+      if (active) {
+        await expect(request).resolves.toBeUndefined();
+      } else {
+        await expect(request).rejects.toThrow("turn ended");
+      }
+      expect(steer).toHaveBeenCalledOnce();
+      expect(steer.mock.calls[0]?.[0]).toMatchObject({
+        handle: { ...testHandle, sessionKey: resolveAcpxSessionResource(testHandle) },
+        requestId: "steer-1",
+        text: "Also check the tests",
+      });
+      expect(assertActive).toHaveBeenCalledOnce();
+      expect(submitted).toHaveLength(active ? 1 : 0);
+    },
+  );
 
   it("rejects reconnect operations for commands leased by another gateway", async () => {
     const { runtime, delegate, leaseStore } = leasedRuntime(

@@ -11,28 +11,17 @@ import { LINK_SOURCE } from "../update/link-source.js";
 import { GIT_RELEASE_LAUNCHER, GIT_RELEASE_TRIAL } from "./git-release-paths.js";
 
 export type GitReleaseTrial = {
-  /** Link text of the release on trial. */
   target: string;
-  /** Link text to switch back to after two failed starts. */
   previous: string;
-  /** The trial release's version; state upgraded by builds without a build ID keeps `<file>.pre-<version>`. */
   version: string;
-  /** The trial release's build ID; state its upgrade replaced keeps `<file>.pre-<buildId>`. */
   buildId?: string;
   createdAt: number;
   attempts: number;
-  /** The resolved config path; a config outside the state directory is not in the scan. */
   config?: string;
-  /** Selected by the next service start instead of now (`--no-restart`). */
   pending?: boolean;
-  /** Written by the launcher before it restores anything: what the rollback restores. */
   restoring?: Array<{ suffix: string; files: string[] }>;
 };
 
-// Frozen contract: the release link, the trial record, and in each release `dist/index.js` (a
-// Gateway run) and `dist/entry.js` (every other command). It must not import from any release: a
-// release that fails to load is exactly what it recovers from. Writes during a failed trial are
-// lost (accepted).
 const LAUNCHER_SOURCE = String.raw`#!/usr/bin/env node
 // OpenClaw release launcher, written by openclaw update. Services and the CLI on PATH run this file.
 import fs from "node:fs";
@@ -192,7 +181,6 @@ await import(pathToFileURL(supervisorEntry ?? process.argv[1]).href);
 export async function writeGitReleaseLauncher(prefix: string): Promise<string> {
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
   const current = await fs.readFile(launcher, "utf8").catch(() => null);
-  // PR1 keeps legacy callers, but they cannot replace the resident supervisor with format 1.
   const format = current?.match(/^\/\/ OpenClaw launcher format: (\d+)$/m);
   if (format && Number(format[1]) >= 2) {
     return launcher;

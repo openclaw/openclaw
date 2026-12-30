@@ -19,6 +19,7 @@ import {
   recordCompletedLegacyAgentDirMigration,
 } from "./state-migrations.agent-dir-receipt.js";
 import { readSessionStoreJson5 } from "./state-migrations.fs.js";
+import { recordStartupMigrationWarnings } from "./state-migrations.messages.js";
 import type { PreparedLegacySessionSurfaces } from "./state-migrations.session-surfaces.js";
 import type { LegacyStateDetection, MigrationMessages } from "./state-migrations.types.js";
 
@@ -30,6 +31,13 @@ function legacyAgentInspectionFailure(subject: string, error: unknown) {
 
 export async function inspectLegacyAgentDir(
   legacyDir: string,
+): ReturnType<typeof inspectLegacyAgentDirSource> {
+  return await inspectLegacyAgentDirSource(legacyDir, recordStartupMigrationWarnings);
+}
+
+export async function inspectLegacyAgentDirSource(
+  legacyDir: string,
+  onUnreadableDirectory?: (warnings: readonly string[]) => void,
 ): Promise<{ status: "empty" | "payload" } | { status: "failed"; warning: string }> {
   let entries: fs.Dirent[];
   try {
@@ -38,7 +46,12 @@ export async function inspectLegacyAgentDir(
     if (isErrno(error) && error.code === "ENOENT") {
       return { status: "empty" };
     }
-    return legacyAgentInspectionFailure(`legacy agent directory ${legacyDir}`, error);
+    const failure = legacyAgentInspectionFailure(`legacy agent directory ${legacyDir}`, error);
+    if (onUnreadableDirectory) {
+      onUnreadableDirectory([failure.warning]);
+      return { status: "empty" };
+    }
+    return failure;
   }
   if (entries.length === 0) {
     return { status: "empty" };
@@ -92,7 +105,6 @@ export async function inspectLegacyAgentDir(
       }
       const tableNames = opened // sqlite-allow-raw -- Read-only legacy migration payload inspection.
         .prepare(
-          // The excluded singleton rows are seeded schema controls, not user payload.
           `SELECT name FROM pragma_table_list
          WHERE schema = 'main' AND type IN ('table', 'virtual')
            AND substr(name, 1, 7) <> 'sqlite_'
@@ -298,8 +310,6 @@ function planLegacyAgentDir(sourceRoot: string, targetRoot: string) {
     );
     const reserved = new Set<string>();
     const result: AgentDirEntryPlan[] = [];
-    // Reserve every sibling family, including orphan sidecars. SQLite files and their
-    // containing directories stay at the source until atomic family migration is supported.
     for (const base of bases) {
       const candidates = resolveSqliteDatabaseFilePaths(base);
       const members = candidates.filter((name) => names.has(name));
@@ -368,7 +378,6 @@ export async function migrateLegacyAgentDir(
       if (entry.kind === "sqlite") {
         return;
       }
-      // A source-carried receipt cannot certify this migration.
       if (relative === LEGACY_AGENT_DIR_RECEIPT) {
         conflicts.push(relative);
         return;
@@ -448,7 +457,6 @@ export async function migrateLegacyAgentDir(
           `Deferred legacy agent migration at ${legacyDir}: recorded owner ${owner} differs from configured owner ${detected.targetAgentId}. Keep using the existing store; ownership transfer requires a later release.`,
         );
       }
-      // Ownership inspection can materialize a SQLite shared-memory sidecar; inventory afterward.
       const plan = planLegacyAgentDir(sourceRoot, targetDir);
       preserveSource = plan.families.length > 0;
       for (const family of plan.families) {
@@ -494,8 +502,6 @@ export async function migrateLegacyAgentDir(
       if (preserveSource) {
         continue;
       }
-      // Removing the source pathname commits cutover. Until then every rename is reversible.
-      // Keep duplicates and source directories intact so a failed cutover can restore all moves.
       const backupDir = path.join(stateRoot, `agent.legacy-${now()}-${randomUUID()}`);
       const quarantineParent = fs.realpathSync(path.dirname(backupDir));
       if (quarantineParent !== stateRoot && !isPathInside(stateRoot, quarantineParent)) {
@@ -528,7 +534,6 @@ export async function migrateLegacyAgentDir(
       }
     } catch (error) {
       if (!quarantined) {
-        // Only non-database entries enter this list; SQLite families never move.
         for (const move of movedFiles.toReversed()) {
           try {
             if (fs.lstatSync(move.sourcePath, { throwIfNoEntry: false })) {

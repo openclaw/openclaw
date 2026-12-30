@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { execFileUtf8 } from "./exec-file.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
@@ -70,10 +71,7 @@ beforeEach(() => {
   vi.mocked(openSystemdBroker).mockResolvedValue(broker());
   vi.mocked(openSystemdPrivatePeer).mockResolvedValue({ ...broker(), close: closePeer });
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("pins the broker despite ambient selector changes", async () => {
   vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", env.DBUS_SESSION_BUS_ADDRESS);

@@ -1,7 +1,6 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { restoreGoalDraft, storeGoalDraft } from "../../lib/chat/goal-draft.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
-import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   captureDraftReplacement,
   nextDraftRevision,
@@ -11,6 +10,7 @@ import {
   readDraftRevisionState,
 } from "../../lib/chat/outbox-store-draft-state.ts";
 import {
+  outboxPayloadMatchesOwner,
   storedChatOutboxScopeKey,
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
@@ -25,7 +25,7 @@ import {
   writeStoredOutboxStore as writeStore,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import { normalizeChatComposerDraft } from "./composer-draft.ts";
 import {
@@ -57,11 +57,8 @@ export function loadCapturedChatComposerState(
     const store = readStore(storage, target);
     const migrated = resolvePendingComposerSessions(store, state);
     if (migrated) {
-      try {
-        writeStore(storage, target, store);
-      } catch {
-        // Migration persistence is best-effort; readable drafts and outboxes remain usable.
-      }
+      // A failed move must not restore an uncommitted destination into the composer.
+      writeStore(storage, target, store);
     }
     const scopeKey = storedChatOutboxScopeKey(captured);
     const session = store.sessions[scopeKey];
@@ -70,14 +67,10 @@ export function loadCapturedChatComposerState(
       isIncognitoComposerScope(state, captured) &&
       clearStoredComposerDraftInput(session)
     ) {
-      // Retire legacy unsent input, preserving submitted queue entries and the
-      // revision fence used by live pane handoffs.
       try {
         writeStore(storage, target, store);
         notifyStoredChatOutboxChanges();
-      } catch {
-        // Even unavailable storage must not restore private unsent input.
-      }
+      } catch {}
     }
     rememberDraftRevision(storage, target.key, scopeKey, session?.draftRevision);
     const revisions = readDraftRevisionState(storage, target.key, scopeKey, session?.draftRevision);
@@ -115,7 +108,7 @@ export function markChatComposerEdit(
   state: ChatComposerPersistenceState,
   draftRevision?: number,
 ): void {
-  const scope = resolveUiConversationIdentity(state, state.sessionKey);
+  const scope = resolveStoredUiConversationIdentity(state, state.sessionKey);
   const revision =
     draftRevision ??
     nextDraftRevision(loadCapturedChatComposerState(state, scope).revisions.latestAttempt);
@@ -132,10 +125,8 @@ export function captureChatComposerReplacement(
   sessionKey: string,
   agentId?: string,
 ): () => boolean {
-  const scope = resolveUiConversationIdentity(state, sessionKey, agentId);
+  const scope = resolveStoredUiConversationIdentity(state, sessionKey, agentId);
   const { revisions } = loadCapturedChatComposerState(state, scope);
-  // Without browser storage, independent live composers have no shared draft
-  // to overwrite; the same owner ledger still fences that pane's replacements.
   return captureDraftReplacement(
     getSafeSessionStorage() ?? state,
     storageTargetForComposer(state).key,
@@ -151,7 +142,7 @@ export function loadChatComposerState(
 ) {
   return loadCapturedChatComposerState(
     state,
-    resolveUiConversationIdentity(state, sessionKey, agentIdOverride),
+    resolveStoredUiConversationIdentity(state, sessionKey, agentIdOverride),
   );
 }
 
@@ -211,9 +202,6 @@ export function persistCapturedChatComposerStateResult(
       ) === metadata;
     const storedDraftRevision = session?.draftRevision;
     rememberDraftRevision(storage, target.key, storeSessionKey, storedDraftRevision);
-    // Draft-only rows are bounded and may evict a clear tombstone. Retain the
-    // seen revision while this tab is alive so an older failed write cannot
-    // treat an evicted scope as revision zero and resurrect stale input.
     const { committed: committedDraftRevision, latestAttempt: newestDraftAttempt } =
       readDraftRevisionState(storage, target.key, storeSessionKey, storedDraftRevision);
     const draftRevision = options.draftRevision ?? nextDraftRevision(newestDraftAttempt);
@@ -221,15 +209,12 @@ export function persistCapturedChatComposerStateResult(
       return "conflict";
     }
     const storedDraft = normalizeChatComposerDraft(session?.draft ?? "");
-    // Draft interpretation shares the text revision; a retry cannot turn an objective into a command.
     const sameDraft = storedDraft === draft && matchesDraftMetadata(session);
     const expectedDraftRevision = options.expectedDraftRevision;
     const committedMatchesExpected =
       expectedDraftRevision === undefined ||
       committedDraftRevision === expectedDraftRevision ||
       (storedDraftRevision === draftRevision && sameDraft);
-    // Reserve every accepted attempt before touching storage. A newer failed
-    // edit or clear must fence out older pane fallbacks when capacity recovers.
     if (
       !committedMatchesExpected ||
       draftRevision < newestDraftAttempt ||
@@ -256,12 +241,7 @@ export function persistCapturedChatComposerStateResult(
       (persisted.draft ?? "") === draft &&
       matchesDraftMetadata(persisted)
     ) {
-      // Notify only on presence transitions: sidebar draft indicators consume
-      // presence, and content-only notifies would let projection subscribers
-      // re-persist a stale pane over a newer draft (route-fallback invariant).
       notifyDraftPresence({ ...session, draft: storedDraft }, { draft, goalMode, replyTarget });
-      // Subscribers can reveal private-session metadata while the controller's
-      // reentrancy guard defers its next write. Retire that captured scope now.
       if (
         !incognito &&
         isChatComposerOwnerCurrent(state, owner) &&
@@ -271,12 +251,8 @@ export function persistCapturedChatComposerStateResult(
       }
       return "persisted";
     }
-    // Retention limits can make a successful storage write omit this draft.
-    // Only a same/newer revision is a concurrency conflict; a missing or older
-    // row remains retryable as a storage-capacity failure.
     return (persisted?.draftRevision ?? 0) >= draftRevision ? "conflict" : "storage-failed";
   } catch {
-    // Best-effort only: quota and privacy-mode storage errors should not break chat.
     return "storage-failed";
   }
 }

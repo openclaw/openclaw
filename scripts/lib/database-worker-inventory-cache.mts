@@ -42,10 +42,8 @@ function analyzerSignature() {
   return hashInputFiles(toolingRoot, [...analyzerFiles, ...compiler], fs);
 }
 
-// Bind to the loaded implementation before the potentially long head analysis.
 const loadedAnalyzerSignature = analyzerSignature();
 
-/** The fresh head validates credential writers even when both source snapshots match. */
 export async function baseInventory(
   root: string,
   ref: string,
@@ -64,8 +62,6 @@ export async function baseInventory(
     reportNativeTypeScriptPhase(trace, "reuse", { outcome: "changed-analyzer" });
     return inventoryInSubprocess(root, commit, false, undefined, trace);
   }
-  // The semantic project denies disk fallback and embeds its config in the analyzer.
-  // A whole-tree key conservatively includes every source path, byte and membership change.
   const tree = git(`${commit}^{tree}`);
   const signature = createHash("sha256")
     .update(
@@ -84,7 +80,6 @@ export async function baseInventory(
     cache: { inputs: analyzerFiles, outputs: [output], requiredOutputs: [output] },
   };
   const params = { rootDir: root, inputSignature: () => signature };
-  // Serialize this checkout's output file across lookup, generation and publication.
   const lock = await acquireBuildArtifactLockAsync(path.join(root, output));
   try {
     const state = resolveBuildStepCacheState(step, params);
@@ -96,10 +91,8 @@ export async function baseInventory(
       reportNativeTypeScriptPhase(trace, "reuse", { outcome: "cached" });
       return rows;
     }
-    const sources = loadInventorySources(root, commit);
+    const sources = loadInventorySources(root, commit, false, { captured: current?.sources });
     reportNativeTypeScriptPhase(trace, "sources", { files: sources.size });
-    // The semantic project has no disk fallback: path membership and all source
-    // text are its complete inputs. SQL-only or diff-only equality is insufficient.
     const identical =
       current &&
       sources.size === current.sources.size &&

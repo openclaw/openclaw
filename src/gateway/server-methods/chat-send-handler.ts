@@ -30,7 +30,6 @@ async function handleChatSendWithOptions(
   );
 }
 
-/** Only sessions.steerActive supplies this source-authenticated operation. */
 export async function handleActiveSteerChat(
   options: GatewayRequestHandlerOptions,
   activeSteer: NonNullable<ChatSendInternalOptions["activeSteer"]>,
@@ -46,7 +45,6 @@ export async function handleChatSend(
   await handleChatSendWithOptions(options, onAdmissionOwned, externalAuthorityAdmission);
 }
 
-/** The ordinary chat owner retains the exact human-reviewed continuation through settlement. */
 export async function handleProviderReviewContinuationChat(
   options: GatewayRequestHandlerOptions,
   acknowledgment: ProviderReviewAcknowledgment,
@@ -69,14 +67,12 @@ export async function handleProviderReviewContinuationChat(
   }
 }
 
-/** An explicit Resume starts one hidden continuation turn on an idle session. */
 export async function handleSessionGoalContinuationChat(
   options: GatewayRequestHandlerOptions,
 ): Promise<void> {
   await handleChatSendWithOptions(options, undefined, undefined, { goalContinuation: true });
 }
 
-/** Dispatches Gateway-authored system input without widening the public chat-send contract. */
 export async function handleTrustedInternalChatSend(
   options: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,

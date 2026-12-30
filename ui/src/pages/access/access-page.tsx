@@ -1,14 +1,16 @@
-import { onSettled } from "solid-js";
+import { createMemo, onSettled } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createAccessHost } from "./access-host.ts";
-import type { AccessParams } from "./access-location.ts";
+import { accessParamsFromSearch } from "./access-params.ts";
 import { PeoplePage } from "./people-page.tsx";
+import "../../styles/settings.css";
 import "./access-page.css";
+import "./access-split.css";
 
-/** The Access page (titled Remote access) for the current application. */
-export function AccessPage(props: { params: AccessParams }) {
+export function AccessPage(props: { search: string }) {
   const lifetime = new AbortController();
   onSettled(() => () => lifetime.abort());
   const host = createAccessHost(useApplication(), lifetime.signal);
-  return <PeoplePage host={host} params={props.params} />;
+  const params = createMemo(() => accessParamsFromSearch(props.search));
+  return <PeoplePage host={host} params={params()} />;
 }

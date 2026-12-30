@@ -22,7 +22,6 @@ try {
   mkdirSync(dirname(token), { recursive: true });
   writeFileSync(token, "synthetic-qa-token", { mode: 0o600 });
 
-  // Move the installed tree with its dependencies, not a symlink back to the npm prefix.
   mkdirSync(dirname(managed), { recursive: true });
   renameSync(installed, managed);
   try {
@@ -38,7 +37,6 @@ try {
 
     const result = spawnSync(process.execPath, [resolver], {
       cwd: managed,
-      // printf uses op's first argument ("read") as its literal format string.
       env: { HOME: fixture, CLAW_1PASSWORD_OP: "/usr/bin/printf" },
       input: JSON.stringify({ protocolVersion: 1, ids: [id] }),
       encoding: "utf8",
@@ -56,7 +54,6 @@ try {
     renameSync(managed, installed);
   }
 } finally {
-  // Keep the installed tree recoverable if restoring it failed.
   if (!existsSync(managed)) {
     rmSync(fixture, { recursive: true, force: true });
   }

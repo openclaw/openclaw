@@ -31,7 +31,6 @@ const initializedDatabases = new WeakSet<EngineConnection>();
 function browserRequestDatabase(db: EngineConnection) {
   if (!initializedDatabases.has(db)) {
     ensureDevicePairingBrowserRequestSchema(db);
-    // A refused commit also rolls back first-use DDL.
     deferSqlitePostCommitPublication(db, () => initializedDatabases.add(db));
   }
   return getNodeSqliteKysely<BrowserRequestDatabase>(db);
@@ -85,10 +84,6 @@ function describeRequest(row: BrowserRequestRow, status: "pending" | "approved" 
   };
 }
 
-/**
- * A revoked operator token, or one below the device's approved scopes, is a limit the
- * approval rules keep. Code pairing refuses rather than report access it cannot grant.
- */
 function hasReducedOperatorToken(device: PairedDevice | undefined): boolean {
   const token = device?.tokens?.[OPERATOR_ROLE];
   if (!device || !token) {
@@ -109,12 +104,14 @@ function hasReducedOperatorToken(device: PairedDevice | undefined): boolean {
   );
 }
 
-/** Identifies the exact token an approval handed over without keeping a second copy of it. */
+function hasProxyBoundOperatorToken(device: PairedDevice | undefined): boolean {
+  return device?.tokens?.[OPERATOR_ROLE]?.person?.authPolicy.authMethod === "trusted-proxy";
+}
+
 function tokenDigest(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-/** File one browser's request, keeping its live code across repeated clicks. */
 export function startBrowserPairRequestInWorker(
   db: EngineConnection,
   input: {
@@ -185,13 +182,11 @@ export function startBrowserPairRequestInWorker(
   };
 }
 
-/** Withdraw only this key's request; an approval that already committed wins. */
 export function cancelBrowserPairRequestInWorker(
   db: EngineConnection,
   input: { requestId: string; deviceId: string; publicKey: string },
 ) {
   const row = selectRequest(db, "request_id", input.requestId);
-  // Verify ownership before exposing the outcome or changing even an expired row.
   if (!row || row.device_id !== input.deviceId || row.public_key !== input.publicKey) {
     return { status: "expired" as const };
   }
@@ -199,15 +194,9 @@ export function cancelBrowserPairRequestInWorker(
     return { status: "approved" as const };
   }
   deleteRequest(db, input.requestId);
-  // A missing row is deliberately opaque: its approval record may have expired.
   return { status: "cancelled" as const };
 }
 
-/**
- * Return a request's decision only to the key that filed it. An approved request keeps
- * answering until expiry so a dropped reply can be collected again; the token is read
- * from the paired device each time, which stays its only owner.
- */
 export function collectBrowserPairRequestInWorker(
   db: EngineConnection,
   input: { requestId: string; deviceId: string; publicKey: string; nowMs: number },
@@ -228,8 +217,6 @@ export function collectBrowserPairRequestInWorker(
   }
   const device = loadDevicePairingStateForMutation(input.nowMs).pairedByDeviceId[row.device_id];
   const token = device?.tokens?.[OPERATOR_ROLE];
-  // Removed, re-keyed, revoked or rotated since approval: the owner's later decision
-  // wins, so only the token this approval issued is ever handed over.
   if (
     !device ||
     device.publicKey !== row.public_key ||
@@ -248,7 +235,6 @@ export function collectBrowserPairRequestInWorker(
   };
 }
 
-/** Look up what a host operator is about to decide. */
 export function inspectBrowserPairRequestInWorker(
   db: EngineConnection,
   input: { code: string; nowMs: number },
@@ -267,13 +253,6 @@ export function inspectBrowserPairRequestInWorker(
   return describeRequest(row, "pending");
 }
 
-/**
- * Settle the exact request the operator inspected. Approval files and approves an
- * ordinary operator pairing for the request's key under the caller's scopes, so
- * the result is the same paired device `openclaw devices approve` would produce,
- * never a bootstrap owner handoff. Rejection stays readable until expiry so the
- * waiting browser can show the outcome.
- */
 export function decideBrowserPairRequestInWorker(
   db: EngineConnection,
   input: {
@@ -281,7 +260,6 @@ export function decideBrowserPairRequestInWorker(
     requestId: string;
     decision: "approve" | "reject";
     callerScopes: readonly string[];
-    /** Shared-auth generation browser tokens must carry, when shared auth is configured. */
     sharedGatewaySessionGeneration?: string;
     nowMs: number;
     collectExpiresAtMs: number;
@@ -298,7 +276,6 @@ export function decideBrowserPairRequestInWorker(
   if (row.status !== "pending") {
     return { status: "decided" as const };
   }
-  // The caller rechecks the deadline with its live clock once this reaches the writer.
   requestDevicePairingMutationAdmission({
     kind: "browser-pair.decision",
     expiresAtMs: row.expires_at_ms,
@@ -315,11 +292,13 @@ export function decideBrowserPairRequestInWorker(
     return { ...describeRequest(row, "rejected"), superseded: [] };
   }
   const state = loadDevicePairingStateForMutation(input.nowMs);
-  if (hasReducedOperatorToken(state.pairedByDeviceId[row.device_id])) {
+  const paired = state.pairedByDeviceId[row.device_id];
+  if (hasReducedOperatorToken(paired)) {
     return { status: "reduced" as const, deviceId: row.device_id };
   }
-  // The browser's own earlier requests came from an unauthenticated handshake; the
-  // operator approved this key for operator access, not whatever those asked for.
+  if (hasProxyBoundOperatorToken(paired)) {
+    return { status: "proxy-bound" as const, deviceId: row.device_id };
+  }
   const superseded = Object.values(state.pendingById)
     .filter((pending) => pending.deviceId === row.device_id)
     .map(({ requestId, deviceId }) => ({ requestId, deviceId }));
@@ -355,8 +334,6 @@ export function decideBrowserPairRequestInWorker(
       : undefined,
   );
   if (approved?.status !== "approved") {
-    // The method requires operator.admin, which covers every requested scope. Throwing
-    // rolls back the filed request instead of leaving it in the operator approval list.
     throw new Error(
       `Browser pairing approval was refused: ${approved?.reason ?? "request missing"}`,
     );

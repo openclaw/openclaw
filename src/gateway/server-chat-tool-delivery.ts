@@ -9,7 +9,6 @@ import type {
 } from "./server-chat-state.js";
 import type { ToolEventRecipientRegistry } from "./server-chat-tool-recipients.js";
 
-/** Stateless delivery adapter; admission, sequencing and recovery remain with the chat owner. */
 export function createAgentToolEventDelivery({
   broadcastToConnIds,
   chatRunState,
@@ -52,8 +51,6 @@ export function createAgentToolEventDelivery({
   }) => {
     const toolPhase = typeof evt.data.phase === "string" ? evt.data.phase : "";
     const outputOnly = toolPhase === "update" && evt.data.outputOnly === true;
-    // Internal admission, sequence and bounded recovery at the caller remain unconditional.
-    // Output-only delivery carries invocation facts; session metadata has its own publications.
     const outputRecipients = outputOnly ? new Set<string>() : undefined;
     if (outputRecipients && sessionKey) {
       for (const key of resolveSessionDeliveryKeys(sessionKey, sessionAgentId)) {
@@ -62,11 +59,6 @@ export function createAgentToolEventDelivery({
         }
       }
     }
-    // Always broadcast tool events to registered WS recipients with
-    // tool-events capability, regardless of verboseLevel. The verbose
-    // setting only controls whether tool details are sent as channel
-    // messages to messaging surfaces (Telegram, Discord, etc.). Carry the
-    // delivery key so scoped clients must also own the session subscription.
     const registeredToolRecipients = toolEventRecipients.get(evt.runId);
     const runToolRecipients = outputRecipients
       ? new Set([...(registeredToolRecipients ?? [])].filter((id) => outputRecipients.has(id)))
@@ -107,11 +99,6 @@ export function createAgentToolEventDelivery({
         dropIfSlow: true,
       });
     }
-    // Session subscribers power operator UIs that attach to an existing
-    // in-flight session after the run has already started. Those clients do
-    // not know the runId in advance, so they cannot register as run-scoped
-    // tool recipients. Mirror tool lifecycle onto a session-scoped event so
-    // they can render live pending tool cards without polling history.
     if (isControlUiVisible && sessionKey) {
       if (outputRecipients && runToolRecipients) {
         for (const connId of runToolRecipients) {

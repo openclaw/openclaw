@@ -51,7 +51,6 @@ describe("device pairing requestId churn", () => {
     expect(readRepair.request).toMatchObject({ isRepair: true, scopes: ["operator.read"] });
     expect((await listDevicePairing(baseDir)).pending).toHaveLength(1);
 
-    // Approval reconnect supersedes the read repair, but a stale approval cannot widen its grant.
     const reconnect = await requestOperator(["operator.pairing", "operator.read"]);
     expect(reconnect).toMatchObject({
       created: true,

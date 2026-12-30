@@ -7,6 +7,7 @@ import { hasCronFormErrors } from "../../lib/cron/form.ts";
 import { getCronFeedback, isCronMutationBlocked } from "../../lib/cron/index.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { getCronRunsForDisplay, getCronRunsViewState } from "../../lib/cron/runs.ts";
+import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
 import { presenceViewerLabel, profilePresenceViewer } from "../../lib/presence-users.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
@@ -21,7 +22,6 @@ type CronModelSource = {
 
 export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   const channels = page.inventories.channels.read();
-  // Event sources list MCP servers from the runtime config; track its arrival.
   page.inventories.runtimeConfig.read();
   const cron = page.cron();
   const agentsList = page.inventories.agents.read().agentsList;
@@ -32,12 +32,9 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   let accountSuggestions: string[] = [];
   let failureAlertToSuggestions: string[] = [];
   let deliveryToSuggestions: string[] = [];
-  // Only the editor consumes these inventories; list updates must not rebuild them.
   if (cron.cronCreateOpen || (cron.cronEditingJob && page.detailTab() !== "history")) {
     const conversations = page.deliveryDirectory.conversations;
     const accountId = page.cron().cronForm.deliveryAccountId.trim();
-    // The bounded directory cannot prove a unique account/topic route. Only the
-    // operator's explicit account supplies plain targets; never infer routing.
     const conversationTargets = accountId
       ? normalizeSortedUniqueTrimmedStringList(
           conversations
@@ -107,6 +104,8 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   };
   return {
     ...page.actions,
+    attached: page.attached(),
+    sharedOwnerVerificationUnavailable: page.sharedOwnerVerificationUnavailable,
     gateway: page.context().gateway,
     sessions: page.context().sessions,
     conversationAgentId: modelAgentId,
@@ -114,23 +113,33 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     getActionRetired: page.getActionRetired,
     onRunMount: page.registerRun,
     listError: page.cron().cronJobsError,
-    /** Canonical gateway capability for every mutation-capable cron control. */
     canManage,
     ownerOptions,
     connected: page.cron().connected,
+    connectionStatus: resolveGatewayStatus(page.context().gateway.snapshot),
     status: page.cron().cronStatus,
     statusError: page.cron().cronStatusError,
     jobs: page.cron().cronJobs,
+    jobsLoaded: page.cron().cronJobsSnapshotRevision !== null,
     reads: page.reads,
     editingJob: page.cron().cronEditingJob,
-    /** A copy starts from its source's name, so its create form shows the name field. */
+    transferConflict: cron.cronTransferConflict?.job,
     cloning: page.cron().cronCloningJob !== null,
     createOpen: page.cron().cronCreateOpen,
     activityOpen: page.activityOpen(),
     unresolvedJob: page.unresolvedJob(),
     detailTab: page.detailTab(),
     error: getCronFeedback(cron, "cronError") ?? page.deliveryDirectory.error,
-    notice: getCronFeedback(cron, "cronNotice"),
+    notice:
+      cron.cronTransferConflict === undefined
+        ? getCronFeedback(cron, "cronNotice")
+        : t(
+            {
+              current: "cron.form.transferDraftChanged",
+              unavailable: "cron.form.transferDraftUnavailable",
+              missing: "cron.form.transferDraftMissing",
+            }[cron.cronTransferConflict.status],
+          ),
     busy: isCronMutationBlocked(cron, cron.cronEditingJob?.id ?? null),
     toggleSavingJobId:
       cron.cronEditingJob && cron.cronMutations.get(cron.cronEditingJob.id) === "toggle"
@@ -147,7 +156,6 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     runsError: page.cron().cronRunsError,
     highlightedRunId: page.cron().cronRunsRunId,
     runsHasMore: page.cron().cronRunsHasMore,
-    scriptOffer: page.cron().cronRunsScriptOffer,
     runsLoadingMore: page.cron().cronRunsLoadingMore,
     runsStatuses: page.cron().cronRunsStatuses,
     runsDeliveryStatuses: page.cron().cronRunsDeliveryStatuses,
@@ -155,7 +163,11 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     runsSortDir: page.cron().cronRunsSortDir,
     eventSource,
     fieldErrors,
-    canSubmit: page.cron().connected && !eventSource.loading && !hasCronFormErrors(fieldErrors),
+    canSubmit:
+      page.cron().connected &&
+      cron.cronTransferConflict === undefined &&
+      !eventSource.loading &&
+      !hasCronFormErrors(fieldErrors),
     agentsList,
     models,
     timezoneSuggestions,

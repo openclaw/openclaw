@@ -224,6 +224,23 @@ openclaw-select-picker {
   margin-inline-start: auto;
 }
 
+.picker-select__badge {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.picker-select__badge + .picker-select__check,
+.picker-select__badge + .picker-select__chevron {
+  margin-inline-start: 0;
+}
+
 .picker-select__check svg {
   width: 16px;
   height: 16px;

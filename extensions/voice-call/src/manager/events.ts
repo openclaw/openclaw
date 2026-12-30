@@ -9,6 +9,7 @@ import {
   resolveCallVoicemailMessage,
 } from "../call-brief.js";
 import { resolveVoiceCallEffectiveConfig, resolveVoiceCallSessionKey } from "../config.js";
+import { CallNeedsHangupError } from "../providers/base.js";
 import { TerminalStates, type CallRecord, type EndReason, type NormalizedEvent } from "../types.js";
 import {
   buildCallbackMetadata,
@@ -37,12 +38,10 @@ export type ProcessEventResult =
       waiterResolved: boolean;
     };
 
-/** Decides whether a call may be live under the current config: at its first webhook and on restore. */
 export function isCallAdmitted(
   config: CallManagerContext["config"],
   call: { direction?: CallRecord["direction"]; from?: string; isCallback: boolean },
 ): boolean {
-  // Outbound calls come from the Gateway or from whoever controls the webhook URL.
   if (call.direction !== "inbound" || (call.isCallback && callbacksAdmitted(config))) {
     return true;
   }
@@ -87,7 +86,6 @@ async function endDetectedCall(
   }
 }
 
-/** Realtime speech owns voicemail when connected; carrier Say/Hangup is the fallback. */
 async function playDetectedCallMessage(
   ctx: CallManagerContext,
   call: CallRecord,
@@ -161,6 +159,20 @@ async function playDetectedCallMessage(
   }
 }
 
+async function hangUpAfterCarrierError(
+  ctx: CallManagerContext,
+  callId: string,
+  error: string,
+): Promise<void> {
+  log.warn(`Hanging up call ${callId} after a carrier error: ${error}`);
+  const result = await endCall(ctx, callId, { reason: "error" });
+  if (!result.success) {
+    log.warn(
+      `Failed to hang up call ${callId} after a carrier error; the call stays active: ${result.error ?? "unknown error"}`,
+    );
+  }
+}
+
 export async function processEvent(
   ctx: CallManagerContext,
   event: NormalizedEvent,
@@ -179,7 +191,6 @@ export async function processEvent(
             callIdOrProviderCallId: event.providerCallId,
           })
         : undefined);
-    // Bridge close emits final transcripts through this same queue, so drain outside it.
     if (call && ctx.beforeCallEnd) {
       try {
         await ctx.beforeCallEnd(call);
@@ -215,7 +226,6 @@ async function processEventInQueue(
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
-    // A policy rejection records an attempt, not confirmed carrier termination.
     if (retained && retained.metadata?.rejectionReason !== "inbound-policy") {
       call = ctx.activeCalls.get(retained.callId);
       if (!call) {
@@ -230,14 +240,10 @@ async function processEventInQueue(
       providerCallId === event.callId && retained
         ? retained
         : await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
-    // Known aliases cannot replace the live owner's newer provider ID.
     if (providerOwner?.callId === call.callId) {
       providerCallId = call.providerCallId;
     }
   }
-  // Auto-register untracked calls arriving via webhook. This covers both
-  // true inbound calls and externally-initiated outbound-api calls (e.g. calls
-  // placed directly via the Twilio REST API pointing at our webhook URL).
   if (!call && providerCallId && event.direction) {
     const callback =
       event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
@@ -340,7 +346,6 @@ async function processEventInQueue(
     ctx.activeCalls.set(callId, call);
     ctx.providerCallIdMap.set(providerCallId, callId);
     log.info(`Created ${event.direction} call record: ${callId} caller=${redactIdentifier(from)}`);
-    // Normalize event to internal ID for downstream consumers.
     event.callId = call.callId;
   }
 
@@ -452,31 +457,33 @@ async function processEventInQueue(
       const answerInboundCall = inboundProvider?.answerCall?.bind(inboundProvider);
       if (activeCall.direction === "inbound" && inboundProviderCallId && answerInboundCall) {
         effects.push(() => {
-          const inboundStreamSession =
-            ctx.config.realtime?.enabled &&
-            inboundProvider?.name === "telnyx" &&
-            ctx.streamSessionIssuer
-              ? ctx.streamSessionIssuer({
-                  providerName: "telnyx",
-                  callId: activeCall.callId,
-                  from: activeCall.from,
-                  to: activeCall.to,
-                  direction: "inbound",
-                })
+          const issueStreamSession = ctx.streamSessionIssuer;
+          const issueStream =
+            ctx.config.realtime?.enabled && inboundProvider?.name === "telnyx" && issueStreamSession
+              ? () => {
+                  const session = issueStreamSession({
+                    providerName: "telnyx",
+                    callId: activeCall.callId,
+                    from: activeCall.from,
+                    to: activeCall.to,
+                    direction: "inbound",
+                  });
+                  return session
+                    ? { streamUrl: session.streamUrl, streamAuthToken: session.token }
+                    : undefined;
+                }
               : undefined;
           ctx.trackCallWork(
             answerInboundCall({
               callId: activeCall.callId,
               providerCallId: inboundProviderCallId,
-              ...(inboundStreamSession
-                ? {
-                    streamUrl: inboundStreamSession.streamUrl,
-                    streamAuthToken: inboundStreamSession.token,
-                  }
-                : {}),
-            }).catch((err: unknown) => {
+              ...(issueStream ? { issueStream } : {}),
+            }).catch(async (err: unknown) => {
               const message = formatErrorMessage(err);
               log.warn(`Failed to answer inbound call ${activeCall.providerCallId}: ${message}`);
+              if (err instanceof CallNeedsHangupError) {
+                await hangUpAfterCarrierError(ctx, activeCall.callId, message);
+              }
             }),
           );
         });
@@ -550,10 +557,17 @@ async function processEventInQueue(
     case "call.dtmf":
       break;
 
+    case "call.media-failed":
+      if (activeCall.direction !== "outbound" || activeCall.metadata?.mode !== "notify") {
+        effects.push(() =>
+          ctx.trackCallWork(hangUpAfterCarrierError(ctx, activeCall.callId, event.error)),
+        );
+      }
+      break;
+
     case "call.error":
     case "call.ended":
       if (event.type === "call.error" && event.retryable) {
-        // Retryable provider errors remain uncommitted for a later redelivery.
         result = { kind: "processed", replayable: true };
         break;
       }
@@ -585,7 +599,6 @@ async function processEventInQueue(
       return { kind: "processed" };
   }
 
-  // Persist reversible call mutations before publishing dedupe, timers, or waiters.
   await persistCallRecord(ctx.storePath, activeCall, ctx.stateRuntime);
   Object.assign(call, activeCall);
   publishProviderCallId();

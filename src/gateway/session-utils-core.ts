@@ -10,7 +10,8 @@ import {
   type readLiveSessionSubagentYieldWait,
 } from "../agents/subagents/registry/subagent-registry-read.js";
 import { RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS } from "../agents/subagents/registry/subagent-run-liveness.js";
-import { isTerminalSessionStatus, type SessionEntry } from "../config/sessions.js";
+import type { SessionEntry } from "../config/sessions.js";
+import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { estimateAggregateUsageCost } from "../utils/usage-format.js";
@@ -56,7 +57,7 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
   cfg: OpenClawConfig;
   key: string;
   agentId: string;
-  entry?: Pick<SessionEntry, "sessionId">;
+  entry?: Pick<SessionEntry, "sessionId" | "status">;
 }) {
   return {
     scopeKeys: [
@@ -69,7 +70,18 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
       params.entry?.sessionId ?? "",
     ],
     agentId: params.agentId,
+    chatAnswered: isTerminalSessionStatus(params.entry?.status),
   };
+}
+
+export function sidebarChildPlacement(
+  entry: Pick<SessionEntry, "sidebarRoot" | "$sidebarParentKey">,
+  parent: string,
+): boolean | undefined {
+  if (entry.sidebarRoot) {
+    return false;
+  }
+  return entry.$sidebarParentKey ? entry.$sidebarParentKey === parent : undefined;
 }
 
 export function matchesSessionArchiveFilter(
@@ -88,10 +100,6 @@ export function deriveSessionTitle(
     return undefined;
   }
 
-  // When no model label was persisted, prefer a task-bearing sentence over a
-  // raw first-bubble truncation so Control UI and gateway clients stay readable.
-  // Derived titles are human content only; UI/TUI/ACP own key-based fallbacks,
-  // which an id prefix here would mask.
   return (
     normalizeOptionalString(entry.label) ??
     normalizeOptionalString(externalDisplayName) ??
@@ -109,8 +117,6 @@ export function prepareSessionTitleRead(
   if (!entry?.sessionId || !(opts.includeDerivedTitles || opts.includeLastMessage)) {
     return undefined;
   }
-  // Metadata wins over transcript text in both scalar and tool rows. Carry
-  // that result forward so title-only reads do not hydrate discarded payloads.
   const derivedTitle = opts.includeDerivedTitles
     ? deriveSessionTitle(entry, undefined, displayName)
     : undefined;
@@ -200,7 +206,6 @@ function hasDurableChildLink(rest: string | undefined, entry: SessionEntry): boo
   );
 }
 
-/** The next clock-only navigation change; execution/reservation changes invalidate separately. */
 export function sessionChildLinkExpiresAt(
   key: string,
   entry: SessionEntry,
@@ -222,7 +227,6 @@ export function sessionChildLinkExpiresAt(
 
 const emptyChildOwners: readonly string[] = Object.freeze([]);
 
-/** Only the current executor/reservation can confer control; display snapshots cannot. */
 export function resolveSessionChildController(
   key: string,
   entry: SessionEntry,
@@ -238,14 +242,13 @@ export function resolveSessionChildController(
   return getSubagentChildControllerSessionKey(key, entry);
 }
 
-/** Promotion cuts navigation activity, not a live controller's ownership. */
 export function shouldPropagateChildActivity(
   key: string,
   entry: SessionEntry,
   ownerSessionKey: string,
 ): boolean {
   return (
-    entry.sidebarRoot !== true ||
+    sidebarChildPlacement(entry, ownerSessionKey) !== false ||
     parseAgentSessionKey(key)?.rest.startsWith("subagent:") === true ||
     resolveSessionChildController(key, entry) === ownerSessionKey
   );
@@ -261,7 +264,6 @@ const sessionChildOwners = new WeakMap<
   }
 >();
 
-/** Reuse owner identities, but recheck time and live authority on every read. */
 export function resolveSessionChildOwners(params: {
   key: string;
   parsedKey?: ReturnType<typeof parseAgentSessionKey>;
@@ -277,9 +279,6 @@ export function resolveSessionChildOwners(params: {
     const parsed = params.parsedKey === undefined ? parseAgentSessionKey(key) : params.parsedKey;
     const rest = parsed?.rest;
     const native = hasDurableChildLink(rest, entry);
-    // Native lineage is a durable relationship, not a retained-run lease. Saved
-    // dashboard navigation keeps its existing lifetime. Other store-only rows
-    // retain the bounded fallback rather than acquiring permanent authority.
     let keep = native || params.hasActiveRun;
     if (!keep) {
       const { subagentRuns } = params;
@@ -293,9 +292,6 @@ export function resolveSessionChildOwners(params: {
         ? normalizeOptionalString(entry.parentSessionKey)
         : undefined;
     const spawner = keep ? normalizeOptionalString(entry.spawnedBy) : undefined;
-    // Modern explicit lineage remains readable during foreign control. Legacy
-    // spawnedBy-only facts yield to a verified active controller. Neither grants
-    // permission to take over that execution (delivery checks the current owner).
     parent = explicitParent ?? (!controller || controller === spawner ? spawner : undefined);
   }
   const cached = sessionChildOwners.get(entry);
@@ -319,7 +315,23 @@ export function resolveSessionChildOwners(params: {
   return result;
 }
 
-/** Compare committed entries within one session identity, not the passage of time. */
+export function isSessionChildOf(
+  params: Parameters<typeof resolveSessionChildOwners>[0],
+  owner: string,
+): boolean {
+  const { key, entry } = params;
+  if (key === owner) {
+    return false;
+  }
+  if (
+    normalizeOptionalString(entry.parentSessionKey) !== owner &&
+    normalizeOptionalString(entry.spawnedBy) !== owner
+  ) {
+    return resolveSessionChildController(key, entry) === owner;
+  }
+  return resolveSessionChildOwners(params).includes(owner);
+}
+
 export function sessionEntryChildOwnersChanged(
   key: string,
   previous: SessionEntry,
@@ -327,7 +339,6 @@ export function sessionEntryChildOwnersChanged(
   now: number,
   readSubagentRuns: (now: number) => SessionListRowContext["subagentRuns"] | undefined,
 ): boolean {
-  // Without a persisted link neither entry can change the independent live controller.
   if (
     previous === next ||
     (!previous.parentSessionKey && !previous.spawnedBy && !next.parentSessionKey && !next.spawnedBy)
@@ -346,7 +357,6 @@ export function sessionEntryChildOwnersChanged(
     return false;
   }
   const subagentRuns = readSubagentRuns(now);
-  // While the registry recovers, do not certify a possible entry-driven change as unchanged.
   if (!subagentRuns) {
     return true;
   }
@@ -364,14 +374,12 @@ export type SessionChildLink = {
   storePath?: string;
 };
 
-/** Select canonical children; retained run results cannot create session links. */
 export function readStoreChildSessionLinks(params: {
   store: Record<string, SessionEntry>;
   key: string;
   subagentRunsByChildSessionKey: SessionListRowContext["subagentRunsByChildSessionKey"];
 }): SessionChildLink[] | undefined {
   const children: SessionChildLink[] = [];
-  // One store pass discovers both persisted navigation and runtime-only controller links.
   for (const [key, entry] of Object.entries(params.store)) {
     if (key === params.key || !params.key) {
       continue;

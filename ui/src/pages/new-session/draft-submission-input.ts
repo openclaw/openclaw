@@ -15,10 +15,6 @@ import type { DraftPlaceState } from "./draft-place-state.ts";
 import type { DraftStartupResumption } from "./draft-session-startup.ts";
 import type { PendingSessionPlacementRecoveryState } from "./session-placement-recovery-state.ts";
 
-/**
- * Transcript excerpts travel as quoted message text, like chat; only real files upload.
- * The source session keys follow the quotes, so the new transcript links back to them.
- */
 function quoteSelectionAttachments(
   submitted: { text: string; mentions?: readonly HumanMention[] },
   attachments: readonly ChatAttachment[],
@@ -50,7 +46,6 @@ function quoteSelectionAttachments(
   };
 }
 
-/** Freeze the selected or recovered input before creation can yield to another draft. */
 export function prepareDraftSubmission(
   context: ApplicationContext,
   draft: {
@@ -70,7 +65,6 @@ export function prepareDraftSubmission(
     trimHumanMentions(draft.message, draft.mentions),
     draft.attachmentDraft.attachments,
   );
-  // Pasted text follows the draft, so mention offsets stay valid.
   const body = foldPastedTextAttachments(quoted.text, draft.attachmentDraft.attachments);
   const message = startup?.params.message ?? (pendingPlacement ? pending.message : body.text);
   const mentions = (

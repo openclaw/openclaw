@@ -157,7 +157,6 @@ suite.define(() => {
             channels: { nostr: { enabled: false } },
           });
         }, false);
-        // A change made elsewhere reaches the open form without a manual reload.
         await gateway.setMethodResponse("config.get", snapshot(2));
         const beforeChange = (await gateway.getRequests("config.get")).length;
         await gateway.emitGatewayEvent("config.changed", {});

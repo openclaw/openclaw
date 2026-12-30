@@ -1,4 +1,3 @@
-// node --import tsx scripts/e2e/knowledge-claim-downgrade.mjs /path/to/installed/openclaw
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";

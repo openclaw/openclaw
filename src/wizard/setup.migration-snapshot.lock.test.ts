@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   SetupTargetLockedError,
@@ -13,13 +13,9 @@ describe("setup migration target lock", () => {
   it("rejects a concurrent profile operation with the active holder", async () => {
     await withEnvAsync({ OPENCLAW_PROFILE: "lock-test" }, async () => {
       const stateDir = tempDirs.make("openclaw-setup-target-lock-");
-      const firstAcquired = createDeferred();
-      const releaseFirst = createDeferred();
-      const first = withSetupMigrationTargetLock(stateDir, async () => {
-        firstAcquired.resolve();
-        await releaseFirst.promise;
-      });
-      await firstAcquired.promise;
+      const firstAcquiredGate = createEnteredGate();
+      const first = withSetupMigrationTargetLock(stateDir, firstAcquiredGate.wait);
+      await firstAcquiredGate.entered;
 
       let secondRan = false;
       const second = withSetupMigrationTargetLock(stateDir, async () => {
@@ -37,7 +33,7 @@ describe("setup migration target lock", () => {
       ]);
       clearTimeout(waitTimer);
 
-      releaseFirst.resolve();
+      firstAcquiredGate.release();
       await first;
       if (outcome.kind === "waiting") {
         await second;

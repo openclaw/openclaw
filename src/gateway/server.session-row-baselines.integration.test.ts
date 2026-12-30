@@ -191,7 +191,6 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
   await recap(key);
   await drain();
 
-  // A sessionless run uses the real registry's broad agent-runs facts notification.
   registerAgentRunContext("baseline-sessionless", { agentId: "main" });
   onTestFinished(() => clearAgentRunContext("baseline-sessionless"));
   await drain();

@@ -14,6 +14,7 @@ const {
   inboundInfoMock,
   inboundDebugMock,
   dmRouteTargetMock,
+  senderIdentityMock,
 } = vi.hoisted(() => ({
   resolvePolicyMock: vi.fn(),
   isControlCommandMessageMock: vi.fn(() => false),
@@ -26,6 +27,10 @@ const {
   inboundInfoMock: vi.fn(),
   inboundDebugMock: vi.fn(),
   dmRouteTargetMock: vi.fn<() => string | null>(() => null),
+  senderIdentityMock: vi.fn((): { name: string; e164: string; lid?: string } => ({
+    name: "Alice",
+    e164: "+15550002222",
+  })),
 }));
 
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
@@ -77,7 +82,7 @@ vi.mock("../../identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../identity.js")>()),
   getPrimaryIdentityId: () => null,
   getSelfIdentity: () => ({ e164: "+15550001111" }),
-  getSenderIdentity: () => ({ name: "Alice", e164: "+15550002222" }),
+  getSenderIdentity: senderIdentityMock,
 }));
 
 vi.mock("../loggers.js", async (importOriginal) => ({
@@ -119,7 +124,10 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
 }));
 
 import { clearInternalHooks, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
+import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import { resolveWhatsAppGroupToolPolicy } from "../../group-policy.js";
 import { attachWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
+import { editGroupHistory } from "./inbound-context.js";
 import { prepareWhatsAppInboundContext } from "./inbound-dispatch.js";
 import { blockedAdmission, createMonitorContext } from "./monitor.test-support.js";
 import { processMessage } from "./process-message.js";
@@ -200,6 +208,7 @@ describe("processMessage inbound context", () => {
     inboundInfoMock.mockClear();
     inboundDebugMock.mockClear();
     dmRouteTargetMock.mockReset().mockReturnValue(null);
+    senderIdentityMock.mockReset().mockReturnValue({ name: "Alice", e164: "+15550002222" });
     clearInternalHooks();
   });
 
@@ -291,6 +300,17 @@ describe("processMessage inbound context", () => {
     });
   });
 
+  it("hands a forwarded command to the agent as text without command authority", async () => {
+    isControlCommandMessageMock.mockReturnValue(true);
+    shouldComputeCommandAuthorizedMock.mockReturnValue(true);
+
+    await callProcessMessage({ msg: { ...makeBaseMsg({ body: "/reset" }), forwarded: true } });
+
+    const prepared = prepareContext.mock.calls[0]?.[0];
+    expect(prepared).toMatchObject({ bodyForAgent: "/reset", command: { kind: "normal" } });
+    expect(prepared?.command).not.toHaveProperty("authorized");
+  });
+
   it("keeps inbound message content in agent context, not diagnostics", async () => {
     const body = "private WhatsApp message with a confidential quotation";
     const combinedBody = `[WhatsApp 123@g.us] Alice (+15550002222): ${body}`;
@@ -313,6 +333,34 @@ describe("processMessage inbound context", () => {
     expect(inboundInfoMock).toHaveBeenCalledWith(
       expect.stringContaining(`${combinedBody.length} chars`),
     );
+  });
+
+  it("keeps a LID toolsBySender deny once the number behind the LID is known", async () => {
+    const lid = "777000111@lid";
+    senderIdentityMock.mockReturnValue({ name: "Alice", e164: "+15550002222", lid });
+    let context: MsgContext | undefined;
+    await callProcessMessage({
+      dispatchReplyFromConfig: async ({ ctx }) => {
+        context = ctx;
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      },
+    });
+
+    expect(context?.SenderId).toBe("+15550002222");
+    expect(
+      resolveWhatsAppGroupToolPolicy({
+        cfg: {
+          channels: {
+            whatsapp: {
+              groups: { [GROUP_JID]: { toolsBySender: { [`id:${lid}`]: { deny: ["exec"] } } } },
+            },
+          },
+        },
+        groupId: GROUP_JID,
+        senderId: context?.SenderId,
+        senderAliases: context?.SenderAliases,
+      }),
+    ).toEqual({ deny: ["exec"] });
   });
 
   it("keeps only group messages received after the turn read its history", async () => {
@@ -344,6 +392,83 @@ describe("processMessage inbound context", () => {
 
     expect(prepareContext.mock.calls[0]?.[0].combinedBody).toContain("quiet pending context");
     expect(groupHistories.get(historyKey)).toEqual([later]);
+  });
+
+  it("marks a forwarded note in the prompt text and in the history the model receives", async () => {
+    const forwardedNote = {
+      sender: "Alice (+15550002222)",
+      body: "I sell custom jewellery",
+      forwarded: true as const,
+      timestamp: 1710000000,
+      id: "forwarded-msg-1",
+      senderJid: "15550002222@s.whatsapp.net",
+    };
+    const groupHistories = new Map([["whatsapp:default:group:123@g.us", [forwardedNote]]]);
+    let inboundHistoryBody: string | undefined;
+    let refreshedBody: string | undefined;
+    await callProcessMessage({
+      groupHistories,
+      msg: makeBaseMsg({ body: "@bot summarize" }),
+      dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+        inboundHistoryBody = ctx.InboundHistory?.[0]?.body;
+        const entry = ctx.InboundHistory?.[0];
+        refreshedBody = entry
+          ? replyOptions?.pendingGroupHistory?.retainQueuedRows?.(
+              () => ctx.InboundHistory ?? [],
+              new AbortController().signal,
+            )(entry)
+          : undefined;
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      },
+    });
+
+    const marked = "[Forwarded message, original sender unknown]\nI sell custom jewellery";
+    const combinedBody = prepareContext.mock.calls[0]?.[0].combinedBody as string;
+    expect(combinedBody).toContain(marked);
+    expect(combinedBody.split("[Forwarded message").length).toBe(2);
+    expect(inboundHistoryBody).toBe(marked);
+    expect(refreshedBody).toBe(marked);
+    expect(forwardedNote.body).toBe("I sell custom jewellery");
+  });
+
+  it("drops the forwarded marker once a withdrawal empties the queued forwarded note", async () => {
+    const key = "whatsapp:default:group:123@g.us";
+    const forwardedNote = {
+      sender: "Alice (+15550002222)",
+      body: "I sell custom jewellery",
+      forwarded: true as const,
+      timestamp: 1710000000,
+      id: "forwarded-msg-1",
+      senderJid: "15550002222@s.whatsapp.net",
+    };
+    const groupHistories = new Map([[key, [forwardedNote]]]);
+    let refreshedBody: string | undefined;
+    await callProcessMessage({
+      groupHistories,
+      msg: makeBaseMsg({ body: "@bot summarize" }),
+      dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+        const entry = ctx.InboundHistory?.[0];
+        const refresh = replyOptions?.pendingGroupHistory?.retainQueuedRows?.(
+          () => ctx.InboundHistory ?? [],
+          new AbortController().signal,
+          async () => {},
+        );
+        await editGroupHistory(
+          groupHistories,
+          key,
+          {
+            messageId: forwardedNote.id,
+            sender: { jid: forwardedNote.senderJid },
+            authDir: "/tmp/wa-test-auth",
+          },
+          null,
+        );
+        refreshedBody = entry ? refresh?.(entry) : undefined;
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      },
+    });
+
+    expect(refreshedBody).toBe("");
   });
 
   it("keeps a failed turn's history without replaying it to an overlapping mention", async () => {
@@ -501,7 +626,6 @@ describe("processMessage inbound context", () => {
     expect(runParams.raw).not.toHaveProperty("admission");
   });
 
-  // WhatsApp setup completes on this report, so group traffic and failed turns must not make it.
   it.each([
     { name: "a direct message the agent handled", group: false, fails: false, reported: 1 },
     { name: "a group message the agent handled", group: true, fails: false, reported: 0 },

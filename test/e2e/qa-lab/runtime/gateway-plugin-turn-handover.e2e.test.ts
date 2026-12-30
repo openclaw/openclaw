@@ -34,8 +34,6 @@ import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 import { isolatedGatewayEnv } from "./gateway-recovery.test-support.js";
 import { resetGatewayState } from "./gateway-startup-routing.test-support.js";
 
-// Real WebChat turn, real external plugins.reload and real step-boundary handover; only model
-// HTTP is synthetic. Each step calls a slow plugin tool that reports its plugin generation.
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const STEPS = 6;
 const STEP_MS = 1_500;
@@ -50,7 +48,6 @@ type Body = {
 };
 type Step = { step: number; plugin: string; generation: number; atMs: number };
 type Plugin = { id: string; turnHandover: boolean; contextEngine?: boolean };
-// `bundled` steps through a shipped plugin's tool, which reports no generation.
 type Scenario = { name: string; plugins: Plugin[]; handsOver: boolean; bundled?: Bundled };
 type Bundled = { id: string; tool: string };
 type EngineEvent = { event: string; generation: number; atMs: number; toolResults?: number };
@@ -78,7 +75,6 @@ function writeToolCall(response: ServerResponse, name: string, id: string) {
   ]);
 }
 
-// A durable context engine that logs each lifecycle call with the generation that served it.
 function contextEngineSource(id: string, events: string): string {
   return ` const log = (event, extra) => fs.appendFileSync(${JSON.stringify(events)}, JSON.stringify({ event, generation, atMs: Date.now(), ...extra }) + "\\n");
  api.registerContextEngine(${JSON.stringify(id)}, () => ({
@@ -223,7 +219,6 @@ it.for(scenarios)(
                   atMs: Date.now() - startedAt,
                   ...(JSON.parse(payload) as Pick<Step, "plugin" | "generation">),
                 });
-                // The bundled tool is fast; slow its steps so the reload lands mid-turn.
                 if (bundled) {
                   await delay(STEP_MS);
                 }
@@ -246,7 +241,6 @@ it.for(scenarios)(
                 });
                 return;
               }
-              // Alternate tools across plugins so every reloaded plugin is held by the turn.
               const tool = written[steps.length % written.length]!.tool;
               writeToolCall(response, tool, "s" + steps.length + "-" + outputs.length);
             } catch (error) {
@@ -275,7 +269,6 @@ it.for(scenarios)(
           allow: written.map(({ id }) => id),
           load: { paths: written.map(({ root }) => root) },
           slots: { memory: "none", ...(engineId ? { contextEngine: engineId } : {}) },
-          // External plugins need explicit consent to observe agent_end.
           entries: Object.fromEntries(
             written.map(({ id }) => [
               id,
@@ -349,7 +342,6 @@ it.for(scenarios)(
         );
         assert(reload, "the turn never reached the reload step");
         await reload;
-        // agent_end side effects settle after the reply; wait for every plugin, then for strays.
         const agentEnds = async () =>
           (await fs.readFile(counts, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
         for (
@@ -385,7 +377,6 @@ it.for(scenarios)(
           await fs.appendFile(process.env.OPENCLAW_E2E_PROOF_OUT, `${name} ${proof}\n`);
         }
 
-        // One logical turn: every step ran exactly once, and agent_end fired once per plugin.
         expect(steps, proof).toHaveLength(STEPS);
         expect(summary.agentEnds, proof).toBe(bundled ? 0 : written.length);
         const firstGeneration = new Map<string, number>();
@@ -394,8 +385,6 @@ it.for(scenarios)(
         }
         const later = steps.slice(RELOAD_AFTER_STEP + 1);
         if (handsOver) {
-          // The reload finished mid-turn. A slow reload can land a step late, but from
-          // the first step on the new generation the turn never returns to the old one.
           expect(summary.reloadSettledBeforeReply, proof).toBe(true);
           const moved = later.map(
             ({ plugin, generation }) => generation > firstGeneration.get(plugin)!,
@@ -406,7 +395,6 @@ it.for(scenarios)(
             proof,
           ).toBe(true);
         } else {
-          // The reload waited for the whole turn, which stayed on its first generation.
           expect(summary.reloadSettledBeforeReply, proof).toBe(false);
           expect(
             later.every(({ plugin, generation }) => generation === firstGeneration.get(plugin)),
@@ -414,10 +402,6 @@ it.for(scenarios)(
           ).toBe(true);
         }
         if (engineId) {
-          // The new generation's engine owns the turn's end: it commits the whole turn,
-          // both generations' steps, once, then runs its turn maintenance once. Each
-          // engine also bootstraps when its attempt starts. The old engine was released
-          // mid-turn, before the reload could finish.
           const commits = summary.engine.filter((entry) => entry.startsWith("commitTurn@"));
           expect(commits, proof).toEqual([
             expect.stringMatching(new RegExp(`^commitTurn@2\\+\\d+ms:${STEPS}$`)),

@@ -37,8 +37,6 @@ export function resolveHookEventTarget(params: {
   sessionKey?: string;
 }): HookEventTarget {
   if (params.cfg.session?.scope === "global") {
-    // Each agent owns a literal `global` row in its store. Target the agent,
-    // but never force an agent-qualified session key that the runner ignores.
     return {
       eventSessionKey: "global",
       agentId: params.resolvedAgentId,
@@ -79,7 +77,6 @@ export async function deferHookEvent(
   return { eventOutcome: result.eventOutcome };
 }
 
-/** Owns capture, queue custody, and acceptance for immediate or deferred hook wakes. */
 export function createHookWakeDispatcher(
   reportFailure: (outcome: SessionEventOutcome) => void,
   deferHookWake?: DeferredHookWake,
@@ -98,7 +95,6 @@ export function createHookWakeDispatcher(
       sessionKey: value.sessionKey,
     });
     const changedConfig = new Error("Hook configuration changed during wake admission");
-    // The HTTP guard publishes its refusal; do not invoke it twice after revocation.
     let configChanged = false;
     const assertAcceptanceCurrent = () => {
       if (configChanged || isHooksConfigCurrent?.() === false) {
@@ -168,7 +164,6 @@ export function createHookWakeDispatcher(
           throw new HookWakeUnavailableError("Hook wake acceptance is owned by another dispatcher");
         }
       }
-      // A deferred notice still needs its ordinary turn when a later caller asks for now.
       occurrence = coalesced;
     }
     let ownsReceipt = false;

@@ -1,4 +1,3 @@
-// Shared fixtures for the Talk client agent consult admission suites.
 import { vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";

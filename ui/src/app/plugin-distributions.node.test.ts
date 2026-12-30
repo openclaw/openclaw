@@ -105,7 +105,6 @@ it("publishes the complete immutable generation with only useful eligible sideca
   await compile(inputs);
   const output = at("ui-output/assets/plugins/workboard");
   const revisions = await fs.readdir(output);
-  // The inventory must retain the existing catalog's declaration/capability/byte hash.
   expect(revisions).toEqual([revision]);
   for (const [name, body] of files) {
     const target = path.join(output, revisions[0]!, name);
@@ -178,6 +177,22 @@ it("keeps standalone UI builds without packaged plugins available", async () => 
   await fs.rm(at("dist"), { recursive: true });
   await expect(compile()).resolves.toBeDefined();
   await expect(fs.stat(at("ui-output/assets/plugins"))).rejects.toThrow();
+});
+
+it("omits stale packaged UI assets until the plugin is selected again", async () => {
+  const { pluginRoot } = await fixture();
+  await writeFiles(root, { "package.json": { name: "openclaw" } });
+  await sourcePlugin("workboard", { id: "workboard" });
+  await writeFiles(at("extensions/other"), { "openclaw.plugin.json": { id: "other" } });
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS", "other");
+  const inputs = new Set<string>();
+  await compile(inputs);
+  expect(inputs.has(path.join(pluginRoot, "openclaw.plugin.json"))).toBe(false);
+  const output = at("ui-output/assets/plugins/workboard");
+  await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS", "workboard");
+  await compile();
+  expect(await fs.readdir(output)).toEqual([revision]);
 });
 
 it("rejects a full build whose promised packaged plugin is absent", async () => {
@@ -260,7 +275,6 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
     await sourcePlugin(id, manifest, `export default { pluginId: "${id}", settingsViews: [] };\n`);
   }
   await compile();
-  // Chat matches ordinary Gateway activations before Settings opens.
   const boot = await Promise.all(
     extractControlUiStartupAssetPaths(await readText(at("ui-output/index.html"))).map((file) =>
       readText(at("ui-output", file)),

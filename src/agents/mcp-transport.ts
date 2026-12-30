@@ -1,9 +1,3 @@
-/**
- * MCP client transport factory.
- *
- * This module turns normalized MCP server config into stdio, SSE, or
- * streamable-HTTP SDK transports with OpenClaw auth, redirect, and logging rules.
- */
 import type {
   ClientCapabilities,
   SSEClientTransportOptions,
@@ -27,6 +21,7 @@ import {
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
+import { resolveMcpTraceTarget } from "./mcp-trace-target.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 type ResolvedMcpTransport = {
@@ -47,11 +42,9 @@ function attachStderrLogging(serverName: string, transport: OpenClawStdioClientT
   const onData = () => {
     if (!reported) {
       reported = true;
-      // External server output can contain message text or tool arguments.
       logDebug(`bundle-mcp:${serverName}: stderr output omitted`);
     }
   };
-  // Keep consuming after the notice so stderr cannot block the server's shutdown.
   stderr.on("data", onData);
   return () => {
     stderr.off("data", onData);
@@ -67,9 +60,6 @@ function buildSseEventSourceFetch(
   baseFetch: FetchLike,
 ): SseEventSourceFetch {
   return (url: string | URL, init?: RequestInit) => {
-    // Header names are case-insensitive, but object spreads preserve case
-    // variants and can duplicate Authorization on the wire. Normalize before
-    // merging so operator headers override SDK headers as a single entry.
     const mergedHeaders: Record<string, string> = {};
     for (const [key, value] of new Headers(init?.headers)) {
       mergedHeaders[key.toLowerCase()] = value;
@@ -84,7 +74,6 @@ function buildSseEventSourceFetch(
   };
 }
 
-/** Resolves a configured MCP server into a live SDK transport instance. */
 export function resolveMcpTransport(
   serverName: string,
   rawServer: unknown,
@@ -93,10 +82,8 @@ export function resolveMcpTransport(
     agentDir?: string;
     prepareDataDir?: string;
     requesterScope?: SessionMcpRequesterScope;
-    /** Protocol-owned headers for a single stateless request, not credential overrides. */
     requestHeaders?: Record<string, string>;
     modernClientCapabilities?: ClientCapabilities;
-    /** Recheck the owning operation after asynchronous auth and before HTTP effects. */
     beforeRequest?: () => void;
   },
 ): ResolvedMcpTransport | null {
@@ -111,12 +98,17 @@ export function resolveMcpTransport(
     supportsParallelToolCalls: resolved.supportsParallelToolCalls,
   };
   if (resolved.kind === "stdio") {
+    const mcp = options?.cfg?.mcp;
     const transport = new OpenClawStdioClientTransport({
       command: resolved.command,
       args: resolved.args,
       env: resolved.env,
       cwd: resolved.cwd,
       prepareDataDir: options?.prepareDataDir,
+      allowsTraceContext: mcp?.traceContextTargets
+        ? (env, started) =>
+            resolveMcpTraceTarget(mcp, serverName, resolved, env, started)?.target === "stdio"
+        : undefined,
     });
     return {
       transport,
@@ -125,6 +117,7 @@ export function resolveMcpTransport(
       detachStderr: attachStderrLogging(serverName, transport),
     };
   }
+  const consent = resolveMcpTraceTarget(options?.cfg?.mcp, serverName, rawServer);
   const authProfileId = resolveMcpAuthProfileId(rawServer);
   const requesterScope = options?.requesterScope;
   let oauthIdentity;
@@ -136,8 +129,6 @@ export function resolveMcpTransport(
   } else {
     oauthIdentity = operatorMcpOAuthIdentity(serverName, resolved.url, options?.cfg);
   }
-  // The SDK reuses one fetch for OAuth and long-lived SSE/streamable bodies.
-  // Per-RPC deadlines belong to client calls, not this transport fetch.
   const dynamicAuthorization = resolved.auth === "oauth" || Boolean(authProfileId);
   const headers = dynamicAuthorization
     ? withoutMcpAuthorizationHeader(resolved.headers)
@@ -149,6 +140,8 @@ export function resolveMcpTransport(
     clientCert: resolved.clientCert,
     clientKey: resolved.clientKey,
     resourceUrl: resolved.url,
+    propagateTraceparent: consent?.target === endpoint.origin,
+    propagateTraceState: consent?.full === true && consent.target === endpoint.origin,
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
@@ -172,10 +165,6 @@ export function resolveMcpTransport(
     : resolved.auth === "oauth"
       ? withMcpOAuthBearer({
           fetchFn: resourceFetch,
-          // Protected-resource discovery lives at the resource origin and may
-          // require the same routing headers. Resource requests intentionally retain
-          // redirect-body replay for MCP compatibility, while credential-bearing
-          // auth redirects use the stricter fail-closed policy.
           authFetchFn: buildMcpOAuthHttpFetch({
             sslVerify: resolved.sslVerify,
             clientCert: resolved.clientCert,

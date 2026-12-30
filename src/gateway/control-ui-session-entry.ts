@@ -16,7 +16,6 @@ import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js"
 import type { GatewayClient } from "./server-methods/types.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-/** This endpoint must remain behind the deployment's authenticated proxy, unlike /chat. */
 export async function serveControlUiSessionEntry(
   params: GatewayHttpRequestAuthOptions & {
     req: IncomingMessage;
@@ -47,15 +46,12 @@ export async function serveControlUiSessionEntry(
     return true;
   }
   const canShowLogin = !probe && (params.auth.mode === "token" || params.auth.mode === "password");
-  // The handoff is a same-origin Control UI read, including verified Serve identity.
   const requestAuth = await authorizeControlUiReadRequestOrReply({
     ...params,
     requiredOperatorMethod: "chat.history",
     replyOnFailure: !canShowLogin,
   });
   if (!requestAuth) {
-    // Token/password credentials belong to the normal browser login gate. The
-    // app shell grants no data access; its existing WS/bootstrap checks still apply.
     if (canShowLogin) {
       await params.serveApp(path);
     }
@@ -80,8 +76,6 @@ export async function serveControlUiSessionEntry(
       operatorAccessAuthority: requestAuth.operatorAccessAuthority,
     },
   };
-  // The HTTP client shares the resident profile facts used by connection-bound
-  // session selection; authenticated display metadata alone carries no role/aliases.
   if (projection) {
     prepareGatewayRecipientProfile(client);
   }
@@ -105,8 +99,6 @@ export async function serveControlUiSessionEntry(
         ) {
           throw error;
         }
-        // An old document can reach this handoff before its source is readable.
-        // Join that source's publication, not full writable integrity or other agents.
         preparation = params.agentDatabaseStartup?.waitForAgentPreparation(error.refusal.agentId, {
           forWrite: false,
           signal: getAsyncWorkSignal(),

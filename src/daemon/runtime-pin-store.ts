@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { resolveStateDir } from "../config/paths.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import type { DatabaseEngineId } from "../infra/database-engine/types.js";
@@ -18,16 +17,18 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion, writeSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { GatewayServiceDatabaseCorruptionError } from "../infra/state-repair-message.js";
 import {
   runUpdateSqliteMigration,
   runUpdateSqliteMigrationAsync,
 } from "../infra/update-doctor-migration-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-paths.js";
 import {
   DAEMON_RUNTIME_PIN_SCHEMA_SQL,
   LAUNCHD_OPERATOR_DISABLE_SCHEMA_SQL,
@@ -48,10 +49,6 @@ const schemaAdmission: SqliteDatabaseAdmissionKey<true> = {
   schemaDependent: true,
   read: (value) => (value === true ? true : undefined),
 };
-
-export function resolveDaemonRuntimePinStorePath(env: NodeJS.ProcessEnv): string {
-  return path.join(resolveStateDir(env), "control", "services.sqlite");
-}
 
 function openDaemonRuntimePinDatabase(pathname: string, writable: boolean) {
   const directory = path.dirname(pathname);
@@ -116,14 +113,20 @@ function withDaemonRuntimePinDatabase<T>(
   writable: boolean,
   operation: (db: DatabaseSync) => T,
 ): T | undefined {
-  using owner = openDaemonRuntimePinDatabase(pathname, writable);
-  return owner
-    ? writable
-      ? runUpdateSqliteMigration(owner.database, owner.path, () => operation(owner.database), {
-          created: owner.created,
-        })
-      : operation(owner.database)
-    : undefined;
+  try {
+    using owner = openDaemonRuntimePinDatabase(pathname, writable);
+    return owner
+      ? writable
+        ? runUpdateSqliteMigration(owner.database, owner.path, () => operation(owner.database), {
+            created: owner.created,
+          })
+        : operation(owner.database)
+      : undefined;
+  } catch (error) {
+    throw isSqliteCorruptionError(error)
+      ? new GatewayServiceDatabaseCorruptionError(pathname, error)
+      : error;
+  }
 }
 
 export function withDaemonRuntimePinStore<T>(
@@ -247,7 +250,6 @@ function admitDaemonRuntimePinStore<T>(
       );
     }
     assertSqliteSchemaContains(db, "Runtime pin store", DAEMON_RUNTIME_PIN_SCHEMA_SQL);
-    assertSqliteIntegrity(db, "Runtime pin store");
     publishSqliteDatabaseAdmission(db, schemaAdmission, true);
   }
   return writable ? runSqliteImmediateTransactionSync(db, () => operation(db)) : operation(db);

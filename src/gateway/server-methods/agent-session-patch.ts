@@ -6,6 +6,7 @@ import { evaluateSessionFreshness, type SessionFreshness } from "../../config/se
 import { hasProviderOwnedSession } from "../../config/sessions/entry-freshness.js";
 import { resolveSessionLifecycleTimestampsAsync } from "../../config/sessions/lifecycle-read.js";
 import { resolveTerminalMainSessionTranscriptRegistryCheck } from "../../config/sessions/lifecycle.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
@@ -16,8 +17,10 @@ import {
   isSubagentSessionKey,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
-import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionTarget,
+  shouldDeferImplicitReset,
+} from "../../sessions/session-controller.lifecycle.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
@@ -57,7 +60,6 @@ export async function buildAgentSessionPatch(params: {
   fallbackSessionId?: string;
   touchInteraction: boolean;
 }) {
-  // Re-evaluate each read; callers retain admission and concurrent-rotation fencing.
   const lifecycleTimestamps = params.freshEntry
     ? await resolveSessionLifecycleTimestampsAsync({
         entry: params.freshEntry,
@@ -98,7 +100,6 @@ export async function buildAgentSessionPatch(params: {
   const failedSession =
     params.freshEntry?.status === "failed" && Boolean(params.freshEntry.sessionId?.trim());
   const needsMetadata = failedSession || terminalCheck !== undefined;
-  // Transcript facts can change independently of the session row.
   const metadata =
     params.freshEntry && needsMetadata
       ? await readSessionTranscriptAnchorsAsync(
@@ -125,22 +126,17 @@ export async function buildAgentSessionPatch(params: {
     Boolean(params.freshEntry?.sessionId) &&
     params.visibleRequest &&
     isRecoverableTerminalSessionStatus(params.freshEntry?.status);
-  const activeOperation = getSessionControllerOperation(
-    params.canonicalSessionKey,
+  const deferImplicitRollover = shouldDeferImplicitReset(
     captureSessionTarget({
       storeScope: params.storePath,
       sessionKey: params.canonicalSessionKey,
       agentId: params.sessionAgentId,
     }),
+    freshness?.fresh === false ? params.freshEntry?.sessionId : undefined,
   );
-  // Implicit expiry must leave the exact executing writer's lifecycle intact.
-  const deferImplicitRollover =
-    freshness?.fresh === false &&
-    activeOperation?.phase !== "queued" &&
-    activeOperation?.sessionId === params.freshEntry?.sessionId;
   const canReuseSession =
     Boolean(params.freshEntry?.sessionId) &&
-    ((freshness?.fresh ?? false) || deferImplicitRollover || recoverableTerminalSession) &&
+    ((freshness?.fresh ?? false) || deferImplicitRollover) &&
     !(failedSession && !metadata?.present) &&
     !terminalMainTranscriptNewerThanRegistry;
   const usableRequestedSessionId =
@@ -161,25 +157,29 @@ export async function buildAgentSessionPatch(params: {
     !params.freshEntry ||
     (!canReuseSession && !usableRequestedSessionId) ||
     Boolean(usableRequestedSessionId && params.freshEntry?.sessionId !== usableRequestedSessionId);
-  const storedSpawnedBy = normalizeOptionalString(params.freshEntry?.spawnedBy);
-  const freshSpawnedBy = storedSpawnedBy
-    ? resolveSessionStoreKey({
-        cfg: params.cfg,
-        sessionKey: storedSpawnedBy,
-        storeAgentId: params.sessionAgentId,
-      })
-    : undefined;
+  const [freshSpawnedBy, limitSourceKey] = [
+    normalizeOptionalString(params.freshEntry?.spawnedBy),
+    resolveSessionLimitSource(params.freshEntry).sessionKey,
+  ].map((sessionKey) =>
+    sessionKey
+      ? resolveSessionStoreKey({
+          cfg: params.cfg,
+          sessionKey,
+          storeAgentId: params.sessionAgentId,
+        })
+      : undefined,
+  );
   const storedGroup = normalizeTrustedGroupMetadata(params.freshEntry);
   let inheritedGroup: TrustedGroupMetadata | undefined;
   if (
-    freshSpawnedBy &&
+    limitSourceKey &&
     (!storedGroup.groupId || !storedGroup.groupChannel || !storedGroup.groupSpace)
   ) {
     try {
       const parentEntry = (
         await loadGatewaySessionEntryReadOnlyInWorker({
           cfg: params.cfg,
-          key: freshSpawnedBy,
+          key: limitSourceKey,
         })
       ).entry;
       inheritedGroup = normalizeTrustedGroupMetadata({
@@ -195,7 +195,7 @@ export async function buildAgentSessionPatch(params: {
   }
   const nextGroup = resolveAgentSessionGroup({
     sessionKey: params.canonicalSessionKey,
-    spawnedBy: freshSpawnedBy,
+    spawnedBy: limitSourceKey,
     stored: storedGroup,
     inherited: inheritedGroup,
     requested: params.normalizedSpawned,
@@ -258,22 +258,17 @@ export async function buildAgentSessionPatch(params: {
     ...(params.touchInteraction
       ? {
           lastInteractionAt: params.now,
-          // Clear at human-turn admission, before the model may declare a new
-          // status. Later lifecycle writes must not erase a same-turn declaration.
           agentStatus: undefined,
         }
       : {}),
     ...(shouldClearRotatedState ? { resumeAfterRestart: undefined } : {}),
     delivery,
     ...(labelValue ? { label: labelValue } : {}),
-    // An operator-supplied key is an explicit name: keep it instead of generating
-    // a dashboard title later, matching the semantics of a Control UI rename.
     ...(explicitSessionDisplayName ? { displayName: explicitSessionDisplayName } : {}),
     ...(freshSpawnedBy ? { spawnedBy: freshSpawnedBy } : {}),
     groupId: nextGroup.groupId,
     groupChannel: nextGroup.groupChannel,
     space: nextGroup.groupSpace,
-    // Plugin ownership is creation-only; existing sessions keep their original owner.
     ...(params.freshEntry === undefined && params.pluginOwnerId
       ? { pluginOwnerId: params.pluginOwnerId }
       : {}),

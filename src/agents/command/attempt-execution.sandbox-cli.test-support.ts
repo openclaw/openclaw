@@ -32,7 +32,6 @@ function sandboxedCliConfig(params: { sandboxMode?: "all"; cliModel?: boolean })
   return { agents: { defaults: { models, ...sandbox } } };
 }
 
-// Keep classification, sandbox admission and dispatch real; stub only the runners.
 export function registerSandboxedDelegatedCliTests(harness: SandboxedCliHarness) {
   const { runStoredAttempt, seedSessionStore } = harness;
 
@@ -65,6 +64,19 @@ export function registerSandboxedDelegatedCliTests(harness: SandboxedCliHarness)
       name: "visible spawned child",
       sessionKey: "agent:main:dashboard:visible",
       entry: { parentSessionKey: parent, spawnedBy: parent },
+    },
+    {
+      name: "independent session",
+      sessionKey: "agent:main:dashboard:independent",
+      entry: {
+        createdIndependently: true as const,
+        $creatorSession: {
+          sessionKey: parent,
+          sessionId: "creator",
+          requesterSenderIsOwner: true,
+          spawnDepth: 1,
+        },
+      },
     },
     {
       name: "fallback candidate after an API primary",

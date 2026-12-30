@@ -296,7 +296,6 @@ export function collectGatewayConfigFindings(
     const localPlan = credential === "token" ? plan.localToken : plan.localPassword;
     let input = auth[credential] ?? override ?? configValue;
     if (override === undefined && localPlan.refPath) {
-      // An unavailable reference cannot lend its ambient fallback to strength checks.
       const pendingRef =
         hasUnresolvedConfigPath(cfg, localPlan.refPath) ||
         resolveConfigSecretRef({
@@ -468,8 +467,6 @@ export function collectGatewayConfigFindings(
   return findings;
 }
 
-// Keep this stricter than isLoopbackAddress on purpose: this check is for
-// trust boundaries, so only explicit localhost proxy hops are treated as local.
 function isStrictLoopbackTrustedProxyEntry(entry: string): boolean {
   const candidate = entry.trim();
   if (!candidate) {

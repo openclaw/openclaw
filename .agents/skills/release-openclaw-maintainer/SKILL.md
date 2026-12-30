@@ -6,7 +6,7 @@ description: "Manage one OpenClaw release or orchestrate release owners across b
 # OpenClaw Release Maintainer
 
 Use for a release operation, not ordinary development or advisory mutation.
-Read `docs/reference/RELEASING.md` for current policy. Load `$release-private`
+Read `contributing/reference/RELEASING.md` for current policy. Load `$release-private`
 when available before resolving private credential locators or host topology;
 credential operations use `$one-password`.
 
@@ -26,6 +26,10 @@ with current evidence rather than starting another release.
 
 ## Choose the operation
 
+[Install the maintainer skills](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#install-before-use)
+for the selected task. For Discord posts, also install `discord-user-post`.
+Use `discord-clawd` only for the Discord-backed agent relay.
+
 Read only the references needed for the selected phase:
 
 - Regular beta/stable preparation or publication: [regular release](references/regular-release.md), which routes preparation and phase-specific proof. If the request does not specify stable/full, default to beta; beta authorization does not authorize later stable promotion.
@@ -35,14 +39,14 @@ Read only the references needed for the selected phase:
 - Validation selection or failed proof: [validation and confidence](references/validation.md), with `$release-openclaw-ci` for workflow execution and immutable manifests.
 - Failed validation sealing/collection after checks finish: assess [receipt-backed aggregate recovery](../release-openclaw-ci/SKILL.md#receipt-backed-aggregate-recovery) before replacing the FRV; this is distinct from same-parent continuation and publication recovery.
 - Interrupted publication or registry promotion: [publication recovery](references/publication-recovery.md).
-- Native assets: [platform publication](references/platform-publication.md), with `$release-openclaw-mac` for macOS operations.
+- Native assets: [platform publication](references/platform-publication.md), with [`release-openclaw-mac`](https://github.com/openclaw/maintainers/blob/main/.agents/skills/release-openclaw-mac/SKILL.md) for macOS operations. Tideclaw approves [automated Windows Store requests](references/platform-publication.md#approve-automated-windows-store-requests).
 - Stable postpublish synchronization and the exact-SHA deployment handoff:
   [main closeout](references/stable-main-closeout.md).
 - Release retrospective and shared issue ledger (required for every release,
   including beta, and any handoff snapshot): [retrospective](references/retrospective.md), including
   [in-flight fix tracking](references/retrospective.md#track-in-flight-fixes-per-agent).
-- Release notes: `$openclaw-changelog-update`, including its separate approved post-release docs-mirror route. Initial release generation keeps its existing format; docs publication does not run automatically during release. Requested announcements: `$release-openclaw-announcement` for Discord, `$release-tweets` for X. Announcements never gate publication and require explicit posting authorization.
-- Published artifact verification: `$verify-release`. GHSA operations: install and read [`openclaw-ghsa-maintainer`](https://github.com/openclaw/maintainers/blob/main/.agents/skills/openclaw-ghsa-maintainer/SKILL.md) from the maintainer repository; explicit security-workflow authorization is required.
+- Release notes: `$openclaw-changelog-update`, including its separate approved post-release docs-mirror route. Initial release generation keeps its existing format; docs publication does not run automatically during release. Requested announcements: [`release-openclaw-announcement`](https://github.com/openclaw/maintainers/blob/main/.agents/skills/release-openclaw-announcement/SKILL.md) for Discord, `$release-tweets` for X. Announcements never gate publication and require explicit posting authorization.
+- Published artifact verification: [`verify-release`](https://github.com/openclaw/maintainers/blob/main/.agents/skills/verify-release/SKILL.md). GHSA operations: install and read [`openclaw-ghsa-maintainer`](https://github.com/openclaw/maintainers/blob/main/.agents/skills/openclaw-ghsa-maintainer/SKILL.md) from the maintainer repository; explicit security-workflow authorization is required.
 
 ## Backports and new fixes
 
@@ -85,8 +89,10 @@ main intake window before freeze.
 
 Once publication is authorized, approve every pending release environment gate
 as soon as it appears (`pnpm release:approve` or the `pending_deployments` API).
-The only exception is a fast-track publish run's initial `npm-release` gate:
-a human release manager approves it.
+Only the initial `npm-release` gate on the core publisher authorizing fast-track
+publication requires a human release manager. An eligible release-manager bot
+such as `tideclaw-bot` can approve other eligible gates, including the detached ClawHub
+publisher's own gate, even when it carries the same fast-track request.
 
 ## Release-agent decisions
 

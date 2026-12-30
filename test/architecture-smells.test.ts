@@ -1,4 +1,3 @@
-// Architecture boundary tests cover hostile module-specifier syntax in the canonical scanner.
 import { afterAll, describe, expect, it } from "vitest";
 import { collectModuleReferencesFromSource } from "../scripts/lib/guard-inventory-utils.mjs";
 import { createNativeTypeScriptParser } from "../scripts/lib/native-typescript.mts";

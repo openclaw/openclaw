@@ -679,7 +679,6 @@ suite.define(() => {
                 const scroller = window.document.scrollingElement!;
                 return scroller.scrollHeight - scroller.clientHeight;
               });
-            // Diagnostic inner-end positioning is not proof of native gesture handling.
             await root.evaluate(() => {
               const scroller = window.document.scrollingElement!;
               scroller.scrollTop = scroller.scrollHeight;
@@ -869,7 +868,6 @@ suite.define(() => {
       const note = page.frameLocator('[data-widget-name="status"] iframe').getByRole("textbox");
       await note.fill("Keep this draft");
       const frameHandle = await frame.elementHandle();
-      // Side dashboards keep their card chrome; a main dashboard remains a page.
       expect(await widget.evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe(
         "1px",
       );
@@ -908,7 +906,6 @@ suite.define(() => {
       await page.locator('.sidebar-region__primary[data-region="main"] .chat-thread').waitFor();
       await page.locator('[data-panel-slot="dashboard"][data-region="side"]').waitFor();
       await marks.waitFor();
-      // Side cards scroll as the widget reports new content height.
       await expect.poll(frameInsets).toMatchObject({ left: 29, right: 29, top: 25 });
       expect(await widget.evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe(
         "1px",

@@ -120,8 +120,6 @@ export function createSlackRuntimeContextReader<T extends SlackRuntimePolicyCont
       const cfg = readConfig();
       const identity = ctx.installationIdentity;
       if (!current || current.cfg !== cfg || current.identity !== identity) {
-        // Identity and transport caches stay monitor-owned; policy and name resolution
-        // finish on an unpublished snapshot so later reloads cannot rewrite admitted work.
         // SAFETY: The prototype supplies the complete typed monitor; only policy fields are replaced.
         const next = Object.create(ctx) as T;
         const mutableNext: SlackRuntimePolicyContext = next;
@@ -153,7 +151,6 @@ export function createSlackRuntimeContextReader<T extends SlackRuntimePolicyCont
           throw error;
         }
       }
-      // A lookup does not admit work; resolve again if its policy changed while waiting.
     }
   };
 }
@@ -177,7 +174,6 @@ function resolveStableSlackUserIdEntry(raw: string): string | undefined {
 async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveToken: string) {
   const channelBindings = new Map<string, string>();
   if (ctx.installationIdentity.kind !== "workspace") {
-    // Only workspace installs resolve channel names; drop bindings from an earlier identity.
     setSlackChannelPolicyBindings(ctx.accountId, channelBindings);
   }
   if (ctx.installationIdentity.kind === "enterprise") {

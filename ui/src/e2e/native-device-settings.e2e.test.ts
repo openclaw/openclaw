@@ -286,6 +286,37 @@ suite.define(() => {
     },
   );
 
+  it("keeps permission statuses readable beside a wide sidebar", async () => {
+    await suite.withPage(
+      { viewport: { width: 960, height: 740 }, locale: "en-US" },
+      async ({ page }) => {
+        await installDeviceSettingsBridge(page, createNativeDeviceSettingsSnapshot());
+        await installMockGateway(page);
+        await page.goto(suite.server.baseUrl + "new");
+        await page.getByRole("separator", { name: "Resize sidebar" }).press("End");
+        await page.goto(suite.server.baseUrl + "settings/device/permissions");
+        const surface = page.locator("openclaw-device-permissions-page");
+        const granted = surface.getByText("Granted", { exact: true }).first();
+        await granted.waitFor();
+        expect(
+          await granted.evaluate(async (label) => {
+            await document.fonts.ready;
+            return (
+              label.getBoundingClientRect().height <=
+              Number.parseFloat(getComputedStyle(label).lineHeight) + 1
+            );
+          }),
+        ).toBe(true);
+        await surface.getByRole("button", { name: "Open System Settings…: Accessibility" }).click();
+        expect(
+          await page.evaluate(
+            () => (window as DeviceSettingsTestWindow).nativeDeviceSettingsMessages,
+          ),
+        ).toContainEqual({ type: "open-system-settings", id: "accessibility" });
+      },
+    );
+  });
+
   it("keeps the wrapped browser Permissions help link's focus outline visible", async () => {
     await suite.withPage(
       { viewport: { width: 390, height: 844 }, locale: "en-US" },
@@ -388,7 +419,6 @@ suite.define(() => {
         const list = page.locator(".settings-embed-list");
         const custodian = list.locator('a[href="/custodian"]');
         await custodian.waitFor();
-        // Retain the targets picked before a group and a row within another group disappear.
         const device = await list
           .getByRole("link", { name: "This iPhone", exact: true })
           .elementHandle();
@@ -732,7 +762,6 @@ suite.define(() => {
             path: path.join(artifactDir, "01-pending-cookie-consent.png"),
           });
         }
-        // Cancel returns the native owner's unchanged snapshot, without a matching-value ACK.
         await replyToDeviceSetting(page, snapshot);
         await expect.poll(() => cancelledDomain.count()).toBe(0);
 
@@ -777,7 +806,6 @@ suite.define(() => {
           });
         }
 
-        // An external update must be visible once the latest request has settled.
         snapshot.browser.cookieSync.targetProfile = "external-profile";
         await page.evaluate((next: NativeDeviceSettingsSnapshot) => {
           (window as DeviceSettingsTestWindow)["__OPENCLAW_NATIVE_DEVICE_SETTINGS__"] = next;

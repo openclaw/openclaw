@@ -185,6 +185,18 @@ describe("telegram session route", () => {
   });
 
   it.each([
+    ["-100:topic:42", "-100:topic:77", 77],
+    ["-100:direct-topic:42", "-100:direct-topic:42", 42],
+  ] as const)("routes an explicit send thread for %s", async (target, destination, threadId) => {
+    expect(await resolveRoute(target, { threadId: "77" })).toMatchObject({
+      sessionKey: `agent:main:telegram:group:${destination}`,
+      from: `telegram:group:${destination}`,
+      to: `telegram:${destination}`,
+      threadId,
+    });
+  });
+
+  it.each([
     ["-1001:Topic:77", "77", "-1001:topic:77"],
     ["-1001:direct-topic:77", "direct-topic:77", "-1001:direct-topic:77"],
   ])("round-trips registered session topic %s", (rawId, expectedThread, target) => {
@@ -407,7 +419,6 @@ describe("telegramPlugin reply threading", () => {
     ["-100123:topic:77", "telegram:-100123:direct-topic:77", false],
     ["-100123:topic:77", "telegram:-100123:topic:78", false],
     ["-100456", "telegram:-100123", false],
-    // DM topic: the current channel is the bare chat and the topic rides in currentThreadTs.
     ["1234:topic:77", "telegram:1234", true, "77"],
     ["1234:topic:78", "telegram:1234", false, "77"],
     ["1234", "telegram:1234", true, "77"],
@@ -435,9 +446,6 @@ describe("telegramPlugin reply threading", () => {
         telegramPlugin.threading?.resolveAutoThreadId?.({ cfg, to, toolContext }),
       ),
     ).toEqual(["77", undefined]);
-    // Implicit reply targets must be native positive-integer ids; internal ids
-    // (e.g. cron turn UUIDs) project an explicit undefined that suppresses the
-    // shared generic message-id fallback without consuming the first-reply slot.
     expect(Object.hasOwn(toolContext ?? {}, "currentMessageId")).toBe(true);
     expect(toolContext?.currentMessageId).toBeUndefined();
     for (const currentMessageId of ["3f2b8c1e-9d4a-4f6b-8e2d-cronturn", "0", "-1", "", "456"]) {

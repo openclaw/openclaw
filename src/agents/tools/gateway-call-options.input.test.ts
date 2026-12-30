@@ -5,7 +5,6 @@ import { createGatewayTool } from "./gateway-tool.js";
 import { createMobileUiTool } from "./mobile-ui-tool.js";
 import { createNodesTool } from "./nodes-tool.js";
 
-// Saved prompts and cron jobs may still pass the retired per-call connection fields.
 const retired = { gatewayUrl: "ws://127.0.0.1:18789", gatewayToken: "saved-prompt-token" };
 
 it.each([

@@ -18,8 +18,10 @@ import {
   type PluginCaptureRootAnnouncement,
 } from "./plugin-capture-native-resource.types.js";
 import { markPluginSourceAcquisitionError } from "./plugin-instance-error.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
-import type { PluginNativeCaptureRoot } from "./plugin-native-root.types.js";
+import type {
+  PluginNativeCaptureRoot,
+  PluginSourceCaptureStorage,
+} from "./plugin-native-root.types.js";
 import type { PluginRecoveryCaptureInput } from "./plugin-recovery-source-copy.js";
 import { subscribePluginNativeLoads } from "./plugin-source-capture-native-loads.js";
 
@@ -250,11 +252,20 @@ export async function createPluginCaptureOwner(
       return root;
     },
     async copyRecovery(captureId: number, input: PluginRecoveryCaptureInput) {
-      const { root, copiedBytes } = await client.request({ type: "recovery", captureId, input });
-      if (!root || copiedBytes === undefined) {
+      const { root, copiedBytes, hashReadBytes, capturedIdentities } = await client.request({
+        type: "recovery",
+        captureId,
+        input,
+      });
+      if (
+        !root ||
+        copiedBytes === undefined ||
+        hashReadBytes === undefined ||
+        !capturedIdentities
+      ) {
         throw new Error("Plugin capture owner returned no recovery source");
       }
-      return { root, copiedBytes };
+      return { root, copiedBytes, hashReadBytes, capturedIdentities };
     },
     releaseSource: (captureId: number) =>
       client.request({ type: "release-source", captureId }).then(() => {}),

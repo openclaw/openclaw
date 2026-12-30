@@ -135,7 +135,6 @@ describe("createApplicationGateway authentication diagnostics", () => {
     expect(gateway.connection.token).toBe(secret);
     expect(write).not.toHaveBeenCalled();
 
-    // Late hello from a replaced client must not persist its submitted secret.
     gateway.connect({ token: "replacement-secret" });
     accept({ ...HELLO, snapshot: { authMode: "token" } }, retired);
     expect(loadSettings().token).toBe("");
@@ -433,12 +432,13 @@ describe("createApplicationGateway authentication diagnostics", () => {
       disconnect();
       accept(hello("account-b"));
 
-      expect(gateway.snapshot.selfUser).toBeNull();
       expect(gateway.connectionRevision).toBe(0);
       expect(gateway.eventLog).toEqual([]);
       expect(gateway.eventLogRevision).toBe(1);
       expect(observed).toHaveBeenLastCalledWith([]);
 
+      accept(hello("account-b"));
+      expect(gateway.snapshot.selfUser).toBeNull();
       emit(B_EVENT);
       accept(hello("account-b"));
       current().testOptions.onRecoveryScopeChange?.();

@@ -107,7 +107,6 @@ describe("configured app-server managed requirements", () => {
     ).resolves.toEqual({ enableManagedHooks: false });
   });
 
-  // A leaf's delegation deny comes from the depth cap, so tools.deny has nothing to remove.
   it.each([
     { restrictedToolSurface: false, surfaceStep: "" },
     {
@@ -140,7 +139,6 @@ describe("legacy managed config conflicts on a restricted tool surface", () => {
   };
   const restricted = { restrictedSurfaceFeatures: CODEX_RING_ZERO_RESTRICTED_FEATURES };
 
-  // Raising the depth cap or removing the deny alone leaves the surface denying the capability.
   it.each([
     {
       config: {

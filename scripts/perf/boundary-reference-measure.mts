@@ -1,8 +1,3 @@
-/**
- * Measure the complete focused boundary lint on Linux with GNU time.
- * Run: node --import ./scripts/tsx.mjs scripts/perf/boundary-reference-measure.mts REV
- * Only the plugin and forced-exit rule change; the checkout owns all other inputs.
- */
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {

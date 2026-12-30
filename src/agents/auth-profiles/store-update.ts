@@ -66,7 +66,6 @@ import { reserveAuthProfileUsagePreparation, runAuthProfileUsage } from "./usage
 
 export class AuthProfileSharedSourceChangedError extends Error {}
 
-/** The existing SQLite worker owns BEGIN/read/save/COMMIT; host callbacks keep their scope. */
 type AuthProfileStoreUpdate = {
   existingDatabaseTarget?: {
     kind: "agent";
@@ -181,14 +180,12 @@ export function runAuthProfileStoreUpdate(params: AuthProfileStoreUpdate): Promi
       assertCurrent();
       const { databaseTarget } = prepared;
       transferred = databaseTarget.kind === "agent" && databaseTarget.path === target?.path;
-      // Bootstrap's acknowledged handoff selects the already-captured shared-state owner.
       execution = transferred ? execution : undefined;
       return await runPreparedAuthProfileStoreUpdate(
         {
           ...params,
           assertCurrent,
           publish: (...args) => {
-            // The selected writer still owns publication; release discovery before cross-owner work.
             reservation.release();
             return params.publish(...args);
           },
@@ -260,7 +257,6 @@ async function runPreparedAuthProfileStoreUpdate(
       if (sharedSource || owner.databasePath === owner.sharedDatabasePath) {
         return;
       }
-      // Fence native commits and published mutations before the worker reads inherited rows.
       const commits = watchAuthProfileNativeCommits(owner.sharedDatabasePath, sharedIdentity);
       sharedSource = {
         commits,
@@ -486,7 +482,6 @@ async function runPreparedAuthProfileStoreUpdate(
       const value = await runOpenClawAgentWriteAdmission(
         databaseTarget,
         async () => {
-          // Captured peers use existing-only admission; ordinary saves retain first-use creation.
           if (!params.existingDatabaseTarget) {
             await execution.prepare(source);
           }

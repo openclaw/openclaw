@@ -52,7 +52,6 @@ type ClientDelivery = {
   close?: () => void;
 };
 
-/** Socket-owned queues and receipts share the run's retirement and subscription lifecycle. */
 export function createGatewayLiveTextDelivery(params: {
   clients: GatewayClientRegistry;
   sessionMessageSubscribers?: SessionMessageSubscriberRegistry;
@@ -75,7 +74,6 @@ export function createGatewayLiveTextDelivery(params: {
     }
     return state;
   };
-  // Pending text and socket writes share the connection budget and upstream backpressure.
   const bufferedBytes = (state: ClientDelivery) => state.socket.bufferedAmount + state.bytes;
   const takePending = (state: ClientDelivery, entry: PendingLiveText) => {
     state.pending.delete(entry);
@@ -139,8 +137,6 @@ export function createGatewayLiveTextDelivery(params: {
     }
     state.draining = true;
     try {
-      // A barrier may overtake in-flight writes, but never another group's queue.
-      // The guard also contains synchronous send callbacks without recursive drains.
       for (const entry of state.pending) {
         if (group ? entry.group !== group : state.inFlight !== 0) {
           if (group) {
@@ -194,9 +190,7 @@ export function createGatewayLiveTextDelivery(params: {
       if (!state || state.draining) {
         return undefined;
       }
-      // A pending append gets its wire sequence at send. Order this run's queued frames before its snapshot.
       if (group && state.groups.get(group)?.entries.size) {
-        // A history read may flush its own group only within the existing socket and reservation budget.
         if (bufferedBytes(state) > MAX_BUFFERED_BYTES) {
           return undefined;
         }

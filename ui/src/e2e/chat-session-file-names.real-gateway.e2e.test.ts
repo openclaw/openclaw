@@ -1,4 +1,3 @@
-// Real Gateway uploads, managed reply media, transcript storage, and history; only inference is scripted.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -11,19 +10,19 @@ import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { openChatPanels } from "../test-helpers/chat-layout-menu.ts";
-import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
+import { pairFixture } from "./chat-lifecycle.test-support.ts";
 import {
   outboxComposerFor,
   outboxPaneFor,
   sendOutboxMessage,
 } from "./chat-outbox-payloads.test-support.ts";
 import {
-  connectChatGateway,
+  createChatGatewayFixture,
   createChatGatewayInstance,
-  runGatewayCli,
 } from "./chat-real-gateway.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import {
@@ -49,7 +48,7 @@ const png = (red: number, green: number, blue: number) =>
   encodePngRgba(Buffer.from([red, green, blue, 255]), 1, 1);
 
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let provider: Awaited<ReturnType<typeof startProvider>>;
 let replyText = "Done.";
 
@@ -92,39 +91,25 @@ async function startProvider() {
 const suite = createControlUiE2eSuite({
   name: "Session file names through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     provider = await startProvider();
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.close(),
-      );
-    try {
-      instance = await createChatGatewayInstance({
-        name: "session-file-names-proof",
-        provider: "file-names-fixture",
-        identity: "File names proof",
-        model: "vision",
-        apiKey: "synthetic-fixture-key",
-        baseUrl: `http://127.0.0.1:${provider.port}/v1`,
-        models: [{ id: "vision", name: "File names", input: ["text", "image"] }],
-        agents: { ownership: "explicit" },
-      });
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    const server = await startChatGatewayServer(
+      () =>
+        createChatGatewayInstance({
+          name: "session-file-names-proof",
+          provider: "file-names-fixture",
+          identity: "File names proof",
+          model: "vision",
+          apiKey: "synthetic-fixture-key",
+          baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+          models: [{ id: "vision", name: "File names", input: ["text", "image"] }],
+          agents: { ownership: "explicit" },
+        }),
+      [() => provider.close()],
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -144,7 +129,7 @@ async function pasteImage(page: Page, name: string, bytes: Buffer) {
 
 suite.define(() => {
   it("names every session file after its source and opens the same item after reload", async () => {
-    const created = await client.request("sessions.create", {
+    const created = await getClient().request("sessions.create", {
       key: sessionKey,
       agentId: "main",
       label: "Session file names proof",
@@ -156,10 +141,9 @@ suite.define(() => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
-        await pairControlUiPage(page, (args) => runGatewayCli(instance, args));
+        await pairFixture(page, instance);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         await waitForControlUiGatewayReady(page);
-        // Two clipboard pastes (browsers name both image.png) and one named file.
         await outboxComposerFor(page).fill(prompt);
         await pasteImage(page, "image.png", png(200, 40, 40));
         await pasteImage(page, "image.png", png(40, 40, 200));
@@ -174,7 +158,6 @@ suite.define(() => {
           .poll(() => outboxPaneFor(page).locator(".chat-attachment-thumb").count())
           .toBe(3);
         await sendOutboxMessage(page);
-        // The transcript live region briefly repeats the reply text; wait on the reply bubble.
         const reply = outboxPaneFor(page)
           .locator(".chat-group.assistant .chat-bubble")
           .filter({ hasText: "Here is the diagram." });
@@ -186,13 +169,12 @@ suite.define(() => {
         await expect
           .poll(
             async () =>
-              JSON.stringify(await client.request("chat.history", { sessionKey })).split(
+              JSON.stringify(await getClient().request("chat.history", { sessionKey })).split(
                 "Here is the diagram.",
               ).length - 1,
           )
           .toBe(1);
 
-        // A tool result screenshot and remote/cross-origin media, stored as real transcript rows.
         const append = (message: Record<string, unknown>) =>
           appendTranscriptMessage(
             {
@@ -270,7 +252,6 @@ suite.define(() => {
         ];
         expect(await labels()).toEqual(expected);
         expect(JSON.stringify(await labels())).not.toContain("token=");
-        // Repeated names keep their text; only the muted position tells them apart.
         const duplicate = rows.nth(1);
         expect(await duplicate.locator(".workspace-desktop__stem").textContent()).toBe("image");
         expect(await duplicate.locator(".workspace-desktop__location").textContent()).toBe(
@@ -313,14 +294,25 @@ suite.define(() => {
         await page.getByRole("menuitemradio", { name: "Default" }).click();
         await expect.poll(labels).toEqual(expected);
 
-        // The second paste opens and downloads its own (blue) pixels under its real name.
         const lightbox = page.locator("openclaw-image-lightbox");
         const lightboxPixel = () =>
           lightbox
             .locator("img")
             .first()
             .evaluate(async (image: HTMLImageElement) => {
-              await image.decode();
+              const preview = image.src;
+              try {
+                await image.decode();
+              } catch (error) {
+                if (
+                  image.src === preview ||
+                  !(error instanceof DOMException) ||
+                  error.name !== "EncodingError"
+                ) {
+                  throw error;
+                }
+                await image.decode();
+              }
               const canvas = document.createElement("canvas");
               canvas.width = 1;
               canvas.height = 1;
@@ -371,8 +363,6 @@ suite.define(() => {
         await display.click();
         await page.getByRole("menuitemradio", { name: "List" }).click();
 
-        // Phone, fresh load: rows below the fold wait for their preview without offering
-        // Retry. Holding managed previews makes a tap land before the diagram's pixels arrive.
         let releasePreviews: () => void = () => {};
         const previewsHeld = new Promise<void>((resolve) => {
           releasePreviews = resolve;
@@ -390,7 +380,6 @@ suite.define(() => {
           .locator(":scope > [role=listitem]");
         const mobileRow = (name: string) =>
           mobileRows.filter({ has: page.getByRole("button", { name, exact: true }) });
-        // Only a failed row may offer Retry; loading rows and loadable images never do.
         const misplacedRetries = () =>
           mobileRows.evaluateAll((items) =>
             items
@@ -441,19 +430,16 @@ suite.define(() => {
         await page.unroute("**/api/chat/media/outgoing/**", holdPreview);
         await openMobileRow("Image (1 of 2)", SCREENSHOT);
 
-        // A stored image without bytes keeps its error; Retry asks again and reports the same failure.
         const missing = mobileRow("Image (2 of 2)");
         const missingReason = "Couldn’t load this image. Try again.";
         const missingError = missing.getByRole("button", { name: missingReason, exact: true });
         await missing.scrollIntoViewIfNeeded();
         await missingError.waitFor();
         await page.screenshot({ path: path.join(suite.artifactDir, "mobile-missing.png") });
-        // The reason is readable by tapping the row's error mark.
         await missingError.click();
         await page.getByRole("tooltip").filter({ hasText: missingReason }).waitFor();
         await page.screenshot({ path: path.join(suite.artifactDir, "mobile-missing-reason.png") });
         await page.keyboard.press("Escape");
-        // The failed row keeps a loadable row's height and leaves its name room.
         const rowHeight = async (name: string) =>
           Math.round((await mobileRow(name).boundingBox())!.height);
         const healthyHeight = await rowHeight("Image (1 of 2)");
@@ -463,8 +449,6 @@ suite.define(() => {
             .getByRole("button", { name: "Image (2 of 2)", exact: true })
             .boundingBox())!.width,
         ).toBeGreaterThan(200);
-        // Retry must start another load: the row passes through loading before failing again,
-        // and neither state moves the rows below it.
         const missingButton = missing.getByRole("button", { name: "Image (2 of 2)", exact: true });
         await missingButton.evaluate((button) => {
           const states: string[] = [];
@@ -505,7 +489,6 @@ suite.define(() => {
         await openMobileRow("release-diagram.png", DIAGRAM);
         await openMobileRow("Image (1 of 2)", SCREENSHOT);
 
-        // Wide: the same rows open, and the grid still reports the unavailable image.
         await page.setViewportSize({ width: 1280, height: 900 });
         await openFiles();
         await rows.nth(3).click();

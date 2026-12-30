@@ -17,7 +17,6 @@ import {
 
 export type CiAutomationJobs = Partial<Record<CiAutomationOption, CronJob>>;
 
-/** Cron owns durable settings, execution and access; this is only a scoped projection. */
 export async function loadCiAutomationJobs(
   client: GatewayBrowserClient,
   target: CiAutomationTarget,
@@ -41,7 +40,6 @@ export async function loadCiAutomationJobs(
         limit: 200,
         offset,
       },
-      // Reopening and post-write reconciliation require fresh authority; sibling reads still join.
       { signal, refresh: offset === 0 },
     );
     const page = readCanonicalCronListPage<CronJob>(response, 200);
@@ -91,8 +89,6 @@ export async function setCiAutomationEnabled(
     result = await client.request<CronJob>("cron.update", {
       id: current.id,
       expectedConfigRevision: current.configRevision,
-      // An explicit enable refreshes the recipe through the ordinary revision-checked
-      // update/reauthorization path. Reading or disabling a legacy job never migrates it.
       patch: {
         enabled,
         ...(enabled && option === "autoFix"
@@ -101,7 +97,6 @@ export async function setCiAutomationEnabled(
       },
     });
   } else {
-    // Declaration convergence makes a lost create acknowledgement discoverable as the same job.
     const response = await client.request<CronAddResult>(
       "cron.add",
       ciAutomationJobSpec(target, option),

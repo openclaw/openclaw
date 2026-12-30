@@ -261,7 +261,6 @@ export const msteamsSetupContract = defineChannelSetupContract({
         "MSTEAMS_CERTIFICATE_PATH",
         "MSTEAMS_USE_MANAGED_IDENTITY",
       ],
-      // Teams owns the authentication-aware combination check in validateInput.
       envVarMode: "any",
     },
   },

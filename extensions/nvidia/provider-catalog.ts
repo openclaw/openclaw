@@ -43,7 +43,7 @@ const FEATURED_MODEL_COST = {
   cacheRead: 0,
   cacheWrite: 0,
 } as const;
-const NVIDIA_ULTRA_DEFAULT_PARAMS = {
+export const NVIDIA_ULTRA_DEFAULT_PARAMS = {
   chat_template_kwargs: {
     enable_thinking: false,
     force_nonempty_content: true,
@@ -115,7 +115,6 @@ export async function buildLiveNvidiaProvider(): Promise<ModelProviderConfig> {
           requireHttps: true,
           signal,
           policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(NVIDIA_FEATURED_MODELS_URL),
-          // The NVIDIA-owned CloudFront catalog can stall on all-family DNS lookup.
           lookupFn: lookupNvidiaFeaturedModelHostname,
           auditContext: "nvidia-featured-model-catalog",
           readRows: (payload) => {
@@ -139,7 +138,6 @@ export async function buildLiveNvidiaProvider(): Promise<ModelProviderConfig> {
   if (inventory.status === "rejected") {
     throw inventory.reason;
   }
-  // Empty inference inventory is authoritative even when featured metadata is unavailable.
   if (inventory.value.length === 0) {
     return { ...provider, models: [] };
   }
@@ -148,8 +146,6 @@ export async function buildLiveNvidiaProvider(): Promise<ModelProviderConfig> {
   }
   const available = new Set(inventory.value);
   const known = new Map(provider.models.map((model) => [model.id, model]));
-  // /models includes embeddings and other non-chat endpoints without capabilities.
-  // Only exact known chat metadata or the vendor's featured chat rows are selectable.
   const ranked = new Map(
     featured.value.map((model) => {
       const bundled = known.get(model.id);
@@ -171,8 +167,6 @@ export async function buildLiveNvidiaProvider(): Promise<ModelProviderConfig> {
       ranked.set(id, model);
     }
   }
-  // A fresh inventory can restore a republished legacy id, but a stale featured
-  // recommendation cannot restore an id the inference endpoint no longer lists.
   return {
     ...provider,
     models: [...ranked.values()].filter((model) => available.has(model.id)),

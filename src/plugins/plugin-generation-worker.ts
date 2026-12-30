@@ -69,10 +69,12 @@ import type {
 export type PreparedPluginGenerationArtifact = {
   artifact: PluginGenerationArtifact;
   attachModuleSource(callback: (filename: string) => string): void;
+  hostRoot?: string;
 };
 type PreparationParameters = {
   rootDir: string;
   source: string | readonly string[];
+  hostRoot?: string;
   standalone?: boolean;
   independentOperationSource?: true;
   bundledReload?: boolean;
@@ -113,6 +115,7 @@ export async function preparePluginGenerationArtifact(
           rootDir,
           params.standalone ? params.source : undefined,
           params.bundledReload,
+          params.hostRoot,
           admission.viewKey,
           admission.owners.get(rootDir),
         ]),
@@ -172,6 +175,7 @@ export async function preparePluginGenerationArtifact(
       undefined,
       undefined,
       bundledReloadSource,
+      params.hostRoot ? { root: params.hostRoot, prepared: true } : undefined,
       custody,
       true,
       false,
@@ -202,6 +206,7 @@ export async function preparePluginGenerationArtifact(
     await settlePluginNativeAdmissionState(admission);
     return {
       artifact: step.value,
+      hostRoot: params.hostRoot,
       attachModuleSource: (mapper) => {
         moduleSource = mapper;
       },
@@ -610,6 +615,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       progressSignal: waitSignal,
       rootDir: captureRoot,
       entryFile,
+      hostRoot: params.hostRoot,
       bundledReloadSource,
       storage,
       installRoots,

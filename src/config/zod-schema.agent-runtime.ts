@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { z } from "zod";
 import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals-core.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { LEGACY_WEB_SEARCH_PROVIDER_CONFIG_KEYS } from "./web-search-legacy-provider-keys.js";
@@ -24,6 +25,7 @@ import {
   GitHubToolIdentitySchema,
 } from "./zod-schema.github-identity.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
+import { ExecMachineAccessSchema } from "./zod-schema.node-host.js";
 import {
   SandboxBrowserSchema,
   SandboxDockerSchema,
@@ -230,6 +232,7 @@ const ToolExecBaseShape = {
   security: z.enum(["deny", "allowlist", "full"]).optional(),
   ask: z.enum(["off", "on-miss", "always"]).optional(),
   node: z.string().optional(),
+  allowMachines: z.array(ExecMachineAccessSchema).optional(),
   pathPrepend: z.array(z.string()).optional(),
   safeBins: z.array(z.string()).optional(),
   strictInlineEval: z.boolean().optional(),
@@ -264,14 +267,13 @@ function addExecPolicyModeConflictIssue(
   ctx.addIssue({
     code: z.ZodIssueCode.custom,
     path: ["mode"],
-    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. Remove security/ask and keep mode="${value.mode}". Doctor migrates supported legacy policies to mode; run "openclaw doctor --fix" only when the saved file still needs migration.`,
+    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. Remove security/ask and keep mode="${value.mode}". Doctor migrates supported legacy policies to mode; run "${formatRecoveryCommand("openclaw doctor --fix")}" only when the saved file still needs migration.`,
   });
 }
 
 const ToolExecSchema = z
   .strictObject(ToolExecBaseShape)
-  .superRefine(addExecPolicyModeConflictIssue)
-  .optional();
+  .superRefine(addExecPolicyModeConflictIssue);
 
 const ToolFsSchema = z
   .strictObject({
@@ -442,10 +444,11 @@ const MessageToolConfigSchema = z
 const AgentToolsSchema = z
   .strictObject({
     ...CommonToolPolicyFields,
+    toolSearch: z.boolean().optional(),
     codeMode: CodeModeSchema,
     swarm: SwarmSchema,
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema,
+    exec: ToolExecSchema.optional(),
     openclaw: OpenClawToolConfigSchema,
     github: AgentGitHubToolIdentitySchema,
     fs: ToolFsSchema,
@@ -465,6 +468,33 @@ const AgentToolsSchema = z
   )
   .optional();
 
+const PUBLIC_CARD_IMAGE_PREFIX = "data:image/png;base64,";
+const PUBLIC_CARD_IMAGE_BYTES = 256 * 1024;
+const PUBLIC_CARD_IMAGE_CHARS =
+  PUBLIC_CARD_IMAGE_PREFIX.length + Math.ceil(PUBLIC_CARD_IMAGE_BYTES / 3) * 4;
+const PublicCardImageSchema = z
+  .string()
+  .max(PUBLIC_CARD_IMAGE_CHARS)
+  .refine((value) => {
+    if (!value.startsWith(PUBLIC_CARD_IMAGE_PREFIX) || value.length > PUBLIC_CARD_IMAGE_CHARS) {
+      return false;
+    }
+    const encoded = value.slice(PUBLIC_CARD_IMAGE_PREFIX.length);
+    const image = Buffer.from(encoded, "base64");
+    if (
+      image.length < 45 ||
+      image.length > PUBLIC_CARD_IMAGE_BYTES ||
+      image.toString("hex", image.length - 12) !== "0000000049454e44ae426082" ||
+      image.toString("base64") !== encoded ||
+      image.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452"
+    ) {
+      return false;
+    }
+    const width = image.readUInt32BE(16);
+    const height = image.readUInt32BE(20);
+    return width > 0 && height > 0 && width <= 2048 && height <= 2048;
+  }, "Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side.");
+
 export const AgentEntrySchema = AgentEntryBaseSchema.extend({
   nativeRuntimeConsent: z.array(z.string().trim().min(1)).optional(),
   memory: z
@@ -478,7 +508,18 @@ export const AgentEntrySchema = AgentEntryBaseSchema.extend({
   skillsLimits: AgentSkillsLimitsSchema,
   contextLimits: AgentContextLimitsSchema,
   identity: IdentitySchema,
-  groupChat: GroupChatSchema.unwrap().omit({ visibleReplies: true }).optional(),
+  publicCard: z
+    .strictObject({
+      backgroundColor: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .optional(),
+      artwork: PublicCardImageSchema.optional(),
+    })
+    .optional(),
+  groupChat: GroupChatSchema.unwrap()
+    .omit({ visibleReplies: true, providerErrorDetails: true })
+    .optional(),
   sandbox: AgentSandboxSchema,
   tools: AgentToolsSchema,
 }).strict();
@@ -527,7 +568,7 @@ const ToolsObjectSchema = z
       })
       .optional(),
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema,
+    exec: ToolExecSchema.optional(),
     openclaw: OpenClawToolConfigSchema,
     fs: ToolFsSchema,
     subagents: NestedToolPolicySchema,

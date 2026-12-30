@@ -50,7 +50,6 @@ const equal = (left: unknown, right: unknown) =>
   Object.is(left, right) ||
   (typeof left === "object" && left !== null && isDeepStrictEqual(left, right));
 
-/** Resolved inputs stay live; compare against the existing graph instead of retaining a second one. */
 function sessionRowMaterializationMatches(
   record: Row,
   input: ReturnType<typeof readSessionRowInputs>["inputs"],
@@ -60,7 +59,6 @@ function sessionRowMaterializationMatches(
   if (
     !record.materialized ||
     record.membership !== membership ||
-    // Native auth affects the model revision even when the displayed model is unchanged.
     !record.facts?.matchesRuntimeOwnership(input.preparedRuntimeOwnership) ||
     record.profileRevision !== revisions.profileRevision ||
     record.subagentRevision !== revisions.subagentRevision

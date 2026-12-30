@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { URL } from "node:url";
 import { promisify } from "node:util";
@@ -21,6 +22,10 @@ import {
 } from "../api.js";
 import type { OpenClawPluginApi } from "../api.js";
 import { readCallSessionCreation } from "./call-session-creation.js";
+import {
+  readCallOwnerCeiling,
+  readCallToolPolicyCeilingSessionKey,
+} from "./call-tool-policy-ceiling.js";
 import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -94,6 +99,8 @@ const WEBHOOK_REPLAY_RESPONSE_TTL_MS = 10 * 60 * 1000;
 const WEBHOOK_REPLAY_RESPONSE_MAX_ENTRIES = 10_000;
 const WEBHOOK_REPLAY_RESPONSE_PRUNE_INTERVAL = 64;
 
+type StreamSpeechGeneration = { paused: boolean };
+
 type CachedWebhookResponse = {
   expiresAt: number;
   response: Promise<WebhookResponsePayload>;
@@ -111,8 +118,7 @@ export class VoiceCallWebhookServer {
 
   private mediaStreamHandler: MediaStreamHandler | null = null;
   private readonly streamDisconnectGrace: StreamDisconnectGrace;
-  // Revoke pending transcript replies before persistence has created a response guard.
-  private readonly streamSpeechGenerations = new WeakMap<CallRecord, symbol>();
+  private readonly streamSpeechGenerations = new WeakMap<CallRecord, StreamSpeechGeneration>();
   private realtimeHandler: RealtimeCallHandler | null = null;
   private replayResponses = new Map<string, CachedWebhookResponse>();
   private replayResponseCacheCalls = 0;
@@ -210,8 +216,6 @@ export class VoiceCallWebhookServer {
   }
 
   private shouldSuppressBargeInForInitialMessage(call: CallRecord | undefined): boolean {
-    // Suppress only while the initial greeting is actively being played. A failed greeting keeps
-    // its text for a retry, so the stored text alone must not block later replies.
     if (!call || call.direction !== "outbound" || call.state !== "speaking") {
       return false;
     }
@@ -223,8 +227,6 @@ export class VoiceCallWebhookServer {
   }
 
   private getCurrentStream(providerCallId: string, streamSid: string) {
-    // Playback's registration also owns callback admission; an old STT session
-    // must not replace the current stream's reply or call metadata.
     if (this.provider.name !== "twilio") {
       return undefined;
     }
@@ -235,14 +237,27 @@ export class VoiceCallWebhookServer {
       : undefined;
   }
 
-  private interruptStreamReply(providerCallId: string, streamSid: string): symbol | undefined {
+  private interruptStreamReply(
+    providerCallId: string,
+    streamSid: string,
+    provisional = false,
+  ): StreamSpeechGeneration | undefined {
     const current = this.getCurrentStream(providerCallId, streamSid);
     if (!current || this.shouldSuppressBargeInForInitialMessage(current.call)) {
       return undefined;
     }
-    const generation = Symbol("stream speech");
+    const generation = (provisional
+      ? this.streamSpeechGenerations.get(current.call)
+      : undefined) ?? {
+      paused: provisional,
+    };
+    generation.paused = provisional;
     this.streamSpeechGenerations.set(current.call, generation);
-    this.manager.invalidateAutoResponse(current.call);
+    if (provisional) {
+      this.manager.pauseAutoResponse(current.call);
+    } else {
+      this.manager.invalidateAutoResponse(current.call);
+    }
     current.provider.clearTtsQueue(providerCallId);
     return generation;
   }
@@ -290,8 +305,6 @@ export class VoiceCallWebhookServer {
       maxConnections: streaming.maxConnections,
       resolveClientIp: (request) => this.resolveMediaStreamClientIp(request),
       shouldAcceptStream: ({ callId, token }) => {
-        // The classic media handler parses Twilio frames and only Twilio issues
-        // its per-call token. Other carriers use their separate realtime path.
         if (this.provider.name !== "twilio") {
           this.logger.warn(
             `Rejecting media stream: provider ${this.provider.name} does not support authenticated classic streaming`,
@@ -329,7 +342,7 @@ export class VoiceCallWebhookServer {
         const generation = this.interruptStreamReply(providerCallId, streamSid);
 
         const event: NormalizedEvent = {
-          id: `stream-transcript-${Date.now()}`,
+          id: `stream-transcript-${randomUUID()}`,
           type: "call.speech",
           callId: call.callId,
           providerCallId,
@@ -342,21 +355,33 @@ export class VoiceCallWebhookServer {
           () =>
             this.streamSpeechGenerations.get(call) === generation &&
             this.getCurrentStream(providerCallId, streamSid)?.call === call,
+          () => generation?.paused === true,
         ).catch((err: unknown) => {
           this.logger.error(`Error processing stream transcript: ${String(err)}`);
         });
       },
       onSpeechStart: (providerCallId, streamSid) =>
-        this.interruptStreamReply(providerCallId, streamSid),
+        this.interruptStreamReply(providerCallId, streamSid, true),
       onPartialTranscript: (callId, partial, streamSid) => {
         this.logger.info(`Partial transcript ${callId} chars=${partial.length}`);
-        this.interruptStreamReply(callId, streamSid);
+        this.interruptStreamReply(callId, streamSid, true);
+      },
+      onUnconfirmedSpeechEnd: (callId, streamSid) => {
+        const current = this.getCurrentStream(callId, streamSid);
+        if (current) {
+          const generation = this.streamSpeechGenerations.get(current.call);
+          if (generation) {
+            generation.paused = false;
+          }
+          this.manager.resumeAutoResponse(current.call);
+        }
       },
       onConnect: (callId, streamSid) => {
         this.logger.info(`Media stream connected: ${callId} -> ${streamSid}`);
         this.streamDisconnectGrace.connect(callId, streamSid);
         const call = this.manager.getCallByProviderCallId(callId);
         if (call) {
+          this.streamSpeechGenerations.delete(call);
           this.manager.invalidateAutoResponse(call);
         }
 
@@ -378,8 +403,8 @@ export class VoiceCallWebhookServer {
           const twilio = this.provider as TwilioProvider;
           twilio.unregisterCallStream(callId, streamSid);
           const call = this.manager.getCallByProviderCallId(callId);
-          // A late disconnect must not revoke the replacement stream's reply.
           if (call && !twilio.hasRegisteredStream(callId)) {
+            this.streamSpeechGenerations.delete(call);
             this.manager.invalidateAutoResponse(call);
           }
         }
@@ -431,7 +456,6 @@ export class VoiceCallWebhookServer {
           if (path === streamPath && this.mediaStreamHandler) {
             this.mediaStreamHandler.handleUpgrade(request, socket, head);
           } else {
-            // HTTP relinquishes upgraded sockets; own errors while the 404 flushes.
             socket.once("error", () => {});
             rejectWebSocketUpgrade(socket, { status: 404 });
           }
@@ -532,7 +556,6 @@ export class VoiceCallWebhookServer {
     webhookPath: string,
   ): Promise<void> {
     const payload = await this.runWebhookPipeline(req, webhookPath, res);
-    // A body-limit rejection already wrote its answer through the transport owner.
     if (payload) {
       res.statusCode = payload.statusCode;
       for (const [key, value] of Object.entries(payload.headers ?? {})) {
@@ -563,9 +586,6 @@ export class VoiceCallWebhookServer {
       return { statusCode: 401, body: "Unauthorized" };
     }
 
-    // createWebhookInFlightLimiter intentionally treats an empty key as fail-open.
-    // Missing socket metadata must still share one bucket instead of bypassing
-    // the pre-auth limiter entirely.
     const remoteAddress = req.socket.remoteAddress;
     if (!remoteAddress) {
       this.logger.warn(
@@ -581,7 +601,6 @@ export class VoiceCallWebhookServer {
     try {
       let body = "";
       try {
-        // Defer destruction so a limit rejection can be answered before the close.
         body = await readRequestBodyWithLimit(req, {
           maxBytes: MAX_WEBHOOK_BODY_BYTES,
           timeoutMs: WEBHOOK_BODY_TIMEOUT_MS,
@@ -749,11 +768,9 @@ export class VoiceCallWebhookServer {
       releaseReplay?.();
       throw err;
     });
-    // Twilio owners receive the real one-time TwiML; waiters only see token-free XML.
     const response = ownerResponse.then((payload) =>
       this.provider.name === "twilio" ? buildTwilioResponse() : payload,
     );
-    // Preserve rejection for concurrent waiters without creating an orphaned rejection.
     void response.catch(() => {});
     const cachedEntry = { expiresAt: now + WEBHOOK_REPLAY_RESPONSE_TTL_MS, response };
     this.replayResponses.set(key, cachedEntry);
@@ -825,12 +842,17 @@ export class VoiceCallWebhookServer {
   private async processEventWithAutoResponse(
     event: NormalizedEvent,
     isCurrent?: () => boolean,
+    isPaused?: () => boolean,
   ): Promise<boolean> {
     const result = await this.manager.processEvent(event);
     if (result.kind !== "final-speech") {
       return result.replayable === true;
     }
-    if (result.waiterResolved || (isCurrent && !isCurrent())) {
+    if (result.waiterResolved) {
+      return false;
+    }
+    if (isCurrent && !isCurrent()) {
+      this.logger.info(`Automatic reply discarded ${result.call.callId} stage=transcript`);
       return false;
     }
     const callMode = result.call.metadata?.mode;
@@ -838,15 +860,19 @@ export class VoiceCallWebhookServer {
       return false;
     }
 
-    // Both media-stream and carrier-webhook transcripts share this handoff.
-    // The manager result excludes replays and turn-token mismatches.
-    void this.handleInboundResponse(result.call.callId, result.transcript).catch((err: unknown) => {
-      this.logger.warn(`Failed to auto-respond: ${String(err)}`);
-    });
+    void this.handleInboundResponse(result.call.callId, result.transcript, isPaused?.()).catch(
+      (err: unknown) => {
+        this.logger.warn(`Failed to auto-respond: ${String(err)}`);
+      },
+    );
     return false;
   }
 
-  private async handleInboundResponse(callId: string, userMessage: string): Promise<void> {
+  private async handleInboundResponse(
+    callId: string,
+    userMessage: string,
+    paused = false,
+  ): Promise<void> {
     this.logger.info(`Auto-responding to inbound call ${callId} chars=${userMessage.length}`);
 
     const call = this.manager.getCall(callId);
@@ -861,15 +887,39 @@ export class VoiceCallWebhookServer {
     }
 
     const response = this.manager.createAutoResponseGuard(call);
+    if (paused) {
+      this.manager.pauseAutoResponse(call);
+    }
     let delivered = false;
-    const speakResponse = async (text: string): Promise<boolean> => {
-      this.logger.info(`AI response queued ${callId} chars=${text.length}`);
-      const result = await this.manager.speak(callId, text, {
-        listenAfterPlayback: true,
-        isCurrent: response.isCurrent,
+    let offeredSpeech: { text: string } | undefined;
+    let delivery: Promise<boolean> | undefined;
+    const speakResponse = (text: string): Promise<boolean> => {
+      if (delivered) {
+        return Promise.resolve(response.isCurrent());
+      }
+      offeredSpeech = { text };
+      delivery ??= (async () => {
+        while (response.isCurrent()) {
+          const isCurrent = await response.waitForPlayback();
+          const speech: { text: string } | undefined = offeredSpeech;
+          if (!isCurrent || !speech) {
+            break;
+          }
+          this.logger.info(`AI response queued ${callId} chars=${speech.text.length}`);
+          const result = await this.manager.speak(callId, speech.text, {
+            listenAfterPlayback: true,
+            isCurrent,
+          });
+          delivered ||= result.success;
+          if (result.success || (isCurrent() && speech === offeredSpeech)) {
+            return result.success;
+          }
+        }
+        return false;
+      })().finally(() => {
+        delivery = undefined;
       });
-      delivered ||= result.success;
-      return result.success;
+      return delivery;
     };
     try {
       const { generateVoiceResponse } = await loadResponseGeneratorModule();
@@ -886,9 +936,10 @@ export class VoiceCallWebhookServer {
         callId,
         sessionKey: call.sessionKey,
         from: call.from,
-        senderIsOwner: call.direction === "inbound" ? false : undefined,
+        senderIsOwner: readCallOwnerCeiling(call) === false ? false : undefined,
         agentId: resolveCallAgentId(call),
         sessionCreation: readCallSessionCreation(call),
+        toolPolicyCeilingSessionKey: readCallToolPolicyCeilingSessionKey(call),
         transcript: call.transcript,
         userMessage,
         onEarlyText: speakResponse,
@@ -907,7 +958,14 @@ export class VoiceCallWebhookServer {
         await speakResponse("Sorry, I hit a problem working out a response. Please try again.");
       }
     } finally {
+      const superseded = !response.isCurrent();
       response.release();
+      if (delivery) {
+        await Promise.allSettled([delivery]);
+      }
+      if (!delivered && superseded) {
+        this.logger.info(`Automatic reply discarded ${callId} stage=response`);
+      }
     }
   }
 }

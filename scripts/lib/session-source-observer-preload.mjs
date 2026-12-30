@@ -1,5 +1,3 @@
-// Transparent native-I/O observation for bench-session-source-notifications.mjs.
-// Diagnostic native-call timings exclude JavaScript identity-check and stack-capture cost.
 import fs from "node:fs";
 import inspector from "node:inspector/promises";
 import { syncBuiltinESMExports } from "node:module";

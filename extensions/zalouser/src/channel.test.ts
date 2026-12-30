@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import {
   checkZaloAuthenticatedMock,
@@ -44,9 +44,9 @@ vi.mock("./send.js", async () => {
   const actual = (await vi.importActual("./send.js")) as Record<string, unknown>;
   return {
     ...actual,
-    sendMessageZalouser: vi.fn(async () => ({
+    sendMessageZalouser: vi.fn(async (conversationId: string) => ({
       messageId: "mid-1",
-      receipt: createZalouserSendReceipt({ messageId: "mid-1" }),
+      receipt: createZalouserSendReceipt({ messageId: "mid-1", conversationId }),
     })),
   };
 });

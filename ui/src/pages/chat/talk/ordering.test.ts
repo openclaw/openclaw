@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
 // @vitest-environment jsdom
 import { createRealtimeTalkConversationState } from "./conversation-state.ts";
@@ -115,11 +116,7 @@ describe("browser Talk provider item ordering", () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ realTimers: true, unstubGlobals: true });
 
   it.each([
     {
@@ -347,7 +344,6 @@ describe("browser Talk provider item ordering", () => {
           ? { id: "middle", type: "message", role: "user", content: [{ type: "input_audio" }] }
           : { id: "middle", type: "function_call_output" },
       );
-      // Metadata alone must move a previously streamed row into its known order.
       expect(call.texts()).toEqual(["first question", "first answer", "second answer"]);
       if (predecessor === "speech") {
         expect(call.writes()).toHaveLength(2);

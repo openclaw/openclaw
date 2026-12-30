@@ -35,7 +35,6 @@ it("prepares activity-summary sharing facts without synchronous request-thread f
   try {
     const rpc = request(cfg);
     const stackTraceLimit = Error.stackTraceLimit;
-    // Include the shared recorder's extra capture frame.
     Error.stackTraceLimit = 51;
     const observation = observeMainThreadFs();
     try {

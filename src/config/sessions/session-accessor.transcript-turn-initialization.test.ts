@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import {
@@ -117,7 +118,7 @@ describe("first transcript turn initialization", () => {
   it.for(["success", "callback failure", "completion failure"] as const)(
     "joins accepted committed work before publication or %s settlement",
     async (mode, test) => {
-      const accepted = createDeferred();
+      const accepted = createTestCheckpoint();
       const release = createDeferred();
       const order: string[] = [];
       const failure = new Error(mode);
@@ -157,11 +158,7 @@ describe("first transcript turn initialization", () => {
       );
       try {
         await racePromiseWithAbortSignal(
-          awaitGateBeforeSettlement(
-            accepted.promise,
-            outcome,
-            "Commit settled before both callbacks accepted work",
-          ),
+          accepted.waitBefore(outcome, "Commit settled before both callbacks accepted work"),
           test.signal,
         );
         const acceptedOrder = ["accepted:1", "accepted:2"];

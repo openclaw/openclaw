@@ -64,7 +64,11 @@ describe("host parameter projection", () => {
     const common = { ...session, runtimeSettings };
     const runtime = { ...common, runtimeContext, abortSignal };
     await engine.assemble({ ...common, messages: [message], prompt: "hello" });
-    await engine.compact({ ...runtime, sessionTarget });
+    await engine.compact({
+      ...runtime,
+      sessionTarget,
+      runtimeContext: { ...runtimeContext, requestFromEntryId: "original-user-entry" },
+    });
     await engine.maintain?.({
       ...runtime,
       sessionFile: "/tmp/session-1.jsonl",
@@ -154,7 +158,11 @@ describe("host parameter projection", () => {
         const common = { ...session, runtimeSettings };
         const runtime = { ...common, runtimeContext, abortSignal };
         expect(a).toMatchObject({ ...common, prompt: "hello" });
-        expect(c).toMatchObject({ ...runtime, sessionTarget });
+        expect(c).toMatchObject({
+          ...runtime,
+          sessionTarget,
+          runtimeContext: { ...runtimeContext, requestFromEntryId: "original-user-entry" },
+        });
         expect(m).toMatchObject(runtime);
         expect(t).toMatchObject({ ...runtime, sessionTarget, advancementKey: "turn-1" });
       }
@@ -186,7 +194,6 @@ describe("host parameter projection", () => {
           engineId,
           () => ({
             ...createPassthroughEngineMethods(),
-            // Display identity cannot exempt a plugin from its writable boundary.
             info: { id: "legacy", name: "Message owner", acceptedHostParams: [] },
             async assemble({ messages }) {
               consume(messages[0]!);
@@ -328,7 +335,6 @@ describe("host parameter projection", () => {
     } catch (error) {
       thrown = error;
     }
-    // Drain an accidental async rejection before asserting synchronous error identity.
     await returned?.catch(() => {});
     expect(thrown).toBe(syncFailure);
     expect(await listContextEngineQuarantines()).toEqual(quarantine);

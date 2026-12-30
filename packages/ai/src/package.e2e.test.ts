@@ -22,7 +22,7 @@ const names = (list: string) => list.trim().split(/\s+/u);
 const compatibility = {
   "@openclaw/ai/provider-types": {
     values: ["PROVIDER_CONTEXT_HANDOFF", "PROVIDER_MODEL_INPUT", "resolveProviderContext"],
-    types: names(`MediaContent ModelInputContent ProviderContext ProviderContextHandoff
+    types: names(`AudioContent MediaContent ModelInputContent ProviderContext ProviderContextHandoff
       ProviderMessage ProviderModel ProviderStreamFunction ProviderStreamOptions
       ProviderUserMessage VideoContent`),
   },

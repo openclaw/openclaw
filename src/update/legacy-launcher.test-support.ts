@@ -2,8 +2,6 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-// Exact frozen source from d44f2632c4a7d51190368a019f639d697b747ae6,
-// src/infra/git-release-launcher.ts (only GIT_RELEASE_TRIAL interpolated).
 export const legacyLauncherSource = fs.readFileSync(
   new URL("../../test/fixtures/update/legacy-git-launcher-d44f263.txt", import.meta.url),
   "utf8",
@@ -15,7 +13,6 @@ export function createLegacyLauncherFixture(state: string) {
     const root = path.join(prefix, "releases", id, "openclaw");
     fs.mkdirSync(path.join(root, "dist"), { recursive: true });
     fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ type: "module" }));
-    // The subprocess tests the frozen executable, not the inner CLI or a service.
     for (const entry of ["index.js", "entry.js"]) {
       fs.writeFileSync(path.join(root, "dist", entry), "console.log('diagnostic fixture');\n");
     }

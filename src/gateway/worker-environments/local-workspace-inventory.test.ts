@@ -22,7 +22,6 @@ it.each([
 ])("answers build-output exclusions like a full ignored listing (%j)", async (ignore) => {
   vi.stubEnv("GIT_CONFIG_GLOBAL", gitNullConfigPath());
   vi.stubEnv("GIT_CONFIG_SYSTEM", gitNullConfigPath());
-  // Production reads the host index against a separate projection work tree.
   const host = tempDirs.make("local-workspace-host-");
   const projection = tempDirs.make("local-workspace-projection-");
   const files = [
@@ -88,7 +87,5 @@ it("expands shared ancestors with linear path-insertion work", async () => {
   expect(paths).toEqual(
     new Set([...files, ...directories, "source/saved/retained.txt", "source/saved"]),
   );
-  // Each admitted path and directory can enter the inventory and contribute a
-  // parent; shared ancestors must not multiply that work by directory depth.
   expect(insertions).toBeLessThanOrEqual(2 * paths.size);
 });

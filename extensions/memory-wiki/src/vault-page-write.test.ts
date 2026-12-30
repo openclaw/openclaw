@@ -1,4 +1,3 @@
-// Memory Wiki tests cover the shared guarded vault page write helper.
 import { FsSafeError } from "openclaw/plugin-sdk/security-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { writeGuardedVaultPage } from "./vault-page-write.js";
@@ -26,7 +25,6 @@ describe("writeGuardedVaultPage", () => {
     const { vault } = fakeVault(async () => {
       attempts += 1;
       if (attempts < 3) {
-        // A concurrent atomic rewrite replaces the page mid-operation.
         throw new FsSafeError("path-mismatch", "unable to resolve opened file path");
       }
     });

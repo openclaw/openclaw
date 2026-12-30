@@ -47,7 +47,6 @@ export function currentChatComments(
   );
 }
 
-/** Owns comment mutations even when plugins or history errors replace the transcript. */
 export function ChatCommentController(view: {
   props: ChatAttachmentControlsProps;
   disabled: boolean;
@@ -60,21 +59,14 @@ export function ChatCommentController(view: {
 }) {
   const host = document.createElement("openclaw-chat-comment-controller");
   host.style.display = "contents";
-  let root: HTMLElement | null = null;
   let editorOwner: AbortController | undefined;
   let editingId: string | undefined;
-  let editorAnchor: HTMLElement | undefined;
-  let editorObserver: MutationObserver | undefined;
-  let positionEditor: (() => void) | undefined;
   let focusFrame: number | undefined;
 
   const retireEditor = () => {
     editorOwner?.abort();
     editorOwner = undefined;
     editingId = undefined;
-    editorAnchor = undefined;
-    positionEditor = undefined;
-    editorObserver?.disconnect();
     if (focusFrame !== undefined) {
       cancelAnimationFrame(focusFrame);
       focusFrame = undefined;
@@ -125,8 +117,7 @@ export function ChatCommentController(view: {
     if (detail?.action === "delete") {
       deleteComment(attachment.id, detail.focusDelete);
     } else if (detail?.action === "edit" && event.target instanceof HTMLElement) {
-      // Opening must not queue a transcript scroll that would dismiss the editor.
-      void editComment(attachment, visiblePin(attachment.id) ?? detail.anchor ?? event.target);
+      void editComment(attachment, detail.anchor ?? event.target);
     }
   };
 
@@ -165,7 +156,6 @@ export function ChatCommentController(view: {
       focusComposer();
       return;
     }
-    // Wait for the attachment owner to render the renumbered list before moving focus.
     focusFrame = requestAnimationFrame(() => {
       focusFrame = undefined;
       if (!canChange(signal) || view.sessionKey !== sessionKey) {
@@ -175,15 +165,7 @@ export function ChatCommentController(view: {
     });
   }
 
-  const syncEditorAnchor = () => {
-    if (!editorAnchor?.isConnected || editorAnchor.hidden) {
-      retireEditor();
-    } else {
-      positionEditor?.();
-    }
-  };
-
-  async function editComment(attachment: CommentAttachment, anchor: HTMLElement) {
+  async function editComment(attachment: CommentAttachment, trigger: HTMLElement) {
     const signal = view.props.readSignal;
     if (!canChange(signal)) {
       return;
@@ -192,11 +174,18 @@ export function ChatCommentController(view: {
     const owner = new AbortController();
     editorOwner = owner;
     editingId = attachment.id;
-    editorAnchor = anchor;
     const paneId = view.paneId;
     const sessionKey = view.sessionKey;
+    const anchor = visiblePin(attachment.id) ?? trigger;
+    const restoreFocus = (target = anchor) => {
+      if (target.isConnected && !target.hidden) {
+        focusWithoutTooltip(target);
+      } else {
+        focusComposer();
+      }
+    };
     try {
-      const position = await showChatAnnotationEditor(
+      const opened = await showChatAnnotationEditor(
         {
           paneId,
           anchorRect: anchor.getBoundingClientRect(),
@@ -239,16 +228,13 @@ export function ChatCommentController(view: {
               return false;
             }
             retireEditor();
-            focusFrame = requestAnimationFrame(() => {
-              focusFrame = undefined;
-              if (canChange(signal)) {
-                const target = visiblePin(replacement.id) ?? (anchor.isConnected ? anchor : null);
-                if (target) {
-                  focusWithoutTooltip(target);
-                } else {
-                  focusComposer();
+            onSettled(() => {
+              focusFrame = requestAnimationFrame(() => {
+                focusFrame = undefined;
+                if (canChange(signal) && view.sessionKey === sessionKey) {
+                  restoreFocus(visiblePin(replacement.id));
                 }
-              }
+              });
             });
             return true;
           },
@@ -259,7 +245,7 @@ export function ChatCommentController(view: {
           },
           onCancel: () => {
             retireEditor();
-            focusWithoutTooltip(anchor);
+            restoreFocus(trigger);
           },
         },
         () =>
@@ -268,28 +254,17 @@ export function ChatCommentController(view: {
           view.sessionKey === sessionKey &&
           anchor.isConnected,
       );
-      if (editorOwner !== owner) {
-        return;
-      }
-      if (!position) {
+      if (!opened && editorOwner === owner) {
         retireEditor();
-        return;
       }
-      positionEditor = position;
     } catch (error) {
       if (editorOwner === owner && canChange(signal)) {
         retireEditor();
         showToast({ severity: "error", message: formatUiError(error) });
       }
-      return;
-    }
-    if (root) {
-      editorObserver ??= new MutationObserver(syncEditorAnchor);
-      editorObserver.observe(root, { childList: true, subtree: true, attributes: true });
     }
   }
 
-  // The imperative editor belongs to the admitted read scope and comment set.
   const readScope = createMemo(() => [view.props.readSignal, view.sessionKey] as const, {
     equals: (previous, next) => previous[0] === next[0] && previous[1] === next[1],
   });
@@ -312,7 +287,6 @@ export function ChatCommentController(view: {
         previous.disabled === next.disabled,
     },
   );
-  // Close the imperative editor when its visible attachment stops being editable.
   createEffect(editingScope, ({ attachments, sessionKey, presented, disabled }) => {
     if (
       !presented ||
@@ -324,11 +298,10 @@ export function ChatCommentController(view: {
     }
   });
   onSettled(() => {
-    root = host.closest(".chat-session-rail") ?? host.closest(".chat");
+    const root = host.closest(".chat");
     const disconnect = root && listen(root, "openclaw-comment-action", handleCommentAction);
     return () => {
       disconnect?.();
-      root = null;
       retireEditor();
     };
   });

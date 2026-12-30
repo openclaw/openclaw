@@ -6,7 +6,6 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { ActivityGroup, MessageGroup, MessageGroupContent } from "./chat-message-group-view.tsx";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-// Distinct actions keep the semantic summary long enough to exercise truncation.
 const TOOLS = [
   "exec",
   "read",
@@ -56,7 +55,6 @@ const activity = group(
 const reply = group("reply", "assistant", [{ role: "assistant", content: PROSE, timestamp: 2000 }]);
 const options = { showReasoning: false, isToolMessageExpanded: () => false };
 
-// Shared threads inset the reading column for avatars; direct threads use the whole thread.
 it.each(
   ["direct", "shared"].flatMap((thread) =>
     (["continuation", "standalone"] as const).map((presentation) => ({ thread, presentation })),
@@ -104,7 +102,6 @@ it.each(
     const summary = container.querySelector<HTMLElement>(".chat-activity-group__summary")!;
     const label = summary.querySelector<HTMLElement>(".chat-activity-group__label")!;
     const paragraph = container.querySelector<HTMLElement>(".chat-text p")!;
-    // The fixture must overflow, or the shared edge below proves nothing.
     expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
     expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
     expect(summary.getBoundingClientRect().right).toBeCloseTo(

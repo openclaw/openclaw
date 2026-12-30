@@ -14,7 +14,10 @@ import {
   prefersBuiltPluginArtifacts,
   resolvePluginRuntimeArtifactPreference,
 } from "./plugin-runtime-artifact-selection.js";
-import { getPluginSetupModuleLoader } from "./plugin-setup-module.js";
+import {
+  getPluginSetupModuleLoader,
+  PluginSetupPreparationRequiredError,
+} from "./plugin-setup-module.js";
 import { pluginProviderAuthUnavailable } from "./provider-auth-scope.js";
 import { buildEffectiveManifestProviderConfig } from "./provider-catalog.js";
 import type {
@@ -299,7 +302,13 @@ function resolveProviderDiscoveryEntryPlugins(
           loadProviderDiscoveryProviders(manifest),
         ),
       );
-    } catch {
+    } catch (error) {
+      if (
+        params.prepareDiscoveryEntries === true &&
+        error instanceof PluginSetupPreparationRequiredError
+      ) {
+        throw error;
+      }
       return { ...result, complete: false, entryPluginIds: manifestEntryPluginIds };
     }
   }
@@ -423,8 +432,9 @@ export function resolvePluginDiscoveryProvidersRuntime(
       ? (params.onlyPluginIds ??
         sortUniqueStrings(plan.providers.flatMap(({ pluginId }) => (pluginId ? [pluginId] : []))))
       : plan.pluginIds;
+  const { prepareDiscoveryEntries: _prepare, ...providerParams } = params;
   const fullProviders = resolvePluginProvidersCore({
-    ...params,
+    ...providerParams,
     env: params.env ?? process.env,
     ...(onlyPluginIds ? { onlyPluginIds } : {}),
     ...(plan.kind === "entries" ? { registryScope: "loaded" } : {}),

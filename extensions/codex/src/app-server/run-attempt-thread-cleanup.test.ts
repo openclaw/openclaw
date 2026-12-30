@@ -1,4 +1,3 @@
-// Codex tests cover run attempt thread cleanup plugin behavior.
 import path from "node:path";
 import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import {
@@ -42,8 +41,6 @@ import {
 import { getCodexAppServerTurnRouter } from "./turn-router.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-// The keyed router, client runtime, and subagent monitor each add handlers on
-// the physical client; single-slot mocks would keep only the last one.
 function multiplexedClientFactory(
   factory: CodexTestAppServerClientFactory,
 ): CodexAppServerClientFactory {
@@ -101,7 +98,6 @@ async function allowNativeToolPreflight(
   harness: ReturnType<typeof createInferenceReadyClientHarness>,
   since = 0,
 ) {
-  // Hook admission and native tool policy each read managed requirements.
   let nextRequest = since;
   for (let read = 0; read < 2; read += 1) {
     const request = await waitForHarnessRequest(harness, "configRequirements/read", nextRequest);
@@ -171,8 +167,6 @@ describe("Codex app-server main thread cleanup", () => {
       params.sessionId = `session-${label}`;
       params.runId = `run-${turnNumber}`;
       params.provider = "openai";
-      // Ordinary Codex conversations retain their native tool surface; a
-      // disableTools turn is intentionally isolated on a temporary thread.
       params.disableTools = false;
       const result = await runCodexAppServerAttempt(params, {
         bindingStore: testCodexAppServerBindingStore,
@@ -599,6 +593,7 @@ describe("Codex app-server main thread cleanup", () => {
         request,
         close,
         closeAndWait,
+        getCloseError: () => undefined,
         addNotificationHandler: () => () => undefined,
         addRequestHandler: () => () => undefined,
         addCloseHandler: () => () => undefined,

@@ -8,6 +8,16 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import {
+  addSession,
+  beginNotifyOnExit,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+  releaseExitWait,
+  settleNotifyOnExit,
+} from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import * as runs from "../../agents/embedded-agent-runner/runs.js";
 import { createEmbeddedRunHandle } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
@@ -25,7 +35,9 @@ import { clearSessionQueues } from "../../auto-reply/reply/queue/cleanup.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   listSessionPendingInputReceipts,
+  loadSessionEntry,
   loadTranscriptEvents,
+  patchSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -58,7 +70,7 @@ import { initializeSessionReadContext } from "./sessions-read-cache.test-support
 import type { RespondFn } from "./types.js";
 
 installGatewayTestHooks();
-const createFixture = useBrowserFollowupFixture();
+const createFixture = useBrowserFollowupFixture({ gatewayScope: true });
 const runtime = vi.hoisted(() => ({ execute: vi.fn<typeof executeAgentTurn>() }));
 vi.mock("../../auto-reply/reply/agent-runner-execution.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auto-reply/reply/agent-runner-execution.js")>()),
@@ -170,6 +182,60 @@ it("delivers a queued followup after its turn's plugin invocation scope closes",
     fixture.activeRun?.complete();
     await fixture.cleanup();
     await instance.dispose();
+  }
+});
+
+it.for([
+  { ends: "the result reaches the agent", release: settleNotifyOnExit },
+  { ends: "the result's turn cannot start", release: releaseExitWait },
+])("keeps a followup out of the chat until $ends", async ({ release }, { signal }) => {
+  const fixture = await createFixture({ active: false, preserveContent: true });
+  const { scope, params } = fixture;
+  params.queueMode = "followup";
+  params.idempotencyKey = `sent-while-waiting:${release.name}`;
+  await patchSessionEntryCore(scope, () => ({ status: undefined }));
+  const command = createProcessSessionFixture({ id: "awaited-command", backgrounded: true });
+  Object.assign(command, {
+    agentId: scope.agentId,
+    sessionKey: scope.sessionKey,
+    scopeKey: scope.sessionKey,
+  });
+  addSession(command);
+  void markProcessAwaitedByYield(command, "yielded-run");
+  const dispatchActual = await loadRealChatDispatch();
+  const config = steeringConfig(fixture);
+  const queued = createDeferred();
+  const settled = createDeferred();
+  const dispatched = createDeferred();
+  dispatchInboundMessageMock.mockImplementation((raw: unknown) => {
+    const dispatchParams = raw as DispatchParams;
+    observeAdmission(dispatchParams, queued, settled);
+    return dispatchActual({ ...dispatchParams, cfg: config }).finally(() => dispatched.resolve());
+  });
+  runtime.execute.mockReset().mockImplementation(async (turn) => {
+    return successfulChatTurn(await recordInput(turn), "Followup answered.");
+  });
+  const inChat = () => JSON.stringify(fixture.readTranscript()).includes(params.message);
+  try {
+    expect((await fixture.send()).mock.calls[0]?.[1]).toMatchObject({ status: "started" });
+    await withinTest(dispatched.promise, signal);
+    const source = rpcSourceTesting.get(params.idempotencyKey);
+    expect(isRpcSourceQueued(source)).toBe(true);
+    expect((await listSessionPendingInputs(scope)).items).toMatchObject([{ state: "queued" }]);
+    expect(inChat()).toBe(false);
+    expect(runtime.execute).not.toHaveBeenCalled();
+
+    markExited(command, 0, null, "completed");
+    beginNotifyOnExit(command);
+    release(command);
+    source!.input.mailbox.wake();
+    await withinTest(settled.promise, signal);
+    expect(runtime.execute).toHaveBeenCalledOnce();
+    expect(inChat()).toBe(true);
+  } finally {
+    deleteSession(command.id);
+    clearFixtureQueues(fixture);
+    await fixture.cleanup();
   }
 });
 
@@ -598,7 +664,6 @@ it("refuses a queued /followup when its requester loses operator.write and says 
       { timeout: 10_000 },
     );
     expect(runtime.execute).not.toHaveBeenCalled();
-    // The person sees the cause-table sentence in the chat transcript, not only a log line.
     await vi.waitFor(
       async () =>
         expect(await loadTranscriptEvents(fixture.scope)).toContainEqual(
@@ -606,7 +671,7 @@ it("refuses a queued /followup when its requester loses operator.write and says 
             customType: "run-failed-before-reply",
             display: true,
             content: expect.stringContaining(
-              "I did not run your queued request. Your role on this Gateway does not allow it.",
+              "OpenClaw did not run your queued request. Your role on this Gateway does not allow it.",
             ),
           }),
         ),
@@ -730,7 +795,6 @@ it("preserves opt-in strict refusal and admits an explicit fresh followup", asyn
       expect.objectContaining({ runId: followupId, state: "queued" }),
     ]);
     expect(fixture.context.chatRunState.resolveBuffer(followupId).text).toBe("");
-    // Dequeue reads current policy while retaining the new source's human identity.
     const run = await steering.drain();
     expect(run.prompt).toContain("Answer Bob's separate request.");
     expect(run.prompt).not.toContain("/followup");
@@ -748,7 +812,6 @@ it("preserves opt-in strict refusal and admits an explicit fresh followup", asyn
     fixture.params.message = "Raw follow-up awaiting approval.";
     fixture.context.dedupe.clear();
     rotateAgentEventLifecycleGeneration();
-    // A new followup does not revive the original refused input, even after restart.
     expect(await fixture.send()).toHaveBeenCalledWith(
       false,
       undefined,
@@ -764,6 +827,69 @@ it("preserves opt-in strict refusal and admits an explicit fresh followup", asyn
     clearFixtureQueues(fixture);
     await fixture.cleanup();
   }
+});
+
+it("pauses a saved Goal when strict collaborative steering refuses its objective", async ({
+  signal,
+}) => {
+  const { fixture, operation, config, injected } = await createHumanSteeringFixture(
+    "strict",
+    signal,
+  );
+  await using owned = fixture;
+  const queueUi = createBroadcastPeer("goal-queue-ui", true, { caps: ["chat-queue-status"] });
+  const audience = broadcastFor([queueUi]);
+  vi.mocked(owned.context.broadcast).mockImplementation(audience.broadcast);
+  const { queueMode: _queueMode, ...base } = owned.params;
+  const request = {
+    ...base,
+    idempotencyKey: "strict-steer-bob-goal",
+    message: "Verify the release checklist.",
+    intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() } as const,
+  };
+  const dispatchActual = await loadRealChatDispatch();
+  const dispatched = createDeferred<Awaited<ReturnType<typeof dispatchActual>>>();
+  dispatchInboundMessageMock.mockImplementationOnce((raw: unknown) =>
+    dispatchActual({ ...(raw as DispatchParams), cfg: config }).then(
+      (result) => {
+        dispatched.resolve(result);
+        return result;
+      },
+      (error: unknown) => {
+        dispatched.reject(error);
+        throw error;
+      },
+    ),
+  );
+  const ack = await owned.send(undefined, undefined, request);
+  expect(ack.mock.calls[0]?.[1]).toMatchObject({ status: "started" });
+  const outcome = await withinTest(dispatched.promise, signal);
+  await rpcSourceTesting.get(request.idempotencyKey)?.input.settlement.promise;
+  expect(loadSessionEntry(owned.scope)?.goal).toMatchObject({
+    status: "paused",
+    objective: request.message,
+    continuationTurns: 0,
+  });
+  expect(operation.result).toBeNull();
+  expect(injected).not.toHaveBeenCalled();
+  expect(outcome).toMatchObject({ collaborativeSteeringRefused: true });
+  expectChat(owned, request.idempotencyKey, "final", [
+    {
+      type: "text",
+      text: "The Goal was saved and paused. Its objective wasn’t sent because collaborative steering is disabled for someone else’s reply. Resume the Goal when the session is idle.",
+      openclawStatusNotice: true,
+    },
+  ]);
+  expect((await listSessionPendingInputs(owned.scope)).items).toEqual([
+    expect.objectContaining({
+      runId: request.idempotencyKey,
+      state: "cancelled",
+      endCause: "policy-refused",
+    }),
+  ]);
+  await owned.finishDispatch();
+  expect(runtime.execute).not.toHaveBeenCalled();
+  expect(loadSessionEntry(owned.scope)?.goal?.status).toBe("paused");
 });
 
 it.for([false, true])(

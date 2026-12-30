@@ -94,8 +94,6 @@ describe("narration delivery through the Gateway broadcaster", () => {
         },
       });
       expect(h.foreground.frames[0]?.payload).toEqual(payload);
-      // Opening chat admits full delivery before its history snapshot; closing
-      // it restores narration while the sidebar's independent lease remains.
       h.subscribers.subscribe("narration", key, { subscriptionId: "chat" });
       publish();
       expect(h.narration.frames[1]?.payload).toEqual(payload);
@@ -110,6 +108,40 @@ describe("narration delivery through the Gateway broadcaster", () => {
       ]);
     },
   );
+
+  it("omits the command from in-place approval waits for narration subscribers", () => {
+    const h = harness();
+    const identity = {
+      phase: "waiting-approval",
+      approvalId: "approval-1",
+      toolCallId: "tool-1",
+      host: "gateway",
+    };
+    const payload = activity("lifecycle", { ...identity, command: "printf synthetic" });
+    h.broadcast("agent", payload);
+    expect(h.narration.frames[0]?.payload).toEqual(activity("lifecycle", identity));
+    expect(h.foreground.frames[0]?.payload).toEqual(payload);
+  });
+
+  it("omits the command from handed-off exec approval requests for narration subscribers", () => {
+    const h = harness();
+    const identity = {
+      phase: "requested",
+      kind: "exec",
+      status: "pending",
+      title: "Command approval requested",
+      itemId: "command:tool-1",
+      toolCallId: "tool-1",
+      approvalId: "approval-1",
+      approvalSlug: "approval-1",
+      host: "gateway",
+      message: "Approval required.",
+    };
+    const payload = activity("approval", { ...identity, command: "printf synthetic" });
+    h.broadcast("agent", payload);
+    expect(h.narration.frames[0]?.payload).toEqual(activity("approval", identity));
+    expect(h.foreground.frames[0]?.payload).toEqual(payload);
+  });
 
   it.each(["agent", "session.tool"])(
     "gives narration precedence over compact %s progress, and a live-output lease over both",

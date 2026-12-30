@@ -107,7 +107,6 @@ export function renderIsolatedCodexConfig(params: {
     try {
       source = parse(params.sourceConfigToml, { integersAsBigInt: true });
     } catch {
-      // Invalid source config cannot safely supply inherited project trust.
       throw new Error("Codex config.toml must be valid TOML before starting an ACP session.");
     }
   }

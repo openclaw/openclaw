@@ -81,7 +81,6 @@ function listDiscordModelPickerProviderModels(
   data: Awaited<ReturnType<typeof loadDiscordModelPickerData>>,
   provider: string,
 ): string[] {
-  // Legacy index callbacks depend on JavaScript's original UTF-16 code-unit ordering.
   return [...(data.byProvider.get(provider) ?? [])].toSorted((left, right) =>
     left < right ? -1 : left > right ? 1 : 0,
   );
@@ -235,8 +234,6 @@ async function handleDiscordModelPickerInteraction(
       keyof typeof renderContext | "provider" | "currentRuntime" | "quickModels"
     > = {},
   ) => {
-    // Provider bucket is recoverable from durable catalog state, so compact
-    // custom IDs do not need to carry it through every interaction.
     const rendered = renderDiscordModelPickerModelsView({
       ...renderContext,
       provider,
@@ -335,7 +332,6 @@ async function handleDiscordModelPickerInteraction(
       return;
     }
     const selectedValue = selectingModel ? resolveModelPickerSelectionValue(interaction) : null;
-    // Legacy menus carry raw model IDs; new menus and pending selections carry tokens.
     const selectedModel =
       parsed.action === "model"
         ? selectedValue
@@ -370,7 +366,6 @@ async function handleDiscordModelPickerInteraction(
         return;
       }
       pendingRuntime = selectedRuntime;
-      // Pending IDs omit the bucket; recover browse position from the pending or current model.
       modelBucket ??= runtimeModel
         ? resolveDiscordModelPickerPageForModel({ data: pickerData, provider, model: runtimeModel })
             .bucket
@@ -467,7 +462,6 @@ async function handleDiscordModelPickerInteraction(
       await showNotice("Sorry, /model is unavailable right now.");
       return;
     }
-    // Catalog IDs are data; quoting keeps scope, runtime, and profile syntax literal.
     const modelArgument = /^[A-Za-z0-9][A-Za-z0-9_.:-]*(?:\/[A-Za-z0-9_.:-]+)*$/.test(
       resolvedModelRef,
     )

@@ -17,7 +17,6 @@ export type SessionRowLocalPatchHost = Pick<PendingRowHost, "snapshot"> &
   };
 
 export function createSessionRowLocalPatch(host: SessionRowLocalPatchHost) {
-  // Local previews update the primary snapshot; explicit targets also update held incarnations.
   return (
     key: string,
     patch: Partial<GatewaySessionRow>,
@@ -47,8 +46,6 @@ export function createSessionRowLocalPatch(host: SessionRowLocalPatchHost) {
     };
     const state = host.readState();
     const result = mapSessionResultRows(state.result, (row) => project(row, state.agentId));
-    // Unscoped callers retain their primary-only contract. A captured target can
-    // update its held descriptor without borrowing primary membership or ownership.
     const staged = target
       ? host.stageManagedResults(
           scope,

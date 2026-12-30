@@ -100,7 +100,6 @@ it("records one Inbox mention and involvement for a Gateway-authored assistant m
     });
     expect(f.push).toHaveBeenCalledOnce();
 
-    // A retry after success, or after an interrupted delivery, replays the same row.
     const retry = insert(f, { text });
     expect(await retry.result).toMatchObject({ ok: true, value: { replayed: true } });
     expect(retry.context.broadcast).not.toHaveBeenCalled();
@@ -112,7 +111,6 @@ it("records one Inbox mention and involvement for a Gateway-authored assistant m
 it("rechecks caller authority at the transcript commit, after the append started", () =>
   withMentionInbox(async (f) => {
     transcriptAppend.entered = false;
-    // Authority ends while the append waits for its target: no row and no Inbox entry.
     const guard = () => {
       if (transcriptAppend.entered) {
         throw new Error("Visitor access ended");
@@ -127,7 +125,6 @@ it("rechecks caller authority at the transcript commit, after the append started
 
 it("finishes an interrupted Inbox delivery on retry", () =>
   withMentionInbox(async (f) => {
-    // The row committed, but the process stopped before Inbox delivery.
     const interrupted = await injectGatewayAssistantMessage(contextFor(f), {
       sessionKey: SESSION_KEY,
       agentId: "main",
@@ -204,7 +201,7 @@ it("reports a rejected Inbox write and recovers the committed page notification"
       WHEN NEW.state_key LIKE 'notifications.mentions.%'
       BEGIN SELECT RAISE(ABORT, 'synthetic mention write failure'); END`);
     try {
-      await expect(notify()).rejects.toThrow(/mention notifications could not be delivered/i);
+      await expect(notify()).rejects.toThrow(/may not get an Inbox notification/);
       expect(await f.items()).toEqual([]);
     } finally {
       db.exec("DROP TRIGGER reject_page");

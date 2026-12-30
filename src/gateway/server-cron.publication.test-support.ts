@@ -59,7 +59,6 @@ export function registerGatewayCronPublicationTests({
           const recipient = (role: "none" | "view", label: string) => {
             const peer = createBroadcastPeer<Record<string, unknown>>(label, true);
             const profileClient = roleClient(role, label);
-            // The profile owner's subscription must refresh the registered client itself.
             const client = Object.assign(profileClient, {
               connId: peer.client.connId,
               socket: peer.client.socket,

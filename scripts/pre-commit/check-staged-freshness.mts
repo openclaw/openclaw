@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Runs the fast generated-artifact and docs checks CI fails on, selected from
-// staged paths. guard-staged-content.mjs runs this and redacts its output.
-// Typecheck, lint and tests stay with hosted CI.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -18,17 +15,13 @@ import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "../windows-cmd
 type FreshnessCheck = {
   name: string;
   script: string;
-  /** Explicitly opts this entry into qualified tooling without a workspace link. */
   toolingEntrypoint?: string;
   args: string[];
   fix: string;
-  /** Staged paths that select the check. A trigger list, not the check's full input set. */
   selects: (paths: string[]) => boolean;
-  /** "tree" checks read the whole working tree; other checks name the inputs they read. */
   unstagedInputs: "tree" | ((paths: string[]) => boolean);
 };
 
-/** Selects freshness checks for staged paths; an empty list means the hook adds no work. */
 export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
   const docs = paths.filter((file) => isDocsMarkdownLintPath(file) && existsSync(file));
   const checks: FreshnessCheck[] = [
@@ -38,7 +31,6 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
       args: ["--no-globs", ...docs],
       fix: "pnpm lint:docs:fix",
       selects: () => docs.length > 0,
-      // markdownlint reads only the named files and its config.
       unstagedInputs: (changed) =>
         changed.some((file) => docs.includes(file) || file.startsWith("config/markdownlint")),
     },
@@ -53,6 +45,7 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
     {
       name: "protocol generated models",
       script: "protocol:check",
+      toolingEntrypoint: "scripts/check-protocol.mts",
       args: [],
       fix: "pnpm protocol:gen:swift && pnpm protocol:gen:kotlin",
       selects: hasProtocolGenerationInput,
@@ -90,7 +83,6 @@ function gitPaths(args: string[]) {
 
 function replayingCommits() {
   const gitDir = spawnSync("git", ["rev-parse", "--git-dir"], { encoding: "utf8" }).stdout.trim();
-  // Same operation states as format-staged.sh; hosted CI checks the replayed result.
   return [
     "MERGE_HEAD",
     "CHERRY_PICK_HEAD",
@@ -103,7 +95,6 @@ function replayingCommits() {
     .some((file) => existsSync(file));
 }
 
-// pnpm startup dominates these checks, so plain `node ...` package scripts run directly.
 function resolveCommand(check: FreshnessCheck): [string, string[]] {
   if (check.toolingEntrypoint) {
     const tooling = toolingDependencyOptions(process.cwd(), check.script, { tsx: true });
@@ -125,7 +116,6 @@ function resolveCommand(check: FreshnessCheck): [string, string[]] {
   return ["pnpm", ["run", check.script, ...check.args]];
 }
 
-// Independent read-only checks run together so the hook costs the slowest one.
 async function run(check: FreshnessCheck) {
   let invocation: [string, string[]];
   let windowsVerbatimArguments = false;
@@ -165,7 +155,6 @@ if (import.meta.main && !replayingCommits()) {
     "--diff-filter=ACDMRT",
   ]);
   const selected = selectStagedFreshnessChecks(staged);
-  // Judge only the bytes being committed: unstaged edits a check may read skip it.
   const unstaged = selected.length ? gitPaths(["diff", "--name-only", "--no-renames"]) : [];
   const checks = selected.filter((check) => {
     const { unstagedInputs } = check;
@@ -184,6 +173,10 @@ if (import.meta.main && !replayingCommits()) {
         `${output.trimEnd()}\n[pre-commit] ${check.name} failed (pnpm ${check.script}). Fix: ${check.fix}.\n`,
       );
       process.exitCode = 1;
+    } else {
+      for (const warning of output.match(/^Warning: .+$/gm) ?? []) {
+        process.stderr.write(warning + "\n");
+      }
     }
   }
 }

@@ -35,7 +35,6 @@ function resourceSuffix(route: ControlUiResourceRoute): string {
   return route === "userAvatar" ? CONTROL_UI_USER_AVATAR_PATH_SUFFIX : "";
 }
 
-/** Builds one canonical, encoded Control UI resource path. */
 export function buildControlUiResourcePath(
   route: ControlUiResourceRoute,
   basePath: string | null | undefined,
@@ -47,7 +46,6 @@ export function buildControlUiResourcePath(
   return `${normalizeControlUiBasePath(basePath)}${prefix}/${encoded}${resourceSuffix(route)}`;
 }
 
-/** Parses exact encoded resource components while retaining malformed-route ownership. */
 export function parseControlUiResourcePath(
   route: ControlUiResourceRoute,
   pathname: string | null | undefined,
@@ -88,7 +86,6 @@ export function parseControlUiUserAvatarPath(
     : parseControlUiResourcePath("userAvatar", pathname, basePath);
 }
 
-/** Keeps the accepted path's escape spelling while removing its optional mount. */
 export function canonicalizeControlUiUserAvatarPath(
   pathname: string,
   basePath: string,
@@ -102,19 +99,15 @@ export function canonicalizeControlUiUserAvatarPath(
     : pathname.slice(normalizeControlUiBasePath(basePath).length);
 }
 
-/** Builds the authenticated conversation-avatar URL for a session. */
 export function buildControlUiChannelAvatarUrl(
   basePath: string,
   sessionKey: string,
   revision: string,
 ): string {
-  // The revision keys client-side blob/404 caches: a replaced or restored
-  // backing image must change the URL or mounted rows stay stale forever.
   const path = buildControlUiResourcePath("channelAvatar", basePath, sessionKey);
   return `${path}?v=${encodeURIComponent(revision)}`;
 }
 
-/** Matches an exact root-relative same-origin resource URL without parser reinterpretation. */
 export function matchControlUiResourceUrl(
   route: ControlUiResourceRoute,
   value: string,

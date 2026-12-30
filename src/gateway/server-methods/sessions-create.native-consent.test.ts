@@ -19,7 +19,6 @@ import type { GatewayClient } from "./types.js";
 
 vi.mock("../../agents/model-runtime-choice.js", async (importOriginal) => ({
   ...(await importOriginal<typeof ModelRuntimeChoice>()),
-  // Catalog publication can precede loading the native harness implementation.
   preparePublishedModelRuntimeChoice: async () => ({
     kind: "ready",
     runtimeId: "acp-opencode",
@@ -86,7 +85,6 @@ it.each([
       try {
         const respond = await withPluginRuntimeGenerationScope(
           {
-            // Runtime registration and selection use the same prepared plugin inventory.
             metadataSnapshot: createPluginMetadataSnapshotFixture({
               plugins: [
                 {

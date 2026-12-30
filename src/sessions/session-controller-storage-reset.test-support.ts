@@ -6,6 +6,7 @@ type ControllerState = {
   entriesByAlias: typeof storage.sessionControllerEntriesByAlias;
   entriesByStore: typeof storage.sessionControllerEntriesByStore;
   rpcSourcesByRunId: typeof storage.rpcSourcesByRunId;
+  rpcSourcesByOwner?: typeof storage.rpcSourcesByOwner;
 };
 
 export function resetSessionControllerStorageForTest(): void {
@@ -28,4 +29,5 @@ export function resetSessionControllerStorageForTest(): void {
   state.entriesByAlias.clear();
   state.entriesByStore.clear();
   state.rpcSourcesByRunId.clear();
+  state.rpcSourcesByOwner?.clear();
 }

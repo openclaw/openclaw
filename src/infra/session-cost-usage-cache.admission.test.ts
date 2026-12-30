@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configEnv from "../config/config-env-vars.js";
 import {
   createSessionEntryWithTranscript,
@@ -22,6 +21,7 @@ import { closeAgentWorkAdmissions } from "../sessions/session-controller.lifecyc
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -35,14 +35,16 @@ import * as writerAdmission from "../state/openclaw-agent-write-admission.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { refreshCostUsageCacheForAgent as refreshUsage } from "./session-cost-usage-aggregation.js";
-import { requestCostUsageCacheRefresh } from "./session-cost-usage-cache-runtime.js";
+import {
+  loadSessionCostSummariesFromCache,
+  requestCostUsageCacheRefresh,
+} from "./session-cost-usage-cache-runtime.js";
 import {
   acquireUsageLock,
   createUsageCacheWrite as rollupRow,
@@ -53,16 +55,15 @@ import {
   isSessionCostUsageRefreshRunning as isRefreshing,
   prepareSessionCostUsageRefreshLock as prepareLock,
 } from "./session-cost-usage-cache.sqlite.js";
-import {
-  readSessionCostUsageRollupEntry,
-  readSessionCostUsageRollupRows as readRows,
-} from "./session-cost-usage-cache.test-support.js";
+import { readSessionCostUsageRollupRows as readRows } from "./session-cost-usage-cache.test-support.js";
 import { openUsageCostRefreshFailures } from "./session-cost-usage-refresh-health.js";
 import { withSessionCostUsageWorkerDatabases as withUsageDatabases } from "./session-cost-usage-worker-scope.js";
 import * as integrityWorker from "./sqlite-integrity-worker.js";
 import * as databaseIdentity from "./sqlite-worker-identity.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories(() => {
+  vi.restoreAllMocks();
+});
 
 function storedRow(key = "session.jsonl", valueJson = '{"totalTokens":7}', updatedAt = 1) {
   return { key, valueJson, updatedAt, bodyBytes: 0 };
@@ -77,12 +78,6 @@ function holdWriter(options: Parameters<typeof writerAdmission.runOpenClawAgentW
   });
   return { entered, release, reservation };
 }
-
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await closeOpenClawAgentDatabasesAsync();
-  closeOpenClawStateDatabaseForTest();
-});
 
 it("refreshes queued usage after another transcript record is appended", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -120,7 +115,16 @@ it("refreshes queued usage after another transcript record is appended", async (
       );
       const rows = readRows(agentId);
       expect(rows).toHaveLength(1);
-      expect(readSessionCostUsageRollupEntry(rows[0]!, agentId)?.countedRecords).toBe(2);
+      expect(
+        await loadSessionCostSummariesFromCache({
+          config: {},
+          agentId,
+          sessions: [{ sessionFile }],
+          requestRefresh: false,
+        }),
+      ).toMatchObject({
+        summaries: [{ messageCounts: { assistant: 2 } }],
+      });
     } finally {
       work.beginClose();
       await work.drain();
@@ -144,7 +148,6 @@ it("records all uncommitted rollups when a scan fails before publication", async
       return run(input, {
         ...options,
         onRequest: async (_value, context) => {
-          // Exercise the host's scan-failure boundary without a wall-clock-dependent batch.
           for (const sessionFile of sessionFiles) {
             await onRequest({ kind: "refresh-session", input: { sessionFile } }, context);
           }
@@ -188,7 +191,6 @@ it.each(["rollup", "prune"] as const)(
         await setImmediate();
         expect(readRows(agentId, databasePath)).toEqual(before);
         expect(settled).toBe(false);
-        // Worker-delivered rows stay owned until the awaited write completes.
         expect(
           clone.mock.calls.filter(([value]) => value === (operation === "rollup" ? rows : before)),
         ).toHaveLength(0);
@@ -251,7 +253,6 @@ it.each([
           }
         },
       );
-      // Hold an actual verification admission; runtime lease revocation no longer scans.
       const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
       const opening = maintenance.run(() =>
         withOpenClawAgentDatabaseAsync({ agentId, path: databasePath }, () => undefined),
@@ -544,10 +545,9 @@ it("keeps usage exclusion in its mixed-case Windows state root", async () => {
     expect(withMockedPlatform("win32", () => cloneEnv(mixedCaseEnv)).OPENCLAW_STATE_DIR).toBe(
       state.stateDir,
     );
-    const clone = vi.spyOn(configEnv, "cloneEnvWithPlatformSemantics").mockImplementation((input) =>
-      // Only the pure clone sees Windows; path resolution and SQLite use the real host.
-      withMockedPlatform("win32", () => cloneEnv(input)),
-    );
+    const clone = vi
+      .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
+      .mockImplementation((input) => withMockedPlatform("win32", () => cloneEnv(input)));
     const { entered, release, reservation } = holdWriter({ ...options, path: database.path });
     let owner: Awaited<ReturnType<typeof prepareLock>> | undefined;
     let acquiring: Promise<boolean> | undefined;
@@ -607,7 +607,6 @@ it("finishes a foreground session write while pruning a cold existing usage stor
     );
     await closeOpenClawAgentDatabaseByPathAsync(template.path, agentId);
     const storePath = state.statePath("cold-usage.sqlite");
-    // A closed snapshot gives the reader an existing file with no process admission yet.
     fs.copyFileSync(template.path, storePath);
     const scope = { agentId, sessionKey: `agent:${agentId}:first`, storePath, env: state.env };
     const entry = { sessionId: "created-during-prune", updatedAt: 1 };

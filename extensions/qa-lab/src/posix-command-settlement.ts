@@ -45,7 +45,6 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
     timers.push(timer);
     return timer;
   };
-  // Cleanup owns only the original PGID; a descendant that calls setsid can escape it.
   const alive = () =>
     windows
       ? true
@@ -94,7 +93,6 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
   const finishCleanup = () => {
     cleanupDone = true;
     if (drainTimedOut && !stdioDrained) {
-      // The drain deadline can expire while the process group is still in TERM grace.
       if (!windows) {
         errors.push(new Error("stdio-drain-timeout"));
       }
@@ -153,8 +151,6 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
   const freeze = (nextPrimary: QaPosixCommandPrimary, initialSignal?: "SIGINT" | "SIGTERM") => {
     primary ??= nextPrimary;
     clearTimeout(executionTimer);
-    // Every terminal path needs a drain bound: an escaped descendant can retain
-    // inherited stdio even after the original process group is gone.
     armDrainDeadline();
     startCleanup(initialSignal);
     settle();
@@ -191,7 +187,6 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
   function onChildError(error: Error) {
     freeze({ type: "spawn-error", error });
   }
-  // `exit` freezes the leader tuple; only `close` can prove stdio drained.
   function onExit(exitCode: number | null, nextSignal: NodeJS.Signals | null) {
     primary ??= { type: "exit", exitCode, signal: nextSignal };
     clearTimeout(executionTimer);
@@ -228,8 +223,6 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
       process.kill(process.pid, nextSignal);
       return;
     }
-    // The command outcome may already be frozen while descendants drain.
-    // Parent cancellation still has to be re-raised after cleanup.
     parentSignal ??= nextSignal;
     freeze({ type: "parent-signal", signal: nextSignal }, nextSignal);
   };

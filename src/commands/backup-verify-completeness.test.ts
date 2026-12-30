@@ -626,7 +626,6 @@ describe("archive PostgreSQL capsule verification", () => {
       } else if (damage === "manifest mismatch") {
         manifest.assets[0]!.archivePath += "/missing";
         await writeJson(archiveManifestPath, manifest);
-      } else if (damage === "truncated archive") {
       } else if (walWriter) {
         walWriter.exec(
           damage === "database WAL"
@@ -648,7 +647,7 @@ describe("archive PostgreSQL capsule verification", () => {
         await fs.appendFile(path.join(directory, "database.sqlite"), "corrupt");
       } else if (damage === "manifest") {
         await fs.writeFile(manifestPath, '{"source":{"engine":"postgres"}}');
-      } else {
+      } else if (damage !== "truncated archive") {
         const file = damage === "inner anchor" ? path.join(directory, "anchor.sqlite") : anchor;
         {
           using db = new DatabaseSync(file);

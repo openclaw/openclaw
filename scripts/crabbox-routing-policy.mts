@@ -58,7 +58,6 @@ export function crabboxProviderChain({
     case "desktop":
       return available(cloudFallback, providers);
     case "untrusted":
-      // Daytona remains excluded until its brokered isolation profile has live proof.
       return available(cloudFallback, providers);
     default:
       return available([normalizedConfigured], providers);

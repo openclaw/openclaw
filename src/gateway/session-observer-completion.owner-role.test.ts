@@ -11,6 +11,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   createSessionObserverCompletion,
   SessionObserverOwnerRefusal,
@@ -36,23 +37,15 @@ it.each([
 ])(
   "decides observation by the session owner's role (initial $initial, allow $allow)",
   async ({ initial, allow, attempts }) => {
-    // The persisted digest reaches every viewer, so the owner's role applies.
     const profile = await ensureCanonicalUserProfileForEmail("observer-owner@example.test");
     const cfg: OpenClawConfig = {
       agents: { defaults: { model: "test/main", utilityModel: "test/utility" } },
-      gateway: {
-        roles: {
-          default: "member",
-          definitions: {
-            member: {
-              agents: "*",
-              scopes: ["operator.read", "operator.write"],
-              sessions: { others: "none" },
-              modelPolicy: { allow },
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("member", {
+        agents: "*",
+        scopes: ["operator.read", "operator.write"],
+        sessions: { others: "none" },
+        modelPolicy: { allow },
+      }),
     };
     if (initial) {
       const before = structuredClone(cfg);

@@ -73,7 +73,6 @@ it("keeps admitted following through an anchor scroll and rechecks the toggle", 
     expect(scroll).not.toHaveBeenCalled();
     enabled = true;
     follow.schedule();
-    // An anchor scroll must not revoke following already admitted for this frame.
     container.scrollTop = 400;
     container.dispatchEvent(new Event("scroll"));
     scroll.mockClear();

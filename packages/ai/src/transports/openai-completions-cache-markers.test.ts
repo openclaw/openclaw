@@ -7,6 +7,7 @@ import {
   SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
   SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
 } from "../utils/system-prompt-cache-boundary.js";
+import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import {
   buildOpenAICompletionsParams,
@@ -45,6 +46,17 @@ function markers(payload: unknown) {
 }
 
 describe("Completions cache markers", () => {
+  it("reads a write tier from Anthropic breakpoints but not from a system-only marker", () => {
+    const tierOf = (route: typeof model) =>
+      readCompletionsCacheWriteTtl(
+        buildOpenAICompletionsParams(route, context, undefined) as Record<string, unknown>,
+        resolveOpenAICompletionsCompat(route),
+      );
+    expect(tierOf(model)).toBe("5m");
+    // OpenRouter Gemini caches the whole system message for the provider's own window.
+    expect(tierOf({ ...model, id: "google/gemini-3.7-flash" })).toBeUndefined();
+  });
+
   it.each(["managed", "direct"] as const)(
     "keeps OpenRouter Gemini's cached systemInstruction free of Runtime facts (%s)",
     (mode) => {
@@ -138,7 +150,15 @@ describe("Completions cache markers", () => {
       },
       undefined,
     );
-    expect(later.messages[0]).toEqual(systemMessage("Shared guidance\nRuntime: alpha"));
+    // Same blocks as the opening turn, so its cached prefix still matches; only the marker goes.
+    expect(later.messages[0]).toEqual({
+      role: "system",
+      content: [
+        ...marked("STABLE"),
+        { type: "text", text: "\nShared guidance" },
+        { type: "text", text: "\nRuntime: alpha" },
+      ],
+    });
     expect(markers(later)).toHaveLength(3);
 
     const deepInfra = buildOpenAICompletionsParams(

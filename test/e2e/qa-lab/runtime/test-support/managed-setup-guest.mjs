@@ -39,8 +39,6 @@ if (process.argv[2] === "client") {
       throw error;
     });
   if (gitHttps) {
-    // The managed CLI prepends its verified Git binary to PATH. Serve the external
-    // repository at its real HTTPS authority instead of replacing that binary.
     const proxy = createHttpsServer(
       { key: gitHttps.key, cert: gitHttps.cert },
       (request, response) => {
@@ -85,7 +83,6 @@ if (process.argv[2] === "client") {
   await mkdir("/home/worker", { recursive: true });
   await mkdir("/workspace", { recursive: true });
   await mkdir("/run", { recursive: true });
-  // A committed filesystem may contain the old controller socket, never its process.
   await rm(socketPath, { force: true });
   const server = net.createServer((socket) => {
     let child;
@@ -114,7 +111,6 @@ if (process.argv[2] === "client") {
       }
       cancelled = true;
       killGroup("SIGTERM");
-      // Settle the group even if its shell exits before its descendants.
       setTimeout(() => killGroup("SIGKILL"), 500);
     };
     socket.on("error", cancel);
@@ -176,7 +172,6 @@ if (process.argv[2] === "client") {
               setTimeout(resolve, 550);
             });
           }
-          // Detached production nodes have their own group and are not killed.
           child = undefined;
           send({ exitCode: code ?? (signal ? 128 + (constants.signals[signal] ?? 9) : 1) });
           socket.end();

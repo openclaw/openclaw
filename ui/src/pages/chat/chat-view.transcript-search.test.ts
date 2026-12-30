@@ -25,9 +25,13 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
+function waitForSearchFocus(container: HTMLElement) {
+  const selector = '.agent-chat__search-bar input[type="text"]';
+  return waitForSolid(() => expect(document.activeElement).toBe(container.querySelector(selector)));
+}
+
 function createPane() {
-  const container = createComposerContainer();
-  document.body.append(container);
+  const container = document.body.appendChild(createComposerContainer());
   const onClearReply = vi.fn();
   const onAbort = vi.fn();
   renderChatInto(container, {
@@ -86,7 +90,6 @@ it("closes from the search button after its tooltip and restores focus without c
   const tooltip = expectDefined(target.closest("openclaw-tooltip"), "search tooltip");
   await tooltip.updateComplete;
   expect(tooltip.hasAttribute("open")).toBe(true);
-  // Its focused tooltip owns the first Escape, before search receives it.
   target.dispatchEvent(escape());
   await Promise.resolve();
   expect(pane.search().value).toBe("unmatched query");
@@ -107,8 +110,7 @@ it("closes from the search button after its tooltip and restores focus without c
 describe("per-pane chat presentation state", () => {
   it("uses the platform search shortcut on MacIntel without consuming text navigation", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-    const container = createComposerContainer();
-    document.body.append(container);
+    const container = document.body.appendChild(createComposerContainer());
     try {
       renderChatInto(container);
       const composer = getComposerTextarea(container);
@@ -125,11 +127,7 @@ describe("per-pane chat presentation state", () => {
         expect(event.defaultPrevented).toBe(true);
         flush();
         await vi.dynamicImportSettled();
-        await waitForSolid(() =>
-          expect(document.activeElement).toBe(
-            container.querySelector<HTMLInputElement>('.agent-chat__search-bar input[type="text"]'),
-          ),
-        );
+        await waitForSearchFocus(container);
 
         const closeEvent = key(character, { code: "KeyF", metaKey: true });
         document.activeElement?.dispatchEvent(closeEvent);
@@ -146,8 +144,7 @@ describe("per-pane chat presentation state", () => {
   });
 
   it("returns focus to the composer when the original target disappears", async () => {
-    const container = createComposerContainer();
-    document.body.append(container);
+    const container = document.body.appendChild(createComposerContainer());
     try {
       renderChatInto(container);
       const composer = getComposerTextarea(container);
@@ -162,11 +159,7 @@ describe("per-pane chat presentation state", () => {
       transientTarget.dispatchEvent(key("f", { code: "KeyF", ctrlKey: true }));
       flush();
       await vi.dynamicImportSettled();
-      await waitForSolid(() =>
-        expect(document.activeElement).toBe(
-          container.querySelector('.agent-chat__search-bar input[type="text"]'),
-        ),
-      );
+      await waitForSearchFocus(container);
 
       transientTarget.remove();
       document.activeElement?.dispatchEvent(key("f", { code: "KeyF", ctrlKey: true }));

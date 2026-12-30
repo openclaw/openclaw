@@ -14,8 +14,8 @@ capture_failure() {
   fi
   exit "$status"
 }
-# Capture private evidence before the outer Docker owner tears down this cell.
-# The host still owns redaction and the only public diagnostic artifact.
+
+
 trap capture_failure EXIT
 source "$harness/scripts/lib/openclaw-e2e-instance.sh"
 runtime="/tmp/openclaw-installed-recovery"
@@ -36,11 +36,11 @@ export PATH="$npm_config_prefix/bin:$PATH"
 export CI=true OPENCLAW_NO_ONBOARD=1 OPENCLAW_NO_PROMPT=1 OPENCLAW_DISABLE_BONJOUR=1
 export GATEWAY_AUTH_TOKEN_REF=installed-recovery-fixture-token
 openclaw_e2e_eval_test_state_from_b64 "${OPENCLAW_TEST_STATE_FUNCTION_B64:?missing test-state function}"
-# This disposable container installs a native service; its state must belong to
-# the OS account home so the real service-ownership guard remains in force.
+
+
 state_home="$(node --input-type=module -e 'import os from "node:os"; process.stdout.write(os.userInfo().homedir);')"
-# Install the fixture-managed systemd user service under $npm_config_prefix and
-# start its real Gateway through `openclaw gateway install`.
+
+
 start_installed_recovery_gateway() {
   source "$harness/scripts/e2e/lib/upgrade-survivor/update-restart-auth.sh"
   export ARTIFACT_ROOT="$run_artifacts"

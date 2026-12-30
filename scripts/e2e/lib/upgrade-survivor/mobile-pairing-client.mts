@@ -97,8 +97,6 @@ export const MOBILE_PAIRING_AUDIT_CLIENT: MobileClientMetadata = Object.freeze({
   instanceId: "c0202128-dbd7-42a5-a8ac-aaf20dc14c9c",
 });
 
-// Shipped iOS 2026.8.10 builds derive this default-on iPhone surface before
-// every node connect. Keep it fixed so historical reconnects cannot drift.
 const MOBILE_PAIRING_NODE_CAPS = Object.freeze([
   "canvas",
   "screen",
@@ -615,8 +613,6 @@ async function withPairingBackend<T>(
   scopes: string[],
   run: (socket: WebSocketLike) => Promise<T>,
 ): Promise<T> {
-  // Match the node approval CLI's local backend shared-auth path. Keep this
-  // device-less so it cannot rotate mobile tokens.
   const operator = await connect({
     WebSocket: params.WebSocket,
     url: params.credentials.url,

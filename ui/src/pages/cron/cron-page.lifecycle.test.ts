@@ -130,7 +130,6 @@ it.each([{ restartPending: true }, { suspensionPhase: "draining" as const }])(
     expect(request).not.toHaveBeenCalled();
     gateway.emitSnapshot({ restartPending: false, suspensionPhase: "accepting" });
     await vi.advanceTimersByTimeAsync(0);
-    // The paused config event invalidates the catalog; recovery refreshes it once.
     expectCalls(request, [...refreshMethods, "models.list"], 1);
     expect(page.cronCatalogModels).toEqual(["fixture/retained-model"]);
     expect(page.cron).toBe(current);
@@ -163,7 +162,6 @@ it("keeps a saved model and reasoning level the catalog does not list", async ()
   await page.settle();
   (await waitForElement(page, testId("cron-edit"))).click();
   await expectModels(page, ["alpha/current"]);
-  // The catalog cannot say which levels an unlisted model takes, so only the model shows.
   await waitForCronPage(() =>
     expect(text(page, '[data-chat-model-select="true"]')).toBe("legacy/old-model"),
   );
@@ -466,7 +464,6 @@ it.each(["disconnect", "reconnect", "agent scope", "gateway source", "unmount"])
         callsFor(request, "cron.list").filter(
           ([, params]) => asOptionalRecord(params)?.agentId === "writer",
         );
-      // Only the writer's inventory may still be queued at this point.
       expectedCalls += 1 - writerReads().length;
       await waitForCronPage(() => expect(writerReads()).toHaveLength(1));
     }
@@ -621,7 +618,6 @@ it.each(["hello", "roster after same-scope intent", "roster after editor opens"]
     page.routeSearch = `?job=${job.id}`;
     const agentList = makeBootRoster();
     const edited = publication === "roster after same-scope intent" || unavailableCatalog;
-    // The link opens the automation's history; its settings open from Edit.
     const openSettings = async () => {
       (await waitForElement(page, testId("cron-edit"))).click();
       await page.settle();
@@ -722,7 +718,6 @@ it("refreshes off-page condition activity without replacing unsaved settings", a
   expect(text(page, ".cron-detail-title")).toBe("Edit automation");
   expect(page.cron.cronForm).toBe(draft);
   expect(inputValue(page, "#cron-name")).toBe("Unsaved automation");
-  // Leaving the settings shows the refreshed runtime facts in the header and history.
   page.querySelector<HTMLElement>(testId("cron-cancel"))!.click();
   await waitForCronPage(() => expect(text(page, ".cron-condition-activity__metric dd")).toBe("9"));
   expect(text(page, ".cron-detail-meta")).not.toBe(previousHeader);

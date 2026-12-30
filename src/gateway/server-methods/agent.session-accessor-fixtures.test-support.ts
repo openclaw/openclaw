@@ -64,8 +64,6 @@ type SessionAccessorMocks = {
 
 export function createSessionAccessorMockReset(mocks: SessionAccessorMocks) {
   return () => {
-    // These handler fixtures own an in-memory store. Real admission durability
-    // and execution-time promotion are covered by the gateway-server suites.
     mocks.stageSessionPendingInput.mockReset().mockImplementation(async (_scope, options) => {
       options.assertCurrent();
       const message = options.prepareMessageAfterIdempotencyCheck
@@ -133,7 +131,6 @@ export function createSessionAccessorMockReset(mocks: SessionAccessorMocks) {
             skipMaintenance: params.skipMaintenance,
           },
         );
-        // Empty store stubs must still run the projection; undefined can be its valid result.
         return updateResult === undefined ? (await params.update([])).result : await updateResult;
       },
     );

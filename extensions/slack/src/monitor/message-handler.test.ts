@@ -18,6 +18,7 @@ import {
 } from "./ingress.test-support.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
+import { resolveSlackMessageContent } from "./message-handler/prepare-content.js";
 import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
 import * as sessionRuns from "./session-run-targets.js";
@@ -193,7 +194,6 @@ function attachDurableDms(queue: SlackIngressQueue) {
       if (!manual || !result.debouncer.shouldBuffer(entry)) {
         return enqueue(entry);
       }
-      // Stop only the timer armed synchronously by the real enqueue, not Bolt or SQLite timers.
       using timer = vi.spyOn(globalThis, "setTimeout");
       const queued = enqueue(entry);
       const timeout = timer.mock.results[0];
@@ -287,13 +287,14 @@ describe("createSlackMessageHandler", () => {
 
   it.each([
     "ordinary",
+    "channel-thread",
     "agent-roots",
     "agent-followups",
     "agent-contexts",
     "agent-context-cleared",
-  ])("preserves conversation boundaries when buffering durable DMs (%s)", async (scenario) => {
+  ])("preserves conversation boundaries when buffering durable messages (%s)", async (scenario) => {
     await withDurableDms(async ({ ctx, flush, ingress, receiveDm, queue }) => {
-      ctx.isSlackAgentView = async () => scenario !== "ordinary";
+      ctx.isSlackAgentView = async () => scenario.startsWith("agent-");
       const separateRoots = scenario === "agent-roots";
       const separateContexts = scenario.startsWith("agent-context");
       const separateTurns = separateRoots || separateContexts;
@@ -305,12 +306,15 @@ describe("createSlackMessageHandler", () => {
         turnAdoptionLifecycle?.onDeferred?.();
       });
       const thread =
-        scenario === "agent-followups" || separateContexts
-          ? { thread_ts: "0.9", parent_user_id: "U_TEST" }
-          : {};
-      const firstContext = thread.thread_ts
-        ? { entities: [{ type: "slack#/types/channel_id", value: "C_FIRST" }] }
-        : undefined;
+        scenario === "channel-thread"
+          ? { channel: "C_TEST", channel_type: "channel" as const, thread_ts: "0.9" }
+          : scenario === "agent-followups" || separateContexts
+            ? { thread_ts: "0.9", parent_user_id: "U_TEST" }
+            : {};
+      const firstContext =
+        thread.thread_ts && scenario.startsWith("agent-")
+          ? { entities: [{ type: "slack#/types/channel_id", value: "C_FIRST" }] }
+          : undefined;
       const secondContext =
         scenario === "agent-contexts"
           ? { entities: [{ type: "slack#/types/channel_id", value: "C_SECOND" }] }
@@ -344,23 +348,26 @@ describe("createSlackMessageHandler", () => {
     });
   });
 
-  it("keeps a migration behind every failed DM across repeated preparation retries", async () => {
+  it.each(["D", "C"])("retries message batches before migrations (%s)", async (prefix) => {
     const now = Date.now.bind(Date);
     let clockOffset = 0;
     vi.spyOn(Date, "now").mockImplementation(() => now() + clockOffset);
     await withDurableDms(async ({ app, flush, ingress, receive, receiveDm, queue }) => {
       const order: string[] = [];
+      const thread: Partial<SlackMessageEvent> = {
+        channel: `${prefix}_TEST`,
+        channel_type: prefix === "D" ? "im" : "channel",
+        ...(prefix === "C" ? { thread_ts: "1.9" } : {}),
+      };
       const migration = createReceiverEvent("third");
       migration.body.event = {
         type: "channel_id_changed",
-        old_channel_id: "D_OLD",
-        new_channel_id: "D_TEST",
+        old_channel_id: `${prefix}_OLD`,
+        new_channel_id: thread.channel,
       };
       app.event("channel_id_changed", async () => {
         order.push("migration");
       });
-      // On the first attempt the migration is claimed but has not entered the Slack
-      // handler yet. On the second it is already waiting inside that handler.
       const claim = queue.claim.bind(queue);
       let migrationClaimCount = 0;
       vi.spyOn(queue, "claim").mockImplementation(async (...args) => {
@@ -383,11 +390,11 @@ describe("createSlackMessageHandler", () => {
       }
       prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
       dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
-        order.push("dm");
+        order.push("messages");
         await turnAdoptionLifecycle?.onAdopted();
       });
-      await receiveDm("first", "2.0");
-      await receiveDm("second", "2.1");
+      await receiveDm("first", "2.0", thread);
+      await receiveDm("second", "2.1", thread);
       await receive(migration);
       for (const attempts of [1, 2]) {
         await flush("2.0", "2.1");
@@ -398,13 +405,12 @@ describe("createSlackMessageHandler", () => {
           { id: "third", attempts: 0 },
         ]);
         expect(order).toEqual([]);
-        // Wake the drain after both source rows' backoff has elapsed.
         clockOffset += 10_000;
         await receive(migration);
       }
       await flush("2.0", "2.1");
       await ingress.waitForIdle();
-      expect(order).toEqual(["dm", "migration"]);
+      expect(order).toEqual(["messages", "migration"]);
       expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
     });
   });
@@ -724,7 +730,6 @@ describe("createSlackMessageHandler", () => {
 
       await runOnFlush();
 
-      // A visible gate notice already told the sender, so neither twin reports a silent refusal.
       await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
       expectPrepared(denied ? undefined : { text: message.text, ts: twinTs }, {
         source: "app_mention",
@@ -760,10 +765,19 @@ describe("createSlackMessageHandler", () => {
 
       await runOnFlush();
 
-      expectPrepared(
-        { text: "first message\nsecond message", attachments: [forward] },
-        { senderAuthentication: authentication },
+      expectPrepared(undefined, { senderAuthentication: authentication });
+      const content = await resolveSlackMessageContent({
+        message: prepareMock.mock.calls[0]![0]!.message,
+        isThreadReply: false,
+        threadStarter: null,
+        isBotMessage: false,
+        botToken: "token",
+        mediaLimit: createInboundSlackTestContext({ cfg: {} }).mediaLimit,
+      });
+      expect(content?.rawBody).toBe(
+        "first message\n[Forwarded message from Ada]\nReview the release notes\nsecond message",
       );
+      expect(content?.commandSourceText).toBe("first message\nsecond message");
       expect(dispatchMock).toHaveBeenCalledOnce();
       expect(dispatchMock.mock.calls[0]![0].ctxPayload).toMatchObject({
         MessageSids: [messages[0].ts, messages[1].ts],

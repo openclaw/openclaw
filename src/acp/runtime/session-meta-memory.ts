@@ -42,7 +42,6 @@ export function acquireAcpMemorySession(params: AcpSessionEntryReadInput, create
   );
 }
 
-/** The session actor owns entries; the existing shared worker owns ACP runtime metadata. */
 export async function prepareMemoryAcpSessionEntryRead(
   params: AcpSessionEntryReadInput,
 ): Promise<PreparedAcpSessionEntryRead> {
@@ -197,8 +196,6 @@ async function upsertBoundMemoryAcpSessionMeta(
     readSessionActorStorageResult(outcome);
     return null;
   }
-  // The shared writer invalidates its old metadata before admission. Settle this
-  // accepted entry change without testing that deliberately invalidated view.
   await commitAcpSessionMutation(
     context,
     {

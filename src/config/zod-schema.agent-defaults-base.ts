@@ -2,7 +2,9 @@ import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { isValidNonNegativeByteSizeString } from "./byte-size.js";
 import {
+  ActivityRecapTimeoutSecondsSchema,
   AgentModelMapSchema,
+  AgentModelProfileSchema,
   AgentModelPolicySchema,
   WorkspaceFileModeSchema,
 } from "./zod-schema.agent-entry-base.js";
@@ -45,8 +47,10 @@ const AgentOwnerTargetSchema = z
 export const AgentDefaultsBaseSchema = z.strictObject({
   params: z.record(z.string(), z.unknown()).optional(),
   model: AgentModelSchema.optional(),
+  modelProfile: AgentModelProfileSchema.optional(),
   modelSelectionScope: z.enum(["session", "agent", "global"]).optional(),
   utilityModel: AgentModelSchema.optional(),
+  activityRecapTimeoutSeconds: ActivityRecapTimeoutSecondsSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
   imageModel: AgentToolModelSchema.optional(),
   mediaModels: z
@@ -110,6 +114,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
           deny: z.array(z.string()).optional(),
         })
         .optional(),
+      anthropicToolClearing: z.boolean().optional(),
       hardClear: z
         .strictObject({
           enabled: z.boolean().optional(),
@@ -119,6 +124,12 @@ export const AgentDefaultsBaseSchema = z.strictObject({
     })
     .optional(),
   promptCacheKeepWarm: z.boolean().optional(),
+  contextHandoff: z
+    .strictObject({
+      maxBytes: NonNegativeByteSizeSchema.optional(),
+      windowShare: z.number().gt(0).lte(1).optional(),
+    })
+    .optional(),
   compaction: z
     .strictObject({
       enabled: z.boolean().optional(),
@@ -156,6 +167,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   systemAgent: AgentOwnerTargetSchema,
   authInheritance: AgentOwnerTargetSchema,
   sessionStore: AgentOwnerTargetSchema,
+  cliLiveSessionMinFreeMiB: z.number().int().nonnegative().optional(),
   maxConcurrent: z.number().int().positive().optional(),
   subagents: z
     .strictObject({
@@ -182,7 +194,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
         .number()
         .int()
         .min(1)
-        .max(20)
+        .max(100)
         .optional()
         .describe(
           "Maximum number of active children a single agent session can spawn (default: 5).",

@@ -153,10 +153,8 @@ describe("PlaywrightDiffScreenshotter", () => {
       await screenshotter.screenshotHtml(screenshotParams({ image: { scale: 1 } }));
       const [launchOptions] = expectDefined(launchMock.mock.calls[0], "browser launch");
       if (hasFullChromium) {
-        // Playwright's default headless launch requests the absent shell binary.
         expect(launchOptions.executablePath).toBe(managedPath);
       } else {
-        // A shell-only installation must retain Playwright's default selection.
         expect(launchOptions).not.toHaveProperty("executablePath");
       }
       await expect(fs.readFile(outputPath, "utf8")).resolves.toBe("png");
@@ -378,11 +376,9 @@ describe("diffs plugin registration", () => {
       createRuntimeConfig({ security: { allowRemoteViewer: true } }),
     );
 
-    // Guidance rides the tool registration, so a run that denies `diffs` gets none.
     expect(on).not.toHaveBeenCalled();
     expect(toolOptions?.name).toBe("diffs");
     expect(toolOptions?.promptGuidance).toContain("prefer the `diffs` tool");
-    // Guidance is gated on `diffs` alone, so it cannot require optional message/canvas tools.
     expect(toolOptions?.promptGuidance).not.toMatch(/\bmessage\b|\bcanvas\b/i);
 
     const { details, viewerPath } = await render();

@@ -13,9 +13,7 @@ export function logVerbose(message: string) {
   }
   try {
     getLogger().debug({ message }, "verbose");
-  } catch {
-    // ignore logger failures to avoid breaking verbose printing
-  }
+  } catch {}
   if (!isVerbose()) {
     return;
   }

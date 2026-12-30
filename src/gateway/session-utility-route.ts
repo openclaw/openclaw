@@ -60,7 +60,6 @@ const routesByConfigRevision = new WeakMap<
   }
 >();
 
-/** Role-independent routing from the Gateway's published config and model facts. */
 export function prepareSessionUtilityRoute(
   cfg: OpenClawConfig,
   agentId: string,
@@ -99,7 +98,6 @@ export function prepareSessionUtilityRoute(
   }
   const route = routes.get(key) ?? prepare(key);
   const primary = admitted?.sessionPrimary;
-  // A running observer retains its admitted primary across config publications.
   if (
     admitted &&
     (primary?.primaryModelRef !== route.primary?.primaryModelRef ||

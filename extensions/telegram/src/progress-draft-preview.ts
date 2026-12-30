@@ -32,7 +32,6 @@ function isTelegramProgressPriorityLine(line: ChannelProgressDraftCompositorLine
   );
 }
 
-// Each row has one content decision; both Telegram transports use that row.
 type ProgressText = { html: string; rich: RichText };
 
 function styleProgressText(text: ProgressText, style: "bold" | "italic"): ProgressText {
@@ -69,7 +68,6 @@ function progressLineText(
     typeof line === "string" ||
     (!line.icon && (!line.label || (line.kind === "item" && !line.toolName)))
   ) {
-    // Reasoning/commentary retain authored Markdown; checklist labels stay literal.
     const text = compact(typeof line === "string" ? line : line.text);
     return markdownProgressText(text);
   }

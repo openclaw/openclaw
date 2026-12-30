@@ -1,9 +1,3 @@
-/**
- * Steady-state Git worker allocation and thread CPU, below the read cache.
- * Usage and synthetic large-repository fixture: git-operation-allocation-measure.md.
- * Run timing and --allocations separately; warmup/imports and host/Git subprocess
- * work are excluded from worker-handler counters. This is not a Gateway load test.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -162,7 +156,6 @@ if (!isMainThread) {
     "node:worker_threads",
   );
   const NativeWorker = threads.Worker;
-  // Production pools set explicit execArgv; preserve their loader and instrument only Git workers.
   threads.Worker = class extends NativeWorker {
     constructor(filename: string | URL, options: WorkerOptions = {}) {
       super(

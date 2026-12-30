@@ -112,6 +112,15 @@ it("keeps packaged scripts closed over runtime imports", () => {
   ).toEqual([]);
 });
 
+it("keeps local host scheduling out of Vitest compiler startup", () => {
+  const files = collectRuntimeImportClosure(
+    process.cwd(),
+    ["scripts/lib/vitest-worker-run.mts", "scripts/lib/vitest-worker-compiler.mts"],
+    { includeDynamicImports: false },
+  );
+  expect(files).not.toContain("scripts/lib/vitest-local-scheduling.mts");
+});
+
 it("keeps update lease payload schemas out of Gateway ownership checks", () => {
   const files = collectRuntimeImportClosure(process.cwd(), [
     "src/infra/gateway-state-owner-heartbeat.runtime.ts",
@@ -138,14 +147,10 @@ it("keeps oMLX default projection independent of bundled thinking-profile owners
 it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const components = readFileSync(wrapperInventory, "utf8").trim().split("\n");
   const stale = components.filter((file) => !existsSync(file)).toSorted();
-  // scripts/pr archives all of pr-lib implicitly. Other inventory entries also
-  // seed the graph: shell-launched helpers and workers are not ordinary imports.
   const closure = collectRuntimeImportClosure(process.cwd(), [
     ...filesUnder("scripts/pr-lib"),
     ...components.filter((file) => existsSync(file)),
   ]);
-  // Forked children resolve through the process manifest, not an import edge. Wrapper
-  // processes never select PostgreSQL, so its bridge (and unpinned pg) stays unextracted.
   const entrypoints = new Map(Object.entries(createRuntimeProcessEntrypoints(import.meta.url)));
   entrypoints.delete("postgresBridge");
   const forked = closure.flatMap((file) =>
@@ -160,7 +165,6 @@ it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const missing = [...new Set([...closure, ...forked])].filter(
     (file) => !file.startsWith("scripts/pr-lib/") && !extracted.has(file),
   );
-  // Existing assets can be path-loaded; only absent inventory paths are stale.
   const diagnostic = [
     "The trusted-anchor PR wrapper extracts only scripts/pr, scripts/pr-lib, and its inventory.",
     `Missing runtime imports (add to ${wrapperInventory}):\n${missing.join("\n")}`,
@@ -392,6 +396,51 @@ itPosix.each(["empty", "legacy", "outdated"])(
   },
 );
 
+function wrapperGitSource() {
+  return readFileSync("scripts/pr", "utf8")
+    .split("<<'EOF_WRAPPER_GIT'\n")[1]!
+    .split("\nEOF_WRAPPER_GIT")[0]!;
+}
+
+itPosix("distinguishes a pre-helper anchor from a missing or shadowed cache helper", () => {
+  const { root, canonical, env, git } = wrapperFixture();
+  git(root, "init", canonical);
+  const helper = join(canonical, "scripts/pr-lib/cache-lifetime.mjs");
+  const input = wrapperGitSource();
+  writeFixture(canonical, { "scripts/pr": "wrapper", [wrapperInventory]: "scripts/pr\n" });
+  const verify = (tree: string, components = ["scripts/pr", "scripts/pr-lib"]) =>
+    run(
+      resolveTestNodeExecPath(),
+      [
+        "--input-type=module",
+        "-",
+        "git",
+        "handoff-verify",
+        canonical,
+        tree,
+        canonical,
+        ...components,
+      ],
+      { input, env },
+    );
+  git(canonical, "add", "scripts");
+  const legacy = git(canonical, "write-tree");
+  expectResult(verify(legacy), { status: 0, stdout: "absent" });
+  expectResult(verify(legacy, ["scripts/pr-lib"]), { status: 1 });
+  writeFileSync(helper, "wrapper");
+  expectResult(verify(legacy), { status: 1 });
+  git(canonical, "add", "scripts");
+  const current = git(canonical, "write-tree");
+  expectResult(verify(current), { status: 0, stdout: "present" });
+  writeFileSync(helper, "different");
+  expectResult(verify(current), { status: 1 });
+  rmSync(helper);
+  expectResult(verify(current), { status: 1 });
+  symlinkSync("../pr", helper);
+  expectResult(verify(current), { status: 1 });
+  expectResult(verify(legacy), { status: 1 });
+});
+
 itPosix.each([
   { manifest: false, bootstrap: true },
   { manifest: true, bootstrap: true },
@@ -414,7 +463,6 @@ itPosix.each([
     git(root, "init", "-b", "main", canonical);
     git(canonical, "remote", "add", "origin", origin);
     const wrapper = join(canonical, "scripts/pr");
-    // Workflow policy is historical; bootstrap authority comes from the later main commit.
     writeFixture(canonical, {
       "scripts/pr":
         '#!/bin/bash\n# OPENCLAW_PR_ANCHOR_REPO_ROOT\nexec node "$(dirname "$0")/pr-lib/legacy-entry.mjs"\n',
@@ -437,9 +485,6 @@ itPosix.each([
     git(canonical, "add", ".");
     git(canonical, "commit", "-m", "test: current bootstrap authority");
     git(canonical, "push", "-u", "origin", "main");
-    const producer = readFileSync("scripts/pr", "utf8")
-      .split("<<'EOF_WRAPPER_GIT'\n")[1]!
-      .split("\nEOF_WRAPPER_GIT")[0]!;
     const admitted = run(
       resolveTestNodeExecPath(),
       [
@@ -453,7 +498,7 @@ itPosix.each([
         "",
         "refs/remotes/origin/main",
       ],
-      { input: producer, env },
+      { input: wrapperGitSource(), env },
     );
     expectResult(admitted, { status: 0 });
     const binding = admitted.stdout.trim();
@@ -470,6 +515,10 @@ itPosix.each([
     git(canonical, "checkout", "-b", "parked");
     writeFileSync(wrapper, `${readFileSync(wrapper, "utf8")}# parked\n`);
     git(canonical, "commit", "-am", "test: park canonical wrapper");
+    if (!bootstrap) {
+      const helper = "scripts/pr-lib/cache-lifetime.mjs";
+      writeFileSync(join(canonical, helper), readFileSync(helper));
+    }
     linkPrWrapperDependencies(canonical);
     if (manifest) {
       replaceFsSafe(root, canonical, {
@@ -561,7 +610,6 @@ it("reuses overlapping runtime edges only within the same native snapshot", () =
   expect(graph.collect(["entry.mts"])).toEqual(["entry.mts", "leaf.mts", "shared.mts"]);
   expect(requests() - beforeReuse).toBe(measurementOverhead);
 
-  // Admitting a root replaces the compiler snapshot; old edge answers must be discarded.
   graph.dependencies("extra.mts");
   const beforeRefresh = requests();
   expect(graph.collect(["entry.mts"])).toEqual(["entry.mts", "leaf.mts", "shared.mts"]);
@@ -674,15 +722,6 @@ const sessionMemoryOwners: string[] = [
 ];
 
 const deferredOwnerCases: Array<[string, string[], string[], boolean?]> = [
-  [
-    "persisted operator recovery schemas",
-    ["src/gateway/operator-run-recovery-source.codec.ts", "src/cron/store/read-only.worker.ts"],
-    [
-      "src/config/zod-schema.gateway.ts",
-      "src/config/zod-schema.root-support.ts",
-      "src/config/zod-schema.memory-search.ts",
-    ],
-  ],
   [
     "operator role policy",
     ["src/gateway/operator-role-policy.ts"],

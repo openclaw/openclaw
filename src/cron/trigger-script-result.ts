@@ -2,9 +2,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CodeModeHeadlessResult } from "../agents/code-mode.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
-import { parseAutomationResult } from "./automation-result.js";
+import { isAutomationChecks, parseAutomationResult } from "./automation-result.js";
 import type {
   CronRunOutcome,
+  CronScriptFailure,
   CronTriggerEvaluationResult,
   CronTriggerFailureCode,
 } from "./types.js";
@@ -30,7 +31,7 @@ function scriptResultCandidate(
 export function scriptFailure(
   error: string,
   code: CronTriggerFailureCode = "internal_error",
-): Extract<CronTriggerEvaluationResult, { kind: "error" }> {
+): CronScriptFailure {
   return { kind: "error", code, error };
 }
 
@@ -51,6 +52,7 @@ export function parseTriggerResult(
   return {
     kind: "evaluated",
     fire: candidate.fire,
+    ...(state.checks ? { checks: state.checks } : {}),
     ...(typeof candidate.message === "string" ? { message: candidate.message } : {}),
     ...(state.stateChanged ? { state: state.state } : {}),
   };
@@ -62,16 +64,25 @@ export type CronScriptPayloadExecutionResult =
       sessionKey: string;
       notify?: string;
       result?: CronRunOutcome["result"];
+      checks?: CronRunOutcome["checks"];
       wake?: "now" | "next-heartbeat";
       stateChanged: boolean;
       state?: unknown;
       nextCheck?: { delayMs: number };
     }
-  | { kind: "error"; code: CronTriggerFailureCode; error: string };
+  | CronScriptFailure;
 
 function validateCronState(candidate: Record<string, unknown>, label: string) {
+  const { checks } = candidate;
+  if (checks !== undefined && !isAutomationChecks(checks)) {
+    return {
+      ok: false as const,
+      code: "invalid_input" as const,
+      error: `${label} checks require unique ids and either requestRepair or verified`,
+    };
+  }
   if (!Object.hasOwn(candidate, "state")) {
-    return { ok: true as const, stateChanged: false as const };
+    return { ok: true as const, checks, stateChanged: false as const };
   }
   let serialized: string | undefined;
   try {
@@ -99,6 +110,7 @@ function validateCronState(candidate: Record<string, unknown>, label: string) {
   }
   return {
     ok: true as const,
+    checks,
     stateChanged: true as const,
     state: JSON.parse(serialized) as unknown,
   };
@@ -154,6 +166,7 @@ export function parseScriptPayloadResult(
     ...(recorded ? { result: recorded } : {}),
     ...(candidate.notify !== undefined ? { notify: candidate.notify } : {}),
     ...(candidate.wake !== undefined ? { wake: candidate.wake } : {}),
+    ...(state.checks ? { checks: state.checks } : {}),
     stateChanged: state.stateChanged,
     ...(state.stateChanged ? { state: state.state } : {}),
     ...(nextCheck ? { nextCheck } : {}),

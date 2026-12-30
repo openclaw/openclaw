@@ -8,8 +8,10 @@ import {
   validatePluginsCatalogCategoriesParams,
   validatePluginsCatalogGetParams,
   validatePluginsListParams,
+  validatePluginsRecipesParams,
   validatePluginsSearchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { parsePluginCapabilities } from "../../../packages/plugin-package-contract/src/capabilities.js";
 import { resolveIsConfigReadOnly } from "../../config/paths.js";
 import { resolveClawHubBaseUrl } from "../../infra/clawhub-client.js";
 import {
@@ -17,8 +19,6 @@ import {
   fetchClawHubPluginCategories,
   fetchClawHubPluginDetail,
   fetchClawHubPluginOverview,
-  type ClawHubPluginCatalogEntry,
-  type ClawHubPluginCategory,
 } from "../../infra/clawhub-plugin-catalog.js";
 import { fetchClawHubPluginSkill } from "../../infra/clawhub-plugin-skills.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -33,10 +33,16 @@ import {
 import { registerClawHubCatalogIconUrls } from "../../plugins/catalog-icon-registry.js";
 import { searchInstallablePluginPackages } from "../../plugins/catalog-search.js";
 import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-error.js";
-import { inspectManagedPlugin, listManagedPlugins } from "../../plugins/management-service.js";
+import {
+  inspectManagedPlugin,
+  listManagedPlugins,
+  resolveManagedPluginMetadata,
+} from "../../plugins/management-service.js";
 import { readManagedPluginSkill } from "../../plugins/management-skill-read.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
+import { listPluginRecipes } from "../../plugins/plugin-recipes.js";
 import { getPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
+import { resolvePluginRuntimeVersion } from "../../plugins/reported-version.js";
 import {
   getPluginRegistryVersion,
   getRetiringPluginRegistries,
@@ -122,13 +128,13 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       const catalog = await listManagedPlugins({
         config: context.getRuntimeConfig(),
         cachedCatalogOnly: true,
+        ...(params.runtimeVersion === true && !params.projection ? { runtimeVersion: true } : {}),
       });
       if (params.projection === "names") {
         respond(true, { plugins: catalog.plugins.map(({ name }) => ({ name })) }, undefined);
         return;
       }
       const registry = getPluginRegistryForContext();
-      // The first loaded record owns shadowed IDs; read runtime facts after catalog I/O.
       const records = new Map(registry?.plugins.toReversed().map((record) => [record.id, record]));
       const failures = new Map(
         registry
@@ -142,6 +148,11 @@ export const pluginsHandlers: GatewayRequestHandlers = {
           generation: getPluginRegistryVersion(registry),
           plugins: catalog.plugins.map((plugin) => {
             const record = records.get(plugin.id);
+            const runtimeVersion =
+              params.runtimeVersion === true && record?.status === "loaded"
+                ? (getPluginInstance(record)?.owner?.loadedPackageVersion ??
+                  resolvePluginRuntimeVersion(record))
+                : undefined;
             const failure = failures.get(plugin.id);
             const error = failure ? `${failure.serviceId}: ${failure.error}` : record?.error;
             return Object.assign({}, plugin, {
@@ -156,11 +167,24 @@ export const pluginsHandlers: GatewayRequestHandlers = {
                     : record?.status === "disabled"
                       ? "disabled"
                       : "unloaded",
+                ...(runtimeVersion ? { version: runtimeVersion } : {}),
                 ...(error ? { error: truncateUtf16Safe(error, 2000) } : {}),
               },
             });
           }),
         },
+        undefined,
+      );
+    },
+    (error) => errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)),
+  ),
+  "plugins.recipes": defineValidatedGatewayHandler(
+    "plugins.recipes",
+    validatePluginsRecipesParams,
+    ({ params, respond, context }) => {
+      respond(
+        true,
+        { recipes: listPluginRecipes({ config: context.getRuntimeConfig(), kind: params.kind }) },
         undefined,
       );
     },
@@ -200,8 +224,6 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         config: context.getRuntimeConfig(),
         ...target,
       });
-      // Cross-session acquisition IDs are administrator diagnostics, not catalog metadata.
-      // Recheck the connection after inventory/module I/O and immediately before disclosure.
       const canInspectRetentions =
         !remote &&
         client &&
@@ -333,12 +355,14 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       const query = params.query?.trim();
       const intent = params.intent ?? "all";
       const includeBundledOnly = intent === "bundled" || intent === "official" || intent === "all";
-      const overviewRequest = intent === "all" && !query && !params.category && !params.cursor;
-      const remoteRequest: Promise<{
-        items: ClawHubPluginCatalogEntry[];
-        categories?: ClawHubPluginCategory[];
-        nextCursor?: string;
-      }> = overviewRequest
+      const capabilities = parsePluginCapabilities(params.capabilities);
+      const config = context.getRuntimeConfig();
+      const metadata = capabilities.length
+        ? resolveManagedPluginMetadata(config, process.env)
+        : undefined;
+      const overviewRequest =
+        intent === "all" && !query && !params.category && !params.cursor && !capabilities.length;
+      const remoteRequest: ReturnType<typeof fetchClawHubPluginCatalog> = overviewRequest
         ? fetchClawHubPluginOverview()
         : intent === "bundled"
           ? Promise.resolve({ items: [] })
@@ -347,22 +371,34 @@ export const pluginsHandlers: GatewayRequestHandlers = {
               ...(params.searchSource ? { searchSource: params.searchSource } : {}),
               intent,
               category: params.category,
+              capabilities: capabilities.join(",") || undefined,
+              ...(signal ? { signal } : {}),
               cursor: params.cursor,
               limit: params.pageSize ?? 20,
             });
-      // Observe optional remote failure immediately; inventory failures still return promptly.
       const [[remoteResult], local] = await Promise.all([
         Promise.allSettled([remoteRequest]),
-        listManagedPlugins({ config: context.getRuntimeConfig(), cachedCatalogOnly: true }),
+        listManagedPlugins({ config, ...(metadata ? { metadata } : {}), cachedCatalogOnly: true }),
       ]);
       const catalogOptions = {
         local,
         includeBundledOnly,
+        capabilityFilter: metadata
+          ? { slugs: capabilities, manifests: metadata.byPluginId }
+          : undefined,
         intent,
         category: params.category,
         query: params.query,
         cursor: params.cursor,
       };
+      const unavailableMessage = (message: string) =>
+        `ClawHub is unavailable: ${message}.${
+          intent === "all"
+            ? " Installed plugins remain available."
+            : includeBundledOnly
+              ? " Bundled plugins remain available."
+              : ""
+        }`;
       try {
         if (remoteResult.status === "rejected") {
           throw remoteResult.reason;
@@ -380,6 +416,12 @@ export const pluginsHandlers: GatewayRequestHandlers = {
             items,
             ...(overviewRequest ? { categories: remote.categories } : {}),
             ...(remote.nextCursor ? { nextCursor: remote.nextCursor } : {}),
+            ...(remote.manualContinuation ? { manualContinuation: true } : {}),
+            ...(remote.remoteError ? { remoteError: unavailableMessage(remote.remoteError) } : {}),
+            ...(remote.retryAfterMs !== undefined ? { retryAfterMs: remote.retryAfterMs } : {}),
+            ...(remote.capabilityFilterIncomplete
+              ? { capabilityFilterIncomplete: remote.capabilityFilterIncomplete }
+              : {}),
           },
           undefined,
         );
@@ -389,13 +431,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
           {
             items: joinClawHubPluginCatalog({ ...catalogOptions, remote: [] }),
             ...(params.cursor ? { nextCursor: params.cursor } : {}),
-            remoteError: `ClawHub is unavailable: ${formatErrorMessage(error)}.${
-              intent === "all"
-                ? " Installed plugins remain available."
-                : includeBundledOnly
-                  ? " Bundled plugins remain available."
-                  : ""
-            }`,
+            remoteError: unavailableMessage(formatErrorMessage(error)),
           },
           undefined,
         );

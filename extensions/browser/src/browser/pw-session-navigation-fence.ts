@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
-import type { CDPSession, Page } from "playwright-core";
+import type { Browser, CDPSession, Page } from "playwright-core";
 import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
 import { isRetiredFetchInterceptionError } from "./cdp-fetch-interception.js";
 import {
@@ -25,7 +26,6 @@ type AttachedTarget = {
   targetInfo: { type: string; targetId: string; url: string };
 };
 
-/** A page target or its own independently attached OOPIF protocol session. */
 type NavigationTargetSession = {
   events: EventEmitter;
   parent?: NavigationTargetSession;
@@ -67,10 +67,6 @@ export type NavigationAuthorityFenceDisposeOptions = {
   stopLoading?: boolean;
 };
 
-/**
- * Resolve or fail one paused request. A request the page already cancelled has
- * nothing left to admit or deny, so its retired id is not a navigation failure.
- */
 async function settleInterception(
   target: NavigationTargetSession,
   method: "Fetch.continueRequest" | "Fetch.failRequest",
@@ -90,7 +86,6 @@ type NavigationDocumentHandler = (
   request: NavigationDocumentRequest,
 ) => Promise<void>;
 
-/** One invocation's claim on its tab's document decisions. */
 type Invocation = {
   policy: BrowserNavigationPolicyOptions;
   handleDocument?: NavigationDocumentHandler;
@@ -102,11 +97,128 @@ type Invocation = {
 
 const tabFences = new WeakMap<Page, ReturnType<typeof createTabFence>>();
 
-/**
- * One document interception session per tab, shared by the invocations that
- * claim it. Each claiming invocation decides a paused document in turn; with
- * no claim, the tab's standing policy does.
- */
+type BackstopTab = {
+  owns: (frameId: string) => boolean;
+  intercept: (event: PausedRequest) => void;
+  attach: (session: CDPSession) => void;
+};
+type Backstop = {
+  tabs: Set<BackstopTab>;
+  handled: Set<string>;
+  session?: CDPSession;
+  stopped: boolean;
+};
+const backstops = new WeakMap<Browser, Backstop>();
+const MAX_HANDLED_KEYS = 256;
+const BACKSTOP_START_TIMEOUT_MS = 2_000;
+const log = createSubsystemLogger("browser").child("navigation");
+let backstopIssueLogged = false;
+
+const handledKey = (event: PausedRequest) => `${event.frameId ?? ""} ${event.request.url}`;
+
+function reportBackstopIssue(error: unknown) {
+  if (backstopIssueLogged) {
+    return;
+  }
+  backstopIssueLogged = true;
+  if (String(error).includes("wasn't found")) {
+    log.debug("Browser-level document interception is unavailable; tab interception applies.");
+  } else {
+    log.warn(
+      `Browser-level document interception failed; tab interception applies: ${String(error)}`,
+    );
+  }
+}
+
+function stopBackstop(backstop: Backstop, error: unknown) {
+  if (backstop.stopped) {
+    return;
+  }
+  backstop.stopped = true;
+  void backstop.session?.detach().catch(() => {});
+  reportBackstopIssue(error);
+}
+
+async function startBackstop(browser: Browser, backstop: Backstop) {
+  const timer = setTimeout(() => {
+    stopBackstop(backstop, new Error("Browser-level document interception did not start in time"));
+  }, BACKSTOP_START_TIMEOUT_MS);
+  try {
+    let session: CDPSession;
+    try {
+      session = await browser.newBrowserCDPSession();
+    } catch (error) {
+      if (!backstop.stopped) {
+        backstops.delete(browser);
+      }
+      stopBackstop(backstop, error);
+      return;
+    }
+    if (backstop.stopped) {
+      void session.detach().catch(() => {});
+      return;
+    }
+    backstop.session = session;
+    session.on("Fetch.requestPaused", (event: PausedRequest) => {
+      try {
+        const frameId = event.frameId;
+        const tab =
+          !backstop.handled.delete(handledKey(event)) && frameId
+            ? [...backstop.tabs].find((candidate) => candidate.owns(frameId))
+            : undefined;
+        if (tab) {
+          tab.intercept(event);
+          return;
+        }
+      } catch (error) {
+        reportBackstopIssue(error);
+      }
+      void session
+        .send("Fetch.continueRequest", { requestId: event.requestId })
+        .catch((error: unknown) => {
+          if (!isRetiredFetchInterceptionError(error)) {
+            reportBackstopIssue(error);
+          }
+        });
+    });
+    for (const tab of backstop.tabs) {
+      tab.attach(session);
+    }
+    await session.send("Fetch.enable", {
+      patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }],
+    });
+  } catch (error) {
+    stopBackstop(backstop, error);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function joinBackstop(browser: Browser, tab: BackstopTab) {
+  let backstop = backstops.get(browser);
+  if (!backstop) {
+    backstop = { tabs: new Set(), handled: new Set(), stopped: false };
+    backstops.set(browser, backstop);
+    void startBackstop(browser, backstop);
+  }
+  const joined = backstop;
+  joined.tabs.add(tab);
+  if (joined.session && !joined.stopped) {
+    tab.attach(joined.session);
+  }
+  return {
+    handled: joined.handled,
+    leave: () => {
+      joined.tabs.delete(tab);
+      if (joined.tabs.size === 0 && !joined.stopped) {
+        joined.stopped = true;
+        backstops.delete(browser);
+        void joined.session?.detach().catch(() => {});
+      }
+    },
+  };
+}
+
 function createTabFence(page: Page, session: CDPSession) {
   let mainFrameId: string | undefined;
   const states = new Map<NavigationTargetSession, TargetState>();
@@ -123,6 +235,18 @@ function createTabFence(page: Page, session: CDPSession) {
       invocation.fail(error);
     }
   };
+  const continueRequest = (target: NavigationTargetSession, event: PausedRequest) => {
+    if (backstop && backstopTarget && target !== backstopTarget) {
+      backstop.handled.add(handledKey(event));
+      for (const key of backstop.handled) {
+        if (backstop.handled.size <= MAX_HANDLED_KEYS) {
+          break;
+        }
+        backstop.handled.delete(key);
+      }
+    }
+    return settleInterception(target, "Fetch.continueRequest", { requestId: event.requestId });
+  };
   const enforceStanding = async (target: NavigationTargetSession, event: PausedRequest) => {
     const errorReason = await standing.denial({
       url: event.request.url,
@@ -132,21 +256,18 @@ function createTabFence(page: Page, session: CDPSession) {
     });
     const settled = errorReason
       ? settleInterception(target, "Fetch.failRequest", { requestId: event.requestId, errorReason })
-      : settleInterception(target, "Fetch.continueRequest", { requestId: event.requestId });
-    // A target lost meanwhile has nothing left to settle.
+      : continueRequest(target, event);
     await settled.catch(() => {});
   };
   const interceptDocuments = (target: NavigationTargetSession) =>
     target.send("Fetch.enable", {
       patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }],
     });
-  // What the current claimed period started on each target, once, for every claim to await.
   let claimStarts = new Map<NavigationTargetSession, Promise<unknown>>();
   const start = (target: NavigationTargetSession) => {
     const starting =
       claimStarts.get(target) ??
       target.send("Network.enable").catch((error: unknown) => {
-        // A frame target lost meanwhile has nothing left to track.
         if (states.has(target)) {
           throw error;
         }
@@ -159,7 +280,6 @@ function createTabFence(page: Page, session: CDPSession) {
     const finishedDocuments = new Set<string>();
     const transferredFrames = new Set<string>();
     const started = (event: NetworkRequest) => {
-      // Documents are owned only while an invocation waits on them to settle.
       if (
         invocations.size > 0 &&
         event.type === "Document" &&
@@ -177,9 +297,6 @@ function createTabFence(page: Page, session: CDPSession) {
       }
     };
     const committed = (event: { frame: { id: string } }) => {
-      // A committed response cannot redirect. Retire its navigation ownership,
-      // not its still-loading body or children; each new document request keeps
-      // its own admission check and uncommitted redirects remain fenced.
       for (const [requestId, frameId] of documents) {
         if (frameId === event.frame.id) {
           documents.delete(requestId);
@@ -191,7 +308,7 @@ function createTabFence(page: Page, session: CDPSession) {
     const handle = async (event: PausedRequest, claims: Invocation[]): Promise<void> => {
       const [invocation, ...later] = claims;
       if (!invocation) {
-        await settleInterception(target, "Fetch.continueRequest", { requestId: event.requestId });
+        await continueRequest(target, event);
         return;
       }
       const { policy, handleDocument } = invocation;
@@ -237,9 +354,6 @@ function createTabFence(page: Page, session: CDPSession) {
                   finishInterceptedDocument();
                 },
                 preserve: async () => {
-                  // Raw CDP cancellation leaves the current document intact.
-                  // A synthetic 204 keeps the URL but replaces Chromium's title
-                  // with a provisional "Loading ..." state.
                   await settleInterception(target, "Fetch.failRequest", {
                     requestId: event.requestId,
                     errorReason: "Aborted",
@@ -288,7 +402,6 @@ function createTabFence(page: Page, session: CDPSession) {
       if (event.networkId) {
         started({ requestId: event.networkId, type: event.resourceType, frameId: event.frameId });
       }
-      // Claims are fixed at arrival: a request never moves to a later invocation's grant.
       const claims = [...invocations];
       const operation = (
         claims.length > 0 ? handle(event, claims) : enforceStanding(target, event)
@@ -324,8 +437,6 @@ function createTabFence(page: Page, session: CDPSession) {
     target.events.on("Page.frameNavigated", committed);
     const unobserveFrames = standing.observe(target.events);
     if (target.parent && target.frameId) {
-      // At OOPIF response handoff the parent no longer receives the document's
-      // terminal Network event. The child initialization barrier owns the swap.
       const parent = states.get(target.parent);
       parent?.transferredFrames.add(target.frameId);
       for (const [requestId, frameId] of parent?.documents ?? []) {
@@ -336,6 +447,9 @@ function createTabFence(page: Page, session: CDPSession) {
       }
     }
     notify();
+    if (target === backstopTarget) {
+      return;
+    }
     await target.send("Page.enable");
     if (invocations.size > 0) {
       await start(target);
@@ -348,17 +462,11 @@ function createTabFence(page: Page, session: CDPSession) {
     if (target.parent && target.frameId) {
       states.get(target.parent)?.transferredFrames.delete(target.frameId);
     } else if (!page.isClosed()) {
-      // The lost session released its interception; the next invocation attaches anew.
       retire();
       fail(new Error("Browser navigation authority target detached"));
     }
     notify();
   };
-  /**
-   * Public CDPSession has no child-session factory. Non-flat Target protocol keeps
-   * child sessions under this tab's independently attached page session;
-   * Playwright continues managing its own frame sessions and debugger resumes.
-   */
   const initialization = new Set<Promise<void>>();
   const removers = new Set<() => void>();
   const rootEvents = new EventEmitter();
@@ -366,11 +474,13 @@ function createTabFence(page: Page, session: CDPSession) {
     events: rootEvents,
     send: session.send.bind(session),
   };
+  let backstopTarget: NavigationTargetSession | undefined;
   for (const method of [
     "Network.requestWillBeSent",
     "Network.loadingFinished",
     "Network.loadingFailed",
     "Fetch.requestPaused",
+    "Page.frameAttached",
     "Page.frameNavigated",
     "Page.frameRequestedNavigation",
     "Page.frameDetached",
@@ -450,8 +560,6 @@ function createTabFence(page: Page, session: CDPSession) {
           return result;
         },
       };
-      // Register before any await so detach and nested protocol events always
-      // resolve against the same operation-owned target identity.
       children.set(event.sessionId, { target: attachedSession, reject });
       standing.frameCommitted(event.targetInfo.targetId, event.targetInfo.url);
       const operation = prepare(attachedSession, true).catch((error: unknown) => {
@@ -471,8 +579,6 @@ function createTabFence(page: Page, session: CDPSession) {
       if (!childSession) {
         return;
       }
-      // Browser-owned CDP JSON is the transport boundary; no page values become
-      // methods or command identifiers here.
       try {
         const decoded: unknown = JSON.parse(event.message);
         if (!isRecord(decoded)) {
@@ -509,7 +615,6 @@ function createTabFence(page: Page, session: CDPSession) {
       childSession.reject(new Error("Navigation frame target detached"));
     };
     const closeChildren = () => {
-      // The tab outlives its frames; a detached target takes its cleanup with it.
       removers.delete(remove);
       for (const childSession of children.values()) {
         childSession.reject(new Error("Navigation frame ancestor detached"));
@@ -538,7 +643,6 @@ function createTabFence(page: Page, session: CDPSession) {
       filter: [{ type: "iframe" }, { exclude: true }],
     });
     if (child) {
-      // Interception is already on, so the frame's own documents stay fenced.
       await target.send("Runtime.runIfWaitingForDebugger");
     }
   };
@@ -556,7 +660,29 @@ function createTabFence(page: Page, session: CDPSession) {
     notify();
   };
   page.on("close", closed);
+  const backstopTab: BackstopTab = {
+    owns: (frameId) => frameId !== mainFrameId && standing.hasFrame(frameId),
+    intercept: ({ requestId, frameId, resourceType, request }) => {
+      backstopTarget?.events.emit("Fetch.requestPaused", {
+        requestId,
+        frameId,
+        resourceType,
+        request,
+      } satisfies PausedRequest);
+    },
+    attach: (browserSession) => {
+      backstopTarget = {
+        events: new EventEmitter(),
+        parent: rootTarget,
+        send: browserSession.send.bind(browserSession),
+      };
+      void initialize(backstopTarget);
+    },
+  };
+  const browser = page.context().browser();
+  const backstop = browser ? joinBackstop(browser, backstopTab) : undefined;
   const retire = () => {
+    backstop?.leave();
     tabFences.delete(page);
     for (const state of states.values()) {
       state.removeListeners();
@@ -569,7 +695,6 @@ function createTabFence(page: Page, session: CDPSession) {
     page.off("close", closed);
     void session.detach().catch(() => {});
   };
-  // A tab that never attached must not hand the same failure to every later invocation.
   ready.catch(retire);
   return {
     session,
@@ -580,23 +705,20 @@ function createTabFence(page: Page, session: CDPSession) {
     ready,
     notify,
     changed: () => stateChanged.promise,
-    /**
-     * Waits for the last release's answer. A release that is never answered fails
-     * the wait instead of being started over.
-     */
     untilReleased: async () => {
       await raceWithTimeout(released, resolveBrowserNavigationTimeoutMs(), () => {
         throw new Error("Browser navigation interception was not released in time");
       });
     },
-    /** Starts what only a claimed tab runs. */
-    claim: () => Promise.all([...states.keys()].map(start)),
+    claim: () =>
+      Promise.all([...states.keys()].filter((target) => target !== backstopTarget).map(start)),
     release: () => {
       claimStarts = new Map();
       released = Promise.allSettled(
-        [...states.keys()].map((target) => target.send("Network.disable")),
+        [...states.keys()]
+          .filter((target) => target !== backstopTarget)
+          .map((target) => target.send("Network.disable")),
       ).then(() => {
-        // Nothing tracked before tracking stopped reports its end.
         for (const state of states.values()) {
           state.documents.clear();
           state.finishedDocuments.clear();
@@ -607,7 +729,6 @@ function createTabFence(page: Page, session: CDPSession) {
   };
 }
 
-/** Fence every Chromium redirect hop, including separately hosted iframe targets. */
 export async function installNavigationAuthorityFence(
   page: Page,
   policy: BrowserNavigationPolicyOptions,
@@ -618,7 +739,6 @@ export async function installNavigationAuthorityFence(
   let tab = tabFences.get(page);
   if (!tab) {
     const session = await page.context().newCDPSession(page);
-    // A concurrent invocation may have attached the tab meanwhile.
     tab = tabFences.get(page);
     if (tab) {
       void session.detach().catch(() => {});
@@ -657,8 +777,6 @@ export async function installNavigationAuthorityFence(
     const timer = setTimeout(() => {
       deadline.reject(new Error("Browser navigation did not settle before authority cleanup"));
     }, resolveBrowserNavigationTimeoutMs());
-    // Bound each wait, not a detached cleanup coroutine that could later release
-    // the claim after the timeout path has retained it.
     const bounded = <T>(operation: Promise<T>) => Promise.race([operation, deadline.promise]);
     const checkCurrent = () => {
       try {
@@ -668,13 +786,8 @@ export async function installNavigationAuthorityFence(
       }
     };
     const stopLoading = async () => {
-      // Chromium accepts this command only on the top-level target. It stops
-      // the WebContents' entire frame tree, including out-of-process iframes.
       if (!page.isClosed()) {
         await bounded(session.send("Page.stopLoading"));
-        // The command acknowledgement is the terminal ownership boundary. CDP
-        // does not consistently emit Network.loadingFailed for every committed
-        // streaming document, so do not wait for an optional follow-up event.
         for (const state of states.values()) {
           state.documents.clear();
         }
@@ -688,15 +801,9 @@ export async function installNavigationAuthorityFence(
     };
     try {
       checkCurrent();
-      // Actions such as `location.href = ...` can resolve in Playwright before
-      // this independently attached session receives the queued document event.
-      // A same-target round trip establishes an event-delivery barrier before
-      // the first idle-state decision releases this invocation's claim.
       await bounded(session.send("Runtime.evaluate", { expression: "void 0" }));
       let loadingSettled = false;
       for (;;) {
-        // Capture before reading state so a terminal event cannot notify
-        // between the predicate and the wait and leave cleanup asleep.
         const changed = tab.changed();
         if (!loadingSettled && options.stopLoading) {
           await stopLoading();
@@ -719,7 +826,6 @@ export async function installNavigationAuthorityFence(
       }
       await drain();
       checkCurrent();
-      // Include frames registered while cancellation awaited protocol replies.
       if (failed) {
         await stopLoading();
         await drain();
@@ -727,7 +833,6 @@ export async function installNavigationAuthorityFence(
       invocations.delete(invocation);
       notify();
       if (invocations.size === 0) {
-        // The next invocation's document tracking starts after this one's has stopped.
         await bounded(tab.release());
       }
       return undefined;
@@ -739,10 +844,6 @@ export async function installNavigationAuthorityFence(
         return undefined;
       }
       fail(error);
-      // Unconfirmed cancellation must not release pending requests: the closed
-      // claim stays and refuses every document. Only this genuinely failed
-      // cleanup requires closing the selected tab to recover. Later invocations
-      // have nothing of this one's left to wait for.
       for (const state of states.values()) {
         state.documents.clear();
       }
@@ -767,7 +868,6 @@ export async function installNavigationAuthorityFence(
     if (started) {
       await dispose();
     } else {
-      // Nothing of this invocation started, so it only gives up its claim.
       invocations.delete(invocation);
       notify();
     }

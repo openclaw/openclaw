@@ -14,12 +14,7 @@ import {
 } from "./markdown-render-options.ts";
 import { normalizeMarkdownLineBreaks } from "./markdown-text.ts";
 
-// Transcript search compares what a reader sees, not the syntax around it:
-// `Title: \`fix\`` must match "title: fix". Parse with the transcript's own
-// rules so raw HTML stays literal and disclosure summaries keep their inline text.
 let parser: MarkdownIt | undefined;
-// Letter-led prose lines have no Markdown structure to remove. Keep punctuation
-// narrow: list markers, internal dots, colons, slashes, and markup need the parser.
 const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
 type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
   prepared?: ChatMessageRenderPreparation;
@@ -52,17 +47,23 @@ const visibleTexts = new WeakMap<
   }
 >();
 
+export function mathSearchLabel(source: string): string | undefined {
+  const label = source.replace(/\s*\\text\s*\{([^{}\\]*)\}\s*/gu, "$1");
+  return label === source ? undefined : label.normalize("NFC");
+}
+
 function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
   sessionLinks: SessionLinkReference[],
+  mathLabels: string[],
 ): void {
   let sessionLink: SessionLinkReference | undefined;
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees, sessionLinks);
+        collectVisibleText(token.children ?? [], parts, trees, sessionLinks, mathLabels);
         break;
       case "link_open": {
         const key = String(token.attrGet("data-session-key") ?? "");
@@ -89,12 +90,20 @@ function collectVisibleText(
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:
       case "code_inline":
-      case "math_inline":
         parts.push(token.content);
         break;
-      case "math_block":
-        parts.push(token.content, "\n");
+      case "math_inline":
+      case "math_block": {
+        const label = mathSearchLabel(token.content);
+        if (label) {
+          mathLabels.push(label);
+        }
+        parts.push(token.content);
+        if (token.block) {
+          parts.push("\n");
+        }
         break;
+      }
       case "code_block":
       case "fence": {
         if (trees) {
@@ -111,7 +120,6 @@ function collectVisibleText(
         break;
       case "html_block":
       case "html_inline":
-        // Raw HTML renders escaped; generated task-list checkboxes have no text.
         if (token.meta?.taskListPlugin !== true) {
           parts.push(/^<br\s*\/?>$/iu.test(token.content.trim()) ? "\n" : token.content);
         }
@@ -121,7 +129,6 @@ function collectVisibleText(
         parts.push("\n");
         break;
       case "image":
-        // Images render as media or a notice; a phrase must not match across them.
         parts.push("￼");
         break;
       default:
@@ -132,14 +139,11 @@ function collectVisibleText(
   }
 }
 
-/** Search the Raw and Tree presentations separately; a phrase cannot span two views. */
 export function markdownVisibleTexts(
   owner: unknown,
   markdown: string,
   options: VisibleTextOptions = {},
 ): VisibleTexts {
-  // Recovered views may wrap the same saved message in a new expansion. Its
-  // immutable source owns the selected mention offsets for these exact bytes.
   const prepared = options.prepared?.displayMarkdown === markdown ? options.prepared : undefined;
   const sourceOwner = prepared?.message ?? owner;
   const cacheOwner =
@@ -157,11 +161,10 @@ export function markdownVisibleTexts(
     return cached.visible;
   }
   const sessionLinks: SessionLinkReference[] = [];
+  const texts: string[] = [];
   let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
   let tree: string | undefined;
-  // Selected mention offsets belong to the same immutable message as this cache.
-  // Recovered document-mode messages use the renderer's full parse path.
   const formatted =
     (document || markdown.length <= MARKDOWN_PARSE_LIMIT) && !PLAIN_PROSE.test(markdown);
   const json = formatted ? parseMarkdownJson(markdown) : null;
@@ -190,7 +193,7 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks);
+      collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks, texts);
       raw = parts.join("");
       const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {
@@ -215,14 +218,12 @@ export function markdownVisibleTexts(
           return segments;
         });
       }
-    } catch {
-      // As in the renderer, failed parses keep literal source. Cache that result too.
-    }
+    } catch {}
   }
-  const texts = [raw.normalize("NFC")];
   if (tree !== undefined && tree !== raw) {
-    texts.push(tree.normalize("NFC"));
+    texts.unshift(tree.normalize("NFC"));
   }
+  texts.unshift(raw.normalize("NFC"));
   const visible: VisibleTexts = { texts };
   if (sessionTexts) {
     const templates = sessionTexts;

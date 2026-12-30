@@ -2,6 +2,8 @@ import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isStagedInputPath, stagedInputDirectoriesFromEntries } from "../../media/staged-inputs.js";
 import {
   MAX_WORKSPACE_RESULT_CHANGED_PATHS,
+  OVERSIZED_WORKSPACE_FILE_ERROR_CODE,
+  OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX,
   WorkspaceResultLimitError,
 } from "./workspace-inventory-limits.js";
 import {
@@ -18,12 +20,25 @@ import {
 } from "./workspace-path-exclusions.js";
 
 type ManifestNode = WorkerWorkspaceManifestEntry | { path: string; type: "directory" };
-const OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX = "Cloud workspace result is too large: ";
 const WORKSPACE_FILE_LIMIT_GUIDANCE = "\nThe file limit is ";
 export const OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX =
   "Cloud workspace staged result exceeds its byte limit";
 const RECOVERY_CANDIDATES_PREFIX = "Largest new files: ";
-/** Worker errors preserve messages, not custom fields; these paths are advice, never authority. */
+
+class OversizedWorkspaceFileError extends Error {
+  readonly code = OVERSIZED_WORKSPACE_FILE_ERROR_CODE;
+
+  constructor(entryPath: string) {
+    super(
+      OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX +
+        entryPath +
+        WORKSPACE_FILE_LIMIT_GUIDANCE +
+        `${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB. Move this file outside the workspace or reduce its size, then retry.` +
+        workspaceToolCacheHint(entryPath),
+    );
+  }
+}
+
 export function workspaceSizeRecoveryPaths(error: Error): string[] {
   if (error.message.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX)) {
     const file = error.message.slice(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX.length);
@@ -126,7 +141,6 @@ export function changedPaths(
 
 export function diffNodePaths(baseNodes: ManifestNodes, currentNodes: ManifestNodes): Set<string> {
   const changed = new Set<string>();
-  // Preserve base order followed by newly introduced current paths.
   for (const entry of baseNodes.values()) {
     if (!sameEntry(entry, currentNodes.get(entry.path))) {
       changed.add(entry.path);
@@ -140,7 +154,6 @@ export function diffNodePaths(baseNodes: ManifestNodes, currentNodes: ManifestNo
   return changed;
 }
 
-/** Immutable source facts live for one apply; every preflight still reads the target afresh. */
 export function prepareWorkspaceReconciliation(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
@@ -237,13 +250,7 @@ export function parseChangedWorkspaceResult(
   let totalBytes = 0;
   for (const entry of entries) {
     if (entry.type === "file" && entry.size > MAX_RECONCILIATION_FILE_BYTES) {
-      throw new Error(
-        OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX +
-          entry.path +
-          WORKSPACE_FILE_LIMIT_GUIDANCE +
-          `${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB. Move this file outside the workspace or reduce its size, then retry.` +
-          workspaceToolCacheHint(entry.path),
-      );
+      throw new OversizedWorkspaceFileError(entry.path);
     }
     totalBytes += entry.type === "file" ? entry.size : Buffer.byteLength(entry.target);
   }

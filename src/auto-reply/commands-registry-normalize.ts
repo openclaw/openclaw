@@ -3,8 +3,14 @@ import {
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.js";
+import {
+  normalizeCommandHeadLine,
+  resolveCommandTargetRange,
+} from "./command-normalize-primitives.js";
 import { getChatCommands } from "./commands-registry.data.js";
 import type { ChatCommandDefinition, CommandNormalizeOptions } from "./commands-registry.types.js";
+
+export { resolveCommandTargetRange };
 
 type TextAliasSpec = {
   command: ChatCommandDefinition;
@@ -23,30 +29,6 @@ const ARGUMENT_PRESERVING_COMMAND_KEYS = new Set([
   "loop",
   "steer",
 ]);
-
-const TARGETED_COMMAND_BODY_RE =
-  /^\/([^\s@]+)@([A-Za-z0-9_]+)(?=$|\s|[.!?！？…,，。;；:：'"’”)\]}])([\s\S]*)$/u;
-
-export function resolveCommandTargetRange(
-  raw: string,
-  options?: CommandNormalizeOptions,
-): { start: number; end: number } | undefined {
-  const start = raw.length - raw.trimStart().length;
-  const match = TARGETED_COMMAND_BODY_RE.exec(raw.slice(start));
-  const target = match?.[2]?.toLowerCase();
-  const username = normalizeOptionalLowercaseString(options?.botUsername);
-  if (
-    !match ||
-    !(
-      (username !== undefined && target === username) ||
-      (username === undefined && options?.targetedCommandMode === "pre-identity")
-    )
-  ) {
-    return undefined;
-  }
-  const at = start + 1 + match[1]!.length;
-  return { start: at, end: at + 1 + match[2]!.length };
-}
 
 function appendMultilineTail(head: string, tail: string | undefined, spec?: TextAliasSpec): string {
   if (!tail) {
@@ -98,20 +80,7 @@ export function normalizeCommandBody(raw: string, options?: CommandNormalizeOpti
   const singleLine = newline === -1 ? trimmed : trimmed.slice(0, newline).trim();
   const multilineTail = newline === -1 ? undefined : trimmed.slice(newline + 1);
 
-  const normalized = singleLine.replace(
-    /^\/([^\s:]+)\s*:([\s\S]*)$/,
-    (_, command: string, rest: string) => {
-      const normalizedRest = preserveArguments ? rest : rest.trimStart();
-      return normalizedRest
-        ? `/${command}${/^\s/.test(normalizedRest) ? "" : " "}${normalizedRest}`
-        : `/${command}`;
-    },
-  );
-
-  const targetRange = resolveCommandTargetRange(normalized, options);
-  const commandBody = targetRange
-    ? normalized.slice(0, targetRange.start) + normalized.slice(targetRange.end)
-    : normalized;
+  const commandBody = normalizeCommandHeadLine(singleLine, options, preserveArguments);
 
   const lowered = normalizeLowercaseStringOrEmpty(commandBody);
   const textAliasMap = getTextAliases();

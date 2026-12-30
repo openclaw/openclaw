@@ -178,7 +178,6 @@ describe("resident catalog rollout currency", () => {
     notifyRename(added);
     notifyRename(renamed);
     await fs.unlink(f.file);
-    // Filesystem completion is not a watcher receipt; assert convergence after delivery.
     notifyRename(f.file);
     const final = await f.scan([f.file, added.slice(0, -4), renamed.slice(0, -4)]);
     expect(new Set(final.files.keys())).toEqual(new Set([compressedSibling, renamed]));
@@ -307,7 +306,6 @@ describe("resident catalog rollout currency", () => {
     expect(files.has(fileAt(count - 1))).toBe(true);
     expect(present).toEqual(new Set([f.file]));
     noReads();
-    // A leaf larger than the cache budget must rescan even previously excluded files.
     await touch(f.file, "2031-01-01T00:00:00.000Z");
     const refreshed = await f.scan(tracked);
     expect(refreshed.files.size).toBe(CODEX_CATALOG_MAX_ROWS);

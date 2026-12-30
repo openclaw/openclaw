@@ -22,22 +22,22 @@ import {
 } from "../../auto-reply/commands-registry.js";
 import type { CommandArgChoice } from "../../auto-reply/commands-registry.types.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   getPluginCommandEntrySpecs,
   getPluginCommandEntrySpecsFromRegistrations,
 } from "../../plugins/command-specs.js";
+import { matchRegisteredPluginCommand } from "../../plugins/plugin-command-matcher.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 
 export async function buildCommandsListResult(params: {
-  sessionEntry?: SessionEntry;
+  sessionEntry?: Parameters<typeof prepareSkillCommandsForAgents>[0]["sessionEntry"];
   sessionKey?: string;
   cfg: OpenClawConfig;
   agentId: string;
-  /** Admitted project root and its file host, selected before session creation. */
   projectSkillRoot?: ExecutionSkillWorkspace;
   provider?: string;
   scope?: "native" | "text" | "both";
@@ -57,6 +57,10 @@ export async function buildCommandsListResult(params: {
   });
   const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
   const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
+  const gatewayRegistry = getPluginRegistryForContext();
+  const textPluginCommands =
+    nameSurface === "text" ? (gatewayRegistry?.commands ?? []).map(({ command }) => command) : [];
+  const textChannel = provider ?? INTERNAL_MESSAGE_CHANNEL;
 
   const commands: CommandEntry[] = [];
 
@@ -74,6 +78,17 @@ export async function buildCommandsListResult(params: {
     }
     const skill =
       cmd.nativeName && cmd.key.startsWith("skill:") ? skillsByName.get(cmd.nativeName) : undefined;
+    if (
+      skill?.promptTemplate &&
+      matchRegisteredPluginCommand({
+        commands: textPluginCommands,
+        commandBody: `/${skill.name} input`,
+        channel: textChannel,
+        aliasScope: { kind: "provider", provider: textChannel },
+      })
+    ) {
+      continue;
+    }
     const baseName = cmd.nativeName ?? cmd.key;
     const nativeName =
       cmd.scope === "text"
@@ -111,7 +126,6 @@ export async function buildCommandsListResult(params: {
       ...(nativeName ? { nativeName: truncateUtf16Safe(nativeName, COMMAND_NAME_MAX_LENGTH) } : {}),
       ...(textAliases ? { textAliases } : {}),
       description: truncateUtf16Safe(cmd.description ?? "", COMMAND_DESCRIPTION_MAX_LENGTH),
-      // The v2026.8.1 SDK category remains accepted, but clients use the current Tools group.
       ...(cmd.category ? { category: cmd.category === "docks" ? "tools" : cmd.category } : {}),
       source: skill ? "skill" : "native",
       scope: cmd.scope,
@@ -161,7 +175,6 @@ export async function buildCommandsListResult(params: {
     });
   }
 
-  const gatewayRegistry = getPluginRegistryForContext();
   const pluginSpecs = gatewayRegistry
     ? getPluginCommandEntrySpecsFromRegistrations(gatewayRegistry.commands, provider, {
         config: params.cfg,

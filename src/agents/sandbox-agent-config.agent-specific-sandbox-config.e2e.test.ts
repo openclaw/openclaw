@@ -70,8 +70,6 @@ function inspectCreatedDockerMounts(containerName: string | undefined) {
   const escapePath = (value: string) =>
     value.replace(/[\\ \t\n]/g, (char) => `\\${char.charCodeAt(0).toString(8).padStart(3, "0")}`);
   const rootMode = create.args.includes("--read-only") ? "ro" : "rw";
-  // Model this fixture's ordinary, unstacked mounts from the actual create
-  // arguments so the real backend snapshot keeps the workspace visible.
   const mountinfo = [
     `1 1 0:1 / / ${rootMode} - overlay overlay ${rootMode}`,
     ...entries.map((entry) => {
@@ -89,7 +87,6 @@ function inspectCreatedDockerMounts(containerName: string | undefined) {
 
 async function spawnDockerProcess(commandAndArgs: string[]) {
   const [command = "", ...rawArgs] = commandAndArgs;
-  // Local Docker contexts pin subsequent commands to the captured daemon.
   const args = rawArgs[0] === "--host" ? rawArgs.slice(2) : rawArgs;
   spawnCalls.push({
     command,

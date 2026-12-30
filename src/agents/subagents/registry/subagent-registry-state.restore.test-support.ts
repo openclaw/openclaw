@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
 import { persistRegistryFixture } from "./subagent-registry-state.fixture.test-support.js";
@@ -59,16 +59,14 @@ export function registerSubagentRestoreCacheCases(params: {
       const entry = createRun("retained");
       const canonical = new Map([[entry.runId, entry]]);
       persistRegistryFixture(canonical);
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const gate = createEnteredGate();
       let reads = 0;
       vi.mocked(stateReads.executeExistingOpenClawStateRead).mockImplementation(
         async (_options, command, options) => {
           expect(command).toEqual({ type: "subagents.restore" });
           const snapshot = structuredClone(canonical);
           if (++reads === 1) {
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
           }
           options?.onChunk?.(
             [...snapshot.values()].map((restored) => ({
@@ -87,7 +85,7 @@ export function registerSubagentRestoreCacheCases(params: {
       const restored = new Map<string, SubagentRunRecord>();
       const restoring = restoreSubagentRunsFromDisk({ runs: restored });
       try {
-        await entered.promise;
+        await gate.entered;
         if (committed) {
           persistRegistryFixture(new Map(), [entry.runId]);
           canonical.delete(entry.runId);
@@ -96,7 +94,7 @@ export function registerSubagentRestoreCacheCases(params: {
           expect(() => persistRegistryFixture(new Map(), [entry.runId])).toThrow("write refused");
         }
       } finally {
-        release.resolve();
+        gate.release();
       }
       await restoring;
       expect(restored.has(entry.runId)).toBe(!committed);

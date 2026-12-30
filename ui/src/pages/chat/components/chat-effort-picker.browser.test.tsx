@@ -69,7 +69,7 @@ afterEach(() => {
 });
 
 async function fixture(
-  levels: Array<string | { id: string; label: string }>,
+  levels: Array<string | { id: string; label: string; fallback?: boolean }>,
   value: string,
   inherited = false,
   fastMode?: ChatFastModeSelectState,
@@ -127,7 +127,6 @@ async function fixture(
       details.addEventListener("toggle", () => resolve(), { once: true });
     });
     details.open = true;
-    // The details toggle commits its native top-layer surface.
     await opened;
   }
   expect(host.querySelector("[data-anchored-overlay]")!.matches(":popover-open")).toBe(open);
@@ -135,7 +134,7 @@ async function fixture(
     .poll(
       () => host?.querySelector<HTMLInputElement>("input[type=range]")?.checkVisibility() ?? false,
     )
-    .toBe(open && levels.length > 1);
+    .toBe(open && next.thinking.options.length > 1);
   return {
     input: host.querySelector<HTMLInputElement>("input[type=range]")!,
     onThinkingSelect,
@@ -174,10 +173,8 @@ describe("effort selection", () => {
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => details.open).toBe(false);
     await userEvent.keyboard("{Enter}");
-    // A visible slider proves the reopen and waits out the lazy panel chunk before Tab.
     const range = () => host!.querySelector<HTMLInputElement>("input[type=range]");
     await expect.poll(() => range()?.checkVisibility()).toBe(true);
-    // macOS WebKit uses Option-Tab to traverse controls inside the open picker.
     await userEvent.keyboard(
       navigator.platform.includes("Mac") &&
         navigator.userAgent.includes("AppleWebKit") &&
@@ -389,6 +386,37 @@ it("maps actual supported stops and handles a single available effort", async ()
   ).toBe("true");
 });
 
+it("keeps Default and Ultra on one slider without inventing native levels", async () => {
+  const unknown = [
+    ...["off", "minimal", "low", "medium", "high"].map((id) => ({ id, label: id, fallback: true })),
+    "ultra",
+  ];
+  const saved = await fixture(unknown, "high");
+  expect(saved.input.getAttribute("data-chat-thinking-values")).toBe("default,ultra");
+  expect(summary().textContent?.trim()).toBe("High");
+  expect(saved.onThinkingSelect).not.toHaveBeenCalled();
+  const inherited = await fixture(unknown, "medium", true);
+  expect(summary().getAttribute("aria-label")).toBe("Effort: Default");
+  expect(inherited.input.value).toBe("0");
+  inherited.input.focus();
+  await userEvent.keyboard("{End}");
+  expect(inherited.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("ultra", "effort-preview");
+  const ultra = await fixture(unknown, "ultra");
+  expect(ultra.input.value).toBe("1");
+  ultra.input.focus();
+  await userEvent.keyboard("{Home}");
+  expect(ultra.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("", "effort-preview");
+  const inheritedUltra = await fixture(["medium", "high", "ultra"], "ultra", true);
+  expect(inheritedUltra.input.value).toBe("2");
+  expect(inheritedUltra.onThinkingSelect).not.toHaveBeenCalled();
+  const gauge = () =>
+    host!.querySelector(".chat-controls__effort-gauge-progress")?.getAttribute("stroke");
+  expect(gauge()).toMatch(/^url\(/);
+  const unavailable = await fixture(["low", "high"], "ultra");
+  expect(unavailable.input.getAttribute("data-chat-thinking-values")).toBe("low,high");
+  expect(gauge()).toBe("var(--muted)");
+});
+
 it("plays Ultra feedback only when entering Ultra, including an uncommitted drag", async () => {
   const { input, onThinkingSelect } = await fixture(["low", "high", "ultra"], "ultra");
   const feedback = () => host!.querySelector(".chat-controls__reasoning-glow")!.getAnimations()[0];
@@ -426,7 +454,6 @@ it("plays Ultra feedback only when entering Ultra, including an uncommitted drag
   await emulateOverlayMedia({ reducedMotion: "reduce" });
   onTestFinished(() => emulateOverlayMedia({ reducedMotion: "no-preference" }));
   await expect.poll(() => matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
-  // WebKit delivers changes to existing MediaQueryLists after the emulation response.
   await expect
     .poll(() => host!.querySelector(".chat-controls__effort-value")!.getAnimations().length)
     .toBe(0);
