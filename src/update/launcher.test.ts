@@ -963,11 +963,11 @@ it.each([
   );
   const run = start(launcher, ["--version"], refuse);
   await run.exited;
-  const output = run.stdout();
+  const printed = run.stdout();
   const selected = path.join(prefix, target);
-  expect(output.includes("CHECKED")).toBe(target === "releases/new/openclaw");
+  expect(printed.includes("CHECKED")).toBe(target === "releases/new/openclaw");
   if (target === "releases/new/openclaw") {
-    expect(output).toContain(
+    expect(printed).toContain(
       "CHECKED " +
         [
           prefix,
@@ -978,7 +978,7 @@ it.each([
         ].join("|"),
     );
   }
-  expect(output.includes("ROOT " + path.join(selected, "dist", "entry.js"))).toBe(starts);
+  expect(printed.includes("ROOT " + path.join(selected, "dist", "entry.js"))).toBe(starts);
   for (const command of ["update", "--update"]) {
     const update = start(launcher, [command, "--yes"], refuse);
     await expect(update.exited).resolves.toEqual(expect.arrayContaining([1]));
