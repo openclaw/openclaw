@@ -4,11 +4,13 @@ import {
   isSecretEgressProxyActive,
   secretEgressProxyRestrictsTraffic,
 } from "../secrets/egress-proxy/registry.js";
+import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { readSecretStoreOnRequestState } from "../secrets/store/secret-store-on-request-state.js";
 import { EXEC_SECRETS_MAX } from "./bash-tools.exec-secrets.js";
 import { isRequestedExecTargetAllowed, resolveExecHost } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
+import { githubCredentialEnvironmentExclusions } from "./github-tool-identity-env.js";
 import { createCachedToolSchema } from "./schema/cached-schema.js";
 import { executionTitleSchema, optionalStringEnum } from "./schema/typebox.js";
 
@@ -107,7 +109,7 @@ export function createExecCompletionSchema(defaults?: ExecSchemaDefaults) {
 
 type ExecSchemaDefaults = Pick<
   ExecToolDefaults,
-  "host" | "sandbox" | "sandboxRequired" | "elevated"
+  "host" | "sandbox" | "sandboxRequired" | "elevated" | "config" | "preparedRunEnvironment"
 >;
 
 function offersSecretProxyOptOut(defaults?: ExecSchemaDefaults): boolean {
@@ -118,14 +120,27 @@ function offersSecretProxyOptOut(defaults?: ExecSchemaDefaults): boolean {
 }
 
 function offersSecretSelection(defaults?: ExecSchemaDefaults): boolean {
-  const onRequest = readSecretStoreOnRequestState();
-  if (!onRequest.env && !(onRequest.protected && isSecretEgressProxyActive())) {
+  if (!mayRunOnGateway(defaults)) {
     return false;
   }
-  return mayRunOnGateway(defaults);
+  const onRequest = readSecretStoreOnRequestState();
+  const names = isSecretEgressProxyActive()
+    ? [...onRequest.env, ...onRequest.protected]
+    : onRequest.env;
+  if (names.length === 0) {
+    return false;
+  }
+  const excluded = new Set(
+    defaults?.preparedRunEnvironment?.excludedStoreNames ??
+      githubCredentialEnvironmentExclusions({
+        config: defaults?.config ?? {},
+        sourceConfig: getActiveSecretsRuntimeConfigSnapshot()?.sourceConfig,
+      }).excludedStoreNames,
+  );
+  return names.some((name) => !excluded.has(name));
 }
 
-function mayRunOnGateway(defaults?: ExecSchemaDefaults): boolean {
+export function mayRunOnGateway(defaults?: ExecSchemaDefaults): boolean {
   if (defaults?.sandboxRequired) {
     return false;
   }

@@ -8,7 +8,7 @@ import "./view.tsx";
 
 const withSetting = ["secrets.store.list", "secrets.store.set", "secrets.store.injection"];
 
-function connectedPage(methods: string[], entries: object[] = []) {
+function connectedPage(methods: string[], entries: object[] = [], warningCount = 0) {
   const source = createApplicationGateway();
   source.publish({
     ...source.gateway.snapshot,
@@ -16,7 +16,7 @@ function connectedPage(methods: string[], entries: object[] = []) {
     client: createTestGatewayClient(async (method) =>
       method === "secrets.store.list"
         ? { entries, ownerId: "owner" }
-        : { ok: true, reloaded: true, warningCount: 0 },
+        : { ok: true, reloaded: true, warningCount },
     ),
     hello: gatewayHelloForMethods(methods),
   });
@@ -55,4 +55,17 @@ it.each([
   state.bulkRaw = "REGION=eu";
   await state.submitBulk();
   expect(state.notice).toContain(expected);
+});
+
+it.each([
+  ["always", "Commands now get REGION only when they name it."],
+  ["on-request", "Every command now gets REGION."],
+])("says when a change from %s applies and keeps runtime warnings", async (injection, saved) => {
+  const state = connectedPage(withSetting, [{ name: "REGION", kind: "env", injection }], 2);
+  state.ensureInitialData();
+  await vi.waitFor(() => expect(state.canSetInjection()).toBe(true));
+  await state.toggleInjection(state.store.entries[0]!);
+  expect(state.notice).toContain(saved);
+  expect(state.notice).toContain("A reply that has already run a command keeps the old setting.");
+  expect(state.notice).toContain("Runtime warnings: 2.");
 });

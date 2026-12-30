@@ -1,5 +1,3 @@
-import { logWarn } from "../logger.js";
-import { ensureSecretStoreOnRequestState } from "../secrets/store/secret-store-on-request-state.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { assembleOpenClawCodingTools } from "./agent-tools.assembly.js";
 import { captureLocalBrowserLoopbackConfig } from "./agent-tools.execution-policy.js";
@@ -10,6 +8,7 @@ import type {
 import { prepareCodingToolAssemblyAsync } from "./agent-tools.preparation.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { prepareSessionToolListingClientCaps } from "./openclaw-tools.client-caps.js";
 import type { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import {
@@ -36,9 +35,6 @@ export async function createOpenClawCodingToolsInternalAsync(
           : (options?.abortSignal ?? preparation.signal),
     },
     async (shared) => {
-      await ensureSecretStoreOnRequestState((error) =>
-        logWarn(`secret store on-request state unavailable: ${String(error)}`),
-      );
       const conversationCapabilityProfile =
         options?.conversationCapabilityProfile ??
         (await prepareConversationCapabilityProfile({
@@ -59,7 +55,9 @@ export async function createOpenClawCodingToolsInternalAsync(
         preparedSurface,
         assertLoopbackConfigCurrent,
       );
-      return prepareCodingToolAssemblyAsync(assembly, shared);
+      return prepareCodingToolAssemblyAsync(assembly, shared, {
+        execAllowed: isConversationToolAllowed(conversationCapabilityProfile, "exec"),
+      });
     },
   );
 }

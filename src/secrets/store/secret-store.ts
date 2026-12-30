@@ -158,6 +158,23 @@ export async function listSecretStoreEntries(
   return entries;
 }
 
+export async function listOnRequestSecretStoreEntries(): Promise<
+  Array<{ name: string; kind: SecretStoreKind; allowedHosts: string[] }>
+> {
+  const context = captureOpenClawStateReadWorkerContext();
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "secrets.onRequest", input: {} },
+    { context, current: true },
+  );
+  context.admission.assertCurrent();
+  return (reply?.rows ?? []).map((row) => ({
+    name: row.name,
+    kind: row.kind === "secret" ? "secret" : "env",
+    allowedHosts: row.kind === "secret" ? parseSecretAllowedHosts(row.allowed_hosts) : [],
+  }));
+}
+
 export async function consumeGitHubSetupHandoff(params: {
   name: string;
 }): Promise<string | undefined> {

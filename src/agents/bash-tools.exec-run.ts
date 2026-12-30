@@ -482,7 +482,8 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           secretEgressEnabled &&
           host === "gateway" &&
           !skipsSecretEgress &&
-          (selected.secretEgressBindings.length > 0 ||
+          (params.secretProxy === true ||
+            selected.secretEgressBindings.length > 0 ||
             !selected.withholdsProtected ||
             secretEgressProxyRestrictsTraffic());
         const durable =

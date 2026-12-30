@@ -22,6 +22,13 @@ export type SecretStoreReadOperations = {
     input: SecretStoreListInput;
     output: { type: "secrets.metadata"; rows: SecretStoreRow[] };
   };
+  "secrets.onRequest": {
+    input: Record<string, never>;
+    output: {
+      type: "secrets.onRequest";
+      rows: Pick<SecretStoreRow, "name" | "kind" | "allowed_hosts">[];
+    };
+  };
   "secrets.execEnvironment": {
     input: { excludeNames: readonly string[] };
     output: {

@@ -158,12 +158,12 @@ it("reads a store that lacks the column as always injected", async () => {
 });
 
 describe("on-request state", () => {
-  it("tracks whether deliverable entries are on request", async () => {
+  it("tracks the deliverable entries on request by name", async () => {
     await refreshSecretStoreOnRequestState();
-    expect(readSecretStoreOnRequestState()).toMatchObject({ env: false, protected: false });
+    expect(readSecretStoreOnRequestState()).toMatchObject({ env: [], protected: [] });
     await write("REGION");
     await refreshSecretStoreOnRequestState();
-    expect(readSecretStoreOnRequestState()).toMatchObject({ env: true, protected: false });
+    expect(readSecretStoreOnRequestState()).toMatchObject({ env: ["REGION"], protected: [] });
     await write("KEY", { kind: "secret" });
     await updateSecretStoreInjection({
       scope,
@@ -172,10 +172,21 @@ describe("on-request state", () => {
       updatedBy: "test",
     });
     await refreshSecretStoreOnRequestState();
-    expect(readSecretStoreOnRequestState()).toMatchObject({ env: false, protected: false });
+    expect(readSecretStoreOnRequestState()).toMatchObject({ env: [], protected: [] });
     await write("KEY", { kind: "secret", allowedHosts: ["api.example.test"] });
     await refreshSecretStoreOnRequestState();
-    expect(readSecretStoreOnRequestState()).toMatchObject({ env: false, protected: true });
+    expect(readSecretStoreOnRequestState()).toMatchObject({ env: [], protected: ["KEY"] });
+  });
+
+  it("learns names, kinds and hosts without reading values into the run", async () => {
+    await write("REGION");
+    await write("KEY", { kind: "secret", allowedHosts: ["api.example.test"] });
+    await write("ALWAYS_REGION", { injection: "always" });
+    const entries = await secretStore.listOnRequestSecretStoreEntries();
+    expect(entries).toEqual([
+      { name: "KEY", kind: "secret", allowedHosts: ["api.example.test"] },
+      { name: "REGION", kind: "env", allowedHosts: [] },
+    ]);
   });
 
   it("ignores an entry that exec would drop", async () => {
@@ -185,16 +196,24 @@ describe("on-request state", () => {
       .db.prepare("UPDATE secret_store_entries SET value = '__OPENCLAW_REDACTED__'")
       .run();
     await refreshSecretStoreOnRequestState();
-    expect(readSecretStoreOnRequestState()).toMatchObject({ env: false, protected: false });
+    expect(readSecretStoreOnRequestState()).toMatchObject({ env: [], protected: [] });
+  });
+
+  it("leaves hidden GitHub records out", async () => {
+    await write("REGION");
+    openOpenClawStateDatabase()
+      .db.prepare("UPDATE secret_store_entries SET name = ?")
+      .run(`github-oauth-${"a".repeat(32)}`);
+    expect(await secretStore.listOnRequestSecretStoreEntries()).toEqual([]);
   });
 
   it("reads the store on demand only while no watcher runs", async () => {
     await write("REGION");
     const errors = vi.fn();
-    const reads = vi.spyOn(secretStore, "readSecretStoreExecEnvironment");
+    const reads = vi.spyOn(secretStore, "listOnRequestSecretStoreEntries");
     await ensureSecretStoreOnRequestState(errors);
     expect(reads).toHaveBeenCalledTimes(1);
-    expect(readSecretStoreOnRequestState().env).toBe(true);
+    expect(readSecretStoreOnRequestState().env).toEqual(["REGION"]);
     const watch = watchSecretStoreOnRequestState(errors);
     await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
     await ensureSecretStoreOnRequestState(errors);
@@ -213,7 +232,7 @@ describe("on-request state", () => {
     const watch = watchSecretStoreOnRequestState(errors);
     try {
       await ensureSecretStoreOnRequestState(errors);
-      expect(readSecretStoreOnRequestState().protected).toBe(false);
+      expect(readSecretStoreOnRequestState().protected).toEqual([]);
       await updateSecretStoreAllowedHosts({
         scope,
         name: "KEY",
@@ -221,7 +240,7 @@ describe("on-request state", () => {
         updatedBy: "test",
       });
       await ensureSecretStoreOnRequestState(errors);
-      expect(readSecretStoreOnRequestState().protected).toBe(true);
+      expect(readSecretStoreOnRequestState().protected).toEqual(["KEY"]);
     } finally {
       watch.stop();
     }
@@ -229,11 +248,11 @@ describe("on-request state", () => {
   });
 
   it("makes a run wait for a read that starts while it is already waiting", async () => {
-    type ExecEnvironment = secretStore.SecretStoreExecEnvironment;
-    const older = createDeferred<ExecEnvironment>();
-    const newer = createDeferred<ExecEnvironment>();
+    type OnRequestEntries = Awaited<ReturnType<typeof secretStore.listOnRequestSecretStoreEntries>>;
+    const older = createDeferred<OnRequestEntries>();
+    const newer = createDeferred<OnRequestEntries>();
     const reads = vi
-      .spyOn(secretStore, "readSecretStoreExecEnvironment")
+      .spyOn(secretStore, "listOnRequestSecretStoreEntries")
       .mockReturnValueOnce(older.promise)
       .mockReturnValueOnce(newer.promise);
     const watch = watchSecretStoreOnRequestState(vi.fn());
@@ -244,24 +263,14 @@ describe("on-request state", () => {
       });
       const change = refreshSecretStoreOnRequestState();
       await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
-      older.resolve({});
+      older.resolve([]);
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
       expect(ready).toBe(false);
-      newer.resolve({
-        entries: [
-          {
-            name: "REGION",
-            kind: "env",
-            injection: "on-request",
-            allowedHosts: [],
-            value: "eu",
-          },
-        ],
-      });
+      newer.resolve([{ name: "REGION", kind: "env", allowedHosts: [] }]);
       await Promise.all([ensured, change]);
-      expect(readSecretStoreOnRequestState().env).toBe(true);
+      expect(readSecretStoreOnRequestState().env).toEqual(["REGION"]);
     } finally {
       watch.stop();
       reads.mockRestore();
@@ -275,7 +284,7 @@ describe("on-request state", () => {
     const watch = watchSecretStoreOnRequestState(errors);
     try {
       await ensureSecretStoreOnRequestState(errors);
-      expect(readSecretStoreOnRequestState().env).toBe(true);
+      expect(readSecretStoreOnRequestState().env).toEqual(["REGION"]);
     } finally {
       watch.stop();
     }
@@ -286,12 +295,12 @@ describe("on-request state", () => {
     await refreshSecretStoreOnRequestState();
     await write("REGION");
     const errors = vi.fn();
-    const reads = vi.spyOn(secretStore, "readSecretStoreExecEnvironment");
+    const reads = vi.spyOn(secretStore, "listOnRequestSecretStoreEntries");
     reads.mockRejectedValueOnce(new Error("locked"));
     const watch = watchSecretStoreOnRequestState(errors);
     try {
       await ensureSecretStoreOnRequestState(errors);
-      expect(readSecretStoreOnRequestState().env).toBe(true);
+      expect(readSecretStoreOnRequestState().env).toEqual(["REGION"]);
     } finally {
       watch.stop();
       reads.mockRestore();
@@ -304,13 +313,13 @@ describe("on-request state", () => {
     const errors = vi.fn();
     const watch = watchSecretStoreOnRequestState(errors);
     await write("REGION");
-    await vi.waitFor(() => expect(readSecretStoreOnRequestState().env).toBe(true));
+    await vi.waitFor(() => expect(readSecretStoreOnRequestState().env).toEqual(["REGION"]));
     watch.stop();
     await deleteSecretStoreEntry({ scope, name: "REGION" });
     await new Promise((resolve) => {
       setTimeout(resolve, 50);
     });
-    expect(readSecretStoreOnRequestState().env).toBe(true);
+    expect(readSecretStoreOnRequestState().env).toEqual(["REGION"]);
     expect(errors).not.toHaveBeenCalled();
   });
 });

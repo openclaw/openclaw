@@ -418,19 +418,14 @@ export class SecretsPageState {
     }
     const injection = entry.injection === "always" ? "on-request" : "always";
     this.notice = null;
-    return this.runStoreTask(async (store) => {
-      const result = await updateSecretsStoreInjection(store, {
-        name: entry.name,
-        injection,
-        expectedOwnerId,
-      });
-      if (result && this.store === store) {
-        this.notice = t(
-          injection === "always" ? "secretsStore.savedAlways" : "secretsStore.savedOnRequest",
-          { name: entry.name },
-        );
-      }
-    });
+    return this.saveEntryTask(
+      (store) =>
+        updateSecretsStoreInjection(store, { name: entry.name, injection, expectedOwnerId }),
+      () =>
+        t(injection === "always" ? "secretsStore.savedAlways" : "secretsStore.savedOnRequest", {
+          name: entry.name,
+        }),
+    );
   }
 
   async removeEntry(entry: (typeof this.store.entries)[number]) {

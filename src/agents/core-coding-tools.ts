@@ -1,6 +1,8 @@
 import path from "node:path";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
+import { logWarn } from "../logger.js";
+import { ensureSecretStoreOnRequestState } from "../secrets/store/secret-store-on-request-state.js";
 import { createSkillReadPathResolver } from "../skills/runtime/resource-root.js";
 import {
   resolvePromptSkillReadRoots,
@@ -35,6 +37,7 @@ import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint
 import { createApplyPatchTool } from "./apply-patch.js";
 import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { ProcessToolDefaults } from "./bash-tools.process.js";
+import { mayRunOnGateway } from "./bash-tools.schemas.js";
 import { createBashSandboxConfig } from "./bash-tools.shared.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
@@ -197,6 +200,23 @@ type CoreCodingToolsOptions = {
   processDefaults: ProcessToolDefaults;
   recordToolPrepStage?: (name: string) => void;
 };
+
+export async function prepareExecSecretOffer(options: CoreCodingToolsOptions): Promise<void> {
+  const { sandbox, shellTools, execDefaults } = options;
+  if (
+    shellTools !== "full" ||
+    !mayRunOnGateway({
+      ...execDefaults,
+      ...(sandbox?.required ? { sandboxRequired: true } : {}),
+      sandbox: sandbox ? createBashSandboxConfig(sandbox, []) : undefined,
+    })
+  ) {
+    return;
+  }
+  await ensureSecretStoreOnRequestState((error) =>
+    logWarn(`secret store on-request state unavailable: ${String(error)}`),
+  );
+}
 
 export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgentTool[] {
   const spillOwner = options.spillOwner;

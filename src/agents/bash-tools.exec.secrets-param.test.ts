@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { looksLikeSecretSentinel } from "../secrets/sentinel.js";
 import { refreshSecretStoreOnRequestState } from "../secrets/store/secret-store-on-request-state.js";
 import * as secretStore from "../secrets/store/secret-store.js";
@@ -139,6 +140,15 @@ it("leaves the proxy off for a command that receives no protected entry", async 
   expect(boundNames()).toEqual([["NAMED_KEY"]]);
 });
 
+it("keeps the proxy when a command asks for it, though it names no protected entry", async () => {
+  mocks.egressActive = true;
+  await write("NAMED_KEY", { kind: "secret" });
+  const asked = await run({ secretProxy: true });
+  expect(asked.HTTPS_PROXY).toBe("http://proxy.invalid");
+  expect(asked.NAMED_KEY).toBeUndefined();
+  expect(boundNames()).toEqual([[]]);
+});
+
 it("keeps the proxy for every command while no protected entry is on request", async () => {
   mocks.egressActive = true;
   await write("NAMED_REGION");
@@ -265,6 +275,44 @@ describe("exec schema", () => {
     await refreshSecretStoreOnRequestState();
     expect(offers({ host: "gateway" })).toBe(false);
   });
+
+  it("does not advertise secrets for an entry the run may not receive", async () => {
+    mocks.egressActive = true;
+    const config = {
+      gateway: {
+        controlUi: {
+          github: { token: { source: "store", provider: "default", id: "GH_STORE_TOKEN" } },
+        },
+      },
+    } satisfies OpenClawConfig;
+    await write("GH_STORE_TOKEN", { kind: "secret" });
+    await refreshSecretStoreOnRequestState();
+    expect(offers({ host: "gateway" })).toBe(true);
+    expect(offers({ host: "gateway", config })).toBe(false);
+    await write("GH_STORE_TOKEN");
+    await refreshSecretStoreOnRequestState();
+    expect(offers({ host: "gateway" })).toBe(true);
+    expect(offers({ host: "gateway", config })).toBe(false);
+    await write("NAMED_REGION");
+    await refreshSecretStoreOnRequestState();
+    expect(offers({ host: "gateway", config })).toBe(true);
+  });
+
+  it.each([
+    ["tool policy denies exec", { tools: { deny: ["exec"] } }],
+    ["exec runs on a node", { tools: { exec: { host: "node" } } }],
+  ] satisfies Array<[string, OpenClawConfig]>)(
+    "leaves the store unread while %s",
+    async (_label, config) => {
+      const { createOpenClawCodingToolsAsync } = await import("./agent-tools.js");
+      await write("NAMED_REGION");
+      const listed = vi.spyOn(secretStore, "listOnRequestSecretStoreEntries");
+      const values = vi.spyOn(secretStore, "readSecretStoreExecEnvironment");
+      await createOpenClawCodingToolsAsync({ config });
+      expect(listed).not.toHaveBeenCalled();
+      expect(values).not.toHaveBeenCalled();
+    },
+  );
 
   it("advertises secrets in a run that has no store watcher", async () => {
     const { createOpenClawCodingToolsAsync } = await import("./agent-tools.js");

@@ -23,8 +23,10 @@ const enSecretsStore = {
     everyCommand: "Give to every command",
     everyCommandHint:
       "Off: a command gets this entry only when it names it, which keeps it out of unrelated commands.",
-    savedAlways: "Every command now gets {name}.",
-    savedOnRequest: "Commands now get {name} only when they name it.",
+    savedAlways:
+      "Every command now gets {name}. A reply that has already run a command keeps the old setting.",
+    savedOnRequest:
+      "Commands now get {name} only when they name it. A reply that has already run a command keeps the old setting.",
     allowedHostsEditHint:
       "Change which hosts can receive this credential. Leave the list empty to allow no hosts. The stored value won’t change.",
     allowedHostsNeedsInventory: "Reload the secrets list to verify the current allowlist.",

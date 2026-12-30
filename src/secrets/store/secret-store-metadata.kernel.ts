@@ -9,6 +9,7 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import type { WorkerOperationHandlers } from "../../state/worker-operation-registry.js";
 import { classifyHiddenGitHubStoreName } from "./secret-store-github-names.js";
+import { parseSecretStoreInjection } from "./secret-store-injection.js";
 import { withMissingSecretStoreFallback } from "./secret-store-sqlite.js";
 import { SECRET_STORE_VALUE_MAX_BYTES } from "./secret-store-validation-error.js";
 import { assertSecretStoreEnvName } from "./secret-store-validation.js";
@@ -54,6 +55,31 @@ function readExecEnvironmentRows(
         );
       }
       rows.push(row);
+    }
+    return rows;
+  }, []);
+}
+
+function readOnRequestRows(
+  sqlite: EngineConnection,
+): SecretStoreReadOperations["secrets.onRequest"]["output"]["rows"] {
+  return withMissingSecretStoreFallback(() => {
+    const query = getNodeSqliteKysely<SecretStoreDatabase>(sqlite)
+      .selectFrom("secret_store_entries")
+      .selectAll()
+      .where("scope_kind", "=", "team")
+      .where("scope_id", "=", "")
+      .where("deleted_at_ms", "is", null)
+      .orderBy("name", "asc");
+    const rows: SecretStoreReadOperations["secrets.onRequest"]["output"]["rows"] = [];
+    for (const row of iterateSqliteQuerySync(sqlite, query)) {
+      if (
+        parseSecretStoreInjection(row.injection) === "on-request" &&
+        classifyHiddenGitHubStoreName(row.name) === undefined &&
+        !isRedactedSecretValue(row.value)
+      ) {
+        rows.push({ name: row.name, kind: row.kind, allowed_hosts: row.allowed_hosts });
+      }
     }
     return rows;
   }, []);
@@ -143,6 +169,10 @@ export const secretStoreReadOperations = {
   "secrets.selected": (input: SecretStoreReadOperations["secrets.selected"]["input"], db) => ({
     type: "secrets.selected" as const,
     rows: readSelectedSecretRows(db, input.names),
+  }),
+  "secrets.onRequest": (_input: SecretStoreReadOperations["secrets.onRequest"]["input"], db) => ({
+    type: "secrets.onRequest" as const,
+    rows: readOnRequestRows(db),
   }),
   "secrets.execEnvironment": (
     input: SecretStoreReadOperations["secrets.execEnvironment"]["input"],

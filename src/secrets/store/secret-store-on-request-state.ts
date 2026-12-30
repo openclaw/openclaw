@@ -2,8 +2,8 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { subscribeSecretStoreChanges } from "./secret-store-changes.js";
 
 type OnRequestState = {
-  env: boolean;
-  protected: boolean;
+  env: readonly string[];
+  protected: readonly string[];
   started: number;
   applied: number;
   watchers: number;
@@ -12,7 +12,7 @@ type OnRequestState = {
 
 const state = resolveGlobalSingleton<OnRequestState>(
   Symbol.for("openclaw.secretStoreOnRequestState"),
-  () => ({ env: false, protected: false, started: 0, applied: 0, watchers: 0 }),
+  () => ({ env: [], protected: [], started: 0, applied: 0, watchers: 0 }),
 );
 
 export function readSecretStoreOnRequestState(): Readonly<
@@ -22,20 +22,16 @@ export function readSecretStoreOnRequestState(): Readonly<
 }
 
 async function applyStoreRead(read: number): Promise<void> {
-  const { readSecretStoreExecEnvironment } = await import("./secret-store.js");
-  const { entries = [] } = await readSecretStoreExecEnvironment({
-    includeSecretSentinels: false,
-    current: true,
-  });
+  const { listOnRequestSecretStoreEntries } = await import("./secret-store.js");
+  const entries = await listOnRequestSecretStoreEntries();
   if (read < state.applied) {
     return;
   }
   state.applied = read;
-  const onRequest = entries.filter((entry) => entry.injection === "on-request");
-  state.env = onRequest.some((entry) => entry.kind === "env");
-  state.protected = onRequest.some(
-    (entry) => entry.kind === "secret" && entry.allowedHosts.length > 0,
-  );
+  state.env = entries.filter((entry) => entry.kind === "env").map((entry) => entry.name);
+  state.protected = entries
+    .filter((entry) => entry.kind === "secret" && entry.allowedHosts.length > 0)
+    .map((entry) => entry.name);
 }
 
 export function refreshSecretStoreOnRequestState(): Promise<void> {

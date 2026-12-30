@@ -21,6 +21,7 @@ export type CodingToolAssembly = Generator<
 export async function prepareCodingToolAssemblyAsync(
   assembly: CodingToolAssembly,
   shared: PreparedToolConstruction,
+  { execAllowed }: { execAllowed: boolean },
 ): Promise<AnyAgentTool[]> {
   let step = assembly.next();
   while (!step.done) {
@@ -31,7 +32,11 @@ export async function prepareCodingToolAssemblyAsync(
     }
     let tools: AnyAgentTool[];
     if ("coreTools" in step.value) {
-      const { createCoreCodingTools } = await import("./core-coding-tools.js");
+      const { createCoreCodingTools, prepareExecSecretOffer } =
+        await import("./core-coding-tools.js");
+      if (execAllowed) {
+        await prepareExecSecretOffer(step.value.coreTools);
+      }
       shared.assertCurrent();
       tools = createCoreCodingTools(step.value.coreTools);
     } else if ("channelTools" in step.value) {
