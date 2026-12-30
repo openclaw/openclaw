@@ -67,7 +67,7 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   if (marker === launcher || !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
     return null;
   }
-  if (usesInstalledPackage || resolveShellPackageRoot() !== root) {
+  if (usesInstalledPackage || resolveShellPackageRoot() !== normalizePathForComparison(root)) {
     if (!(await isOlderPackage(root, slot))) {
       return null;
     }
