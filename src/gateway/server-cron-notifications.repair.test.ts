@@ -98,9 +98,7 @@ it.each([
   { delivered: true, changed: false, told: 1 },
   { delivered: true, changed: true, told: 0 },
   { delivered: false, changed: false, told: 0 },
-  { delivered: false, answerConfirmed: true as const, changed: false, told: 1 },
-  { delivered: false, answerConfirmed: true as const, changed: true, told: 0 },
-])("reports whether the repair left it to the owner", async ({ changed, told, ...reply }) => {
+])("reports whether the repair left it to the owner", async ({ delivered, changed, told }) => {
   const job = (message: string) => makeCronJob({ payload: { kind: "agentTurn", message } });
   let current = job("Old format");
   mocks.enqueueSessionEventForHost.mockReturnValue({
@@ -110,7 +108,7 @@ it.each([
       if (changed) {
         current = job("New format");
       }
-      return { status: "completed", executionStarted: true, ...reply };
+      return { status: "completed", executionStarted: true, delivered };
     }),
     cancel: () => true,
   });
@@ -155,11 +153,11 @@ describe("alert after a failed repair turn", () => {
   const { withFailureAlertCron } = setupFailureAlertSuite();
 
   it.each([
-    { answerConfirmed: undefined, alerts: 1 },
-    { answerConfirmed: true as const, alerts: 0 },
+    { delivered: false, alerts: 1 },
+    { delivered: true, alerts: 0 },
   ])(
-    "sends $alerts alerts when the answer was confirmed: $answerConfirmed",
-    ({ alerts, ...reply }) =>
+    "sends $alerts alerts when the answer was delivered: $delivered",
+    ({ alerts, delivered }) =>
       withFailureAlertCron({}, async (f) => {
         const context = { cron: f.cron } as unknown as GatewayRequestContext;
         const { runCronFailureRepair } = createGatewayCronFailureRepair({}, () => context);
@@ -169,8 +167,7 @@ describe("alert after a failed repair turn", () => {
           settled: Promise.resolve({
             status: "failed",
             executionStarted: true,
-            delivered: false,
-            ...reply,
+            delivered,
           }),
           cancel: () => true,
         });

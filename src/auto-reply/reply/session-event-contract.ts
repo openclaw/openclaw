@@ -44,7 +44,6 @@ export type SessionEventOutcome = {
   executionStarted: boolean;
   previouslyCommitted?: true;
   delivered: boolean;
-  answerConfirmed?: true;
   conversationResultCommitted?: true;
   summary?: string;
   nextCheckMs?: number;

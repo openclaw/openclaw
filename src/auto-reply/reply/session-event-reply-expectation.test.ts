@@ -119,9 +119,9 @@ it("carries host-only notification silence through admission to the CLI runner",
 });
 
 it.each([
-  { reply: "confirmed", metadata: { localTranscriptDeliveryConfirmed: true }, isError: false },
+  { reply: "confirmed", metadata: { assistantMessageIndex: 0 }, isError: false },
   { reply: "unconfirmed", metadata: {}, isError: false },
-  { reply: "failed", metadata: { localTranscriptDeliveryConfirmed: true }, isError: true },
+  { reply: "failed", metadata: { assistantMessageIndex: 0 }, isError: true },
 ] as const)(
   "reports a repair answer in the browser chat only when confirmed: $reply",
   async ({ reply, metadata, isError }) => {
@@ -157,8 +157,7 @@ it.each([
       });
       const outcome = await receipt.settled;
       expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-      expect(outcome.delivered).toBe(false);
-      expect(outcome.answerConfirmed).toBe(reply === "confirmed" ? true : undefined);
+      expect(outcome.delivered).toBe(reply === "confirmed");
     });
   },
 );
