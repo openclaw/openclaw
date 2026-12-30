@@ -6,6 +6,7 @@ import { inheritOptionFromParent } from "../command-options.js";
 import { addGatewayClientOptions } from "../gateway-rpc.js";
 import { setCommandJsonMode } from "../program/json-mode.js";
 import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
+import { getProgramContext } from "../program/program-context.js";
 import { CRON_GATEWAY_OPTION_NAMES, isCronMachineOutput } from "./output-mode.js";
 import {
   registerCronAddCommand,
@@ -34,7 +35,13 @@ export function registerCronCli(program: Command) {
     .addHelpText(
       "after",
       () =>
-        `\n${theme.muted("Docs:")} ${formatDocsLink("/cli/cron", "docs.openclaw.ai/cli/cron")}\n${theme.muted("Upgrade tip:")} run \`${formatRecoveryCommand("openclaw doctor --fix")}\` to normalize legacy automation storage.\n`,
+        `\n${theme.muted("Docs:")} ${formatDocsLink("/cli/cron", "docs.openclaw.ai/cli/cron")}\n${theme.muted("Upgrade tip:")} run \`${formatRecoveryCommand(
+          "openclaw doctor --fix",
+          {
+            OPENCLAW_PROFILE: getProgramContext(program)?.explicitProfile,
+            OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
+          },
+        )}\` to normalize legacy automation storage.\n`,
     );
 
   addGatewayClientOptions(cron);

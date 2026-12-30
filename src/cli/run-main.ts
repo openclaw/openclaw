@@ -588,6 +588,7 @@ export async function runCli(
     additionalStartupTrace?: ReturnType<typeof createGatewayDispatchStartupTrace>;
     retainConsoleRoutingUntilProcessExit?: boolean;
     runtimeRecoveryEnv?: NodeJS.ProcessEnv;
+    explicitProfile?: string;
   } = {},
 ) {
   delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
@@ -674,6 +675,7 @@ async function runCliWithPreparedOutputMode(
     resumeCapture?: () => void;
     onGatewayResourcesSettled: (outcome: "drained" | "retained") => void;
     runtimeRecoveryEnv: NodeJS.ProcessEnv;
+    explicitProfile?: string;
     serviceInstallation: GatewayServiceInstallationContext;
   },
 ) {
@@ -725,6 +727,7 @@ async function runCliWithPreparedOutputMode(
   if (parsedProfile.profile) {
     applyCliProfileEnv({ profile: parsedProfile.profile });
   }
+  const explicitProfile = parsedProfile.profile ?? options.explicitProfile;
   if (containerTargetName && parsedProfile.profile) {
     await configureStartupTraces();
     reportLauncherUsageError(1);
@@ -1186,7 +1189,11 @@ async function runCliWithPreparedOutputMode(
         ]),
       );
       const program = await startupTrace.measure("build-program", () =>
-        buildProgram({ doctorDatabasePreflight, runtimeRecoveryEnv: options.runtimeRecoveryEnv }),
+        buildProgram({
+          doctorDatabasePreflight,
+          runtimeRecoveryEnv: options.runtimeRecoveryEnv,
+          ...(explicitProfile ? { explicitProfile } : {}),
+        }),
       );
       await options.harnessCleanup?.pluginResources?.waitForRegistrations();
 
