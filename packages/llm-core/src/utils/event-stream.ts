@@ -442,32 +442,49 @@ function releaseStart(part: TextAppend) {
   return part;
 }
 
-function firstVisibleAppend(event: object, times: AssistantEventTiming | undefined) {
+function firstVisibleAppend(
+  event: object,
+  times: AssistantEventTiming | undefined,
+  settled = false,
+) {
   if (!times?.textAppends || !("delta" in event) || typeof event.delta !== "string") {
     return undefined;
   }
   const offset = event.delta.search(/\S/u);
-  if (offset <= 0) {
+  if (offset < 0 || (!settled && offset === 0)) {
     return undefined;
   }
-  let part = times.textAppends;
-  while (part.previous && part.previous.end > offset) {
-    part = part.previous;
+  let first: TextAppend | undefined;
+  for (
+    let part: TextAppend | undefined = times.textAppends;
+    part && part.end > offset;
+    part = part.previous
+  ) {
+    if (
+      !settled ||
+      (!part.pendingOutput && /\S/u.test(event.delta.slice(part.previous?.end ?? 0, part.end)))
+    ) {
+      first = part;
+    }
   }
-  return part.previous ? releaseStart(part) : undefined;
+  return first && (settled || first.previous) ? releaseStart(first) : undefined;
 }
 
 export function getAssistantEventTimes(
   event: object,
   observeTiming = true,
-): (AssistantEventTiming & { pendingSnapshotAt?: number }) | undefined {
+): (AssistantEventTiming & { pendingSnapshotAt?: number; settledText?: TextArrival }) | undefined {
   if (!observeTiming) {
     return peekAssistantTiming(event);
   }
   const raw = resolveAssistantTiming(event);
   const visible = firstVisibleAppend(event, raw);
-  const times =
+  const selected =
     raw && visible ? { ...raw, ...textArrival(visible, Boolean(visible.buffered)) } : raw;
+  const times =
+    selected?.pendingOutput === "text" && selected.textAppends
+      ? { ...selected, settledText: firstVisibleAppend(event, selected, true) }
+      : selected;
   if (!times?.replayGroup || !times.textAppends) {
     if (times?.pendingOutput === "text" && times.snapshotAt !== undefined && !times.provisional) {
       return { ...times, pendingSnapshotAt: times.snapshotAt, snapshotAt: undefined };
@@ -1217,7 +1234,11 @@ export class AssistantMessageEventStream
   implements AssistantMessageEventStreamContract
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
-  private delivery?: { event: AssistantMessageEvent; times: AssistantEventTiming };
+  private delivery?: {
+    event: AssistantMessageEvent;
+    times: AssistantEventTiming;
+    blankTail: boolean;
+  };
 
   protected override beforeDequeue(event: AssistantMessageEvent) {
     if (event === this.delivery?.event) {
@@ -1332,7 +1353,9 @@ export class AssistantMessageEventStream
           if (
             !end &&
             tail &&
-            (!event.delta || Boolean(tail.buffered) === Boolean(event.buffered))
+            (!event.delta ||
+              (Boolean(tail.buffered) === Boolean(event.buffered) &&
+                (!delivery.blankTail || !/\S/u.test(event.delta))))
           ) {
             tail.end += event.delta.length;
             delivery.event = combined;
@@ -1367,7 +1390,7 @@ export class AssistantMessageEventStream
             event.buffered,
           );
           if (onlyDelivery) {
-            this.delivery = { event: combined, times };
+            this.delivery = { event: combined, times, blankTail: !/\S/u.test(event.delta) };
           } else {
             assistantEventTimes.set(combined, times);
           }

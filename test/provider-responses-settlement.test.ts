@@ -5252,6 +5252,101 @@ it.each(
 });
 
 it.each([
+  "blank end",
+  "blank only",
+  "pending exact",
+  "pending trimmed",
+  "unstamped live",
+  "unstamped replay",
+])("first settled output after non-output ranges: %s", async (mode) => {
+  const clock = producerClock();
+  const model = makeCompletionsModel();
+  const queue = createAssistantMessageEventStream();
+  const blank = mode.startsWith("blank");
+  const pending = mode.startsWith("pending");
+  const buffered = mode === "unstamped replay";
+  const answer = mode === "blank only" ? "" : "answer";
+  const text = (blank || pending ? "  " : " \n") + answer;
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    blank
+      ? wrapStreamFnTextTransforms({
+          streamFn: () => queue,
+          output: [{ from: "header", to: "  " }],
+        })
+      : () => queue,
+    callContext(model, "settled"),
+  )(model, { messages: [] });
+  const delta = (value: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: value });
+  clock.mockReturnValue(start + 20);
+  if (blank) {
+    queue.push(
+      {
+        type: "text_end",
+        contentIndex: 0,
+        content: "header",
+        partial: createAssistantOutput(model),
+      },
+      { snapshotAt: start + 10 },
+    );
+    clock.mockReturnValue(start + 60);
+    if (answer) {
+      queue.push({ ...delta(answer), contentIndex: 1 });
+    }
+  } else if (pending) {
+    const draft = delta("draft");
+    recordAssistantEventSnapshot(draft, undefined, true, "text", 0);
+    queue.push(draft);
+    clock.mockReturnValue(start + 60);
+    queue.push(
+      { ...delta(text), buffered: true },
+      {
+        trackTextAppends: {
+          held: 2,
+          length: text.length,
+          trimmedSuffix: mode === "pending trimmed",
+        },
+      },
+    );
+  } else {
+    const source = createAssistantMessageEventStream();
+    setStreamTimingInterest(source, false);
+    const append = (value: string, held: boolean) =>
+      source.push({ ...delta(value), ...(held ? { buffered: true as const } : {}) });
+    clock.mockReturnValue(start + 10);
+    append(" ", !buffered);
+    clock.mockReturnValue(start + 20);
+    append("\n", buffered);
+    clock.mockReturnValue(start + 60);
+    append(answer, buffered);
+    const first = await source[Symbol.asyncIterator]().next();
+    if (first.done || first.value.type !== "text_delta") {
+      throw new Error("missing merged answer");
+    }
+    expect(Boolean(first.value.buffered)).toBe(buffered);
+    queue.push(first.value);
+  }
+  clock.mockReturnValue(start + 100);
+  finishTextAt100(queue, model, blank ? "header" + answer : text);
+  const delivered = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      delivered.push(event.delta);
+    }
+    if (event.type === "text_end") {
+      delivered.push(event.content);
+    }
+  }
+  expect(delivered.join("")).toBe((pending ? "draft" : "") + text);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text }]);
+  const live = mode === "pending exact" || mode === "blank end";
+  expect(await exportedTiming()).toEqual({
+    first: live ? 60 : undefined,
+    bound: !live && answer ? 60 : undefined,
+    generation: live ? 40 : undefined,
+  });
+});
+
+it.each([
   "blank snapshot",
   "visible snapshot",
   "removed suffix",

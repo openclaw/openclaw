@@ -671,13 +671,14 @@ export function createModelObserver(params: {
       observeTiming: boolean,
     ) {
       const text =
-        observeTiming &&
-        isRecord(chunk) &&
-        chunk.type === "text_delta" &&
-        typeof chunk.delta === "string"
-          ? chunk.delta
+        observeTiming && isRecord(chunk)
+          ? chunk.type === "text_delta"
+            ? chunk.delta
+            : chunk.type === "text_end"
+              ? chunk.content
+              : undefined
           : undefined;
-      const blank = text !== undefined && !/\S/u.test(text);
+      const blank = typeof text === "string" && !/\S/u.test(text);
       const timing =
         !blank && isRecord(chunk) ? getAssistantEventTimes(chunk, observeTiming) : undefined;
       const elapsed = observeModelResponse(
@@ -704,19 +705,7 @@ export function createModelObserver(params: {
       ) {
         return;
       }
-      let live: NonNullable<typeof timing>["textAppends"];
-      for (
-        let part = timing?.pendingOutput ? timing.textAppends : undefined;
-        part;
-        part = part.previous
-      ) {
-        if (
-          !part.pendingOutput &&
-          (text === undefined || /\S/u.test(text.slice(part.previous?.end ?? 0, part.end)))
-        ) {
-          live = part;
-        }
-      }
+      const live = timing?.settledText;
       if (timing?.pendingOutput && !live) {
         return;
       }
