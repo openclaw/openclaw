@@ -418,6 +418,9 @@ describe("Control UI Gateway target lineage", () => {
     );
     await vi.waitFor(() => expect(container.textContent).toContain("Collapse or Close"));
     expect(container.querySelector(".connect-splash button")).toBeNull();
+    const exit = container.querySelector(".connect-splash a");
+    expect(exit?.textContent).toBe("Open dashboard");
+    expect(exit?.getAttribute("href")).toBe("/");
   });
 
   it("suppresses app update notifications after late Android admission", async () => {

@@ -139,6 +139,32 @@ it.each(["start", "connect", "plugins"])(
 );
 
 describe("startup config requests", () => {
+  it("scopes configuration auth to the document on startup and after Gateway changes", async () => {
+    const remote = "wss://other.example";
+    const { gateway } = useGateway({
+      settings: { ...loadSettings(), gatewayUrl: remote, token: "fixture-remote" },
+    });
+    window.history.replaceState({}, "", "/focus/terminal");
+    const headers: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (url === CONTROL_UI_BOOTSTRAP_CONFIG_PATH) {
+        const request = new Headers(init?.headers);
+        headers.push(
+          request.get("X-OpenClaw-Gateway-Authorization") ?? request.get("Authorization"),
+        );
+      }
+      return Response.json({ basePath: "" });
+    });
+    await startDocument();
+    expect(headers).toEqual([null]);
+    gateway.connect({ gatewayUrl: "wss://gateway.example", token: "fixture-local" });
+    await runtime!.context.config.refresh();
+    expect(headers.at(-1)).toBe("Bearer fixture-local");
+    gateway.connect({ gatewayUrl: remote, token: "fixture-remote" });
+    await runtime!.context.config.refresh();
+    expect(headers.at(-1)).toBeNull();
+    expect(headers).not.toContain("Bearer fixture-remote");
+  });
   afterEach(() => document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE));
 
   it.each([
@@ -1205,8 +1231,36 @@ describe("pending Gateway credentials", () => {
     persistSessionToken(nextGatewayUrl, "");
   });
 
-  it("uses paired-device credentials while other connection bootstrap work is pending", async () => {
+  it("keeps a different Gateway's paired-device token off document config requests", async () => {
     const gatewayUrl = "ws://localhost";
+    setNativeAuth({ gatewayUrl });
+    window.history.replaceState({}, "", "/settings/appearance");
+    const store = useGateway({ settings: { ...loadSettings(), gatewayUrl, token: "" } });
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ basePath: "" }));
+    vi.stubGlobal("fetch", fetchMock);
+    runtime = bootstrapApplication();
+    runtime.context.gateway.start();
+    const client = store.current();
+    client.request.mockImplementation(async () => ({}));
+    client.testOptions.onHello?.({
+      type: "hello-ok",
+      protocol: 1,
+      auth: { role: "operator", scopes: ["operator.admin"], deviceToken: "fixture-device-token" },
+    });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const requests = fetchMock.mock.calls.filter(
+      ([url]) => url === CONTROL_UI_BOOTSTRAP_CONFIG_PATH,
+    );
+    expect(requests.length).toBeGreaterThan(0);
+    for (const [, init] of requests) {
+      const headers = new Headers(init?.headers);
+      expect(headers.has("Authorization")).toBe(false);
+      expect(headers.has("X-OpenClaw-Gateway-Authorization")).toBe(false);
+    }
+  });
+
+  it("uses paired-device credentials while other connection bootstrap work is pending", async () => {
+    const gatewayUrl = "wss://gateway.example";
     setNativeAuth({ gatewayUrl });
     window.history.replaceState({}, "", "/settings/appearance");
     const store = useGateway({

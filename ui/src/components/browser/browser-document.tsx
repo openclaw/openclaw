@@ -80,6 +80,9 @@ export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps 
                     }
                   >
                     <span>{t("connection.nativeAdmission.browserPending")}</span>
+                    <a class="btn" href={value.context.basePath || "/"}>
+                      {t("connection.nativeAdmission.openDashboard")}
+                    </a>
                   </Show>
                 </div>
               </main>

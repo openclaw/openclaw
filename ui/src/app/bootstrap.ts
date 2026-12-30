@@ -158,9 +158,8 @@ export function bootstrapApplication(
   });
   const isDocumentGateway = () =>
     gatewayCredentialScope(gateway.connection.gatewayUrl) === documentGatewayScope;
-  const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
-    isDocumentGateway() ? getGatewayAuth() : {},
-  );
+  const getDocumentAuth = () => (isDocumentGateway() ? getGatewayAuth() : {});
+  const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, getDocumentAuth);
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
   const bootRecord = initial.bootRecord;
@@ -224,7 +223,7 @@ export function bootstrapApplication(
   const config = createApplicationConfigCapability({
     resourceBasePath,
     embedded: initial.embedded,
-    getAuth: getGatewayAuth,
+    getAuth: getDocumentAuth,
   });
   const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
   if (documentPreferences) {

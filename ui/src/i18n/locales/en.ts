@@ -1271,7 +1271,8 @@ const startupEnglish = {
       recoveryReload: "Reload page",
       browserSignIn: "Browser sign-in",
       browserPending:
-        "Waiting for the OpenClaw app. Use the Android browser card’s Collapse or Close button to return to chat.",
+        "Waiting for the OpenClaw app. In an Android browser card, use Collapse or Close to return to chat.",
+      openDashboard: "Open dashboard",
       terminalPending:
         "Waiting for the OpenClaw app. To retry, use Back in the Android Settings header, then reopen Terminal.",
       focusPending:
