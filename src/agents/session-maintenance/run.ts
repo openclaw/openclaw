@@ -375,6 +375,7 @@ export function scheduleSessionMaintenance(
                               followupRun.run.timeoutMs = budget.remainingMs();
                               assertTurnCurrent();
                               await memory.runMemoryFlushIfNeeded({
+                                backgroundMaintenance: true,
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
