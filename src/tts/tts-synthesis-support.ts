@@ -1,22 +1,17 @@
-import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
-import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
-import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { redactSensitiveText } from "../logging/redact.js";
-import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import {
   acquirePluginCapabilityProviders,
   finishCapabilityOperation,
 } from "../plugins/capability-provider-acquisition.js";
 import { buildCapabilityProviderIndex } from "../plugins/provider-registry-shared.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
-import { looksLikeSecretSentinel } from "../secrets/sentinel.js";
 import { readTrimmedStringAlias } from "../utils/string-readers.js";
 import {
   createSpeechProviderRegistry,
@@ -34,7 +29,6 @@ import {
   resolvePersonaProviderConfig,
   resolvePrimaryTtsProviderCandidate,
   resolveSpeechProviderTimeoutMs,
-  resolveSpeechProviderRawConfig,
   resolveTtsProviderAsync,
   resolveTtsProviderCandidates,
   type TtsProviderRegistry,
@@ -52,7 +46,11 @@ import {
   resolveTtsPrefsPathAsync,
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
-import type { VoiceModelRef, VoiceProviderCandidate } from "./voice-models.js";
+import {
+  resolveVoiceModelRefs,
+  type VoiceModelRef,
+  type VoiceProviderCandidate,
+} from "./voice-models.js";
 
 function isTtsTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) {
@@ -104,19 +102,11 @@ type TtsProviderReadyResolution =
       personaBinding?: "missing";
     };
 
-export type TtsFallbackApiKeyResolver = (params: {
-  provider: string;
-  cfg: OpenClawConfig;
-  providerConfig: SpeechProviderConfig;
-  modelBaseUrl?: string;
-}) => Promise<string | undefined>;
-
 type TtsRequestSetupParams = {
   text: string;
   cfg: OpenClawConfig;
   prefsPath?: string;
   providerOverride?: TtsProvider;
-  additionalProviderIds?: readonly string[];
   disableFallback?: boolean;
   isTalk?: boolean;
   agentId?: string;
@@ -184,7 +174,10 @@ export async function acquireTtsRequest(
         await queries.resolveProviders({ cfg }),
         "canonical",
       );
-      for (const providerId of params.additionalProviderIds ?? []) {
+      const voiceModels = params.disableFallback
+        ? []
+        : resolveVoiceModelRefs(cfg.agents?.defaults?.voiceModel);
+      for (const { provider: providerId } of voiceModels) {
         const provider = await queries.resolveProvider({ providerId, cfg });
         const canonical = normalizeSpeechProviderId(provider?.id);
         if (
@@ -296,7 +289,6 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   providers: VoiceProviderCandidate[];
   synthesisText: string;
   isTalk?: boolean;
-  resolveFallbackApiKey?: TtsFallbackApiKeyResolver;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -402,85 +394,15 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         const context = {
           cfg,
           agentDir: params.agentDir,
-          selectedExplicitly: candidateProvider.id === params.chosenProvider,
+          selectedExplicitly:
+            candidateProvider.id === params.chosenProvider ||
+            (Boolean(voiceModel) && provider !== primaryProvider),
           providerConfig: merged.providerConfig,
           timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
         };
-        const resolveProviderConfig = (rawProviderConfig: SpeechProviderConfig) => ({
-          ...rawProviderConfig,
-          ...candidateProvider.resolveConfig?.({
-            cfg,
-            rawConfig: {
-              ...config.rawConfig,
-              [candidateProvider.id]: rawProviderConfig,
-              providers: {
-                ...asNonArrayRecord(config.rawConfig?.providers),
-                [candidateProvider.id]: rawProviderConfig,
-              },
-            },
-            timeoutMs: context.timeoutMs,
-          }),
-        });
-        if (
-          params.resolveFallbackApiKey &&
-          voiceModel &&
-          provider !== primaryProvider &&
-          candidateProvider.resolveConfig
-        ) {
-          context.providerConfig = resolveProviderConfig(context.providerConfig);
-        }
-        const isConfigured = () =>
-          candidateProvider.isConfiguredAsync
-            ? candidateProvider.isConfiguredAsync(context)
-            : candidateProvider.isConfigured(context);
-        let configured = await isConfigured();
-        if (
-          !configured &&
-          voiceModel &&
-          provider !== primaryProvider &&
-          params.resolveFallbackApiKey
-        ) {
-          const raw = resolveSpeechProviderRawConfig({
-            rawConfig: config.rawConfig,
-            providerId: candidateProvider.id,
-            provider: candidateProvider,
-            cfg,
-          }).providerConfig;
-          const explicitConfig = { ...raw, ...merged.personaProviderConfig };
-          if (!Object.hasOwn(explicitConfig, "apiKey")) {
-            params.signal?.throwIfAborted();
-            const modelConfig = resolveMergedModelProviderConfig(cfg, candidateProvider.id);
-            let modelBaseUrl: string | undefined;
-            if (modelConfig?.baseUrl && candidateProvider.resolveConfig) {
-              const inherited = resolveProviderConfig({
-                ...context.providerConfig,
-                baseUrl: undefined,
-              });
-              const explicit = resolveProviderConfig({
-                ...context.providerConfig,
-                baseUrl: modelConfig.baseUrl,
-              });
-              const inheritedBaseUrl = normalizeOptionalString(inherited.baseUrl);
-              if (inheritedBaseUrl === normalizeOptionalString(explicit.baseUrl)) {
-                modelBaseUrl = inheritedBaseUrl;
-              }
-            }
-            const apiKey = await params.resolveFallbackApiKey({
-              provider: candidateProvider.id,
-              cfg,
-              providerConfig: context.providerConfig,
-              ...(modelBaseUrl ? { modelBaseUrl } : {}),
-            });
-            params.signal?.throwIfAborted();
-            if (apiKey) {
-              if (!isNonSecretApiKeyMarker(apiKey) && !looksLikeSecretSentinel(apiKey)) {
-                registerSecretValueForRedaction(apiKey);
-              }
-              context.providerConfig = { ...context.providerConfig, apiKey };
-              configured = await isConfigured();
-            }
-          }
-        }
+        const configured = await (candidateProvider.isConfiguredAsync
+          ? candidateProvider.isConfiguredAsync(context)
+          : candidateProvider.isConfigured(context));
         if (!configured) {
           return {
             kind: "skip",
@@ -498,7 +420,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         return {
           kind: "ready",
           provider: candidateProvider,
-          providerConfig: context.providerConfig,
+          providerConfig: merged.providerConfig,
           personaProviderConfig: merged.personaProviderConfig,
           synthesisPersona:
             persona?.fallbackPolicy === "provider-defaults" && merged.personaBinding === "missing"
@@ -562,7 +484,9 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         text: prepared.text,
         cfg,
         agentDir: params.agentDir,
-        selectedExplicitly: resolvedProvider.provider.id === params.chosenProvider,
+        selectedExplicitly:
+          resolvedProvider.provider.id === params.chosenProvider ||
+          (Boolean(voiceModel) && provider !== primaryProvider),
         providerConfig: prepared.providerConfig,
         target: params.target,
         providerOverrides: prepared.providerOverrides,

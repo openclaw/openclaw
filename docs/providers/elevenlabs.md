@@ -26,13 +26,11 @@ export ELEVENLABS_API_KEY="..."
 ```
 
 If no key is set in config or the environment, a saved `elevenlabs` API key also
-works for the voice list, and for speech when ElevenLabs is the provider you chose.
-
-Local `openclaw infer tts convert --local` can also use a saved key when it reaches
-an explicitly configured, speech-capable ElevenLabs fallback in
-`agents.defaults.voiceModel.fallbacks`. This does not activate saved keys for
-automatic fallbacks or transcription-only references such as `elevenlabs/scribe_v2`.
-Keys in speech config or the environment still take precedence.
+works for the voice list, and for speech when ElevenLabs is the provider you chose
+or a speech-capable fallback in `agents.defaults.voiceModel.fallbacks`. This works
+for Gateway speech, agent replies, automatic text-to-speech and local conversion.
+Automatic provider fallback and transcription-only references such as
+`elevenlabs/scribe_v2` do not activate saved keys.
 
 ## Text-to-speech
 

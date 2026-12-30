@@ -25,10 +25,6 @@ import {
   normalizeGoogleTtsModel,
   normalizeGoogleTtsVoiceName,
 } from "./speech-models.js";
-import {
-  DEFAULT_GOOGLE_API_BASE_URL,
-  normalizeGoogleGenerativeAiBaseUrl,
-} from "./src/google-api-base-url.js";
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 
 type GoogleTtsDialogueSpeaker = {
@@ -542,16 +538,7 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
     defaultModel: DEFAULT_GOOGLE_TTS_MODEL,
     models: GOOGLE_TTS_MODELS,
     voices: GOOGLE_PREBUILT_VOICES,
-    resolveConfig: ({ cfg, rawConfig }) => {
-      const resolved = normalizeGoogleTtsProviderConfig(rawConfig);
-      return {
-        ...resolved,
-        baseUrl:
-          normalizeGoogleGenerativeAiBaseUrl(
-            resolved.baseUrl ?? normalizeOptionalString(cfg.models?.providers?.google?.baseUrl),
-          ) ?? DEFAULT_GOOGLE_API_BASE_URL,
-      };
-    },
+    resolveConfig: ({ rawConfig }) => normalizeGoogleTtsProviderConfig(rawConfig),
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeGoogleTtsProviderConfig(baseTtsConfig);

@@ -4,34 +4,18 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { resolveDefaultAgentDir } from "../../agents/agent-scope-config.js";
-import { loadAuthProfileStoreForRuntimeAsync } from "../../agents/auth-profiles/store-runtime.js";
-import { resolveExplicitProviderNoAuth } from "../../agents/model-auth-markers.js";
-import { assertProviderAuthReady } from "../../agents/model-auth-provider-admission.js";
-import {
-  assertInlineProviderApiKeyUsable,
-  resolveProviderEntryApiKeyProfileReference,
-  resolveUsableCustomProviderApiKey,
-  shouldPreferExplicitConfigApiKeyAuth,
-} from "../../agents/model-auth-provider-config.js";
-import { resolveProviderEntryApiKeyAuth } from "../../agents/model-auth-provider.js";
-import { resolveManagedSecretRefRuntimeProviderAuth } from "../../agents/model-auth-runtime-config.js";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
-import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
 import { isLoopbackHost } from "../../gateway/net.js";
-import { resolveProviderAuthProfileApiKey } from "../../plugins/provider-auth-availability.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveModelRefOverride } from "../../shared/model-ref-override.js";
 import { canonicalizeSpeechProviderId, listSpeechProviders } from "../../tts/provider-registry.js";
-import { persistTtsAudioToMediaStore } from "../../tts/tts-audio-store.js";
 import type { TtsResult } from "../../tts/tts-runtime-types.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
 import { resolveTtsPersonaList } from "../../tts/tts-settings.js";
-import { textToSpeechCore } from "../../tts/tts-synthesis.js";
 import {
   getTtsProviderAsync,
   listTtsPersonas,
@@ -39,6 +23,7 @@ import {
   resolveExplicitTtsOverridesAsync,
   resolveTtsConfig,
   resolveTtsPrefsPathAsync,
+  textToSpeech,
 } from "../../tts/tts.js";
 import { getTtsCommandSecretTargetIds } from "../command-secret-targets.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
@@ -111,73 +96,14 @@ export async function runTtsConvert(params: {
       voiceId: params.voiceId,
       channelId: params.channel,
     });
-    const localResult = await textToSpeechCore(
-      {
-        text: params.text,
-        cfg: effectiveCfg,
-        prefsPath,
-        channel: params.channel,
-        overrides: { ...overrides, provider: overrides.provider ?? ttsProvider },
-        disableFallback: Boolean(overrides.provider),
-        signal,
-      },
-      persistTtsAudioToMediaStore,
-      async ({ provider, cfg: requestConfig, providerConfig, modelBaseUrl }) => {
-        const providerParams = { provider, cfg: requestConfig };
-        const modelConfig = resolveMergedModelProviderConfig(requestConfig, provider);
-        const [speechBaseUrl, ...modelBaseUrls] = [
-          providerConfig.baseUrl,
-          modelConfig?.baseUrl,
-          modelBaseUrl,
-        ].map((value) => {
-          const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
-          return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
-        });
-        const matchesModelDestination = Boolean(
-          speechBaseUrl && modelBaseUrls.includes(speechBaseUrl),
-        );
-        if (
-          matchesModelDestination &&
-          resolveExplicitProviderNoAuth({ provider, providerConfig: modelConfig })
-        ) {
-          return undefined;
-        }
-        if (matchesModelDestination && modelConfig?.apiKey !== undefined) {
-          const agentDir = resolveDefaultAgentDir(requestConfig);
-          const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
-            config: requestConfig,
-            readOnly: true,
-            allowKeychainPrompt: false,
-            externalCli: { mode: "none" },
-          });
-          const reference = resolveProviderEntryApiKeyProfileReference({
-            ...providerParams,
-            store,
-          });
-          if (reference.kind === "profile" || reference.kind === "profile-incompatible") {
-            if (store.profiles[reference.profileId]?.type !== "api_key") {
-              throw new Error(
-                `Speech fallback for "${provider}" requires an API-key profile. Select a compatible API-key profile or configure tts.providers.${provider}.apiKey.`,
-              );
-            }
-            return (
-              await resolveProviderEntryApiKeyAuth({ ...providerParams, store, agentDir, signal })
-            )?.apiKey;
-          }
-          if (shouldPreferExplicitConfigApiKeyAuth(requestConfig, provider)) {
-            await assertProviderAuthReady({ ...providerParams, agentDir });
-            const configured =
-              resolveManagedSecretRefRuntimeProviderAuth(providerParams) ??
-              resolveUsableCustomProviderApiKey(providerParams);
-            if (configured?.apiKey) {
-              assertInlineProviderApiKeyUsable({ store, provider });
-              return configured.apiKey;
-            }
-          }
-        }
-        return resolveProviderAuthProfileApiKey({ ...providerParams, profileTypes: ["api_key"] });
-      },
-    );
+    const localResult = await textToSpeech({
+      text: params.text,
+      cfg: effectiveCfg,
+      prefsPath,
+      channel: params.channel,
+      overrides,
+      disableFallback: Boolean(overrides.provider),
+    });
     if (!localResult.success || !localResult.audioPath) {
       throw new Error(localResult.error ?? "TTS conversion failed");
     }
@@ -254,8 +180,7 @@ async function injectTtsAuthProfileApiKey(params: {
     provider: providerId,
     cfg,
   }).catch(() => undefined);
-  const apiKey = auth?.mode === "api-key" ? auth.apiKey : undefined;
-  if (!apiKey) {
+  if (!auth?.apiKey || auth.mode !== "api-key") {
     return cfg;
   }
 
@@ -270,7 +195,7 @@ async function injectTtsAuthProfileApiKey(params: {
   const key = existing?.key ?? providerId;
   const providerConfig = {
     ...(isObjectRecord(existing?.value) ? existing.value : {}),
-    apiKey,
+    apiKey: auth.apiKey,
   };
   tts.providers = {
     ...(isObjectRecord(tts.providers) ? tts.providers : {}),

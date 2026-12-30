@@ -137,7 +137,6 @@ async function requestElevenLabsTts(params: ElevenLabsTtsRequestParams, stream: 
     await assertOkOrThrowProviderError(
       result.response,
       params.usesSavedKey ? "ElevenLabs API error with your saved API key" : "ElevenLabs API error",
-      { requestHeaders: { "xi-api-key": params.apiKey } },
     );
     return result;
   } catch (error) {

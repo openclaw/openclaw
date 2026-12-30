@@ -357,11 +357,6 @@ vi.mock("../tts/tts.js", () => ({
   textToSpeech: mocks.textToSpeech,
 }));
 
-vi.mock("../tts/tts-synthesis.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../tts/tts-synthesis.js")>()),
-  textToSpeechCore: mocks.textToSpeech,
-}));
-
 vi.mock("../tts/tts-settings-write-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tts/tts-settings-write-worker.js")>()),
   updateTtsPrefsAsync: mocks.updateTtsPrefsAsync,

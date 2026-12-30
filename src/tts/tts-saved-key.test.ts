@@ -110,6 +110,32 @@ describe("speech with a saved ElevenLabs key", () => {
       expect(keys).toEqual(Array.from({ length: 5 }, () => "synthetic-saved"));
     }));
 
+  it("uses a saved key for configured speech fallbacks, not automatic or transcription candidates", () =>
+    withSpeech({ provider: "unavailable" }, async ({ cfg, keys, state }) => {
+      await saveKey(state, "synthetic-saved");
+      for (const fallbacks of [
+        [],
+        ["elevenlabs/scribe_v2"],
+        ["elevenlabs/eleven_multilingual_v2"],
+      ]) {
+        const configured = {
+          ...cfg,
+          agents: { ...cfg.agents, defaults: { voiceModel: { fallbacks } } },
+        };
+        await state.writeConfig(configured);
+        setRuntimeConfigSnapshot(configured, configured);
+        const result = await synthesizeSpeech({ text, cfg: configured });
+        if (fallbacks[0] === "elevenlabs/eleven_multilingual_v2") {
+          expect(result).toMatchObject({ success: true, provider: "elevenlabs" });
+          expect(result.audioBuffer).toEqual(Buffer.alloc(2048, 1));
+          expect(keys).toEqual(["synthetic-saved"]);
+        } else {
+          expect(result.success).toBe(false);
+          expect(keys).toEqual([]);
+        }
+      }
+    }));
+
   it.each([
     { configKey: "synthetic-config", envKey: "synthetic-env", used: "synthetic-config" },
     { envKey: "synthetic-env", used: "synthetic-env" },
