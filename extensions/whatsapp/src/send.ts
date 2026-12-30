@@ -267,18 +267,25 @@ export async function sendMessageWhatsApp(
             : await active.sendMessage(to, part, buffer, mime),
         );
         acceptedResults.push(accepted);
+        const receipt =
+          options.quotedMessageKey &&
+          accepted.receipt?.parts.some((receiptPart) => receiptPart.nativeReplyAbsent)
+            ? accepted.receipt
+            : undefined;
         const result = {
           messageId: accepted.messageId,
           toJid: await resolveSentChatJid(accepted, jid, account),
         };
         return {
           ...result,
-          ...(reportProgress
+          ...(reportProgress || receipt
             ? {
                 receipt: createMessageReceiptFromOutboundResults({
-                  results: [{ channel: "whatsapp", ...result }],
+                  results: [{ channel: "whatsapp", ...result, ...(receipt ? { receipt } : {}) }],
                   kind: buffer ? "media" : "text",
-                  replyToId,
+                  replyToId: receipt?.parts.every((receiptPart) => receiptPart.nativeReplyAbsent)
+                    ? undefined
+                    : replyToId,
                 }),
               }
             : {}),
@@ -290,7 +297,9 @@ export async function sendMessageWhatsApp(
         const trailingResult = await sendPart(trailingText);
         await reportProgress?.(trailingResult);
       }
-      return { messageId: result.messageId, toJid: result.toJid };
+      return result.receipt?.parts.some((receiptPart) => receiptPart.nativeReplyAbsent)
+        ? result
+        : { messageId: result.messageId, toJid: result.toJid };
     } catch (err) {
       logger.error({ err: String(err), to, hasMedia }, "failed to send via web session");
       const firstAccepted = acceptedResults[0];

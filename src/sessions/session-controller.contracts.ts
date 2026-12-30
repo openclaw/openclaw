@@ -497,6 +497,7 @@ export type SessionControllerSourceCustody = {
   releaseAuthority?: () => void;
   releaseCallbacks?: () => void;
   failure?: unknown;
+  retryFailure?: unknown;
   accessCheckRetries?: number;
   disposeSource?: () => void;
   rpcAdopted?: boolean;
@@ -523,6 +524,8 @@ export type SessionControllerInput = {
   sourceAdapter?: SessionControllerSourceAdapter;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
+  /** The chat still waits for a result of its own, so its last message has not come yet. */
+  chatAwaitsResult?: () => boolean;
   /** Its turn was already put back once before it started. */
   putBack?: boolean;
   readonly continuationCaller?: Readonly<{
@@ -546,15 +549,18 @@ export type SessionControllerInput = {
     settle(accepted: boolean): void;
     readonly withdrawal: AbortController;
     admitted?: boolean;
+    submitted?: boolean;
     accepted?: boolean;
   };
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
   scheduledAtAdmission?: true;
+  progressCardRefresh?: true;
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
+    allowPendingUserInputAnswer?: false;
     waitsForAutomation?: () => boolean;
     retry: (
       target: ReplyMessageInjectionTarget,
@@ -586,8 +592,30 @@ export type SessionControllerInput = {
   payload: "unbound" | "ready" | "summary";
 };
 
+export function isWaitingForegroundDirectTurn(input: SessionControllerInput): boolean {
+  return (
+    input.taskTurnKind === "direct" &&
+    input.phase === "waiting" &&
+    input.task !== undefined &&
+    !input.claim &&
+    !input.retirementRequested &&
+    !input.abortSignal.aborted &&
+    input.sourceAdapter?.projectSessionActive !== false
+  );
+}
+
+export function waitsForChatResult(input: SessionControllerInput): boolean {
+  return (
+    (input.policy.mode === "followup" || input.policy.mode === "collect") &&
+    input.steer?.requestedAtSequence === undefined &&
+    input.chatAwaitsResult?.() === true
+  );
+}
+
+/** A held message lets others pass, the awaited result above all. */
 export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
   return (
+    !(input.phase === "waiting" && input.custody.enqueued && waitsForChatResult(input)) &&
     (input.phase !== "replying" || input.retirementRequested === true) &&
     !input.claim?.operation?.admissionRetired
   );
@@ -604,16 +632,34 @@ export type SessionControllerMailboxClaim = {
   operation?: ReplyOperation;
   released: boolean;
   releaseRequested?: boolean;
+  pendingReplyTakeovers?: Set<(event: ReplyTakeover) => void>;
   retryBeforeExecution?: boolean;
+  failedBeforeExecution?: true;
   /** The mailbox's `personStreak` before this claim, restored when its turn is first put back. */
   personStreakBefore?: number;
 };
+
+export function isProgressCardRefreshOnlyClaim(
+  claim: SessionControllerMailboxClaim | undefined,
+): boolean {
+  return (
+    claim !== undefined &&
+    claim.inputs.length > 0 &&
+    claim.inputs.every((input) => input.progressCardRefresh === true)
+  );
+}
+
+export type ReplyTakeover =
+  | { replaced: SessionControllerInput; replacement: SessionControllerInput }
+  | readonly SessionControllerInput[]
+  | undefined;
 
 export type SessionControllerMailbox = {
   readonly key: string;
   readonly owner: SessionControllerEntry;
   clearing?: boolean;
   nextSequence: number;
+  replyTakeovers?: Set<(event: ReplyTakeover) => void>;
   entries: SessionControllerInput[];
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;
@@ -731,6 +777,8 @@ export type ReplyOperationRunState = {
   replyCompletion?: ReplyCompletion;
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
+  settleCollaborativeSteeringRefusal?: () => Promise<string>;
+  collaborativeSteeringRefusalNotice?: string;
   followupQueueDisposition?: FollowupQueueDisposition;
   /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
   queuedBehindStuckRun?: true;

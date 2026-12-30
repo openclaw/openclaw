@@ -27,6 +27,7 @@ vi.mock("./sidebar-agent-roster.tsx", async (importOriginal) => {
 
 setupSidebarTest();
 beforeAll(installRunAnimationSync);
+beforeAll(() => vi.importActual("/src/components/sidebar-agent-roster.tsx"));
 
 it.each(["pointermove", "pointerdown"])(
   "keeps the hit target through live activity after %s without retaining removed sessions",
@@ -150,8 +151,8 @@ const agents = {
   agents: [{ id: "main", name: "Main" }],
 };
 const ring = (row: HTMLElement) => row.querySelector<HTMLElement>(".session-glyph__ring")!;
-const trace = (row: HTMLElement) => row.querySelector<SVGElement>(".session-glyph__trace-run")!;
-const indicatorSelector = ".session-glyph__ring, .session-glyph__trace-run";
+const trace = (row: HTMLElement) => row.querySelector<HTMLElement>(".session-glyph__trace-run")!;
+const indicatorSelector = ".session-glyph__ring, .session-glyph__trace-run:first-of-type";
 const owner = { actor: { type: "human", id: "ada", label: "Ada" } } as const;
 const pair: Pick<GatewaySessionRow, "owner" | "participants" | "participantCount"> = {
   owner,
@@ -268,8 +269,9 @@ it.each([32, 44])(
     );
     expect(getComputedStyle(ring(row(29)!)).animationName).toBe("none");
     await updateRows({ status: "running", icon: "", ...pair });
-    await waitForSolid(() => expect(trace(row(29)!).getAnimations()).toHaveLength(1));
-    expect(trace(row(29)!).getAttribute("pathLength")).toBe("100");
+    await waitForSolid(() =>
+      expect(trace(row(29)!).getAnimations({ subtree: true })).toHaveLength(1),
+    );
     await expect.poll(() => marks(false).map((mark) => mark.playState)).toContain("paused");
     await expect.poll(() => marks(true).map((mark) => mark.playState)).toContain("running");
     const viewportTop = scroller.getBoundingClientRect().top;
@@ -292,7 +294,7 @@ it.each([32, 44])(
     scroller.scrollTop = 0;
     scroller.dispatchEvent(new Event("scroll"));
     await waitForSolid(() => expect(row(0)).not.toBeNull());
-    expect(trace(row(0)!).getAnimations()).toHaveLength(1);
+    expect(trace(row(0)!).getAnimations({ subtree: true })).toHaveLength(1);
     await updateRows({ hasActiveRun: false, status: "done" });
     expect(sidebar.querySelector(indicatorSelector)).toBeNull();
     await updateRows({ hasActiveRun: true, status: "running" });
@@ -621,7 +623,7 @@ it.each(["chip", "roster"] as const)(
         ? element.closest<HTMLElement>("[data-session-key]")!.dataset.sessionKey
         : element.closest<HTMLElement>("[data-agent-group]")!.dataset.agentGroup,
     );
-    const animations = original.map((element) => element.getAnimations()[0]!);
+    const animations = original.map((element) => element.getAnimations({ subtree: true })[0]!);
     expect(animations.every(Boolean)).toBe(true);
     animations.forEach((animation) => {
       animation.pause();
@@ -668,7 +670,7 @@ it.each(["chip", "roster"] as const)(
                 rowRetained: element?.closest(rowSelector) === originalRows[index],
               });
         expect(element, failureContext).toBe(original[index]);
-        expect(element.getAnimations()[0]).toBe(animations[index]);
+        expect(element.getAnimations({ subtree: true })[0]).toBe(animations[index]);
         expect(animations[index]!.currentTime).toBe(500);
       });
     }

@@ -159,13 +159,13 @@ if (result.status === "refused") {
 ```
 
 - `tools` accepts tools the plugin uniquely registered, plus `read`, `ls`, and `exec` (as `subagent.run({ toolsAlsoAllow })`). Pass `[]` for a tool-free fork. `contracts.tools` can claim a core id only when the catalog marks it plugin-built, such as `browser` or `skill_workshop`.
-- The session's tool policy still applies: a denied tool returns `{ status: "refused", reason: "tool_policy" }` before any model call. `read`, `ls`, and `exec` are never added to that policy; the session must already allow them.
-- `exec` also requires the `operator.admin` scope at fork start. Forks never ask for approval; commands that need approval are denied.
+- The session's tool policy still applies: a denied tool returns `{ status: "refused", reason: "tool_policy" }` before any model call. The session must already allow `read`, `ls`, and `exec`; forks never add them.
+- `exec` also requires the `operator.admin` scope at fork start. Forks never prompt; the [`auto` mode](/tools/exec#modes) reviewer can allow eligible commands once, and others needing approval are denied.
 - From a Gateway method that declares [`sessionAccess`](/plugins/sdk-runtime/gateway-and-nodes#session-resource-methods), `operator.sessions.write` is enough and `sessionKey` must name that session. Otherwise the caller needs permission to run the agent.
 - `through.sessionId` must be the current session id. `outcome.source` reports the `sessionId` and `lifecycleRevision` the fork read.
 - The fork uses the anchored turn's model; another `provider`/`model` follows the subagent override policy. Forks of one plugin run one at a time on the `plugin:<id>` lane.
 - When the chat's model runs only in a plugin agent runtime (for example an ACP agent's own models) and no `provider`/`model` was passed, `runForkedTurn` runs on the agent's default model instead. If there is no default model, or it also runs only in a plugin agent runtime, the call rejects before any model call with an error naming both models.
-- A model that is unusable or not allowed makes the call reject before any model call; `onSettled` does not run. Failures during the run, including provider errors, reach `onSettled`.
+- An unusable or disallowed model rejects the call before any model call; `onSettled` does not run. Failures during the run, including provider errors, reach `onSettled`.
 - `onSettled` receives `{ runId, source?, model, fallback?, ok: true, text? }` or `{ runId, source?, model, fallback?, ok: false, error, cancelled }`. `model` is the `{ provider, model }` the fork ran on; `fallback` is `"runtime-only-chat-model"` when it ran on the agent's default model for that reason; its return value becomes `value` in `{ status: "settled", runId, value }`. If the plugin unloads first, the call rejects and `onSettled` does not run. A plugin reload waits for in-flight forks.
 - Tools inside the fork see `toolContext.backgroundRun` (`{ sourceSessionKey, ownerPluginId }`).
 
@@ -267,21 +267,21 @@ By default, `openclaw plugins reload` waits for turns using the plugin. Long tur
 
 Declare it for new plugins and any plugin that meets these rules:
 
-- **No in-memory state that a later call in the same turn depends on.** Keep cross-call state in `api.runtime.state` or the plugin's own database.
-- **Disposal releases everything the plugin started.** Register cleanup with `api.lifecycle.onDispose` and wait for your own workers and timers there.
-- **A context engine keeps turn state durable.** The new version's engine finishes the turn: it receives `commitTurn` for the whole turn and runs maintenance once.
+- **No in-memory state that a later call in the same turn depends on.** Keep cross-call state in `api.runtime.state` or the plugin's database.
+- **Disposal releases everything the plugin started.** Register cleanup with `api.lifecycle.onDispose` and wait for workers and timers there.
+- **A context engine keeps turn state durable.** The new engine finishes the turn: it receives `commitTurn` for the whole turn and runs maintenance once.
 
-A long tool call still delays handover, and a turn hands over only when every replaced plugin it uses declares the field. If the new version drops the turn's context engine, the turn ends with an error. Reload status names the plugins that kept a turn waiting.
+Long tool calls delay handover. Every replaced plugin a turn uses must declare the field. Dropping the turn's context engine fails the turn. Reload status names the blocking plugins. With handover, deferred updates retry after the delaying turns finish. Each retry can hold new runs while it waits up to 20 seconds for running work. After three timeouts, updates wait until the plugin is unused.
 
-If a reload times out, the old version keeps running. If the new version fails to register, OpenClaw restores the previous code and config. A plugin cannot reload itself from one of its own calls. Cleanup hooks receive `reason: "restart"`.
+A timeout leaves the old version running. If the new version fails to register, OpenClaw restores previous code and config. A plugin's own calls cannot reload it. Cleanup hooks receive `reason: "restart"`.
 
-To let old and new versions run side by side during a reload, declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) in both. Each version must own its registrations, services, state and cleanup. Avoid shared module globals and exclusive ports.
+To run old and new versions side by side during a reload, declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) in both. Each version must own its registrations, services, state and cleanup. Avoid shared module globals and exclusive ports.
 
-If versions share a resource, omit `generationOverlap` and register `retireBuild({ packageVersion })` through `api.lifecycle.registerRuntimeLifecycle`. The new version uses it to close the previous version's resources. It does not run for same-version reloads. After a timeout, retry when cleanup finishes. Restart the Gateway if cleanup fails or the host or the new version lacks support.
+If versions share a resource, omit `generationOverlap` and register `retireBuild({ packageVersion })` through `api.lifecycle.registerRuntimeLifecycle`. The new version uses it to close the previous version's resources, except in same-version reloads. After a timeout, retry when cleanup finishes. Restart the Gateway if cleanup fails or the host or new version lacks support.
 
 ### Plugin value boundary
 
-The host receives hook and tool results, stream events and SessionManager append payloads by reference. Never mutate them afterward, including nested objects and byte buffers. Tool arguments, results and transcript text can expose secrets.
+The host receives hook and tool results, stream events and SessionManager append payloads by reference. Never mutate them afterward, including nested objects and buffers. Tool arguments, results and transcript text can expose secrets.
 
 - `before_tool_call` inputs and approval parameters are detached snapshots.
 - `before_prompt_build` and `agent_turn_prepare` receive frozen transcript payloads. Return contribution fields instead; see the [prompt-hook migration](/plugins/sdk-migration#prompt-hook-history-is-read-only).

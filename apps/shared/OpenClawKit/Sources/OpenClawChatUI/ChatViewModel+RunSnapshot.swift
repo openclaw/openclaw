@@ -7,11 +7,48 @@ extension OpenClawChatViewModel {
         _ payload: OpenClawChatHistoryPayload,
         for request: HistoryRequest)
     {
-        guard request.runOwnershipGeneration == self.runOwnershipGeneration,
-              request.id >= self.latestAppliedRunSnapshotRequestID
-        else {
+        guard !request.runIsPartial, request.id >= self.latestAppliedRunSnapshotRequestID else { return }
+        let current = request.runOwnershipGeneration == self.runOwnershipGeneration
+        if current { self.applyCurrentRunSnapshot(payload, for: request) }
+
+        guard let snapshot = payload.inFlightRun, self.pendingRuns.contains(snapshot.runId),
+              self.liveRunStateByRunID[snapshot.runId]?.terminal != true
+        else { return }
+        for event in snapshot.events ?? [] where event.runId == snapshot.runId {
+            self.recordLiveWake(from: event)
+        }
+        guard let prefix = snapshot.savedPrefix(in: payload.messages) else { return }
+
+        let runID = snapshot.runId
+        let text: String
+        if self.liveRunStateByRunID[runID]?.hasAgentAssistantText == true {
+            guard let stream = self.cliAssistantStream, stream.runID == runID else { return }
+            if stream.text.hasPrefix(prefix) {
+                text = stream.text
+            } else if prefix.hasPrefix(stream.text) {
+                text = prefix
+            } else {
+                return
+            }
+            if !stream.sealedPrefix.isEmpty {
+                var narration = self.narration
+                if narration.reconcileCLICommentary(runID: runID, saved: prefix) {
+                    self.narration = narration
+                    self.markTimelineChanged()
+                }
+                if stream.sealedPrefix.hasPrefix(prefix) { return }
+            }
+        } else if !current, self.streamingAssistantRunID == runID, let live = self.streamingAssistantText {
+            text = live
+        } else {
+            self.cliAssistantStream = (runID, prefix + snapshot.text, prefix)
             return
         }
+        self.cliAssistantStream = (runID, text, prefix)
+        self.updateCLIAssistantText(text, runID: runID)
+    }
+
+    private func applyCurrentRunSnapshot(_ payload: OpenClawChatHistoryPayload, for request: HistoryRequest) {
         self.latestAppliedRunSnapshotRequestID = request.id
         if let sessionInfo = payload.sessionInfo {
             if let index = self.sessions.firstIndex(where: {
@@ -174,6 +211,7 @@ extension OpenClawChatViewModel {
         // A terminal ID stays retired until an authoritative session snapshot
         // explicitly removes it; late deltas/history cannot resurrect the run.
         guard self.liveRunStateByRunID[runId]?.terminal != true else { return }
+        let showingCache = self.isShowingCachedTranscript && !self.isApplyingRunSnapshot
         let replacedRun = self.pendingRuns.count != 1 || !self.pendingRuns.contains(runId)
         if replacedRun {
             // Gateway snapshots and live deltas are canonical for this session.
@@ -181,6 +219,14 @@ extension OpenClawChatViewModel {
             clearPendingRuns()
             self.pendingRuns.insert(runId)
             self.clearStreamingActivity()
+            if showingCache {
+                let turn = self.messages.reversed().prefix { $0.role != "user" }
+                let notes = turn.reversed().filter {
+                    $0.role == "assistant" && $0.workRunID == runId && $0.sourceMetadata?.importedFrom == "claude-cli"
+                }
+                let prefix = notes.map(\.untrimmedRawText).filter { !$0.isEmpty }.joined(separator: "\n\n")
+                if !prefix.isEmpty { self.cliAssistantStream = (runId, prefix, prefix) }
+            }
         }
         if self.runMessageScopesByRunID[runId] == nil {
             self.runMessageScopesByRunID[runId] = currentRunMessageScope()
@@ -189,7 +235,12 @@ extension OpenClawChatViewModel {
             armPendingRunOwner(runId: runId)
         }
         // Chat snapshots concatenate model turns; agent text owns the current item once observed.
-        if self.liveRunStateByRunID[runId]?.hasAgentAssistantText != true {
+        guard self.liveRunStateByRunID[runId]?.hasAgentAssistantText != true else { return }
+        if showingCache, let stream = self.cliAssistantStream, stream.runID == runId,
+           bufferedText.hasPrefix(stream.sealedPrefix)
+        {
+            self.updateCLIAssistantText(bufferedText, runID: runId)
+        } else {
             self.updateStreamingAssistantText(bufferedText.isEmpty ? nil : bufferedText, runID: runId)
         }
     }

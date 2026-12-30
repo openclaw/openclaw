@@ -17,6 +17,7 @@ import { formatConfigIssueLines } from "../config/issue-format.js";
 import { getRecord } from "../config/legacy.shared.js";
 import { getAuthoredConfigSecretRef, hasUnresolvedConfigPath } from "../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import { compareOpenClawVersions } from "../config/version.js";
 import { OpenClawSchema } from "../config/zod-schema.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -27,6 +28,13 @@ import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligi
 import { isRecord } from "../utils.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
+import {
+  APPROVALS_DISABLED_SENTINEL,
+  normalizeLegacyAllowFrom,
+  installedQQBotTreatsEmptyListAsEveryone,
+  isQQBotMovedToTencent,
+  resolveLegacyQQBotCommandsAllowFrom,
+} from "./doctor/shared/legacy-config-migrations.qqbot.js";
 import { createDoctorModelRefResolver } from "./doctor/shared/model-reference-resolver.js";
 
 const configLog = createSubsystemLogger("config");
@@ -237,6 +245,7 @@ export function stripUnknownConfigKeys(
 export async function noteConfigAdvisories(
   cfg: OpenClawConfig,
   runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
+  configBeforeRepair = cfg,
 ): Promise<void> {
   const configuredOpencodePluginIds = [
     cfg.models?.providers?.opencode || cfg.models?.providers?.["opencode-zen"]
@@ -261,6 +270,7 @@ export async function noteConfigAdvisories(
   noteMediaCliModelWarnings(cfg);
   noteMissingDefaultAgentOwner(cfg);
   noteQQBotRestrictedTools(cfg);
+  noteQQBotSilentAccounts(cfg, configBeforeRepair);
   noteDeprecatedConfiguredModels(cfg, runWithCurrentPluginMetadata);
 }
 
@@ -285,6 +295,81 @@ function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
       : "";
     const text = `- toolPolicy "restricted" doesn't block any tools with the installed QQBot plugin ${version}: ${paths.join(", ")}. To turn tools off for messages in a group, use "none". If the group ID has uppercase letters, set it under the lowercase ID too.${wildcard} Automations created in a group with "none" stop working; recreate them in another chat.`;
     note(sanitizeDoctorNote(text), "Doctor warnings");
+  }
+}
+
+function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenClawConfig): void {
+  const qqbot = getRecord(cfg.channels?.qqbot) ?? {};
+  const accounts = listQQBotConfigEntries(qqbot).filter(
+    ({ entry, aliasSuffix }) =>
+      aliasSuffix !== "default" &&
+      entry.enabled !== false &&
+      (entry.appId || (!aliasSuffix && process.env.QQBOT_APP_ID?.trim())),
+  );
+  const off = qqbot.enabled === false;
+  const ids = off ? accounts.flatMap(({ aliasSuffix }) => aliasSuffix ?? []) : [];
+  if (ids.length > 0) {
+    const many = ids.length > 1;
+    const text = `QQBot is off, so its other ${many ? "accounts" : "account"} (${ids.join(", ")}) ${many ? "are" : "is"} off too. To run ${many ? "them" : "it"} without the main account: 1. If channels.qqbot.appId or channels.qqbot.clientSecret is set, save it somewhere safe, then remove it from the config. 2. If QQBOT_APP_ID is set for the Gateway, remove it, or the main account may start again. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
+    note(sanitizeDoctorNote(text), "QQBot");
+    return;
+  }
+  const operators = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
+  const moved = operators !== undefined && isQQBotMovedToTencent(cfg);
+  const olderConfig =
+    compareOpenClawVersions(configBeforeRepair.meta?.lastTouchedVersion, "2026.8.1") === -1 &&
+    isQQBotMovedToTencent(cfg);
+  const entriesBefore = listQQBotConfigEntries(getRecord(configBeforeRepair.channels?.qqbot) ?? {});
+  for (const { entry, path: entryPath } of accounts) {
+    const listed = normalizeLegacyAllowFrom(entry.allowFrom);
+    const accessGroups = listed.filter((id) => /^accessgroup:/iu.test(id));
+    const people = listed.filter((id) => !accessGroups.includes(id));
+    const [first, second] = people;
+    if (accessGroups.length > 0 && entry.dmPolicy !== "open" && entry.dmPolicy !== "disabled") {
+      const text = `The bot doesn't answer direct messages from people who are only in an access group, because QQBot 2 doesn't read access groups in ${entryPath}.allowFrom (${accessGroups.join(", ")}). Add the QQ user IDs of the people who should get answers. They can then also use the admin commands, including changing approvals.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    const extra = people.filter(
+      (id) => id !== "*" && id !== APPROVALS_DISABLED_SENTINEL && !operators?.includes(id),
+    );
+    if (moved && !operators.includes("*") && extra.length > 0) {
+      const text = `These people can use the QQBot admin commands, including approvals, although commands.allowFrom doesn't name them: ${extra.join(", ")}. To stop that, remove them from ${entryPath}.allowFrom and, if they're listed there, commands.ownerAllowFrom. If that leaves no one in allowFrom, put "openclaw:approval-disabled" there instead. They can still chat where dmPolicy or groupPolicy is "open".`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    const groups = normalizeLegacyAllowFrom(entry.groupAllowFrom);
+    const before = entriesBefore.find((item) => item.path === entryPath)?.entry ?? entry;
+    const named = groups.length > 0 ? groups : normalizeLegacyAllowFrom(before.allowFrom);
+    if (
+      olderConfig &&
+      (entry.groupPolicy ?? "open") === "open" &&
+      !Object.hasOwn(entry, "groupSenderAllowFrom") &&
+      !named.includes("*") &&
+      named.some((id) => id !== APPROVALS_DISABLED_SENTINEL)
+    ) {
+      const text = `Everyone in a group can use this bot. If you restored this config from before QQBot 2, list the people who may use it in ${entryPath}.groupSenderAllowFrom, and keep only people in ${entryPath}.allowFrom who may also approve requests.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    if (
+      olderConfig &&
+      entry.groupPolicy === "allowlist" &&
+      groups.some((id) => id !== "*" && !people.includes(id))
+    ) {
+      const text = `QQBot 2 reads the IDs in ${entryPath}.groupAllowFrom as groups, not people. If you restored this config from before QQBot 2, move them to ${entryPath}.groupSenderAllowFrom, then remove groupAllowFrom and groupPolicy there. Otherwise the bot doesn't answer these people in groups.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    if (
+      entry.groupPolicy === "allowlist" &&
+      !(groups.length === 0 && installedQQBotTreatsEmptyListAsEveryone(cfg)) &&
+      groups.every((id) => id !== "*" && people.includes(id))
+    ) {
+      const text = `The bot answers in no group, because ${entryPath}.groupAllowFrom doesn't name one. QQBot 2 expects group OpenIDs there, not people. To allow a group, add its group OpenID. Everyone in that group can then use the bot, unless ${entryPath}.groupSenderAllowFrom is set; then only the people listed there can. To keep groups off, set ${entryPath}.groupPolicy to "disabled".`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
+    if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
+      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${operators && !moved ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
   }
 }
 

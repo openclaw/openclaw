@@ -4059,6 +4059,13 @@ if (canonicalProvider === "blacksmith-testbox") {
     process.exit(2);
   }
 
+  if (normalizedArgs[0] === "run" && leaseRetentionOptions(normalizedArgs).stopAfter) {
+    console.error(
+      "[crabbox] provider=blacksmith-testbox does not support --stop-after. Omit the flag to use Testbox's default lease handling.",
+    );
+    process.exit(2);
+  }
+
   if (isWindowsRemoteTarget(normalizedArgs)) {
     console.error(
       [

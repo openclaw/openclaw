@@ -1,5 +1,5 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
-import { isAbortError } from "../infra/abort-signal.js";
+import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithTurnObjectCensus } from "../infra/turn-object-census.js";
@@ -17,7 +17,11 @@ import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
 } from "./accepted-session-spawn.js";
-import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
+import {
+  assertRunModelAllowed,
+  bindOperatorModelExecution,
+  readRunOperatorAuthority,
+} from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
@@ -102,6 +106,7 @@ import {
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 import { USAGE_COST_COMPONENTS } from "./usage.js";
+import { captureAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
@@ -184,6 +189,7 @@ async function runCliAgentInternal(
     if (hookResult) {
       return hookResult;
     }
+    assertRunModelAllowed(params, params.requesterModel);
     modelExecution = bindOperatorModelExecution(
       readRunOperatorAuthority(params),
       params.requesterModel,
@@ -202,6 +208,13 @@ async function runCliAgentInternal(
             assertCurrent,
           }
         : { ...params, assertCurrent };
+    const workspace = params.isolatedCompletion
+      ? undefined
+      : captureAgentWorkspaceReadiness(params.sessionKey);
+    if (workspace) {
+      await racePromiseWithAbortSignal(workspace.waitUntilReady(), runParams.abortSignal);
+      assertCurrent();
+    }
     const { prepareCliRunContext } = await import("./cli-runner/prepare.runtime.js");
     let context: PreparedCliRunContext;
     try {
@@ -427,9 +440,14 @@ async function runPreparedCliAgentOwned(
         usedHistoryPrompt: context.openClawHistoryPrompt !== undefined,
         userTurnHandled,
       });
-      await params.persistStoppedFirstCliSession(
-        buildCliSessionBinding(context, sessionId, output, reseedReceipt),
-      );
+      const binding = buildCliSessionBinding(context, sessionId, output, reseedReceipt);
+      const replacesInvalidatedSessionId =
+        context.reusableCliSession.mode === "invalidate"
+          ? (params.cliSessionBinding?.sessionId ?? params.cliSessionId)?.trim() || undefined
+          : undefined;
+      await (replacesInvalidatedSessionId
+        ? params.persistStoppedFirstCliSession(binding, { replacesInvalidatedSessionId })
+        : params.persistStoppedFirstCliSession(binding));
     } catch (persistError) {
       log.warn(
         `CLI run ${params.runId} could not keep its stopped first session: ${formatErrorMessage(persistError)}`,

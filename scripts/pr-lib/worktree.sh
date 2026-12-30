@@ -555,7 +555,8 @@ enter_worktree() {
   ensure_gh_api_auth || { PR_MAIN_SHA=""; return 1; }
   # Existing-only entry is validation. Fetch/transition-capable entry retains
   # the normal sticky ownership contract before any possible mutation.
-  if [ "$existing_only" != true ]; then
+  local expected_review_state="${PR_EXISTING_REVIEW_WORKTREE_STATE:-}"
+  if [ "$existing_only" = false ] && [ -z "$expected_review_state" ]; then
     mark_pr_operation_side_effects_started || return 1
   fi
 
@@ -564,13 +565,24 @@ enter_worktree() {
   state=$(pr_worktree_state "$dir" "" entry) || return $?
   resolved_dir=$(printf '%s\n' "$state" | jq -r '.path') || return $?
   registration=$(worktree_registration_state "$resolved_dir") || return $?
-
-  if [ "$registration" != registered ] ||
-    ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
-    if [ "$existing_only" = true ]; then
-      echo "Publisher resume requires the retained registered PR worktree; no checkout was created." >&2
+  if [ -n "$expected_review_state" ]; then
+    if [ "$state" != "$expected_review_state" ] || [ "$registration" != registered ] ||
+      ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
+      echo "Existing-only review setup refused: could not verify that the PR #$pr checkout remained unchanged after qualification. Inspect the checkout and operation state." >&2
       return 1
     fi
+  elif [ "$registration" != registered ] ||
+    ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
+    case "$existing_only" in
+      review)
+        echo "Existing-only review setup requires a registered PR #$pr worktree; no checkout was created." >&2
+        return 1
+        ;;
+      true)
+        echo "Publisher resume requires the retained registered PR worktree; no checkout was created." >&2
+        return 1
+        ;;
+    esac
     if [ "$registration" = registered ] ||
       printf '%s\n' "$state" | jq -e '.present or .admin != ""' >/dev/null; then
       echo "Removing exact stale PR worktree .worktrees/pr-$pr"
@@ -607,9 +619,16 @@ enter_worktree() {
     return 1
   fi
 
-  # Resume consumes retained publication authority only. It must not provision,
-  # refresh main, complete a review transition, or change the prepared checkout.
-  [ "$existing_only" != true ] || return 0
+  if [ "$existing_only" = review ]; then
+    # Read the first PR metadata from the canonical root. Keep the locked
+    # snapshot for the next guarded entry.
+    cd "$root" || return 1
+    PR_EXISTING_REVIEW_WORKTREE_STATE="$state"
+  fi
+  [ "$existing_only" = false ] || return 0
+  if [ -n "$expected_review_state" ]; then
+    mark_pr_operation_side_effects_started || return 1
+  fi
 
   [ -n "$PR_MAIN_SHA" ] || refresh_main_snapshot || return 1
   recover_review_transition "$pr" || return 1
