@@ -82,6 +82,148 @@ struct ChatWidgetScreenRegistryTests {
         #expect(screen.navigation.viewControllers.first === screen.host)
     }
 
+    enum CloseMoment: CaseIterable {
+        case rowReturned, rowAway, chatCovered
+    }
+
+    @Test(arguments: CloseMoment.allCases)
+    func `opened page outlives its row and comes back live on close`(moment: CloseMoment) async throws {
+        let screen = try await WidgetScreen()
+        defer { screen.close() }
+        let row = UUID()
+        let registry = try await screen.activeRegistry()
+        registry.readerMoved(to: ChatWidgetReaderPosition(distanceFromEnd: 0, viewportHeight: 600))
+        screen.responses.open()
+        let page = try await screen.mount(row)
+        try await page.waitForDocument()
+
+        let entry = try #require(registry.entries.first)
+        screen.stage.present(ChatArtifact(title: "Widget", content: .widget(entry)))
+        try await TestWait.state("page moved out of its row") { page.view?.superview !== entry.inlineHost }
+        screen.removeRow()
+        registry.readerMoved(to: ChatWidgetReaderPosition(distanceFromEnd: 3000, viewportHeight: 600))
+        try await TestWait.state("row left the chat") { entry.inlineHost == nil }
+        try #require(page.view != nil, "Scrolling its row away must not unload an open page")
+        if moment == .rowAway { screen.stage.close() }
+        if moment == .chatCovered {
+            screen.navigation.pushViewController(UIViewController(), animated: false)
+            try await TestWait.state("covered chat dropped its scope") { registry.scope == nil }
+            screen.stage.close()
+            screen.navigation.popViewController(animated: false)
+            _ = try await screen.activeRegistry()
+        }
+
+        registry.readerMoved(to: ChatWidgetReaderPosition(distanceFromEnd: 0, viewportHeight: 600))
+        try await screen.mount(row)
+        try await TestWait.state("row mounted again") { entry.inlineHost != nil }
+        screen.stage.close()
+        #expect(page.view?.superview === entry.inlineHost)
+        #expect(screen.documentResponses == 1)
+    }
+
+    @Test func `an open page that fails after its row returns lets that row recover`() async throws {
+        let screen = try await WidgetScreen()
+        defer { screen.close() }
+        let row = UUID()
+        let registry = try await screen.activeRegistry()
+        screen.responses.open()
+        let page = try await screen.mount(row)
+        try await page.waitForDocument()
+        let entry = try #require(registry.entries.first)
+        screen.stage.present(ChatArtifact(title: "Widget", content: .widget(entry)))
+        screen.removeRow()
+        try await TestWait.state("row left the chat") { entry.inlineHost == nil }
+        try await screen.mount(row)
+        try await TestWait.state("row mounted again") { entry.inlineHost != nil }
+
+        entry.delegate.webView(
+            entry.webView, didFailProvisionalNavigation: nil, withError: URLError(.cannotConnectToHost))
+        #expect(!screen.stage.isPresented)
+        try await TestWait.state("row replaced the failed page") { entry.inlineHost == nil }
+    }
+
+    @Test func `open page closes when its row may no longer run scripts`() async throws {
+        let screen = try await WidgetScreen()
+        defer { screen.close() }
+        let registry = try await screen.activeRegistry()
+        screen.responses.open()
+        let page = try await screen.mount(UUID())
+        try await page.waitForDocument()
+        try screen.stage.present(ChatArtifact(title: "Widget", content: .widget(#require(registry.entries.first))))
+        try await TestWait.state("page opened beside the chat") { registry.entries.first?.isStaged == true }
+
+        screen.setSandbox(nil)
+        try await TestWait.state("open page closed") { !screen.stage.isPresented }
+        #expect(registry.entries.map(\.allowsScripts) == [false])
+    }
+
+    @Test func `closing an open page keeps the browser bound`() async throws {
+        let screen = try await WidgetScreen()
+        defer { screen.close() }
+        let registry = try await screen.activeRegistry()
+        try await screen.mount(UUID())
+        try await screen.waitForRequest(1)
+        let opened = try #require(registry.entries.first)
+        screen.stage.present(ChatArtifact(title: "Widget", content: .widget(opened)))
+        for n in 2...3 {
+            try await screen.mount(UUID())
+            try await screen.waitForRequest(n)
+        }
+        try #require(registry.entries.count == 3)
+
+        screen.stage.close()
+        #expect(registry.entries.count == 2)
+        #expect(registry.entries.contains { $0 === opened })
+    }
+
+    @Test(arguments: [false, true])
+    func `opening a row the registry already let go keeps its page through a remount`(
+        leavesChat: Bool) async throws
+    {
+        let screen = try await WidgetScreen()
+        defer { screen.close() }
+        let registry = try await screen.activeRegistry()
+        var pages: [ChatInlineWidgetPage] = []
+        for n in 1...3 {
+            try await screen.mount(UUID(), keepingOthers: true)
+            try await screen.waitForRequest(n)
+            try pages.append(#require(registry.entries.last))
+        }
+        try #require(!registry.entries.contains { $0 === pages[0] })
+
+        screen.stage.present(ChatArtifact(title: "Widget", content: .widget(pages[0])))
+        screen.removeRow()
+        try await TestWait.state("row left the chat") { pages[0].inlineHost == nil }
+        if leavesChat {
+            screen.navigation.pushViewController(UIViewController(), animated: false)
+            try await TestWait.state("hidden chat dropped its scope") { registry.scope == nil }
+            screen.navigation.popViewController(animated: false)
+            _ = try await screen.activeRegistry()
+        }
+        try await screen.mount(pages[0].id.row)
+        try await TestWait.state("row mounted again") { pages[0].inlineHost != nil }
+        screen.stage.close()
+        #expect(pages[0].webView.superview === pages[0].inlineHost)
+        #expect(screen.requestCount == 3)
+    }
+
+    @Test func `switching chats closes a reader even without browser access`() async throws {
+        let screen = try await WidgetScreen()
+        defer { screen.close() }
+        screen.host.rootView.browserUnavailableReason = "Unavailable"
+        let reader = ChatBlockReader()
+        reader.open(
+            ChatCodeBlock(language: "json", code: "{}", isComplete: true),
+            from: .init(reply: .init(run: "run"), index: 0),
+            isShort: false)
+        screen.stage.present(ChatArtifact(title: nil, content: .reader(reader)))
+
+        let other = OpenClawChatViewModel(sessionKey: "other", transport: screen.transport)
+        defer { other.detachTransport() }
+        screen.host.rootView.model = other
+        try await TestWait.state("previous chat's reader closed") { !screen.stage.isPresented }
+    }
+
     @Test func `replacing model cannot reattach another tenant page with identical row and URL`() async throws {
         let screen = try await WidgetScreen()
         defer { screen.close() }
@@ -121,7 +263,8 @@ private final class WeakWidgetPage {
 
 @Observable @MainActor
 private final class WidgetSlot {
-    var id: ChatInlineWidgetID?
+    var ids: [ChatInlineWidgetID] = []
+    var sandbox: String? = "scripts"
     @ObservationIgnored weak var registry: ChatInlineWidgetPageRegistry?
 }
 
@@ -130,10 +273,17 @@ private final class WidgetSlot {
 private struct FixtureChat: View {
     var model: OpenClawChatViewModel
     let slot: WidgetSlot
+    let stage: OpenClawChatArtifactStage
+    var browserUnavailableReason: String?
 
     var body: some View {
         OpenClawChatView(viewModel: self.model, loadsOnAppear: false, showsComposer: false)
             .environment(\.openClawChatFloatingHeader, AnyView(WidgetHeader(slot: self.slot)))
+            .environment(\.openClawChatArtifactStage, self.stage)
+            .environment(\.openClawEmbeddedBrowserUnavailableReason, self.browserUnavailableReason)
+            .overlay {
+                if self.stage.isPresented { OpenClawChatArtifactView(stage: self.stage, placement: .beside) }
+            }
     }
 }
 
@@ -141,21 +291,23 @@ private struct WidgetHeader: View {
     @Environment(\.chatWidgetPages) private var registry
     let slot: WidgetSlot
 
-    private static let preview = OpenClawChatCanvasPreview(
-        kind: "canvas",
-        surface: "assistant_message",
-        render: "url",
-        title: "Widget",
-        preferredHeight: 160,
-        url: "/__openclaw__/canvas/documents/fixture/index.html",
-        viewId: "widget",
-        sandbox: "scripts")
+    private var preview: OpenClawChatCanvasPreview {
+        OpenClawChatCanvasPreview(
+            kind: "canvas",
+            surface: "assistant_message",
+            render: "url",
+            title: "Widget",
+            preferredHeight: 160,
+            url: "/__openclaw__/canvas/documents/fixture/index.html",
+            viewId: "widget",
+            sandbox: self.slot.sandbox)
+    }
 
     var body: some View {
         ZStack {
             Color.clear
-            if let id = self.slot.id {
-                ChatInlineWidgetView(preview: Self.preview, widgetID: id).id(id)
+            ForEach(self.slot.ids, id: \.self) { id in
+                ChatInlineWidgetView(preview: self.preview, widgetID: id).id(id)
             }
         }
         .frame(maxWidth: .infinity)
@@ -171,6 +323,7 @@ private final class WidgetScreen {
     let host: UIHostingController<FixtureChat>
     let navigation: UINavigationController
     let responses = AsyncTestGate()
+    let stage = OpenClawChatArtifactStage()
     private let slot = WidgetSlot()
     private let server: DashboardHTTPFixture
     private let window: UIWindow
@@ -180,6 +333,10 @@ private final class WidgetScreen {
     }
 
     private let requests = Requests()
+    var requestCount: Int {
+        self.requests.arrivals
+    }
+
     var documentResponses: Int {
         self.requests.documentResponses
     }
@@ -199,7 +356,10 @@ private final class WidgetScreen {
         self.transport = WidgetFixtureTransport(url: self.server.url("/widget.html"))
         self.model = OpenClawChatViewModel(sessionKey: "main", transport: self.transport)
         await self.model.pollHealthIfNeeded(force: true)
-        self.host = UIHostingController(rootView: FixtureChat(model: self.model, slot: self.slot))
+        self.host = UIHostingController(rootView: FixtureChat(
+            model: self.model,
+            slot: self.slot,
+            stage: self.stage))
         self.navigation = UINavigationController(rootViewController: self.host)
         self.window = UIWindow(windowScene: scene)
         self.window.frame = CGRect(x: 0, y: 0, width: 390, height: 680)
@@ -226,10 +386,12 @@ private final class WidgetScreen {
         return try #require(self.slot.registry)
     }
 
-    func mount(_ row: UUID) async throws -> WeakWidgetPage {
+    @discardableResult
+    func mount(_ row: UUID, keepingOthers: Bool = false) async throws -> WeakWidgetPage {
         let registry = try await self.activeRegistry()
         let scope = try #require(registry.scope)
-        self.slot.id = ChatInlineWidgetID(scope: scope, row: row, index: 0, viewID: "widget")
+        let id = ChatInlineWidgetID(scope: scope, row: row, index: 0, viewID: "widget")
+        self.slot.ids = keepingOthers ? self.slot.ids + [id] : [id]
         try await TestWait.state("widget mounted in chat") { Self.page(in: self.host.view) != nil }
         return try WeakWidgetPage(#require(Self.page(in: self.host.view)))
     }
@@ -239,8 +401,16 @@ private final class WidgetScreen {
         return view.subviews.lazy.compactMap { Self.page(in: $0) }.first
     }
 
+    func setSandbox(_ sandbox: String?) {
+        self.slot.sandbox = sandbox
+    }
+
+    func removeRow() {
+        self.slot.ids = []
+    }
+
     func unmount(_ page: WeakWidgetPage) async throws {
-        self.slot.id = nil
+        self.removeRow()
         try await TestWait.state("removed widget's representable dismantled") { page.view?.superview == nil }
     }
 

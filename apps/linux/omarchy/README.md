@@ -9,18 +9,34 @@ foreground color, so it follows your theme without adding colors.
 From this directory in an OpenClaw checkout:
 
 ```bash
-./install.sh
+bash install.sh
 ```
 
-The installer requires an existing Omarchy installation, Python 3, and the
-Python GObject bindings (`python-gobject` on Arch Linux). It validates the plugin
-against the installed Omarchy manifest schema before writing files. It copies
-this plugin to `${XDG_CONFIG_HOME:-~/.config}/omarchy/plugins/openclaw.desktop`
+The installer builds the panel worker with the C++ compiler, `make`, and Qt 6's
+`qmake6`, Core and D-Bus development files. Omarchy added the Arch packages
+`base-devel` and `qt6-base` to its base install in 4.5. On 4.0.x or a
+customized install, check for both packages first. The installer builds and
+validates the candidate before updating the managed files in
+`${XDG_CONFIG_HOME:-~/.config}/omarchy/plugins/openclaw.desktop`
 and enables it through Omarchy. It installs no dependencies and does not start,
 restart, or reconfigure a Gateway. Run it again to update the installed files;
 existing placement is preserved. Before replacing plugin files or enabling the
 plugin, it backs up the affected existing files under Omarchy’s `backups`
-directory and prints the location.
+directory and prints the location. The plugin directory must allow executable
+files. If its filesystem is mounted with `noexec`, the installer stops before
+changing an existing installation.
+
+When upgrading a Python-based installation, leave its existing `bridge.py`
+in place while any Omarchy shell from before the upgrade is running. Its
+loaded widget service can still restart that worker. Fresh installations use
+only `openclaw-panel`. See [the upgrade instructions](https://docs.openclaw.ai/platforms/omarchy#install-the-bar-plugin)
+before removing the previous worker.
+
+If a rescan or enable reply is lost, the installer checks the registry. If
+it cannot confirm the result, it leaves the files installed and exits with an
+error. Check `omarchy plugin list --json` when the shell responds again. If
+the plugin is missing, run `omarchy-shell shell rescanPlugins` and check again.
+If it is disabled, run `omarchy plugin enable openclaw.desktop`.
 
 Other user plugins, including earlier private OpenClaw widgets, are left alone.
 If you previously installed one, disable its separate bar entry yourself to
@@ -58,7 +74,7 @@ Prompts remain bound to the route shown when they were submitted.
 
 ## Connection and lifecycle
 
-`Service.qml` owns one Python worker shared across monitors. Bar instances
+`Service.qml` owns one native Qt worker shared across monitors. Bar instances
 register with that service through Omarchy’s `bar.shell.serviceFor` API. The
 worker remains alive while any instance is registered, including while yielding
 to an older desktop app. Removing the final instance closes its input so the

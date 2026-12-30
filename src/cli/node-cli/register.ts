@@ -3,6 +3,7 @@ import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { publicKeyRawBase64UrlFromPem } from "../../infra/device-identity.js";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { defaultRuntime, writeRuntimeJson } from "../../runtime.js";
@@ -10,6 +11,7 @@ import { inheritOptionFromParent } from "../command-options.js";
 import { formatInvalidPortOption } from "../error-format.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
+import { getProgramContext } from "../program/program-context.js";
 import { addNodeCommandOptions, createNodeWorkerCommand } from "./command-options.js";
 import { resolveNodeGatewayOptions, resolveNodePairGatewayOptions } from "./gateway-options.js";
 
@@ -26,6 +28,8 @@ function addNodeGatewayOptions(command: Command): Command {
 }
 
 export function registerNodeCli(program: Command) {
+  const shell = getProgramContext(program)?.runtimeRecoveryEnv ?? process.env;
+  const shellUseSystemCa = resolveEnvironmentValue(shell, "NODE_USE_SYSTEM_CA");
   const node = addNodeCommandOptions(
     program.command("node").description("Run and manage the headless node host service"),
   ).addHelpText(
@@ -62,6 +66,9 @@ export function registerNodeCli(program: Command) {
       try {
         const { runNodeJoin } = await import("../../node-host/openclaw-id-join.js");
         await runNodeJoin(link, {
+          shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+          shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+          shellUseSystemCa,
           service: opts.service,
           discoveryUrl: opts.discoveryUrl,
           displayName: opts.displayName,
@@ -235,6 +242,9 @@ export function registerNodeCli(program: Command) {
       const { runNodeDaemonInstall } = await import("./daemon.js");
       await runNodeDaemonInstall({
         ...opts,
+        shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+        shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+        shellUseSystemCa,
         commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
         allCommands: opts.allCommands ?? inheritOptionFromParent<boolean>(command, "allCommands"),
       });

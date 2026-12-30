@@ -5,11 +5,13 @@ import {
   commitInputMessages,
   createStreamedSteeringConfig,
   getSteeringAtCheckpoint,
+  getSteeringBetweenTools,
 } from "./agent-loop-steering.js";
 import {
   prepareToolCallExecution,
   prepareResolvedToolCall,
   launchParallelToolCalls,
+  settleEarlierToolCalls,
   type ToolPlanState,
   type FinalizedToolCallEntry,
   type ReadyPreparedToolCall,
@@ -267,7 +269,7 @@ async function runLoop(
         }
       }
 
-      const toolPlan: ToolPlanState = { executionStarted: false };
+      const toolPlan: ToolPlanState = { executionStarted: false, launches: [] };
       const streamedSteering = createStreamedSteeringConfig(config);
       const streamed = await streamAgentResponse(
         state.context,
@@ -550,7 +552,7 @@ async function executeToolCallGroups(
 
   while (cursor < toolCalls.length) {
     if (sequential && batch.toolPlan.executionStarted && !batch.signal?.aborted) {
-      const steering = getSteeringAtCheckpoint(batch.config);
+      const steering = getSteeringBetweenTools(batch.config);
       steeringMessages = Array.isArray(steering) ? steering : await steering;
     }
     if (steeringMessages.length > 0) {
@@ -593,7 +595,7 @@ async function executeToolCallGroups(
 
       const hasReady = entries.some((entry) => "kind" in entry);
       if (sequential && batch.toolPlan.executionStarted && hasReady && !batch.signal?.aborted) {
-        const steering = getSteeringAtCheckpoint(batch.config);
+        const steering = getSteeringBetweenTools(batch.config);
         steeringMessages = Array.isArray(steering) ? steering : await steering;
       }
       for (const [index, entry] of entries.entries()) {
@@ -748,6 +750,11 @@ async function prepareToolCallEntry(
             }
           : undefined,
       toolCall: preparation.toolCall,
+      settleEarlierCalls: settleEarlierToolCalls.bind(
+        undefined,
+        batch.toolPlan,
+        preparation.toolCall,
+      ),
       hasUnobservedAsyncToolResults:
         batch.hasUnobservedAsyncToolResults ||
         batch.assistantMessage.content

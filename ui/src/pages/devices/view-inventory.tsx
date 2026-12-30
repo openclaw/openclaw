@@ -91,6 +91,7 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
         >
           <SshNodeEntry
             name={group().primary.name}
+            basePath={props.basePath}
             onEdit={props.onEditSsh}
             config={props.sshConfig}
             saved={props.canAdmin ? props.savedConfig : null}

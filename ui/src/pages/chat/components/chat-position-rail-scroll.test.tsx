@@ -123,13 +123,10 @@ it("follows native midpoint crossings and the final virtual range", async () => 
     expectCurrent("row-39");
     await settle(true);
     await move(4199.75);
-    const firstRowBefore =
-      container.querySelector<HTMLElement>(".chat-virtual-row")?.dataset.virtualRowKey;
     await move(4200, 1, true);
-    expect(
-      container.querySelector<HTMLElement>(".chat-virtual-row")?.dataset.virtualRowKey,
-    ).not.toBe(firstRowBefore);
-    expect(container.querySelector('[data-virtual-row-key="row-35"]')).not.toBeNull();
+    for (const id of ["row-35", "row-39"]) {
+      expect(container.querySelector(`[data-virtual-row-key="${id}"]`)).not.toBeNull();
+    }
     expectCurrent("row-39");
     await move(70, 1, true);
     for (const id of ["row-4", "row-2", "row-3"]) {

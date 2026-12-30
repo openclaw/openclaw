@@ -1,19 +1,28 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import {
   STDIO_DEFAULT_MAX_BUFFER_SIZE,
+  SdkError,
+  SdkErrorCode,
+  isJSONRPCRequest,
   serializeMessage,
   type Transport,
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
+import { formatErrorMessage as formatUnredactedErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
+import { isErrno } from "../infra/errno.js";
 import { materializeErrorStack, throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   closeOwnedStdioProcess,
   createOwnedStdioProcess,
+  isOwnedStdioRelayFailure,
   OwnedStdioCleanupError,
   type OwnedStdioProcess,
 } from "../process/owned-stdio.js";
@@ -37,7 +46,22 @@ type OpenClawStdioServerParameters = {
   decoder?: McpStdioDecoder;
   cwd?: string;
   prepareDataDir?: string;
+  allowsTraceContext?: (env: NodeJS.ProcessEnv, started: Pick<OwnedStdioProcess, "pid">) => boolean;
 };
+
+function withMcpTrace(message: JSONRPCMessage): JSONRPCMessage {
+  if (!isJSONRPCRequest(message) || message.params?._meta?.traceparent !== undefined) {
+    return message;
+  }
+  const trace = captureMcpTrace(true, message.method);
+  if (!trace) {
+    return message;
+  }
+  return {
+    ...message,
+    params: { ...message.params, _meta: { ...trace, ...message.params?._meta } },
+  };
+}
 
 export class OpenClawStdioClientTransport extends EventTarget implements Transport {
   onclose?: () => void;
@@ -48,11 +72,13 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
   private readonly readBuffer: McpStdioDecoder;
   private readonly stderrStream = new PassThrough();
   private process?: OwnedStdioProcess;
+  private propagateTraceContext = false;
   private starting?: Promise<void>;
   private closing?: Promise<void>;
   private forceRequested = false;
   private closeNotified = false;
   private readonly startupAbort = new AbortController();
+  private startupExit?: number;
   private startupCleanupError?: OwnedStdioCleanupError;
   private cleanup?: ProcessCleanupResult;
   private docker?: Awaited<
@@ -127,12 +153,15 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
         }),
       );
       this.process = child;
+      this.propagateTraceContext = this.serverParams.allowsTraceContext?.(env, child) === true;
       child.onError((error) => this.notifyError(error));
+      let sawStdout = false;
       const receive = (chunk: Buffer) => {
         if (this.closing) {
           return;
         }
         try {
+          sawStdout ||= chunk.length > 0;
           this.readBuffer.append(chunk);
           this.processReadBuffer();
         } catch (error) {
@@ -147,6 +176,9 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       }, receive);
       void child.wait().then(
         (exit) => {
+          if (!this.closing && !sawStdout && (exit.code === 126 || exit.code === 127)) {
+            this.startupExit = exit.code;
+          }
           try {
             this.dispatchEvent(new Event("exit"));
             this.onexit?.(exit);
@@ -185,6 +217,42 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       this.notifyError(error instanceof Error ? error : new Error(String(error)));
       throw error;
     }
+  }
+
+  launchFailureHint(error: unknown, diagnostic: string): string | undefined {
+    if (this.docker) {
+      return undefined;
+    }
+    const { command } = this.serverParams;
+    let reason: string;
+    if (
+      isErrno(error) &&
+      error.path === command &&
+      !isOwnedStdioRelayFailure(error) &&
+      (error.syscall === "spawn" || error.syscall === `spawn ${command}`) &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "EACCES")
+    ) {
+      reason = `could not start (${error.code})`;
+    } else if (
+      this.startupExit !== undefined &&
+      error instanceof SdkError &&
+      (error.code === SdkErrorCode.EraNegotiationFailed ||
+        error.code === SdkErrorCode.ConnectionClosed)
+    ) {
+      reason = `exited with code ${this.startupExit} during startup`;
+    } else {
+      return undefined;
+    }
+    const name = path.basename(command);
+    // A rule may mask the executable only in the original spawn error or its full path.
+    const label =
+      /^[a-zA-Z0-9_.+-]{1,80}$/.test(name) &&
+      diagnostic === formatUnredactedErrorMessage(error) &&
+      redactToolPayloadText(command) === command &&
+      (name === command || redactToolPayloadText(name) === name)
+        ? ` "${name}"`
+        : "";
+    return `Stdio launcher${label} ${reason}. Check that the program is installed and executable, then verify the working directory and PATH in the Gateway environment.`;
   }
 
   get stderr() {
@@ -301,7 +369,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       if (!stdin) {
         throw new Error("Not connected");
       }
-      const json = serializeMessage(message);
+      const json = serializeMessage(this.propagateTraceContext ? withMcpTrace(message) : message);
       stdin.write(json, (err) => {
         if (err) {
           reject(err);

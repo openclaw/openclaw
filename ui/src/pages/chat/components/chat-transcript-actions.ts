@@ -38,7 +38,6 @@ export function createTranscriptActions(
     onDiscardQueuedMessage: props.onDiscardQueuedMessage
       ? (id) => context.actions?.onDiscardQueuedMessage?.(id)
       : undefined,
-    onSteerNow: props.onSteerNow ? (runId) => context.actions?.onSteerNow?.(runId) : undefined,
     onFocusComposer: props.onFocusComposer ? () => context.actions?.onFocusComposer?.() : undefined,
     onOpenImage: props.onOpenImage
       ? (item, requestVersion) => context.actions?.onOpenImage?.(item, requestVersion)
@@ -155,6 +154,7 @@ export function createTranscriptMessageOptions(
     canvasPluginSurfaceUrl: props.canvasPluginSurfaceUrl,
     embedSandboxMode: props.embedSandboxMode ?? "scripts",
     allowExternalEmbedUrls: props.allowExternalEmbedUrls ?? false,
+    linkFavicons: props.linkFavicons,
     fetchLinkFavicon: props.fetchLinkFavicon,
     pluginToolIcons: props.pluginToolIcons,
   };

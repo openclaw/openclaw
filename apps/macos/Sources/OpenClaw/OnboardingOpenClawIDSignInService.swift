@@ -425,8 +425,15 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         self.answer = nil
     }
 
-    private func enrollmentProblem(_ error: Error, owner: OpenClawIDV2Claw) throws -> OnboardingOpenClawIDStep {
+    func enrollmentProblem(_ error: Error, owner: OpenClawIDV2Claw) throws -> OnboardingOpenClawIDStep {
         try Task.checkCancellation()
+        if let refused = error as? OpenClawIDV2Enrollment.Refused {
+            // Any pending recovery belongs to another attempt.
+            self.environment.store.reconnect.requestClosed(answered: true)
+            return .problem(refused.reason == "device_limit"
+                ? .deviceLimit(claw: owner.hostname)
+                : .denied(claw: owner.hostname))
+        }
         if let withdrawn = error as? OpenClawIDV2Enrollment.Withdrawn {
             if let id = withdrawn.stagedID { self.environment.store.clearPendingRecovery(id) }
             self.environment.store.reconnect.requestClosed(answered: true)

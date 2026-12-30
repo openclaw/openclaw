@@ -189,7 +189,7 @@ export function PendingRequests(props: {
   );
 }
 
-export function MemberRow(props: {
+function MemberRow(props: {
   controls?: Element;
   self?: boolean;
   motion: PeopleMotion;

@@ -265,8 +265,8 @@ describe("scheduled authenticated operator source", () => {
       setOpenClawIdTunnelPrincipalLookup(
         () => undefined,
         undefined,
-        (peerKey, recorded) =>
-          peerKey === browser.peerKey && recorded.kind === "owner" ? durable : undefined,
+        (recorded) =>
+          recorded.peerKey === browser.peerKey && recorded.kind === "owner" ? durable : undefined,
       );
       try {
         await withRecovery(

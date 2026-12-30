@@ -518,6 +518,45 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
+it("offers current totals before waiting for a stale session to refresh", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    setRuntimeConfigSnapshot(config);
+    const agentId = "usage-interim-totals";
+    const sessionsDir = state.sessionsDir(agentId);
+    const growingFile = path.join(sessionsDir, "growing.jsonl");
+    await fs.mkdir(sessionsDir, { recursive: true });
+    await fs.writeFile(growingFile, usageLine("before-refresh"));
+    expect(await refresh(agentId)).toBe("refreshed");
+    await fs.appendFile(growingFile, usageLine("awaiting-write"));
+
+    const held = holdRefreshWrites([agentId]);
+    const write = held.gate(agentId);
+    using _ = held.observer;
+    const onInterim = vi.fn();
+    const loading = loadCostUsageSummaryFromCache({
+      config,
+      agentId,
+      startMs: Date.parse("2026-09-18T00:00:00Z"),
+      endMs: Date.parse("2026-09-18T23:59:59Z"),
+      requestRefresh: true,
+      onInterim,
+    });
+    try {
+      await waitForHost(write.entered.promise, loading, "Refresh did not reach its host write");
+      expect(onInterim).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          totals: expect.objectContaining({ totalTokens: 10 }),
+          cacheStatus: expect.objectContaining({ status: "refreshing", staleFiles: 1 }),
+        }),
+      );
+    } finally {
+      write.release.resolve();
+      await Promise.allSettled([loading]);
+    }
+    expect((await loading).totals.totalTokens).toBe(20);
+  });
+}, 30_000);
+
 it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doctor"] as const)(
   "reports the survivor as incomplete when another transcript disappears (%s)",
   async (mode) => {

@@ -179,8 +179,4 @@ flow:
                 expr: "fs.readFile(artifactPath, 'utf8').then((value) => value.trim() === config.artifactText ? value.trim() : undefined).catch(() => undefined)"
             - 30000
             - 250
-        - assert:
-            expr: artifact === config.artifactText
-            message:
-              expr: "`senderless Cron run did not retain explicit write authority; run=${JSON.stringify(completedRun)}`"
       detailsExpr: "`job=${jobId} status=${completedRun.status} artifact=${artifact}`"

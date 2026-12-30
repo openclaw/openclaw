@@ -17,6 +17,7 @@ import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { ensureTranscriptHeader } from "./session-accessor.sqlite-transcript-header.js";
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { cancelWaitingResultsForReset } from "./session-participation-queue.kernel.js";
 import {
   buildSessionResetBoundaryEvent,
   createSessionResetBoundaryEvent,
@@ -140,6 +141,9 @@ export function appendSessionResetBoundary(
     });
   if (appendTranscriptEventInTransaction(database, scope, event, projection) === false) {
     throw new Error("Failed to append reset boundary for " + scope.sessionKey);
+  }
+  if (boundary.context === "clear") {
+    cancelWaitingResultsForReset(database, scope.sessionKey);
   }
   if (
     boundary.context === "clear" &&

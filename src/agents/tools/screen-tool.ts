@@ -5,6 +5,7 @@ import type { UiCommand, UiCommandParams } from "../../../packages/gateway-proto
 import { TemplatesDraftsReadParamsSchema } from "../../../packages/gateway-protocol/src/schema/template-drafts.js";
 import { UiCommandResultSchema } from "../../../packages/gateway-protocol/src/schema/ui-command.js";
 import { bindPluginInlineViewInvocation } from "../../plugins/inline-view.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, readToolStringParam, ToolInputError } from "./common.js";
@@ -228,12 +229,17 @@ export function createScreenTool(opts: ScreenToolOptions = {}): AnyAgentTool {
           throw new ToolInputError("desktop_show needs the exact desktop source ID.");
         }
       }
+      const sessionKey =
+        opts.agentSessionKey || readToolStringParam(params, "sessionKey")
+          ? resolveSessionKey(params, opts.agentSessionKey)
+          : undefined;
+      const keyAgentId = parseAgentSessionKey(sessionKey)?.agentId;
       const payload: UiCommandParams = {
         command: commandForAction(action, params, opts.agentSessionKey, opts),
-        ...(opts.agentSessionKey || readToolStringParam(params, "sessionKey")
-          ? { sessionKey: resolveSessionKey(params, opts.agentSessionKey) }
+        ...(sessionKey ? { sessionKey } : {}),
+        ...(opts.agentId
+          ? { agentId: keyAgentId ? normalizeAgentId(keyAgentId) : opts.agentId }
           : {}),
-        ...(opts.agentId ? { agentId: opts.agentId } : {}),
       };
       if (payload.command.kind === "template-review") {
         const result = jsonResult({ ok: true });

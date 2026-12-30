@@ -244,7 +244,29 @@ export function resolveProviderTextTransforms(
   );
 }
 
-export const prepareProviderDynamicModel = asyncRuntimeHook("prepareDynamicModel");
+const dynamicModelRefusalOwners = new WeakMap<object, ProviderPlugin>();
+
+export async function prepareProviderDynamicModel(
+  params: ProviderRuntimeLookup & {
+    context: Parameters<NonNullable<ProviderPlugin["prepareDynamicModel"]>>[0];
+  },
+) {
+  const plugin = resolveProviderRuntimePlugin(params);
+  try {
+    return await plugin?.prepareDynamicModel?.(params.context);
+  } catch (error) {
+    if (plugin && typeof error === "object" && error !== null) {
+      dynamicModelRefusalOwners.set(error, plugin);
+    }
+    throw error;
+  }
+}
+
+export function readDynamicModelRefusalOwner(error: unknown): ProviderPlugin | undefined {
+  return typeof error === "object" && error !== null
+    ? dynamicModelRefusalOwners.get(error)
+    : undefined;
+}
 
 export function providerOwnsDynamicModelPreparation(params: ProviderRuntimeLookup): boolean {
   return resolveProviderRuntimePlugin(params)?.prepareDynamicModel !== undefined;
@@ -526,6 +548,7 @@ export async function resolveProviderUsageSnapshotWithPlugin(
 export type ProviderUsagePluginDescriptor = {
   provider: UsageProviderId;
   displayName: string;
+  profileTypes?: readonly string[];
 };
 
 export function listProviderUsagePluginDescriptors(params: {
@@ -543,6 +566,7 @@ export function listProviderUsagePluginDescriptors(params: {
       descriptors.set(provider, {
         provider,
         displayName: resolveProviderDisplayName(provider, { config: params.config }),
+        profileTypes: contract.profileTypes?.[provider],
       });
     }
   }

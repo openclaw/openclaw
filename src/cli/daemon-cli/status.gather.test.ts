@@ -40,6 +40,7 @@ import { registerGatewayCli } from "../gateway-cli/register.js";
 import { registerDaemonCli } from "./register.js";
 import type { GatewayRestartSnapshot } from "./restart-health.js";
 import { registerStatusConfigReadTests } from "./status.gather.config.test-support.js";
+import { registerStatusDashboardTargetTests } from "./status.gather.dashboard.test-support.js";
 import { registerStatusInstallRecordReadTests } from "./status.gather.install-records.test-support.js";
 import { gatherDaemonStatus } from "./status.gather.js";
 import { registerStatusLaunchdScanTests } from "./status.gather.launchd.test-support.js";
@@ -336,7 +337,8 @@ vi.mock("../../infra/ports-inspect.js", () => ({
   ) => inspectPortUsages(ports, options),
 }));
 
-vi.mock("../../infra/ports-format.js", () => ({
+vi.mock("../../infra/ports-format.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/ports-format.js")>()),
   formatPortDiagnostics: (usage: PortUsageTestSummary) => formatPortDiagnostics(usage),
 }));
 
@@ -939,34 +941,16 @@ describe("gatherDaemonStatus", () => {
     },
   );
 
-  it.each([
-    { args: ["--port", "19001"], port: 19002, role: "diagnostic-only" },
-    { args: [], port: 19002, role: "diagnostic-only" },
-    { args: ["--port", "19001"], port: 19001, role: "target" },
-  ])(
-    "probes the dashboard port $port with installed args $args ($role)",
-    async ({ args, port, role }) => {
-      daemonLoadedConfig = { gateway: { port: 19001, auth: { token: "daemon-token" } } };
-      setTestEnvValue("OPENCLAW_GATEWAY_PORT", String(port));
-      resolveGatewayPort.mockImplementationOnce((cfg, env) => {
-        const configPort = (cfg as { gateway?: { port?: number } }).gateway?.port;
-        const envPort = (env as NodeJS.ProcessEnv).OPENCLAW_GATEWAY_PORT;
-        return envPort ? Number(envPort) : (configPort ?? 18789);
-      });
-      serviceReadCommand.mockResolvedValueOnce({
-        programArguments: ["/bin/node", "cli", "gateway", "run", ...args],
-        environment: daemonEnvironment,
-      });
-
-      const probeUrl = "ws://127.0.0.1:" + port;
-      const status = await gatherStatus({ dashboardTarget: { port, probeUrl } });
-
-      expect(status.rpc?.url).toBe(probeUrl);
-      expect(status.service.targetRole).toBe(role);
-      expect(probeInput().url).toBe(probeUrl);
-      expect(probeInput().token).toBe(role === "target" ? "daemon-token" : undefined);
+  registerStatusDashboardTargetTests({
+    gatherStatus,
+    setDaemonConfig: (config) => {
+      daemonLoadedConfig = config;
     },
-  );
+    resolveGatewayPort,
+    resolveGatewayBindHost,
+    serviceReadCommand,
+    daemonEnvironment,
+  });
 
   it("uses raw explicit URLs for probes but redacts them from status diagnostics", async () => {
     const rawUrl =
@@ -1360,7 +1344,7 @@ describe("gatherDaemonStatus", () => {
       pid: 4242,
       ppid: 1,
       command: "node",
-      commandLine: "node /tmp/newer-openclaw/dist/index.js logs --follow",
+      commandLine: "node /tmp/newer-openclaw/dist/index.js logs --token fixture-value --follow",
       address: "TCP 127.0.0.1:50123->127.0.0.1:19001 (ESTABLISHED)",
       direction: "client" as const,
     };
@@ -1376,7 +1360,8 @@ describe("gatherDaemonStatus", () => {
     const output = capturePrintedDaemonStatus(status, { json: false }).logs;
     expect(output).toContain("Established clients: 1");
     expect(output).toContain("pid=4242");
-    expect(output).toContain("newer-openclaw");
+    expect(output).toContain("newer-openclaw/dist/index.js logs --token ***");
+    expect(output).not.toContain("fixture-value");
     expect(output).toContain("client");
     expect(output).toContain("protocol mismatch after rollback");
   });
@@ -1485,39 +1470,55 @@ describe("gatherDaemonStatus", () => {
     );
   });
 
-  it("surfaces stale gateway listener pids from restart health inspection when probe fails", async () => {
-    serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid: 8000 });
-    callGatewayStatusProbe.mockResolvedValueOnce({
-      ok: false,
-      url: "ws://127.0.0.1:19001",
-      error: "timeout",
-    });
-    inspectGatewayRestart.mockResolvedValueOnce({
-      runtime: { status: "running", pid: 8000 },
-      portUsage: {
-        port: 19001,
-        status: "busy",
-        listeners: [{ pid: 9000, ppid: 8999, commandLine: "openclaw-gateway" }],
-        hints: [],
-      },
-      healthy: false,
-      staleGatewayPids: [9000],
-    });
+  it.each([undefined, "750", "10000"])(
+    "keeps the stale listener inspection within the requested timeout (%s)",
+    async (timeout) => {
+      serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid: 8000 });
+      callGatewayStatusProbe.mockResolvedValueOnce({
+        ok: false,
+        url: "ws://127.0.0.1:19001",
+        error: "timeout",
+      });
+      inspectGatewayRestart.mockResolvedValueOnce({
+        runtime: { status: "running", pid: 8000 },
+        portUsage: {
+          port: 19001,
+          status: "busy",
+          listeners: [{ pid: 9000, ppid: 8999, commandLine: "openclaw-gateway" }],
+          hints: [],
+        },
+        healthy: false,
+        staleGatewayPids: [9000],
+      });
 
-    const status = await gatherStatus();
+      const status = await gatherStatus({ rpc: { timeout } });
 
-    expect((callArg(inspectGatewayRestart) as { port?: number }).port).toBe(19001);
-    expect(status.health).toEqual({
-      healthy: false,
-      staleGatewayPids: [9000],
-    });
-    const output = capturePrintedDaemonStatus(status, { json: false });
-    expect(output.errors).toContain("Gateway runtime PID does not own the listening port");
-    expect(output.errors).toContain("openclaw gateway restart");
-    expect(output.logs).toContain("Readiness is not confirmed");
-    expect(output.logs).not.toContain("Warm-up:");
-    expect(output.logs).not.toContain("Gateway process is running and owns the gateway port");
-  });
+      const inspection = callArg(inspectGatewayRestart);
+      expect(inspection).toMatchObject({ port: 19001 });
+      if (timeout === undefined) {
+        expect(inspection).not.toHaveProperty("deadline");
+        expect(inspection).not.toHaveProperty("probeTimeoutMs");
+      } else {
+        expect(inspection).toMatchObject({
+          deadline: expect.objectContaining({
+            read: expect.any(Function),
+            signal: expect.any(AbortSignal),
+          }),
+          probeTimeoutMs: 3000,
+        });
+      }
+      expect(status.health).toEqual({
+        healthy: false,
+        staleGatewayPids: [9000],
+      });
+      const output = capturePrintedDaemonStatus(status, { json: false });
+      expect(output.errors).toContain("Gateway runtime PID does not own the listening port");
+      expect(output.errors).toContain("openclaw gateway restart");
+      expect(output.logs).toContain("Readiness is not confirmed");
+      expect(output.logs).not.toContain("Warm-up:");
+      expect(output.logs).not.toContain("Gateway process is running and owns the gateway port");
+    },
+  );
 
   it.each(["running", "stopped"] as const)(
     "includes the last gateway error for a %s service",

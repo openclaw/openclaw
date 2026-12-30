@@ -9,11 +9,13 @@ on:
       - "extensions/browser/src/browser/routes/agent.act.wait-visibility.chromium.test.ts"
       - "extensions/browser/src/browser/routes/operator-pages.chromium.test.ts"
       - "extensions/browser/src/browser/cdp-target-filter.ts"
+      - "extensions/browser/src/browser/playwright-callbacks.test-support.ts"
       - "extensions/browser/package.json"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "patches/chrome-devtools-mcp@*.patch"
+      - "patches/playwright-core@*.patch"
       - "src/plugin-sdk/process-runtime.ts"
       - "scripts/check-openclaw-package-tarball.mts"
       - "scripts/lib/package-bundled-dependencies.mts"
@@ -84,6 +86,7 @@ jobs:
           OPENCLAW_VITEST_MAX_WORKERS: "1"
         run: |
           node --import ./scripts/tsx.mjs scripts/ensure-playwright-chromium.mts --require-playwright-chromium
+          "$OPENCLAW_BUN_PATH" --disallow-code-generation-from-strings extensions/browser/src/browser/playwright-callbacks.test-support.ts
           node scripts/run-vitest.mjs \
             extensions/browser/src/browser/chrome-mcp-options.test.ts \
             extensions/browser/src/browser/chrome-mcp.chromium.test.ts \

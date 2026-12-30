@@ -354,7 +354,6 @@ jobs:
           jq -r '.warnings[]? | "- Warning: \(.)"' .local/plugin-clawhub-release-plan.json >> "$GITHUB_STEP_SUMMARY"
           node --input-type=module <<'NODE'
           import { appendFileSync, readFileSync } from "node:fs";
-          import { formatClawHubRecoveryCommand } from "./.release-tooling/scripts/plugin-clawhub-recovery.mjs";
           const plan = JSON.parse(readFileSync(".local/plugin-clawhub-release-plan.json", "utf8"));
           for (const [heading, entries] of [["Pending publications", plan.pendingPublication], ["Failed publications", plan.failedPublication]]) {
             if (!entries?.length) continue;
@@ -371,7 +370,7 @@ jobs:
               lines.push(`- ${message}`);
               if (publication.state === "failed" && publication.recoverable) {
                 lines.push(publication.attemptId
-                  ? `\nEdit the pinned checkout and recovery reason placeholders before running:\n\n\`\`\`sh\n${formatClawHubRecoveryCommand({ attemptId: publication.attemptId, clawhubSource: "<PINNED_CLAWHUB_CHECKOUT>", reason: "<EDIT_RECOVERY_REASON>" })}\n\`\`\`\n`
+                  ? "  Use pnpm release:clawhub-recovery with the original child publish receipt to check the current tag before recovery."
                   : "  Locate the bound attempt with the ClawHub operator before recovery.");
               }
             }
@@ -586,6 +585,11 @@ jobs:
       - name: Checkout
         if: inputs.prepared_artifact == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Bound stalled HTTP transfers while retaining checkout's built-in retries.
+        timeout-minutes: 6
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1"
+          GIT_HTTP_LOW_SPEED_TIME: "90"
         with:
           persist-credentials: false
           ref: ${{ needs.preview_plugins_clawhub.outputs.ref_revision }}
@@ -614,6 +618,10 @@ jobs:
 
       - name: Checkout trusted artifact tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 6
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1"
+          GIT_HTTP_LOW_SPEED_TIME: "90"
         with:
           persist-credentials: false
           ref: ${{ github.workflow_sha }}

@@ -11,6 +11,7 @@ import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -52,7 +53,7 @@ class ChatComposerFeedbackTest {
           .putExtra(extraAndroidScreenshotMode, true)
           .putExtra(extraAndroidScreenshotScene, "branches")
       val entered = CompletableDeferred<Unit>()
-      val release = CompletableDeferred<List<PendingAttachment>>()
+      val release = CompletableDeferred<PendingAttachment>()
       ActivityScenario.launch<MainActivity>(intent).use { scenario ->
         assertNotNull(device.wait(Until.findObject(By.desc("Add attachment")), 15000))
         lateinit var model: MainViewModel
@@ -67,7 +68,7 @@ class ChatComposerFeedbackTest {
           scenario.onActivity {
             model.chatComposerState.textDrafts[owner] = caption
             val authorization = checkNotNull(model.chatComposerState.beginMediaAcquisition(owner))
-            model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, expectedCount = 1) {
+            model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, listOf(Uri.EMPTY)) {
               entered.complete(Unit)
               release.await()
             }
@@ -80,14 +81,14 @@ class ChatComposerFeedbackTest {
           assertEquals(ChatComposerSendStartResult.Unavailable, model.chatComposerState.beginSend(owner).result)
           if (!before) assertTrue(device.wait(Until.hasObject(By.text("Preparing attachments…")), 5000))
           device.takeScreenshot(File(proofDirectory, "android-$stage-photo-preparing.png"))
-          release.complete(listOf(photo))
+          release.complete(photo)
           assertTrue(device.wait(Until.hasObject(By.desc("Remove attachment")), 5000))
           assertTrue(device.wait(Until.gone(By.text("Preparing attachments…")), 5000))
           assertEquals(caption, model.chatComposerState.textDrafts[owner])
           assertEquals(listOf(photo), model.chatComposerState.attachments.value[owner])
           device.takeScreenshot(File(proofDirectory, "android-$stage-photo-ready.png"))
         } finally {
-          release.complete(emptyList())
+          release.cancel()
         }
       }
     }

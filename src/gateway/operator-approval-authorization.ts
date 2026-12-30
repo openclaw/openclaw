@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isHostPluginApprovalMethod } from "../infra/approval-gateway-runtime-methods.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
+import { isRemoteApprovalRequester } from "./operator-approval-requester-access.js";
 import { matchesOperatorApprovalReviewerBinding } from "./operator-approval-reviewer-binding.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE, WRITE_SCOPE } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -43,6 +44,7 @@ export function canAccessOperatorApproval(params: {
   client: GatewayClient | null;
   binding: {
     reviewerDeviceIds?: readonly string[] | null;
+    id?: string;
   };
   allowApprovalRuntime?: boolean;
 }): boolean {
@@ -60,5 +62,8 @@ export function canAccessOperatorApproval(params: {
     return true;
   }
 
-  return matchesOperatorApprovalReviewerBinding(params.binding, params.client?.connect?.device?.id);
+  return (
+    matchesOperatorApprovalReviewerBinding(params.binding, params.client?.connect?.device?.id) ||
+    (params.binding.id !== undefined && isRemoteApprovalRequester(params.binding.id, params.client))
+  );
 }

@@ -16,6 +16,7 @@ export function planSubagentFanoutTurn(params: {
   currentPrompt: string;
   allInputText: string;
   hasCompletedToolOutput: boolean;
+  hasCompletedYield: boolean;
   providerVariant: MockProviderVariant;
   scenarioState: MockScenarioState;
 }): StreamEvent[] | null {
@@ -26,6 +27,7 @@ export function planSubagentFanoutTurn(params: {
     currentPrompt,
     allInputText,
     hasCompletedToolOutput,
+    hasCompletedYield,
     providerVariant,
     scenarioState,
   } = params;
@@ -118,6 +120,9 @@ export function planSubagentFanoutTurn(params: {
     }
     if (scenarioState.subagentFanoutCompletedWorkers.size === 2) {
       return completeSubagentFanout();
+    }
+    if (hasCompletedYield) {
+      return buildAssistantEvents("");
     }
     if (canCallSessionsYield) {
       return buildToolCallEventsWithArgs("sessions_yield", {

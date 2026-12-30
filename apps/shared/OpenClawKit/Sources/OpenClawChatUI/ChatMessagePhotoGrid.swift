@@ -166,7 +166,7 @@ struct ChatMessagePhotoGrid: View {
                 self.removedPreviews.remove(id)
                 self.failedPreviews.remove(id)
             case .removed: self.removePreview(id)
-            case .unavailable: self.markPreviewUnavailable(page)
+            case .unavailable: if ready { self.markPreviewUnavailable(page) }
             }
         }) { return }
         guard self.previews[page.previewID] == nil else { return }

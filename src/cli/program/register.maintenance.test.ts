@@ -10,6 +10,8 @@ import { ExitError } from "../../runtime.js";
 import { UpdateSchemaRefusalError } from "../../state/openclaw-update-schema-refusal.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
+import { expectedCliError } from "../expected-cli-error.js";
+import * as installation from "../install-completeness.js";
 import { withCliTty } from "../run-main.bare-root.test-support.js";
 import { expectNoCalls } from "./program.test-helpers.js";
 import { registerMaintenanceCommands } from "./register.maintenance.js";
@@ -201,6 +203,23 @@ describe("registered maintenance commands", () => {
         expectNoCalls(runtime.writeJson);
       }
       expect(runtime.exit).toHaveBeenCalledWith(0);
+    },
+  );
+
+  it.each(["--client-credentials", "--client-credentials macos-identity"])(
+    "refuses incomplete npx credential repair before dispatch (%s)",
+    async (source) => {
+      const hint = "npm cache npx rm 3f9c1a2b4d5e6789\nThen rerun your original npx command.";
+      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(expectedCliError(hint));
+      await runCli(`doctor ${source} --fix --non-interactive --json`);
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(jsonFailure(hint));
+      expectNoCalls(runtime.error);
+      expect(runtime.exit).toHaveBeenCalledWith(2);
+      expectNoCalls(
+        mocks.prepareStartupClientCredentials,
+        mocks.prepareLegacyMacIdentityCredentials,
+        doctorCommand,
+      );
     },
   );
 

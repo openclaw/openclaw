@@ -83,6 +83,7 @@ export function buildSkillsSection(params: {
             `Only when the task needs workflow instructions or domain knowledge you lack, search ${searchCall} unless you can read a clear match directly. Use the exact name or a few workflow keywords. If a result fits, read it by its returned ${installedSkillRead ? "name" : "location"} before acting. Read named local files or data first.`,
           ]
         : []),
+      "Reuse complete skill text still in context; reread if missing, truncated or changed.",
       "Pick at most one up front; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
       ...(renderedSkillsPrompt ? [renderedSkillsPrompt] : []),
       "",

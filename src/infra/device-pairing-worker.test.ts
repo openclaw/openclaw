@@ -21,10 +21,14 @@ import {
   recordPairedNodeHostStats,
 } from "./device-pairing-node.js";
 import { getPublishedPairedDeviceBinding } from "./device-pairing-publication.js";
-import { loadPairedDevicePairingStoreRecordReadOnly } from "./device-pairing-store-readonly.js";
+import {
+  loadPairedDevicePairingStoreRecordReadOnly,
+  readDevicePairingNodeSnapshot,
+} from "./device-pairing-store-readonly.js";
 import {
   persistDevicePairingStoreState,
   readDevicePairingStoreStateFromDatabase,
+  readPairedDevicePairingSnapshotFromDatabase,
   type DevicePairingStoreState,
 } from "./device-pairing-store.js";
 import {
@@ -47,6 +51,7 @@ import { sqliteWorkerOwnerProbe as probe } from "./sqlite-worker-owner-probe.tes
 let baseDir: string;
 let database: ReturnType<typeof openOpenClawStateDatabase>;
 const readState = () => readDevicePairingStoreStateFromDatabase(database.db);
+const revision = () => readPairedDevicePairingSnapshotFromDatabase(database.db).revision;
 const paired = () => getPairedDevice("paired-rich", baseDir);
 const operator = { deviceId: "paired-rich", role: "operator", scopes: ["operator.read"] };
 const verifyOperator = (directory?: string) =>
@@ -220,6 +225,7 @@ test("reloads saved device tokens after the worker stops recording a disconnect"
 });
 
 test("reconnects without replacing paired rows or changing unrelated device fields", async () => {
+  await readDevicePairingNodeSnapshot(baseDir);
   await ensureDeviceToken(operator);
   database.db.exec(`
     CREATE TRIGGER pairing_reconnect_no_delete BEFORE DELETE ON device_pairing_paired
@@ -245,6 +251,11 @@ test("reconnects without replacing paired rows or changing unrelated device fiel
     expect(verified?.tokens?.operator?.lastUsedAtMs).toBeGreaterThan(3);
     expect(verified?.lastSeenAtMs).toBe(verified?.tokens?.operator?.lastUsedAtMs);
     expect(verified?.lastSeenReason).toBe("device-token-auth");
+    expect((await readDevicePairingNodeSnapshot(baseDir)).paired[0]).toEqual(verified);
+    using dispatch = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+    await expect(verifyOperator(baseDir)).resolves.toEqual({ ok: true });
+    await withDevicePairingLock(async () => {});
+    expect(dispatch).not.toHaveBeenCalled();
     const patch = {
       displayName: undefined,
       remoteIp: "192.0.2.2",
@@ -382,12 +393,15 @@ test("coalesces reconnect presence without rewriting recent last-seen or replace
   const recordAccess = (patch: Parameters<typeof recordPairedDeviceAccess>[1]) =>
     recordPairedDeviceAccess(device.deviceId, patch, device, baseDir);
   const patch = { lastSeenAtMs: 100_000, lastSeenReason: "connect" };
+  const originalRevision = revision();
   await Promise.all(Array.from({ length: 160 }, () => recordAccess(patch)));
   const before = readState();
   expect(before.pairedByDeviceId[device.deviceId]).toMatchObject(patch);
   await recordAccess({ ...patch, lastSeenAtMs: 100_001, lastSeenReason: "device-token-auth" });
   expect(readState()).toEqual(before);
+  expect(revision()).toBe(originalRevision);
   await recordAccess({ ...patch, displayName: "Changed", lastSeenAtMs: 100_002 });
+  expect(revision()).not.toBe(originalRevision);
   expect((await getPairedDevice(device.deviceId, baseDir))?.displayName).toBe("Changed");
   const replacement = readState();
   replacement.pairedByDeviceId[device.deviceId]!.publicKey = "replacement-key";
@@ -534,8 +548,62 @@ test("reuses and verifies committed tokens while writes wait, then rejects commi
   await expect(verifyOperator()).resolves.toEqual({ ok: false, reason: "token-revoked" });
 });
 
+async function reconnectAt(at: number, token = "synthetic-operator-token") {
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(at);
+  await expect(verifyDeviceToken({ ...operator, token, baseDir })).resolves.toEqual({ ok: true });
+  await withDevicePairingLock(async () => {});
+}
+
+test("repairs future last-seen without rewriting a recent token use", async () => {
+  const now = Date.now();
+  await reconnectAt(now - 5_000);
+  await updatePairedDeviceMetadata(operator.deviceId, { lastSeenAtMs: now + 600_000 }, baseDir);
+  const before = revision();
+  await reconnectAt(now);
+  expect(await paired()).toMatchObject({
+    lastSeenAtMs: now,
+    tokens: { operator: { lastUsedAtMs: now - 5_000 } },
+  });
+  expect(revision()).toBe(before);
+});
+
+test.each([
+  { previous: 600_000, rotation: 600_001, first: 600_002 },
+  { previous: -5_000, rotation: 600_000, first: 0 },
+  { previous: -5_000, rotation: -5_000, first: 0 },
+  { previous: -1_000, rotation: -11_000, first: 0 },
+])(
+  "records first use after rotation and clock correction: %o",
+  async ({ previous, rotation, first }) => {
+    const now = Date.now();
+    await reconnectAt(now + previous);
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(now + rotation);
+    const rotated = await rotateDeviceToken({ ...operator, baseDir });
+    assert(rotated.ok);
+    expect(rotated.entry.lastUsedAtMs).toBe(now + previous);
+    const before = revision();
+    await reconnectAt(now + first, rotated.entry.token);
+    expect((await paired())?.tokens?.operator?.lastUsedAtMs).toBe(now + first);
+    if (first > 0) {
+      await reconnectAt(now, rotated.entry.token);
+    }
+    await listDevicePairing(baseDir);
+    using dispatch = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+    await reconnectAt(now + 1, rotated.entry.token);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await paired()).toMatchObject({
+      lastSeenAtMs: now,
+      tokens: { operator: { lastUsedAtMs: now, rotatedAtMs: now + rotation } },
+    });
+    expect(revision()).toBe(before);
+  },
+);
+
 test("keeps queued token rotation before revocation in the pairing owner", async () => {
   const params = { deviceId: "paired-rich", role: "operator", baseDir };
+  const originalRevision = revision();
   const { holding, release } = await holdWriter();
   const rotating = rotateDeviceToken(params);
   const revoking = revokeDeviceToken(params);
@@ -544,6 +612,13 @@ test("keeps queued token rotation before revocation in the pairing owner", async
   expect(rotated.ok).toBe(true);
   expect(revoked.ok).toBe(true);
   if (rotated.ok && revoked.ok) {
+    expect(BigInt(revision())).toBe(BigInt(originalRevision) + 2n);
+    expect(rotated.entry).toMatchObject({
+      createdAtMs: 1,
+      lastUsedAtMs: 3,
+      rotatedAtMs: expect.any(Number),
+    });
+    expect(revoked.entry).toEqual({ ...rotated.entry, revokedAtMs: expect.any(Number) });
     expect(revoked.entry.token).toBe(rotated.entry.token);
     await expect(
       verifyDeviceToken({ ...params, token: rotated.entry.token, scopes: [] }),
