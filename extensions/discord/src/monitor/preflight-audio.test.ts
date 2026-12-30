@@ -53,7 +53,6 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
     expect(transcribeFirstAudioMock).toHaveBeenCalledWith({
       ctx: { media: [{ url, contentType: "audio/opus" }], ...scopeFacts },
       cfg,
-      agentDir: undefined,
     });
     expect(result).toEqual({ hasTypedText: false, transcript: "hello from dm" });
   });
@@ -105,7 +104,6 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
     expect(transcribeFirstAudioMock).toHaveBeenCalledWith({
       ctx: { media: [{ url, contentType: "audio/ogg" }], ...scopeFacts },
       cfg,
-      agentDir: undefined,
     });
   });
 

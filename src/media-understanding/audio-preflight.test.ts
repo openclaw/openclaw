@@ -53,6 +53,27 @@ describe("transcribeFirstAudio", () => {
     }
   });
 
+  it.each([
+    { sessionKey: "agent:analyst:telegram:direct:42", expected: "/tmp/analyst-agent" },
+    { sessionKey: undefined, expected: undefined },
+    {
+      sessionKey: "agent:analyst:telegram:direct:42",
+      agentDir: "/tmp/explicit-agent",
+      expected: "/tmp/explicit-agent",
+    },
+  ])(
+    "transcribes with the login folder $expected for session $sessionKey",
+    async ({ sessionKey, agentDir, expected }) => {
+      transcriptOutput("voice note transcript");
+      await transcribeFirstAudio({
+        ctx: { ...voiceContext(), SessionKey: sessionKey },
+        cfg: { agents: { entries: { main: {}, analyst: { agentDir: "/tmp/analyst-agent" } } } },
+        agentDir,
+      });
+      expect(runCapabilityMock.mock.calls[0]?.[0].agentDir).toBe(expected);
+    },
+  );
+
   it("skips audio preflight when audio config is explicitly disabled", async () => {
     const transcript = await transcribeFirstAudio({
       ctx: voiceContext(),

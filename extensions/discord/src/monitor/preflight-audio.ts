@@ -94,7 +94,6 @@ export async function resolveDiscordPreflightAudioMentionContext(params: {
             SessionKey: params.sessionKey,
           },
           cfg: params.cfg,
-          agentDir: undefined,
         },
         abortSignal: params.abortSignal,
       });
