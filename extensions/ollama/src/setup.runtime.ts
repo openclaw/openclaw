@@ -183,19 +183,6 @@ function applyOllamaProviderConfig(
   };
 }
 
-function applyOllamaNonInteractiveConfig(
-  cfg: OpenClawConfig,
-  baseUrl: string,
-  modelNames: string[],
-  discoveredModelsByName: Map<string, OllamaModelWithContext>,
-  defaultModelId: string,
-): OpenClawConfig {
-  return applyAgentDefaultModelPrimary(
-    applyOllamaProviderConfig(cfg, baseUrl, modelNames, discoveredModelsByName),
-    `ollama/${defaultModelId}`,
-  );
-}
-
 function normalizeOllamaSetupBaseUrl(value: string): string {
   const trimmed = value.trim();
   return trimmed && !/^[a-z][a-z\d+.-]*:\/\//iu.test(trimmed) ? `http://${trimmed}` : trimmed;
@@ -425,12 +412,9 @@ function resolveOllamaFallbackRejection(
   ) {
     return `Ollama could not check ${model.name}`;
   }
-  const projected = applyOllamaNonInteractiveConfig(
-    cfg,
-    baseUrl,
-    [model.name],
-    new Map([[model.name, model]]),
-    model.name,
+  const projected = applyAgentDefaultModelPrimary(
+    applyOllamaProviderConfig(cfg, baseUrl, [model.name], new Map([[model.name, model]])),
+    `ollama/${model.name}`,
   );
   const configured = projected.models?.providers?.ollama?.models[0];
   if (typeof configured?.contextWindow !== "number") {
@@ -582,7 +566,6 @@ export async function validateOllamaNonInteractive(
         baseConfig: ctx.baseConfig,
         opts: { customBaseUrl: configuredBaseUrl, reset: true },
         runtime: ctx.runtime,
-        agentDir: ctx.agentDir,
       },
       { listedModels: discovery.models, models, discoveredModelsByName },
     );
@@ -771,14 +754,13 @@ async function prepareOllamaNonInteractiveConfig(
     }
   }
 
-  const config = applyOllamaNonInteractiveConfig(
+  const config = applyOllamaProviderConfig(
     params.nextConfig,
     baseUrl,
     allModelNames,
     discoveredModelsByName,
-    defaultModelId,
   );
-  return { config, model };
+  return { config: applyAgentDefaultModelPrimary(config, `ollama/${defaultModelId}`), model };
 }
 
 export async function ensureOllamaModelPulled(
