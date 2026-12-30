@@ -2451,7 +2451,7 @@ describe("combined security review entry point", () => {
     name: "schema-reader-floor",
     conclusion: "failure",
     html_url: "https://github.com/openclaw/openclaw/actions/runs/10/job/61",
-    steps: [{ name: "Check reader floors against the base", conclusion: "failure" }],
+    steps: [{ name: "Check reader floors", conclusion: "failure" }],
   };
   const floorNotice = {
     id: 70,

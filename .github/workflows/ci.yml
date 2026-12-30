@@ -5008,7 +5008,6 @@ jobs:
   schema-reader-floor:
     permissions:
       contents: read
-    name: schema-reader-floor
     needs: [preflight]
     if: needs.preflight.outputs.run_schema_reader_floor == 'true'
     continue-on-error: ${{ github.event_name == 'pull_request' }}
@@ -5026,7 +5025,7 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: *owned_checkout_run
       - *linux_node_setup_step
-      - name: Check reader floors against the base
+      - name: Check reader floors
         run: pnpm check:schema-reader-floor "$CHECKOUT_BASE_SHA"
 
   check-docs:

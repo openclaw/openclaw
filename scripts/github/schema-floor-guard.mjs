@@ -21,7 +21,7 @@ import {
 
 const contract = securityReviewContracts.schemaFloor;
 const checkDefinitionFiles = new Set([".github/workflows/ci.yml", "package.json"]);
-const checkStep = "Check reader floors against the base";
+const checkStep = "Check reader floors";
 const checkName = /schema-reader-floor|schema_reader_floor|schemaReaderFloor/u;
 
 function code(value) {
