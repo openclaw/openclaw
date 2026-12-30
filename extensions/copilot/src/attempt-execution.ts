@@ -1,7 +1,4 @@
-import type {
-  AgentMessage,
-  SandboxContext,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentMessage, SandboxContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   resolveAttemptFsWorkspaceOnly,
   resolveAttemptSpawnWorkspaceDir,

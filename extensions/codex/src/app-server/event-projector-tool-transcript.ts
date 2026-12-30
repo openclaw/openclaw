@@ -177,15 +177,13 @@ export class CodexToolTranscriptProjection {
     return toolApprovalReviewOutcome(state);
   }
 
-  recordDynamicToolResult(
-    params: {
-      callId: string;
-      tool: string;
-      success: boolean;
-      contentItems: CodexDynamicToolCallOutputContentItem[];
-      details?: unknown;
-    },
-  ): void {
+  recordDynamicToolResult(params: {
+    callId: string;
+    tool: string;
+    success: boolean;
+    contentItems: CodexDynamicToolCallOutputContentItem[];
+    details?: unknown;
+  }): void {
     this.recordToolResult({
       id: params.callId,
       name: params.tool,

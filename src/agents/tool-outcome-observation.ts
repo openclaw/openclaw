@@ -1,4 +1,3 @@
-
 export type ToolOutcomeObservation = {
   toolName: string;
   toolCallOrdinal?: number;

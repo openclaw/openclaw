@@ -96,11 +96,11 @@ it.each(recallCases)("mirrors %s recall", async (shape) => {
     },
     assistantMessage("Lemon pepper.", "stop"),
   ]);
-  expect(messages().slice(1).map((message) => message["__openclaw"])).toEqual([
-    undefined,
-    undefined,
-    undefined,
-  ]);
+  expect(
+    messages()
+      .slice(1)
+      .map((message) => message["__openclaw"]),
+  ).toEqual([undefined, undefined, undefined]);
 });
 
 it("bounds a long CLI tool result and saves its full text", async () => {

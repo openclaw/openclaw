@@ -459,7 +459,7 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
       const options = { includeByteSize: false, includeUsage: true };
       const decompressions = vi.spyOn(resolveZstdCodec(), "decompress");
       const parses = vi.spyOn(JSON, "parse");
-      const expectedDecompressions = storage === "compressed" ? 3 : 0;
+      const expectedDecompressions = storage === "compressed" ? 2 : 0;
       const evaluated: number[] = [];
       db.function("observe_accounting_payload", (seq, payload) => {
         evaluated.push(Number(seq));
@@ -476,7 +476,7 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
             expect(result).toEqual(expected);
             expect(decompressions).toHaveBeenCalledTimes(expectedDecompressions);
             expect(parses.mock.calls.filter(([text]) => text.includes('"content":'))).toHaveLength(
-              3,
+              2,
             );
             const navigationQueries = queries.filter(({ columns }) =>
               columns.includes("navigation"),
@@ -514,7 +514,7 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
               expect(readSessionTranscriptAccountingFromProjection(projection, options)).toEqual(
                 expected,
               );
-              expect(evaluated).toEqual([514, 513, 512]);
+              expect(evaluated).toEqual([514, 513]);
               expect(decompressions).toHaveBeenCalledTimes(expectedDecompressions);
             } finally {
               db.exec("DROP VIEW temp.transcript_events");

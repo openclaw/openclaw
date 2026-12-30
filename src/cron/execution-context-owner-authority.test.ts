@@ -332,8 +332,7 @@ describe("scheduled owner authority", () => {
       seedScheduledSessions();
       await setCanonicalUserProfileRole(memberProfileId, "admin");
       const run = await admitRun(job({ ownerProfileId: memberProfileId }));
-      const tools =
-        runtime === "CLI" ? await cliTools(run) : await embeddedTools(run);
+      const tools = runtime === "CLI" ? await cliTools(run) : await embeddedTools(run);
       expect(await callableOwnerOnly(tools)).toEqual(expect.arrayContaining(["nodes", "portal"]));
       spawnSubagentDirect.mockReset();
       spawnSubagentDirect.mockResolvedValue({ status: "forbidden", error: "stopped by the test" });

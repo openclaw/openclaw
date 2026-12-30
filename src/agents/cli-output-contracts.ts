@@ -41,10 +41,7 @@ export type CliNativeReply = {
   timestamp: number;
 };
 
-export type CliPreToolText = Pick<
-  CliNativeReply,
-  "messageId" | "text" | "timestamp"
-> & {
+export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
   line: number;
   sourceText?: string;
   offset: number;

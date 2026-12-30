@@ -397,38 +397,35 @@ describe("runMemoryFlushIfNeeded", () => {
       tainted: true,
       senderIsOwner: false,
     },
-  ])(
-    "accounts for usage across $label",
-    async ({ customTail, newUser, senderIsOwner = true }) => {
-      const scope = sessionScope("agent:main:main", "tainted-owner-session.json");
-      const { sessionKey, storePath } = scope;
-      await seedMemoryAccountingTranscript(scope, rootDir, { customTail, newUser });
-      const sessionEntry = createFlushSessionEntry({ totalTokensFresh: customTail > 0 });
-      const hostAccounting = vi.spyOn(
-        transcriptAccounting,
-        "readSessionTranscriptAccountingFromProjection",
-      );
-      onTestFinished(() => {
-        hostAccounting.mockRestore();
-      });
+  ])("accounts for usage across $label", async ({ customTail, newUser, senderIsOwner = true }) => {
+    const scope = sessionScope("agent:main:main", "tainted-owner-session.json");
+    const { sessionKey, storePath } = scope;
+    await seedMemoryAccountingTranscript(scope, rootDir, { customTail, newUser });
+    const sessionEntry = createFlushSessionEntry({ totalTokensFresh: customTail > 0 });
+    const hostAccounting = vi.spyOn(
+      transcriptAccounting,
+      "readSessionTranscriptAccountingFromProjection",
+    );
+    onTestFinished(() => {
+      hostAccounting.mockRestore();
+    });
 
-      await runDefaultMemoryFlush(sessionEntry, {
-        followupRun: createTestFollowupRun({
-          workspaceDir: rootDir,
-          sessionId: "session",
-          sessionKey,
-          senderIsOwner,
-        }),
+    await runDefaultMemoryFlush(sessionEntry, {
+      followupRun: createTestFollowupRun({
+        workspaceDir: rootDir,
+        sessionId: "session",
         sessionKey,
-        storePath,
-      });
+        senderIsOwner,
+      }),
+      sessionKey,
+      storePath,
+    });
 
-      expect(hostAccounting).not.toHaveBeenCalled();
-      if (customTail === 0) {
-        expect(loadSessionEntry({ sessionKey, storePath })?.totalTokens).toBeUndefined();
-      }
-    },
-  );
+    expect(hostAccounting).not.toHaveBeenCalled();
+    if (customTail === 0) {
+      expect(loadSessionEntry({ sessionKey, storePath })?.totalTokens).toBeUndefined();
+    }
+  });
 
   it("saves a switched chat's notes on the previous model and account only", async () => {
     const storePath = path.join(rootDir, "sessions.json");

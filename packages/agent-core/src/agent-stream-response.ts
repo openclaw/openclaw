@@ -122,18 +122,15 @@ export async function emitToolResultMessage(
   },
   emit: AgentEventSink,
 ): Promise<ToolResultMessage> {
-  const message = copyInternalToolResultState(
-    finalized.result,
-    {
-      role: "toolResult",
-      toolCallId: finalized.toolCall.id,
-      toolName: finalized.toolCall.name,
-      content: finalized.result.content ?? [],
-      details: finalized.result.details,
-      isError: finalized.isError,
-      timestamp: Date.now(),
-    },
-  );
+  const message = copyInternalToolResultState(finalized.result, {
+    role: "toolResult" as const,
+    toolCallId: finalized.toolCall.id,
+    toolName: finalized.toolCall.name,
+    content: finalized.result.content ?? [],
+    details: finalized.result.details,
+    isError: finalized.isError,
+    timestamp: Date.now(),
+  });
   await emit({ type: "message_start", message });
   const event = { type: "message_end" as const, message };
   await emit(event);

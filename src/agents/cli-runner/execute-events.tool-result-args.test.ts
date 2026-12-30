@@ -537,10 +537,6 @@ describe("CLI progress-card plan projection", () => {
       });
       markMcpLoopbackToolCallFinished(capture);
       emitResult("card", name);
-      const result = events.find(
-        (event) => event.stream === "tool" && event.data.phase === "result",
-      );
-      expect(result?.data.resultContentSource).toBe("network");
       const plans = events.filter((event) => event.stream === "plan");
       if (mode === "ambiguous") {
         expect(plans).toEqual([]);

@@ -49,9 +49,6 @@ export function readSessionTranscriptAccountingFromReplica(
     }
   }
   const selected = selectSessionTranscriptAccountingTail(tail.toReversed(), (event) => event);
-  Object.assign(
-    result,
-    readSessionTranscriptAccountingTail(selected.toReversed(), options),
-  );
+  Object.assign(result, readSessionTranscriptAccountingTail(selected.toReversed(), options));
   return structuredClone(result);
 }

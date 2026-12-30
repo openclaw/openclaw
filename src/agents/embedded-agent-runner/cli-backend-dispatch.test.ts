@@ -746,54 +746,54 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
   });
 
   it("mirrors results into the transcript recorder", async () => {
-      runCliAgent.mockImplementation(async (cliParams: { runId: string }) => {
-        emitAgentEvent({
-          runId: cliParams.runId,
-          stream: "assistant",
-          data: { text: "partial answer" },
-        });
-        emitTool(cliParams.runId, {
-          phase: "start",
-          name: "mcp__openclaw__memory_search",
-          toolCallId: "call-1",
-          args: { query: "wings" },
-        });
-        emitTool(cliParams.runId, {
-          phase: "result",
-          name: "mcp__openclaw__memory_search",
-          toolCallId: "call-1",
-          result: { content: [] },
-          isError: false,
-        });
-        return cliRunResult();
+    runCliAgent.mockImplementation(async (cliParams: { runId: string }) => {
+      emitAgentEvent({
+        runId: cliParams.runId,
+        stream: "assistant",
+        data: { text: "partial answer" },
       });
+      emitTool(cliParams.runId, {
+        phase: "start",
+        name: "mcp__openclaw__memory_search",
+        toolCallId: "call-1",
+        args: { query: "wings" },
+      });
+      emitTool(cliParams.runId, {
+        phase: "result",
+        name: "mcp__openclaw__memory_search",
+        toolCallId: "call-1",
+        result: { content: [] },
+        isError: false,
+      });
+      return cliRunResult();
+    });
 
-      await runDispatch({ toolsAllow: ["memory_search"] });
+    await runDispatch({ toolsAllow: ["memory_search"] });
 
-      expect(createCliDispatchTranscriptRecorder).toHaveBeenCalledWith(
-        expect.objectContaining({
-          sessionFile: "/tmp/recall/session.jsonl",
-          sessionId: "recall-session",
-          prompt: "recall prompt",
-          provider: "claude-cli",
-        }),
-      );
-      expect(transcriptRecorder.noteAssistantText).toHaveBeenCalledWith("partial answer");
-      expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          phase: "start",
-          toolName: "memory_search",
-          toolCallId: "call-1",
-          args: { query: "wings" },
-        }),
-      );
-      expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          phase: "result",
-          toolName: "memory_search",
-        }),
-      );
-      expect(transcriptRecorder.finalize).toHaveBeenCalledWith("recall summary");
+    expect(createCliDispatchTranscriptRecorder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionFile: "/tmp/recall/session.jsonl",
+        sessionId: "recall-session",
+        prompt: "recall prompt",
+        provider: "claude-cli",
+      }),
+    );
+    expect(transcriptRecorder.noteAssistantText).toHaveBeenCalledWith("partial answer");
+    expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phase: "start",
+        toolName: "memory_search",
+        toolCallId: "call-1",
+        args: { query: "wings" },
+      }),
+    );
+    expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phase: "result",
+        toolName: "memory_search",
+      }),
+    );
+    expect(transcriptRecorder.finalize).toHaveBeenCalledWith("recall summary");
   });
 
   it("flushes the assistant snapshot the moment the run aborts", async () => {

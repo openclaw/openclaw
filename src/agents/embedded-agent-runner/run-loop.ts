@@ -361,7 +361,7 @@ export async function runPreparedEmbeddedLoop(
               bootstrapPromptWarningSignaturesSeen,
               resolveRuntimeFallbackReason,
               observeToolOutcome,
-                      allocateToolOutcomeOrdinal: terminalToolPresentation.allocateOrdinal,
+              allocateToolOutcomeOrdinal: terminalToolPresentation.allocateOrdinal,
             },
             async (attempt, captureContext) => {
               const assistant = resolveCurrentAttemptAssistant(attempt);
@@ -494,10 +494,7 @@ export async function runPreparedEmbeddedLoop(
           lastRetryFailoverReason,
         };
         const normalizedAttempt = await normalizeEmbeddedRunAttempt(normalization);
-        const continuation = refresh.continueAfterAttempt(
-          normalization,
-          assertAdmittedActive,
-        );
+        const continuation = refresh.continueAfterAttempt(normalization, assertAdmittedActive);
         if (continuation) {
           return providerReview.finish(continuation);
         }
@@ -577,7 +574,7 @@ export async function runPreparedEmbeddedLoop(
           const supersededContinuation = refresh.continueAfterSupersededRuntime(
             normalization,
             assertAdmittedActive,
-              {
+            {
               continueFromTranscript:
                 sessionPromptState.activePrompt.persisted &&
                 params.modelRun !== true &&

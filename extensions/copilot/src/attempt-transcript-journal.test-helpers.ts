@@ -79,10 +79,7 @@ export function event(
   } as SessionEvent;
 }
 
-export function createJournalSession(
-  attempt: AttemptParamsLike,
-  messages: AgentMessage[] = [],
-) {
+export function createJournalSession(attempt: AttemptParamsLike, messages: AgentMessage[] = []) {
   const session = createFakeSession();
   const journal = createAttemptTranscriptJournal({
     abortSession: () => session.abort(),
@@ -120,9 +117,7 @@ export function emitReplayGroup(targetSession: FakeSession): void {
   );
 }
 
-export async function createFixture(
-  trigger?: string,
-): Promise<AttemptTranscriptJournalFixture> {
+export async function createFixture(trigger?: string): Promise<AttemptTranscriptJournalFixture> {
   const tempDir = sessionDirs.make();
   const target: FixtureTranscriptTarget = {
     agentId: "main",

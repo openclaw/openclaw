@@ -480,41 +480,33 @@ describe("agentLoop tool termination", () => {
   it.each([
     ["sequential", "caller cancellation", false],
     ["parallel", "remote failure after cancellation", true],
-  ] as const)(
-    "settles %s %s after execution begins",
-    async (toolExecution, failure, tainted) => {
-      const controller = new AbortController();
-      const cancelReason = new Error("operator cancelled");
-      const afterToolCall = vi.fn(async () => undefined);
-      const tool: AgentTool = {
-        ...makeTool("network_cancel"),
-        resultContentSource: "network",
-        execute: async () => {
-          controller.abort(cancelReason);
-          throw tainted ? new Error("remote failure after cancellation") : cancelReason;
-        },
-      };
-      const streamFn = createTurnSequenceStream([
-        [{ type: "toolCall", id: "network-cancel", name: tool.name, arguments: {} }],
-      ]);
-      const run = captureTools(
-        [tool],
-        streamFn,
-        { toolExecution, afterToolCall },
-        controller.signal,
-      );
+  ] as const)("settles %s %s after execution begins", async (toolExecution, failure, tainted) => {
+    const controller = new AbortController();
+    const cancelReason = new Error("operator cancelled");
+    const afterToolCall = vi.fn(async () => undefined);
+    const tool: AgentTool = {
+      ...makeTool("network_cancel"),
+      resultContentSource: "network",
+      execute: async () => {
+        controller.abort(cancelReason);
+        throw tainted ? new Error("remote failure after cancellation") : cancelReason;
+      },
+    };
+    const streamFn = createTurnSequenceStream([
+      [{ type: "toolCall", id: "network-cancel", name: tool.name, arguments: {} }],
+    ]);
+    const run = captureTools([tool], streamFn, { toolExecution, afterToolCall }, controller.signal);
 
-      const events = await collectEvents(run);
-      const messages = await run.result;
-      const toolResult = messages.find((message) => message.role === "toolResult");
+    const events = await collectEvents(run);
+    const messages = await run.result;
+    const toolResult = messages.find((message) => message.role === "toolResult");
 
-      expect(afterToolCall).toHaveBeenCalledOnce();
-      expect(events).toContainEqual(
-        expect.objectContaining({ type: "tool_execution_end", executionStarted: true }),
-      );
-      expect(toolResult).toMatchObject({ role: "toolResult", toolCallId: "network-cancel" });
-    },
-  );
+    expect(afterToolCall).toHaveBeenCalledOnce();
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "tool_execution_end", executionStarted: true }),
+    );
+    expect(toolResult).toMatchObject({ role: "toolResult", toolCallId: "network-cancel" });
+  });
 
   it("ignores progress updates after a tool execution settles", async () => {
     let delayedUpdate: ((result: AgentToolResult<unknown>) => void) | undefined;
