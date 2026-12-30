@@ -1484,6 +1484,7 @@ extension GatewayConnectionController {
         guard self.connectAttemptGeneration == lease.generation else { return }
         guard self.pendingTrustPrompt == nil else { return }
         guard self.pendingAutoConnectSuppressionGeneration != lease.generation else { return }
+        self.appModel?.finishManualGatewayConnect()
         self.pendingConnectionStableID = nil
         if lease.restoresAutoReconnect {
             self.resumeAutoConnect(after: lease)

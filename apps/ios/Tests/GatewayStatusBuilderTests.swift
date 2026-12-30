@@ -51,7 +51,12 @@ import Testing
         let appModel = NodeAppModel()
         defer { appModel.disconnectGateway() }
 
+        let stableID = "manual|gateway.example.com|443"
+        appModel.connectedGatewayID = stableID
         let problem = appModel._test_applyNodeGatewayConnectionError(URLError(.badServerResponse))
+        let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+        #expect(status.statusText == "Invalid Gateway response")
+        #expect(problem.localizedMessage == "Check the saved Gateway address and try again.")
 
         #expect(GatewayStatusBuilder.build(appModel: appModel) == .error)
         #expect(GatewayConnectionIssue.detect(problem: appModel.lastGatewayProblem) != .none)
@@ -76,7 +81,7 @@ import Testing
             GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
         }
         #expect(status().displayState == .connecting)
-        let problem = GatewayConnectionProblem.operatorFailure(NSError(domain: "Gateway", code: 1))
+        let problem = GatewayConnectionProblem.handshakeFailure(NSError(domain: "Gateway", code: 1))
         appModel.apply(.failed(problem), to: .operator, route: nil)
         appModel.apply(.attemptStarted, to: .operator, route: nil)
         #expect(status().statusText == "Invalid Gateway response")

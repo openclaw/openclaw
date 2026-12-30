@@ -93,8 +93,9 @@ enum GatewayStatusBuilder {
         stableID: String?,
         pendingID: String? = nil) -> GatewayStatusSource
     {
-        if let progress = appModel.gatewayConnectionProgress, GatewayStableIdentifier.matches(stableID, pendingID) {
-            return .progress(progress)
+        if GatewayStableIdentifier.matches(stableID, pendingID) {
+            if let progress = appModel.gatewayConnectionProgress { return .progress(progress) }
+            if appModel.isManualGatewayConnectPending { return .progress(.connecting) }
         }
         if let failure = appModel.gatewayPreconnectProblem,
            GatewayStableIdentifier.matches(stableID, failure.stableID)

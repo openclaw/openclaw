@@ -4181,8 +4181,12 @@ extension NodeAppModel {
         return self.gatewayConnectGeneration
     }
 
-    private func invalidateGatewayConnectAttempts() {
+    func finishManualGatewayConnect() {
         self.isManualGatewayConnectPending = false
+    }
+
+    private func invalidateGatewayConnectAttempts() {
+        self.finishManualGatewayConnect()
         self.gatewayConnectGeneration &+= 1
         self.cancelGatewayPreconnectVerification()
     }
@@ -4440,7 +4444,7 @@ extension NodeAppModel {
         if role == .operator || self.connection.operator == .idle {
             switch event {
             case .connected, .stopped, .failed:
-                if self.gatewayConnectionProgress == nil { self.isManualGatewayConnectPending = false }
+                if self.gatewayConnectionProgress == nil { self.finishManualGatewayConnect() }
                 if case let .failed(problem) = event, !self.connection.isPaused {
                     self.connection.sessionRetryProblem = problem
                 } else if self.connection.sessionRetryProblem != nil {
@@ -4509,7 +4513,7 @@ extension NodeAppModel {
     {
         guard expectedGeneration == self.gatewayConnectGeneration else { return }
         let problem = GatewayConnectionIssue.addingEndpointGuidance(to: problem, host: host)
-        self.isManualGatewayConnectPending = false
+        self.finishManualGatewayConnect()
         self.gatewayPreconnectProblem = (stableID: stableID, problem: problem)
         // The failure belongs to a target that has not committed, so no session phase changes.
         self.lastGatewayProblem = problem
@@ -5251,7 +5255,7 @@ extension NodeAppModel {
                         if let nextProblem, nextProblem.needsPairingApproval || nextProblem.pauseReconnect {
                             self.applyOperatorGatewayConnectionProblem(nextProblem, route: route)
                         } else {
-                            self.apply(.failed(nextProblem ?? .operatorFailure(error)), to: .operator, route: route)
+                            self.apply(.failed(nextProblem ?? .handshakeFailure(error)), to: .operator, route: route)
                         }
                         if talkPermissionUpgradeRequest, nextProblem?.kind == .pairingScopeUpgradeRequired {
                             self.talkMode.markTalkPermissionUpgradeRequested()
@@ -5602,7 +5606,7 @@ extension NodeAppModel {
         let problem = GatewayConnectionProblemMapper.map(
             error: error,
             preserving: self.nodeGatewayProblem)
-            ?? GatewayConnectionProblem.unmapped(error)
+            ?? GatewayConnectionProblem.handshakeFailure(error)
         let url = self.activeGatewayConnectConfig?.url
         return GatewayConnectionIssue.addingEndpointGuidance(
             to: problem,

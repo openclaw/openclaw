@@ -375,16 +375,26 @@ private func pendingHandoffDiagnostic(
 
     @Test(arguments: LocalNetworkUserAction.allCases)
     @MainActor func `deferred discovery starts only from user actions`(action: LocalNetworkUserAction) async {
-        await withUserDefaults(["gateway.discovery.debugLogs": true, "gateway.autoconnect": false]) {
+        await withUserDefaults([
+            "gateway.discovery.debugLogs": true,
+            "gateway.autoconnect": false,
+            "node.instanceId": UUID().uuidString,
+        ]) {
             let discovery = GatewayDiscoveryModel()
             defer { discovery.stop() }
             let appModel = NodeAppModel()
             defer { appModel.disconnectGateway() }
+            let stableID = "test|\(UUID().uuidString)"
             let controller = GatewayConnectionController(
                 appModel: appModel,
                 discovery: discovery,
                 deferDiscoveryUntilLocalNetworkRequest: true,
-                serviceEndpointResolver: { _ in nil },
+                serviceEndpointResolver: { _ in
+                    let status = await GatewayStatusBuilder.reconnectSource(
+                        appModel: appModel, stableID: stableID, pendingID: stableID)
+                    #expect(status.displayState == .connecting)
+                    return nil
+                },
                 ingress: makeOrdinaryIngress())
 
             controller.setScenePhase(.active)
@@ -400,7 +410,7 @@ private func pendingHandoffDiagnostic(
                 let gateway = GatewayDiscoveryModel.DiscoveredGateway(
                     name: "Nearby",
                     endpoint: .service(name: "Nearby", type: "_openclaw-gw._tcp", domain: "local.", interface: nil),
-                    stableID: "test|\(UUID().uuidString)",
+                    stableID: stableID,
                     debugID: "nearby",
                     lanHost: nil,
                     tailnetDns: nil,
@@ -409,7 +419,9 @@ private func pendingHandoffDiagnostic(
                     tlsFingerprintSha256: nil,
                     cliPath: nil)
                 // The endpoint resolver returns nil, so the attempt ends before any network work.
-                #expect(await controller.connectWithDiagnostics(gateway) != nil)
+                let result = await controller.connectWithDiagnostics(gateway)
+                #expect(result == "Failed to resolve the discovered gateway endpoint.")
+                #expect(!appModel.isManualGatewayConnectPending)
             }
 
             #expect(discovery.debugLog.contains { $0.message == "start()" })

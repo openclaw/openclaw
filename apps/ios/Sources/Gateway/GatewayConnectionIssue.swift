@@ -71,7 +71,7 @@ enum GatewayConnectionIssue: Equatable {
 }
 
 extension GatewayConnectionProblem {
-    static func operatorFailure(_ error: Error) -> Self {
+    static func handshakeFailure(_ error: Error) -> Self {
         let failure = error as NSError
         guard (failure.domain == "Gateway" && failure.code == 1) || (error as? URLError)?.code == .badServerResponse
         else { return .unmapped(error) }
