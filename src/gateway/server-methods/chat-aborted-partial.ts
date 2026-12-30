@@ -9,6 +9,7 @@ import {
   getRpcSourceIdentity,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { chatAbortMessageKey } from "../chat-abort-message.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -37,6 +38,22 @@ export async function prepareChatAbortSessionSnapshot(
 }
 
 export type AbortedPartialSnapshot = ReturnType<typeof captureAbortedPartial>;
+
+export function requireCapturedSessionStore(
+  session: ChatAbortSessionSnapshot,
+  target: { storeScope: string; physicalStorePath?: string } | undefined,
+): ChatAbortSessionSnapshot {
+  return session.ok &&
+    target &&
+    (session.value.storePath !== target.storeScope ||
+      (target.physicalStorePath !== undefined &&
+        session.value.readSource?.path !== target.physicalStorePath))
+    ? {
+        ok: false,
+        error: new Error("Aborted partial target does not match the captured store"),
+      }
+    : session;
+}
 
 export type QueuedCollectorAbortOutcome = Result<
   { aborted: boolean; runIds: string[] },
@@ -150,7 +167,7 @@ export function armAbortedPartialFallback(params: {
     if (fired) {
       return;
     }
-    if (!isAgentRunDirectAbortReason(reason)) {
+    if (!isAgentRunDirectAbortReason(reason) && !(reason instanceof SessionWatchdogError)) {
       return;
     }
     fired = true;
@@ -176,16 +193,7 @@ export function armAbortedPartialFallback(params: {
           if (isCliPartialOutputRejected(producerError)) {
             return undefined;
           }
-          const selected = await session;
-          if (
-            selected.ok &&
-            target &&
-            (selected.value.storePath !== target.storeScope ||
-              (target.physicalStorePath !== undefined &&
-                selected.value.readSource?.path !== target.physicalStorePath))
-          ) {
-            throw new Error("Aborted partial target does not match the captured store");
-          }
+          const selected = requireCapturedSessionStore(await session, target);
           const snapshot = captureAbortedPartial({
             runId,
             sessionKey,

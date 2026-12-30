@@ -9,7 +9,10 @@
   "name": "llama.cpp Provider",
   "description": "Managed and external llama.cpp servers for GGUF chat, embeddings and local images.",
   "activation": {
-    "onStartup": false
+    "onStartup": false,
+    "onConfigPaths": [
+      "models.providers.llama-cpp.localService"
+    ]
   },
   "providerCatalogEntry": "./provider-discovery.ts",
   "enabledByDefault": true,
@@ -139,6 +142,20 @@
     "tools": [
       "local_image"
     ]
+  },
+  "toolMetadata": {
+    "local_image": {
+      "configSignals": [
+        {
+          "rootPath": "models.providers.llama-cpp",
+          "required": [
+            "baseUrl",
+            "params.mediaModels.ocr",
+            "params.mediaModels.vision"
+          ]
+        }
+      ]
+    }
   },
   "configSchema": {
     "type": "object",

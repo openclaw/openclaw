@@ -4,10 +4,14 @@ import { isEmbeddedMode } from "../infra/embedded-mode.js";
 import { defaultRuntime } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { EmbeddedTuiBackend } from "./embedded-backend.js";
-import { captureBackendEvents } from "./embedded-backend.stream.test-support.js";
-import { flushMicrotasks, sendMainChat } from "./embedded-backend.test-helpers.js";
-
-type EmbeddedAgentResult = { payloads: Array<{ text: string }>; meta: Record<string, unknown> };
+import { startRecordingBackend } from "./embedded-backend.stream.test-support.js";
+import {
+  agentEvent,
+  flushMicrotasks,
+  sendMainChat,
+  startBackend,
+  type EmbeddedAgentResult,
+} from "./embedded-backend.test-helpers.js";
 
 export function registerEmbeddedBackendShutdownTests({
   createBackend,
@@ -29,25 +33,19 @@ export function registerEmbeddedBackendShutdownTests({
       opts.abortSignal?.addEventListener("abort", abortListener);
       return pending.promise;
     });
-    const backend = createBackend();
-    const events = captureBackendEvents(backend);
-    backend.start();
+    const { backend, events } = startRecordingBackend(createBackend());
     expect(isEmbeddedMode()).toBe(true);
     expect(defaultRuntime.log).not.toBe(originalRuntimeLog);
     expect(defaultRuntime.error).not.toBe(originalRuntimeError);
     await sendMainChat(backend, "compact before shutdown", "maintenance");
     if (withText) {
-      getRegisteredListener()?.({
-        runId: "maintenance",
-        stream: "assistant",
-        data: { text: "done", delta: "done" },
-      });
+      getRegisteredListener()?.(
+        agentEvent("maintenance", "assistant", { text: "done", delta: "done" }),
+      );
     }
-    getRegisteredListener()?.({
-      runId: "maintenance",
-      stream: "lifecycle",
-      data: { phase: "end", stopReason: "stop" },
-    });
+    getRegisteredListener()?.(
+      agentEvent("maintenance", "lifecycle", { phase: "end", stopReason: "stop" }),
+    );
     const chatStates = () =>
       events.filter((e) => e.event === "chat").map((e) => (e.payload as { state?: string }).state);
     return { backend, pending, abortListener, chatStates };
@@ -70,8 +68,7 @@ export function registerEmbeddedBackendShutdownTests({
       firstStarted.resolve();
       return first.promise;
     });
-    const backend = createBackend();
-    backend.start();
+    const backend = startBackend(createBackend());
     await sendMainChat(backend, "first turn", "shutdown-first");
     await firstStarted.promise;
     const worker = await import("../gateway/session-utils-store-worker.js");

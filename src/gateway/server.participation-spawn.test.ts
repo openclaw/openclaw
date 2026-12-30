@@ -389,7 +389,7 @@ it("carries a real invitee's native child and grandchild ceiling through yielded
         );
         await wait("native-owner");
         expect(requests.filter((request) => request.phase === "owner")).toEqual([
-          { phase: "owner", tools: ["exec", "read", "sessions_spawn", "sessions_yield"] },
+          { phase: "owner", tools: sessionTools },
         ]);
         const parentAfter = await readSessionEntryReadOnlyInWorker({
           agentId: "main",

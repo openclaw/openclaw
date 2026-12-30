@@ -333,7 +333,9 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
         listGroups: async ({ cfg, accountId, query, limit }) => {
           const { listZaloGroupsMatching } = await loadZalouserChannelRuntime();
           const account = resolveZalouserAccountSync({ cfg, accountId });
-          const groups = await listZaloGroupsMatching(account.profile, query);
+          const groups = await listZaloGroupsMatching(account.profile, query, {
+            includeDirectoryId: true,
+          });
           const rows = groups.map((group) => ({
             kind: "group" as const,
             id: `group:${group.groupId}`,

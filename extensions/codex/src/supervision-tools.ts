@@ -19,7 +19,9 @@ import {
 } from "./app-server/config-options.js";
 import { readCodexPluginConfig } from "./app-server/config-parsing.js";
 import { assertCodexAppServerConnectionSecurity } from "./app-server/config-security.js";
-import { requestCodexAppServerJson } from "./app-server/request.js";
+import type { CodexThread } from "./app-server/protocol.js";
+import { requestCodexAppServerJson, withCodexAppServerJsonRequest } from "./app-server/request.js";
+import { readCodexThreadForTool } from "./app-server/thread-history.js";
 import { normalizeEndpoints, type NormalizedSupervisionEndpoint } from "./supervision-endpoints.js";
 
 class CodexSupervisionPolicyError extends Error {}
@@ -323,6 +325,30 @@ function encodeEndpointConnectionKey(
   });
 }
 
+function endpointRequestOptions(
+  options: CodexSupervisionToolsOptions,
+  currentEndpoint: ResolvedSupervisionEndpoint,
+) {
+  const pluginConfig = readCodexPluginConfig(options.getPluginConfig());
+  const env = options.env ?? process.env;
+  const runtime = options.resolveRuntimeOptions({ pluginConfig, env });
+  const config = options.getRuntimeConfig?.();
+  const startOptions = resolveEndpointStartOptions({
+    endpoint: currentEndpoint,
+    pluginConfig,
+    env,
+    resolveRuntimeOptions: options.resolveRuntimeOptions,
+  });
+  return {
+    timeoutMs: runtime.requestTimeoutMs,
+    startOptions,
+    ...(currentEndpoint.configured || startOptions.homeScope === "user"
+      ? { authProfileId: null }
+      : {}),
+    ...(config ? { config } : {}),
+  };
+}
+
 function createPolicyGuardedRequest(
   options: CodexSupervisionToolsOptions,
   policy: CodexSupervisionRequestPolicy,
@@ -336,28 +362,9 @@ function createPolicyGuardedRequest(
     if (options.request) {
       return await options.request<T>(currentEndpoint, method, requestParams);
     }
-    const pluginConfig = readCodexPluginConfig(options.getPluginConfig());
-    const env = options.env ?? process.env;
-    const runtime = options.resolveRuntimeOptions({ pluginConfig, env });
-    const config = options.getRuntimeConfig?.();
-    const startOptions = resolveEndpointStartOptions({
-      endpoint: currentEndpoint,
-      pluginConfig,
-      env,
-      resolveRuntimeOptions: options.resolveRuntimeOptions,
-    });
+    const clientOptions = endpointRequestOptions(options, currentEndpoint);
     return withCurrentEndpointAtEffect(options, policy, currentEndpoint, (guards) =>
-      requestCodexAppServerJson<T>({
-        method,
-        requestParams,
-        timeoutMs: runtime.requestTimeoutMs,
-        startOptions,
-        ...guards,
-        ...(endpoint.configured || startOptions.homeScope === "user"
-          ? { authProfileId: null }
-          : {}),
-        ...(config ? { config } : {}),
-      }),
+      requestCodexAppServerJson<T>({ method, requestParams, ...clientOptions, ...guards }),
     );
   };
 }
@@ -404,6 +411,10 @@ function isLoadedThreadReadMiss(error: unknown): boolean {
   return message.includes("thread not found") || message.includes("thread not loaded");
 }
 
+function sessionReadResult(threadId: string, thread: Record<string, unknown>) {
+  return { summary: `codex session: ${threadId}`, response: { thread } };
+}
+
 async function readThread(params: {
   request: EndpointRequest;
   endpoint: ResolvedSupervisionEndpoint;
@@ -411,23 +422,31 @@ async function readThread(params: {
   includeTurns: boolean;
 }): Promise<Record<string, unknown>> {
   const read = async (includeTurns: boolean, errorOptions?: ErrorOptions) => {
-    const response = await params.request(params.endpoint, "thread/read", {
+    const response = await params.request<{ thread: CodexThread }>(params.endpoint, "thread/read", {
       threadId: params.threadId,
       includeTurns,
     });
     if (!isRecord(response) || !isRecord(response.thread)) {
       throw new Error("Codex thread/read returned an invalid response", errorOptions);
     }
-    return response.thread;
+    return response;
   };
-  try {
-    return await read(params.includeTurns);
-  } catch (error) {
-    if (!params.includeTurns || !String(error).includes("not materialized yet")) {
-      throw error;
-    }
-    return await read(false, { cause: error });
-  }
+  const response = await readCodexThreadForTool(params.threadId, params.includeTurns, {
+    resultEnvelope: (thread) => sessionReadResult(params.threadId, thread),
+    readThread: async (includeTurns) => {
+      try {
+        return await read(includeTurns);
+      } catch (error) {
+        if (!includeTurns || !String(error).includes("not materialized yet")) {
+          throw error;
+        }
+        return await read(false, { cause: error });
+      }
+    },
+    listTurnPage: (input) => params.request(params.endpoint, "thread/turns/list", input),
+    listItemPage: (input) => params.request(params.endpoint, "thread/items/list", input),
+  });
+  return response.thread;
 }
 
 async function listSessions(
@@ -977,19 +996,36 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
           endpointId: readStringParam(params, "endpoint_id"),
           threadId,
         });
-        const thread = await readThread({
-          request: rawTranscriptRequest,
-          endpoint,
-          threadId,
-          includeTurns: params.include_turns === true,
-        });
+        const includeTurns = params.include_turns === true;
+        const read = (sendRequest: EndpointRequest) =>
+          readThread({ request: sendRequest, endpoint, threadId, includeTurns });
+        let thread;
+        if (!includeTurns || options.request) {
+          thread = await read(rawTranscriptRequest);
+        } else {
+          const current = await requireCurrentEndpoint(options, "raw-transcripts", endpoint);
+          const clientOptions = endpointRequestOptions(options, current);
+          thread = await withCurrentEndpointAtEffect(
+            options,
+            "raw-transcripts",
+            current,
+            (guards) =>
+              withCodexAppServerJsonRequest(
+                {
+                  ...clientOptions,
+                  ...guards,
+                  method: "thread/read",
+                  requestParams: { threadId, includeTurns: false },
+                },
+                (send) =>
+                  read((_endpoint, method, requestParams) => send({ method, requestParams })),
+              ),
+          );
+        }
         return withCurrentEndpointAtEffect(options, "raw-transcripts", endpoint, async (guard) => {
           await guard.assertDispatchCurrentAsync();
           guard.assertCurrent();
-          return jsonResult({
-            summary: `codex session: ${threadId}`,
-            response: { thread },
-          });
+          return jsonResult(sessionReadResult(threadId, thread));
         });
       },
     },

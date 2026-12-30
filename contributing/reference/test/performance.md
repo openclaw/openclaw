@@ -10,14 +10,14 @@ read_when:
 ## Test performance tooling
 
 For a busy Gateway's New Session → ACK → first assistant delta → first tool
-start waterfall, use the [session-start measurement harness](https://docs.openclaw.ai/reference/session-start-measurement).
+start waterfall, use the [session-start measurement harness](../session-start-measurement.md).
 
 - `pnpm test:perf:imports`: enables Vitest import-duration + import-breakdown reporting, while still using scoped lane routing for explicit file/directory targets. `pnpm test:perf:imports:changed` scopes the same profiling to files changed since `origin/main`.
 - `pnpm test:perf:changed:bench -- --ref <git-ref>` benchmarks the routed changed-mode path against the native root-project run for the same committed git diff; `pnpm test:perf:changed:bench -- --worktree` benchmarks the current worktree change set without committing first.
 - `pnpm test:perf:profile:main` writes a CPU profile for the Vitest main thread; `pnpm test:perf:profile:runner` writes CPU + heap profiles for each worker. A single explicit repository test file without selection constraints that resolves to one test invocation uses the same routing and compiled-worker preparation as `pnpm test`. Multiple-file requests retain native selection; provide an explicit multi-project config for broader suites. Without targets, profiling defaults to the unit suite; explicit config, root, and project options retain Vitest's standalone selection. Both print their output directory (a temporary directory by default). Use `-- --output-dir <dir>` or `OPENCLAW_VITEST_PROFILE_DIR` to retain profiles at a chosen location.
 - `pnpm test:perf:groups --full-suite --allow-failures --output .artifacts/test-perf/baseline-before.json`: runs every full-suite Vitest leaf config serially and writes grouped duration data plus per-config JSON/log artifacts. Full-suite reports isolate files by default so retained module graphs and GC pauses from earlier files are not charged to later assertions; pass `-- --no-isolate` only when intentionally profiling shared-worker accumulation. `pnpm test:perf:groups:compare .artifacts/test-perf/baseline-before.json .artifacts/test-perf/after-agent.json` compares grouped reports after a performance-focused change.
 - Full, extension, and include-pattern shard runs update local timing data in `.artifacts/vitest-shard-timings.json`; later whole-config runs use those timings to balance slow and fast shards. Include-pattern CI shards append the shard name to the timing key, which keeps filtered shard timings visible without replacing whole-config timing data. Set `OPENCLAW_TEST_PROJECTS_TIMINGS=0` to ignore the local timing artifact.
-- `pnpm ci:timings:refit`: regenerate committed `config/ci-test-timings.json` from up to five completed scheduled main CI runs using their successful jobs; add `--dry-run` to preview the changed-entry table. This file owns per-file UI E2E and per-profile compact-group weights, unlike the gitignored `.artifacts/vitest-shard-timings.json` whole-config timing cache. Independent CI shards use only the committed weights, never that cache. See [CI timing refits](https://docs.openclaw.ai/ci/capacity#measured-shard-weights) for the daily refresh and sampling rules.
+- `pnpm ci:timings:refit`: regenerate committed `config/ci-test-timings.json` from up to five completed scheduled main CI runs using their successful jobs; add `--dry-run` to preview the changed-entry table. This file owns per-file UI E2E and per-profile compact-group weights, unlike the gitignored `.artifacts/vitest-shard-timings.json` whole-config timing cache. Independent CI shards use only the committed weights, never that cache. See [CI timing refits](https://github.com/openclaw/openclaw/blob/main/contributing/ci/capacity.md#measured-shard-weights) for the daily refresh and sampling rules.
 
 Runner profiling preserves the selected `forks` or `threads` pool, including the repository's diagnostic fork pool, isolation, environment, and custom runners extending Vitest's `TestRunner`. Capture starts in a Node preload before Vitest worker imports, spans all files assigned to that worker, and finishes both profile files in awaited worker cleanup before teardown is acknowledged. It does not depend on exit-time profile flushing. Root global setup configures every selected project without replacing its reporters or setup. Main capture spans Vitest/Vite startup through run completion and close. Process termination before cleanup, bootstrap failures before runner construction, and teardown timeouts can still prevent output. Browser/VM pools, custom runners without `onCleanupWorkerContext`, and additional native `--cpu-prof`/`--heap-prof` flags are rejected for runner profiling.
 
@@ -431,6 +431,17 @@ diagnostics distinguish queueing, input preparation, transfer, and execution.
 The HTTP check measures responsiveness of the computation's owning process;
 paired-node wire tests provide the full Gateway dispatch and reconciliation proof.
 
+On unhosted Linux with a capable spawn broker, the broker launches Git for
+workspace patch preparation, apply, and recovery. Run the fork guard with
+`--git` to trace those operations. The guard expects zero process creations from
+Gateway threads once the broker is warm. Use `--direct` to exercise the
+brokerless fallback and verify that the guard detects its worker launches.
+
+```bash
+node --import ./scripts/tsx.mjs scripts/perf/codex-stdio-fork-guard.ts \
+  --git --state-dir /path/to/new-proof-directory
+```
+
 Use `--scenarios reconcile --sizes 20000 --changed-files 100 --file-bytes 128`
 to measure sparse checkpoint updates through real Git patch application and
 accepted-manifest verification. This scenario creates real files sequentially
@@ -449,14 +460,13 @@ the report labels that revision as operator-supplied and unverified.
 <Accordion title="Gateway concurrency (scripts/bench-gateway-concurrency.ts)">
 
 For connected clients and fixed-duration closed-loop requests, see
-[Control UI protocol load](https://docs.openclaw.ai/help/testing/control-ui-load). That mode has separate
+[Control UI protocol load](../../help/testing/control-ui-load.md). That mode has separate
 client counts, coordinated driver processes, reply correlation, and Linux resource accounting.
 
 Runs synthetic streaming agent turns in parallel sessions on one isolated
 Gateway. Add tool calls, session history, observers, and control-plane checks to
 reproduce allocation pressure from a busy Gateway. Build with `pnpm build`
-first. The default mock provider needs no key. Dreaming is disabled in this
-isolated benchmark; ordinary indexing, recaps, and database idle retention keep
+first. The default mock provider needs no key. Ordinary indexing, recaps, and database idle retention keep
 their normal settings.
 
 If a sample fails, `--output` and `--json` retain completed measured runs,
@@ -490,7 +500,7 @@ tokens. It permits one run with no warmups and at most 96 turns, and checks
 streamed replies, terminal receipts, history, and persisted replies after
 shutdown. It does not report synthetic provider request counts. CPU profiles
 are instrumented observations; keep them separate from unprofiled latency
-measurements. The [manual workflow](https://docs.openclaw.ai/ci/scheduled-workflows#gateway-concurrency-benchmark)
+measurements. The [manual workflow](https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#gateway-concurrency-benchmark)
 runs this workload with repository-managed credentials.
 
 `--concurrency` controls parallel sessions; `--turns-per-session` controls serial

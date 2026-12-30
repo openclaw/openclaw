@@ -21,6 +21,7 @@ import {
   createPluginMetadataSnapshotFixture,
 } from "../plugins/plugin-metadata.test-support.js";
 import { copyProviderCatalogOutcomes } from "../plugins/provider-catalog-result.js";
+import * as providerModelRoutes from "../plugins/provider-model-routes.js";
 import {
   PREPARED_THINKING_POLICY,
   type ThinkingCatalogPolicyCarrier,
@@ -67,7 +68,7 @@ vi.mock("../plugins/provider-runtime.runtime.js", () => mocks);
 vi.mock("../model-catalog/index.js", { spy: true });
 vi.mock("@openclaw/model-catalog-core/model-catalog-normalize", { spy: true });
 
-const metadataSnapshot = createPluginMetadataSnapshotFixture();
+let metadataSnapshot: PluginMetadataSnapshot;
 
 function createManifestSnapshot(provider: string, modelCatalog: ModelCatalog) {
   return createPluginMetadataSnapshotFixture({
@@ -141,9 +142,28 @@ const customRoute = {
 } as const;
 
 beforeEach(() => {
+  metadataSnapshot = createPluginMetadataSnapshotFixture();
   mocks.augmentModelCatalogWithProviderPlugins.mockReset();
   mocks.augmentModelCatalogWithProviderPlugins.mockResolvedValue([]);
   clearLiveCatalogCacheForTests();
+});
+
+it("resolves provider policies once per registry and manifest merge", async () => {
+  const provider = "catalog-policy-fixture";
+  const manifest = providerManifestSnapshot(provider, "static", ["first", "second"]);
+  const lookup = vi.spyOn(providerModelRoutes, "resolveProviderModelPolicySurface");
+  try {
+    for (const buildNumber of [1, 2]) {
+      const snapshot = await build({
+        metadataSnapshot: manifest,
+        entries: [{ provider, id: "first", name: "First" }],
+      });
+      expect(snapshot.entries.map((entry) => entry.id)).toEqual(["first", "second"]);
+      expect(lookup.mock.calls.filter(([id]) => id === provider)).toHaveLength(buildNumber);
+    }
+  } finally {
+    lookup.mockRestore();
+  }
 });
 
 const syntheticBaseUrl = "https://synthetic.invalid/v1";

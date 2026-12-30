@@ -1,11 +1,14 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
-import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
+import { isContextCompactionMessage } from "./chat-progress.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   getChatRunOwner,
@@ -59,17 +62,17 @@ function runProjectionsUnchanged(
 }
 
 function hasExactHistoryTerminal(state: ChatState, runId: string): boolean {
-  return state.chatMessages.some((message) => {
-    const identity = readSessionMessageIdentity(message);
-    const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
-    return (
-      identity?.role === "assistant" &&
-      !identity.isImported &&
-      (identity.id !== null || identity.sequence !== null) &&
-      identity.runId === runId &&
-      metadata?.runTerminal === true
-    );
-  });
+  const { identity, message } =
+    getChatSessionProjection(state).entries.findLast(
+      (entry) => !entry.pending && !isContextCompactionMessage(entry.message),
+    ) ?? {};
+  return (
+    identity?.role === "assistant" &&
+    !identity.isImported &&
+    (identity.id !== null || identity.sequence !== null) &&
+    identity.runId === runId &&
+    hasTerminalRunOutcome(message, runId)
+  );
 }
 
 export function readRunProjections(state: ChatState, sessionKey: string, agentId?: string) {
@@ -79,13 +82,18 @@ export function readRunProjections(state: ChatState, sessionKey: string, agentId
   ).runs;
 }
 
+export const receivedTails = new WeakMap<object, unknown>();
+export { projectedPrompts } from "./chat-outbox-owner.ts";
+export const submittedChatLeaves = new WeakMap<object, (leaf?: string | null) => boolean>();
 export function applyHistoryRun(
   state: ChatHistoryHost,
   {
+    kind,
+    messages: rows,
     inFlightRun: run,
     sessionInfo,
     observation: { run: historyRun },
-  }: Pick<ObservedChatHistoryResult, "inFlightRun" | "sessionInfo" | "observation">,
+  }: ObservedChatHistoryResult & { kind?: "delta" },
   [previousRunProjections, runProjectionsBeforeApply, currentRunProjections]: [
     atRead: ReturnType<typeof readRunProjections>,
     beforeApply: ReturnType<typeof readRunProjections>,
@@ -99,14 +107,21 @@ export function applyHistoryRun(
     state.chatQueue.some(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
-  const inFlightRunId = run?.runId?.trim();
-  if (!inFlightRunId || !run) {
+  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
+    ? sessionInfo.activeRunIds
+    : undefined;
+  const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
+  const inFlightRunId =
+    run?.runId?.trim() ??
+    (state.chatRunId && soleActiveRunId !== state.chatRunId ? soleActiveRunId : undefined);
+  if (!inFlightRunId) {
     if (
       !sessionInfo ||
       !runProjectionsUnchanged(previousRunProjections, runProjectionsBeforeApply)
     ) {
       return;
     }
+    receivedTails.set(sessionInfo, kind ? asOptionalRecord(rows?.at(-1))?.message : rows?.at(-1));
     const localRunId = state.chatRunId?.trim();
     if (
       localRunId &&
@@ -138,6 +153,13 @@ export function applyHistoryRun(
         state.chatRunId === terminalRunId ||
         getChatRunOwner(state) === terminalRunId)
     ) {
+      retainReconnectReply(
+        state,
+        terminalRunId,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+        state.sessionKey,
+        sessionInfo.sessionId,
+      );
       const failureNotice = getChatSessionProjection(state).entries.findLast(
         (entry) =>
           entry.identity?.runId === terminalRunId &&
@@ -165,9 +187,10 @@ export function applyHistoryRun(
               : "error",
         suppressErrorNotice: sessionInfo.suppressErrorNotice,
         errorMessage:
-          sessionInfo.status === "failed" || sessionInfo.status === "timeout"
-            ? (failureMessage ?? sessionInfo.lastRunError)
-            : sessionInfo.lastRunError,
+          sessionInfo.status === "killed"
+            ? sessionInfo.lastRunError
+            : (failureMessage ??
+              (sessionInfo.status === "done" ? undefined : sessionInfo.lastRunError)),
       });
       setChatRunOwner(state, terminalRunId);
       const terminal = projection.runs[terminalRunId];
@@ -192,9 +215,6 @@ export function applyHistoryRun(
     return;
   }
   const projectedInFlightRun = currentRunProjections[inFlightRunId];
-  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
-    ? sessionInfo.activeRunIds
-    : undefined;
   if (
     !isSessionRunStateActive(sessionInfo ?? {}) ||
     (activeRunIds && !activeRunIds.includes(inFlightRunId)) ||
@@ -222,7 +242,7 @@ export function applyHistoryRun(
   ) {
     adoptStartedChatRun(state, inFlightRunId, Date.now());
   }
-  if (state.chatRunId !== inFlightRunId) {
+  if (!run || state.chatRunId !== inFlightRunId) {
     return;
   }
   const live = runProjectionsBeforeApply[inFlightRunId];

@@ -1,8 +1,4 @@
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
@@ -22,12 +18,15 @@ import {
   readTranscriptPayload,
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
+import { isolateTranscriptRows } from "./transcript-v2-ranges.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type ColdDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 
 export type PreparedColdNavigationSlice = {
   rows: number;
   lastSeq: number;
+  phaseComplete?: true;
   hasNavigatedPayloads: boolean;
   payloads: readonly (TranscriptPayloadRecord & { seq: number })[];
 };
@@ -104,7 +103,15 @@ export function prepareSessionColdNavigationSlice(
       ...prepareColdTranscriptPayload(database.db, readTranscriptPayload(row)),
     });
   }
-  return { rows: rows.length, lastSeq, hasNavigatedPayloads, payloads };
+  return {
+    rows: rows.length,
+    lastSeq,
+    hasNavigatedPayloads,
+    payloads,
+    ...(rows.length < maxRows && bytes < TRANSCRIPT_PAYLOAD_SLICE_BYTES
+      ? { phaseComplete: true as const }
+      : {}),
+  };
 }
 
 export function retainSessionColdNavigationInTransaction(
@@ -113,13 +120,18 @@ export function retainSessionColdNavigationInTransaction(
   afterSeq: number,
   maxRows: number,
   prepared?: PreparedColdNavigationSlice,
-): { rows: number; afterSeq: number } {
+): { rows: number; afterSeq: number; phaseComplete?: true } {
   const slice =
     prepared ?? prepareSessionColdNavigationSlice(database, sessionId, afterSeq, maxRows);
   if (slice.rows === 0) {
     return { rows: 0, afterSeq };
   }
-  const db = getNodeSqliteKysely<DB>(database.db);
+  isolateTranscriptRows(database.db, sessionId, {
+    firstSeq: afterSeq + 1,
+    endSeq: slice.lastSeq + 1,
+    removed: "search",
+  });
+  const db = getTranscriptKysely<DB>(database.db);
   executeSqliteQuerySync(
     database.db,
     db
@@ -171,7 +183,9 @@ export function retainSessionColdNavigationInTransaction(
       update(payload);
     }
   }
-  return { rows: slice.rows, afterSeq: slice.lastSeq };
+  return slice.phaseComplete
+    ? { rows: slice.rows, afterSeq: slice.lastSeq, phaseComplete: true }
+    : { rows: slice.rows, afterSeq: slice.lastSeq };
 }
 
 export function backfillSessionColdNavigationInTransaction(
@@ -188,7 +202,7 @@ export function backfillSessionColdNavigationInTransaction(
     "navigation",
   );
   if (sessionTranscriptIndexNeedsReconcile(database.db, archive.session_id)) {
-    const db = getNodeSqliteKysely<DB>(database.db);
+    const db = getTranscriptKysely<DB>(database.db);
     const hydrate = prepareSqliteQuerySync<{ seq: number; event_json: string }>(
       database.db,
       (parameter) =>

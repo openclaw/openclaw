@@ -174,13 +174,12 @@ type WebSearchRequestContext = {
   config?: OpenClawConfig;
   search?: WebSearchConfig;
   runtimeWebSearch?: RuntimeWebSearchMetadata;
-  sandboxed?: boolean;
 };
 
 function resolveWebSearchRequestContext(
   options?: Pick<
     ResolveWebSearchDefinitionParams,
-    "config" | "preferInputConfig" | "runtimeWebSearch" | "sandboxed"
+    "config" | "preferInputConfig" | "runtimeWebSearch"
   >,
 ): WebSearchRequestContext {
   const config = resolveWebSearchRuntimeConfig({
@@ -192,7 +191,6 @@ function resolveWebSearchRequestContext(
     search: resolveSearchConfig(config),
     runtimeWebSearch:
       options?.runtimeWebSearch ?? getActiveRuntimeWebToolsMetadataFromState()?.search,
-    sandboxed: options?.sandboxed,
   };
 }
 
@@ -212,7 +210,6 @@ function loadSortedWebSearchProviders(
   return sortPluginEntriesForAutoDetect(
     resolvePluginWebSearchProviders({
       config: params.config,
-      sandboxed: params.sandboxed,
       ...(pluginId ? { onlyPluginIds: [pluginId], providerId } : {}),
     }),
   );
@@ -450,11 +447,9 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
   if (candidates.length === 0) {
     const selectedProviderId = normalizeOptionalLowercaseString(search?.provider);
     throw new Error(
-      params.sandboxed
-        ? "web_search is unavailable. Enable or select a bundled or verified official search provider for sandboxed agents."
-        : selectedProviderId
-          ? `web_search provider "${selectedProviderId}" is selected, but its plugin is disabled or not loaded.`
-          : "web_search is disabled or no provider is available.",
+      selectedProviderId
+        ? `web_search provider "${selectedProviderId}" is selected, but its plugin is disabled or not loaded.`
+        : "web_search is disabled or no provider is available.",
     );
   }
   const allowAutomaticFallback = !hasExplicitWebSearchSelection({

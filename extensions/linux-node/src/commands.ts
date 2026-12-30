@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { clamp } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginNodeHostCommand,
   OpenClawPluginNodeHostCommandAvailabilityContext,
@@ -7,10 +8,10 @@ import type {
 import { runCommandWithTimeout, type SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import {
   asFiniteNumber as readFiniteNumber,
-  asNonArrayRecord,
+  truncateUtf16Safe,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseJsonRecord } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
-import { clamp, safeParseJson, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   resolveLinuxNodePluginConfigFromHost,
   type ResolvedLinuxNodePluginConfig,
@@ -18,7 +19,7 @@ import {
 import { resolveExecutable } from "./executables.js";
 
 function parseParams(paramsJSON: string | null | undefined): Record<string, unknown> {
-  return asNonArrayRecord(safeParseJson(paramsJSON ?? ""));
+  return safeParseJsonRecord(paramsJSON ?? "") ?? {};
 }
 
 function formatToolError(result: SpawnResult): string {

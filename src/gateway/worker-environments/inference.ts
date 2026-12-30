@@ -615,10 +615,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
     request: WorkerInferenceCancelParams;
     revalidate?: RevalidateInference;
   }): Promise<WorkerInferenceCancelApplicationResult> => {
-    const unknownFailures = unknownSettlements.get(inferenceTurnKey(params.request));
-    if (unknownFailures) {
-      await joinInferenceOperations([], unknownFailures);
-    }
     const claimKey = serializeWorkerSessionTurnClaim(params.identity.turnClaim!);
     const failed = active.get(claimKey);
     if (failed?.failure && !hasSqliteWorkerOutcomeUnknown(failed.failure.error)) {

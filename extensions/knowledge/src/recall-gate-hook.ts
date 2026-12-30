@@ -157,6 +157,6 @@ export function registerRecallGateHook(
         controller.abort();
       }
     },
-    { timeoutMs: policy.timeoutMs + 1_000 },
+    { timeoutMs: policy.timeoutMs + 1_000, registrationId: "recall-gate" },
   );
 }

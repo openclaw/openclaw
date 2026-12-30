@@ -65,6 +65,20 @@ describe("ollama provider models", () => {
     expect(model.id).toBe("mixed");
   });
 
+  it("keeps remote non-chat tasks out of chat when show omits capabilities", async () => {
+    const tasks = ["embedding", "decision", "image", "speech", "reranking"];
+    stubDiscovery([
+      ...tasks.map((task) => ({
+        name: task,
+        remote_model: "upstream",
+        capabilities: [task, "tools"],
+      })),
+      { name: "mixed", remote_model: "upstream", capabilities: [...tasks, "completion"] },
+    ]);
+    const provider = await buildOllamaProvider(localUrl);
+    expect(provider.models.map((model) => model.id)).toEqual(["mixed"]);
+  });
+
   it("keeps incomplete cloud metadata discoverable with remote host metadata", async () => {
     const listed = {
       name: "acme-chat-r1:671b",

@@ -430,6 +430,7 @@ declare function log(message: string): void;
 
 export function describeCodeModeNamespacesForPrompt(
   catalog?: readonly CodeModeNamespaceCatalogEntry[],
+  blocked?: ReadonlySet<string>,
 ): string {
   if (!catalog) {
     return "";
@@ -440,9 +441,21 @@ export function describeCodeModeNamespacesForPrompt(
   }
   // The callable index has its own budget. Keep complete names here so the model
   // never sees a truncated identifier or half of a node label as a server.
-  const servers = [...plan.servers.values()].toSorted((a, b) =>
-    a.identifier.localeCompare(b.identifier),
-  );
+  // Give colliding servers the same identifiers as the runtime, then hide
+  // servers with no callable tools without renaming the remaining ones.
+  const visibleKeys = blocked?.size
+    ? new Set(
+        plan.entries.flatMap((entry) =>
+          entry.id && entry.mcp && !blocked.has(entry.id) ? [mcpNamespaceServerKey(entry.mcp)] : [],
+        ),
+      )
+    : undefined;
+  const servers = [...plan.servers.values()]
+    .filter((server) => !visibleKeys || visibleKeys.has(server.key))
+    .toSorted((a, b) => a.identifier.localeCompare(b.identifier));
+  if (servers.length === 0) {
+    return "";
+  }
   let visible = "";
   let shortened = "";
   for (const [index, server] of servers.entries()) {

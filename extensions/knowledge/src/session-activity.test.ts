@@ -202,6 +202,32 @@ it("session activity titles truncate without leaving a lone surrogate half", () 
   }
 });
 
+it("records all hits from one search in one transaction and keeps retries idempotent", async () => {
+  const { config } = await createVault(tempDirs.make("knowledge-search-activity-"));
+  const store = new SqliteIdentityStore(config.statePath);
+  const storage = new KnowledgeStorage(config, store);
+  const access = { ...plainAccess(), activity: origin() };
+  const hits = [
+    { id: "first", revision: 1 },
+    { id: "second", revision: 2 },
+  ];
+  const search = () => storage.trackRead(access, "search", () => ({ hits }));
+  const recorded = () =>
+    store.withDatabase((db) =>
+      db.prepare("SELECT record_id AS id,revision FROM session_activity ORDER BY sequence").all(),
+    );
+  store.withDatabase((db) =>
+    db.exec(`CREATE TRIGGER interrupt_search BEFORE INSERT ON session_activity
+      WHEN NEW.record_id='second' BEGIN SELECT RAISE(ABORT,'interrupted'); END`),
+  );
+  expect(await search()).toEqual({ hits });
+  expect(recorded()).toEqual([]);
+  store.withDatabase((db) => db.exec("DROP TRIGGER interrupt_search"));
+  await search();
+  await search();
+  expect(recorded()).toEqual(hits);
+});
+
 it("read recording failure does not fail a successful read; revoked authority still fails delivery", async () => {
   const dir = tempDirs.make("knowledge-activity-failure-");
   const { config } = await createVault(dir);

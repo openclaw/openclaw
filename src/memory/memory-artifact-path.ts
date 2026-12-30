@@ -1,4 +1,4 @@
-export function isCuratedMemoryArtifactPath(relativePath: string): boolean {
+function isCuratedMemoryArtifactPath(relativePath: string): boolean {
   return (
     ["MEMORY.md", "memory.md", "USER.md"].includes(relativePath) ||
     /^users\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}\/USER\.md$/.test(relativePath)

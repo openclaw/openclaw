@@ -83,6 +83,7 @@ jobs:
             gstreamer1.0-plugins-good \
             gstreamer1.0-tools \
             imagemagick \
+            inotify-tools \
             libatk-adaptor \
             libayatana-appindicator3-dev \
             libegl1 \
@@ -99,6 +100,8 @@ jobs:
             procps \
             psmisc \
             python3-gi \
+            qt6-base-dev \
+            strace \
             wget \
             wmctrl \
             x11-utils \
@@ -156,8 +159,8 @@ jobs:
 
       - name: Test Omarchy desktop handoff
         run: |
-          PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover \
-            -s apps/linux/omarchy -p 'test_*.py'
+          node --test apps/linux/omarchy/test-bridge.mjs
+          bash apps/linux/omarchy/test-install.sh
 
       - name: Run Rust tests
         working-directory: apps/linux/src-tauri
@@ -435,7 +438,7 @@ jobs:
           set -euo pipefail
           # Rust tests run inline Node scripts without workspace packages.
           source .github/actions/setup-pnpm-store-cache/ensure-node.sh
-          openclaw_ensure_node "24.22.1"
+          openclaw_ensure_node "24.24.0"
 
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

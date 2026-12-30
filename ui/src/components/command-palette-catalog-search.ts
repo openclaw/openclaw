@@ -8,6 +8,7 @@ import type {
   SkillStatusReport,
 } from "../api/types.ts";
 import {
+  DEFAULT_SETTINGS_ROUTE,
   SETTINGS_SEARCHABLE_SUBPAGE_ROUTES,
   subtitleForRoute,
   visibleSettingsNavigationGroups,
@@ -19,6 +20,7 @@ import { registerAppsEnglish } from "../i18n/locales/en-apps.ts";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
+import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../pages/config/settings-targets.ts";
@@ -117,7 +119,9 @@ function getCommandPaletteBaseItems(
     navigationItem("skills", t("palette.items.skills"), "zap"),
     navigationItem("plugins", t("palette.items.plugins"), "plug"),
     navigationItem("apps", t("palette.items.apps"), "layoutGrid"),
-    navigationItem("appearance", t("palette.items.settings"), "settings", { id: "settings" }),
+    navigationItem(DEFAULT_SETTINGS_ROUTE, t("palette.items.settings"), "settings", {
+      id: "settings",
+    }),
     navigationItem("agents", t("palette.items.agents"), "folder"),
     {
       id: "slash:verbose",
@@ -315,7 +319,12 @@ export function commandPaletteCatalogReads(params: {
         offset: 0,
         sortBy: "name",
         sortDir: "asc",
-      }).catch(() => null);
+      }).catch((error: unknown) => {
+        if (isGatewayAccessDeniedError(error)) {
+          return null;
+        }
+        throw error;
+      });
       return (automations?.jobs ?? []).map((job) => ({
         id: `automation-${job.id}`,
         label: job.displayName ?? job.name,

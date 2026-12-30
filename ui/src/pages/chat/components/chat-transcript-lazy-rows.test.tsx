@@ -1,19 +1,14 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { mountTestTranscript } from "../test-helpers/chat-transcript-native.tsx";
 import { createMessageGroup } from "./chat-message.test-support.ts";
 import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 import type { NativeTranscriptView } from "./chat-transcript-rows.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  type TestContentRow,
-} from "./chat-transcript.test-support.ts";
+import { type TestContentRow, useTranscriptDom } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 function row(key: string, view: NativeTranscriptView): TestContentRow {
   return { kind: "content", key, content: new GuardedTranscriptItem([view], view) };

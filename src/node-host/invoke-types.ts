@@ -20,6 +20,7 @@ export type SystemRunParams = {
   executionContext?: SystemRunExecutionContext;
   pty?: boolean;
   timeoutMs?: number | null;
+  companionInvokeReserveMs?: number;
   needsScreenRecording?: boolean | null;
   agentId?: string | null;
   sessionKey?: string | null;

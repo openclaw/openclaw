@@ -33,6 +33,7 @@ import * as completionStore from "../completion/subagent-completion-admission.st
 import { registerRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { buildScopedSubagentRunReadIndexFromRuns } from "./subagent-registry-queries.js";
+import { resolveSubagentYieldWaitSource } from "./subagent-registry-read.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import {
   createExternalRequesterSessionEntry,
@@ -1083,6 +1084,7 @@ describe("requester settle wake product flow", () => {
       await yieldNestedTurn(adoptedRunId, "nested-re-yield");
       await flushOwnedWork();
       expect(subagentRuns.get(adoptedRunId)?.pauseReason).toBe("sessions_yield");
+      expect(resolveSubagentYieldWaitSource(subagentRuns.get(adoptedRunId)!)).toBe("waiting");
 
       emitCompleted(second.runId, second.childSessionKey, "second partition result");
       await flushOwnedWork();
