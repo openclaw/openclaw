@@ -252,7 +252,7 @@ const ROOT_HEADING_OR_QUOTE_RE = /^ ?(?:#{1,6}(?:[ \t]|$)|>)/u;
 const PARTIAL_INTERRUPTING_MARKER_RE = /^ ?(?:#{1,6}|`{1,2}|`{3,}[^`]*|~{1,2})$/u;
 
 function interruptsRootParagraph(line: string): boolean {
-  return ROOT_HEADING_OR_QUOTE_RE.test(line) || (/^ ?[`~]/u.test(line) && !!getFenceMarker(line));
+  return ROOT_HEADING_OR_QUOTE_RE.test(line) || (/^ ?[`~]/u.test(line) && Boolean(getFenceMarker(line)));
 }
 
 function followsClosedBlock(

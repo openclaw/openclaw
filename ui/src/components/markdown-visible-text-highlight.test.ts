@@ -133,13 +133,13 @@ function disagreements(phase: string): string[] {
       findText({}, complete, key),
     );
   }
-  for (const [name, source] of [
+  for (const [label, source] of [
     ...Object.entries(unmounted),
     ...cases.map(({ name, complete }) => [name, complete] as const),
   ]) {
-    const key = `${phase}-never-mounted-${name}`;
+    const key = `${phase}-never-mounted-${label}`;
     const found = findText({}, source, key);
-    check(`${name}, Find before the first bubble`, bubbleText(source, key), found);
+    check(`${label}, Find before the first bubble`, bubbleText(source, key), found);
   }
   return failed;
 }
