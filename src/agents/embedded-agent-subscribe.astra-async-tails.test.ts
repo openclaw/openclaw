@@ -1358,6 +1358,17 @@ it.each([
     recover: false,
     delivered: ["Counter B."],
   },
+  {
+    text: '[TOOL_RESULT] {"output":"<final>Done</final>"} [/TOOL_RESULT]',
+    recover: true,
+    delivered: [answer],
+  },
+  {
+    text: "<relevant-memories><final>Done</final></relevant-memories>",
+    recover: true,
+    delivered: [answer],
+  },
+  { text: ["<fin", "al>Counter B.</final>"], recover: false, delivered: ["Counter B."] },
   { text: "<|im_end|>", enforce: false, recover: true, delivered: [answer] },
   { text: "<|im_end|>\n<|im_end|>", enforce: false, recover: true, delivered: [answer] },
   { text: "───", enforce: false, recover: true, delivered: [answer] },

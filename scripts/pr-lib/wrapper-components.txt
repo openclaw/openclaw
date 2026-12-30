@@ -2921,6 +2921,7 @@ packages/gateway-protocol/src/schema/users-background.ts
 packages/gateway-protocol/src/schema/users.ts
 packages/gateway-protocol/src/schema/wizard.ts
 packages/markdown-core/src/assistant-text-transforms.ts
+packages/markdown-core/src/code-spans.ts
 packages/markdown-core/src/delivery-stages.ts
 packages/markdown-core/src/downgraded-tool-call-text.ts
 packages/markdown-core/src/fences.ts
@@ -2934,6 +2935,7 @@ packages/markdown-core/src/reasoning-tag-syntax.ts
 packages/markdown-core/src/reasoning-tags-batch.ts
 packages/markdown-core/src/reasoning-tags.ts
 packages/markdown-core/src/regexp.ts
+packages/markdown-core/src/reply-blocks.ts
 packages/markdown-core/src/reply-disposition.ts
 packages/markdown-core/src/reply-tokens.ts
 packages/markdown-core/src/tool-call-xml-transform.ts

@@ -32,6 +32,17 @@ const delivery = orderDeliveryStages<(text: string) => string>({
   downgraded: stripDowngradedToolCallText,
 });
 
+function filterDeliveryText(source: string): string {
+  let text = source;
+  for (const transform of delivery) {
+    text = transform(text);
+    if (!text) {
+      break;
+    }
+  }
+  return text;
+}
+
 export function resolveReplyDisposition(
   source: string,
   enforceFinalTag: boolean,
@@ -39,15 +50,10 @@ export function resolveReplyDisposition(
   const answer = source.includes("<")
     ? stripReasoningTagsFromMarkdown(source, { mode: "strict", scope: "all" })
     : source;
-  const text = enforceFinalTag && answer.includes("<") ? stripTools(answer) : answer;
+  const text = filterDeliveryText(answer);
   const hasMarkup = text.includes("<");
-  let visible = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;
-  for (const transform of delivery) {
-    visible = transform(visible);
-    if (!visible) {
-      return "empty";
-    }
-  }
+  const selected = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;
+  const visible = selected === text ? text : filterDeliveryText(selected);
   const start = visible.includes("[[") ? leadingDeliveryDirectiveEnd(visible, undefined, true) : 0;
   const body = stripInvisibleAssistantText(visible.slice(start)).trim();
   if (isSilentReplyText(body)) {

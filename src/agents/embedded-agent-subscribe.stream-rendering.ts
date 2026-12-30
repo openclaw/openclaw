@@ -8,6 +8,10 @@ import type { FenceScanState } from "../../packages/markdown-core/src/fences.js"
 import { selectFinalText } from "../../packages/markdown-core/src/final-tags.js";
 import { parseReasoningTagAt } from "../../packages/markdown-core/src/reasoning-tag-parser.js";
 import {
+  splitTrailingBlockTagFragment,
+  splitTrailingFenceFragment,
+} from "../../packages/markdown-core/src/reply-blocks.js";
+import {
   addReplyPayloadMediaFailures,
   appendReplyMediaFailures,
 } from "../auto-reply/reply-payload.js";
@@ -38,71 +42,6 @@ import {
   createAssistantStreamBlockState,
   createThinkingTagStreamState,
 } from "./embedded-agent-utils.js";
-
-function isPotentialTrailingFinalTagFragment(fragment: string): boolean {
-  if (!fragment.startsWith("<") || fragment.includes(">")) {
-    return false;
-  }
-  const body = fragment.toLowerCase().slice(1).trimStart().replace(/^\//, "").trimStart();
-  if (!body) {
-    return true;
-  }
-  const namePart = body.split(/[\s/>]/, 1)[0] ?? "";
-  if (!namePart) {
-    return true;
-  }
-  return "final".startsWith(namePart);
-}
-
-function splitTrailingBlockTagFragment(
-  text: string,
-  isInsideCodeSpan: (index: number) => boolean,
-): { text: string; pendingTagFragment?: string } {
-  for (let cursor = 0; cursor < text.length;) {
-    const start = text.indexOf("<", cursor);
-    if (start === -1) {
-      break;
-    }
-    cursor = start + 1;
-    if (isInsideCodeSpan(start)) {
-      continue;
-    }
-    const parsed = parseReasoningTagAt(text, start, false);
-    if (parsed.kind === "pending") {
-      return { text: text.slice(0, start), pendingTagFragment: text.slice(start) };
-    }
-    if (parsed.kind === "tag") {
-      cursor = start + parsed.tag.text.length;
-    }
-  }
-  const fragmentStart = text.lastIndexOf("<");
-  if (fragmentStart === -1 || isInsideCodeSpan(fragmentStart)) {
-    return { text };
-  }
-  const fragment = text.slice(fragmentStart);
-  if (!isPotentialTrailingFinalTagFragment(fragment)) {
-    return { text };
-  }
-  return {
-    text: text.slice(0, fragmentStart),
-    pendingTagFragment: fragment,
-  };
-}
-
-function splitTrailingFenceFragment(
-  text: string,
-  startsAtLineStart: boolean,
-): { text: string; pendingFenceFragment?: string } {
-  const lineStart = text.lastIndexOf("\n") + 1;
-  const line = text.slice(lineStart);
-  if ((!startsAtLineStart && lineStart === 0) || !/^(?: {0,3})(?:`+|~+)$/.test(line)) {
-    return { text };
-  }
-  return {
-    text: text.slice(0, lineStart),
-    pendingFenceFragment: line,
-  };
-}
 
 type StreamRenderingParams = {
   params: SubscribeEmbeddedAgentSessionParams;

@@ -4,6 +4,7 @@ import {
   type Context,
 } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { joinReplyBlocks } from "../../markdown-core/src/reply-blocks.js";
 import { resolveReplyDisposition } from "../../markdown-core/src/reply-disposition.js";
 import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
 import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
@@ -139,7 +140,7 @@ export function resolvePostToolAnswer(
   if (message.openclawDelivery?.mediaUrls?.some((url) => url.trim())) {
     return "media";
   }
-  const disposition = resolveReplyDisposition(answer.join("\n"), enforceFinalTag);
+  const disposition = resolveReplyDisposition(joinReplyBlocks(answer), enforceFinalTag);
   if (disposition === "visible") {
     return marked ? "final_answer" : "unphased";
   }

@@ -1,4 +1,4 @@
-import { isMarkdownFenceOpener } from "../../packages/markdown-core/src/fences.js";
+import { replyBlockSeparator } from "../../packages/markdown-core/src/reply-blocks.js";
 import { resolveReplyDisposition } from "../../packages/markdown-core/src/reply-disposition.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import {
@@ -66,12 +66,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const blockSources: { text: string; separator: string; finalAnswer: boolean }[] = [];
   const parts: { separator: string; index?: number }[] = [];
   const renderText = prepareAssistantVisibleText(observedMessage, (part, final, phase, index) => {
-    const separator =
-      protocol.sourceText &&
-      !state.pendingTagFragment &&
-      (!state.pendingFenceFragment || isMarkdownFenceOpener(state.pendingFenceFragment))
-        ? "\n"
-        : "";
+    const separator = protocol.sourceText ? replyBlockSeparator(state) : "";
     const previousIndex = parts.at(-1)?.index;
     parts.push({ separator, index });
     rawText += part;
