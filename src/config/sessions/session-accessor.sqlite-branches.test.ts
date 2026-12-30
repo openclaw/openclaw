@@ -659,6 +659,62 @@ describe("SQLite session branches", () => {
     expect(reads).toHaveBeenCalledTimes(6);
   }, 30_000);
 
+  it("keeps a finished list that is too large for the cache when its request has ended", async () => {
+    const { scope } = await createSession();
+    await seedWideBranchSession(scope, 1_024);
+    const controller = new AbortController();
+    const { pool } = sessionStoreLane;
+    const runDatabaseRead = pool.runDatabaseRead.bind(pool);
+    const dispatches = vi.spyOn(pool, "runDatabaseRead");
+    const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
+    const starts: Array<number | null | undefined> = [];
+    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+    reads.mockImplementation((request, requestSignal) => {
+      const { previous } = request;
+      starts.push(previous?.maxSeq);
+      if (previous?.scan && !previous.headlineRows?.length) {
+        dispatches.mockImplementationOnce((prepare, options) =>
+          runDatabaseRead(() => {
+            setImmediate(() => controller.abort());
+            return prepare();
+          }, options),
+        );
+      }
+      return read(request, requestSignal);
+    });
+    await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual({
+      status: "failed",
+    });
+    const lastSeq = 4_801;
+    const databasePath = openOpenClawAgentDatabase(scope).path;
+    await vi.waitFor(() =>
+      expect(readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.maxSeq).toBe(
+        lastSeq,
+      ),
+    );
+    const list = async () =>
+      requireBranches(await listSessionBranches({ ...scope, signal: AbortSignal.timeout(30_000) }));
+    starts.length = 0;
+    const listed = await list();
+    expect(starts).toEqual([lastSeq]);
+    expect(listed).toEqual(requireBranches(await listSessionBranches(scope)));
+
+    await appendTranscriptMessage(scope, {
+      eventId: "event-new",
+      parentId: "root",
+      message: { role: "user", content: "text new" },
+    });
+    starts.length = 0;
+    expect(await list()).toEqual([
+      expect.objectContaining(summary("event-new", "text new", 2, true)),
+      ...listed.slice(1),
+    ]);
+    expect(starts).toEqual([lastSeq]);
+    starts.length = 0;
+    expect(await list()).toHaveLength(listed.length);
+    expect(starts).toEqual([lastSeq + 1]);
+  }, 30_000);
+
   it("drops a branch read whose request ends before the worker receives it", async () => {
     const { scope } = await createSession();
     const controller = new AbortController();

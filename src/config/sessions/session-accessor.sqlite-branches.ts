@@ -18,7 +18,7 @@ export type {
 } from "./session-history-read.types.js";
 
 const SESSION_BRANCH_CACHE_MAX_ENTRIES = 64;
-const SESSION_BRANCH_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+export const SESSION_BRANCH_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 
 type SessionBranchCacheEntry = SessionBranchSummarySnapshot & {
   writeToken: string | undefined;
@@ -49,7 +49,7 @@ function chargedEntry(
   branchBytes: number,
 ): RetainedBranchSummary {
   const metadata = {
-    snapshot: { ...snapshot, branches: undefined, scan: undefined },
+    snapshot: { ...snapshot, branches: undefined, scan: undefined, packedBranches: undefined },
     branchBytes,
     approximateBytes: 0,
   };
@@ -207,6 +207,11 @@ export function cacheSessionBranchSummaries(
     branchSize.approximateBytes,
   );
   if (branchSize.truncated || entry.approximateBytes > SESSION_BRANCH_CACHE_MAX_BYTES) {
+    if (snapshot.packedBranches) {
+      const packed = { ...snapshot, branches: [] };
+      advanceSessionBranchScan(databasePath, sessionKey, previous, packed);
+      return;
+    }
     const isPosition = current?.scan || (current && current.writeToken === undefined);
     if (!isPosition || !isSameTranscript(current, snapshot)) {
       sessionBranchCache.delete(cacheKey);
@@ -252,7 +257,7 @@ export function advanceSessionBranchScan(
     current &&
     (isSameTranscript(current, progress)
       ? current.scan
-        ? !progress.scan || reached
+        ? !(progress.scan || progress.packedBranches) || reached
         : progress.scan
           ? !previous || previous.scan || seq > (previous.maxSeq ?? -1)
           : reached
@@ -260,8 +265,9 @@ export function advanceSessionBranchScan(
   if (movedOn) {
     return cloneBranchSnapshot(current);
   }
-  const bytes = progress.scan
-    ? progress.scan.reduce((total, chunk) => total + chunk.byteLength, 0)
+  const packed = progress.packedBranches ? [progress.packedBranches] : progress.scan;
+  const bytes = packed
+    ? packed.reduce((total, chunk) => total + chunk.byteLength, 0)
     : estimateRetainedDataSize([progress.branches]).approximateBytes;
   const entry = chargedEntry(key, { ...progress, writeToken: undefined }, bytes);
   if (entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES) {

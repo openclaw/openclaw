@@ -32,6 +32,7 @@ export type SessionBranchSummarySnapshot = SessionTranscriptWatermark & {
   appendSafe?: boolean;
   source?: { sessionId: string; databaseIdentity: string };
   scan?: readonly Uint8Array[];
+  packedBranches?: Uint8Array;
   headlineRows?: readonly number[];
   headlineSearch?: { after: number; through?: number };
 };
