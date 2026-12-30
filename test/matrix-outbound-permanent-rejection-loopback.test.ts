@@ -355,6 +355,11 @@ it.each([
               ? "pending"
               : "failed",
           );
+          if (mode === "saved" || mode === "saved-sdk-preparation") {
+            expect(JSON.stringify(log.warn.mock.calls)).toContain(
+              "Check the bot's room membership and send permissions",
+            );
+          }
           if (mode === "wire" || mode === "media") {
             expect(firstSettlement).toMatchObject({
               settlement: {

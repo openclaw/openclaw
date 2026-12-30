@@ -445,6 +445,9 @@ it.each([
   await expect(reconcileMatrixUnknownSend(reconciliationContext())).resolves.toMatchObject({
     status: "unresolved",
     retryable: true,
+    ...(status === 403 && phase !== "preparation"
+      ? { error: expect.stringContaining("Check the bot's room membership and send permissions") }
+      : {}),
   });
   await expect(loadMatrixDeliveryPlan({ ...plan, identity: plan })).resolves.toEqual(plan);
 });

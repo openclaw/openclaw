@@ -6,6 +6,7 @@ import type {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getMatrixRuntime } from "../runtime.js";
+import { formatMatrixRoomPreparationError } from "./errors.js";
 import { resolveMatrixReplyToEventId, resolveMatrixThreadRootId } from "./relations.js";
 import type { MatrixClient } from "./sdk.js";
 import type { MatrixMessageWireDispatch } from "./sdk/message-wire-dispatch.js";
@@ -427,7 +428,7 @@ export async function reconcileMatrixUnknownSend(
         cleanupError = cleanupFailure;
       }
     }
-    const errorMessage = formatErrorMessage(
+    const errorMessage = formatMatrixRoomPreparationError(
       error instanceof Error || typeof error === "string" ? error : "unknown error",
     );
     return {
