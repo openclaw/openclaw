@@ -511,9 +511,17 @@ function selectHttpMessage(
   const namedError = hasHttpDiagnosticLabels(active);
   for (const field of ["message", "error_description"] as const) {
     if (hasMessage || hasProse(active[field]) || (namedError && asOptionalRecord(record[field]))) {
-      // The selected headline supersedes prose. A typed RetryInfo on the same response still sets a floor.
+      // Only explicit RetryInfo survives a newer headline. An unlabeled preview
+      // object cannot attach its separate detail list to the active error.
       const previous = record[field];
-      const retryInfo = (Array.isArray(previous) ? previous : [previous]).filter(
+      const status = normalizeOptionalString(ownDataValue(previous, "status"));
+      const activeStatus = normalizeOptionalString(active.status);
+      const statusDetails =
+        status && (!activeStatus || status === activeStatus)
+          ? retainedHttpDetails(ownDataValue(previous, "details"))
+          : [];
+      const candidates = Array.isArray(previous) ? previous : [previous, ...statusDetails];
+      const retryInfo = candidates.filter(
         (entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE,
       );
       if (retryInfo.length) {
@@ -533,13 +541,17 @@ function retainedHttpDetails(value: unknown): unknown[] {
       : [value];
 }
 
-function normalizeHttpDetails(value: unknown, remaining: number): unknown {
+function normalizeHttpDetails(
+  value: unknown,
+  remaining: number,
+  transportStatus: number | undefined,
+): unknown {
   if (remaining <= 0) {
     return undefined;
   }
   const details = Array.isArray(value) ? value : timingDetails(value);
   if (!Array.isArray(details)) {
-    return normalizeHttpRetryRecord(details, remaining) ?? details;
+    return normalizeHttpRetryRecord(details, remaining, transportStatus) ?? details;
   }
   const entries = details.map(timingDetails);
   const hasType = (entry: unknown) => typeof ownDataValue(entry, "@type") === "string";
@@ -570,12 +582,22 @@ function normalizeHttpDetails(value: unknown, remaining: number): unknown {
     : entries.filter(
         (entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE || isNamedDetail(entry),
       );
-  return selected.map((entry) => normalizeHttpRetryRecord(entry, remaining) ?? entry);
+  return selected.map(
+    (entry) => normalizeHttpRetryRecord(entry, remaining, transportStatus) ?? entry,
+  );
+}
+
+function httpTimingStatus(record: unknown): number | undefined {
+  const status = ownDataValue(record, "status") ?? ownDataValue(record, "statusCode");
+  return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599
+    ? status
+    : undefined;
 }
 
 function normalizeHttpRetryRecord(
   value: unknown,
   remaining: number,
+  transportStatus: number | undefined,
 ): Record<string, unknown> | undefined {
   const record = asOptionalRecord(timingDetails(value));
   if (!record || remaining <= 0) {
@@ -585,30 +607,43 @@ function normalizeHttpRetryRecord(
   for (const key of HTTP_DIAGNOSTIC_FIELDS) {
     const field = timingDetails(record[key]);
     if (Array.isArray(field)) {
-      normalized[key] = normalizeHttpDetails(field, remaining - 1);
+      normalized[key] = normalizeHttpDetails(field, remaining - 1, transportStatus);
     } else if (asOptionalRecord(field)) {
-      normalized[key] = normalizeHttpRetryRecord(field, remaining - 1);
+      normalized[key] = normalizeHttpRetryRecord(field, remaining - 1, transportStatus);
     }
   }
   selectHttpMessage(normalized, asOptionalRecord(normalized.error));
   if (record.details !== undefined) {
-    normalized.details = normalizeHttpDetails(record.details, remaining - 1);
+    normalized.details = normalizeHttpDetails(record.details, remaining - 1, transportStatus);
   }
   const response = asOptionalRecord(timingDetails(record.response));
-  if (response) {
+  const responseStatus = httpTimingStatus(response);
+  if (
+    responseStatus !== undefined &&
+    transportStatus !== undefined &&
+    responseStatus !== transportStatus
+  ) {
+    // A nested response can carry a previous failure. Its timing belongs to that response.
+    delete normalized.response;
+  } else if (response) {
     const retain = (carrier: unknown) => {
       const decoded = timingDetails(carrier);
       if (typeof decoded === "string") {
         return decoded;
       }
       return Array.isArray(decoded)
-        ? normalizeHttpDetails(decoded, remaining - 1)
-        : normalizeHttpRetryRecord(decoded, remaining - 1);
+        ? normalizeHttpDetails(decoded, remaining - 1, transportStatus)
+        : normalizeHttpRetryRecord(decoded, remaining - 1, transportStatus);
     };
     normalized.response = { body: retain(response.body), data: retain(response.data) };
   }
   if (Array.isArray(record.attempts)) {
-    const attempt = normalizeHttpRetryRecord(lastProviderAttempt(record.attempts), remaining - 1);
+    const selected = lastProviderAttempt(record.attempts);
+    const attempt = normalizeHttpRetryRecord(
+      selected,
+      remaining - 1,
+      httpTimingStatus(selected) ?? transportStatus,
+    );
     if (attempt) {
       const details = asOptionalRecord(timingDetails(attempt.details));
       selectHttpMessage(attempt, asOptionalRecord(details?.error));
@@ -623,7 +658,7 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const headerTiming = parseRetryAfterHeadersTiming(params.headers, nowMs, params.status);
   const rawBody = params.bodyText ?? "";
   const decoded = timingDetails(safeParseJson(rawBody) ?? rawBody);
-  const body = normalizeHttpRetryRecord(decoded, MAX_HTTP_DIAGNOSTIC_DEPTH);
+  const body = normalizeHttpRetryRecord(decoded, MAX_HTTP_DIAGNOSTIC_DEPTH, params.status);
   const records: Record<string, unknown>[] = [];
   const supersededHeadlines = new Set<Record<string, unknown>>();
   const filteredText = (record: Record<string, unknown>, field: unknown) =>

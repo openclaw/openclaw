@@ -580,6 +580,44 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         expected: 75000,
       },
       {
+        body: {
+          message: JSON.stringify({ status: "UNAVAILABLE", ...attempt("75s").details.error }),
+          error: { message: "Unavailable" },
+        },
+        status: 503,
+        header: "2",
+        expected: 75000,
+      },
+      ...[429, 503].map((carrierStatus) => ({
+        body: {
+          error: {
+            message: "Unavailable",
+            response: { status: carrierStatus, data: attempt("75s").details },
+          },
+        },
+        status: 503,
+        header: "2",
+        expected: carrierStatus === 503 ? 75000 : 2000,
+      })),
+      {
+        body: {
+          attempts: [
+            {
+              status: 429,
+              details: {
+                error: {
+                  message: "Unavailable",
+                  response: { status: 429, data: attempt("75s").details },
+                },
+              },
+            },
+          ],
+        },
+        status: 503,
+        header: "2",
+        expected: 75000,
+      },
+      {
         body: { message: "Retry after 75s", error: { message: "Retry after 2s" } },
         status: 503,
         header: "2",
