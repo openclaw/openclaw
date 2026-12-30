@@ -5,7 +5,10 @@ import { isUnconfiguredConfigSource } from "../cli/fresh-install-config.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
+import {
+  formatUserCliCommand,
+  formatUserRecoveryCliCommand,
+} from "../daemon/durable-service-entrypoint.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -466,6 +469,8 @@ async function runGuidedOnboardingFlow(
       "Another onboarding run owns a different workspace. Retry onboarding with its approved workspace.",
     );
   }
+  const chosenUi = opts.skipUi === true || opts.tui === true;
+  const hostsForegroundGatewayOnDecline = quickstart || (!alreadyConfigured && !chosenUi);
   if (alreadyConfigured) {
     if (!skippedInference) {
       await prompter.note(t("wizard.guided.alreadySetUp"), t("wizard.guided.welcomeTitle"));
@@ -493,13 +498,29 @@ async function runGuidedOnboardingFlow(
     const { canOfferGatewayServiceForOnboarding } =
       await import("../wizard/setup.gateway-service-offer.js");
     // Every fresh guided setup asks before installing a persistent service.
-    const keepGatewayRunning =
-      !skippedInference &&
-      (await canOfferGatewayServiceForOnboarding()) &&
-      (await prompter.confirm({
+    let keepGatewayRunning = false;
+    if (!skippedInference && (await canOfferGatewayServiceForOnboarding())) {
+      await prompter.note(
+        t(
+          hostsForegroundGatewayOnDecline
+            ? "wizard.guided.quickstartKeepRunningDetailsForeground"
+            : "wizard.guided.quickstartKeepRunningDetails",
+        ),
+        t("wizard.guided.quickstartKeepRunningTitle"),
+      );
+      if (!hostsForegroundGatewayOnDecline) {
+        const installCommand = await formatUserRecoveryCliCommand("gateway install");
+        if (prompter.plain) {
+          await prompter.plain(installCommand);
+        } else {
+          runtime.log(installCommand);
+        }
+      }
+      keepGatewayRunning = await prompter.confirm({
         message: t("wizard.guided.quickstartKeepRunningQuestion"),
         initialValue: true,
-      }));
+      });
+    }
     const applyProgress = prompter.progress(t("wizard.guided.settingUp"));
     let failureTitle = t("wizard.guided.setupFailed");
     try {
@@ -670,8 +691,7 @@ async function runGuidedOnboardingFlow(
       : appliedWorkspace;
   const firstRunChat = !alreadyConfigured && !setupOnly && !teamCoordinatorId;
   // Without a service, fresh setup hosts the Gateway here unless --skip-ui or --tui chose the UI.
-  const chosenUi = opts.skipUi === true || opts.tui === true;
-  if (!gatewayRunsWithoutTerminal && (quickstart || (!alreadyConfigured && !chosenUi))) {
+  if (!gatewayRunsWithoutTerminal && hostsForegroundGatewayOnDecline) {
     await prompter.outro(t("wizard.guided.setupDone"));
     return {
       next: "foreground-gateway",

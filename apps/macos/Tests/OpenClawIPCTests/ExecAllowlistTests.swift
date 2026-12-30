@@ -50,7 +50,7 @@ struct ExecAllowlistTests {
             .joined()
         let subject = "\(normalizedCwd.data(using: .utf8)?.count ?? 0)\0\(normalizedCwd)\0\(argvSubject)"
         let digest = SHA256.hash(data: Data(subject.utf8))
-        return "sha256:cwd-argv:v1:" + digest.map { String(format: "%02x", $0) }.joined()
+        return "sha256:cwd-argv:v2:" + digest.map { String(format: "%02x", $0) }.joined()
     }
 
     private static func fixtureURL(filename: String) -> URL {
@@ -343,7 +343,7 @@ struct ExecAllowlistTests {
 
     @Test func `cwd bound hash matches the shared cross platform vector`() {
         let argv = ["/usr/bin/printf", "hello world", ""]
-        let vector = "sha256:cwd-argv:v1:2b4f4aed226aa1fd771c852b8f74e4c162d440aafaf60bfef19746f3b2ee5890"
+        let vector = "sha256:cwd-argv:v2:2b4f4aed226aa1fd771c852b8f74e4c162d440aafaf60bfef19746f3b2ee5890"
         #expect(Self.cwdBoundArgPattern(argv, cwd: "/workspace") == vector)
         // src/infra/exec-approvals-allow-always.test.ts pins the same literal through its own
         // builder; the app must reach it through production, not only through this fixture.
@@ -352,6 +352,20 @@ struct ExecAllowlistTests {
             cwd: "/workspace",
             env: ["PATH": "/usr/bin:/bin"])
         #expect(patterns.first?.argPattern == vector)
+        let resolution = ExecCommandResolution(
+            rawExecutable: argv[0],
+            resolvedPath: argv[0],
+            resolvedRealPath: argv[0],
+            executableName: "printf",
+            cwd: "/workspace",
+            argv: argv)
+        let v1 = vector.replacingOccurrences(of: ":v2:", with: ":v1:")
+        let stored = ExecAllowlistEntry(pattern: argv[0], source: "allow-always", argPattern: v1)
+        let manual = ExecAllowlistEntry(pattern: argv[0], argPattern: v1)
+        let renewed = ExecAllowlistEntry(pattern: argv[0], source: "allow-always", argPattern: vector)
+        #expect(ExecAllowlistMatcher.match(entries: [stored], resolution: resolution) == nil)
+        #expect(ExecAllowlistMatcher.match(entries: [manual], resolution: resolution)?.argPattern == v1)
+        #expect(ExecAllowlistMatcher.match(entries: [stored, renewed], resolution: resolution)?.argPattern == vector)
     }
 
     @Test func `cwd bound patterns give a symlinked working directory one identity`() throws {
@@ -1151,7 +1165,7 @@ struct ExecAllowlistTests {
             env: ["PATH": "/usr/bin:/bin"])
 
         #expect(patterns.map(\.pattern) == ["/usr/bin/printf"])
-        #expect(patterns.first?.argPattern?.hasPrefix("sha256:cwd-argv:v1:") == true)
+        #expect(patterns.first?.argPattern?.hasPrefix("sha256:cwd-argv:v2:") == true)
     }
 
     @Test func `allow always patterns fail closed for env modified shell wrappers`() {

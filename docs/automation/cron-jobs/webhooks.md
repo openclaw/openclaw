@@ -161,7 +161,7 @@ limits, routing policy, and error responses.
 | `400`                      | Read the response error, then correct the JSON, agent selection, session policy, or delivery fields.                                         |
 | `405`, `408`, or `413`     | Use `POST`; send the body promptly; stay within the documented body limit.                                                                   |
 | `429`                      | Repeated authentication failures were throttled. Correct the token and honor `Retry-After`.                                                  |
-| `409`                      | Resolve the target session conflict before retrying.                                                                                         |
+| `409`                      | Check for a hook configuration change or a session conflict. Before retrying a batch, check which items were already accepted.               |
 | `502` or `503`             | Check Gateway logs for capacity, restart, or setup failures. A single run that timed out is canceled; remaining batch items can still start. |
 | `200`, but no chat message | Check completion logs first. `deliver: false` suppresses successful announcements; direct delivery needs both `channel` and `to`.            |
 | `204`                      | The mapping intentionally produced no actions, such as a `null` transform or an empty fan-out array.                                         |

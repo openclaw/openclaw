@@ -68,6 +68,11 @@ describe("mattermost target resolution", () => {
   it.each<[string, MattermostTarget]>([
     ["abcd1234abcd1234abcd1234ab", { kind: "channel", id: "abcd1234abcd1234abcd1234ab" }],
     ["channel:abcd1234abcd1234abcd1234ab", { kind: "channel", id: "abcd1234abcd1234abcd1234ab" }],
+    ["group:abcd1234abcd1234abcd1234ab", { kind: "channel", id: "abcd1234abcd1234abcd1234ab" }],
+    [" GROUP: abcd1234abcd1234abcd1234ab ", { kind: "channel", id: "abcd1234abcd1234abcd1234ab" }],
+    ["group:", { kind: "channel-name", name: "group:" }],
+    ["group:foo", { kind: "channel-name", name: "group:foo" }],
+    ["group:#town-square", { kind: "channel-name", name: "group:#town-square" }],
     ["short", { kind: "channel-name", name: "short" }],
     [" CHANNEL: #General ", { kind: "channel-name", name: "General" }],
     [
