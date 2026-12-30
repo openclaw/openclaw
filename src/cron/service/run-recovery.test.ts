@@ -487,7 +487,12 @@ describe("worker-owned startup recovery", () => {
     });
     const { storePath } = await recoveryStore([entry]);
     const state = makeCronRecoveryState(logger, storePath, now);
-    await update(state, entry.id, { ownerProfileId: "recipient" });
+    await update(
+      state,
+      entry.id,
+      { ownerProfileId: "recipient" },
+      { saver: { profileId: "recipient" } },
+    );
 
     try {
       await start(state);

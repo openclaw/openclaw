@@ -60,7 +60,7 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
-/** Tells the agent that sent a queued `sessions_send` message that it was dropped. */
+/** Tells the agent that sent a queued `sessions_send` message about a dropped or unconfirmed send. */
 export async function noticeUndeliveredSend(
   context: GatewayRequestContext,
   target: Pick<Target, "sessionKey" | "agentId">,
@@ -71,6 +71,7 @@ export async function noticeUndeliveredSend(
     runId: string;
     acceptedAt: number;
     turnStopped?: boolean;
+    unconfirmed?: boolean;
   },
   assertCurrent?: () => void,
 ) {
@@ -103,7 +104,9 @@ export async function noticeUndeliveredSend(
     (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
   ) {
     context.logGateway.warn(
-      `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
+      send.unconfirmed
+        ? `Message ${send.runId} from ${sourceSessionKey} may not have been delivered, and its sending chat no longer exists or was reset.`
+        : `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
     );
     return;
   }
@@ -124,7 +127,9 @@ export async function noticeUndeliveredSend(
             ? undefined
             : {
                 customType: "openclaw.system-note",
-                content: `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
+                content: send.unconfirmed
+                  ? `A message from this chat (runId ${send.runId}) may not have been delivered because the Gateway restarted. Check with the recipient before sending it again.`
+                  : `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
                 display: false,
                 details: {
                   source: UNDELIVERED_SEND_NOTICE_SOURCE,

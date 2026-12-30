@@ -5,7 +5,7 @@ import { createParticipationTestAuthority } from "../../agents/participation-cei
 import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import { resolveCronRequesterExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -33,8 +33,8 @@ describe("cron request validation", () => {
         const preview = await assertValidCronUpdatePatch({ cfg: {}, currentJob: job, patch });
         const saved = await cron.update(job.id, patch);
         expect(saved.failureAlert).toMatchObject({ threadId: 77 });
-        expect(resolveCronOperatorExecutionRevision(preview)).toBe(
-          resolveCronOperatorExecutionRevision(saved),
+        expect(resolveCronRequesterExecutionRevision(preview)).toBe(
+          resolveCronRequesterExecutionRevision(saved),
         );
       } finally {
         cron.stop();

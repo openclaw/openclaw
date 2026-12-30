@@ -32,7 +32,7 @@ import { buildCronCommandBody } from "../../cron/run-prompt.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import { resolveCronRequesterExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -1186,8 +1186,8 @@ it.each([
         expect.soft(saved.delivery).toEqual(before.delivery);
         expect.soft(prompt(saved)).toBe(prompt(before));
         expect
-          .soft(resolveCronOperatorExecutionRevision(saved))
-          .toBe(resolveCronOperatorExecutionRevision(before));
+          .soft(resolveCronRequesterExecutionRevision(saved))
+          .toBe(resolveCronRequesterExecutionRevision(before));
         expect.soft(saved.name).toBe(before.name);
         expect(saved.payload).toEqual(before.payload);
         expect(saved.scheduledToolPolicy).toEqual(before.scheduledToolPolicy);
@@ -2464,6 +2464,7 @@ it.each([
       expect(accepted.ownerProfileId).toBe(destination.ownerProfileId);
       expect(accepted.pendingOwnerProfileId).toBeUndefined();
       expect(accepted.systemEventAccount).toBeUndefined();
+      expect(accepted.useTransferredOwnerAccount).toBe(true);
     });
   },
 );
