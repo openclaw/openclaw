@@ -74,7 +74,7 @@ beforeAll(async () => {
     plugins: { enabled: false },
     skills: { load: { watch: false } },
     tools: {
-      allow: ["exec", "process", "apply_patch", "session_status"],
+      allow: ["exec", "process", "write", "apply_patch", "session_status"],
       toolsBySender: { "id:limited": { deny: ["apply_patch"] } },
       codeMode: false,
       toolSearch: false,
@@ -154,7 +154,7 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "sende
     "native-sender-capped",
     "text",
     "failed",
-    ["apply_patch", "exec", "process", "session_status"],
+    ["apply_patch", "exec", "process", "session_status", "write"],
     "sender",
   ],
   [
@@ -231,7 +231,10 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "sende
           config,
           assertActive: () => admission.assertCurrent(),
           signal,
-          options: { hostOwnedTools: ["exec", "process", "apply_patch"] },
+          options: {
+            hostOwnedTools: ["exec", "process", "write", "apply_patch"],
+            onPause: () => {},
+          },
         }),
         "native harness loopback",
       );
@@ -263,7 +266,7 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "sende
       native: [],
       mcp:
         nativeHarness === "sender"
-          ? ["exec", "process", "session_status"]
+          ? ["exec", "process", "session_status", "write"]
           : (toolsAllow ?? expect.arrayContaining(["exec", "session_status"])),
     });
 
