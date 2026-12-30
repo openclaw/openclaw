@@ -1389,6 +1389,11 @@ it.each([
   { text: "───", enforce: false, recover: true, delivered: [answer] },
   { text: "`<|im_end|>`", enforce: false, recover: false, delivered: ["`<|im_end|>`"] },
   { text: "<tool_call>", enforce: false, recover: true, delivered: [answer] },
+  {
+    text: "<final>```ts\nconst n=1;\n```\n[[reply_to_current]]\nAfter</final>",
+    recover: false,
+    delivered: ["```ts\nconst n=1;\n```\n\nAfter"],
+  },
   { text: "`<tool_call>`", enforce: false, recover: false, delivered: ["`<tool_call>`"] },
 ])(
   "settles a reply after the blocked call: $text",

@@ -52,9 +52,17 @@ export function collectDeliveryDirectiveEdits(text: string): NativeTextEdit[] {
     if (isInsideCode(marker, (codeRegions ??= findMarkdownCodeRegions(text)))) {
       continue;
     }
-    const preserveCodePadding = codeRegions.some(
-      (region) => region.block && region.start > marker && region.start <= searchFrom,
+    const followsCode = codeRegions.some(
+      (region) => region.block && region.end >= start && region.end <= marker,
     );
+    if (followsCode) {
+      start = marker;
+    }
+    const preserveCodePadding =
+      followsCode ||
+      codeRegions.some(
+        (region) => region.block && region.start > marker && region.start <= searchFrom,
+      );
     cursor = preserveCodePadding
       ? start + text.slice(start, searchFrom).trimEnd().length
       : searchFrom;

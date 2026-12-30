@@ -420,6 +420,11 @@ describe("chat.history cursor catch-up", () => {
 
   test.each([
     { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
+    {
+      text: "<final>```ts\nconst n=1;\n```\n[[reply_to_current]]\nAfter</final>",
+      enforce: true,
+      replies: ["```ts\nconst n=1;\n```\n\nAfter"],
+    },
     { text: "", followUp: "Checking again.", enforce: true, replies: [] },
     { text: "", followUp: "Counter B.", enforce: false, replies: ["Counter B."] },
     { text: "Checking again. <final>Counter B.</final>", enforce: true, replies: ["Counter B."] },
