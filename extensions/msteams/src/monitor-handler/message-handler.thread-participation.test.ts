@@ -7,6 +7,8 @@ import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
 import { sendMSTeamsMessages } from "../messenger.js";
 import { createMockApp } from "../messenger.test-helpers.js";
 import { getMSTeamsTestRuntimeState } from "../monitor-handler.test-helpers.js";
+import { createMSTeamsReplayContext } from "../replay-context.js";
+import type { createMSTeamsReplyDispatcher } from "../reply-dispatcher.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 import { recordMSTeamsSentMessage } from "../sent-message-cache.js";
 import * as participation from "../thread-participation-cache.js";
@@ -22,7 +24,10 @@ import {
   createTurnContext,
 } from "./message-handler.test-support.js";
 
-type DispatcherParams = { onSentMessageIds?: (ids: string[]) => void };
+type DispatcherParams = Pick<
+  Parameters<typeof createMSTeamsReplyDispatcher>[0],
+  "app" | "context" | "conversationRef" | "onSentMessageIds" | "replyStyle"
+>;
 const dispatcherCalls = vi.hoisted(() => [] as DispatcherParams[]);
 
 vi.mock("../reply-dispatcher.js", () => ({
@@ -72,7 +77,7 @@ function setup(config: MSTeamsConfig = {}, defaults?: OpenClawConfig["channels"]
   const handler = createMSTeamsMessageHandler(deps);
   const handle = (input: Partial<MSTeamsTurnContext["activity"]>) =>
     handler(createTurnContext(buildChannelActivity({ id: `msg-${++sequence}`, ...input })));
-  return { cfg, handle };
+  return { cfg, handle, handler };
 }
 
 async function botRepliesInThread(
@@ -245,6 +250,46 @@ describe("Teams follow-ups in channel threads the bot replied in", () => {
 
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { style: "thread", targeted: true, audience: "private" },
+    { style: "top-level", targeted: true, audience: "private" },
+    { style: "top-level", targeted: false, audience: "public" },
+  ] as const)(
+    "sends a recovered $style reply to a $audience message to its $audience audience",
+    async ({ style, targeted }) => {
+      const publicSends: unknown[] = [];
+      const privateSends: unknown[] = [];
+      const app = createMockApp({
+        createFn: async (sent) => {
+          const { recipient } = sent as { recipient?: { isTargeted?: boolean } };
+          (recipient?.isTargeted ? privateSends : publicSends).push(sent);
+          return { id: `reply-${++sequence}` };
+        },
+      });
+      const { handler } = setup({ replyStyle: style });
+      const root = `human-root-${++sequence}`;
+      const incoming = buildChannelActivity({
+        id: `msg-${++sequence}`,
+        conversation: conversation(root),
+        recipient: { id: "bot-id", ...(targeted ? { isTargeted: true } : {}) },
+        serviceUrl: "https://smba.trafficmanager.net/amer/",
+      });
+      await handler(createMSTeamsReplayContext(incoming, app, { cloud: "Public" }));
+      const { context, conversationRef, replyStyle } = dispatcherCalls.at(-1)!;
+
+      await sendMSTeamsMessages({
+        app,
+        context,
+        conversationRef,
+        replyStyle,
+        messages: [{ text: "answer" }],
+      });
+
+      expect(privateSends).toHaveLength(targeted ? 1 : 0);
+      expect(publicSends).toHaveLength(targeted ? 0 : 1);
+    },
+  );
 
   it("does not carry participation over to a replacement bot", async () => {
     const { handle } = setup();

@@ -319,7 +319,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         ),
       ],
     });
-    const { replyStyle } = replyPolicy;
+    const replyStyle = context.activity.recipient?.isTargeted ? "thread" : replyPolicy.replyStyle;
     const mentionDecision = resolveInboundMentionDecision({
       facts: {
         canDetectMention: true,
@@ -698,7 +698,14 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       if (!senderId || !conversationId) {
         return null;
       }
-      return JSON.stringify(["msteams", appId, conversationId, threadId ?? null, senderId]);
+      return JSON.stringify([
+        "msteams",
+        appId,
+        conversationId,
+        threadId ?? null,
+        senderId,
+        activity.recipient?.isTargeted === true,
+      ]);
     },
     shouldDebounce: (entry) => {
       if (!entry.text.trim()) {

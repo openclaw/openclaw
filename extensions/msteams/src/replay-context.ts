@@ -53,7 +53,6 @@ export function createMSTeamsReplayContext(
     if (!activity.recipient?.isTargeted || message.type !== "message" || message.id) {
       return sendMSTeamsActivityWithReference(app, reference, outbound, proactiveOptions);
     }
-    // The live SDK context answers a targeted message privately, with targetedMessageInfo and no quote.
     const entities: unknown[] = Array.isArray(message.entities) ? message.entities : [];
     return sendMSTeamsActivityWithReference(
       app,
