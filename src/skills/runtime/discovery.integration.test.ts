@@ -292,10 +292,15 @@ it("serves the covering scan, not the prior catalog, when a newer edit drops the
       dir,
       (event, filename) => {
         listener(event, filename);
-        if (event === "change" && filename === undefined) {
-          admitted.resolve();
-        } else if (event === "change") {
+        if (event === "change") {
+          // macOS fs.watch often reports change events without a filename,
+          // so count every change event; admission is the first
+          // filename-less one, and waits snapshot the counter only after
+          // the admission drain above.
           changeEvents++;
+          if (filename === undefined) {
+            admitted.resolve();
+          }
         }
       },
       recursive,
@@ -378,10 +383,15 @@ it("invalidates retained supporting files when a covering scan observes the edit
       dir,
       (event, filename) => {
         listener(event, filename);
-        if (event === "change" && filename === undefined) {
-          admitted.resolve();
-        } else if (event === "change") {
+        if (event === "change") {
+          // macOS fs.watch often reports change events without a filename,
+          // so count every change event; admission is the first
+          // filename-less one, and waits snapshot the counter only after
+          // the admission drain above.
           changeEvents++;
+          if (filename === undefined) {
+            admitted.resolve();
+          }
         }
       },
       recursive,
