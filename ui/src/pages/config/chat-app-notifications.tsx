@@ -119,15 +119,13 @@ export function ChatAppNotifications(sectionProps: { deferRender?: boolean }) {
                     { value: "on", label: t("configForm.enumOn") },
                     { value: "off", label: t("configForm.enumOff") },
                   ]}
-                  onChange={(value) => {
-                    const categories = { ...settings().categories };
-                    if (value === "inherit") {
-                      delete categories[category];
-                    } else {
-                      categories[category] = value === "on";
-                    }
-                    void state.update(props.account, { categories });
-                  }}
+                  onChange={(value) =>
+                    void state.update(props.account, {
+                      categories: {
+                        [category]: value === "inherit" ? undefined : value === "on",
+                      },
+                    })
+                  }
                 />
               )}
             </For>

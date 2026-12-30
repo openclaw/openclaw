@@ -2,7 +2,7 @@ import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   isGatewayProtocolResponseError,
 } from "@openclaw/gateway-client/browser";
-import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
 import type {
   NotificationSessionScope,
@@ -20,6 +20,7 @@ import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operato
 import { formatUiError } from "../../lib/format-error.ts";
 
 const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
+const MAX_CHAT_APP_SAVE_ATTEMPTS = 5;
 
 export const CHAT_APP_CATEGORIES = [
   "approvalRequested",
@@ -46,6 +47,139 @@ export type ChatAppAccountSettings = {
   detailLevel?: WebPushDetailLevel;
   sessionScope?: NotificationSessionScope;
 };
+
+export type ChatAppAccountPatch = Omit<ChatAppAccountSettings, "categories"> & {
+  categories?: Partial<Record<ChatAppCategory, boolean | undefined>>;
+};
+
+function parseAccountSettings(value: unknown): ChatAppAccountSettings {
+  if (!isRecord(value)) {
+    return {};
+  }
+  const settings: ChatAppAccountSettings = {};
+  if (typeof value.enabled === "boolean") {
+    settings.enabled = value.enabled;
+  }
+  if (
+    value.detailLevel === "private" ||
+    value.detailLevel === "identified" ||
+    value.detailLevel === "detailed"
+  ) {
+    settings.detailLevel = value.detailLevel;
+  }
+  if (value.sessionScope === "involving-me" || value.sessionScope === "all") {
+    settings.sessionScope = value.sessionScope;
+  }
+  if (isRecord(value.categories)) {
+    const categories: Partial<Record<ChatAppCategory, boolean>> = {};
+    for (const category of CHAT_APP_CATEGORIES) {
+      const entry = value.categories[category];
+      if (typeof entry === "boolean") {
+        categories[category] = entry;
+      }
+    }
+    if (Object.keys(categories).length > 0) {
+      settings.categories = categories;
+    }
+  }
+  return settings;
+}
+
+function parseStoredSettings(value: unknown): StoredSettings {
+  if (!isRecord(value)) {
+    return {};
+  }
+  const settings: StoredSettings = {};
+  if (typeof value.linkPromptDismissed === "boolean") {
+    settings.linkPromptDismissed = value.linkPromptDismissed;
+  }
+  if (isRecord(value.accounts)) {
+    const accounts: Record<string, ChatAppAccountSettings> = {};
+    for (const [key, entry] of Object.entries(value.accounts)) {
+      accounts[key] = parseAccountSettings(entry);
+    }
+    settings.accounts = accounts;
+  }
+  return settings;
+}
+
+function applyAccountPatch(
+  current: ChatAppAccountSettings,
+  patch: ChatAppAccountPatch,
+): ChatAppAccountSettings {
+  const next: ChatAppAccountSettings = { ...current };
+  if (Object.hasOwn(patch, "enabled")) {
+    if (patch.enabled === undefined) {
+      delete next.enabled;
+    } else {
+      next.enabled = patch.enabled;
+    }
+  }
+  if (Object.hasOwn(patch, "detailLevel")) {
+    if (patch.detailLevel === undefined) {
+      delete next.detailLevel;
+    } else {
+      next.detailLevel = patch.detailLevel;
+    }
+  }
+  if (Object.hasOwn(patch, "sessionScope")) {
+    if (patch.sessionScope === undefined) {
+      delete next.sessionScope;
+    } else {
+      next.sessionScope = patch.sessionScope;
+    }
+  }
+  if (Object.hasOwn(patch, "categories")) {
+    if (patch.categories === undefined) {
+      delete next.categories;
+    } else {
+      const categories: Partial<Record<ChatAppCategory, boolean>> = { ...current.categories };
+      for (const category of CHAT_APP_CATEGORIES) {
+        if (!Object.hasOwn(patch.categories, category)) {
+          continue;
+        }
+        const value = patch.categories[category];
+        if (value === undefined) {
+          delete categories[category];
+        } else {
+          categories[category] = value;
+        }
+      }
+      if (Object.keys(categories).length > 0) {
+        next.categories = categories;
+      } else {
+        delete next.categories;
+      }
+    }
+  }
+  return next;
+}
+
+function accountMatchesPatch(saved: ChatAppAccountSettings, patch: ChatAppAccountPatch): boolean {
+  if (Object.hasOwn(patch, "enabled") && saved.enabled !== patch.enabled) {
+    return false;
+  }
+  if (Object.hasOwn(patch, "detailLevel") && saved.detailLevel !== patch.detailLevel) {
+    return false;
+  }
+  if (Object.hasOwn(patch, "sessionScope") && saved.sessionScope !== patch.sessionScope) {
+    return false;
+  }
+  if (Object.hasOwn(patch, "categories")) {
+    if (patch.categories === undefined) {
+      return saved.categories === undefined || Object.keys(saved.categories).length === 0;
+    }
+    for (const category of CHAT_APP_CATEGORIES) {
+      if (!Object.hasOwn(patch.categories, category)) {
+        continue;
+      }
+      if (saved.categories?.[category] !== patch.categories[category]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 type StoredSettings = {
   accounts?: Record<string, ChatAppAccountSettings>;
@@ -95,6 +229,7 @@ export class ChatAppNotificationsState {
   private connectionId: string | null = null;
   private admin = false;
   private hasPersonalPreferences = true;
+  private storedEntry: unknown = null;
   private enabledPreview: EnabledPreview | undefined;
   private generation = 0;
   constructor(
@@ -135,6 +270,7 @@ export class ChatAppNotificationsState {
     this.admin = hasOperatorAdminAccess(auth);
     this.accounts = [];
     this.settings = {};
+    this.storedEntry = null;
     this.enabledPreview = undefined;
     this.prompt = null;
     this.readError = null;
@@ -164,6 +300,23 @@ export class ChatAppNotificationsState {
   private storedSettingsFor(key: string): ChatAppAccountSettings {
     const accounts = this.settings.accounts;
     return accounts && Object.hasOwn(accounts, key) ? (accounts[key] ?? {}) : {};
+  }
+
+  private applyLoadedPreferences(prefs: UsersPrefsGetResult): boolean {
+    this.hasPersonalPreferences = prefs.status === "ok";
+    if (prefs.status !== "ok") {
+      this.storedEntry = null;
+      this.settings = {};
+      return false;
+    }
+    const hasStored = Object.hasOwn(prefs.entries, CHAT_APP_NOTIFICATIONS_KEY);
+    const stored = hasStored ? prefs.entries[CHAT_APP_NOTIFICATIONS_KEY] : undefined;
+    this.storedEntry = hasStored && stored !== undefined ? stored : null;
+    this.settings = parseStoredSettings(stored);
+    if (this.settings.linkPromptDismissed) {
+      this.prompt = null;
+    }
+    return true;
   }
 
   private async load(): Promise<boolean> {
@@ -210,14 +363,10 @@ export class ChatAppNotificationsState {
       if (generation !== this.generation) {
         return false;
       }
-      this.hasPersonalPreferences = prefs.status === "ok";
-      if (prefs.status !== "ok") {
+      if (!this.applyLoadedPreferences(prefs)) {
         return false;
       }
       this.accounts = linked.flat();
-      const stored = prefs.entries[CHAT_APP_NOTIFICATIONS_KEY];
-      // SAFETY: only this view writes this key, and the Gateway normalizes every field it reads.
-      this.settings = stored && typeof stored === "object" ? (stored as StoredSettings) : {};
       this.prompt =
         this.admin && this.accounts.length === 0 && !this.settings.linkPromptDismissed
           ? firstAllowlistEntry(status)
@@ -277,24 +426,61 @@ export class ChatAppNotificationsState {
     }
   }
 
-  private save(next: StoredSettings, confirmed: () => boolean, enabledPreview?: EnabledPreview) {
+  private save(
+    applyChange: (current: StoredSettings) => StoredSettings,
+    confirmed: () => boolean,
+    enabledPreview?: EnabledPreview,
+  ) {
+    const generation = this.generation;
     return this.run(
-      (client) =>
-        client.request<UsersPrefsSetResult>(
-          "users.prefs.set",
-          {
-            entries: { [CHAT_APP_NOTIFICATIONS_KEY]: next },
-          },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
-        ),
-      (result) => {
-        if (result.status !== "ok") {
-          this.hasPersonalPreferences = result.status !== "no_durable_identity";
+      async (client) => {
+        for (let attempt = 0; attempt < MAX_CHAT_APP_SAVE_ATTEMPTS; attempt += 1) {
+          const next = applyChange(this.settings);
+          const result = await client.request<UsersPrefsSetResult>(
+            "users.prefs.set",
+            {
+              entries: { [CHAT_APP_NOTIFICATIONS_KEY]: next },
+              expectedEntries: { [CHAT_APP_NOTIFICATIONS_KEY]: this.storedEntry },
+            },
+            { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+          );
+          if (generation !== this.generation) {
+            return { status: "stale" as const };
+          }
+          if (result.status === "ok") {
+            return { status: "ok" as const, next };
+          }
+          if (result.status !== "conflict" || attempt + 1 >= MAX_CHAT_APP_SAVE_ATTEMPTS) {
+            return { status: result.status };
+          }
+          const refreshed = await client.request<UsersPrefsGetResult>(
+            "users.prefs.get",
+            { keys: [CHAT_APP_NOTIFICATIONS_KEY] },
+            { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+          );
+          if (generation !== this.generation) {
+            return { status: "stale" as const };
+          }
+          if (refreshed.status !== "ok") {
+            this.applyLoadedPreferences(refreshed);
+            return { status: refreshed.status };
+          }
+          this.applyLoadedPreferences(refreshed);
+        }
+        return { status: "conflict" as const };
+      },
+      (outcome) => {
+        if (outcome.status === "stale") {
+          return;
+        }
+        if (outcome.status !== "ok") {
+          this.hasPersonalPreferences = outcome.status !== "no_durable_identity";
           this.onActionError({ kind: "rejected", message: "" });
           return;
         }
-        this.settings = next;
-        if (next.linkPromptDismissed) {
+        this.settings = outcome.next;
+        this.storedEntry = outcome.next;
+        if (outcome.next.linkPromptDismissed) {
           this.prompt = null;
         }
       },
@@ -303,7 +489,7 @@ export class ChatAppNotificationsState {
     );
   }
 
-  update(account: ChatAppAccount, patch: ChatAppAccountSettings) {
+  update(account: ChatAppAccount, patch: ChatAppAccountPatch) {
     const key = chatAppAccountKey(account);
     const enabled = patch.enabled;
     if (
@@ -313,19 +499,20 @@ export class ChatAppNotificationsState {
       return Promise.resolve();
     }
     return this.save(
-      {
-        ...this.settings,
-        accounts: {
-          ...this.settings.accounts,
-          [key]: { ...this.storedSettingsFor(key), ...patch },
-        },
+      (current) => {
+        const existing =
+          current.accounts && Object.hasOwn(current.accounts, key)
+            ? (current.accounts[key] ?? {})
+            : {};
+        return {
+          ...current,
+          accounts: {
+            ...current.accounts,
+            [key]: applyAccountPatch(existing, patch),
+          },
+        };
       },
-      () => {
-        const saved = this.storedSettingsFor(key);
-        return Object.entries(patch).every(
-          ([field, value]) => stableStringify(Reflect.get(saved, field)) === stableStringify(value),
-        );
-      },
+      () => accountMatchesPatch(this.storedSettingsFor(key), patch),
       enabled === undefined ? undefined : { key, enabled },
     );
   }
@@ -361,7 +548,7 @@ export class ChatAppNotificationsState {
 
   dismissPrompt() {
     return this.save(
-      { ...this.settings, linkPromptDismissed: true },
+      (current) => ({ ...current, linkPromptDismissed: true }),
       () => this.settings.linkPromptDismissed === true,
     );
   }

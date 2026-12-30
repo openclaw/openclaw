@@ -1,9 +1,11 @@
+import { StringDecoder } from "node:string_decoder";
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
+import type { CommandOutputStream } from "../process/exec-output.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -17,6 +19,135 @@ import type { CronRunDiagnostics, CronRunOutcome, CronRunStatus, CronJob } from 
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 10 * 60_000;
 const EFFECTIVELY_UNBOUNDED_TIMEOUT_MS = 2_147_483_647;
+const MAX_FULL_CLASSIFY_BYTES = 64 * 1024;
+const MAX_STREAMING_LINE_CHARS = 8 * 1024;
+
+function hasMeaningfulStreamOutput(stream: string): boolean {
+  const preparedStream = prepareAgentRunTerminalReply({ rawText: stream });
+  return (
+    preparedStream.terminalReply.disposition !== "silent" &&
+    normalizeCronCompletionText(preparedStream.text) !== undefined
+  );
+}
+
+type StreamClassifierState = {
+  sawBytes: boolean;
+  fullBytes: number;
+  fullChunks: Buffer[];
+  streaming: boolean;
+  meaningful: boolean;
+  decoder: StringDecoder;
+  pendingLine: string;
+};
+
+function createStreamClassifierState(): StreamClassifierState {
+  return {
+    sawBytes: false,
+    fullBytes: 0,
+    fullChunks: [],
+    streaming: false,
+    meaningful: false,
+    decoder: new StringDecoder("utf8"),
+    pendingLine: "",
+  };
+}
+
+function createCronCommandOutputClassifier() {
+  const states: Record<CommandOutputStream, StreamClassifierState> = {
+    stdout: createStreamClassifierState(),
+    stderr: createStreamClassifierState(),
+  };
+
+  const inspectStreamingText = (state: StreamClassifierState, text: string) => {
+    if (!text || state.meaningful) {
+      return;
+    }
+    const combined = state.pendingLine + text;
+    const lines = combined.split(/\r?\n/);
+    const trailing = lines.pop() ?? "";
+    for (const line of lines) {
+      if (hasMeaningfulStreamOutput(line)) {
+        state.meaningful = true;
+        state.pendingLine = "";
+        return;
+      }
+    }
+    let pending = trailing.trimStart();
+    while (pending.length > MAX_STREAMING_LINE_CHARS) {
+      const window = pending.slice(0, MAX_STREAMING_LINE_CHARS);
+      const lastWhitespace = window.search(/\s\S*$/u);
+      if (lastWhitespace < 0) {
+        state.meaningful = true;
+        state.pendingLine = "";
+        return;
+      }
+      if (hasMeaningfulStreamOutput(window.slice(0, lastWhitespace))) {
+        state.meaningful = true;
+        state.pendingLine = "";
+        return;
+      }
+      pending = pending.slice(lastWhitespace + 1).trimStart();
+    }
+    state.pendingLine = pending;
+  };
+
+  const onOutputChunk = (chunk: Buffer, stream: CommandOutputStream): void => {
+    if (chunk.byteLength === 0) {
+      return;
+    }
+    const state = states[stream];
+    state.sawBytes = true;
+    if (state.meaningful) {
+      return;
+    }
+    if (!state.streaming) {
+      if (state.fullBytes + chunk.byteLength <= MAX_FULL_CLASSIFY_BYTES) {
+        state.fullChunks.push(chunk);
+        state.fullBytes += chunk.byteLength;
+        return;
+      }
+      const buffered = Buffer.concat(state.fullChunks, state.fullBytes);
+      state.fullChunks = [];
+      state.streaming = true;
+      const decoded = state.decoder.write(buffered) + state.decoder.write(chunk);
+      const lastNewline = decoded.lastIndexOf("\n");
+      if (lastNewline >= 0) {
+        const prefix = decoded.slice(0, lastNewline);
+        if (hasMeaningfulStreamOutput(prefix)) {
+          state.meaningful = true;
+          return;
+        }
+        inspectStreamingText(state, decoded.slice(lastNewline + 1));
+      } else {
+        inspectStreamingText(state, decoded);
+      }
+      return;
+    }
+    inspectStreamingText(state, state.decoder.write(chunk));
+  };
+
+  const hasMeaningfulOutput = (stream: CommandOutputStream): boolean | undefined => {
+    const state = states[stream];
+    if (!state.sawBytes) {
+      return undefined;
+    }
+    if (!state.streaming) {
+      const full = Buffer.concat(state.fullChunks, state.fullBytes).toString("utf8");
+      return hasMeaningfulStreamOutput(full);
+    }
+    if (state.meaningful) {
+      return true;
+    }
+    const trailing = state.pendingLine + state.decoder.end();
+    state.pendingLine = "";
+    if (trailing && hasMeaningfulStreamOutput(trailing)) {
+      state.meaningful = true;
+    }
+    return state.meaningful;
+  };
+
+  return { onOutputChunk, hasMeaningfulOutput };
+}
 
 function secondsToMs(value: number | undefined): number | undefined {
   if (typeof value !== "number") {
@@ -122,6 +253,7 @@ export async function runCronCommandJob(params: {
   let failure: unknown;
   try {
     const produced: { result?: SpawnResult } = {};
+    const outputClassifier = createCronCommandOutputClassifier();
     let result: SpawnResult;
     let cleanupFailure: Error | undefined;
     try {
@@ -143,6 +275,7 @@ export async function runCronCommandJob(params: {
           ...(payload.outputMaxBytes !== undefined
             ? { maxOutputBytes: payload.outputMaxBytes }
             : {}),
+          onOutputChunk: outputClassifier.onOutputChunk,
           preserveOutputLine: isCronCommandActionCriticalLine,
           ...(params.abortSignal ? { signal: params.abortSignal } : {}),
           killProcessTree: true,
@@ -187,19 +320,20 @@ export async function runCronCommandJob(params: {
       status === "ok" ? prepareAgentRunTerminalReply({ rawText: rawOutput }) : undefined;
     const summary =
       prepared && prepared.text !== rawOutput ? prepared.text || undefined : rawSummary;
-    const hasMeaningfulStreamOutput = (stream: string) => {
-      const preparedStream = prepareAgentRunTerminalReply({ rawText: stream });
-      return (
-        preparedStream.terminalReply.disposition !== "silent" &&
-        normalizeCronCompletionText(preparedStream.text) !== undefined
-      );
-    };
+    const stdoutHasOutput = result.stdoutTruncatedBytes
+      ? (outputClassifier.hasMeaningfulOutput("stdout") ?? hasMeaningfulStreamOutput(result.stdout))
+      : hasMeaningfulStreamOutput(result.stdout);
+    const stderrHasOutput = result.stderrTruncatedBytes
+      ? (outputClassifier.hasMeaningfulOutput("stderr") ?? hasMeaningfulStreamOutput(result.stderr))
+      : hasMeaningfulStreamOutput(result.stderr);
     const hasFinalOutput =
       status === "ok" &&
       !silent &&
-      prepared?.terminalReply.disposition !== "silent" &&
-      (hasMeaningfulStreamOutput(result.stdout) ||
-        hasMeaningfulStreamOutput(result.stderr) ||
+      (Boolean(result.stdoutTruncatedBytes) ||
+        Boolean(result.stderrTruncatedBytes) ||
+        prepared?.terminalReply.disposition !== "silent") &&
+      (stdoutHasOutput ||
+        stderrHasOutput ||
         (result.preservedStdoutLines?.some((line) => hasMeaningfulStreamOutput(line)) ?? false) ||
         (result.preservedStderrLines?.some((line) => hasMeaningfulStreamOutput(line)) ?? false));
     const error = ok

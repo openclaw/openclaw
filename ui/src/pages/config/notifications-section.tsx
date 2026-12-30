@@ -36,6 +36,8 @@ import { COMMUNICATION_SETTINGS_TARGET_IDS } from "./settings-targets.ts";
 import type { ConfigProps } from "./view-types.ts";
 import {
   DeviceNotificationPreferences,
+  omitDeviceScheduledTaskFinished,
+  omitUserScheduledTaskFinished,
   UserNotificationPreferences,
 } from "./web-push-preferences.tsx";
 
@@ -208,17 +210,48 @@ function NativeNotificationSection(props: {
   );
 }
 
+function toOptimisticUserPreferences(
+  value: WebPushNotificationPreferences,
+  previous: WebPushNotificationPreferences,
+): WebPushNotificationPreferences {
+  if (
+    Object.hasOwn(value.categories, "scheduledTaskFinished") &&
+    value.categories.scheduledTaskFinished !== undefined
+  ) {
+    return value;
+  }
+  if (typeof previous.categories.scheduledTaskFinished !== "boolean") {
+    return value;
+  }
+  return {
+    ...value,
+    categories: {
+      ...value.categories,
+      scheduledTaskFinished: previous.categories.scheduledTaskFinished,
+    },
+  };
+}
+
 function toOptimisticDevicePreferences(
   value: WebPushDevicePreferencesInput,
+  previous: WebPushDevicePreferences,
 ): WebPushDevicePreferences {
   const { categories, ...rest } = value;
-  if (!categories) {
-    return rest;
-  }
-  const { scheduledTaskFinished, ...restCategories } = categories;
+  const hasScheduledTaskFinished =
+    categories !== undefined &&
+    Object.hasOwn(categories, "scheduledTaskFinished") &&
+    categories.scheduledTaskFinished !== undefined;
+  const preservedScheduledTaskFinished = !hasScheduledTaskFinished
+    ? previous.categories?.scheduledTaskFinished
+    : undefined;
+  const { scheduledTaskFinished, ...restCategories } = categories ?? {};
   const nextCategories: NonNullable<WebPushDevicePreferences["categories"]> = {
     ...restCategories,
-    ...(typeof scheduledTaskFinished === "boolean" ? { scheduledTaskFinished } : {}),
+    ...(typeof scheduledTaskFinished === "boolean"
+      ? { scheduledTaskFinished }
+      : typeof preservedScheduledTaskFinished === "boolean"
+        ? { scheduledTaskFinished: preservedScheduledTaskFinished }
+        : {}),
   };
   return Object.keys(nextCategories).length > 0 ? { ...rest, categories: nextCategories } : rest;
 }
@@ -383,12 +416,16 @@ function WebPushSection(props: {
     completion: Promise<void>,
     edit?:
       | { scope: "user"; value: WebPushNotificationPreferences }
-      | { scope: "device"; value: WebPushDevicePreferences },
+      | { scope: "device"; value: WebPushDevicePreferencesInput },
   ) {
     setSaving(true);
     if (edit) {
       setPreferences((previous) =>
-        previous ? { ...previous, [edit.scope]: edit.value } : previous,
+        previous
+          ? edit.scope === "user"
+            ? { ...previous, user: toOptimisticUserPreferences(edit.value, previous.user) }
+            : { ...previous, device: toOptimisticDevicePreferences(edit.value, previous.device) }
+          : previous,
       );
     }
     yield completion;
@@ -398,7 +435,7 @@ function WebPushSection(props: {
     completion: Promise<void> | undefined,
     edit?:
       | { scope: "user"; value: WebPushNotificationPreferences }
-      | { scope: "device"; value: WebPushDevicePreferences },
+      | { scope: "device"; value: WebPushDevicePreferencesInput },
   ) => {
     if (completion) {
       onSettled(() => {
@@ -464,7 +501,7 @@ function WebPushSection(props: {
                     preferences={current().user}
                     onSaveAgents={(ids) =>
                       props.actions.onWebPushSetUserPreferences?.(
-                        { ...current().user, agentIds: ids ?? [] },
+                        { ...omitUserScheduledTaskFinished(current().user), agentIds: ids ?? [] },
                         "agentIds",
                       )
                     }
@@ -491,14 +528,14 @@ function WebPushSection(props: {
                   preferences={current().device}
                   onSaveAgents={(agentIds) =>
                     props.actions.onWebPushSetDevicePreferences?.(
-                      { ...current().device, agentIds },
+                      { ...omitDeviceScheduledTaskFinished(current().device), agentIds },
                       "agentIds",
                     )
                   }
                   onChange={(value) =>
                     submit(props.actions.onWebPushSetDevicePreferences?.(value), {
                       scope: "device",
-                      value: toOptimisticDevicePreferences(value),
+                      value,
                     })
                   }
                 />

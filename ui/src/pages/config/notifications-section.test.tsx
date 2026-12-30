@@ -3,7 +3,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { WebPushNotificationPreferences } from "../../../../packages/gateway-protocol/src/schema/push.js";
+import type {
+  WebPushDevicePreferences,
+  WebPushDevicePreferencesInput,
+  WebPushNotificationPreferences,
+} from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
@@ -44,7 +48,7 @@ function renderSection(props: Partial<NotificationProps>) {
 function webPush(
   loading = false,
   user: WebPushNotificationPreferences = userPreferences,
-  device: { enabled: boolean; label: string; agentIds?: string[] } = {
+  device: WebPushDevicePreferences = {
     enabled: true,
     label: "phone",
   },
@@ -60,7 +64,11 @@ function webPush(
       durableIdentity: true,
       user,
       device,
-      effective: { ...user, ...device },
+      effective: {
+        ...user,
+        ...device,
+        categories: { ...user.categories, ...device.categories },
+      },
     },
   };
 }
@@ -327,6 +335,106 @@ it("saves account mentions with pending gating and a per-browser override", asyn
   });
   await waitForSolid(() => expect(finishedOverride.value).toBe("inherit"));
   inheritCompletion.resolve();
+});
+
+it("omits scheduledTaskFinished on unrelated account and browser preference edits while keeping optimistic UI state", async () => {
+  const userSave = createDeferred();
+  const deviceSave = createDeferred();
+  const onUserPreferences = vi.fn(
+    (_value: WebPushNotificationPreferences, _field?: "agentIds") => userSave.promise,
+  );
+  const onDevicePreferences = vi.fn(
+    (_value: WebPushDevicePreferencesInput, _field?: "agentIds") => deviceSave.promise,
+  );
+  const view = renderSection({
+    webPush: webPush(
+      false,
+      {
+        ...userPreferences,
+        categories: { ...userPreferences.categories, scheduledTaskFinished: true },
+      },
+      {
+        enabled: true,
+        label: "phone",
+        categories: { scheduledTaskFinished: false },
+      },
+    ),
+    notificationAgents: catalog,
+    onWebPushSetUserPreferences: onUserPreferences,
+    onWebPushSetDevicePreferences: onDevicePreferences,
+  });
+  const { container } = view;
+  const groups = container.querySelectorAll(".settings-page .settings-stack .settings-group");
+  const accountGroup = expectDefined(groups[0], "account preference group");
+  const deviceGroup = expectDefined(groups[1], "device preference group");
+
+  const finishedAccountToggle = view.getByRole("switch", { name: "Scheduled task finished" });
+  expect((finishedAccountToggle as HTMLInputElement).checked).toBe(true);
+  change(select(accountGroup, "Lock-screen detail"), "detailed");
+  expect(onUserPreferences).toHaveBeenLastCalledWith({
+    ...userPreferences,
+    detailLevel: "detailed",
+  });
+  expect(
+    Object.hasOwn(
+      onUserPreferences.mock.calls.at(-1)?.[0].categories ?? {},
+      "scheduledTaskFinished",
+    ),
+  ).toBe(false);
+  await waitForSolid(() => expect((finishedAccountToggle as HTMLInputElement).checked).toBe(true));
+  userSave.resolve();
+  await waitForSolid(() =>
+    expect((finishedAccountToggle as HTMLInputElement).disabled).toBe(false),
+  );
+
+  const labelInput = expectDefined(
+    deviceGroup.querySelector<HTMLInputElement>('input[aria-label="Notification title prefix"]'),
+    "browser label input",
+  );
+  const finishedDeviceSelect = select(deviceGroup, "Scheduled task finished");
+  expect(finishedDeviceSelect.value).toBe("off");
+  labelInput.value = "Desk Mac";
+  labelInput.dispatchEvent(new Event("change"));
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    enabled: true,
+    label: "Desk Mac",
+  });
+  expect(onDevicePreferences.mock.calls.at(-1)?.[0]).not.toHaveProperty("categories");
+  await waitForSolid(() => expect(finishedDeviceSelect.value).toBe("off"));
+  deviceSave.resolve();
+  await waitForSolid(() => expect(finishedDeviceSelect.disabled).toBe(false));
+
+  onDevicePreferences.mockResolvedValueOnce(undefined);
+  change(select(deviceGroup, "Someone mentions me"), "off");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    enabled: true,
+    label: "phone",
+    categories: { humanMentioned: false },
+  });
+  expect(
+    Object.hasOwn(
+      onDevicePreferences.mock.calls.at(-1)?.[0].categories ?? {},
+      "scheduledTaskFinished",
+    ),
+  ).toBe(false);
+  await waitForSolid(() => expect(finishedDeviceSelect.disabled).toBe(false));
+
+  onDevicePreferences.mockResolvedValueOnce(undefined);
+  view.getAllByRole("button", { name: "Choose notification agents" })[1]!.click();
+  flush();
+  change(select(container, "Notify for"), "all");
+  flush();
+  view.getByRole("button", { name: "Save" }).click();
+  await waitForSolid(() => expect(view.queryByRole("dialog")).toBeNull());
+  expect(onDevicePreferences).toHaveBeenLastCalledWith(
+    {
+      enabled: true,
+      label: "phone",
+      agentIds: [],
+    },
+    "agentIds",
+  );
+  expect(onDevicePreferences.mock.calls.at(-1)?.[0]).not.toHaveProperty("categories");
 });
 
 it("shows a confirmed agent selection before an overlapping refresh finishes", () => {
