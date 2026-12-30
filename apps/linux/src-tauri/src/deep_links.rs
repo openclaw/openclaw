@@ -1183,6 +1183,15 @@ fn saved_registration(
         }
     }
     if others.is_empty() || unindexed_package {
+        // A failed XDG query alone does not establish a stale slot.
+        // Here the original launcher and its offline target both match.
+        if query_failed
+            && legacy_profile
+                .as_ref()
+                .is_some_and(|old| old.offline && user_cache.first() == Some(&old.id))
+        {
+            return Ok(Registration::RecoverXdg);
+        }
         return Ok(repair);
     }
     // Even the launcher file can be gone while generic XDG still tries
@@ -1241,7 +1250,6 @@ fn legacy_test_target(path: &Path, binary: &OsStr, product: &str, mime: &str) ->
             .load_from_file(path, KeyFileFlags::KEEP_TRANSLATIONS)
             .is_err()
         || entry.groups().len() != 1
-        || !entry.keys(GROUP).is_ok_and(|keys| keys.len() == 6)
     {
         return None;
     }
@@ -1249,7 +1257,16 @@ fn legacy_test_target(path: &Path, binary: &OsStr, product: &str, mime: &str) ->
     let ordinary = "x-scheme-handler/openclaw";
     let types = field("MimeType");
     let name = field("Name");
-    let shared = types.as_deref() == Some(&format!("{mime};{ordinary};"))
+    // Removing ordinary links from a shared launcher leaves just the
+    // test declaration and our withdrawal marker. Keep that opt-out.
+    let withdrawn = field(WITHDRAWN).as_deref() == Some(ordinary)
+        && types.as_deref() == Some(&format!("{mime};"))
+        && name.as_deref() == Some("OpenClaw");
+    if entry.keys(GROUP).ok()?.len() != 6 + usize::from(withdrawn) {
+        return None;
+    }
+    let shared = withdrawn
+        || types.as_deref() == Some(&format!("{mime};{ordinary};"))
         || types.as_deref() == Some(&format!("{ordinary};{mime};"));
     let command = field("Exec")?;
     let old = desktop_path(&command)?;
@@ -1954,6 +1971,15 @@ mod tests {
             .replace(mime, &format!("{mime};{normal};"))
             .replace(product, "OpenClaw");
         assert!(inspect(&shared));
+        let withdrawn = shared.replace(
+            &format!("{mime};{normal};"),
+            &format!("{mime};\n{WITHDRAWN}={normal}"),
+        );
+        assert!(inspect(&withdrawn));
+        assert!(!inspect(
+            &withdrawn.replace(&format!("{WITHDRAWN}={normal}"), "Custom=true")
+        ));
+        assert!(!inspect(&format!("{withdrawn}Custom=true\n")));
         let reverse = single.replace(mime, &format!("{normal};{mime};"));
         assert!(inspect(&reverse));
         for image in ["OpenClaw.AppImage", "OpenClaw-2026.12.22-arm64.AppImage"] {
