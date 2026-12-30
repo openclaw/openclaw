@@ -107,6 +107,9 @@ export type PreparedModelRuntimeBuildCandidate = Readonly<{
   catalogOwner: PreparedModelRuntimeSnapshot["catalogOwner"];
   inventoryOwner?: Parameters<typeof createFullModelCatalogAccess>[0]["inventoryOwner"];
   seedInventory?: Parameters<typeof createFullModelCatalogAccess>[0]["seedInventory"];
+  prospectiveSeedCandidates?: Parameters<
+    typeof createFullModelCatalogAccess
+  >[0]["prospectiveSeedCandidates"];
   pluginGeneration?: PreparedModelRuntimePluginGeneration;
   prepareInboundPluginRegistry?: boolean;
   retainNativeInventory?: boolean;
@@ -182,6 +185,7 @@ async function buildSnapshotBatch(
           pluginGeneration.pluginRegistry !== undefined &&
           candidate.pluginGeneration?.pluginRegistry === pluginGeneration.pluginRegistry,
         seedInventory: candidate.seedInventory,
+        prospectiveSeedCandidates: candidate.prospectiveSeedCandidates,
       },
       () => assertBuildCurrent(candidate.input),
     );

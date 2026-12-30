@@ -74,7 +74,7 @@ export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
 
 export function createPersistentModelCatalogAccess(
-  { seedInventory, ...params }: PreparedModelRuntimeCatalogAccessParams,
+  { seedInventory, prospectiveSeedCandidates, ...params }: PreparedModelRuntimeCatalogAccessParams,
   normalizeProvider: ReturnType<typeof createPreparedModelCatalogProviderNormalizer>,
   eligibleProviders: readonly string[],
   initialAuth: PreparedModelCatalogAuth,
@@ -113,7 +113,13 @@ export function createPersistentModelCatalogAccess(
     attemptKey,
     nativeSource,
     pluginFingerprint,
-  } = prepareRetainedProviderCatalog(params, normalizeProvider, eligibleProviders, seedInventory);
+  } = prepareRetainedProviderCatalog(
+    params,
+    normalizeProvider,
+    eligibleProviders,
+    seedInventory,
+    prospectiveSeedCandidates,
+  );
   const currentAuth = { ...initialAuth, oauthRefreshProviders: retainedOAuthRefreshProviders };
   const attempt = createCatalogAttemptReporter(
     params.inventoryOwner,

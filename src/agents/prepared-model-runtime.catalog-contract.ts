@@ -68,7 +68,13 @@ export type PreparedModelRuntimeCatalogAccessParams = {
   inventoryOwner: Pick<PreparedModelRuntimeOwner, "catalogInventory" | "catalogAttempt"> &
     Partial<Pick<PreparedModelRuntimeOwner, "provenance">>;
   seedInventory?: PreparedModelCatalogInventory;
+  prospectiveSeedCandidates?: readonly PreparedModelCatalogSeedCandidate[];
 };
+
+export type PreparedModelCatalogSeedCandidate = Readonly<{
+  agentId?: string;
+  inventory: PreparedModelCatalogInventory;
+}>;
 
 export type PreparedModelCatalogCandidate = {
   inventory: PreparedModelCatalogInventory | undefined;

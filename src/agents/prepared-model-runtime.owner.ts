@@ -23,6 +23,7 @@ import {
   type PreparedModelRuntimeBuildResult,
 } from "./prepared-model-runtime.build.js";
 import { stampPreparedModelRuntimeSnapshotConfig } from "./prepared-model-runtime.capture.js";
+import type { PreparedModelCatalogSeedCandidate } from "./prepared-model-runtime.catalog-contract.js";
 import { findConfiguredOwnerCandidates } from "./prepared-model-runtime.configured-owner.js";
 import {
   assertPreparedModelRuntimeInputCurrent,
@@ -418,6 +419,37 @@ function createPreparedModelRuntimeGenerationGuard(
     (isOwnerRegistered?.(key, owner) ?? owners.get(key) === owner);
 }
 
+function collectProspectiveSeedCandidates(
+  owners: Map<string, PreparedModelRuntimeOwner>,
+  owner: PreparedModelRuntimeOwner,
+  input: PreparedModelRuntimeInput,
+): PreparedModelCatalogSeedCandidate[] | undefined {
+  const inheritedAuthDir = input.inheritedAuthDir;
+  if (inheritedAuthDir && inheritedAuthDir === input.agentDir) {
+    return undefined;
+  }
+  const candidates: PreparedModelCatalogSeedCandidate[] = [];
+  for (const candidate of owners.values()) {
+    if (
+      candidate.provenance === "configured" &&
+      candidate.catalogInventory !== undefined &&
+      !candidate.pending &&
+      !candidate.needsRefresh &&
+      !candidate.refreshError &&
+      candidate.input.agentDir !== input.agentDir &&
+      (!inheritedAuthDir || candidate.input.agentDir === inheritedAuthDir) &&
+      candidate.input.skipCredentials === input.skipCredentials &&
+      candidate.environmentFingerprint === owner.environmentFingerprint
+    ) {
+      candidates.push({
+        agentId: candidate.input.agentId,
+        inventory: candidate.catalogInventory,
+      });
+    }
+  }
+  return candidates.length > 0 ? candidates : undefined;
+}
+
 function createPreparedModelRuntimePublicationCandidate(
   owner: PreparedModelRuntimeOwner,
   input: PreparedModelRuntimeInput,
@@ -439,16 +471,19 @@ function createPreparedModelRuntimePublicationCandidate(
     isOwnerRegistered,
   );
   const isCurrent = () => (isPublicationCurrent?.() ?? true) && isGenerationCurrent();
+  const configuredOwner =
+    owner.provenance === "configured" ? undefined : resolveConfiguredOwner(owners, input);
   return {
     catalogMode: owner.catalogMode,
     input,
     catalogOwner: owner.catalogOwner,
     inventoryOwner: owner,
     retainNativeInventory: retainNativeInventory && owner.snapshot !== undefined,
-    seedInventory:
-      owner.provenance === "configured"
+    seedInventory: configuredOwner?.catalogInventory,
+    prospectiveSeedCandidates:
+      owner.provenance === "configured" || configuredOwner
         ? undefined
-        : resolveConfiguredOwner(owners, input)?.catalogInventory,
+        : collectProspectiveSeedCandidates(owners, owner, input),
     pluginGeneration: owner.pendingPluginGeneration,
     prepareInboundPluginRegistry: owner.provenance === "configured",
     inspectRegistry:
