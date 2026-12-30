@@ -306,8 +306,9 @@ class GatewaySwitchFixture(GatewayFixture):
         applications = Path(os.environ["XDG_DATA_HOME"]) / "applications"
         generated = applications / f"{binary.name}-handler.desktop"
 
-        def expect_current_handler():
-            expect_handler(generated.name)
+        def expect_current_handler(*, indexed=True):
+            if indexed:
+                expect_handler(generated.name)
             commands = {f'Exec="{binary}" %u', f"Exec={binary} %u"}
             fields = generated.read_text().splitlines()
             if commands.isdisjoint(fields):
@@ -319,24 +320,33 @@ class GatewaySwitchFixture(GatewayFixture):
         preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
         single_default = preferences.read_bytes()
         cache = applications / "mimeinfo.cache"
-        preferences.unlink()
+        preferences.write_text(f"[Default Applications]\n{mime}=\n")
         cache.unlink(missing_ok=True)
         generated.unlink()
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        record("restart registers a handler when the saved default list is empty")
+        preferences.unlink()
         inactive = preferences.with_name("other-mimeapps.list")
         broken = b"[Default Applications]\nbroken\n"
-        for invalid in (preferences, inactive):
+        for invalid, moved in ((preferences, False), (preferences, True), (inactive, False)):
+            if moved:
+                previous = Path.home() / "missing" / binary.name
+                generated.write_text(generated.read_text().replace(str(binary), str(previous)))
+            else:
+                generated.unlink()
+                cache.unlink(missing_ok=True)
             invalid.write_bytes(broken)
             app = restart()
             wait("Studio Gateway", "heading")
             wait("Selected: Studio Gateway")
             if not generated.is_file() or invalid.read_bytes() != broken or (invalid != preferences and preferences.exists()):
                 raise RuntimeError("A malformed preference should block only a global default")
-            if shutil.which("update-desktop-database"):
-                expect_current_handler()
+            expect_current_handler(indexed=bool(shutil.which("update-desktop-database")))
             if invalid == preferences:
                 preferences.unlink()
-                generated.unlink()
-                cache.unlink(missing_ok=True)
         inactive.write_bytes(single_default)
         cache.unlink(missing_ok=True)
         record("restart indexes a launcher without replacing malformed active or inactive preferences")

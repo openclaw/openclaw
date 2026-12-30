@@ -223,7 +223,7 @@ fn has_conflicting_default(
             }
             if entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)? {
                 let ids = entry.string_list(DEFAULTS, mime)?;
-                if ids.len() != 1 || ids[0].as_str() != generated {
+                if !ids.is_empty() && (ids.len() != 1 || ids[0].as_str() != generated) {
                     return Ok(true);
                 }
             }
@@ -265,13 +265,9 @@ fn saved_registration(
             }
             let entry = KeyFile::new();
             if let Err(error) = entry.load_from_file(&file, KeyFileFlags::NONE) {
-                // GIO skips malformed files. A fresh profile can still index
-                // its launcher, but must not write a default over that file.
-                if !installed
-                    && gio.is_empty()
-                    && xdg.is_empty()
-                    && error.matches(glib::KeyFileError::Parse)
-                {
+                // GIO skips malformed files. Keep checking lower priorities
+                // and allow launcher repairs without writing a default.
+                if error.matches(glib::KeyFileError::Parse) {
                     assign = false;
                     continue;
                 }
@@ -282,7 +278,7 @@ fn saved_registration(
             }
             let ids = entry.string_list(DEFAULTS, mime)?;
             let Some((first, rest)) = ids.split_first() else {
-                return Ok(Registration::Keep);
+                continue;
             };
             if selected {
                 // One resolver can honor a different, lower-priority file.
