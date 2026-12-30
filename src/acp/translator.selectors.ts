@@ -1,0 +1,125 @@
+import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import type { AcpSession } from "@openclaw/acp-core/types";
+import { isValidAgentId } from "@openclaw/normalization-core/agent-id";
+import type { AgentsListResult } from "../../packages/gateway-protocol/src/index.js";
+import type { ModelsListResult } from "../../packages/gateway-protocol/src/schema/model-catalog.js";
+import type { GatewayClient } from "../gateway/client.js";
+import type { SessionSnapshot } from "./translator.presentation.js";
+
+function availableModels({ models }: ModelsListResult) {
+  const choices = new Map<string, string>();
+  for (const model of models) {
+    if (
+      model.available === false ||
+      model.manualSelectionAllowed === false ||
+      model.unavailableReason ||
+      !model.provider ||
+      !model.id
+    ) {
+      continue;
+    }
+    const value = `${model.provider}/${model.id}`;
+    choices.set(value, model.name ? `${model.name} (${model.provider})` : value);
+  }
+  return Array.from(choices, ([value, name]) => ({ value, name }));
+}
+
+export class SessionSelectors {
+  private readonly drafts = new WeakSet<AcpSession>();
+  private readonly controls = new WeakMap<AcpSession, SessionConfigOption[]>();
+  constructor(private readonly gateway: GatewayClient) {}
+
+  allowAgentSelection(session: AcpSession) {
+    this.drafts.add(session);
+  }
+
+  pin(session: AcpSession) {
+    if (!this.drafts.delete(session)) {
+      return;
+    }
+    const options = this.controls.get(session);
+    if (options?.some((o) => o.id === "agent")) {
+      const pinned = options.filter((o) => o.id !== "agent");
+      this.controls.set(session, pinned);
+      return pinned;
+    }
+    return undefined;
+  }
+
+  private async agents(session: AcpSession) {
+    if (!this.drafts.has(session)) {
+      return;
+    }
+    const { agents, defaultId } = await this.gateway.request<AgentsListResult>("agents.list", {});
+    const currentValue = /^agent:([^:]+):/u.exec(session.sessionKey)?.[1] ?? defaultId;
+    const options = agents
+      .filter((a) => isValidAgentId(a.id))
+      .map((a) => ({ value: a.id, name: a.name || a.id }));
+    if (options.length > 1 && options.some((o) => o.value === currentValue)) {
+      return {
+        type: "select",
+        id: "agent",
+        name: "Agent",
+        description:
+          "Choose an agent before sending the first prompt. Changing agents starts a fresh Gateway session.",
+        currentValue,
+        options,
+      } as const;
+    }
+    return undefined;
+  }
+
+  private async models(session: AcpSession) {
+    const result = await this.gateway.request<ModelsListResult>("models.list", {
+      sessionKey: session.sessionKey,
+    });
+    return availableModels(result);
+  }
+
+  async refresh(session: AcpSession, snapshot: SessionSnapshot) {
+    const [agent, models] = await Promise.all([
+      this.agents(session).catch(() => undefined),
+      snapshot.modelRef ? this.models(session).catch(() => []) : [],
+    ]);
+    const currentValue = snapshot.modelRef;
+    if (currentValue && models.some((m) => m.value === currentValue)) {
+      snapshot.configOptions.unshift({
+        type: "select",
+        id: "model",
+        category: "model",
+        name: "Model",
+        currentValue,
+        options: models,
+      });
+    }
+    if (agent && this.drafts.has(session)) {
+      snapshot.configOptions.unshift(agent);
+    }
+    this.controls.set(session, snapshot.configOptions);
+  }
+
+  async validate(session: AcpSession, id: string, value: string | boolean) {
+    const option = this.controls.get(session)?.find((o) => o.id === id);
+    if (id === "thought_level" && !option) {
+      return;
+    }
+    if (
+      typeof value !== "string" ||
+      option?.type !== "select" ||
+      !option.options.some((o) => "value" in o && o.value === value)
+    ) {
+      throw new Error(`Unavailable ACP ${id} selection`);
+    }
+    if (id === "agent") {
+      const roster = await this.agents(session);
+      if (!roster?.options.some((o) => o.value === value)) {
+        throw new Error("Agent is not available");
+      }
+      return roster.currentValue !== value;
+    }
+    if (id === "model" && !(await this.models(session)).some((o) => o.value === value)) {
+      throw new Error("Model is not available");
+    }
+    return false;
+  }
+}

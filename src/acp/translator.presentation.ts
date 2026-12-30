@@ -168,7 +168,8 @@ export function buildSessionPresentation(params: {
     }),
   ];
 
-  return { configOptions, modes };
+  const modelRef = row.modelProvider && row.model ? `${row.modelProvider}/${row.model}` : undefined;
+  return { configOptions, modes, modelRef };
 }
 
 export function buildSessionMetadata(params: {

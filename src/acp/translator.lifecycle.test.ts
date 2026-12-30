@@ -140,6 +140,7 @@ it.each<Route>([
       ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
       ["sessions.messages.subscribe", { key: selectedKey, subscriptionId: expect.any(String) }],
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
+      ...(expected === undefined ? [["agents.list", {}]] : []),
     ]);
   },
 );

@@ -150,6 +150,8 @@ export class AcpTranslatorSessionState {
       return { patch, overrides: patch };
     }
     switch (configId) {
+      case "model":
+        return { patch: { model: value }, overrides: {} };
       case ACP_FAST_MODE_CONFIG_ID: {
         const fastMode = normalizeFastMode(value);
         if (fastMode === undefined) {
