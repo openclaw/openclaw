@@ -3751,6 +3751,7 @@
     "native.apple.7b16d7568b44b005": "Sesi dihentikan di perangkat",
     "native.apple.7b6cd8b4f8cb3d44": "Tampilkan Panel Pemasangan (Demo)",
     "native.apple.7b73622ab746e0d3": "Izinkan penggunaan kemampuan Mac ini?",
+    "native.apple.7b8d22a9eb6012f6": "Proses masuk terakhir tidak dapat dikonfirmasi. Jika ada yang belum tersedia, silakan masuk lagi.",
     "native.apple.7b98fb5e39e7293a": "Atur ulang alat untuk percakapan ini",
     "native.apple.7ba6d37a0b82d0e7": "Tidak dapat memuat gambar.",
     "native.apple.7bcba17ae138b107": "Hanya dikirim melalui koneksi aman. Untuk token layanan Cloudflare Access, tambahkan dua header: isi Nama header dengan CF-Access-Client-Id dan Nilai header dengan ID Klien Anda, lalu isi Nama header dengan CF-Access-Client-Secret dan Nilai header dengan Rahasia Klien Anda.",

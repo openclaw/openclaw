@@ -74,9 +74,11 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     contextTokenBudget: number;
     preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
     onlyRoute?: boolean;
+    reuseChatPrompt?: boolean;
     signal?: AbortSignal;
   }) => Promise<string>;
   disableCompactionRecovery?: true;
+  reuseChatPrompt?: boolean;
   onMemoryFlushModelProgress?: () => void;
   onReplyUsage?: (usage: HistoryUsage) => void;
   joinObservation?: ReplyMessageJoinObservation;

@@ -231,7 +231,7 @@ it.each(["saved now", "saved by an older version"])(
   },
 );
 
-it("starts a stream at the next start once its missing owner is there", async () => {
+it("starts a stream at the next start once its missing owner is replaced", async () => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async ({ stateDir }) => {
@@ -244,7 +244,7 @@ it("starts a stream at the next start once its missing owner is there", async ()
       const missing = makeWatchers();
       const restarted = makeWatchers();
       try {
-        const created = await cron.add(job(), { saver: { profileId: "gateway-owner" } });
+        const created = await cron.add(job(), { saver: { profileId: "missing-person" } });
         await missing.watchers.start(created).catch(() => {});
         expect(missing.fake.spawn).not.toHaveBeenCalled();
         expect(missing.recordFailure).not.toHaveBeenCalled();
@@ -257,8 +257,8 @@ it("starts a stream at the next start once its missing owner is there", async ()
           expect.any(String),
           expect.any(String),
         );
-        await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
-        await restarted.watchers.start(created);
+        const owner = await ensureCanonicalUserProfileForEmail("new-owner@example.test");
+        await restarted.watchers.start({ ...created, ownerProfileId: owner.id });
         expect(restarted.fake.spawn).toHaveBeenCalledOnce();
       } finally {
         for (const fixture of [missing, restarted]) {

@@ -245,6 +245,7 @@ and implement `commitTurn(...)` as one atomic write keyed by `advancementKey`.
 Return `{ status: "committed" }` for the first write and `{ status: "duplicate" }`
 when a retry presents a key that is already committed.
 
+- On a durable turn, `commitTurn` replaces `afterTurn`, `ingestBatch`, and `ingest`. An engine that only captures turns, including one that delegates `compact()`, must capture in `commitTurn`.
 - `messages` contains only the range from the admitted user entry through the accepted terminal entry.
 - The host calls `commitTurn` only for accepted successful turns. Failed or aborted turns do not advance engine state. Failed commits remain queued and are retried.
 - To read the earlier transcript during bootstrap or rebuild, use `readSessionTranscriptVisibleMessageDelta(...)` from `openclaw/plugin-sdk/context-engine-transcript-runtime`. Pass `start: "reset-window"` to begin at the latest same-session reset. See [Context engine transcript cursor](/plugins/sdk-runtime/agent#context-engine-transcript-cursor).

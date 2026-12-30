@@ -172,7 +172,10 @@ export function createRequestBoundaryCompaction(params: {
   onHistoryOmitted?: () => Promise<void>;
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
-  beforeBoundaryCompaction?: (route?: MemoryCheckpointRoute) => Promise<string>;
+  beforeBoundaryCompaction?: (
+    route?: MemoryCheckpointRoute,
+    reuseChatPrompt?: boolean,
+  ) => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -402,8 +405,9 @@ export function createRequestBoundaryCompaction(params: {
       const checkpoint = params.beforeBoundaryCompaction;
       if (checkpoint && !memoryCheckpointed) {
         memoryCheckpointed = true;
+        const fits = route !== undefined || outgoing.estimatedPromptTokens <= contextTokens;
         await runCompactionMemoryCheckpoint({
-          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(route)),
+          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(route, fits)),
           assertActive,
         });
       }
