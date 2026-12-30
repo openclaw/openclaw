@@ -68,6 +68,7 @@ import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
+import { isMutatingToolCall } from "../../tool-mutation.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { isBilledUsage, type UsageLike } from "../../usage.js";
 import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
@@ -122,6 +123,7 @@ const QUOTES_MAX_TOKENS = 16_000;
 const QUOTE_HEAD_CHARS = 300;
 const SHORT_REPLY_CHARS = 200;
 const ANSWERED_TAIL_CHARS = 600;
+const ANSWERED_QUOTE = /^([^]{1,200})\n\(in reply to: ([^]+)\)$/;
 
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
@@ -164,9 +166,14 @@ function readShownReply(message: AssistantHistoryMessage): string {
   return extractCompactionMessageText({ ...message, content: [{ type: "text", text }] }).trim();
 }
 
-const usesMessageTool = ({ content }: AssistantHistoryMessage) =>
+const sendsByTool = ({ content }: AssistantHistoryMessage) =>
   Array.isArray(content) &&
-  content.some((block) => block.type === "toolCall" && block.name === "message");
+  content.some(
+    (block) =>
+      block.type === "toolCall" &&
+      block.name === "message" &&
+      isMutatingToolCall(block.name, block.arguments),
+  );
 
 export function collectCheckpointMessages(
   pathEntries: readonly { id: string }[],
@@ -180,7 +187,7 @@ export function collectCheckpointMessages(
   for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
     if (message.role === "assistant") {
       answered = readShownReply(message) || answered;
-      sentElsewhere ||= usesMessageTool(message);
+      sentElsewhere ||= sendsByTool(message);
     }
     if (message.role !== "user") {
       continue;
@@ -246,8 +253,19 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
       }
     }
   }
+  for (const message of messages) {
+    const pair = ANSWERED_QUOTE.exec(message.text);
+    if (pair) {
+      message.text = pair[1]!;
+      message.answered = pair[2]!;
+    }
+  }
   const checkpoint = kept.join("\n").trim();
-  return { checkpoint, legacy: findMissingSections(checkpoint).length > 0, messages };
+  return {
+    checkpoint,
+    legacy: findMissingSections(checkpoint).length > 0,
+    messages,
+  };
 }
 
 function findMissingSections(text: string): string[] {
@@ -397,8 +415,9 @@ function quotedText({ text, answered }: CheckpointMessage): string {
 function renderQuote(
   message: CheckpointMessage,
   historyTools: boolean,
-  allowance: { tokens: number },
+  allowance: { tokens: number; answered: number },
   render: (text: string) => string,
+  repeated = false,
 ): string | undefined {
   const pointer =
     historyTools && message.entryId
@@ -406,19 +425,29 @@ function renderQuote(
       : "";
   const candidates =
     estimateTokens(message.text) <= QUOTE_MAX_TOKENS
-      ? [
-          quotedText(message),
-          message.text,
-          `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`,
-        ]
+      ? [message.text, `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`]
       : [`${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`];
   for (const candidate of candidates) {
     const rendered = render(candidate);
     const tokens = estimateTokens(`${rendered}\n\n`);
-    if (tokens <= allowance.tokens) {
-      allowance.tokens -= tokens;
-      return rendered;
+    if (tokens > allowance.tokens && !repeated) {
+      continue;
     }
+    if (message.answered && candidate === message.text) {
+      const paired = render(quotedText(message));
+      const pairedTokens = estimateTokens(`${paired}\n\n`);
+      const extra = repeated ? pairedTokens : pairedTokens - tokens;
+      if (extra <= allowance.answered) {
+        allowance.answered -= extra;
+        allowance.tokens -= pairedTokens;
+        return paired;
+      }
+    }
+    if (repeated) {
+      return undefined;
+    }
+    allowance.tokens -= tokens;
+    return rendered;
   }
   return undefined;
 }
@@ -434,20 +463,33 @@ function citedQuoteLines(message: CheckpointMessage) {
       .join("\n");
 }
 
-function renderCheckpointSummary(params: {
+type CheckpointSummaryParams = {
   checkpoint: string;
   messages: ReadonlyMap<number, CheckpointMessage>;
   index: readonly CheckpointMessage[];
   historyTools: boolean;
   fileOperations: string;
   summaryContentBudget?: number;
-}): string {
+};
+
+function renderCheckpointSummary(params: CheckpointSummaryParams): string {
+  const { unusedTokens } = renderWithQuotes(params, 0);
+  return renderWithQuotes(params, unusedTokens).summary;
+}
+
+function renderWithQuotes(
+  params: CheckpointSummaryParams,
+  answeredTokens: number,
+): { summary: string; unusedTokens: number } {
   const { historyTools } = params;
   const room =
     params.summaryContentBudget === undefined
       ? QUOTES_MAX_TOKENS
       : params.summaryContentBudget - estimateTokens(params.checkpoint);
-  const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
+  const allowance = {
+    tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)),
+    answered: answeredTokens,
+  };
   const recentQuoteLines = (message: CheckpointMessage) => (text: string) =>
     `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`;
   const opening = params.index.find((message) => message.origin === "User");
@@ -489,13 +531,25 @@ function renderCheckpointSummary(params: {
   if (opening && recentOpening !== undefined) {
     rendered.add(quotedText(opening));
   }
+  const texts = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
+  if (opening && recentOpening !== undefined) {
+    texts.add(opening.text);
+  }
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
     if (message.origin === "User" && !rendered.has(quotedText(message))) {
+      const repeated = texts.has(message.text);
       rendered.add(quotedText(message));
-      const quote = renderQuote(message, historyTools, allowance, recentQuoteLines(message));
+      texts.add(message.text);
+      const quote = renderQuote(
+        message,
+        historyTools,
+        allowance,
+        recentQuoteLines(message),
+        repeated,
+      );
       if (quote === undefined) {
-        omitted += 1;
+        omitted += repeated ? 0 : 1;
       } else {
         recent.push(quote);
       }
@@ -517,7 +571,7 @@ function renderCheckpointSummary(params: {
   if (historyTools) {
     sections.push(RECOVERY_FOOTER);
   }
-  return sections.join("\n\n");
+  return { summary: sections.join("\n\n"), unusedTokens: allowance.tokens };
 }
 
 export const EARLIER_OMITTED = "[Earlier messages omitted.]";
