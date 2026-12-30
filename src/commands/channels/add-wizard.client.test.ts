@@ -118,25 +118,23 @@ it("does not release WhatsApp linking before the Gateway applies its saved accou
   expect(onConfigured).toHaveBeenCalledWith([{ channel: "whatsapp", accountId: "default" }]);
 });
 
-const separateGateway = [
-  "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there, using the same --profile or --container as that Gateway:",
-  "openclaw channels status --probe",
-];
 const separateSettingsCheck = [
-  "If that Gateway reads separate settings, set up the channel where it runs, then check it there, using the same --profile or --container as that Gateway:",
+  "If it reads separate settings, set up the channel where it runs and check there, using the same --profile or --container as that Gateway:",
   "openclaw channels status --probe",
 ];
-const localCheck = (probe: string) =>
+const gatewayCheck = (probe: string, lead: string[] = [], override = false) =>
   [
-    "If the Gateway this CLI reaches reads the settings you just saved, check the channel from here:",
+    ...lead,
+    `If the Gateway this CLI uses reads the settings you just saved, check the connection${override ? " (it may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD)" : ""}:`,
     probe,
     ...separateSettingsCheck,
   ].join("\n");
-const overrideCheck = [
-  "OPENCLAW_GATEWAY_URL is set, so this CLI uses that address. If that Gateway reads the settings you just saved, check the channel from here. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD:",
+const localCheck = (probe: string) => gatewayCheck(probe);
+const overrideCheck = gatewayCheck(
   "openclaw --profile work channels status --probe",
-  ...separateSettingsCheck,
-];
+  ["OPENCLAW_GATEWAY_URL is set, so this CLI uses that address."],
+  true,
+);
 
 async function runTerminalSetup(config: OpenClawConfig, prompter = createTerminalPrompter()) {
   await runChannelsAddWizardFlow({
@@ -184,19 +182,24 @@ it("logs the connection check when the prompter has no plain output", async () =
   }
 });
 
-it("sends terminal setup in remote mode to the Gateway's own environment", async () => {
-  vi.stubEnv("OPENCLAW_PROFILE", "work");
-  try {
-    const prompter = await runTerminalSetup({
-      gateway: { mode: "remote", remote: { url: "wss://gateway.example.test" } },
-    });
+it.each(["wss://gateway.example.test", "ws://127.0.0.1:18789"])(
+  "keeps the profile check conditional in remote mode with %s",
+  async (url) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    try {
+      const prompter = await runTerminalSetup({
+        gateway: { mode: "remote", remote: { url } },
+      });
 
-    expect(prompter.plain).toHaveBeenCalledWith(separateGateway.join("\n"));
-    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
+      expect(prompter.plain).toHaveBeenCalledWith(
+        gatewayCheck("openclaw --profile work channels status --probe"),
+      );
+      expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 const localGateway: OpenClawConfig = { gateway: { mode: "local", port: 19555 } };
 it.each([
@@ -220,7 +223,7 @@ it.each([
     try {
       const prompter = await runTerminalSetup(config);
 
-      expect(prompter.plain).toHaveBeenCalledWith(overrideCheck.join("\n"));
+      expect(prompter.plain).toHaveBeenCalledWith(overrideCheck);
       expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
     } finally {
       vi.unstubAllEnvs();
@@ -240,7 +243,9 @@ it.each(["ws://gateway.example.test:18789", "gateway.example.test:18789"])(
       expect(prompter.plain).toHaveBeenCalledWith(
         [
           "This CLI could not use the Gateway address in gateway.remote.url. Correct it first; see https://docs.openclaw.ai/gateway/remote.",
-          ...separateGateway,
+          "Once the address is corrected, if the Gateway this CLI uses reads the settings you just saved, check the connection:",
+          "openclaw --profile work channels status --probe",
+          ...separateSettingsCheck,
         ].join("\n"),
       );
       expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
@@ -262,7 +267,7 @@ it.each(["ws://gateway.example.test:18789", "127.0.0.1:19555"])(
       expect(prompter.plain).toHaveBeenCalledWith(
         [
           "This CLI could not use the Gateway address in OPENCLAW_GATEWAY_URL. Correct it first; see https://docs.openclaw.ai/gateway/remote.",
-          "Once the address is corrected, if that Gateway reads the settings you just saved, check the channel from here. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD:",
+          "Once the address is corrected, if the Gateway this CLI uses reads the settings you just saved, check the connection (it may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD):",
           "openclaw --profile work channels status --probe",
           ...separateSettingsCheck,
         ].join("\n"),
@@ -280,11 +285,9 @@ it("says the remote Gateway address is missing and offers the local check", asyn
     const prompter = await runTerminalSetup({ gateway: { mode: "remote" } });
 
     expect(prompter.plain).toHaveBeenCalledWith(
-      [
-        "gateway.mode is remote, but gateway.remote.url is not set. To use this computer's Gateway, switch gateway.mode to local, then run:",
-        "openclaw --profile work channels status --probe",
-        ...separateGateway,
-      ].join("\n"),
+      gatewayCheck("openclaw --profile work channels status --probe", [
+        "gateway.mode is remote, but gateway.remote.url is not set. Set it, or switch gateway.mode to local.",
+      ]),
     );
     expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
   } finally {

@@ -152,7 +152,7 @@ async function linkOperatorAccount(
 
 type SetupGatewayTarget =
   | { local: true }
-  | { local: false; override: boolean; problem?: readonly string[]; refused?: true };
+  | { local: false; override: boolean; problem?: string; refused?: true };
 
 function resolveSetupGatewayTarget(cfg: OpenClawConfig): SetupGatewayTarget {
   const override = Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim());
@@ -162,10 +162,8 @@ function resolveSetupGatewayTarget(cfg: OpenClawConfig): SetupGatewayTarget {
       return {
         local: false,
         override,
-        problem: [
-          "gateway.mode is remote, but gateway.remote.url is not set. To use this computer's Gateway, switch gateway.mode to local, then run:",
-          formatRecoveryCommand("openclaw channels status --probe"),
-        ],
+        problem:
+          "gateway.mode is remote, but gateway.remote.url is not set. Set it, or switch gateway.mode to local.",
       };
     }
     return details.urlSource === "local loopback" ? { local: true } : { local: false, override };
@@ -174,40 +172,22 @@ function resolveSetupGatewayTarget(cfg: OpenClawConfig): SetupGatewayTarget {
       local: false,
       override,
       refused: true,
-      problem: [
-        `This CLI could not use the Gateway address in ${override ? "OPENCLAW_GATEWAY_URL" : "gateway.remote.url"}. Correct it first; see https://docs.openclaw.ai/gateway/remote.`,
-      ],
+      problem: `This CLI could not use the Gateway address in ${override ? "OPENCLAW_GATEWAY_URL" : "gateway.remote.url"}. Correct it first; see https://docs.openclaw.ai/gateway/remote.`,
     };
   }
 }
 
-const SEPARATE_SETTINGS_CHECK = [
-  "If that Gateway reads separate settings, set up the channel where it runs, then check it there, using the same --profile or --container as that Gateway:",
-  "openclaw channels status --probe",
-];
-
 function formatSetupGatewayCheck(target: SetupGatewayTarget): string {
-  const localProbe = formatRecoveryCommand("openclaw channels status --probe");
-  if (target.local) {
-    return [
-      "If the Gateway this CLI reaches reads the settings you just saved, check the channel from here:",
-      localProbe,
-      ...SEPARATE_SETTINGS_CHECK,
-    ].join("\n");
-  }
-  if (target.override) {
-    return [
-      ...(target.problem ?? []),
-      target.refused
-        ? "Once the address is corrected, if that Gateway reads the settings you just saved, check the channel from here. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD:"
-        : "OPENCLAW_GATEWAY_URL is set, so this CLI uses that address. If that Gateway reads the settings you just saved, check the channel from here. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD:",
-      localProbe,
-      ...SEPARATE_SETTINGS_CHECK,
-    ].join("\n");
-  }
+  const override = !target.local && target.override;
+  const refused = !target.local && target.refused === true;
   return [
-    ...(target.problem ?? []),
-    "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there, using the same --profile or --container as that Gateway:",
+    ...(!target.local && target.problem ? [target.problem] : []),
+    ...(override && !refused
+      ? ["OPENCLAW_GATEWAY_URL is set, so this CLI uses that address."]
+      : []),
+    `${refused ? "Once the address is corrected, if" : "If"} the Gateway this CLI uses reads the settings you just saved, check the connection${override ? " (it may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD)" : ""}:`,
+    formatRecoveryCommand("openclaw channels status --probe"),
+    "If it reads separate settings, set up the channel where it runs and check there, using the same --profile or --container as that Gateway:",
     "openclaw channels status --probe",
   ].join("\n");
 }
