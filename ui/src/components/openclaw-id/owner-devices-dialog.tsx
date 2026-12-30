@@ -326,14 +326,14 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
                 </button>
               </Show>
               <Show when={remoteOwner()}>
-                <openclaw-modal-actions>
+                <openclaw-modal-actions class="modal-actions--wide">
                   <a class="btn primary" href="/_loader/?stay=1&view=approve">
                     {t("openclawId.approveNewDevice")}
                   </a>
                 </openclaw-modal-actions>
               </Show>
               <Show when={localOperator() && ownPub()}>
-                <openclaw-modal-actions>
+                <openclaw-modal-actions class="modal-actions--wide">
                   <button
                     type="button"
                     class="btn primary"

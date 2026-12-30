@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { remainingStateMaintenanceWaitMs } from "../infra/gateway-state-owner-cold-admission.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
@@ -50,7 +51,11 @@ export function inspectOpenClawStateOwnershipWithWorker(
     return runOneShotSqliteInspection({
       pathname: databasePath,
       operation: "state ownership",
-      argv: [...resolveRuntimeWorkerArgv(moduleUrl), databasePath],
+      argv: [
+        ...resolveRuntimeWorkerArgv(moduleUrl),
+        databasePath,
+        String(remainingStateMaintenanceWaitMs()),
+      ],
       runtimeGeneration,
       signal: scopedSignal,
       stoppedFailure: "ownership owner stopped",

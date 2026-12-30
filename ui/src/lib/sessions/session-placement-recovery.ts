@@ -19,7 +19,10 @@ import {
   sessionPlacementRecoveryExactStorageKey,
   sessionPlacementRecoveryExactStorageKeys,
 } from "./session-placement-recovery-storage-key.ts";
-import { listSessionPlacementRecoveryStorageKeys } from "./session-placement-recovery-storage-scope.ts";
+import {
+  listSessionPlacementRecoveryStorageKeys,
+  sessionPlacementRecoveryStorage,
+} from "./session-placement-recovery-storage-scope.ts";
 
 export type SessionPlacementStartMode = "dispatch" | "recover" | "retry" | "resend";
 
@@ -60,6 +63,7 @@ type SessionPlacementSubmission = {
   gatewayUrl: string;
   recoveryScope: string;
   createParams?: SessionPlacementCreateParams;
+  savedAt?: number;
 };
 
 export type SessionPlacementPendingRecovery = SessionPlacementSubmission & {
@@ -73,6 +77,8 @@ export type SessionPlacementPausedRecovery = SessionPlacementSubmission & {
 export type SessionPlacementRecovery =
   | SessionPlacementPendingRecovery
   | SessionPlacementPausedRecovery;
+
+type RecoveryStorage = typeof sessionPlacementRecoveryStorage;
 
 const SESSION_PLACEMENT_ERROR_MAX_LENGTH = 4096;
 
@@ -270,7 +276,7 @@ function validateSessionPlacementRecovery(
   } as SessionPlacementRecovery; // SAFETY: every recovery field and target were validated.
 }
 
-function removeSessionPlacementRecoveryRow(storage: Storage, key: string): boolean {
+function removeSessionPlacementRecoveryRow(storage: RecoveryStorage, key: string): boolean {
   try {
     storage.removeItem(key);
     return true;
@@ -280,7 +286,7 @@ function removeSessionPlacementRecoveryRow(storage: Storage, key: string): boole
 }
 
 function readOwnedSessionPlacementRecovery(
-  storage: Storage,
+  storage: RecoveryStorage,
   key: string,
   gatewayUrl: string,
   recoveryScope: string,
@@ -323,7 +329,7 @@ function readOwnedSessionPlacementRecovery(
 }
 
 function relocateSessionPlacementRecoveryRow(
-  storage: Storage,
+  storage: RecoveryStorage,
   sourceKey: string,
   sourceRaw: string,
   recovery: SessionPlacementRecovery,
@@ -334,7 +340,7 @@ function relocateSessionPlacementRecoveryRow(
     recovery.sessionKey,
     recovery.target.kind === "profile" && recovery.target.required === true,
   );
-  const serialized = JSON.stringify(recovery);
+  const serialized = JSON.stringify({ savedAt: Date.now(), ...recovery });
   try {
     if (storage.getItem(key) !== null) {
       return null;
@@ -351,7 +357,7 @@ function relocateSessionPlacementRecoveryRow(
 }
 
 function readStoredSessionPlacementRecovery(
-  storage: Storage,
+  storage: RecoveryStorage,
   gatewayUrl: string,
   recoveryScope: string,
   sessionKey: string,
@@ -383,10 +389,9 @@ function readStoredSessionPlacementRecovery(
   return null;
 }
 
-function withRecoveryStorage<T>(fallback: T, operation: (storage: Storage) => T): T {
+function withRecoveryStorage<T>(fallback: T, operation: (storage: RecoveryStorage) => T): T {
   try {
-    const storage = globalThis.sessionStorage;
-    return storage ? operation(storage) : fallback;
+    return operation(sessionPlacementRecoveryStorage);
   } catch {
     return fallback;
   }
@@ -480,7 +485,7 @@ export function writeSessionPlacementRecovery(recovery: SessionPlacementRecovery
         Boolean(relocateSessionPlacementRecoveryRow(storage, existing.key, raw, normalized))
       );
     }
-    storage.setItem(key, JSON.stringify(normalized));
+    storage.setItem(key, JSON.stringify({ savedAt: Date.now(), ...normalized }));
     return true;
   });
 }

@@ -8,7 +8,10 @@ import type {
   DispatchFromConfigResult,
   DispatchReplyFromConfig,
 } from "../../auto-reply/reply/dispatch-from-config.types.js";
-import type { GetReplyFromConfig } from "../../auto-reply/reply/get-reply.types.js";
+import type {
+  GetReplyFromConfig,
+  InternalGetReplyOptions,
+} from "../../auto-reply/reply/get-reply.types.js";
 import type {
   HistoryEntry,
   HistoryEntryRecording,
@@ -159,7 +162,10 @@ export type ChannelDeliveryInfo = ReplyDispatchRuntimeInfo;
 
 type ChannelCoreManagedDeliveryInfo = Omit<
   ChannelDeliveryInfo,
-  "assertPlatformSendAuthorized" | "bindPendingFinalDelivery" | "onPlatformSendDispatch"
+  | "assertPlatformSendAuthorized"
+  | "bindPendingFinalDelivery"
+  | "onPlatformSendDispatch"
+  | "onPlatformSendRejected"
 >;
 
 type ChannelProviderOwnedDeliveryInfo = ChannelDeliveryInfo & {
@@ -301,6 +307,7 @@ export type AssembledChannelTurn = ChannelTurnContext & {
   >;
   toolsAllow?: string[];
   replyOptions?: Omit<GetReplyOptions, "onBlockReply" | "onPreparedBlockReply"> &
+    Pick<InternalGetReplyOptions, "onSessionPrepared"> &
     PluginCommandReplyOptions;
   replyResolver?: GetReplyFromConfig;
   dispatchReplyFromConfig?: DispatchReplyFromConfig;

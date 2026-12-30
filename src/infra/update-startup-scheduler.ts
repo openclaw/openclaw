@@ -93,7 +93,7 @@ export function createGatewayUpdateCheck(params: {
         result.status === "fresh" ? result.nextCheckInMs : REMOTE_MODEL_CATALOG_TTL_MS;
       if (result.status === "error") {
         params.log.info(
-          "remote model catalog refresh failed; next check in 6 hours, or run openclaw models refresh",
+          "remote model catalog refresh failed; next check in 6 hours, or restart the Gateway after the problem is fixed (interrupts running agents)",
           { error: result.error },
         );
       } else if (result.status !== "disabled") {

@@ -329,6 +329,11 @@ export const zh_CN = {
       laneCustomLabel: "自定义设置",
       laneCustomHint: "逐项选择所有设置选项。",
       quickstartKeepRunningQuestion: "让 OpenClaw 在后台持续运行？",
+      quickstartKeepRunningTitle: "后台服务",
+      quickstartKeepRunningDetailsForeground:
+        "是：将 Gateway 安装并启动为后台服务，让你的应用和浏览器保持连接。\n否：让 Gateway 在当前终端前台运行，直到按下 Ctrl+C。稍后可随时安装后台服务。",
+      quickstartKeepRunningDetails:
+        "是：将 Gateway 安装并启动为后台服务，让你的应用和浏览器保持连接。\n否：跳过安装后台服务。稍后可运行下方命令安装。",
       quickstartDashboard: "仪表板：{url}",
       quickstartForeground: "网关正在前台运行。按 Ctrl+C 停止。",
       quickstartBackground: "如需以后让网关在后台持续运行，请运行：{command}",

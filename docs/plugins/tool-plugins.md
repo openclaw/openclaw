@@ -156,6 +156,8 @@ tool({
 
 A factory may return a core `AgentTool`, an array of them, or `null` or `undefined` to opt out. You still declare a fixed tool name. Use `definePluginEntry` when names are dynamic or the plugin also adds hooks, services, providers, or commands.
 
+With `api.registerTool`, node-only tools can declare `nodeToolOffer: { commands: ["example.read"], platform: "macos" }` (platform is optional). The host can leave the tool out of a normal embedded turn when its existing local catalog rules out a node advertising all the declared commands. Known compatible offline nodes, unknown catalogs, and cached replays keep their offers. This does not grant node access or replace invocation checks.
+
 <Warning>
 A tool returned by a factory uses `execute(toolCallId, params, signal?, onUpdate?)`. The tool call ID comes first, unlike the declarative `execute(params, config, context)`.
 </Warning>

@@ -128,7 +128,7 @@ export async function upgradeImpact(record: StoredClaw, scheduler: ResetSchedule
     members: Object.keys(state.members).length,
     nodes: Object.keys(state.nodes).length,
     pendingInvites: pendingInvites(state),
-    automations: scheduler?.openClawIdResetImpact?.(lineage(state))?.enabled ?? null,
+    automations: scheduler?.openClawIdResetImpact?.()?.enabled ?? null,
   };
 }
 
@@ -155,7 +155,7 @@ export async function stopPredecessorRuns(
     throw new Error("OpenClaw ID upgrade scheduler changed");
   }
   guard();
-  return automationHold(await scheduler.stopOpenClawIdRuns(lineage(predecessor(record))));
+  return automationHold(await scheduler.stopOpenClawIdRuns());
 }
 
 export async function quiescePredecessor(

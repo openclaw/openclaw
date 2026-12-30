@@ -241,12 +241,36 @@ describe("web_fetch extraction fallbacks", () => {
     expect(spilledText).not.toContain(String.fromCharCode(0xd83d));
   });
 
+  it("fetches a page again after the response stream breaks and caches the complete retry", async () => {
+    const interrupted = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("books,12\n"));
+      },
+      pull(controller) {
+        controller.error(new Error("connection reset"));
+      },
+    });
+    const requests = installResponse("books,12\npens,18\n");
+    requests.mockResolvedValueOnce(textResponse(interrupted));
+    const load = () => fetchPage("interrupted-body", { cacheTtlMinutes: 1 });
+
+    expect((await load()).details).toMatchObject({
+      truncated: true,
+      text: expect.stringContaining("books,12"),
+    });
+    const complete = { truncated: false, text: expect.stringContaining("pens,18") };
+    expect((await load()).details).toMatchObject(complete);
+    expect((await load()).details).toMatchObject({ ...complete, cached: true });
+    expect(requests).toHaveBeenCalledTimes(2);
+  });
+
   it("returns the rest of a cached page after the download limit is raised", async () => {
     installResponse("x".repeat(40_000));
     const options = { cacheTtlMinutes: 1, maxChars: 50_000, maxCharsCap: 50_000 };
     const fetchWithLimit = (maxResponseBytes: number) =>
       fetchPage("cached-byte-cap", { ...options, maxResponseBytes });
     expect((await fetchWithLimit(32_000)).details).toMatchObject({ rawLength: 32_000 });
+    expect((await fetchWithLimit(32_000)).details).toMatchObject({ cached: true, truncated: true });
     expect((await fetchWithLimit(64_000)).details).toMatchObject({ rawLength: 40_000 });
   });
 

@@ -147,9 +147,7 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  await resolveCycle();
-  if (!entry || entry.memoryFlush?.compactionCount === compactionCount) {
-    assertMemoryFlushCurrent();
+  if (!entry) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   const promptTokenEstimate = estimatePromptTokensForMemoryFlush(
@@ -218,6 +216,11 @@ export async function runMemoryFlushIfNeeded(
     shouldForceFlushByTranscriptSize;
 
   if (!shouldFlushMemory) {
+    return { sessionEntry: entry, outcome: "skipped" };
+  }
+  await resolveCycle();
+  assertMemoryFlushCurrent();
+  if (entry.memoryFlush?.compactionCount === compactionCount) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   await params.beforeFlush?.();
@@ -322,7 +325,10 @@ export async function runMemoryFlushIfNeeded(
           trigger: "memory",
         }),
       },
-      selection: buildRunEntrySelection(selection, params.followupRun.run),
+      selection: {
+        ...buildRunEntrySelection(selection, params.followupRun.run),
+        ...(params.onlyAccount ? { fallbacksOverride: [] } : {}),
+      },
       identity: {
         runId: flushRunId,
         agentId: params.followupRun.run.agentId,
@@ -375,6 +381,7 @@ export async function runMemoryFlushIfNeeded(
           requestedThinkLevel: runOptions.plan.requestedThinkLevel,
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
+          ...(params.onlyAccount ? { allowAuthProfileFallback: false } : {}),
           ...stallGuard?.runObservers(deferredLifecycle.signal),
           agentHarnessId: keepPin
             ? resolveCompatibleAgentRuntimeForProvider({

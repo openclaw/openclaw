@@ -144,6 +144,12 @@ export function projectChatSystemNotice(
   if (raw?.role === "custom" && raw.customType === "subagent-delivery-failed") {
     return [readNoticeContent().subagentDeliveryFailure(item, showToolCalls)];
   }
+  if (raw?.role === "custom" && raw.customType === "subagent-completion-notice") {
+    const update = readNoticeContent().savedSubagentUpdate(item);
+    if (update) {
+      return [update];
+    }
+  }
   if (raw?.role === "custom" && raw.customType === "session-model-change") {
     const details = asRecord(raw.details);
     if (typeof details?.from === "string" && typeof details.to === "string") {

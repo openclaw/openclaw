@@ -74,6 +74,7 @@ import {
   buildUnsavedHistoryRow,
   prepareChatHistorySessionRead,
   readChatHistoryRequestPage,
+  referenceKnownHistoryRows,
 } from "./chat-history-session-read.js";
 import { handleChatMetadataRequest } from "./chat-metadata-handler.js";
 import { withChatStartupDiagnostics } from "./chat-server-timing.js";
@@ -305,7 +306,16 @@ export async function handleChatHistoryRequest({
           client?.connect.caps,
           GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
         );
+      const rowReferences =
+        projected.messages &&
+        cursor === undefined &&
+        !offset &&
+        !messageId &&
+        !("deltaCursor" in projected)
+          ? referenceKnownHistoryRows(projected.messages, knownState.messages)
+          : undefined;
       const stateRevision = {
+        messages: rowReferences?.digests,
         commands:
           startupMetadata && !deferCommands ? startupProjection?.commandsRevision : undefined,
         pendingInputs: sha256StableValue(projected.pendingInputs).digest,
@@ -315,6 +325,7 @@ export async function handleChatHistoryRequest({
       };
       return {
         ...projected,
+        ...(rowReferences && { messages: rowReferences.messages }),
         stateRevision,
         ...(deferCommands ||
         (stateRevision.commands && knownState.commands === stateRevision.commands)
@@ -542,7 +553,7 @@ export async function handleChatHistoryRequest({
                 return "run-changed" as const;
               }
             }
-            if (!hasCompatibleQueue(sessionInfo)) {
+            if (!hasCompatibleQueue(sessionInfo.hasActiveRun, selection.currentRecord?.entry)) {
               return "run-changed" as const;
             }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;
@@ -580,7 +591,10 @@ export async function handleChatHistoryRequest({
       // A successor can replace its live buffer while the recorded generation is read.
       // Keep transcript ownership, sharing and run binding checks at publication below.
       const inFlightRun = retainedTranscript ? undefined : readInFlightRun(read.physicalPaths);
-      if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
+      if (
+        inFlightRun === "run-changed" ||
+        !hasCompatibleQueue(sessionInfo?.hasActiveRun, selection.currentRecord?.entry)
+      ) {
         return "run-changed" as const;
       }
       const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({

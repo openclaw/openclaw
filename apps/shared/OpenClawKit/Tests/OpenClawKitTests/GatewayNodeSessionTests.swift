@@ -1602,6 +1602,34 @@ struct GatewayNodeSessionTests {
     }
 
     @Test
+    func `a login outlives a pause but not a disconnect or another Gateway`() async throws {
+        let (session, gateway) = makeGatewaySessionPair()
+        let options = nodeConnectOptions()
+        let first = try testURL("ws://first.example.invalid")
+        try await gateway.connectForTest(first, options: options, session: session)
+        let route = try #require(await gateway.currentRoute())
+        await gateway.pause()
+        #expect(await gateway.currentRoute() == nil)
+        #expect(await gateway.currentRemoteAddress() == nil)
+        #expect(await gateway.hasSameLogin(as: route))
+
+        try await gateway.connectForTest(first, options: options, session: session)
+        let resumed = try #require(await gateway.currentRoute())
+        #expect(resumed != route)
+        #expect(await gateway.hasSameLogin(as: route))
+
+        await gateway.pause()
+        try await gateway.connectForTest(
+            testURL("ws://second.example.invalid"), options: options, session: session)
+        let second = try #require(await gateway.currentRoute())
+        #expect(await !(gateway.hasSameLogin(as: route)))
+        #expect(await gateway.hasSameLogin(as: second))
+
+        await gateway.disconnect()
+        #expect(await !(gateway.hasSameLogin(as: second)))
+    }
+
+    @Test
     func `route invalidation follows the replaced channel owner`() async throws {
         let (session, gateway) = makeGatewaySessionPair()
         let disconnects = DisconnectProbe()

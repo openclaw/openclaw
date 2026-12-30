@@ -77,6 +77,18 @@ describe("buildAgentHarnessBasePrompt", () => {
     expect(build({ ...withOverride, promptMode: "none" })).not.toContain(guidance);
   });
 
+  it("keeps approval guidance when a provider replaces tool narration", () => {
+    const toolCallStyle = "## Tool Call Style\nFollow the provider's short narration rule.";
+    const prompt = buildAgentHarnessBasePrompt({
+      toolNames,
+      promptContribution: { sectionOverrides: { tool_call_style: toolCallStyle } },
+    });
+    const tooling = sectionBody(prompt, "## Tool Call Style");
+    expect(tooling).toContain(toolCallStyle);
+    expect(tooling).toContain("Only the user sends `/approve`");
+    expect(tooling).not.toContain("Before each tool batch");
+  });
+
   it("renders provider policy and gates capability guidance on the tool set", () => {
     const withTools = buildAgentHarnessBasePrompt({
       toolNames,

@@ -32,14 +32,19 @@ export function buildRuntimeContextSection(): string[] {
   ];
 }
 
-export function buildToolCallStyleSection(): string[] {
-  return [
-    "## Tool Call Style",
-    '- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").',
-    "- Use a tool yourself before asking the user to run an equivalent command.",
-    "- Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only.",
-    "",
-  ];
+const DEFAULT_TOOL_CALL_STYLE = [
+  "## Tool Call Style",
+  '- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").',
+  "- Use a tool yourself before asking the user to run an equivalent command.",
+];
+
+const TOOL_APPROVAL_GUIDANCE =
+  "- Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only.";
+
+export function buildToolCallStyleSection(providerStyle?: string): string[] {
+  return providerStyle
+    ? [providerStyle, TOOL_APPROVAL_GUIDANCE]
+    : [...DEFAULT_TOOL_CALL_STYLE, TOOL_APPROVAL_GUIDANCE, ""];
 }
 
 export function buildCareSection(params: {

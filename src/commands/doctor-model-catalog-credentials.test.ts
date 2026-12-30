@@ -36,6 +36,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -446,5 +447,19 @@ describe("doctor model catalog credential migration", () => {
     expect(loadPersistedAuthProfileStore(childAgentDir)?.profiles["custom:default"]).toMatchObject({
       key: "child-secret",
     });
+  });
+
+  it("still checks an unused agent folder for keys, but not its database", async () => {
+    const state = createState();
+    const dirOf = (folder: string) => path.join(state.stateDir, "agents", folder, "agent");
+    for (const folder of ["ext", "formerext"]) {
+      const database = path.join(dirOf(folder), "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "ext", env: state.env, path: database });
+    }
+    await closeOpenClawAgentDatabasesAsync();
+    const agents = agentConfig(state, "ext", dirOf("ext"));
+    expect(await state.migrate({ agents })).toEqual(migrationResult());
+    writeCatalog(dirOf("formerext"), "second-folder-key");
+    expect((await state.migrate({ agents })).detected).toBe(1);
   });
 });
