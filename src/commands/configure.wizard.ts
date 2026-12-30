@@ -372,6 +372,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
 
     let nextConfig = { ...baseConfig };
     let mergeBaseConfig = structuredClone(baseConfig);
+    let channelRemoved = false;
     let hasPendingConfig = shouldPromptGatewayRunMode && nextConfig.gateway?.mode !== "local";
     if (hasPendingConfig) {
       nextConfig = {
@@ -417,12 +418,14 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       });
 
       const committed = await writeWizardConfigFile(nextConfig, {
+        allowConfigSizeDrop: channelRemoved,
         mergeBase: mergeBaseConfig,
         writeOptions: configWriteOwnership,
       });
       mergeBaseConfig = structuredClone(committed.nextConfig);
       await channelSetup.runPostWriteHooks(committed.path);
       nextConfig = committed.nextConfig;
+      channelRemoved = false;
       hasPendingConfig = false;
       didPersistConfig = true;
       logConfigUpdated(runtime);
@@ -491,7 +494,10 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           onPostWriteHook: channelSetup.onPostWriteHook,
         });
       } else {
+        const { channels } = nextConfig;
         nextConfig = await removeChannelConfigWizard(nextConfig);
+        channelRemoved =
+          nextConfig.channels !== channels && (!selectedSections || selectedSections.length === 1);
       }
     };
 

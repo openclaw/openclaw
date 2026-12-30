@@ -17,6 +17,7 @@ import { registerConfigureCommand } from "./register.configure.js";
 
 const mocks = vi.hoisted(() => ({
   select: vi.fn(),
+  confirm: vi.fn(),
   outro: vi.fn(),
   createClackPrompter: vi.fn(),
   listPlugins: vi.fn<() => ChannelSetupPlugin[]>(),
@@ -42,6 +43,7 @@ vi.mock("../../commands/configure.shared.js", async (importOriginal) => ({
   intro: vi.fn(),
   outro: mocks.outro,
   select: mocks.select,
+  confirm: mocks.confirm,
 }));
 vi.mock("../../wizard/clack-prompter.js", () => ({
   createClackPrompter: mocks.createClackPrompter,
@@ -175,6 +177,54 @@ it("registered configure continues with canonical config after the committed-pat
       expect(mocks.runtime.exit).not.toHaveBeenCalled();
     },
   ));
+
+it.each(["unchanged", "grown", "broken"])(
+  "registered configure removes only the confirmed channel (file meanwhile: %s)",
+  (file) =>
+    withOpenClawTestState({ layout: "split" }, async (state) => {
+      const config = {
+        gateway: { mode: "local", port: 19001 },
+        channels: {
+          telegram: {
+            enabled: false,
+            groups: Object.fromEntries(
+              Array.from({ length: 30 }, (_, index) => [`-100${index}`, { requireMention: true }]),
+            ),
+          },
+        },
+      };
+      const slack = { enabled: false };
+      await state.writeConfig(config);
+      mocks.select
+        .mockResolvedValueOnce("remove")
+        .mockResolvedValueOnce({ kind: "channel", id: "telegram" });
+      let current = "";
+      mocks.confirm.mockImplementationOnce(async () => {
+        if (file !== "unchanged") {
+          await state.writeConfig({ ...config, channels: { ...config.channels, slack } });
+        }
+        await fs.appendFile(state.configPath, file === "broken" ? "," : "");
+        current = await fs.readFile(state.configPath, "utf8");
+        return true;
+      });
+      const program = new Command();
+      registerConfigureCommand(program);
+
+      const configure = program.parseAsync(["configure", "--section", "channels"], {
+        from: "user",
+      });
+      if (file === "broken") {
+        await expect(configure).rejects.toThrow("exit:1");
+        expect(await fs.readFile(state.configPath, "utf8")).toBe(current);
+        return;
+      }
+      await configure;
+
+      expect(JSON.parse(await fs.readFile(state.configPath, "utf8")).channels).toEqual(
+        file === "grown" ? { slack } : undefined,
+      );
+    }),
+);
 
 it.each([false, true])("registered configure checks writability (read-only: %s)", (readOnly) =>
   withOpenClawTestState(

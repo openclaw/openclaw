@@ -371,6 +371,40 @@ describe("runConfigureWizard", () => {
     expect(mocks.clackSelect).toHaveBeenCalledOnce();
     expect(written()).toEqual(config);
   });
+  it.each([
+    { change: "a confirmed removal", confirm: true, sections: undefined, saves: [true, false] },
+    { change: "a declined removal", confirm: false, sections: undefined, saves: [false, false] },
+    { change: "--section channels", confirm: true, sections: ["channels"], saves: [true] },
+    { change: "several sections", confirm: true, sections: ["web", "channels"], saves: [false] },
+    { change: "an account deletion", confirm: undefined, sections: ["channels"], saves: [false] },
+  ] as const)(
+    "sets the config size drop allowance for $change",
+    async ({ confirm, sections, saves }) => {
+      const discord = { token: "synthetic-token" };
+      agentConfig({ gateway: { mode: "local" }, channels: { discord, slack: {} } });
+      queueWizardPrompts({
+        select: [
+          ...(sections ? [] : ["local", "channels"]),
+          ...(confirm === undefined
+            ? ["configure"]
+            : ["remove", { kind: "channel", id: "discord" }, { kind: "done" }]),
+          ...(sections ? [] : ["workspace", "__continue"]),
+        ],
+        confirm: [...(sections?.length === 2 ? [false, false] : []), confirm ?? true],
+      });
+      mocks.setupChannels.mockImplementationOnce(async (config) => ({ ...config, channels: {} }));
+
+      await runConfigureWizard(sections ? { sections: [...sections] } : {});
+
+      const writes = mocks.replaceConfigFile.mock.calls.map(([params]) => params);
+      expect(writes.map(({ writeOptions }) => writeOptions?.allowConfigSizeDrop === true)).toEqual(
+        saves,
+      );
+      expect(writes[0]?.nextConfig.channels?.discord).toEqual(
+        confirm === false ? discord : undefined,
+      );
+    },
+  );
   it("rejects non-interactive configure before prompting (#93953)", async () => {
     const runtime = mocks.runtime;
     mocks.isTerminalInteractive.mockReturnValue(false);

@@ -440,6 +440,6 @@ describe("removeChannelConfigWizard", () => {
       `${expected} selected for removal from config.\nNote: credentials/sessions on disk are unchanged.`,
       "Channel removal",
     );
-    expect(next.channels).toEqual(label ? undefined : { telegram: { token: "secret" } });
+    expect(next.channels).toEqual(label ? {} : { telegram: { token: "secret" } });
   });
 });

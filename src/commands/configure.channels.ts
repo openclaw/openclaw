@@ -97,11 +97,7 @@ export async function removeChannelConfigWizard(cfg: OpenClawConfig): Promise<Op
 
     const nextChannels = { ...next.channels };
     delete nextChannels[channel];
-    if (Object.keys(nextChannels).length) {
-      next.channels = nextChannels;
-    } else {
-      delete next.channels;
-    }
+    next.channels = nextChannels;
 
     note(
       [

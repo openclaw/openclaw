@@ -30,7 +30,7 @@ const wizardTestMocks = vi.hoisted(() => {
       async (params: {
         nextConfig: OpenClawConfig;
         baseHash?: string;
-        writeOptions?: { assertConfigPathForWrite?: () => void };
+        writeOptions?: { assertConfigPathForWrite?: () => void; allowConfigSizeDrop?: boolean };
       }) => {
         params.writeOptions?.assertConfigPathForWrite?.();
         await writeConfigFile(params.nextConfig);
@@ -305,7 +305,7 @@ export function setupBaseWizardTestState(config: OpenClawConfig = {}) {
 }
 
 export function queueWizardTestPrompts(params: {
-  select: string[];
+  select: unknown[];
   confirm: boolean[];
   text?: string;
 }) {
