@@ -483,6 +483,12 @@ describe("memory index", () => {
     await paused.sync({ reason: "cli", force: true });
     const saved = await paused.search(query, { minScore: 0, sources: ["sessions"] });
     expect(saved[0]?.source).toBe("sessions");
+
+    const chatsOnly = await getFreshManager(
+      keywordConfig({ rememberAcrossConversations: true, sources: ["sessions"] }),
+    );
+    await expect(chatsOnly.search(query, { minScore: 0 })).resolves.toEqual([]);
+    expect(chatsOnly.status().custom?.indexIdentity).toMatchObject({ code: "sources" });
   });
 
   it("refreshes the calling agent once and prunes only deleted chats afterward", async () => {

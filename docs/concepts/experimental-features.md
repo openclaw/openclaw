@@ -304,7 +304,7 @@ Owners get an [alert](/web/notifications#openclaw-id-owner-alerts) for sign-in r
 
 ### Membership
 
-Removing a member or device closes its connections and sessions, revokes its device tokens, and cancels its active runs. Transcripts are kept up to that point.
+Removal closes connections and revokes device tokens. A removed member's work stops. A removed device's work stops on v1, but [continues on v2](/cli/id#after-you-remove-a-device). Transcripts stay.
 
 ## Local model lean mode
 

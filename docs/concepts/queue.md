@@ -28,6 +28,10 @@ When a turn ends, waiting messages from people run before background results, su
 subagent and command output. They keep the order they were sent in. After five messages
 from people in a row, the oldest waiting entry that can start gets the next turn.
 
+In the Control UI and native apps, the turn also counts as running while the agent waits
+for its subagents or for a command result it promised to report. With `followup` or
+`collect`, your message waits for that answer. With `steer` or `interrupt`, it does not.
+
 A `/followup` message keeps its place in the queue, so a normal message you send later
 can run before it.
 

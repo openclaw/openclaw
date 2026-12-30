@@ -25,6 +25,7 @@ import type {
 import { hasRuntimeContextMarker } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -47,12 +48,16 @@ import {
 } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
 import {
   collectToolPairingMessageFact,
-  isStoppedRunToolResultText,
-  isSyntheticMissingToolResult,
+  isPlaceholderToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import {
+  isImageMediaFact,
+  readPersistedMediaFacts,
+  readRuntimePromptMediaFacts,
+} from "../../../media/media-facts.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import {
   extractObservedOverflowInputLimit,
@@ -62,12 +67,7 @@ import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
-import {
-  hasNonzeroUsage,
-  hasRecordedUsageCost,
-  normalizeUsage,
-  type UsageLike,
-} from "../../usage.js";
+import { isBilledUsage, type UsageLike } from "../../usage.js";
 import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
@@ -524,6 +524,16 @@ function withoutReasoning(message: AgentMessage): AgentMessage {
   return stripThinkingBlocksFromMessage(dropOpenAIReasoning([message])[0] ?? message);
 }
 
+// Anthropic needs the reasoning of a tool call whose results are still being answered.
+function findOpenToolCall(messages: readonly AgentMessage[]): number {
+  const lastReply = messages.findLastIndex(
+    (message) =>
+      message.role !== "toolResult" &&
+      !(message.role === "user" && (message.operatorMessage || hasRuntimeContextMarker(message))),
+  );
+  return messages.slice(lastReply + 1).some(({ role }) => role === "toolResult") ? lastReply : -1;
+}
+
 export function fitColdHistory(
   history: readonly { id?: string; message: AgentMessage }[],
   maxTokens: number,
@@ -552,15 +562,7 @@ export function fitColdHistory(
     }
   };
   if (tokens > maxTokens) {
-    // Anthropic needs the reasoning of a tool call whose results are still being answered.
-    const lastReply = messages.findLastIndex(
-      (message) =>
-        message.role !== "toolResult" &&
-        !(message.role === "user" && (message.operatorMessage || hasRuntimeContextMarker(message))),
-    );
-    const openToolCall = messages.slice(lastReply + 1).some(({ role }) => role === "toolResult")
-      ? lastReply
-      : -1;
+    const openToolCall = findOpenToolCall(messages);
     for (const [index, message] of messages.entries()) {
       if (
         index !== openToolCall &&
@@ -624,9 +626,11 @@ export function fitColdHistory(
     }
   }
   shortenRole("assistant", SHORTENED_REPLY_CHARS, historyBudget);
+  const beforeUserCuts = [...messages];
   for (const maxChars of SHORTENED_USER_CHARS) {
     shortenRole("user", maxChars, historyBudget);
   }
+  const userTextCut = messages.some((message, index) => message !== beforeUserCuts[index]);
   const needsCut = (index: number) =>
     index < messages.length &&
     (messages[index]!.role === "toolResult" ||
@@ -665,7 +669,7 @@ export function fitColdHistory(
             index >= start && (message.role !== "toolResult" || (owners.get(index) ?? -1) >= start),
         )
       : messages;
-  const dropped = fitted.length < messages.length;
+  const dropped = userTextCut || fitted.length < messages.length;
   if (fitted[0]?.role === "assistant") {
     fitted.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: fitted[0].timestamp });
   }
@@ -680,8 +684,16 @@ function withoutImages(message: AgentMessage, id?: string): AgentMessage {
   ) {
     return message;
   }
+  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
+  const suppressedFactIndexes = media?.flatMap((fact, index) =>
+    isImageMediaFact(fact) ? [index] : [],
+  );
   return {
     ...message,
+    ...(suppressedFactIndexes
+      ? { __openclaw: { ...metadata, mediaImageLayout: { slots: [], suppressedFactIndexes } } }
+      : {}),
     content: message.content.map((block) =>
       block.type === "image"
         ? { type: "text" as const, text: `[image omitted${id ? `, message ${id}` : ""}]` }
@@ -695,18 +707,6 @@ type NativeToolReplay = (
   name: string,
   assistant: Extract<AgentMessage, { role: "assistant" }>,
 ) => boolean;
-
-function isPlaceholderResult(message: AgentMessage): boolean {
-  if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
-    return false;
-  }
-  const [block] = message.content;
-  return !(
-    message.content.length === 1 &&
-    block?.type === "text" &&
-    isStoppedRunToolResultText(block.text)
-  );
-}
 
 function nativeResultFrames(messages: readonly AgentMessage[], isNative: NativeToolReplay) {
   const facts = messages.map((message) => collectToolPairingMessageFact(message));
@@ -746,7 +746,7 @@ function dropSupersededPlaceholders(
   );
   const settled = new Set(frames.flatMap(({ results }) => results.map(({ id }) => id)));
   const kept = history.filter(({ message }, index) => {
-    if (selected.has(index) || !isPlaceholderResult(message)) {
+    if (selected.has(index) || !isPlaceholderToolResult(message)) {
       return true;
     }
     const fact = collectToolPairingMessageFact(message);
@@ -827,6 +827,8 @@ const SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35];
 
 const estimateHistory = (messages: readonly AgentMessage[]) =>
   messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+const estimateVisibleHistory = (messages: readonly AgentMessage[]) =>
+  estimateHistory(messages.map(withoutReasoning));
 
 function isRequestTooLong(message: string): boolean {
   return (
@@ -877,8 +879,15 @@ export function createColdCheckpointRequest(params: {
     }
     rejections += 1;
     const sentTokens = estimateHistory(sent);
-    firstRejectedTokens ||= sentTokens;
-    lastRejection = { tokens: sentTokens, errorMessage };
+    // Some transports never send old reasoning, so only visible history proves a smaller request.
+    const visibleTokens = estimateVisibleHistory(sent);
+    firstRejectedTokens ||= visibleTokens;
+    const openToolCall = sent[findOpenToolCall(sent)];
+    const keptReasoning = openToolCall
+      ? estimateMessageTokenPressure(openToolCall) -
+        estimateMessageTokenPressure(withoutReasoning(openToolCall))
+      : 0;
+    lastRejection = { tokens: visibleTokens, errorMessage };
     const observed = extractObservedOverflowTokenCount(errorMessage);
     const fixedTokens = (params.fixedTokens ?? 0) + requestTokens;
     const inputTokenLimit = Math.min(
@@ -894,8 +903,8 @@ export function createColdCheckpointRequest(params: {
         : 0;
     retryHistoryLimit = Math.min(
       retryHistoryLimit,
-      Math.floor(firstRejectedTokens * step),
-      Math.floor(sentTokens * SHRINK_STEPS[0]!),
+      keptReasoning + Math.floor(firstRejectedTokens * step),
+      keptReasoning + Math.floor(visibleTokens * SHRINK_STEPS[0]!),
       measured > 0 ? measured : Number.POSITIVE_INFINITY,
     );
     return "retry";
@@ -929,7 +938,7 @@ export function createColdCheckpointRequest(params: {
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
     }
-    if (lastRejection && estimateHistory(messages) >= lastRejection.tokens) {
+    if (lastRejection && estimateVisibleHistory(messages) >= lastRejection.tokens) {
       return {
         content: [],
         stopReason: "error",
@@ -1193,7 +1202,7 @@ export async function runCheckpointCompaction(params: {
     const request: CheckpointRequest = async (...args) => {
       const reply = await summarize(...args);
       const { usage } = reply;
-      if (usage && (hasNonzeroUsage(normalizeUsage(usage)) || hasRecordedUsageCost(usage.cost))) {
+      if (usage && isBilledUsage(usage)) {
         params.recordUsage?.(usage);
       }
       return reply;

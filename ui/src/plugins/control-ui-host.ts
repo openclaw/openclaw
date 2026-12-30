@@ -24,6 +24,7 @@ import {
   resolveSessionNavigationAgentId,
 } from "../lib/sessions/route-navigation.ts";
 import {
+  isUiGlobalSessionKey,
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
 } from "../lib/sessions/session-key.ts";
@@ -149,7 +150,15 @@ export function createControlUiPluginHost(
         i18n,
         ...(dock ? [dock] : []),
       ].map((source) => source.subscribe(notify));
-      return retain(() => stops.forEach((stop) => stop()));
+      owner.subscribers = (owner.subscribers ?? 0) + 1;
+      let subscribed = true;
+      return retain(() => {
+        if (subscribed) {
+          subscribed = false;
+          owner.subscribers! -= 1;
+        }
+        stops.forEach((stop) => stop());
+      });
     },
     sessions: {
       get rows() {
@@ -334,7 +343,12 @@ export function createControlUiPluginHost(
           signal: signal ? AbortSignal.any([owner.abort.signal, signal]) : owner.abort.signal,
         });
       },
-      invalidate: () => runtime.invalidate(owner),
+      invalidate: () => {
+        if (!runtime.isCurrent(owner)) {
+          throw new Error("This plugin UI activation has ended.");
+        }
+        runtime.publish();
+      },
       registerPage: (value) => registerContribution(runtime, owner, "pages", value),
       registerNavigation: (value) => registerContribution(runtime, owner, "navigation", value),
       pinNavigation(id) {
@@ -495,6 +509,47 @@ function capabilityWarnings(owner: Omit<ControlUiPluginOwner, "host">) {
     }));
 }
 
+const openPanelReference: NonNullable<ControlUiPluginRuntime["openPanelReference"]> = function (
+  this: ControlUiPluginRuntime,
+  event,
+  { page, detail },
+  sessionKey,
+  agentId,
+) {
+  const target = event.currentTarget;
+  if (target.closest("details[open], [data-dashboard-dock]")) {
+    return;
+  }
+  if (!sessionKey || !detail || !page.startsWith("panel:")) {
+    return;
+  }
+  if (isUiGlobalSessionKey(sessionKey) && (!agentId || target.closest("openclaw-home-session"))) {
+    return;
+  }
+  const panel = this.registrations("panels").find(
+    (entry) => `panel:${JSON.stringify([entry.key, detail]).length}:${entry.key}` === page,
+  );
+  if (!panel || panel.signal.aborted) {
+    return;
+  }
+  try {
+    const handled: unknown = panel.value.openReference?.({
+      sessionKey,
+      agentId,
+      detail,
+    });
+    if (handled === true) {
+      event.preventDefault();
+    } else if (handled) {
+      void Promise.resolve(handled).catch((error: unknown) =>
+        this.reportError(panel.pluginId, error),
+      );
+    }
+  } catch (error) {
+    this.reportError(panel.pluginId, error);
+  }
+};
+
 function registerContribution<K extends keyof ControlUiContributions>(
   runtime: ControlUiPluginRuntime,
   owner: Omit<ControlUiPluginOwner, "host">,
@@ -506,6 +561,9 @@ function registerContribution<K extends keyof ControlUiContributions>(
     throw new Error("This plugin UI activation has ended.");
   }
   runtime.capabilityWarnings ??= capabilityWarnings;
+  if (kind === "panels") {
+    runtime.openPanelReference ??= openPanelReference;
+  }
   const entries = owner.contributions[kind];
   const id = registrationId;
   if (!CONTRIBUTION_ID.test(value.id) || entries.has(id)) {

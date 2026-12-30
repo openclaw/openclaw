@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { setRuntimeTimeoutDefaults } from "../../packages/normalization-core/src/timeout-defaults.js";
 import { clearExecutablePathCache } from "../infra/executable-path.js";
 import { prepareRuntimePluginsConfig } from "../plugins/config-state.js";
 import type { PreparedConfigSecrets } from "../secrets/runtime-preflight.js";
@@ -261,6 +262,7 @@ function publishRuntimeConfigSnapshot(
     runtimeModelConfigCacheKey = hashModelConfig(config, sourceConfig ?? config);
   }
   runtimeConfigPublication.current = { config, revision: metadata };
+  setRuntimeTimeoutDefaults(config.timeouts);
   runtimeConfigValueFact = configFact;
   runtimeSourceConfigValueFact = sourceFact;
   sessionChanges.emit({ all: true, scope });
@@ -357,6 +359,7 @@ export function resetConfigRuntimeState(options: { preserveConfigEnv?: boolean }
   runtimeConfigSnapshotMetadata = null;
   runtimeModelConfigCacheKey = null;
   runtimeConfigPublication.current = undefined;
+  setRuntimeTimeoutDefaults(undefined);
   runtimeConfigValueFact = null;
   runtimeSourceConfigValueFact = null;
   runtimeConfigAppliedHash = null;

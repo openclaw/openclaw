@@ -785,6 +785,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           }),
           session,
           initialTurn,
+          resolvedWorktreeBase: preparedWorktree?.pendingWorktree?.baseCommit,
           request: p,
           runId: initialRunId,
           assertCurrent: assertSessionCreateCurrent,
