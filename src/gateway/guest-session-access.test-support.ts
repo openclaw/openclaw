@@ -371,7 +371,7 @@ async function startInvitedGuestGateway(
       definition: object = {},
       permission: "guarded" | "workspace" = "guarded",
     ) {
-      const { id } = await sender.request<{ id: string }>(
+      const added = await sender.request<{ id: string; job?: { id: string } }>(
         "cron.add",
         {
           name: "Garden",
@@ -386,6 +386,7 @@ async function startInvitedGuestGateway(
         },
         { signal },
       );
+      const id = added.job?.id ?? added.id;
       const entry = expectDefined(
         await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey }),
         "invited session",

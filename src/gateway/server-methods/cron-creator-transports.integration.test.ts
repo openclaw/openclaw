@@ -759,7 +759,7 @@ it("edits the requester’s personal automations from any conversation without b
     { createdActor: { type: "human", source: "profile", id: alice } },
   );
   expect(command.ownerProfileId).toBe(alice);
-  await cronService.update(original.id, { ownerProfileId: bob });
+  await cronService.update(original.id, { ownerProfileId: bob }, { saver: { profileId: bob } });
   const rejectedEnqueue = vi.spyOn(cronService, "enqueueRun");
   try {
     for (const transport of ["embedded", "cli"] as const) {

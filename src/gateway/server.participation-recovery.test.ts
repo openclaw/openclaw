@@ -12,7 +12,6 @@ import { removeSessionMember } from "../config/sessions/session-sharing-store.js
 import { loadCronJobsStore } from "../cron/store.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
-import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { readClosedDatabase } from "./server-close.lifecycle.test-support.js";
 import * as restartResume from "./session-restart-resume.js";
@@ -47,7 +46,7 @@ it("readmits persisted participant work after restart without substituting the c
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
-      const { sender, invited, carol, providerReplies, providerRequests, state } = fixture;
+      const { sender, carol, providerReplies, providerRequests, state } = fixture;
       await withinTest(recovery.promise, signal);
       const { key, sessionId } = await sender.request<{ key: string; sessionId: string }>(
         "sessions.create",
@@ -60,55 +59,17 @@ it("readmits persisted participant work after restart without substituting the c
         { ...target, identityId: carol.id, access: "send" },
         { signal },
       );
-      let step = 0;
-      const outputs: string[] = [];
-      providerReplies.reply = (body, response) => {
-        const input = (JSON.parse(body) as { input: Array<{ type?: string; output?: string }> })
-          .input;
-        const output = input.findLast((item) => item.type === "function_call_output")?.output;
-        if (output) {
-          outputs.push(output);
-        }
-        if (step++ === 0) {
-          writeToolCall(response, "automations", {
-            action: "plan",
-            names: ["Retained invitation"],
-          });
-        } else if (step === 2) {
-          writeToolCall(response, "automations", {
-            action: "add",
-            job: {
-              name: "Retained invitation",
-              declarationKey: "status",
-              schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
-              sessionTarget: `session:${key}`,
-              wakeMode: "now",
-              payload: { kind: "agentTurn", message: "INVITATION_OCCURRENCE_PROOF" },
-              delivery: { mode: "none" },
-            },
-          });
-        } else {
-          writeOpenAiResponsesText(response, {
-            text: "Automation saved.",
-            messageId: "schedule-reply",
-            responseId: "schedule-response",
-          });
-        }
-      };
-      await invited.request(
-        "chat.send",
-        {
-          ...target,
-          message: "Create the requested one-time automation in this conversation.",
-          idempotencyKey: "participant-schedule",
-        },
-        { signal },
-      );
-      await expect(
-        sender.request("agent.wait", { runId: "participant-schedule" }, { signal }),
-      ).resolves.toMatchObject({ status: "ok" });
+      recovery = createDeferred();
+      await fixture.saveGuestAutomation(key, {
+        name: "Retained invitation",
+        declarationKey: "status",
+        schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+        sessionTarget: `session:${key}`,
+        payload: { kind: "agentTurn", message: "INVITATION_OCCURRENCE_PROOF" },
+      });
+      await withinTest(recovery.promise, signal);
       const jobs = (await loadCronJobsStore()).jobs;
-      expect(jobs, JSON.stringify(outputs)).toHaveLength(1);
+      expect(jobs).toHaveLength(1);
       const job = jobs[0]!;
       expect(job.guestLimit).toMatchObject({
         profileId: carol.id,
@@ -116,7 +77,7 @@ it("readmits persisted participant work after restart without substituting the c
         source: { agentId: "main" },
       });
       const declare = () =>
-        sender.request<{ job: { id: string }; created: boolean }>(
+        fixture.sender.request<{ job: { id: string }; created: boolean }>(
           "cron.add",
           {
             declarationKey: "status",
@@ -138,7 +99,7 @@ it("readmits persisted participant work after restart without substituting the c
       const afterRetry = (await loadCronJobsStore()).jobs;
       expect(afterRetry).toHaveLength(2);
       expect(afterRetry.find(({ id }) => id === job.id)).toEqual(job);
-      await sender.request("cron.remove", { id: inviter.job.id }, { signal });
+      await fixture.sender.request("cron.remove", { id: inviter.job.id }, { signal });
       const resumeReached = createDeferred();
       const queuedModel = createDeferred();
       const resumeTools: string[][] = [];

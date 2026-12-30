@@ -506,12 +506,10 @@ async function updateCronJobDefinition(
     state.cronJobs = state.cronJobs.map((entry) =>
       entry.id === updatedJob.id ? updatedJob : entry,
     );
-    if (ownsEditor()) {
-      if (operation === "toggle") {
-        replaceEditedCronJob(state, updatedJob);
-      } else {
-        startCronEdit(state, updatedJob);
-      }
+    if (operation === "toggle" && state.cronEditingJob === job) {
+      replaceEditedCronJob(state, updatedJob);
+    } else if (ownsEditor()) {
+      startCronEdit(state, updatedJob);
     }
     if (warning) {
       reportFeedback(warning, "cronNotice");

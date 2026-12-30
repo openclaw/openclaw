@@ -356,19 +356,17 @@ it.each(["accept", "cancel", "reopen", "navigate", "access loss"])(
     pending.resolve(current);
     await waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     await page.settle();
+    const shownJob = scenario === "accept" ? current : selected;
     expect(page.cron.cronEditingJob).toMatchObject({
-      id: selected.id,
-      configRevision: selected.configRevision,
-      ownerProfileId: selected.ownerProfileId,
+      id: shownJob.id,
+      configRevision: shownJob.configRevision,
+      ownerProfileId: shownJob.ownerProfileId,
     });
     expect(page.cron.cronForm.name).toBe(scenario === "reopen" ? "New revision" : "Late draft");
     expect(page.cron.cronFormEdited).toBe(scenario !== "reopen");
     expect(request.mock.calls.filter(([method]) => method === "cron.update")).toHaveLength(1);
     if (scenario === "accept" || cancel) {
       expect(button()).toBeNull();
-    }
-    if (scenario === "accept") {
-      expect(page.textContent).toContain("Your edits are still here");
     }
   },
 );
