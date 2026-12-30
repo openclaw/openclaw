@@ -280,6 +280,7 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored private(set) var streamingPriorMessageIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredFinalIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredSource: (finalID: UUID, raw: String, displayed: String?)?
+    var shownReply: OpenClawChatMessage?
     /// What the Gateway says the selected run is doing before its first output.
     @ObservationIgnored var runStartup: ChatRunStartup? {
         didSet {
@@ -586,6 +587,7 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored var gapReleasedRunIDs = Set<String>()
     @ObservationIgnored var runsHeldAcrossGap: RunsHeldAcrossGap?
     @ObservationIgnored var heldReply: HeldReply?
+    var liveWake: ChatLiveWake?
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000
@@ -1302,7 +1304,7 @@ extension OpenClawChatViewModel {
             if connected == false {
                 self.errorText = "not connected"
             } else if !history.cancelled {
-                self.reportChatLoadFailure(error)
+                self.reportChatLoadFailure(error, catchingUp: history.runIsPartial)
             }
             return
         }
@@ -1638,6 +1640,7 @@ extension OpenClawChatViewModel {
         self.pendingLocalUserEchoMessageIDsByRunID.removeAll()
         self.runMessageScopesByRunID.removeAll()
         self.provisionalFinalMessagesByID.removeAll()
+        self.shownReply = nil
         self.sideQuestionIDsByReplyID.removeAll()
         resetOutboxPresentationForSessionSwitch()
         self.sessionId = nil
@@ -1673,6 +1676,7 @@ extension OpenClawChatViewModel {
         self.replyTarget = nil
         self.runMessageScopesByRunID.removeAll()
         self.provisionalFinalMessagesByID.removeAll()
+        self.shownReply = nil
         self.sideQuestionIDsByReplyID.removeAll()
         self.narration = ChatNarration()
         self.invalidateHistoryCursor(replacingCanonicalHistory: true)

@@ -45,7 +45,7 @@ export function isOpenShellRemotePathInside(root: string, candidate: string): bo
   );
 }
 
-export function orderOpenShellWorkspaceRoots<T>(
+function orderOpenShellWorkspaceRoots<T>(
   roots: readonly OpenShellWorkspaceRoot<T>[],
 ): OpenShellWorkspaceRoot<T>[] {
   return roots.toSorted(

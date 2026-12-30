@@ -22,6 +22,7 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  buildNonInteractiveApprovalDeniedText,
   beginExecAutoReview,
   recordExecAutoReview,
   formatExecApprovalContinuationSourceOutput,
@@ -137,6 +138,13 @@ async function reviewNodeHostCommand(
     autoReviewArgv,
     allowAlwaysPersistence,
   } = approvalAnalysis;
+  const reasons = allowAlwaysPersistence.kind === "one-shot" ? allowAlwaysPersistence.reasons : [];
+  const upgradeHint = reasons.includes("companion-upgrade-required")
+    ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
+    : reasons.includes("node-upgrade-required")
+      ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
+      : undefined;
+  const renewalHint = upgradeHint ? `\n${upgradeHint}` : (approvalAnalysis.renewalHint ?? "");
   const approvalDecisionAsk =
     nodeApprovalPolicyKnown && nodeAsk !== undefined ? maxAsk(hostAsk, nodeAsk) : "always";
   // A placed command never reaches node system.run, which is what records an
@@ -174,16 +182,23 @@ async function reviewNodeHostCommand(
     effectiveSecurity === "allowlist" &&
     !(durableApprovalSatisfied || (analysisOk && nodeAllowlistSatisfied))
   ) {
-    throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
+    throw execHostShared.execDeniedError(
+      "exec denied: host=node allowlist miss (ask=off)" + renewalHint,
+    );
   }
   if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
     throw execHostShared.execDeniedError(
       "exec denied: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
     );
   }
-  if (requiresAsk && params.nonInteractiveApproval) {
-    const text = `Exec denied (approval_required): ${params.command}`;
-    return buildExecApprovalDeniedToolResult(text, prepared.cwd, "approval_required");
+  const denyNonInteractiveApproval = () =>
+    buildExecApprovalDeniedToolResult(
+      buildNonInteractiveApprovalDeniedText(params.command) + renewalHint,
+      prepared.cwd,
+      "approval_required",
+    );
+  if (requiresAsk && params.nonInteractiveApproval && params.autoReview !== true) {
+    return denyNonInteractiveApproval();
   }
   const registerNodeApproval = async (
     approvalId: string,
@@ -196,7 +211,7 @@ async function reviewNodeHostCommand(
       workdir: prepared.cwd,
       host: "node",
       nodeId: target.nodeId,
-      ...(target.machine ? { warningText: `Run on SSH machine ${target.machine.name}` } : {}),
+      warningText: target.machine ? `Run on SSH machine ${target.machine.name}` : upgradeHint,
       trigger: params.trigger,
       toolCallId: params.toolCallId,
       security: hostSecurity,
@@ -382,6 +397,9 @@ async function reviewNodeHostCommand(
         );
       }
     }
+    if (!inlineApprovedByAsk && params.nonInteractiveApproval) {
+      return denyNonInteractiveApproval();
+    }
 
     if (!inlineApprovedByAsk) {
       const approvalDecisionPolicy = {
@@ -546,8 +564,7 @@ async function reviewNodeHostCommand(
                   ptyWarning: undefined,
                 }
               : await invokeNodeSystemRun({
-                  invokeWaitMs: prepared.invokeWaitMs,
-                  invoke: buildNodeSystemRunInvoke({
+                  ...buildNodeSystemRunInvoke({
                     target,
                     prepared,
                     request: params,
@@ -697,8 +714,7 @@ async function reviewNodeHostCommand(
   const result = await dispatchNodeSystemRun({
     request: params,
     target,
-    invoke,
-    invokeWaitMs: prepared.invokeWaitMs,
+    ...invoke,
     ...((inlineApprovedByAsk || inlineApprovalSource) && inlineApprovalId
       ? { scopes: APPROVED_NODE_INVOKE_SCOPES }
       : {}),

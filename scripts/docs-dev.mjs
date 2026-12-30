@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { createDocsPreviewServer } from "./lib/docs-preview-server.mjs";
+import { createStaticDirectoryServer } from "./lib/static-directory-server.mjs";
 import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "./windows-cmd-helpers.mjs";
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -80,7 +80,7 @@ if (build.status !== 0) {
 }
 if (!values["build-only"]) {
   try {
-    const server = await createDocsPreviewServer(outputDir);
+    const server = await createStaticDirectoryServer(outputDir);
     server.listen(Number(values.port), "127.0.0.1");
     await once(server, "listening");
     console.log(

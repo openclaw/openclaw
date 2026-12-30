@@ -139,7 +139,6 @@ function resolvePackageLocalDistRuntimeArtifact(
   const relativeSource = path.relative(params.rootDir, params.source);
   if (
     !isTypeScriptPackageEntry(relativeSource) ||
-    relativeSource === "" ||
     relativeSource.startsWith("..") ||
     path.isAbsolute(relativeSource)
   ) {

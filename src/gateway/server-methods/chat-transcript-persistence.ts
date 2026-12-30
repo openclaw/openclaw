@@ -495,6 +495,7 @@ export async function persistAbortedPartial(params: {
   context: { logGateway: { warn: (message: string) => void } };
   snapshot: AbortedPartialSnapshot;
   producerSettled?: true;
+  previousWriterRunId?: string;
   missingToolResultText?: string;
 }): Promise<string | undefined> {
   const { snapshot } = params;
@@ -534,6 +535,7 @@ export async function persistAbortedPartial(params: {
     abortMeta: {
       ...snapshot.value.abortMeta,
       ...(params.producerSettled ? { producerSettled: true } : {}),
+      ...(params.previousWriterRunId ? { previousWriterRunId: params.previousWriterRunId } : {}),
     },
   });
   if (appended.skipped || appended.ok) {

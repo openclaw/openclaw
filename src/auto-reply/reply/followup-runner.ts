@@ -13,6 +13,7 @@ import { captureSessionGoalBudget } from "../../config/sessions/goals-transition
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { CronDeliveryAuthorityError } from "../../cron/delivery-attempt-fence.js";
 import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
@@ -65,6 +66,7 @@ import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
+import { recordStalledRetryCompletion } from "./stalled-retry-completion.js";
 import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
@@ -290,6 +292,8 @@ export function createFollowupRunner(
           );
       }
       const admittedGoalBudget = captureSessionGoalBudget(turn.session.current()?.goal);
+      const admittedEntry: InternalSessionEntry | undefined = turn.session.current();
+      const previousWriterRunId = admittedEntry?.activeWriterRunId;
       executionEntered = true;
       commitQueuedReplyTakeover(queued.controllerClaim ?? queued.controllerInput?.claim);
       const execution = await runWithReplyOperationLifecycleAdmission(turn.operation, () =>
@@ -302,11 +306,20 @@ export function createFollowupRunner(
         }),
       );
       disposition = { kind: "consumed" };
+      const { outcome } = execution.execution;
       completion =
         turn.queued.stalledTurnRecovery === true &&
         isReplyOperationStalledBeforeOutput(turn.operation)
-          ? { kind: "failed", error: resolveStalledTurnNoticeText(turn.operation) }
-          : resolveFollowupCompletion(execution.execution.outcome);
+          ? recordStalledRetryCompletion(
+              { kind: "failed", error: resolveStalledTurnNoticeText(turn.operation) },
+              {
+                sessionId: turn.operation.sessionId,
+                previousWriterRunId,
+                target: turn.queued.controllerInput?.target,
+                partialRejected: outcome.kind === "aborted" && outcome.partialRejected === true,
+              },
+            )
+          : resolveFollowupCompletion(outcome);
       try {
         await execution.progress.drain();
       } catch (error) {

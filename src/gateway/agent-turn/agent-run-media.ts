@@ -80,6 +80,7 @@ export function dispatchAgentRunWithMedia(
       },
       requesterContext: {
         ...caller,
+        participationCeiling: ingressOpts.operatorAuthority?.participationCeiling,
         SenderId: runContext?.senderId ?? caller?.SenderId,
         SenderName: runContext?.senderName ?? caller?.SenderName,
         SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,

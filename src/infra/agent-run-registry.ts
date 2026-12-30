@@ -142,6 +142,7 @@ export function registerAgentRunContext(
   existing.completionSource ??= context.completionSource;
   existing.execSourceRunId ??= context.execSourceRunId;
   existing.resumesRunId ??= context.resumesRunId;
+  existing.wakeSource ??= context.wakeSource;
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
@@ -165,6 +166,7 @@ export function registerAgentRunContext(
     "projectSessionMessages",
     "projectNodePermissionNotices",
     "replyOwnedByPeerSession",
+    "hiddenHelper",
   ] as const) {
     if (context[key] !== undefined) {
       existing[key] = context[key];

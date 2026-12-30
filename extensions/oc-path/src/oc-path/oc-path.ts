@@ -541,12 +541,6 @@ function validateSubSegment(sub: string, input: string): void {
       "OC_PATH_EMPTY_SUB_SEGMENT",
     );
   }
-  if (hasControlChar(sub)) {
-    fail(
-      `Control character in oc:// segment "${printable(sub)}": ${printable(input)}`,
-      "OC_PATH_CONTROL_CHAR",
-    );
-  }
   if (isQuotedSeg(sub)) {
     if (!/^(?:[^"\\]|\\["\\])*$/.test(sub.slice(1, -1))) {
       fail(

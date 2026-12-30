@@ -43,7 +43,7 @@ export type {
 export type ReplyBackendQueueMessageOptions = {
   currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
-  steeringTiming?: "after-tool";
+  steeringTiming?: "after-tool" | "after-step";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
   allowPendingUserInputAnswer?: false;

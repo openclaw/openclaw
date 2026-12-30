@@ -26,6 +26,7 @@ export function wrapProviderPayloadHook(
 
 export const REASONING_GENERATION_KEYS = ["enabled", "effort", "max_tokens"] as const;
 
+export const requestThinking = Symbol.for("openclaw.requestThinking");
 const copiedEffortClears = Symbol.for("openclaw.copiedEffortClears");
 type CopyObserver = {
   copies: WeakMap<object, object>;
@@ -38,8 +39,14 @@ type CopyPolicy = {
 };
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
+  [requestThinking]?: { source: unknown; value: unknown };
   [copiedEffortClears]?: () => WeakMap<object, object>;
 };
+
+export function resolveRequestThinking(options: PatchOptions | undefined, configured: unknown) {
+  const local = options?.[requestThinking];
+  return local && local.source === configured ? local.value : configured;
+}
 
 export function streamWithPayloadPatch(
   underlying: StreamFn,

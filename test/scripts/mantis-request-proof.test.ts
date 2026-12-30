@@ -188,41 +188,21 @@ describe("consumer dispatch contract", () => {
 });
 
 describe("archive boundary", () => {
-  const parser = path.resolve("scripts/mantis/read-request-archive.py");
-  it.each([8192, 8193])("bounds UI bundle entries at %s files", (entries) => {
-    const temp = mkdtempSync(path.join(os.tmpdir(), "mantis-bundle-"));
+  it("explains the UI reader prerequisite with no Go on PATH", () => {
+    const temp = mkdtempSync(path.join(os.tmpdir(), "mantis-reader-"));
     try {
-      const archive = path.join(temp, "bundle.tar");
-      const output = path.join(temp, "bundle");
-      execFileSync(
-        "python3",
-        [
-          "-I",
-          "-S",
-          "-c",
-          `import io,sys,tarfile
-with tarfile.open(sys.argv[1], "w") as archive:
-    for index in range(int(sys.argv[2])):
-        name = "control-ui/index.html" if index == 0 else f"control-ui/assets/chunk-{index}.js"
-        entry = tarfile.TarInfo(name)
-        entry.size = 1
-        archive.addfile(entry, io.BytesIO(b"x"))
-`,
-          archive,
-          String(entries),
-        ],
-        { stdio: "pipe" },
-      );
-      const parse = () =>
-        execFileSync("python3", ["-I", "-S", parser, "bundle", archive, output], {
-          stdio: "pipe",
-        });
-      if (entries === 8192) {
-        parse();
-        expect(readFileSync(path.join(output, "index.html"), "utf8")).toBe("x");
-      } else {
-        expect(parse).toThrow();
-      }
+      expect(() =>
+        execFileSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            'import { prepareUiBundleReader } from "./scripts/mantis/export-ui-bundle.mts"; prepareUiBundleReader(process.argv[1]);',
+            temp,
+          ],
+          { env: { ...process.env, PATH: temp }, stdio: "pipe" },
+        ),
+      ).toThrow(/requires Go 1\.20 or later on PATH/);
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }

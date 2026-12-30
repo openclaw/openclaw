@@ -26,6 +26,7 @@ type ToolMediaBatch = {
   toolVoiceMediaUrls?: readonly string[];
   carriedMediaSends?: ReplyPayloadMetadata["carriedMediaSends"];
   toolTrustedLocalMedia?: boolean;
+  toolCreatedMediaUrls?: readonly string[];
 };
 
 type ToolMediaMergeParams = ToolMediaBatch & {
@@ -147,6 +148,14 @@ function mergeSelectedToolMedia(
     if (toolVoice && params.toolVoiceMediaUrls?.length) {
       setReplyPayloadMetadata(payload, { toolVoiceMediaUrls: params.toolVoiceMediaUrls });
     }
+    const created = payload.mediaUrls?.filter(
+      (url) =>
+        mediaUrlSet.has(url) &&
+        (params.toolTrustedLocalMedia || params.toolCreatedMediaUrls?.includes(url)),
+    );
+    if (!payload.trustedLocalMedia && created?.length) {
+      setReplyPayloadMetadata(payload, { toolCreatedMediaUrls: created });
+    }
     if (params.carriedMediaSends?.length) {
       setReplyPayloadMetadata(payload, { carriedMediaSends: params.carriedMediaSends });
     }
@@ -267,6 +276,7 @@ export function createPendingToolMediaCarry() {
           toolAudioAsVoice: attempt.toolAudioAsVoice,
           toolVoiceMediaUrls: attempt.toolVoiceMediaUrls,
           toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
+          toolCreatedMediaUrls: attempt.toolCreatedMediaUrls,
         }),
       );
     },
@@ -282,6 +292,10 @@ export function createPendingToolMediaCarry() {
           batch.toolAudioAsVoice ? (batch.toolVoiceMediaUrls ?? batch.toolMediaUrls ?? []) : [],
         ),
         toolTrustedLocalMedia: pending.every((batch) => batch.toolTrustedLocalMedia),
+        toolCreatedMediaUrls: pending.flatMap(
+          (batch) =>
+            (batch.toolTrustedLocalMedia ? batch.toolMediaUrls : batch.toolCreatedMediaUrls) ?? [],
+        ),
         carriedMediaSends: pending.flatMap((batch) => batch.carriedMediaSends ?? []),
       };
     },

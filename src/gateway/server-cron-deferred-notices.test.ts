@@ -83,7 +83,7 @@ function noticeStore(jobId: string) {
 async function occurrenceNotices(
   job: ReturnType<typeof cronTestJob>,
   runAtMs: number,
-  starts = true,
+  starts: boolean | "read-only" | "transport-refused" = true,
   adapter = gateway(),
   fire = true,
 ) {
@@ -96,9 +96,20 @@ async function occurrenceNotices(
       resolveSessionEventTarget: adapter.resolveCronTarget,
       runSessionEvent: async ({ sessionPreparation }) => {
         const notices = sessionPreparation!.notices;
-        texts.push(...notices.events.map((event) => event.text));
+        const batch = scheduledNoticeBatches.get(notices.assertCurrent);
         if (starts) {
+          await batch?.markExposure(
+            notices.assertCurrent,
+            starts === "transport-refused" ? "transport" : undefined,
+          );
+        }
+        if (starts !== "transport-refused") {
+          texts.push(...notices.events.map((event) => event.text));
+        }
+        if (starts === true) {
           notices.start();
+        } else if (starts) {
+          await batch?.restoreUnsubmitted();
         }
         return { status: "ok" };
       },
@@ -885,6 +896,33 @@ it.each(["read error", "second restart"])(
     } finally {
       owner.cron.stop();
     }
+  },
+);
+
+it.each([true, "read-only", "transport-refused"] as const)(
+  "keeps only unread notices after a recurring turn: %s",
+  async (start) => {
+    const adapter = gateway();
+    const job = cronTestJob({
+      ...receiver,
+      id: "recurring-cleanup",
+      schedule: { kind: "every", everyMs: 60_000 },
+    });
+    await adapter.deferSessionEvent("Read", job, undefined, () => {}, 100);
+    await adapter.deferSessionEvent("Later", job, undefined, () => {}, 200);
+    const operations = await import("../plugin-state/plugin-state-operation.js");
+    {
+      using _ = vi.spyOn(operations, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
+      expect(await occurrenceNotices(job, 100, start, adapter)).toEqual(
+        start === "transport-refused" ? [] : ["Read"],
+      );
+      expect(await noticeStore(job.id).count()).toBe(2);
+    }
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(job, 200)).toEqual(
+      start === "transport-refused" ? ["Read", "Later"] : ["Later"],
+    );
+    expect(await noticeStore(job.id).count()).toBe(0);
   },
 );
 

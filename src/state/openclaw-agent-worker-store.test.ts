@@ -179,6 +179,11 @@ it("leaves agent worker checkpoints to maintenance instead of foreground commits
   expect(await worker.execute({ type: "inspect", input: "wal_autocheckpoint" }, allow)).toBe(0);
 });
 
+it("keeps agent worker scratch data in memory once the database is ready", async () => {
+  const { worker } = await setup();
+  expect(await worker.execute({ type: "inspect", input: "temp_store" }, allow)).toBe(2);
+});
+
 it.each([false, true])(
   "reuses retained publications across reopen and releases shutdown leases (%s)",
   async (retainGeneration) => {

@@ -387,6 +387,33 @@ describe("personal navigation rail", () => {
     ).toBeNull();
   });
 
+  it("marks a shortcut unread only once nothing is due to wake its agent", async () => {
+    const key = "agent:main:mine";
+    const { sidebar, publish } = await fixture({ sidebarEntries: [`session-rail:${key}`] });
+    for (const [yieldWaitReasons, labels] of [
+      [["background-command"], ["Waiting for a background command"]],
+      [["children"], ["Waiting for subagents"]],
+      [["message"], ["Waiting for a message", "Unread"]],
+      [undefined, ["Unread"]],
+    ] as const) {
+      publish(
+        {
+          status: "done",
+          unread: true,
+          hasActiveRun: false,
+          yieldWaitReasons: yieldWaitReasons && [...yieldWaitReasons],
+        },
+        key,
+      );
+      await sidebar.updateComplete;
+      expect(
+        [...rail(sidebar, `session-rail:${key}`)!.querySelectorAll('[role="img"]')].map((element) =>
+          element.getAttribute("aria-label"),
+        ),
+      ).toEqual(labels);
+    }
+  });
+
   it("supports native page drop, direct pin reordering, and context-menu unpin with unloaded refs retained", async () => {
     const retained = ["person:offline", "session-rail:agent:other:unloaded"];
     const { sidebar, dom } = await fixture({ sidebarEntries: retained });

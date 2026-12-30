@@ -246,6 +246,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   providerPaused?: boolean;
   onQueueClear?: () => void;
   displayQueue?: ChatQueueDisplayItem[];
+  onSteerNow?: (runId: string) => void;
   queuedEdit?: ChatQueuedEditProps;
   onClearReply?: () => void;
   goalPending?: ChatGoalPending;

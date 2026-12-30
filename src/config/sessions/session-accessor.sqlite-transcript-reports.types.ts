@@ -12,6 +12,7 @@ export type AbortedSessionTranscriptPartial = {
   message: Record<string, unknown>;
   now?: number;
   expectedLifecycleRevision?: string | null;
+  previousWriterRunId?: string;
 };
 
 export type AbortedSessionTranscriptPartialResult =

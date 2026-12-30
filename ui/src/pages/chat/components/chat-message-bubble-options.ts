@@ -38,13 +38,12 @@ export type ActivityOperationProps = {
 };
 
 export type MessageRenderOptions = {
-  pendingDelivery?: boolean;
   skillCommands?: readonly SlashCommandDef[];
   handoffSessionLinks?: import("../chat-subagent-wait.ts").HandoffSessionLinks;
   onOpenReply?: (replyToId: string) => void;
   replyNavigationId?: string | null;
   sessionKey?: string;
-  hideAttachedContext?: boolean;
+  contextVisibility?: "references" | "hidden";
   presented?: boolean;
   boardProvider?: BoardProvider;
   widgetLayout?: import("../session-message-cache.ts").ChatWidgetLayout;

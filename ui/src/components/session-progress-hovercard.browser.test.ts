@@ -1,8 +1,13 @@
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
+import { userEvent } from "vitest/browser";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import type { SessionProgressHovercardProvider } from "./session-progress-hovercard.runtime.tsx";
 import { createHovercard } from "./session-progress-hovercard.test-support.ts";
 import "./session-progress-hovercard.runtime.tsx";
+
+beforeEach(async () => {
+  await userEvent.hover(document.documentElement, { position: { x: 0, y: 0 } });
+});
 
 it("settles an empty focused preview without remounting or starving the renderer", async () => {
   const host = document.createElement(

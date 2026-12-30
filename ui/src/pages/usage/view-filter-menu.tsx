@@ -21,10 +21,8 @@ import { applySuggestionToQuery, removeQueryToken, setQueryTokensForKey } from "
 import type { UsageProps } from "./types.ts";
 import { usageCreatorOptions } from "./view-creators.tsx";
 import {
-  toggleUsageQueryValue,
-  usageQueryFieldOptions,
+  createUsageQueryField,
   usageQueryFieldValues,
-  usageQueryFilterSearchLabel,
   type UsageQueryFilterKey,
 } from "./view-query-filter.tsx";
 import {
@@ -87,35 +85,19 @@ export function createUsageFilterFields(ctx: UsageFilterContext) {
       }),
     onClear: () => filters().onScopeChange({ creatorKey: null }),
   };
-  const queryField = (key: UsageQueryFilterKey): UsageFilterField => {
-    const selected = createMemo(() => usageQueryFieldValues(ctx.queryTerms(), key));
-    const selectedSet = createMemo(
-      () => new Set(selected().map((value) => normalizeLowercaseStringOrEmpty(value))),
-    );
-    const draft = () => ctx.props.filters.queryDraft;
-    return {
-      key,
-      label: () => t(`usage.filters.${key}`),
-      multiple: true,
-      optionsReady: () => ctx.props.data.filterOptions !== undefined,
-      options: createMemo(() =>
-        usageQueryFieldOptions(ctx.filterOptions()[key], ctx.counts(key), selected()),
-      ),
-      selected,
-      isSelected: (value) => selectedSet().has(normalizeLowercaseStringOrEmpty(value)),
-      searchLabel: () => usageQueryFilterSearchLabel(key),
-      onToggle: (value) =>
-        filters().onQueryDraftChange(toggleUsageQueryValue(draft(), key, selected(), value)),
-      onClear: () => filters().onQueryDraftChange(setQueryTokensForKey(draft(), key, [])),
-      onSelectAll: (values) =>
-        filters().onQueryDraftChange(
-          setQueryTokensForKey(draft(), key, [
-            ...selected(),
-            ...values.filter((value) => !selectedSet().has(normalizeLowercaseStringOrEmpty(value))),
-          ]),
-        ),
-    };
-  };
+  const queryField = (key: UsageQueryFilterKey): UsageFilterField => ({
+    key,
+    label: () => t(`usage.filters.${key}`),
+    optionsReady: () => ctx.props.data.filterOptions !== undefined,
+    ...createUsageQueryField({
+      key: () => key,
+      queryTerms: () => ctx.queryTerms(),
+      options: () => ctx.filterOptions()[key],
+      counts: () => ctx.counts(key),
+      draft: () => ctx.props.filters.queryDraft,
+      callbacks: filters,
+    }),
+  });
   const fields: Record<FieldKey, UsageFilterField> = {
     creator,
     channel: queryField("channel"),
