@@ -851,7 +851,7 @@ export function enqueueSessionEventForHost(
     const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
     const stored =
       !(options.groupSpace || options.groupParentId || options.groupChannel) &&
-      resolveSessionKeyConversationScope(sessionKey) &&
+      (options.source === "restart" || resolveSessionKeyConversationScope(sessionKey)) &&
       (await resolveCurrentSessionPrimaryConversation(scope));
     const sameChat =
       stored &&

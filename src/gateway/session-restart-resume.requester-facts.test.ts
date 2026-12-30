@@ -19,7 +19,12 @@ import {
 } from "../auto-reply/reply/session-event.test-support.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import {
+  commitReplySessionInitialization,
+  loadReplySessionInitializationSnapshot,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
@@ -72,6 +77,11 @@ const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: Chann
   artifactBasename: "channel-plugin-api.ts",
 });
 
+const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+  pluginId: "discord",
+  artifactBasename: "channel-plugin-api.ts",
+});
+
 // What each channel's inbound context reports for a direct message from the requester.
 const requesters = {
   signal: {
@@ -84,6 +94,11 @@ const requesters = {
     plugin: { ...telegramPlugin, conversationBindings: undefined },
     sender: { id: TELEGRAM_SENDER },
     chatId: TELEGRAM_SENDER,
+  },
+  discord: {
+    plugin: { ...discordPlugin, conversationBindings: undefined },
+    sender: { id: "2222" },
+    chatId: "2222",
   },
 } satisfies Record<
   string,
@@ -109,15 +124,35 @@ type Row = {
   otherAccount?: true;
   // The interrupted turn came from that group, and the direct chat took over the route.
   fromGroup?: true;
+  // The shared session's route moved to this chat, so the turn resumes there.
+  elsewhere?: {
+    to: string;
+    chatType: "direct" | "group" | "channel";
+    accountId?: string;
+    // The message that moved the route also stored that chat's server and parent channel.
+    routeContext?: { peerId: string; guildId?: string; parentPeerId?: string };
+  };
   // The interrupted turn also answered an earlier message, sent under these other details.
   earlier?: { senderName?: string; senderUsername?: string };
   outcome: "ran" | "gated";
 };
 
 const GROUP = "telegram:-100500";
+const groups = {
+  telegram: { kind: "group", id: "-100500", from: "telegram:group:-100500", to: GROUP },
+  // A thread: its policy comes from the parent channel on the server.
+  discord: {
+    kind: "channel",
+    id: "902",
+    parentId: "901",
+    spaceId: "900",
+    from: "discord:channel:902",
+    to: "channel:902",
+  },
+} as const;
 const externalDelivery = (
   route: { channel: string; to: string; accountId: string },
-  chatType: "direct" | "group" = "direct",
+  chatType: "direct" | "group" | "channel" = "direct",
 ) => ({
   kind: "external" as const,
   route: { channel: route.channel, accountId: route.accountId, target: { to: route.to } },
@@ -137,23 +172,33 @@ async function runRequesterTurn(
   const target = {
     agentId: "main",
     sessionKey:
-      row.movedRoute || row.sharedGroup
+      row.movedRoute || row.sharedGroup || row.elsewhere
         ? "agent:main:main"
         : `agent:main:${channel}:direct:${chatId}`,
     sessionId: `requester-facts-${arm}`,
   };
   const direct = { channel, to: `${channel}:${chatId}`, accountId: ACCOUNT };
-  const route = row.fromGroup ? { ...direct, to: GROUP } : direct;
-  const chatType = row.fromGroup ? "group" : "direct";
-  const moved = row.fromGroup
-    ? ({ chatType: "direct", delivery: externalDelivery(direct) } as const)
-    : ({
-        chatType: "group",
+  const group = row.fromGroup && channel !== "signal" ? groups[channel] : undefined;
+  const route = { ...direct, to: group?.to ?? direct.to };
+  const chatType = group?.kind ?? "direct";
+  const { elsewhere } = row;
+  const moved = elsewhere
+    ? {
+        chatType: elsewhere.chatType,
         delivery: externalDelivery(
-          { ...route, to: GROUP, ...(row.otherAccount && { accountId: "second" }) },
-          "group",
+          { channel, to: elsewhere.to, accountId: elsewhere.accountId ?? ACCOUNT },
+          elsewhere.chatType,
         ),
-      } as const);
+      }
+    : row.fromGroup
+      ? ({ chatType: "direct", delivery: externalDelivery(direct) } as const)
+      : ({
+          chatType: "group",
+          delivery: externalDelivery(
+            { ...route, to: GROUP, ...(row.otherAccount && { accountId: "second" }) },
+            "group",
+          ),
+        } as const);
   let result:
     | {
         to?: string;
@@ -202,11 +247,13 @@ async function runRequesterTurn(
       channel,
       accountId: ACCOUNT,
       messageId: "101",
-      from: row.fromGroup ? "telegram:group:-100500" : route.to,
+      from: group?.from ?? route.to,
       sender: { ...sender, name: "Requester" },
-      conversation: row.fromGroup
-        ? { kind: "group", id: "-100500", routePeer: { kind: "group", id: "-100500" } }
-        : { kind: "direct", id: chatId, routePeer: { kind: "direct", id: chatId } },
+      conversation: {
+        ...(group ?? { id: chatId }),
+        kind: chatType,
+        routePeer: { kind: chatType, id: group?.id ?? chatId },
+      },
       route: { agentId: "main", accountId: ACCOUNT, routeSessionKey: target.sessionKey },
       reply: { to: route.to },
       message: { rawBody: "Run the report" },
@@ -295,11 +342,29 @@ async function runRequesterTurn(
       await getReplyFromConfig(inbound, undefined, config);
     } else {
       await getReplyFromConfig(inbound, undefined, config);
-      if (row.sharedGroup) {
+      if (row.sharedGroup || elsewhere) {
         await applySessionEntryOperation(target, {
           kind: "fields",
           patch: moved,
         });
+      }
+      if (elsewhere?.routeContext) {
+        const scope = {
+          ...target,
+          storePath: resolveSessionStorePathCore(config.session?.store, {
+            agentId: target.agentId,
+          }),
+        };
+        const snapshot = await loadReplySessionInitializationSnapshot(scope);
+        const committed = await commitReplySessionInitialization({
+          ...scope,
+          activeSessionKey: target.sessionKey,
+          expectedRevision: snapshot.revision,
+          snapshotEntry: snapshot.currentEntry,
+          sessionEntry: expectDefined(snapshot.currentEntry, "session entry"),
+          routeContext: elsewhere.routeContext,
+        });
+        expect(committed.ok).toBe(true);
       }
       if (row.movedRoute) {
         // A live turn's marker also names its run, which its shell calls are saved under.
@@ -594,6 +659,169 @@ it.for<Row>([
     ]);
   },
 );
+
+const denyExec = { tools: { deny: ["exec"] } };
+const discordServer = { guilds: { "900": denyExec, "*": {} } };
+const otherDirectChat = { to: "telegram:3333", chatType: "direct" } as const;
+const otherGroup = { to: "telegram:-100600", chatType: "group" } as const;
+const otherThread = {
+  to: "channel:952",
+  chatType: "channel",
+  routeContext: { peerId: "952", guildId: "950", parentPeerId: "951" },
+} as const;
+const groupSenderRules = (toolsBySender: Record<string, { deny?: string[] }>) => ({
+  telegram: { groups: { "-100500": { toolsBySender } } },
+});
+it.for<Row>([
+  {
+    label: "a direct chat denies, resumed in another direct chat",
+    channel: "telegram",
+    channels: { telegram: dmDeny },
+    elsewhere: otherDirectChat,
+    outcome: "gated",
+  },
+  {
+    label: "another direct chat denies, resumed there",
+    channel: "telegram",
+    channels: { telegram: { direct: { "3333": denyExec } } },
+    elsewhere: otherDirectChat,
+    outcome: "gated",
+  },
+  {
+    label: "neither direct chat denies",
+    channel: "telegram",
+    elsewhere: otherDirectChat,
+    outcome: "ran",
+  },
+  {
+    label: "a direct chat denies, resumed in another one on another account",
+    channel: "telegram",
+    channels: { telegram: { accounts: { default: dmDeny, work: {} } } },
+    elsewhere: { ...otherDirectChat, accountId: "work" },
+    outcome: "gated",
+  },
+  {
+    label: "another account's direct chat denies, resumed there",
+    channel: "telegram",
+    channels: {
+      telegram: { accounts: { default: {}, work: { direct: { "3333": denyExec } } } },
+    },
+    elsewhere: { ...otherDirectChat, accountId: "work" },
+    outcome: "gated",
+  },
+  {
+    label: "a group denies, resumed in another person's direct chat",
+    channel: "telegram",
+    channels: { telegram: groupDeny },
+    fromGroup: true,
+    elsewhere: otherDirectChat,
+    outcome: "gated",
+  },
+  {
+    label: "a group denies this sender, resumed in a direct chat",
+    channel: "telegram",
+    channels: groupSenderRules({ [`id:${TELEGRAM_SENDER}`]: { deny: ["exec"] }, "*": {} }),
+    fromGroup: true,
+    elsewhere: otherDirectChat,
+    outcome: "gated",
+  },
+  {
+    label: "a group allows only this sender, resumed in a direct chat",
+    channel: "telegram",
+    channels: groupSenderRules({ [`id:${TELEGRAM_SENDER}`]: {}, "*": { deny: ["exec"] } }),
+    fromGroup: true,
+    elsewhere: otherDirectChat,
+    outcome: "ran",
+  },
+  {
+    label: "a group denies, resumed in another group",
+    channel: "telegram",
+    channels: { telegram: groupDeny },
+    fromGroup: true,
+    elsewhere: otherGroup,
+    outcome: "gated",
+  },
+  {
+    label: "another group denies, resumed there",
+    channel: "telegram",
+    channels: { telegram: { groups: { "-100600": denyExec } } },
+    fromGroup: true,
+    elsewhere: otherGroup,
+    outcome: "gated",
+  },
+  {
+    label: "a group denies, resumed on another account",
+    channel: "telegram",
+    channels: { telegram: { accounts: { default: groupDeny, work: {} } } },
+    fromGroup: true,
+    elsewhere: { to: GROUP, chatType: "group", accountId: "work" },
+    outcome: "gated",
+  },
+  {
+    label: "another account's group denies, resumed there",
+    channel: "telegram",
+    channels: { telegram: { accounts: { default: {}, work: groupDeny } } },
+    fromGroup: true,
+    elsewhere: { to: GROUP, chatType: "group", accountId: "work" },
+    outcome: "gated",
+  },
+  {
+    label: "a thread's parent channel denies, resumed in a direct chat",
+    channel: "discord",
+    channels: { discord: { guilds: { "900": { channels: { "901": denyExec } } } } },
+    fromGroup: true,
+    elsewhere: { to: "user:3333", chatType: "direct" },
+    outcome: "gated",
+  },
+  {
+    label: "a thread's server denies, resumed on another account",
+    channel: "discord",
+    channels: { discord: { accounts: { default: discordServer, work: {} } } },
+    fromGroup: true,
+    elsewhere: { to: "channel:902", chatType: "channel", accountId: "work" },
+    outcome: "gated",
+  },
+  {
+    label: "another thread's parent channel denies, resumed there",
+    channel: "discord",
+    channels: { discord: { guilds: { "950": { channels: { "951": denyExec } } } } },
+    fromGroup: true,
+    elsewhere: otherThread,
+    outcome: "gated",
+  },
+  {
+    label: "only an unrelated server denies, resumed in another thread",
+    channel: "discord",
+    channels: { discord: { guilds: { "960": denyExec } } },
+    fromGroup: true,
+    elsewhere: otherThread,
+    outcome: "ran",
+  },
+  {
+    label: "the sender's alias is denied, resumed on another account",
+    channel: "signal",
+    channels: { signal: { accounts: { default: {}, work: {} } } },
+    toolsBySender: { [`channel:signal:${SIGNAL_UUID}`]: { deny: ["exec"] } },
+    elsewhere: { to: `signal:${SIGNAL_SENDER}`, chatType: "direct", accountId: "work" },
+    outcome: "gated",
+  },
+  {
+    label: "somebody else is denied, resumed on another account",
+    channel: "signal",
+    channels: { signal: { accounts: { default: {}, work: {} } } },
+    toolsBySender: { "channel:signal:+15550000000": { deny: ["exec"] } },
+    elsewhere: { to: `signal:${SIGNAL_SENDER}`, chatType: "direct", accountId: "work" },
+    outcome: "ran",
+  },
+])("keeps both chats' tool rules when a turn resumes elsewhere: $label", async (row, context) => {
+  expect(await runRequesterTurn(row, "resumed", context)).toMatchObject({
+    to: row.elsewhere?.to,
+    offered: true,
+    outcome: row.outcome,
+    ran: row.outcome === "ran",
+    warn: 0,
+  });
+});
 
 it.for(["the Control UI", "an automation", "a visible subagent"])(
   "keeps the tools for the result of a command started from %s when no chat rule applies",
