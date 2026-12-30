@@ -1270,6 +1270,8 @@ const startupEnglish = {
       recoveryStepBrowser: "Browser sign-in may require a separate pairing approval.",
       recoveryReload: "Reload page",
       browserSignIn: "Browser sign-in",
+      terminalPending:
+        "Waiting for the OpenClaw app. To retry, use Back in the Android Settings header, then reopen Terminal.",
       focusPending:
         "Waiting for the OpenClaw app. If it doesn’t connect, go back and reopen this view from the app.",
       dialogPending: "Waiting for the OpenClaw app. You can cancel the switch while it connects.",

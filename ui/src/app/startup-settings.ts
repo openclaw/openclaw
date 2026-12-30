@@ -218,19 +218,19 @@ export function resolveApplicationStartupSettings(
   const gatewayUrlRaw = remoteIngress
     ? null
     : (params.get("gatewayUrl") ?? hashParams.get("gatewayUrl"));
-  const nextGatewayUrl = normalizeOptionalString(gatewayUrlRaw) ?? "";
-  // Until Android admission resolves, even the saved destination is only a proposal.
-  // Keep its credentials with the link; do not reset or persist a browser session yet.
-  const requiresConfirmation = Boolean(
-    nextGatewayUrl &&
-    (pendingNativeControlAuth?.deferBrowserStart || nextGatewayUrl !== settings.gatewayUrl),
-  );
   const queryToken = params.get("token");
   const hashToken = hashParams.get("token");
   const hasTokenParam = hashToken != null || queryToken != null;
   const token = remoteIngress ? undefined : normalizeOptionalString(hashToken ?? queryToken);
   const hasBootstrapTokenParam = !remoteIngress && hashParams.has("bootstrapToken");
   const bootstrapToken = normalizeOptionalString(hashParams.get("bootstrapToken"));
+  const nextGatewayUrl =
+    normalizeOptionalString(gatewayUrlRaw) ??
+    (token || bootstrapToken ? matchedNativeGateway : null);
+  const requiresConfirmation = Boolean(
+    nextGatewayUrl &&
+    (pendingNativeControlAuth?.deferBrowserStart || nextGatewayUrl !== settings.gatewayUrl),
+  );
   const bootstrapProfile = normalizeOptionalString(
     hashParams.get(CONTROL_UI_BOOTSTRAP_PROFILE_FRAGMENT_PARAM),
   );

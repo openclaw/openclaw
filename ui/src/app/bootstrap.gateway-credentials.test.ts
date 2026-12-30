@@ -841,6 +841,106 @@ describe("pending Gateway credentials", () => {
   });
 
   it.each([
+    { kind: "token", choice: "confirm" },
+    { kind: "bootstrapToken", choice: "confirm" },
+    { kind: "token", choice: "cancel" },
+    { kind: "bootstrapToken", choice: "cancel" },
+    { kind: "token", choice: "native" },
+    { kind: "bootstrapToken", choice: "native" },
+  ] as const)(
+    "holds an implicit page $kind until selection ($choice)",
+    async ({ kind, choice }) => {
+      vi.stubGlobal("navigator", {
+        language: "en-US",
+        platform: "Linux",
+        userAgent: "Android WebView",
+      });
+      vi.stubGlobal("WebSocket", MockWebSocket);
+      vi.stubGlobal("crypto", webcrypto);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ basePath: "" })),
+      );
+      const saved = "wss://saved.example";
+      const page = "wss://gateway.example";
+      saveSettings({
+        ...loadSettings(),
+        gatewayUrl: saved,
+        sessionKey: "agent:main:prior",
+        lastActiveSessionKey: "agent:main:prior",
+      });
+      const prior = loadSettings();
+      expect(prior.gatewayUrl).toBe(saved);
+      expect(prior.sessionKey).toBe("agent:main:prior");
+      const seen: GatewayBrowserClientOptions[] = [];
+      captureGatewayClients((_client, options) => {
+        seen.push(options);
+      });
+      window.history.replaceState(
+        {},
+        "",
+        `/settings/appearance#nativeControlAuth=${encodeURIComponent(page)}&${kind}=synthetic-page`,
+      );
+      runtime = bootstrapApplication();
+      vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
+      await runtime.start();
+      expect(runtime.pendingGatewayConnection?.gatewayUrl).toBe(page);
+      expect(runtime.context.gateway.connection).toMatchObject({
+        gatewayUrl: saved,
+        token: prior.token,
+        bootstrapToken: "",
+      });
+      expect(loadSettings()).toMatchObject({
+        gatewayUrl: saved,
+        token: prior.token,
+        sessionKey: prior.sessionKey,
+        lastActiveSessionKey: prior.lastActiveSessionKey,
+      });
+      if (choice === "cancel") {
+        runtime.cancelPendingGatewayConnection();
+        expect(runtime.pendingGatewayConnection).toBeNull();
+        expect(runtime.confirmPendingGatewayConnection()).toBe(false);
+        expect(seen).toHaveLength(0);
+        expect(loadSettings().sessionKey).toBe(prior.sessionKey);
+        return;
+      }
+      if (choice === "native") {
+        const channel = new MessageChannel();
+        try {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              data: JSON.stringify({ type: "openclaw.native-control-auth", gatewayUrl: page }),
+              origin: "",
+              ports: [channel.port2 as unknown as MessagePort],
+            }),
+          );
+          await vi.waitFor(() => expect(seen).toHaveLength(1));
+          expect(runtime.pendingGatewayConnection).toBeNull();
+          expect(runtime.context.gateway.connection).toMatchObject({
+            gatewayUrl: page,
+            token: "",
+            bootstrapToken: "",
+          });
+          expect(seen[0]?.nativeConnectAuth).toBeTypeOf("function");
+        } finally {
+          channel.port1.close();
+          channel.port2.close();
+        }
+        return;
+      }
+      runtime.context.gateway.showNativeRecovery?.();
+      expect(seen).toHaveLength(0);
+      expect(runtime.confirmPendingGatewayConnection()).toBe(true);
+      expect(seen).toHaveLength(1);
+      expect(runtime.context.gateway.connection).toMatchObject({
+        gatewayUrl: page,
+        [kind]: "synthetic-page",
+      });
+      expect(seen[0]?.nativeConnectAuth).toBeUndefined();
+    },
+  );
+
+  it.each([
     { linkGatewayUrl: "wss://saved.example", action: "confirm" },
     { linkGatewayUrl: "wss://gateway.example", action: "match" },
     { linkGatewayUrl: "wss://saved.example", action: "cancel" },

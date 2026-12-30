@@ -523,10 +523,19 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
           <div class={terminal() ? "terminal-view-unavailable" : "desktop-view-unavailable"}>
             <div class="stack">
               <span>{t(terminal() ? "terminal.unavailable" : "desktop.unavailable")}</span>
-              <Show when={snapshot().nativeAdmission}>
-                <span>{t("connection.nativeAdmission.focusPending")}</span>
+              <Show
+                when={terminal() && snapshot().nativeAdmission}
+                fallback={
+                  <>
+                    <Show when={snapshot().nativeAdmission}>
+                      <span>{t("connection.nativeAdmission.focusPending")}</span>
+                    </Show>
+                    <Escape label={t("common.back")} />
+                  </>
+                }
+              >
+                <span>{t("connection.nativeAdmission.terminalPending")}</span>
               </Show>
-              <Escape label={t("common.back")} />
             </div>
           </div>
         </Show>

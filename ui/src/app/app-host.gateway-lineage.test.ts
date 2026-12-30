@@ -399,6 +399,17 @@ describe("Control UI Gateway target lineage", () => {
     expect(container.innerHTML).toContain("<openclaw-app-shell");
   });
 
+  it("directs a fresh native Terminal to the Android header instead of the web root", async () => {
+    const { gateway } = createGatewayHarness();
+    const waiting = {
+      ...gateway,
+      snapshot: { ...gateway.snapshot, nativeAdmission: "pending" as const },
+    };
+    const { container } = await createGatewaySurface(waiting, "/focus/terminal");
+    expect(container.textContent).toContain("Back in the Android Settings header");
+    expect(container.querySelector(".terminal-view-unavailable button")).toBeNull();
+  });
+
   it.each(["desktop", "terminal"] as const)(
     "shows retryable Gateway startup in the standalone %s document",
     async (documentView) => {
