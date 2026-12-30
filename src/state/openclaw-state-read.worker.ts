@@ -154,7 +154,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
         withStateDatabaseColdAdmission(
           {
             databasePath: input.databasePath,
-            busyTimeoutMs: remainingStateReadAdmissionMs(input.cliAdmissionDeadlineAtMs),
+            busyTimeoutMs: remainingStateReadAdmissionMs(input.cliAdmissionDeadlineNs),
           },
           () =>
             openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(

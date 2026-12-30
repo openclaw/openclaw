@@ -16,6 +16,7 @@ import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { closePostgresPool } from "../infra/postgres-sync/pool.js";
 import type { BridgeWorkerData } from "../infra/postgres-sync/protocol.js";
+import { readProcessClockNs } from "../infra/process-clock.js";
 import {
   publishSqliteDatabaseAdmission,
   retireSqliteDatabaseAdmissionForPath,
@@ -511,7 +512,9 @@ describe.each([
   });
 
   if (command.type === "backup.runs") {
-    it("does not restart an expired CLI admission window at the worker", async () => {
+    it("keeps the CLI admission deadline when the worker wall clock moves back", async () => {
+      const cliAdmissionDeadlineNs = readProcessClockNs() - 1n;
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() - 10_000);
       freshAdmission.mockImplementationOnce(() => {
         throw new StateDatabaseAdmissionPendingError(request.databasePath, "Schema lease pending");
       });
@@ -520,7 +523,7 @@ describe.each([
           ...request,
           command,
           checkFreshAdmission: true,
-          cliAdmissionDeadlineAtMs: Date.now() - 1,
+          cliAdmissionDeadlineNs,
         },
         channel,
       );

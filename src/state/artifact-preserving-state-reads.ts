@@ -7,6 +7,7 @@ import {
   isOneShotCliWorker,
 } from "../infra/database-engine/admission-scope.js";
 import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
+import { readProcessClockNs } from "../infra/process-clock.js";
 import {
   throwSqliteLifecycleErrors,
   SqliteSnapshotCleanupError,
@@ -58,18 +59,18 @@ export function cliStateReadTimeoutMs(): number | undefined {
     : undefined;
 }
 
-export function remainingStateReadAdmissionMs(deadlineAtMs: number | undefined): number {
-  return deadlineAtMs === undefined
+export function remainingStateReadAdmissionMs(deadlineNs: bigint | undefined): number {
+  return deadlineNs === undefined
     ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS
-    : Math.max(0, deadlineAtMs - Date.now());
+    : Math.max(0, Math.ceil(Number(deadlineNs - readProcessClockNs()) / 1_000_000));
 }
 
 export function prepareStateReadAdmission<T>(
   databasePath: string,
-  { signal, cliAdmissionDeadlineAtMs }: OpenClawStateReadAuthority,
+  { signal, cliAdmissionDeadlineNs }: OpenClawStateReadAuthority,
   prepare: () => Promise<T>,
 ): () => Promise<T> {
-  if (cliAdmissionDeadlineAtMs === undefined && !isStartupConfigStateRead()) {
+  if (cliAdmissionDeadlineNs === undefined && !isStartupConfigStateRead()) {
     return prepare;
   }
   return () =>
@@ -77,7 +78,7 @@ export function prepareStateReadAdmission<T>(
       {
         databasePath,
         signal,
-        busyTimeoutMs: remainingStateReadAdmissionMs(cliAdmissionDeadlineAtMs),
+        busyTimeoutMs: remainingStateReadAdmissionMs(cliAdmissionDeadlineNs),
       },
       prepare,
     );

@@ -319,7 +319,7 @@ class StateReadTransport {
           liveStateReads: context.liveStateReads,
         },
         databasePath: context.admission.databasePath,
-        cliAdmissionDeadlineAtMs: authority.cliAdmissionDeadlineAtMs,
+        cliAdmissionDeadlineNs: authority.cliAdmissionDeadlineNs,
         location,
         checkFreshAdmission,
         expectedIdentity,
