@@ -15,7 +15,7 @@ export function keepNoVncCursorAboveFullscreen(rfb: NoVncCursorHost, target: HTM
   const canvas = rfb._cursor._canvas;
   const document = target.ownerDocument;
   const sync = () => {
-    if (!canvas.isConnected || typeof canvas.showPopover !== "function") {
+    if (!canvas.isConnected) {
       return;
     }
     canvas.popover = null;
