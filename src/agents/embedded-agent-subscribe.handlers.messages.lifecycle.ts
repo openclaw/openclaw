@@ -9,7 +9,6 @@ import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-
 import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { resolveAssistantMessagePhase } from "../shared/chat-message-content.js";
-import { findCodeRegions } from "../shared/text/code-regions.js";
 import { isToolCallBlockType } from "../shared/tool-block-contract.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
@@ -191,13 +190,11 @@ export function handleMessageEnd(
         joinWith: "\n",
         normalizeText: (chunk) => chunk.trim(),
       }) ?? "";
+    const openToolName = ctx.params.lastReplyOpenToolName?.();
     const toolDetection = structuredToolInvocation
       ? null
-      : detectToolCallShapedText(
-          text,
-          (name) => isRegisteredToolName(name, ctx.builtinToolNames) === true,
-          findCodeRegions,
-        );
+      : (detectToolCallShapedText(text) ??
+        (openToolName ? { kind: "xml_tool_call", toolName: openToolName } : null));
     if (toolDetection) {
       const provider = normalizeOptionalString(assistantMessage.provider);
       const model = normalizeOptionalString(assistantMessage.model);

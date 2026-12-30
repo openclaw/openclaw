@@ -24,9 +24,9 @@ export type PreparedStreamRuntime = {
   lastReplyScrubbedEndingToolName?: ReturnType<
     typeof installEmbeddedAttemptStreamGuards
   >["lastReplyScrubbedEndingToolName"];
-  lastReplyUnfinishedToolName?: ReturnType<
+  lastReplyOpenToolName?: ReturnType<
     typeof installEmbeddedAttemptStreamGuards
-  >["lastReplyUnfinishedToolName"];
+  >["lastReplyOpenToolName"];
   onBlockReplyFlush: Parameters<typeof prepareEmbeddedAttemptStream>[0]["onBlockReplyFlush"];
   promptActiveSession: (
     prompt: string,

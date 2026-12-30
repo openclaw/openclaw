@@ -433,6 +433,7 @@ function prepareStream(
       attempt.onContextAccountingEvent?.(event);
     },
     builtinToolNames: agentSession.builtinToolNames,
+    lastReplyOpenToolName: input.lastReplyOpenToolName,
     coreBuiltinToolNames: agentSession.coreBuiltinToolNames,
     replaySafeToolNames: agentSession.replaySafeToolNames,
     codeModeExecToolNames: agentSession.codeModeExecToolNames,

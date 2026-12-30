@@ -1,4 +1,7 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
+import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import {
   collectStreamEvents,
   createFakeStream,
@@ -29,3 +32,33 @@ export const createPromotionStream = (
   params: Parameters<typeof createFakeStream>[0],
   toolName = "exec",
 ) => wrapPromotionStream(() => createFakeStream(params), toolName);
+
+export async function normalizeTextReply(text: string, toolNames: string[]) {
+  let openToolName: string | undefined;
+  const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
+    () => {
+      const message = makeAgentAssistantMessage({
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+      });
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end();
+      return stream;
+    },
+    new Set(toolNames),
+    (_scrubbed, open) => {
+      openToolName = open;
+    },
+  );
+  const stream = await wrapped(
+    makeProviderModelFixture({
+      id: "qwen-local",
+      provider: "vllm",
+      api: "openai-responses",
+      baseUrl: "https://example.com",
+    }),
+    { messages: [] },
+  );
+  return { message: await stream.result(), openToolName };
+}

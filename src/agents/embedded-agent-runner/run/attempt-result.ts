@@ -324,7 +324,7 @@ export function completeEmbeddedAttemptResult(
         resolveToolCallName(candidate, allowedToolNames, undefined, true);
       const allowed =
         resolveAllowed(name ?? (taggedCall ? taggedCall[1] : undefined)) ??
-        resolveAllowed(input.preparedStreamRuntime.lastReplyUnfinishedToolName?.());
+        resolveAllowed(input.preparedStreamRuntime.lastReplyOpenToolName?.());
       if (allowed) {
         textToolCall = { name: allowed };
       }

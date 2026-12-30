@@ -53,7 +53,7 @@ type ResultInput = {
   allowedToolNames?: string[];
   capabilityToolNames?: string[];
   lastReplyScrubbedEndingToolName?: string;
-  lastReplyUnfinishedToolName?: string;
+  lastReplyOpenToolName?: string;
 };
 
 function createResultFixture(params: ResultInput = {}) {
@@ -131,7 +131,7 @@ function createResultFixture(params: ResultInput = {}) {
       },
       cache: {},
       lastReplyScrubbedEndingToolName: () => params.lastReplyScrubbedEndingToolName,
-      lastReplyUnfinishedToolName: () => params.lastReplyUnfinishedToolName,
+      lastReplyOpenToolName: () => params.lastReplyOpenToolName,
     },
   };
   return { input, state, settled, prompt, hookRunner };
@@ -260,19 +260,16 @@ describe("attempt result projection", () => {
     ["a scrubbed call", "notes", "read", "write", "read"],
     ["an inline call", "Let me check <function=read><parameter=path>a", undefined, "write", "read"],
     ["an unavailable tool", "notes", undefined, "other", undefined],
-  ])(
-    "uses an unfinished call only as a last resort: %s",
-    (_name, text, scrubbed, unfinished, expected) => {
-      expect(
-        completeResult({
-          currentAttemptCompletedAssistant: textAssistant(text),
-          allowedToolNames: ["read", "write"],
-          lastReplyScrubbedEndingToolName: scrubbed,
-          lastReplyUnfinishedToolName: unfinished,
-        }).textToolCallName,
-      ).toBe(expected);
-    },
-  );
+  ])("uses an open call only as a last resort: %s", (_name, text, scrubbed, open, expected) => {
+    expect(
+      completeResult({
+        currentAttemptCompletedAssistant: textAssistant(text),
+        allowedToolNames: ["read", "write"],
+        lastReplyScrubbedEndingToolName: scrubbed,
+        lastReplyOpenToolName: open,
+      }).textToolCallName,
+    ).toBe(expected);
+  });
 
   it.each([
     [

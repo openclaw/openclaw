@@ -3,7 +3,7 @@ import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/i
 import { copyAssistantEventTimes, captureStreamToolTiming } from "@openclaw/llm-core/event-stream";
 import {
   createPromotedPlainTextToolCallEvents,
-  findUnfinishedTextToolCallName,
+  findOpenTextToolCallName,
   normalizePlainTextToolCallStreamEvents,
   parseStandalonePlainTextToolCallBlocks,
   projectScrubbedPlainTextToolCallMessage,
@@ -67,10 +67,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
   stream: AssistantStream,
   policy: ReturnType<typeof createTextToolCallPolicy>,
   observeTools: boolean | undefined,
-  onResult?: (
-    scrubbedEndingToolName: string | undefined,
-    unfinishedToolName: string | undefined,
-  ) => void,
+  onResult?: (scrubbedEndingToolName: string | undefined, openToolName: string | undefined) => void,
 ): AssistantStream {
   const { allowedToolNames, matcher, resolveProtectedRanges, resolveToolName, scrub } = policy;
   const resolveQueueToolTiming = captureStreamToolTiming(stream, observeTools);
@@ -134,7 +131,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
     });
     onResult?.(
       scrubbedEndingToolName,
-      findUnfinishedTextToolCallName(message, matcher, resolveProtectedRanges),
+      findOpenTextToolCallName(message, matcher, resolveProtectedRanges),
     );
     return (normalized?.message ?? message) as Awaited<ReturnType<typeof originalResult>>;
   };
@@ -184,10 +181,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
 export function wrapStreamFnPromoteStandaloneTextToolCalls(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
-  onResult?: (
-    scrubbedEndingToolName: string | undefined,
-    unfinishedToolName: string | undefined,
-  ) => void,
+  onResult?: (scrubbedEndingToolName: string | undefined, openToolName: string | undefined) => void,
   guard?: ToolCallGuard,
 ): StreamFn {
   if (!allowedToolNames || allowedToolNames.size === 0) {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveCurrentSourceMessagingToolPartial } from "./embedded-agent-helpers/messaging-dedupe.js";
+import { normalizeTextReply } from "./embedded-agent-runner/run/attempt-tool-call-text-promotion.test-support.js";
 import { consumePendingAssistantReplyDirectivesIntoReply } from "./embedded-agent-subscribe.handlers.messages.replies.js";
 import { extractAssistantStreamSnapshot } from "./embedded-agent-subscribe.handlers.messages.snapshot.js";
 import {
@@ -82,6 +83,27 @@ describe("handleMessageEnd", () => {
     expect(ctx.state.assistantTurnCount).toBe(0);
   });
 
+  it.each([
+    ["quoted closing tags last", "echo </parameter></function>", "exec"],
+    ["spread quoted tags", "echo </parameter> and </function> seen", "exec"],
+    ["a finished call", "pwd", undefined],
+  ])("diagnoses the open call found before normalization: %s", async (_label, value, toolName) => {
+    const warn = vi.fn();
+    const ctx = createMessageEndContext({ warn, builtinToolNames: new Set(["exec"]) });
+    const tail = toolName ? "" : "\nThat is how it looked.";
+    const { message, openToolName } = await normalizeTextReply(
+      `<function=exec>\n<parameter=command>\n${value}\n</parameter>\n</function>${tail}`,
+      ["exec"],
+    );
+    ctx.params.lastReplyOpenToolName = () => openToolName;
+    await endMessage(ctx, { message });
+    expect(warn.mock.calls.map(([, detail]) => detail)).toEqual(
+      toolName
+        ? [expect.objectContaining({ pattern: "xml_tool_call", toolName, registeredTool: true })]
+        : [],
+    );
+  });
+
   it("diagnoses text pretending to call a registered tool", async () => {
     const warn = vi.fn();
     const ctx = createMessageEndContext({ warn, builtinToolNames: new Set(["read"]) });
@@ -99,57 +121,6 @@ describe("handleMessageEnd", () => {
       toolName: "read",
       registeredTool: true,
     });
-  });
-
-  it.each([
-    ["registered", ["exec"], true],
-    ["unregistered", ["read"], false],
-  ] as const)(
-    "diagnoses an XML call whose <tool_call> opener the server consumed: %s",
-    async (_label, toolNames, expected) => {
-      const warn = vi.fn();
-      const ctx = createMessageEndContext({ warn, builtinToolNames: new Set(toolNames) });
-      const text = [
-        "Let me save that note.",
-        "",
-        "<function=exec>",
-        "<parameter=command>",
-        "echo 'Seen: <function=NO_REPLY> then </parameter> and </function>' >> notes.md",
-        "</parameter>",
-        "</function>",
-        "</tool_call>",
-      ].join("\n");
-      await endText(ctx, text, { provider: "vllm", model: "qwen-local", stopReason: "stop" });
-      expect(warn.mock.calls).toEqual(
-        expected
-          ? [
-              [
-                expect.any(String),
-                {
-                  runId: "run-1",
-                  sessionId: "session-1",
-                  provider: "vllm",
-                  model: "qwen-local",
-                  pattern: "xml_tool_call",
-                  toolName: "exec",
-                  registeredTool: true,
-                },
-              ],
-            ]
-          : [],
-      );
-    },
-  );
-
-  it("does not diagnose an XML call example in an unfinished code fence", async () => {
-    const warn = vi.fn();
-    const ctx = createMessageEndContext({ warn, builtinToolNames: new Set(["exec"]) });
-    await endText(
-      ctx,
-      "Example:\n```xml\n<function=exec>\n<parameter=command>\npwd\n</parameter>\n</function>",
-      { provider: "vllm", model: "qwen-local", stopReason: "stop" },
-    );
-    expect(warn.mock.calls).toEqual([]);
   });
 
   it("diagnoses spoiler-wrapped transcript turns without logging their text", async () => {

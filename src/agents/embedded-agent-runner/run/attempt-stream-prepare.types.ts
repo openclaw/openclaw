@@ -36,6 +36,7 @@ export type PrepareEmbeddedAttemptStreamInput = {
     revokeApprovals: () => void,
   ) => Promise<void>;
   onModelUsage?: Parameters<typeof subscribeEmbeddedAgentSession>[0]["onModelUsage"];
+  lastReplyOpenToolName?: () => string | undefined;
   getUserTranscriptContexts?: Parameters<
     typeof subscribeEmbeddedAgentSession
   >[0]["getUserTranscriptContexts"];

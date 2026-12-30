@@ -2,16 +2,12 @@ import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
-import {
-  isOffsetInProtectedRanges,
-  type PlainTextToolCallNameMatcher,
-  type PlainTextToolCallProtectedRangeResolver,
+import type {
+  PlainTextToolCallNameMatcher,
+  PlainTextToolCallProtectedRangeResolver,
 } from "./contracts.js";
 import { parseStandalonePlainTextToolCallBlocks } from "./payload.js";
-import {
-  createCandidateScanView,
-  extractStandaloneCandidate,
-} from "./stream-normalizer-snapshot.js";
+import { extractStandaloneCandidate } from "./stream-normalizer-snapshot.js";
 
 type ToolCallShapedTextDetection = {
   kind: "json_tool_call" | "xml_tool_call" | "bracketed_tool_call" | "react_action";
@@ -19,7 +15,7 @@ type ToolCallShapedTextDetection = {
 };
 
 const TOOL_TEXT_PREFILTER_RE =
-  /(?:tool[_\s-]?calls?|function[_\s-]?call|["'](?:name|tool_name|function|arguments|args|input|parameters|tool_calls)["']|<\s*tool_call\b|<function=|Action\s*:|\[END_TOOL_REQUEST\])/i;
+  /(?:tool[_\s-]?calls?|function[_\s-]?call|["'](?:name|tool_name|function|arguments|args|input|parameters|tool_calls)["']|<\s*tool_call\b|Action\s*:|\[END_TOOL_REQUEST\])/i;
 const MAX_SCAN_CHARS = 20_000;
 const MAX_JSON_CANDIDATES = 20;
 const MAX_JSON_CANDIDATE_CHARS = 8_000;
@@ -153,20 +149,9 @@ function detectJsonToolCall(text: string): ToolCallShapedTextDetection | null {
   return null;
 }
 
-function detectXmlToolCall(
-  text: string,
-  hasToolName?: PlainTextToolCallNameMatcher["hasExactName"],
-  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
-): ToolCallShapedTextDetection | null {
+function detectXmlToolCall(text: string): ToolCallShapedTextDetection | null {
   if (!/<\s*tool_call\b/i.test(text)) {
-    const toolName =
-      hasToolName &&
-      findUnfinishedTextToolCallName(
-        { content: text },
-        { hasExactName: hasToolName, hasNamePrefix: () => false },
-        resolveProtectedRanges,
-      );
-    return toolName ? { kind: "xml_tool_call", toolName } : null;
+    return null;
   }
   if (!/<\s*function=/i.test(text) && !/["']name["']\s*:\s*["'][^"']{1,120}["']/i.test(text)) {
     return null;
@@ -241,84 +226,67 @@ function detectReactAction(text: string): ToolCallShapedTextDetection | null {
   return { kind: "react_action", toolName: match[1] };
 }
 
-export function detectToolCallShapedText(
-  text: string,
-  hasToolName?: PlainTextToolCallNameMatcher["hasExactName"],
-  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
-): ToolCallShapedTextDetection | null {
+export function detectToolCallShapedText(text: string): ToolCallShapedTextDetection | null {
   const trimmed = text.slice(0, MAX_SCAN_CHARS).trim();
   if (!trimmed || !TOOL_TEXT_PREFILTER_RE.test(trimmed)) {
     return null;
   }
   return (
     detectBracketedToolCall(trimmed) ??
-    detectXmlToolCall(trimmed, hasToolName, resolveProtectedRanges) ??
+    detectXmlToolCall(trimmed) ??
     detectJsonToolCall(trimmed) ??
     detectReactAction(trimmed)
   );
 }
 
-export function findUnfinishedTextToolCallName(
+const CALL_BOUNDARY_RE =
+  /(^[^\S\n]*)?<function=([^<>\s]+)>(\s*)<parameter=[^<>\s]+>|<\/parameter>\s*<\/function>/gim;
+const FINAL_CLOSE_RE =
+  /^[^\S\n]*(<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>)\s*(?:<\/?tool_calls?>\s*)*(?![\s\S])/im;
+
+export function findOpenTextToolCallName(
   message: unknown,
   matcher: PlainTextToolCallNameMatcher,
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
 ): string | undefined {
-  const candidate = extractStandaloneCandidate(message);
-  if (!candidate || candidate.text.length > MAX_ATTEMPT_CHARS) {
+  const text = extractStandaloneCandidate(message)?.text ?? "";
+  const finalClose = FINAL_CLOSE_RE.exec(text);
+  if (!finalClose) {
     return undefined;
   }
-  const { text } = candidate;
-  const closers = Array.from(
-    text.matchAll(/^[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>/gim),
-  );
-  const close = closers.pop();
-  if (
-    !close ||
-    text
-      .slice(close.index + close[0].length)
-      .replace(/<\/?tool_calls?>/gi, "")
-      .trim()
-  ) {
-    return undefined;
-  }
-  const protectedRanges = resolveProtectedRanges?.(text) ?? [];
-  if (isOffsetInProtectedRanges(close.index, protectedRanges)) {
-    return undefined;
-  }
-  const view = createCandidateScanView(candidate, resolveProtectedRanges);
-  const lastClose =
-    closers.findLast((match) => !isOffsetInProtectedRanges(match.index, protectedRanges))?.index ??
-    0;
-  const names = new Set<string>();
-  let open = false;
-  for (const opener of text.matchAll(
-    /^([^\S\n]*)<function=([^<>\s]+)>|<function=([^<>\s]+)>[^\S\n]*\n/gim,
-  )) {
-    const name = opener[2] ?? opener[3] ?? "";
-    if (names.size > 1 || (open && names.has(name)) || !matcher.hasExactName(name)) {
+  const finalStart = finalClose.index + finalClose[0].indexOf("<");
+  const ranges = (resolveProtectedRanges?.(text) ?? []).toSorted((a, b) => a.start - b.start);
+  const open: string[] = [];
+  let closedEnd = -1;
+  let closedNames = new Set<string>();
+  let nextRange = 0;
+  let protectedEnd = 0;
+  for (const token of text.matchAll(CALL_BOUNDARY_RE)) {
+    const [raw, indent, name, gap] = token;
+    const start = token.index + (indent?.length ?? 0);
+    for (; (ranges[nextRange]?.start ?? Infinity) <= start; nextRange += 1) {
+      protectedEnd = Math.max(protectedEnd, ranges[nextRange]!.end);
+    }
+    if (start < protectedEnd) {
       continue;
     }
-    const start = opener.index + (opener[1]?.length ?? 0);
-    const scan = view.scan(start, matcher);
-    if (!scan?.matches.xmlish || scan.xmlish.kind === "prefix") {
+    if (name) {
+      open.push(indent !== undefined || gap?.includes("\n") ? name : "");
       continue;
     }
-    const { xmlish } = scan;
-    const call = xmlish.kind === "complete" ? xmlish : xmlish.candidate;
-    if (!call?.parameters.length || (xmlish.kind === "invalid" && start < lastClose)) {
-      continue;
+    if (closedEnd < 0 || text.slice(closedEnd, start).trim()) {
+      closedNames = new Set();
     }
-    names.add(name);
-    open ||=
-      xmlish.kind === "invalid"
-        ? opener[1] !== undefined
-        : !text
-            .slice(xmlish.end, close.index + close[0].length)
-            .replace(/<\/(?:parameter|function)>/gi, "")
-            .trim();
+    if (start === finalStart) {
+      const names = [...new Set([...open, ...closedNames])].filter(
+        (candidate) => candidate && matcher.hasExactName(candidate),
+      );
+      return names.length === 1 ? names[0] : undefined;
+    }
+    closedNames.add(open.pop() ?? "");
+    closedEnd = start + raw.length;
   }
-  const [name] = names;
-  return open && names.size === 1 ? name : undefined;
+  return undefined;
 }
 
 function unwrapToolCallTag(text: string): string | undefined {

@@ -6,6 +6,7 @@ import {
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
 import {
   assistantMessage,
+  normalizeTextReply,
   collectPromotionEvents,
   messageContent,
   record,
@@ -185,9 +186,7 @@ it.each([
   );
   const stream = await wrapped({} as never, {} as never, {} as never);
   const result = record(await stream.result(), "result message");
-  expect(onResult.mock.calls.map(([scrubbed]) => scrubbed)).toEqual([
-    expected ? "read" : undefined,
-  ]);
+  expect(onResult.mock.calls[0]?.[0]).toBe(expected ? "read" : undefined);
   if (expected) {
     expect(JSON.stringify(result.content)).not.toContain("notes.txt");
   }
@@ -210,8 +209,8 @@ it.each([
     "read",
   ],
   [
-    "a call that quotes an unavailable tool's call",
-    "<function=read>\n<parameter=path>\nnotes </parameter> then <function=NO_REPLY>\n<parameter=x>\nseen\n</parameter>\n</function>",
+    "a call that quotes another tool's finished call",
+    "<function=read>\n<parameter=path>\nold </parameter> then\n<function=write>\n<parameter=path>\nquoted </parameter></function> copy\n</parameter>\n</function>",
     "read",
   ],
   [
@@ -221,32 +220,27 @@ it.each([
   ],
   [
     "an inline tag mention before the call",
-    "The token <function=read> is a header.\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    "The tags <function=read><parameter=path> open it.\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
     "write",
   ],
   [
-    "a closed malformed example before the call",
-    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\nI'll save the note now.\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    "a finished example before the call",
+    "<function=read><parameter=path>old.md</parameter></function>\nI'll save it now.\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
     "write",
   ],
   [
-    "a malformed example before a final call to another tool",
-    '<function=read>\n<parameter=path>\nold </parameter> then\n\nI\'ll save the note now.\n[tool:write]\n{"path":"notes.md"}',
+    "two open calls to different tools",
+    "<function=read>\n<parameter=path>\nold </parameter> then\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
     undefined,
   ],
   [
-    "a call that quotes another available tool's call",
-    "<function=read>\n<parameter=path>\nold </parameter> then\n<function=write>\n<parameter=path>\nquoted </parameter></function> copy\n</parameter>\n</function>",
+    "a broken example with a compact close before prose",
+    "<function=read>\n<parameter=path>\nold </parameter> then</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
     undefined,
   ],
   [
-    "a malformed example before prose that names the closing tags",
-    "<function=read>\n<parameter=path>\nold </parameter> then\n\nIt has to end with </parameter></function>",
-    undefined,
-  ],
-  [
-    "a finished call before prose that lists the closing tags",
-    "<function=read>\n<parameter=path>\nnotes</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
+    "a broken example before prose that names the tags",
+    "<function=read>\n<parameter=path>\nold </parameter> then\n\nIt ends with </parameter></function>",
     undefined,
   ],
   [
@@ -264,19 +258,6 @@ it.each([
     "<function=other>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
     undefined,
   ],
-] as const)(
-  "reports the only call still open at the end of a reply: %s",
-  async (_name, text, expected) => {
-    const onResult = vi.fn();
-    const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
-      (() => ({
-        result: async () => assistantMessage([{ type: "text", text }]),
-        async *[Symbol.asyncIterator]() {},
-      })) as never,
-      new Set(["read", "write"]),
-      onResult,
-    );
-    await (await wrapped({} as never, {} as never, {} as never)).result();
-    expect(onResult.mock.calls[0]?.[1]).toBe(expected);
-  },
-);
+] as const)("reports the only call still open at the end: %s", async (_name, text, expected) => {
+  expect((await normalizeTextReply(text, ["read", "write"])).openToolName).toBe(expected);
+});
