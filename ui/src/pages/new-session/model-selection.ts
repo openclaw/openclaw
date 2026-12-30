@@ -39,7 +39,7 @@ export type ModelSelectionChange = (
   >,
 ) => void;
 
-export function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
+function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
   const separator = model.indexOf("/");
   if (separator <= 0) {
     return model;
@@ -144,16 +144,10 @@ export abstract class NewSessionModelSelection {
     this.restoringPreference = false;
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    if (!this.holdsSavedModel()) {
-      this.persistSelection();
-    }
+    this.persistSelection();
     this.onDraftSelectionChange?.();
     this.notify();
   };
-
-  protected holdsSavedModel(): boolean {
-    return false;
-  }
 
   protected readonly selectFastMode = (value: ChatFastModeSelectValue) => {
     this.selectionGeneration += 1;

@@ -1262,64 +1262,6 @@ it.each([
   },
 );
 
-it.each(["is edited again", "catalog completes", "names another model"])(
-  "keeps the saved model when Effort changes during discovery and then it %s",
-  async (next) => {
-    const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
-    state.context.config.current.newSessionModelDefaults = "last-used";
-    const row = (provider: string, id: string, stops: string[]) => ({
-      provider,
-      id,
-      name: id,
-      reasoning: true,
-      thinkingLevels: stops.map((level) => ({ id: level, label: level })),
-    });
-    const fallback = row("example", "default", ["low", "high"]);
-    const another = next === "names another model";
-    state.request.mockResolvedValueOnce({ models: [fallback], pendingProviders: ["remembered"] });
-    state.request.mockResolvedValue({
-      models: [fallback, row("remembered", another ? "b" : "a", ["high", "xhigh"])],
-    });
-    const stored: Record<string, unknown> = { model: "remembered/a", thinkingLevel: "high" };
-    const control = managed.make(
-      () => undefined,
-      (patch) => Object.assign(stored, patch),
-      undefined,
-      () => stored,
-    );
-    const agent = { id: "main", model: { primary: "example/default" } };
-    const load = () =>
-      control.load(state.context, "main", true, { agent, preference: { ...stored } });
-    const pickLow = () => {
-      const props = control.renderProps({
-        context: state.context,
-        agent,
-        agentId: "main",
-        sending: false,
-      });
-      props.onThinkingSelect?.("low", props.sessionKey);
-    };
-    load();
-    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
-    pickLow();
-    expect(stored).toEqual({ model: "remembered/a", thinkingLevel: "high" });
-    if (another) {
-      Object.assign(stored, { model: "remembered/b", thinkingLevel: "xhigh" });
-    }
-    const saved = { ...stored };
-    load();
-    expect(control.thinkingLevel).toBe("low");
-    if (next === "is edited again") {
-      pickLow();
-    } else {
-      state.emitCatalogChanged();
-      await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
-      await control.metadataRead;
-    }
-    expect(stored).toMatchObject(saved);
-  },
-);
-
 function heldModel() {
   const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
   state.context.config.current.newSessionModelDefaults = "last-used";
@@ -1371,66 +1313,43 @@ function heldModel() {
   };
 }
 
-it("keeps a profile model that arrives after an Effort edit", async () => {
+it("blocks Effort while the saved model is still loading", async () => {
   const held = heldModel();
   await held.start();
-  held.pick("low");
-  Object.assign(held.stored, { model: "remembered/b", thinkingLevel: "xhigh" });
-  held.load();
-  held.pick("high");
-  expect(held.control.thinkingLevel).toBe("high");
-  expect(held.stored).toMatchObject({ model: "remembered/b", thinkingLevel: "xhigh" });
-});
-
-it("saves Effort after a complete catalog drops the remembered model", async () => {
-  const held = heldModel();
-  await held.start();
-  held.pick("low");
-  await held.publish({ models: [held.fallback] });
-  await held.publish({ models: [held.fallback], pendingProviders: ["other"] });
-  held.pick("high");
-  expect(held.stored).toMatchObject({ model: "", thinkingLevel: "high" });
-});
-
-it("saves Default chosen in the picker while it stands in for the remembered model", async () => {
-  const held = heldModel();
-  await held.start();
-  const draw = () =>
-    renderControl(held.control, held.context, "main", {
-      id: "main",
-      model: { primary: "example/default" },
-    });
-  const findDefault = () =>
-    draw().querySelector<HTMLElement>('[data-chat-model-default="true"]') ?? undefined;
-  await vi.waitFor(() => expect(findDefault()).toBeDefined());
-  findDefault()!.click();
-  expect(held.stored).toMatchObject({ model: "" });
-  held.pick("low");
-  expect(held.stored).toMatchObject({ model: "", thinkingLevel: "low" });
-});
-
-it.each([
-  ["a refresh fails", { refreshFailed: true }],
-  ["a later list is partial", { pendingProviders: ["remembered"] }],
-])("keeps the saved model after a list that had it and then %s", async (_name, next) => {
-  const held = heldModel();
-  await held.start();
-  held.pick("low");
+  expect(held.props().effortMutationDisabledReason).toBeTruthy();
   const remembered = { ...held.fallback, id: "a", name: "a", provider: "remembered" };
-  if ("pendingProviders" in next) {
-    await held.publish({ models: [held.fallback, remembered] });
-  }
-  await held.publish({ models: [held.fallback], ...next });
-  held.pick("high");
+  await held.publish({ models: [held.fallback, remembered] });
+  expect(held.props().effortMutationDisabledReason).toBeUndefined();
   expect(held.stored).toMatchObject({ model: "remembered/a", thinkingLevel: "high" });
 });
 
-it("saves Effort once a profile preference using Default arrives during discovery", async () => {
+it("blocks Effort again when a later list drops the saved model while partial", async () => {
   const held = heldModel();
   await held.start();
-  held.pick("low");
-  held.stored.model = "";
-  held.load();
-  held.pick("high");
-  expect(held.stored).toMatchObject({ model: "", thinkingLevel: "high" });
+  const remembered = { ...held.fallback, id: "a", name: "a", provider: "remembered" };
+  await held.publish({ models: [held.fallback, remembered] });
+  await held.publish(held.partial);
+  expect(held.props().effortMutationDisabledReason).toBeTruthy();
 });
+
+it.each(["while it is loading", "after it is confirmed gone"])(
+  "clears the saved model when Default is picked %s",
+  async (when) => {
+    const held = heldModel();
+    await held.start();
+    if (when === "after it is confirmed gone") {
+      await held.publish({ models: [held.fallback] });
+    }
+    const draw = () =>
+      renderControl(held.control, held.context, "main", {
+        id: "main",
+        model: { primary: "example/default" },
+      });
+    const findDefault = () =>
+      draw().querySelector<HTMLElement>('[data-chat-model-default="true"]') ?? undefined;
+    await vi.waitFor(() => expect(findDefault()).toBeDefined());
+    findDefault()!.click();
+    expect(held.stored).toMatchObject({ model: "" });
+    expect(held.props().effortMutationDisabledReason).toBeUndefined();
+  },
+);

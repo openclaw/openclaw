@@ -33,7 +33,6 @@ import {
   NewSessionModelSelection,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
-  restoreSavedModelRef,
 } from "./model-selection.ts";
 import {
   reconcileDraftModelSelection,
@@ -75,7 +74,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
   private pendingPreference: NewSessionPreference | null | undefined;
-  private removedModel: string | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
   private pendingSelectionGeneration = 0;
@@ -135,7 +133,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         onResult: (result) => {
           if (this.ownsMetadata()) {
             this.assignMetadataCatalog(result);
-            this.trackRemovedModel();
             this.metadataState.accountSelection = result.accountSelection;
             if (
               !this.draftAccount &&
@@ -559,24 +556,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
   }
 
-  private trackRemovedModel() {
-    const saved = this.readSavedPreference()?.model;
-    if (!saved || this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length) {
-      return;
-    }
-    const ref = restoreSavedModelRef(saved, this.catalog);
-    const listed = this.catalog.some(
-      (entry) => buildQualifiedChatModelValue(entry.id, entry.provider) === ref,
-    );
-    this.removedModel = listed ? undefined : saved;
-  }
-
-  protected override holdsSavedModel(): boolean {
-    const saved = this.readSavedPreference()?.model;
+  private awaitsSavedModel(): boolean {
     return Boolean(
       !this.selected &&
-      saved &&
-      saved !== this.removedModel &&
+      this.readSavedPreference()?.model &&
       (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
     );
   }
@@ -736,7 +719,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
     return {
       ...modelControls,
-      defaultResetsHiddenModel: this.holdsSavedModel(),
+      defaultResetsHiddenModel: Boolean(!this.selected && this.readSavedPreference()?.model),
+      effortMutationDisabledReason: this.awaitsSavedModel()
+        ? t("newSession.effortAwaitsSavedModel")
+        : undefined,
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
           owner: this,
