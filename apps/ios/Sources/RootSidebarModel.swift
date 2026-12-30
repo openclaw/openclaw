@@ -4,6 +4,15 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 
+struct ChatSessionRosterPageQuery: Hashable {
+    let authority: UInt64
+    let gatewayID: String?
+    let agentID: String?
+    let limit: Int
+    let offset: Int
+    let archived: Bool
+}
+
 struct ChatSessionRosterSnapshot: Sendable {
     private static let maximumPageCount = 50
     fileprivate static let maximumSessionCount = 10000
@@ -116,7 +125,17 @@ extension NodeAppModel {
         // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
         var params = base.params
         params["includeDerivedTitles"] = AnyCodable(true)
-        if limit > 1 { params["ifRowsRevision"] = AnyCodable("") }
+        let query = ChatSessionRosterPageQuery(
+            authority: self.operatorAuthorityGeneration,
+            gatewayID: self.chatTranscriptCacheGatewayID,
+            agentID: agentID,
+            limit: limit,
+            offset: offset,
+            archived: archived)
+        let previous = search == nil ? self.rosterPages[query] : nil
+        if limit > 1 {
+            params["ifRowsRevision"] = AnyCodable(previous?.rowsRevision.map { "delta:\($0)" } ?? "")
+        }
         func requestPage(_ params: [String: AnyCodable]) async throws -> OpenClawChatSessionsListResponse {
             try await self.operatorSession.request(
                 method: base.method,
@@ -143,7 +162,20 @@ extension NodeAppModel {
         guard await self.operatorSession.currentRoute() == route else {
             throw CancellationError()
         }
-        return try response.get()
+        if let page = try response.get().applied(to: previous) {
+            if search == nil, page.rowsRevision != nil {
+                self.rosterPages = self.rosterPages.filter {
+                    $0.key.authority == query.authority && $0.key.gatewayID == query.gatewayID &&
+                        $0.key.agentID == query.agentID
+                }
+                self.rosterPages[query] = page
+            }
+            return page
+        }
+        guard previous != nil else { throw URLError(.cannotParseResponse) }
+        self.rosterPages[query] = nil
+        return try await self.loadChatSessionRosterPage(
+            route: route, agentID: agentID, limit: limit, offset: offset, search: search, archived: archived)
     }
 
     func loadChatSessionRoster(

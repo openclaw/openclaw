@@ -421,6 +421,7 @@ class SubagentRunManager extends SubagentLaunchManager {
             this.options.runs.get(entry.runId)?.killReconciliation?.supersededAt ===
               reconciliation.supersededAt;
           await persistSubagentAbortedLastRun({
+            runId: entry.runId,
             childSessionKey: entry.childSessionKey,
             session,
             abortedLastRun: true,

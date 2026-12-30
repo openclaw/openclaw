@@ -34,7 +34,7 @@ const fixture = usePreparedModelRuntimeHarness();
 const { mocks } = fixture;
 
 describe("prepared model runtime metadata handoff", () => {
-  it("retains workspace plugins when switching an agent between prepared models", async () => {
+  it.each(["worker", "Worker"])("reuses plugins across prepared models for %s", async (key) => {
     const metadata = createPluginMetadataSnapshotFixture({
       plugins: [{ id: "fixture", providers: ["fixture"] }],
     });
@@ -52,7 +52,7 @@ describe("prepared model runtime metadata handoff", () => {
     const config = (model: string): OpenClawConfig => ({
       agents: {
         defaults: { models: { "fixture/a": {}, "fixture/b": {} } },
-        entries: { worker: { model } },
+        entries: { [key]: { model } },
       },
       plugins: { allow: ["fixture"] },
     });

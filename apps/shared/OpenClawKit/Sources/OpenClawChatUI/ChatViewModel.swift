@@ -1679,6 +1679,7 @@ extension OpenClawChatViewModel {
         self.historyCutsTranscript = false
         self.resetOlderHistory()
         self.resetSessionReactions()
+        self.sessionPresence.resetChat()
         self.invalidateComposerCapabilities()
         self.modelSelectionID = Self.defaultModelSelectionID
         self.modelAvailabilityIsSessionScoped = false
