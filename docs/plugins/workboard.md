@@ -254,7 +254,8 @@ its 4 newest within its 24 KiB metadata budget; `workboard_verify` returns an er
 One dispatch pass:
 
 1. Promotes dependency-ready cards.
-2. Blocks timed-out runs. After a claim and its grace period expire, the Gateway moves completed sessions to review and blocks the rest.
+2. Blocks timed-out runs. After the claim's grace period, the Gateway moves completed sessions to `review` and blocks others.
+   For dispatched workers, this automatic move records a `stopped` attempt and a `stale` notification. Explicit handoffs still succeed.
 3. Marks board-configured triage cards as orchestration candidates.
 4. Claims a small batch of ready cards and starts workers for them.
 

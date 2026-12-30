@@ -309,8 +309,12 @@ describe("Workboard gateway lifecycle sync", () => {
     });
   });
 
-  it("dispatches a card again after its failed worker ended", async () => {
-    const card = await store.create({ title: "Retry after failure", status: "ready" });
+  it("keeps a failed run and a retry that expired without a handoff distinct", async () => {
+    const card = await store.create({
+      title: "Retry after failure",
+      status: "ready",
+      agentId: "worker",
+    });
     const start = async (runId: string) =>
       (
         await dispatchAndStartWorkboardCards({
@@ -334,6 +338,24 @@ describe("Workboard gateway lifecycle sync", () => {
 
     expect(await start("run-retry")).toEqual([
       expect.objectContaining({ cardId: card.id, runId: "run-retry" }),
+    ]);
+    const retry = await store.get(card.id);
+    const expiresAt = retry?.metadata?.claim?.expiresAt;
+    if (!expiresAt || !retry?.sessionKey) {
+      throw new Error("expected a dispatched retry");
+    }
+    const sessions = [lifecycleSession(retry.sessionKey, "done", retry.updatedAt + 1)];
+    await runSessionSweep({ sessions, now: expiresAt + 5 * 60_000 + 1 });
+    await store.update(card.id, { notes: "Check the worker session" });
+    const { card: reviewed, attempts } = await store.runs(card.id);
+    expect(reviewed.status).toBe("review");
+    expect(attempts).toMatchObject([
+      { runId: "run-failed", status: "blocked" },
+      { runId: "run-retry", status: "stopped", error: expect.stringContaining("claim expired") },
+    ]);
+    expect(reviewed.metadata?.failureCount).toBe(1);
+    expect(reviewed.metadata?.notifications).toMatchObject([
+      { kind: "stale", runId: "run-retry", sessionKey: retry.sessionKey },
     ]);
   });
 
@@ -368,6 +390,8 @@ describe("Workboard gateway lifecycle sync", () => {
     const reviewed = await read();
     expect(reviewed?.status).toBe("review");
     expect(reviewed?.metadata?.claim).toBeUndefined();
+    expect(reviewed?.metadata?.attempts).toMatchObject([{ status: "succeeded" }]);
+    expect(reviewed?.metadata?.notifications).toBeUndefined();
   });
 
   it("still hands off a finished session when the saved claim has no expiry", async () => {
@@ -944,7 +968,9 @@ describe("Workboard prepared launch restart recovery", () => {
     });
     await store.releaseClaim(card.id, { ownerId: "workboard-dispatcher", status: "review" });
     await sweep(sessions);
-    expect((await read())?.metadata?.attempts).toMatchObject([{ status: "succeeded" }]);
+    const released = await read();
+    expect(released?.metadata?.attempts).toMatchObject([{ status: "succeeded" }]);
+    expect(released?.metadata?.notifications).toBeUndefined();
     expect((await store.countActiveByOwner(Date.now())).size).toBe(0);
   });
 
@@ -991,11 +1017,24 @@ describe("Workboard prepared launch restart recovery", () => {
       expect(settled?.status).toBe(outcome === "done" ? "review" : "blocked");
       expect(settled?.metadata?.claim).toBeUndefined();
       expect(settled?.metadata?.attempts).toMatchObject([
-        { status: outcome === "done" ? "succeeded" : "blocked" },
+        { status: outcome === "done" ? "stopped" : "blocked" },
       ]);
       expect(settled?.metadata?.automation?.launch?.phase).toBe(ambiguous ? "failed" : "accepted");
       expect(settled?.sessionKey).toBe(ambiguous ? prepared.sessionKey : canonicalSessionKey);
       expect(onMatched).toHaveBeenCalledTimes(ambiguous ? 0 : 1);
+      if (outcome === "done") {
+        await syncWorkboardSubagentEnded({
+          store,
+          requesterSessionKey: canonicalSessionKey,
+          event: {
+            targetSessionKey: canonicalSessionKey,
+            runId: "accepted-run",
+            endedAt: expiresAt - 1,
+            outcome: "ok",
+          },
+        });
+        expect((await read())?.metadata?.attempts).toMatchObject([{ status: "stopped" }]);
+      }
     },
   );
 

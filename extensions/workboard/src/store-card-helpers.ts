@@ -59,15 +59,19 @@ function executionAttemptStatus(execution: WorkboardExecution): WorkboardAttempt
   return "stopped";
 }
 
+export function isReclaimedAttempt(attempt: WorkboardRunAttempt | undefined): boolean {
+  return attempt?.status === "stopped" && Boolean(attempt.error);
+}
+
 export function syncExecutionAttemptMetadata(
   metadata: WorkboardMetadata,
   execution: WorkboardExecution | undefined,
   now: number,
+  stoppedAttemptReason?: string,
 ): WorkboardMetadata {
   if (!execution) {
     return metadata;
   }
-  const attemptStatus = executionAttemptStatus(execution);
   const attempts = [...(metadata.attempts ?? [])];
   const existingIndex = attempts.findIndex((attempt) =>
     execution.runId
@@ -77,6 +81,15 @@ export function syncExecutionAttemptMetadata(
         : !attempt.runId && !attempt.sessionKey,
   );
   const existingAttempt = existingIndex >= 0 ? attempts[existingIndex] : undefined;
+  if (
+    execution.status === "review" &&
+    metadata.automation?.launch &&
+    isReclaimedAttempt(existingAttempt)
+  ) {
+    return metadata;
+  }
+  const attemptStatus = stoppedAttemptReason ? "stopped" : executionAttemptStatus(execution);
+  const error = stoppedAttemptReason ?? existingAttempt?.error;
   const nextAttempt: WorkboardRunAttempt = {
     id: existingAttempt?.id ?? randomUUID(),
     status: attemptStatus,
@@ -87,9 +100,7 @@ export function syncExecutionAttemptMetadata(
     ...(execution.sessionKey ? { sessionKey: execution.sessionKey } : {}),
     ...(execution.runId ? { runId: execution.runId } : {}),
     ...(attemptStatus !== "running" && { endedAt: execution.updatedAt || now }),
-    ...(attemptStatus !== "succeeded" && existingAttempt?.error
-      ? { error: existingAttempt.error }
-      : {}),
+    ...(attemptStatus !== "succeeded" && error ? { error } : {}),
   };
   if (existingIndex >= 0) {
     attempts[existingIndex] = nextAttempt;

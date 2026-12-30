@@ -22,6 +22,7 @@ import {
   cardSessionKey,
   computeCardDiagnostics,
   isDependencyPromotableStatus,
+  isReclaimedAttempt,
   latestRunningAttempt,
   mergeDiagnostics,
   retryBudgetExhausted,
@@ -308,12 +309,12 @@ export class WorkboardStore extends WorkboardNotificationStore {
           association &&
           card.metadata?.attempts?.findLast(
             (attempt) =>
-              attempt.status === "blocked" &&
-              (association.runId
-                ? attempt.runId === association.runId
-                : launch.phase === "accepted" &&
+              (attempt.status === "blocked" || isReclaimedAttempt(attempt)) &&
+              ((association.runId && attempt.runId === association.runId) ||
+                (launch.phase === "accepted" &&
                   launch.acceptedSessionKey === association.sessionKey &&
-                  attempt.runId === launch.acceptedRunId),
+                  (!association.runId || !launch.acceptedRunId) &&
+                  attempt.runId === (launch.acceptedRunId ?? launch.provisionalRunId))),
           );
         if (retiredAttempt) {
           log.info("Ignored lifecycle observation for a retired Workboard attempt", {
@@ -370,6 +371,23 @@ export class WorkboardStore extends WorkboardNotificationStore {
             metadata.notifications = this.appendNotification(card.metadata, input.now, {
               kind: "failed",
               message: timeout,
+            });
+          } else if (
+            expired &&
+            targetStatus === "review" &&
+            turnClaim &&
+            launch &&
+            launch.phase !== "failed" &&
+            launch.preparedAt >= turnClaim.claimedAt
+          ) {
+            const message =
+              "Worker claim expired before the card was completed, blocked, or handed off.";
+            patch.stoppedAttemptReason = message;
+            metadata.notifications = this.appendNotification(card.metadata, input.now, {
+              kind: "stale",
+              message,
+              sessionKey: association?.sessionKey ?? cardSessionKey(card),
+              runId: association?.runId ?? cardRunId(card),
             });
           }
         }
