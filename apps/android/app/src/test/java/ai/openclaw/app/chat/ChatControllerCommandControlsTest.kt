@@ -425,6 +425,7 @@ class ChatControllerCommandControlsTest {
           key = "main",
           ownerAgentId = "owner-a",
           expectedSessionId = "session-main",
+          expectedSidebarParentKey = "agent:main:project",
           clearLabel = true,
           clearCategory = true,
           sidebarRoot = true,
@@ -441,6 +442,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(patch.contains("\"label\":null"))
       assertTrue(patch.contains("\"category\":null"))
       assertTrue(patch.contains("\"sidebarRoot\":true"))
+      assertTrue(patch.contains("\"expectedSidebarParentKey\":\"agent:main:project\""))
       assertFalse(patch.contains("\"pinned\""))
       assertTrue(patch.contains("\"archived\":false"))
       assertTrue(patch.contains("\"unread\":true"))

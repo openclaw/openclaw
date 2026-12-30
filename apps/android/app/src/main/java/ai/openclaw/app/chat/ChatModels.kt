@@ -561,6 +561,7 @@ internal data class ChatSessionPatch(
   val key: String,
   val ownerAgentId: String? = null,
   val expectedSessionId: String? = null,
+  val expectedSidebarParentKey: String? = null,
   val label: String? = null,
   val clearLabel: Boolean = false,
   val category: String? = null,

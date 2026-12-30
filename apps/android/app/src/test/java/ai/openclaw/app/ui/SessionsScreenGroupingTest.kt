@@ -3,6 +3,7 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.chat.ChatSessionAgentStatus
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSessionPatch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -270,7 +271,7 @@ class SessionsScreenGroupingTest {
 
   @Test
   fun sessionActionTargetSavedStatePreservesOwnerAndNullableLabels() {
-    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display", placedSessionId = "session-a")
+    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display", "agent-a-project", "session-a")
     val sparse = SessionActionTarget(null, "agent:main:device", null, null, null)
 
     assertEquals(full, sessionActionTargetFromSavedState(full.toSavedState()))
@@ -284,8 +285,11 @@ class SessionsScreenGroupingTest {
     val loose = chat.toActionTarget(null).groupPatch("Work")
     val placed = chat.copy(sidebarParentKey = "agent:ops:dashboard:project").toActionTarget(null).groupPatch("Work")
 
-    assertEquals(listOf("Work", null, null), listOf(loose.category, loose.sidebarRoot, loose.expectedSessionId))
-    assertEquals(listOf("Work", true, "session-chat"), listOf(placed.category, placed.sidebarRoot, placed.expectedSessionId))
+    assertEquals(ChatSessionPatch(key = chat.key, ownerAgentId = chat.ownerAgentId, category = "Work"), loose)
+    assertEquals(
+      loose.copy(sidebarRoot = true, expectedSessionId = "session-chat", expectedSidebarParentKey = "agent:ops:dashboard:project"),
+      placed,
+    )
   }
 
   @Test

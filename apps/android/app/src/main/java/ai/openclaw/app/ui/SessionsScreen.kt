@@ -1487,6 +1487,7 @@ internal data class SessionActionTarget(
   val ownerAgentId: String?,
   val label: String?,
   val displayName: String?,
+  val placedParentKey: String? = null,
   val placedSessionId: String? = null,
 ) {
   val stateKey: String = "${gatewayStableId.orEmpty()}:${ownerAgentId.orEmpty()}:$key"
@@ -1500,6 +1501,7 @@ internal data class SessionActionTarget(
       category = category,
       sidebarRoot = placedSessionId?.let { true },
       expectedSessionId = placedSessionId,
+      expectedSidebarParentKey = placedParentKey,
     )
 }
 
@@ -1535,7 +1537,7 @@ internal fun SessionActionTarget.toSavedState(): ArrayList<String> =
     label.orEmpty(),
     if (displayName == null) "0" else "1",
     displayName.orEmpty(),
-  ).apply { placedSessionId?.let(::add) }
+  ).apply { addAll(listOfNotNull(placedParentKey, placedSessionId)) }
 
 internal fun sessionActionTargetFromSavedState(values: List<String>): SessionActionTarget? {
   if (values.size < SESSION_ACTION_TARGET_STATE_FIELDS || values[2].isEmpty()) return null
@@ -1545,7 +1547,8 @@ internal fun sessionActionTargetFromSavedState(values: List<String>): SessionAct
     ownerAgentId = values[4].takeIf { values[3] == "1" },
     label = values[6].takeIf { values[5] == "1" },
     displayName = values[8].takeIf { values[7] == "1" },
-    placedSessionId = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS),
+    placedParentKey = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS),
+    placedSessionId = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS + 1),
   )
 }
 
@@ -1556,6 +1559,7 @@ internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionA
     ownerAgentId = ownerAgentId,
     label = label,
     displayName = displayName,
+    placedParentKey = sidebarParentKey,
     placedSessionId = sessionId.takeIf { sidebarParentKey != null },
   )
 
