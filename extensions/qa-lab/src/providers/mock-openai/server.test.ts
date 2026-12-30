@@ -4789,16 +4789,15 @@ describe("qa mock openai server", () => {
           textBlock(JSON.stringify({ status: "waiting", runId: "read-1" })),
           textBlock(notice),
         ]);
-    const id =
-      wire === "wait"
-        ? callIdOf(
-            findToolCall(
-              await respondOpenAi(server, [...history, issued, pending], options),
-              "wait",
-            ),
-            "wait",
-          )
-        : execId;
+    let id = execId;
+    let earlier: ReturnType<typeof toolResult> | undefined;
+    if (wire === "wait") {
+      const running = [...history, issued, pending];
+      const poll = findToolCall(await respondOpenAi(server, running, options), "wait");
+      earlier = toolResult(callIdOf(poll, "wait"), pending.output);
+      const next = await respondOpenAi(server, [...running, poll, earlier], options);
+      id = callIdOf(findToolCall(next, "wait"), "wait");
+    }
     const fresh = "Read code: bbbbbbbb-2222\nQA mission: read source and docs.";
     const header = "Script completed\nWall time 4.1 seconds\nOutput:\n";
     const value = native
@@ -4831,6 +4830,15 @@ describe("qa mock openai server", () => {
     const output = native ? header.trimEnd() + "\n" + value : value;
     expectNoTool(await respondOpenAi(server, projectWith(output), options));
     expectNoTool(await respondOpenAi(server, projectWith(output, true), options));
+    if (earlier) {
+      const running = native
+        ? "Script running with cell ID read-1\nOutput:\n"
+        : JSON.stringify({ status: "waiting", runId: "read-1" });
+      const replay = projectWith(
+        output + "\n\n[toolResult]\ntool result: " + earlier.call_id + " (wait)\n" + running,
+      );
+      expectNoTool(await respondOpenAi(server, replay, options));
+    }
     if (!native) {
       const block = JSON.stringify({ kind: "text", content: fresh });
       const receiptWithNotice = toolResult(id, [textBlock(block), textBlock(notice)]);
@@ -4840,6 +4848,12 @@ describe("qa mock openai server", () => {
     for (const results of [
       [prior, completed],
       [completed, prior],
+      ...(earlier
+        ? [
+            [completed, earlier],
+            [earlier, completed],
+          ]
+        : []),
     ]) {
       expectNoTool(
         await respondOpenAi(

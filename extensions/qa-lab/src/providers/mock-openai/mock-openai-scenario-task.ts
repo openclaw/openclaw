@@ -380,7 +380,9 @@ export function resolveActiveScenarioTask(
         const plan = findPlan?.(callId);
         if (plan && !plan.retired && isModelSwitchRead(plan, name)) {
           const cursor = plan.cursor ?? -1;
-          const step = plan.matchedWait?.cursor ?? (plan.matchedWait ? 0 : -1);
+          const step = plan.matchedWait
+            ? (plan.matchedWait.cursor ?? plan.waits?.indexOf(plan.matchedWait) ?? 0)
+            : -1;
           if (
             !readReceipt ||
             cursor > readReceipt.cursor ||
