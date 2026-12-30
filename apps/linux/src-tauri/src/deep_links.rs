@@ -297,9 +297,10 @@ fn can_repair_target(
                 || can_replace_version(version, running, live)
         });
     }
-    // An arbitrary filename can identify two different installations.
+    // The first launch at a custom path records the image. Until then,
+    // the same filename on a second drive cannot identify an offline copy.
     match state {
-        PreviousTarget::SameOrMissing => true,
+        PreviousTarget::SameOrMissing => previous == target || product_image(previous, product),
         PreviousTarget::DisabledImage => product_image(previous, product),
         PreviousTarget::RunnableImage => {
             can_replace_legacy_command(previous, product, image_version, true)
@@ -556,7 +557,6 @@ fn saved_registration(
     // local index still orders implicit handlers after saved choices.
     let user_apps = glib::user_data_dir().join("applications");
     let no_xdg = xdg.is_empty() || stale_index;
-    let cached_fallback = no_xdg && cached_before(&user_apps, mime, generated, gio).is_some();
     let repair = if stale_index {
         others.retain(|id| *id != xdg);
         Registration::RecoverXdg
@@ -667,12 +667,6 @@ fn saved_registration(
     if selected {
         return Ok(Registration::Selected);
     }
-    let stale_target =
-        installed && gio != generated && (cached_fallback || (xdg == generated && !*installed_xdg));
-    // Generic XDG scans desktop files without an index. GIO needs the
-    // association indexed even if XDG already found the stock package.
-    let unindexed_package =
-        gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
     // Repair an indexed fallback behind offline choices. A custom or
     // shadowed package ID can belong to another app on a missing drive.
     if offline_choice {
@@ -686,10 +680,23 @@ fn saved_registration(
         }
         return Ok(Registration::Keep);
     }
-    if !others.is_empty() && !stale_target && !unindexed_package {
+    // Generic XDG scans desktop files without an index. GIO needs the
+    // association indexed even if XDG already found the stock package.
+    let unindexed_package =
+        gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
+    if others.is_empty() || unindexed_package {
+        return Ok(repair);
+    }
+    // Even the launcher file can be gone while generic XDG still tries
+    // its earlier cache slot. A failed query alone cannot prove this.
+    let earlier = cached_before(&user_apps, mime, generated, gio).is_some();
+    if gio == generated || (!installed && (xdg.is_empty() || !earlier)) {
         return Ok(Registration::Keep);
     }
-    Ok(repair)
+    if (no_xdg && earlier) || (xdg == generated && !*installed_xdg) {
+        return Ok(repair);
+    }
+    Ok(Registration::Keep)
 }
 
 #[cfg(target_os = "linux")]
@@ -1385,9 +1392,10 @@ mod tests {
         let disabled = repair(&image, &target, "2026.12.23");
         make_executable(&image);
         let competing = repair(&image, &target, "2026.12.23");
+        let in_place = repair(&image, &image, "2026.12.23");
         let product = dir.join("OpenClaw.AppImage");
         std::fs::rename(&image, &product).unwrap();
-        let moved = repair(&image, &target, "2026.12.23");
+        let disconnected = repair(&image, &target, "2026.12.23");
         let command = format!("\"{}\" %u", product.display());
         entry.set_string("Desktop Entry", "Exec", &command);
         let runnable = repair(&product, &target, "2026.12.23");
@@ -1398,7 +1406,7 @@ mod tests {
         let edited = repair(&product, &target, "2026.12.23");
         std::fs::remove_file(&product).unwrap();
         std::fs::remove_dir(dir).unwrap();
-        assert!(!disabled && !competing && moved);
+        assert!(!disabled && !competing && !disconnected && in_place);
         assert!(runnable && !local && recover && !edited);
         assert!(!repair(&product, &target, "2026.12.23"));
         entry.set_boolean("Desktop Entry", "Terminal", false);

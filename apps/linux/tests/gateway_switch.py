@@ -681,13 +681,28 @@ class GatewaySwitchFixture(GatewayFixture):
         write_launcher(binary.name)
         record("restart restores the desktop choice with a working or unavailable XDG query")
 
-        # XDG can report a deleted ID while GIO skips the next missing
-        # command too. A refresh can then sort a different router first.
+        # Removing just the launcher file leaves XDG trying an ID that
+        # GIO skips. The working router still owns the second slot.
         preferences.unlink()
         os.environ["XDG_DATA_DIRS"] = system_data
         router = applications / "z-router.desktop"
         alternate_router = applications / "a-router.desktop"
         router.write_text(f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo %u\nMimeType={mime};\n")
+        generated.unlink()
+        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{router.name};\n")
+        expect_handler(router.name)
+        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("XDG did not report the missing first launcher")
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.exists() or f"{mime}={generated.name};{router.name};" not in cache.read_text().splitlines():
+            raise RuntimeError("Recovering a deleted launcher changed fallback order or wrote a preference")
+        record("restart recovers a deleted first launcher beside a working fallback")
+
+        # XDG can report a deleted ID while GIO skips the next missing
+        # command too. A refresh can then sort a different router first.
         alternate_router.write_bytes(router.read_bytes())
         generated.write_text(old_entry)
         cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};{router.name};{alternate_router.name};\n")
