@@ -142,9 +142,6 @@ export async function writeWizardConfigFile(
       setConfigValueAtPath(explicitSetValueSource, path, null);
     }
   }
-  const isEmptyRecord = (value?: object) => value && Object.keys(value).length === 0;
-  const channelsEmptied =
-    isEmptyRecord(config.channels) && !isEmptyRecord(opts.mergeBase?.channels ?? {});
   return await transformConfigWithPendingPluginInstalls({
     ...(opts.baseHash !== undefined ? { baseHash: opts.baseHash } : {}),
     ...(opts.baseHash !== undefined || opts.baseSnapshot ? { maxAttempts: 1 } : {}),
@@ -165,15 +162,11 @@ export async function writeWizardConfigFile(
         : {}),
       ...(opts.baseSnapshot ? { baseSnapshot: opts.baseSnapshot } : {}),
     },
-    transform: (current) => {
-      const nextConfig = opts.mergeBase
+    transform: (current) => ({
+      nextConfig: opts.mergeBase
         ? projectSetupConfigChanges(current, opts.mergeBase, config)
-        : config;
-      if (channelsEmptied && isEmptyRecord(nextConfig.channels)) {
-        delete nextConfig.channels;
-      }
-      return { nextConfig };
-    },
+        : config,
+    }),
   });
 }
 

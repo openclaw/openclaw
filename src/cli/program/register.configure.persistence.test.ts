@@ -186,13 +186,12 @@ it("registered configure continues with canonical config after the committed-pat
 
 const remove = (id: string) =>
   mocks.select.mockResolvedValueOnce("remove").mockResolvedValueOnce({ kind: "channel", id });
-const slack = { enabled: false };
-const largeTelegram = {
-  enabled: false,
-  groups: Object.fromEntries(
-    Array.from({ length: 30 }, (_, index) => [`-100${index}`, { requireMention: true }]),
-  ),
-};
+const smallChannel = { enabled: false };
+const rules = (count: number) =>
+  Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [`-100${index}`, { requireMention: true }]),
+  );
+const largeTelegram = { enabled: false, groups: rules(30) };
 
 async function runConfigure(...sections: string[]) {
   const program = new Command();
@@ -228,7 +227,7 @@ it.each([
     withOpenClawTestState({ layout: "split" }, async (state) => {
       await state.writeConfig({
         gateway: { port: 19001 },
-        channels: { slack, telegram: largeTelegram },
+        channels: { slack: smallChannel, telegram: largeTelegram },
       });
       vi.spyOn(channelSetup, "setupChannels").mockImplementation(async (cfg) => ({
         ...cfg,
@@ -264,7 +263,11 @@ it.each([
   { change: "a port", gateway: { port: 19002 } },
   { change: "a remote mode", gateway: { mode: "remote" } },
   { change: "an account in the removed channel", telegram: { accounts: { ops: {} } } },
-  { change: "another channel", channels: { slack } },
+  {
+    change: "a remote mode and a larger channel",
+    gateway: { mode: "remote" },
+    channels: { slack: { enabled: false, channels: rules(60) } },
+  },
   { change: "a syntax error", suffix: "," },
 ])("registered configure keeps $change saved during a large removal", (saved) =>
   withOpenClawTestState({ layout: "split" }, async (state) => {
@@ -294,19 +297,24 @@ it.each([
   }),
 );
 
-it("registered configure keeps a channel added during the removal of the last one", () =>
+it("registered configure applies a small removal to a port saved meanwhile", () =>
   withOpenClawTestState({ layout: "split" }, async (state) => {
-    const config = { gateway: { mode: "local" }, channels: { telegram: { enabled: false } } };
+    const config = {
+      gateway: { mode: "local", port: 19001 },
+      channels: { telegram: smallChannel },
+    };
     await state.writeConfig(config);
     remove("telegram");
     mocks.confirm.mockImplementationOnce(async () => {
-      await state.writeConfig({ ...config, channels: { ...config.channels, slack } });
+      await state.writeConfig({ ...config, gateway: { mode: "local", port: 19002 } });
       return true;
     });
 
     await runConfigure("channels");
 
-    expect(JSON.parse(await fs.readFile(state.configPath, "utf8")).channels).toEqual({ slack });
+    const written = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+    expect(written.channels).toBeUndefined();
+    expect(written.gateway).toEqual({ mode: "local", port: 19002 });
   }));
 
 it.each([false, true])("registered configure checks writability (read-only: %s)", (readOnly) =>
