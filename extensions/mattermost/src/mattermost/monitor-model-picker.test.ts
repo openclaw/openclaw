@@ -34,7 +34,8 @@ const mocks = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("openclaw/plugin-sdk/webhook-request-guards", () => ({
+vi.mock("openclaw/plugin-sdk/webhook-request-guards", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/webhook-request-guards")>()),
   runDetachedWebhookWork: mocks.runDetachedWebhookWork,
 }));
 

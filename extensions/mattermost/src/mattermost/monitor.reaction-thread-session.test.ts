@@ -43,6 +43,7 @@ async function withLoopbackMattermost(
   beforeResponse?: (path: string) => Promise<void>,
 ) {
   const requests: string[] = [];
+  const responseErrors: unknown[] = [];
   const payloads: Record<string, unknown> = {
     [`/api/v4/channels/${CHANNEL_ID}`]: {
       id: CHANNEL_ID,
@@ -57,22 +58,30 @@ async function withLoopbackMattermost(
     payloads[`/api/v4/posts/${post.id}`] = { channel_id: CHANNEL_ID, ...post };
   }
   await withServer(
-    async (request, response) => {
-      const url = request.url ?? "";
-      requests.push(`${request.method ?? "GET"} ${url}`);
-      response.setHeader("content-type", "application/json");
-      if (request.headers.authorization !== `Bearer ${LOOPBACK_TOKEN}`) {
-        response.writeHead(401);
-        response.end(JSON.stringify({ message: "unauthorized" }));
-        return;
-      }
-      await beforeResponse?.(url);
-      const payload = Object.hasOwn(payloads, url) ? payloads[url] : undefined;
-      response.writeHead(payload ? 200 : 404);
-      response.end(JSON.stringify(payload ?? { message: "unknown loopback endpoint" }));
+    (request, response) => {
+      void (async () => {
+        const url = request.url ?? "";
+        requests.push(`${request.method ?? "GET"} ${url}`);
+        response.setHeader("content-type", "application/json");
+        if (request.headers.authorization !== `Bearer ${LOOPBACK_TOKEN}`) {
+          response.writeHead(401);
+          response.end(JSON.stringify({ message: "unauthorized" }));
+          return;
+        }
+        await beforeResponse?.(url);
+        const payload = Object.hasOwn(payloads, url) ? payloads[url] : undefined;
+        response.writeHead(payload ? 200 : 404);
+        response.end(JSON.stringify(payload ?? { message: "unknown loopback endpoint" }));
+      })().catch((error: unknown) => {
+        responseErrors.push(error);
+        response.destroy(error instanceof Error ? error : new Error(String(error)));
+      });
     },
     (baseUrl) => run(baseUrl, requests),
   );
+  if (responseErrors.length > 0) {
+    throw new AggregateError(responseErrors, "Mattermost loopback response failed.");
+  }
 }
 
 async function runReactionThroughMonitor(params: {
