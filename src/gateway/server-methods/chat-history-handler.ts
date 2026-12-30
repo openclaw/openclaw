@@ -74,6 +74,7 @@ import {
   buildUnsavedHistoryRow,
   prepareChatHistorySessionRead,
   readChatHistoryRequestPage,
+  referenceKnownHistoryRows,
 } from "./chat-history-session-read.js";
 import { handleChatMetadataRequest } from "./chat-metadata-handler.js";
 import { withChatStartupDiagnostics } from "./chat-server-timing.js";
@@ -305,7 +306,16 @@ export async function handleChatHistoryRequest({
           client?.connect.caps,
           GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
         );
+      const rowReferences =
+        projected.messages &&
+        cursor === undefined &&
+        !offset &&
+        !messageId &&
+        !("deltaCursor" in projected)
+          ? referenceKnownHistoryRows(projected.messages, knownState.messages)
+          : undefined;
       const stateRevision = {
+        messages: rowReferences?.digests,
         commands:
           startupMetadata && !deferCommands ? startupProjection?.commandsRevision : undefined,
         pendingInputs: sha256StableValue(projected.pendingInputs).digest,
@@ -315,6 +325,7 @@ export async function handleChatHistoryRequest({
       };
       return {
         ...projected,
+        ...(rowReferences && { messages: rowReferences.messages }),
         stateRevision,
         ...(deferCommands ||
         (stateRevision.commands && knownState.commands === stateRevision.commands)

@@ -15,6 +15,8 @@ import { withSelectedTranscriptReader } from "../../agents/sessions/session-mana
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import type { ToolSearchCatalogRef } from "../../agents/tool-search-types.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { withSqliteReaderOwner } from "../../infra/sqlite-reader-lifecycle.js";
+import * as sqliteTransactions from "../../infra/sqlite-transaction.js";
 import { createNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
@@ -301,6 +303,50 @@ function checkpoint(result: SessionTranscriptMaintenanceFacts, leafEntryId: stri
     leafEntryId,
   } satisfies SessionTranscriptMaintenanceCheckpoint;
 }
+
+it("explains Code Mode replay on slow reads without logging saved values or checkpoint details", () =>
+  withSessionState("maintenance-replay-diagnostics", async ({ scope }) => {
+    const manager = await SessionManager.openAsync(scope);
+    const leafEntryId = await manager.appendCustomEntryAsync(
+      customType,
+      storeWrite("private value"),
+    );
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const snapshot = sqliteTransactions.runSqliteReadSnapshotSync;
+    const logger = { warn: vi.fn() };
+    using _ = vi
+      .spyOn(sqliteTransactions, "runSqliteReadSnapshotSync")
+      .mockImplementation((db, read, options) =>
+        snapshot(db, read, { ...options, logger, slowTransactionHoldMs: 0 }),
+      );
+    const read = (reason: string, previous?: SessionTranscriptMaintenanceCheckpoint) => {
+      logger.warn.mockClear();
+      const result = withSqliteReaderOwner(
+        { operation: "sessions.transcript-maintenance", ownerKind: "worker" },
+        () =>
+          readSessionTranscriptMaintenance(database, scope, {
+            operation: "code-mode-store",
+            leafEntryId,
+            checkpoint: previous,
+          }),
+        { maintenanceOperation: "code-mode-store" },
+      );
+      expect(logger.warn).toHaveBeenCalledWith(
+        "slow SQLite transaction hold",
+        expect.objectContaining({
+          context: { maintenanceOperation: "code-mode-store", codeModeReplay: reason },
+        }),
+      );
+      expect(result.store?.incremental).toBe(reason === "incremental");
+      return result;
+    };
+
+    const saved = checkpoint(read("no-checkpoint"), leafEntryId);
+    read("incremental", saved);
+    read("generation-changed", { ...saved, generation: "another-generation" });
+    read("checkpoint-out-of-range", { ...saved, rawSeq: saved.rawSeq + 1 });
+    read("suffix-rejected", { ...saved, leafEntryId: "another-leaf" });
+  }));
 
 it("returns compact Code Mode replay across new turns instead of retransferring historical values", () =>
   withSessionState("maintenance-reply", async ({ scope }) => {
