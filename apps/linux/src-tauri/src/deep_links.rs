@@ -619,12 +619,18 @@ fn saved_registration(
     } else {
         Registration::Repair
     };
-    // A candidate can mask a saved backup in a lower file. Keep
-    // checking preferences until the offer is safe across an outage.
+    // A shared cache slot can mask a lower backup, or keep the
+    // current desktop's selection reachable in another session.
     let settled = |choice: &Option<Registration>| {
         matches!(
             choice,
-            Some(Registration::Keep | Registration::Selected { .. })
+            Some(
+                Registration::Keep
+                    | Registration::Selected {
+                        desktop_only: false,
+                        ..
+                    }
+            )
         )
     };
     let backup = |id: &str| !id.is_empty() && id != gio && id != generated;
@@ -639,18 +645,8 @@ fn saved_registration(
         .map(|id| format!("{}-mimeapps.list", id.to_ascii_lowercase()))
         .collect();
     names.push("mimeapps.list".to_owned());
-    // Generic xdg-utils also consult menu-prefixed legacy defaults.
-    // They can veto a new user-cache offer, not authorize a repair.
-    let menu_default = std::env::var("XDG_MENU_PREFIX")
-        .ok()
-        .filter(|prefix| !prefix.is_empty() && !prefix.contains('/'))
-        .map(|prefix| format!("{prefix}defaults.list"));
     for (dir, legacy) in mime_directories() {
-        let menu = legacy.and(menu_default.as_deref());
-        for name in names.iter().map(String::as_str).chain(legacy).chain(menu) {
-            if Some(name) == menu && !matches!(selected, Some(Registration::Offer { .. })) {
-                continue;
-            }
+        for name in names.iter().map(String::as_str).chain(legacy) {
             let file = dir.join(name);
             if !file.try_exists()? {
                 continue;
@@ -698,6 +694,28 @@ fn saved_registration(
             let Some((first, rest)) = ids.split_first() else {
                 continue;
             };
+            // A desktop choice can also be a named shared backup. Older
+            // xdg-utils need its cache slot when the primary goes offline.
+            if !higher_default
+                && name == "mimeapps.list"
+                && matches!(
+                    selected,
+                    Some(Registration::Selected {
+                        desktop_only: true,
+                        ..
+                    })
+                )
+            {
+                if ids
+                    .iter()
+                    .find(|id| id.as_str() == generated || active(id))
+                    .is_some_and(|id| id.as_str() == generated)
+                {
+                    selected = None;
+                } else {
+                    higher_default = true;
+                }
+            }
             if selected.is_some() {
                 // One resolver can honor a different, lower-priority file.
                 // Protect that explicit choice, unlike an implicit fallback
@@ -765,7 +783,7 @@ fn saved_registration(
                     && no_xdg
                     && !higher_default
                     && name == "mimeapps.list"
-                    && gio == generated,
+                    && (gio.is_empty() || gio == generated),
                 promote_quoted: !higher_default
                     && name == "mimeapps.list"
                     && first.as_str() == generated
@@ -783,6 +801,31 @@ fn saved_registration(
         // directories cannot remove this association.
         if legacy.is_some() {
             check_association = false;
+            // A shared user cache outranks system defaults even for other
+            // XDG_MENU_PREFIX values. Check menu backups only before an offer.
+            if matches!(selected, Some(Registration::Offer { .. })) && dir.is_dir() {
+                for item in std::fs::read_dir(&dir)? {
+                    let item = item?;
+                    let name = item.file_name();
+                    if name == "defaults.list"
+                        || !name.as_encoded_bytes().ends_with(b"defaults.list")
+                    {
+                        continue;
+                    }
+                    let menu = KeyFile::new();
+                    if !item.file_type()?.is_file()
+                        || menu
+                            .load_from_file(item.path(), KeyFileFlags::NONE)
+                            .is_err()
+                        || menu
+                            .string_list(DEFAULTS, mime)
+                            .is_ok_and(|ids| ids.iter().any(|id| backup(id.as_str())))
+                    {
+                        selected = Some(Registration::Keep);
+                        break;
+                    }
+                }
+            }
         }
         if settled(&selected) && others.is_empty() && !check_association {
             break;
@@ -984,7 +1027,17 @@ pub(crate) fn register_linux(
     let offer = appimage.is_some() && shared_router;
     let removed = matches!(action, Registration::Removed { .. });
     let recover_xdg = matches!(action, Registration::RecoverXdg);
-    if !installed && ((keep && !offer) || removed) {
+    // MIME Applications §2 permits per-desktop defaults but reserves
+    // associations for the shared list. GIO can open a selected desktop
+    // ID without advertising the scheme in every session.
+    let desktop_only = matches!(
+        action,
+        Registration::Selected {
+            desktop_only: true,
+            ..
+        } | Registration::Removed { desktop_only: true }
+    );
+    if !installed && ((keep && !offer) || (removed && !desktop_only)) {
         // An orphan in the user index still blocks the next router. A
         // nested or system launcher can legitimately share this ID.
         if removed && cached && owns_entry(&generated, None, None)? {
@@ -997,16 +1050,16 @@ pub(crate) fn register_linux(
     let image_version = appimage.as_ref().map(|_| version.as_str());
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
     let exec = desktop_exec(target);
-    // MIME Applications §2 permits per-desktop defaults but reserves
-    // associations for the shared list. GIO can open a selected desktop
-    // ID without advertising the scheme in every session.
-    let desktop_only = matches!(
+    // GIO can reach a saved backup while XDG sees an empty or
+    // stale result. A failed query is not evidence of either.
+    let missing_backup = matches!(
         action,
         Registration::Selected {
-            desktop_only: true,
+            shared_fallback: true,
             ..
-        } | Registration::Removed { desktop_only: true }
-    );
+        }
+    ) && prior_order.is_empty()
+        && default.is_ok();
     let mut defer = desktop_only && !installed;
     let (exec, write_launcher) = if installed {
         entry.load_from_file(
@@ -1107,15 +1160,18 @@ pub(crate) fn register_linux(
                 else {
                     return false;
                 };
-                // A router still owns delivery. Repair only a missing
-                // recorded candidate, leaving live alternatives alone.
-                if offer
-                    && (previous.exists()
-                        || !registered
-                            .as_deref()
-                            .is_some_and(|saved| matches_record(command, &previous, saved)))
-                {
-                    return false;
+                // A router still owns delivery. Adopt a legacy candidate
+                // in place, then require its record before following a move.
+                if offer {
+                    let eligible = match registered.as_deref() {
+                        None => previous == target,
+                        Some(saved) => {
+                            !previous.exists() && matches_record(command, &previous, saved)
+                        }
+                    };
+                    if !eligible {
+                        return false;
+                    }
                 }
                 // A desktop-only repair can revive a dead shared entry.
                 // Keep live declarations intact, including Tauri's bare type.
@@ -1126,17 +1182,7 @@ pub(crate) fn register_linux(
         // A wrapper can be eligible for discovery long after the user
         // cleared a removal. Recheck on each launch: a system router
         // that kept us out of the user cache may have gone away.
-        if association && (exec.is_none() || matches!(action, Registration::Selected { .. })) {
-            // GIO can reach a saved backup while XDG sees an empty or
-            // stale result. A failed query is not evidence of either.
-            let missing_backup = matches!(
-                action,
-                Registration::Selected {
-                    shared_fallback: true,
-                    ..
-                }
-            ) && prior_order.is_empty()
-                && default.is_ok();
+        if association && exec.is_none() {
             let append = !cached
                 && ((restore && shared_router)
                     || matches!(action, Registration::Repair)
@@ -1209,9 +1255,11 @@ pub(crate) fn register_linux(
         return Ok(());
     }
     if let Registration::Selected { promote_quoted, .. } = action {
-        // Generic xdg-mime can skip a quoted Exec and send links to the
-        // first cached router. Only a global first choice can take that slot.
-        if promote_quoted && exec.starts_with('"') && prior_order.first() != Some(&generated) {
+        // Index a returning backup only after its launcher is usable. Only
+        // a shared first choice with a quoted Exec can displace another slot.
+        if missing_backup
+            || (promote_quoted && exec.starts_with('"') && prior_order.first() != Some(&generated))
+        {
             set_position(Some(0))?;
         }
         return Ok(());
