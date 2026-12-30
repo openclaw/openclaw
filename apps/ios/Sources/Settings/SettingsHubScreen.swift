@@ -454,8 +454,8 @@ struct EmbeddedDashboardContent: View {
                 VStack(spacing: 0) {
                     if self.documentState.phase != .loading {
                         self.gatewayUpgradeBanner
-                        self.ingressSignInGuidance
                     }
+                    self.ingressSignInGuidance
                     if let authorization, authorization.requiresForegroundSignIn {
                         if let cookie = authorization.dashboardCookie(self.url) {
                             if self.failedAccessBoundaryIdentity == webContentIdentity {
@@ -551,7 +551,7 @@ struct EmbeddedDashboardContent: View {
             .id(webContentIdentity)
             .accessibilityIdentifier("SettingsHub.Dashboard")
             .toolbar {
-                if accessCookie != nil, let openGateway, self.embedCompatibility?.needsNativeSignInUpgrade != true {
+                if accessCookie != nil, let openGateway, !self.showsIngressSignInGuidance {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(action: openGateway) { Image(systemName: "gearshape") }
                             .accessibilityLabel("Open Gateway settings")
@@ -576,10 +576,14 @@ struct EmbeddedDashboardContent: View {
         .accessibilityIdentifier("SettingsHub.AccessUnavailable")
     }
 
+    private var showsIngressSignInGuidance: Bool {
+        self.documentState.phase != .loading &&
+            self.config?.ingressAuthorization?.requiresForegroundSignIn == true &&
+            self.embedCompatibility?.needsNativeSignInUpgrade == true
+    }
+
     @ViewBuilder private var ingressSignInGuidance: some View {
-        if self.config?.ingressAuthorization?.requiresForegroundSignIn == true,
-           self.embedCompatibility?.needsNativeSignInUpgrade == true
-        {
+        if self.showsIngressSignInGuidance {
             VStack(alignment: .leading, spacing: 8) {
                 Text(
                     "This page requires a Gateway web app that supports native app sign-in. " +
