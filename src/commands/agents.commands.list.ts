@@ -413,7 +413,7 @@ export async function agentsListCommand(opts: {
       if (!listed.has(agentId)) {
         for (const binding of bindings) {
           unlisted.push(
-            `  - ${sanitizeTerminalText(agentId)}: ${sanitizeTerminalText(describeBinding(binding))}`,
+            `  - ${sanitizeTerminalText(agentId)}: ${sanitizeTerminalText(describeBindingDetails(binding))}`,
           );
         }
       }
