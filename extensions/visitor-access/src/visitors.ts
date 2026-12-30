@@ -432,8 +432,10 @@ export class VisitorAccessService {
             previous,
             {
               invitedBy:
-                preserveInviterOnRenewal && previous && input.note === undefined
-                  ? undefined
+                preserveInviterOnRenewal && previous
+                  ? input.note === undefined
+                    ? undefined
+                    : (invitedBy ?? null)
                   : invitedBy,
               note: input.note,
             },
@@ -513,11 +515,25 @@ export class VisitorAccessService {
     store: Pick<PluginStateKeyedStore<VisitorGrant>, "entries">,
     grantId: string,
   ) {
-    const grant = (await store.entries()).find(({ value }) => value.grantId === grantId)?.value;
+    const grant = this.selectInvitation(await store.entries(), grantId, "renew")[0]?.value;
     if (!grant) {
       throw new VisitorAccessError("This invitation no longer exists. Refresh the visitor list.");
     }
     return { target: visitorGrantTarget(grant), githubLogin: undefined };
+  }
+
+  private selectInvitation(
+    entries: Awaited<ReturnType<PluginStateKeyedStore<VisitorGrant>["entries"]>>,
+    grantId: string,
+    action: "renew" | "cancel",
+  ) {
+    const selected = entries.filter(({ value }) => value.grantId === grantId);
+    if (selected.length > 1) {
+      throw new VisitorAccessError(
+        `Multiple invitations have that grantId. List visitors and ${action} by an exact target.`,
+      );
+    }
+    return selected;
   }
 
   revoke(
@@ -567,15 +583,10 @@ export class VisitorAccessService {
       const selected = profile
         ? entries.filter(({ value }) => access?.profileId(visitorGrantTarget(value)) === profile.id)
         : input.grantId
-          ? entries.filter(({ value }) => value.grantId === input.grantId)
+          ? this.selectInvitation(entries, input.grantId, "cancel")
           : entries.filter(
               ({ key }) => directTarget !== undefined && key === visitorTargetKey(directTarget),
             );
-      if (input.grantId && selected.length > 1) {
-        throw new VisitorAccessError(
-          "Multiple invitations have that grantId. List visitors and cancel by an exact target.",
-        );
-      }
       const targets = new Map(selected.map(({ key, value }) => [key, visitorGrantTarget(value)]));
       if (directTarget !== undefined) {
         targets.set(visitorTargetKey(directTarget), directTarget);

@@ -4,18 +4,30 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import { registerVisitorAdmin } from "./admin.js";
 import { VisitorAccessError, visitorErrorText } from "./errors.js";
-import { visitorRuntimeStore } from "./runtime.js";
-import { DAY_MS, NOW, useVisitorFixtures, visitorFixture } from "./visitors.test-support.js";
+import { visitorRuntimeStore, type VisitorRuntime } from "./runtime.js";
+import {
+  DAY_MS,
+  NOW,
+  useVisitorFixtures,
+  visitorFixture,
+  visitorGrant,
+} from "./visitors.test-support.js";
 
 vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
   getGatewayRequestAuthorityV1: vi.fn(),
 }));
 useVisitorFixtures();
 
-function setup() {
-  const fixture = visitorFixture({ githubProfiles: [{ accountId: 42, profileId: "river" }] });
+function setup(fixtureOptions: Parameters<typeof visitorFixture>[0] = {}) {
+  const fixture = visitorFixture({
+    githubProfiles: [{ accountId: 42, profileId: "river" }],
+    ...fixtureOptions,
+  });
   const methods = new Map<string, Parameters<OpenClawPluginApi["registerGatewayMethod"]>>();
-  const readInviter = vi.fn(async () => ({ profileId: "sender", label: "Taylor" }));
+  const readInviter = vi.fn<VisitorRuntime["readInviter"]>(async () => ({
+    profileId: "sender",
+    label: "Taylor",
+  }));
   const runtime = {
     service: fixture.service,
     readInviter,
@@ -83,54 +95,150 @@ it("keeps management behind live admin authority and refuses broader selectors",
   expect(fixture.authorize(["a@example.test"])).toBeUndefined();
 });
 
-it("keeps the recorded inviter with an unchanged note for admin renewals", async () => {
-  const { fixture, call, readInviter } = setup();
-  const alex = { profileId: "alex", label: "Alex" };
-  const morgan = { profileId: "morgan", label: "Morgan" };
-  const email = "guest@example.test";
-  readInviter.mockResolvedValue(alex);
-  expect((await call("invite", { email, days: 7, note: "Alex's note" }))[0]).toBe(true);
-  const original = fixture.grants.get(email)!;
-  readInviter.mockResolvedValue(morgan);
-  for (const [action, params] of [
-    ["renew", { grantId: original.grantId, days: 21 }],
-    ["invite", { email, days: 21 }],
-  ] as const) {
-    expect(await call(action, params)).toMatchObject([
+it.each([
+  {
+    caller: "named administrator",
+    invitedBy: { profileId: "morgan", label: "Morgan" },
+    label: "Morgan",
+  },
+  { caller: "unnamed profile", invitedBy: { profileId: "morgan" }, label: undefined },
+  { caller: "Gateway owner", invitedBy: undefined, label: undefined },
+])(
+  "pairs retained and replacement notes with their author for $caller",
+  async ({ invitedBy, label }) => {
+    const { fixture, call, readInviter } = setup();
+    const alex = { profileId: "alex", label: "Alex" };
+    const email = "guest@example.test";
+    readInviter.mockResolvedValue(alex);
+    expect((await call("invite", { email, days: 7, note: "Alex's note" }))[0]).toBe(true);
+    const original = fixture.grants.get(email)!;
+    readInviter.mockResolvedValue(invitedBy);
+    for (const [action, params] of [
+      ["renew", { grantId: original.grantId, days: 21 }],
+      ["invite", { email, days: 21 }],
+    ] as const) {
+      expect(await call(action, params)).toMatchObject([
+        true,
+        {
+          invitationText: expect.stringContaining("Note from Alex:\nAlex's note"),
+          noteStored: true,
+        },
+      ]);
+      expect(fixture.grants.get(email)).toMatchObject({
+        invitedBy: alex,
+        note: "Alex's note",
+        onboarding: original.onboarding,
+      });
+    }
+    for (const [action, params] of [
+      ["renew", { grantId: original.grantId, days: 21, note: "Replacement note" }],
+      ["invite", { email, days: 21, note: "Replacement note" }],
+    ] as const) {
+      expect(await call(action, params)).toMatchObject([
+        true,
+        {
+          invitationText: expect.stringContaining(
+            "Note from " + (label ?? "your inviter") + ":\nReplacement note",
+          ),
+        },
+      ]);
+      const stored = fixture.grants.get(email)!;
+      expect(stored.invitedBy).toEqual(invitedBy);
+      expect(stored).toMatchObject({ note: "Replacement note", onboarding: original.onboarding });
+      if (!invitedBy) {
+        expect(stored).not.toHaveProperty("invitedBy");
+      }
+    }
+    expect(await call("renew", { grantId: original.grantId, days: 21, note: "" })).toMatchObject([
+      true,
+      { noteStored: false, invitationText: expect.not.stringContaining("Note from") },
+    ]);
+    expect(fixture.grants.get(email)?.note).toBe("");
+    expect(fixture.grants.get(email)?.invitedBy).toEqual(invitedBy);
+    expect(
+      await call("invite", { email: "new@example.test", days: 7, note: "New note" }),
+    ).toMatchObject([
       true,
       {
-        invitationText: expect.stringContaining("Note from Alex:\nAlex's note"),
-        noteStored: true,
+        invitationText: expect.stringContaining(label ? label + " invited you" : "You're invited"),
       },
     ]);
-    expect(fixture.grants.get(email)).toMatchObject({
-      invitedBy: alex,
-      note: "Alex's note",
-      onboarding: original.onboarding,
+    expect(fixture.grants.get("new@example.test")?.invitedBy).toEqual(invitedBy);
+    await fixture.service.invite(
+      { email, days: 7 },
+      { assertCurrent: fixture.authority.assertCurrent, invitedBy: alex },
+    );
+    await fixture.service.invite(
+      { email, days: 7, note: "Tool replacement" },
+      { assertCurrent: fixture.authority.assertCurrent },
+    );
+    expect(fixture.grants.get(email)).toMatchObject({ invitedBy: alex, note: "Tool replacement" });
+  },
+);
+
+it("rejects ambiguous grant selections before effects and renews only a unique target", async () => {
+  const grantId = "808851c2-3699-44a8-868a-858846c17da6";
+  const unique = "20a8296d-4771-4c81-aa92-12245e6038a4";
+  const grants = [
+    visitorGrant("first@example.test", { grantId }),
+    visitorGrant(42, { grantId }),
+    visitorGrant("control@example.test", { grantId: unique }),
+  ];
+  const { fixture, call } = setup({
+    grants,
+    emails: ["first@example.test", "control@example.test"],
+    githubAccountIds: [42],
+  });
+  await fixture.service.initialize();
+  const stored = structuredClone([...fixture.grants]);
+  const register = vi.spyOn(fixture.store, "register");
+  const remove = vi.spyOn(fixture.store, "delete");
+  fixture.fetcher.mockClear();
+  for (const operation of ["renew", "revoke"]) {
+    const result = await call(operation, {
+      grantId,
+      ...(operation === "renew" ? { days: 21 } : {}),
     });
+    expect(result).toMatchObject([
+      false,
+      undefined,
+      {
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining("Multiple invitations have that grantId."),
+      },
+    ]);
+    if (operation === "renew") {
+      expect(result[2]?.details).toEqual({ mutationAccepted: false });
+    }
   }
   expect(
-    await call("renew", { grantId: original.grantId, days: 21, note: "Morgan's replacement" }),
+    await call("renew", { grantId: "44c676d8-f01f-4329-a1b6-86fe167b6091", days: 21 }),
   ).toMatchObject([
-    true,
-    { invitationText: expect.stringContaining("Note from Morgan:\nMorgan's replacement") },
+    false,
+    undefined,
+    {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("no longer exists"),
+      details: { mutationAccepted: false },
+    },
   ]);
-  expect(fixture.grants.get(email)).toMatchObject({
-    invitedBy: morgan,
-    note: "Morgan's replacement",
-  });
-  expect(await call("invite", { email: "new@example.test", days: 7 })).toMatchObject([
+  expect([...fixture.grants]).toEqual(stored);
+  expect(register).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+  expect(fixture.fetcher).not.toHaveBeenCalled();
+
+  expect(await call("renew", { grantId: unique, days: 21 })).toMatchObject([
     true,
-    { invitationText: expect.stringContaining("Morgan invited you") },
+    {
+      grantId: unique,
+      email: "control@example.test",
+      expiresAt: new Date(NOW + 21 * DAY_MS).toISOString(),
+    },
   ]);
-  await fixture.service.invite(
-    { email, days: 7 },
-    { assertCurrent: fixture.authority.assertCurrent, invitedBy: alex },
-  );
-  expect(fixture.grants.get(email)).toMatchObject({
-    invitedBy: alex,
-    note: "Morgan's replacement",
-  });
+  expect(fixture.grants.get("first@example.test")).toEqual(grants[0]);
+  expect(fixture.grants.get("github:42")).toEqual(grants[1]);
+  expect(register).toHaveBeenCalledTimes(1);
+  expect(remove).not.toHaveBeenCalled();
 });
 
 it("certifies rejection only before any invitation effect", async () => {

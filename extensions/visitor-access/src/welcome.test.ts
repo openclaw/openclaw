@@ -121,16 +121,49 @@ describe("visitor-access.welcome.ensure", () => {
   });
 
   it.each([
-    { note: undefined, author: "Alex", profileId: "alex", text: "Alex's note" },
     {
-      note: "Morgan's replacement",
+      caller: "named administrator, retained note",
+      actor: { profileId: "morgan", label: "Morgan" },
+      note: undefined,
+      invitedBy: { profileId: "alex", label: "Alex" },
+      author: "Alex",
+      text: "Alex's note",
+    },
+    {
+      caller: "Gateway owner, retained note",
+      actor: undefined,
+      note: undefined,
+      invitedBy: { profileId: "alex", label: "Alex" },
+      author: "Alex",
+      text: "Alex's note",
+    },
+    {
+      caller: "named administrator, replacement note",
+      actor: { profileId: "morgan", label: "Morgan" },
+      note: "Replacement note",
+      invitedBy: { profileId: "morgan", label: "Morgan" },
       author: "Morgan",
-      profileId: "morgan",
-      text: "Morgan's replacement",
+      text: "Replacement note",
+    },
+    {
+      caller: "unnamed profile, replacement note",
+      actor: { profileId: "morgan" },
+      note: "Replacement note",
+      invitedBy: { profileId: "morgan" },
+      author: "your inviter",
+      text: "Replacement note",
+    },
+    {
+      caller: "Gateway owner, replacement note",
+      actor: undefined,
+      note: "Replacement note",
+      invitedBy: undefined,
+      author: "your inviter",
+      text: "Replacement note",
     },
   ])(
-    "keeps the correct note author for a pending welcome ($author)",
-    async ({ note, author, profileId, text }) => {
+    "keeps the correct author in a pending welcome: $caller",
+    async ({ actor, note, invitedBy, author, text }) => {
       const grant = visitorGrant(EMAIL, {
         invitedBy: { profileId: "alex", label: "Alex" },
         note: "Alex's note",
@@ -139,21 +172,27 @@ describe("visitor-access.welcome.ensure", () => {
       const h = await welcomeHarness([grant]);
       const renewal = await h.fixture.service.invite(
         { grantId: grant.grantId, days: 21, ...(note === undefined ? {} : { note }) },
-        { ...h.fixture.authority, invitedBy: { profileId: "morgan", label: "Morgan" } },
+        { ...h.fixture.authority, invitedBy: actor },
         "renew",
         { preserveInviterOnRenewal: true },
       );
       expect(renewal.details.invitationText).toContain("Note from " + author + ":\n" + text);
+      expect(h.fixture.grants.get(EMAIL)?.invitedBy).toEqual(invitedBy);
       expect(h.fixture.grants.get(EMAIL)).toMatchObject({
-        invitedBy: { profileId, label: author },
         note: text,
         onboarding: grant.onboarding,
       });
       await h.ensure();
       const message = h.gateway.appendAgentMessage.mock.calls[0]![0];
-      expect(message.text).toContain("@" + author + " invited you.");
       expect(message.text).toContain("Note from " + author + ":\n" + text);
-      expect(message.mentions).toMatchObject([{ profileId }]);
+      if (invitedBy) {
+        expect(message.mentions).toMatchObject([{ profileId: invitedBy.profileId }]);
+        expect(message.text).toContain("@" + (invitedBy.label ?? "inviter") + " invited you.");
+      } else {
+        expect(message.mentions).toBeUndefined();
+        expect(message.text).not.toContain("Alex");
+        expect(message.text).not.toContain("@inviter");
+      }
     },
   );
 
