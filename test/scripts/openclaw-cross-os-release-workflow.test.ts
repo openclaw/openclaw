@@ -330,8 +330,6 @@ describe("cross-OS release checks workflow", () => {
     });
   });
 
-  // The preparation job runs on Ubuntu. Native Windows cannot launch a
-  // shebang-only npm fixture through the resolver's execFileSync call.
   it.skipIf(process.platform === "win32")(
     "uses captured package baselines without looking up npm versions again",
     () => {
