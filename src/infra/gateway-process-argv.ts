@@ -147,11 +147,24 @@ export async function readMacWorkingDirectories(
     execFile(
       "/usr/sbin/lsof",
       macWorkingDirectoryArgs(requested),
-      { signal, timeout, encoding: "utf8", env: resolveDiagnosticProcessEnv() },
-      (error, stdout) =>
-        resolve(
-          error && error.code !== 1 ? new Map() : parseMacWorkingDirectories(requested, stdout),
-        ),
+      {
+        signal,
+        timeout,
+        encoding: "utf8",
+        env: { ...resolveDiagnosticProcessEnv(), LC_ALL: "en_US.UTF-8" },
+      },
+      (error, stdout) => {
+        const directories =
+          error && error.code !== 1
+            ? new Map<number, string>()
+            : parseMacWorkingDirectories(requested, stdout);
+        for (const [pid, cwd] of directories) {
+          if (cwd.includes("\\") || cwd.includes("\ufffd")) {
+            directories.delete(pid);
+          }
+        }
+        resolve(directories);
+      },
     );
   });
 }

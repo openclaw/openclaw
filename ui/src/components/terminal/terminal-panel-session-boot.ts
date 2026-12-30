@@ -1,4 +1,5 @@
 import type { GhosttyTerminalController } from "@openclaw/libterminal/browser";
+import { TERMINAL_RESET_SEQUENCE } from "../../../../packages/terminal-core/src/restore.js";
 import { t } from "../../i18n/index.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -205,6 +206,13 @@ export async function bootTerminalPanelSession(params: {
       if (replacement) {
         tab.pendingInput.drain();
         delete tab.stagedInput;
+        if (mode === "recovery") {
+          const exitAlternate =
+            tab.controller.terminal.buffer?.active.type === "alternate" ? "\x1b[?1049l" : "";
+          tab.controller.write(
+            TERMINAL_OUTPUT_ENCODER.encode(exitAlternate + TERMINAL_RESET_SEQUENCE),
+          );
+        }
         tab.gatewaySessionId = replacement.sessionId;
         tab.cwd = replacement.cwd;
         tab.shell = replacement.shell;

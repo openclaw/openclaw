@@ -817,7 +817,7 @@ describe("same-client resume", () => {
     expect(savedIds()).toEqual(["shell-3", "shell-2"]);
     expect(original.dispose).not.toHaveBeenCalled();
     expect(original.write).toHaveBeenNthCalledWith(1, new TextEncoder().encode("error"));
-    expect(original.write).toHaveBeenNthCalledWith(2, new TextEncoder().encode("new shell"));
+    expect(original.write).toHaveBeenLastCalledWith(new TextEncoder().encode("new shell"));
     panelButton(panel, ".tp-error button")!.click();
     await waitForFast(() => expect(savedIds()).toEqual(["shell-3", "shell-5"]));
     expect(panel.hostedTabs).toHaveLength(2);
