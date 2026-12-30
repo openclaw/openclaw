@@ -12,6 +12,7 @@ import { visibleFinalText } from "./final-tags.js";
 import { stripDeliveryDirectives } from "./inline-reply-tags.js";
 import { stripModelSpecialTokens } from "./model-special-token-transform.js";
 import { stripReasoningTagsFromMarkdown } from "./reasoning-tags-batch.js";
+import { assembleReplyBlocks } from "./reply-blocks.js";
 import { isInternalFormattingArtifact, isSilentReplyText } from "./reply-tokens.js";
 import { stripToolCallXmlTags } from "./tool-call-xml-transform.js";
 import { trimTextPreservingCode } from "./trim-code-text.js";
@@ -23,26 +24,24 @@ const stripTools = (text: string, preserveUnclosed = false) =>
     preserveUnclosed,
   });
 
-export function stripClosedToolPayloads(source: string): string {
-  if (!source.includes("<")) {
-    return source;
-  }
-  return stripLegacyBracketToolCallBlocks(stripTools(stripRelevantMemoriesTags(source), true));
+function deliveryStages(preserveUnclosed: boolean) {
+  return orderDeliveryStages<(text: string) => string>({
+    minimax: (text) => stripMinimaxToolCallXml(text, { recoverUnclosed: !preserveUnclosed }),
+    modelTokens: stripModelSpecialTokens,
+    memories: (text) => stripRelevantMemoriesTags(text, preserveUnclosed),
+    xml: (text) => stripTools(text, preserveUnclosed),
+    legacy: stripLegacyBracketToolCallBlocks,
+    plain: plainToolCallTransform,
+    downgraded: stripDowngradedToolCallText,
+  });
 }
 
-const delivery = orderDeliveryStages<(text: string) => string>({
-  minimax: stripMinimaxToolCallXml,
-  modelTokens: stripModelSpecialTokens,
-  memories: stripRelevantMemoriesTags,
-  xml: stripTools,
-  legacy: stripLegacyBracketToolCallBlocks,
-  plain: plainToolCallTransform,
-  downgraded: stripDowngradedToolCallText,
-});
+const delivery = deliveryStages(false);
+const closed = deliveryStages(true);
 
-function filterDeliveryText(source: string): string {
+function filterDeliveryText(source: string, stages = delivery): string {
   let text = source;
-  for (const transform of delivery) {
+  for (const transform of stages) {
     text = transform(text);
     if (!text) {
       break;
@@ -51,12 +50,29 @@ function filterDeliveryText(source: string): string {
   return text;
 }
 
+function prepareDeliveryText(source: string): string {
+  return source.includes("<") ? filterDeliveryText(source, closed) : source;
+}
+
+export function prepareDeliveryBlocks(blocks: readonly string[]): readonly string[] {
+  if (!blocks.some((block) => block.includes("<") || block.includes("["))) {
+    return blocks;
+  }
+  const assembled = assembleReplyBlocks(blocks);
+  const source = assembled.filter(Boolean).join("\n");
+  const text = prepareDeliveryText(source);
+  if (source === text) {
+    return assembled;
+  }
+  return blocks.map((_, index) => (index === blocks.length - 1 ? text : ""));
+}
+
 export function resolveReplyDisposition(
   source: string,
   enforceFinalTag: boolean,
 ): { disposition: "empty" | "silent" } | { disposition: "visible"; text: string } {
   const answer = source.includes("<")
-    ? stripReasoningTagsFromMarkdown(stripClosedToolPayloads(source), {
+    ? stripReasoningTagsFromMarkdown(prepareDeliveryText(source), {
         mode: "strict",
         scope: "all",
       })

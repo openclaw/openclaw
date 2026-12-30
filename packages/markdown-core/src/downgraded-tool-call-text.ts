@@ -133,17 +133,43 @@ function scanDowngradedPattern(
   return { text, pending };
 }
 
+function scanToolResults(text: string, regions?: ReturnType<typeof findCodeRegions>) {
+  return scanDowngradedPattern(
+    text,
+    /\[Tool Result for ID[^\]]*\]\n?[\s\S]*?(?=\n*\[Tool |\n*$)/gi,
+    true,
+    regions,
+  );
+}
+
+export function stripBlockToolResults(blocks: readonly string[]): readonly string[] {
+  if (!blocks.some((part) => /\[Tool Result for ID/i.test(part))) {
+    return blocks;
+  }
+  const regions = findCodeRegions(blocks.join("\n"));
+  let offset = 0;
+  return blocks.map((block) => {
+    const start = offset;
+    offset += block.length + 1;
+    if (!block.includes("[")) {
+      return block;
+    }
+    const local = regions
+      .filter((region) => region.start < offset && region.end > start)
+      .map((region) => ({
+        start: region.start - start,
+        end: region.end - start,
+        block: region.block,
+      }));
+    return scanToolResults(block, local).text;
+  });
+}
+
 export const downgradedScanners: Array<
   (text: string, regions?: ReturnType<typeof findCodeRegions>) => DowngradedToolCallScan
 > = [
   scanDowngradedToolCalls,
-  (text, regions) =>
-    scanDowngradedPattern(
-      text,
-      /\[Tool Result for ID[^\]]*\]\n?[\s\S]*?(?=\n*\[Tool |\n*$)/gi,
-      true,
-      regions,
-    ),
+  scanToolResults,
   (text, regions) =>
     scanDowngradedPattern(text, /\[Historical context:[^\]]*\]\n?/gi, false, regions),
 ];

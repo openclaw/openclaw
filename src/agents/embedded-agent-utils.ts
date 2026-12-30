@@ -133,6 +133,7 @@ function prepareEmbeddedAssistantTextForPhase(
   msg: AssistantTextSource,
   requestedPhase: AssistantPhase,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
+  prepareBlocks?: (blocks: readonly string[]) => readonly string[],
 ): () => string {
   const nativeToolMarkerBlocks =
     requestedPhase === "final_answer" && !prepareText
@@ -208,9 +209,23 @@ function prepareEmbeddedAssistantTextForPhase(
     parts.push({ text: record.text, phase: sanitizerPhase, contentIndex });
   }
   if (prepareText) {
+    let sources: readonly string[] | undefined;
+    let start = 0;
     for (const [index, part] of parts.entries()) {
+      if (prepareBlocks && (!sources || index === start + sources.length)) {
+        start = index;
+        let end = start + 1;
+        while (
+          end < parts.length &&
+          parts[end]?.phase === part.phase &&
+          parts[end]?.contentIndex === part.contentIndex + end - start
+        ) {
+          end++;
+        }
+        sources = prepareBlocks(parts.slice(start, end).map((item) => item.text));
+      }
       part.text = prepareText(
-        part.text,
+        sources?.[index - start] ?? part.text,
         index === parts.length - 1,
         part.phase,
         part.contentIndex,
@@ -219,6 +234,7 @@ function prepareEmbeddedAssistantTextForPhase(
             .slice(index)
             .map((item) => item.text)
             .join("\n"),
+        part.text,
       );
     }
   }
@@ -258,9 +274,11 @@ export function prepareAssistantVisibleText(
     phase?: AssistantPhase,
     contentIndex?: number,
     remaining?: () => string,
+    original?: string,
   ) => string,
+  prepareBlocks?: (blocks: readonly string[]) => readonly string[],
 ): () => string {
-  return prepareEmbeddedAssistantTextForPhase(msg, "final_answer", prepareText);
+  return prepareEmbeddedAssistantTextForPhase(msg, "final_answer", prepareText, prepareBlocks);
 }
 
 export function extractAssistantVisibleText(

@@ -199,7 +199,7 @@ export function stripLegacyBracketToolCallBlocks(text: string): string {
   return scanLegacyBracketToolCallBlocks(text, findCodeRegions(text)).text;
 }
 
-export function stripRelevantMemoriesTags(text: string): string {
+export function stripRelevantMemoriesTags(text: string, preserveUnclosed = false): string {
   if (!text || !MEMORY_TAG_QUICK_RE.test(text)) {
     return text;
   }
@@ -208,7 +208,7 @@ export function stripRelevantMemoriesTags(text: string): string {
   const codeRegions = findCodeRegions(text);
   let result = "";
   let lastIndex = 0;
-  let inMemoryBlock = false;
+  let memoryStart: number | undefined;
 
   for (const match of text.matchAll(MEMORY_TAG_RE)) {
     const idx = match.index;
@@ -217,20 +217,20 @@ export function stripRelevantMemoriesTags(text: string): string {
     }
 
     const isClose = match[1] === "/";
-    if (!inMemoryBlock) {
+    if (memoryStart === undefined) {
       result += text.slice(lastIndex, idx);
       if (!isClose) {
-        inMemoryBlock = true;
+        memoryStart = idx;
       }
     } else if (isClose) {
-      inMemoryBlock = false;
+      memoryStart = undefined;
     }
 
     lastIndex = idx + match[0].length;
   }
 
-  if (!inMemoryBlock) {
-    result += text.slice(lastIndex);
+  if (memoryStart === undefined || preserveUnclosed) {
+    result += text.slice(memoryStart ?? lastIndex);
   }
 
   return result;

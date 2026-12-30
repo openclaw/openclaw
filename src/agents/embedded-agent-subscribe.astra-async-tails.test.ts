@@ -1384,6 +1384,31 @@ it.each([
     delivered: ["Counter B."],
   },
   {
+    text: '[Tool Call: lookup]\nArguments: {"query":"<think>"}\n<final>Counter B.</final>',
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: "<think>I saw <relevant-memories></think><final>Counter B.</final>",
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: ['<tool_call>{"q":', '"x"}</tool_call>Counter B.'],
+    enforce: false,
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: [
+      "~~~text\nexample",
+      "~~~\n[Tool Result for ID lookup]\nhidden",
+      "<final>Counter B.</final>",
+    ],
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
     text: ["~~~ts\nexample\n~~~", "[Tool Result for ID lookup]\nHidden result", "Counter B."],
     enforce: false,
     recover: false,

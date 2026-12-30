@@ -1,5 +1,5 @@
 import { buildCodeSpanIndex } from "./code-spans.js";
-import { stripDowngradedToolCallText } from "./downgraded-tool-call-text.js";
+import { stripBlockToolResults } from "./downgraded-tool-call-text.js";
 import {
   isMarkdownFenceOpener,
   scanFenceSpans,
@@ -77,22 +77,7 @@ type ReplyBlockState = {
   pendingTagFragment?: string;
   pendingFenceFragment?: string;
   fence?: FenceScanState;
-  inlineCode?: { open: boolean };
-  reasoningDepth?: number;
 };
-
-export function insideReplyBlock(state: ReplyBlockState, separator: string): boolean {
-  if (state.pendingFenceFragment) {
-    return !separator;
-  }
-  return Boolean(state.fence?.open || state.inlineCode?.open || state.reasoningDepth);
-}
-
-export function stripBlockResult(text: string): string {
-  return /\[Tool Result for ID/i.test(text)
-    ? stripDowngradedToolCallText(text, { preserveTrailingWhitespace: true })
-    : text;
-}
 
 export function replyBlockSeparator(
   state: ReplyBlockState,
@@ -131,26 +116,20 @@ export function assembleReplyBlocks(
   let pendingTagFragment: string | undefined;
   let pendingFenceFragment: string | undefined;
   let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
-  for (const [index, raw] of blocks.entries()) {
+  for (const [index, block] of blocks.entries()) {
     const state = {
       pendingTagFragment,
       pendingFenceFragment,
       fence: code?.fenceState,
-      inlineCode: code?.inlineState,
     };
     const separator =
       index > 0
-        ? replyBlockSeparator(state, raw, () =>
+        ? replyBlockSeparator(state, block, () =>
             remainingFromLast
               ? [...blocks.slice(index, -1), remainingFromLast()].join("\n")
               : blocks.slice(index).join("\n"),
           )
         : "";
-    const block = insideReplyBlock(state, separator) ? raw : stripBlockResult(raw);
-    if (block !== raw) {
-      assembled ??= blocks.slice();
-      assembled[index] = block;
-    }
     if (index > 0 && !separator) {
       assembled ??= blocks.slice();
       assembled[owner] = (assembled[owner] ?? "") + block;
@@ -171,7 +150,7 @@ export function assembleReplyBlocks(
       ? buildCodeSpanIndex(tag.text, code?.inlineState, code?.fenceState)
       : spans;
   }
-  return assembled ?? blocks;
+  return stripBlockToolResults(assembled ?? blocks);
 }
 
 export function joinReplyBlocks(

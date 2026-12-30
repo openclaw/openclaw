@@ -1,11 +1,7 @@
 import { stripAssistantInternalTraceLines } from "../../packages/markdown-core/src/assistant-text-transforms.js";
+import { replyBlockSeparator } from "../../packages/markdown-core/src/reply-blocks.js";
 import {
-  insideReplyBlock,
-  replyBlockSeparator,
-  stripBlockResult,
-} from "../../packages/markdown-core/src/reply-blocks.js";
-import {
-  stripClosedToolPayloads,
+  prepareDeliveryBlocks,
   resolveReplyDisposition,
 } from "../../packages/markdown-core/src/reply-disposition.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
@@ -75,19 +71,17 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const parts: { separator: string; index?: number }[] = [];
   const renderText = prepareAssistantVisibleText(
     observedMessage,
-    (part, final, phase, index, remaining) => {
+    (part, final, phase, index, remaining, original) => {
       const separator = protocol.sourceText ? replyBlockSeparator(state, part, remaining) : "";
       const previousIndex = parts.at(-1)?.index;
       parts.push({ separator, index });
-      rawText += part;
+      rawText += original ?? part;
       const preparedStart = protocol.sourceText.length;
       const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
-      const protectedBlock = insideReplyBlock(state, separator);
-      const source = protectedBlock ? part : stripBlockResult(part);
-      if (!source && part) {
+      if (!part && original) {
         return "";
       }
-      protocol.consume(preparedFinal || protectedBlock ? source : stripClosedToolPayloads(source), {
+      protocol.consume(part, {
         final: final && options?.final !== false,
         textBlock: true,
         remainingFromLast: remaining,
@@ -118,6 +112,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
       }
       return hidden ? "" : preparedFinal ? preparedPart : visible;
     },
+    nativeToolMarkerBlocks.size ? undefined : prepareDeliveryBlocks,
   );
   const visibleBlockSource = blockSources
     .map(({ text, separator, finalAnswer }) => ({
