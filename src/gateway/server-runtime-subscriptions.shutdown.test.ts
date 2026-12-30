@@ -98,6 +98,7 @@ it.each([
   "missing entry",
   "missing row",
   "missing projection",
+  "missing session ID",
   "store alias",
   "other Gateway",
   "other store",
@@ -150,11 +151,17 @@ it.each([
     expect(enqueueRpcSourceForTest(input)).toBe(true);
   };
   try {
-    queued(original, change === "other session" ? "other" : entry.sessionId);
+    const originalId =
+      change === "other session"
+        ? "other"
+        : change === "missing session ID"
+          ? " "
+          : entry.sessionId;
+    queued(original, originalId);
+    if (rows && !change.startsWith("other")) {
+      rows.setEntry(sessionKey, next);
+    }
     if (rows) {
-      if (!change.startsWith("other")) {
-        rows.setEntry(sessionKey, next);
-      }
       queued(current, next.sessionId);
     }
   } finally {

@@ -155,35 +155,25 @@ export function createLifecycleEventBroadcastHandler(params: {
       !event.swarmGroupId && !event.catalogChanged && event.reason !== "run-capacity"
         ? `lifecycle:${event.reason}:${eventAgentId ?? ""}\0${routingAgentId}\0${event.sessionKey}`
         : undefined;
-    const lifecycle = {
-      generation: captured?.generation,
-      inputs: sessionEventInputs(event),
-    };
+    const lifecycle = { captured, inputs: sessionEventInputs(event) };
     const inputsFor = (row: typeof captured) =>
-      lifecycle.inputs?.inputIds && (!row || row.generation !== lifecycle.generation)
+      lifecycle.inputs?.inputIds && (!row || row.generation !== captured?.generation)
         ? { inputIdsIncomplete: true as const }
         : lifecycle.inputs;
-    const fallback =
-      runStatusChange || event.reason === "agent.input.queued"
-        ? () => {
-            if (
-              lifecycle.inputs &&
-              projection &&
-              !incognito &&
-              (params.getSessionRowProjection?.() !== projection ||
-                !captured ||
-                !projection.isCurrent(captured))
-            ) {
-              return;
-            }
-            broadcastInvalidation(
-              true,
-              inputsFor(
-                lifecycle.inputs?.inputIds && !incognito ? projection?.capture(query) : captured,
-              ),
-            );
-          }
-        : undefined;
+    const fallback = runStatusChange || event.reason === "agent.input.queued";
+    const invalidate = () => {
+      if (lifecycle.inputs && projection && !incognito) {
+        if (
+          params.getSessionRowProjection?.() !== projection ||
+          !captured ||
+          !projection.isCurrent(captured)
+        ) {
+          return;
+        }
+      }
+      const row = lifecycle.inputs?.inputIds && !incognito ? projection?.capture(query) : captured;
+      broadcastInvalidation(true, inputsFor(row));
+    };
     const publish = () =>
       withPreparedEventRow(
         projection,
@@ -247,14 +237,14 @@ export function createLifecycleEventBroadcastHandler(params: {
           );
         },
         coalesceKey,
-        fallback,
+        fallback ? invalidate : undefined,
         lifecycle,
       );
     try {
       await runOutsideAsyncWorkScope(publish);
     } catch (error) {
-      if (!projection) {
-        fallback?.();
+      if (fallback && !projection) {
+        invalidate();
       }
       throw error;
     }

@@ -782,7 +782,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         return;
       }
       const captured = incognito ? incognito.record : query && projection?.capture(query);
-      if (!captured?.entry) {
+      const hasOwner = owner?.sessionId.trim() && owner.storePath?.trim();
+      if (!captured?.entry?.sessionId.trim() || !hasOwner) {
         delivery = {
           ...event,
           inputIds: undefined,

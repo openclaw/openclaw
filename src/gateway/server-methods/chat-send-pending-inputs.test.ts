@@ -335,9 +335,7 @@ describe("ordinary chat input admission", () => {
       fixture.client.connect.client = { ...fixture.client.connect.client, ...clientInfo };
       fixture.params.queueMode = "followup";
       const echo = clientInfo.mode === "webchat" ? inputEchoId : undefined;
-      if (echo) {
-        fixture.params.inputEchoId = echo;
-      }
+      fixture.params.inputEchoId = echo;
       const profile = ensureProfileForEmail("alice@example.test");
       setClientProfile(fixture.client, { ...profile, updatedAt: 1 }, "Alice");
       await patchSessionEntryCore(fixture.scope, () => ({

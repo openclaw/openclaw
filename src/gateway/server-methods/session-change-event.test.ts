@@ -15,6 +15,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   buildProjectedAgentRunIndex,
@@ -30,6 +31,7 @@ import { createLifecycleEventBroadcastHandler } from "../server-session-lifecycl
 import { createSessionRowPlacementProjection } from "../session-row-placement-projection.js";
 import {
   bindSessionRowProjection,
+  captureIncognitoEventOwner,
   getSessionRowProjection,
 } from "../session-row-projection-access.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
@@ -276,38 +278,67 @@ describe("sessions.changed coalescing", () => {
     await expectNoIds(incomplete, incomplete);
   });
 
-  it("does not attach queued or staged IDs to a new same-key store winner", async () => {
+  it.each(["same", "revision", "session", "store"])("scopes both notices: %s", async (change) => {
     vi.useRealTimers();
     await withSessionRowProjectionState(async (create, state) => {
-      const { context, expectNoIds } = inputEvents(chatCfg);
+      const { context, flush, expectNoIds } = inputEvents(chatCfg);
       const agentId = "main";
+      const sessionKey = change === "store" ? chat : "agent:main:dashboard:incognito-inputs";
+      const target = { sessionKey, agentId };
+      const query = { key: sessionKey, agentId };
+      const entry = { sessionId: "shared", lifecycleRevision: "same", updatedAt: 1 };
+      const privateEntry = { ...entry, incognito: true as const };
       const primary = resolveOpenClawAgentSqlitePath({ agentId, env: state.env });
       const secondary = state.statePath("secondary.sqlite");
-      const sessionKey = "agent:main:queued";
-      const entry = { sessionId: "shared", lifecycleRevision: "original", updatedAt: 1 };
-      seedProjectionRow("seed", {}, agentId, primary);
-      seedProjectionRow(sessionKey, entry, agentId, secondary);
-      for (const path of [primary, secondary]) {
-        registerOpenClawAgentDatabase({ agentId, path });
+      if (change === "store") {
+        seedProjectionRow("seed", {}, agentId, primary);
+        seedProjectionRow(sessionKey, entry, agentId, secondary);
+        for (const path of [primary, secondary]) {
+          registerOpenClawAgentDatabase({ agentId, path });
+        }
+      } else {
+        await replaceSessionEntry(target, privateEntry);
       }
       const projection = await create({ cfg: chatCfg, modelCatalog: [] });
       await projection.ensureMaterialized();
       bindSessionRowProjection(context, () => projection);
-      const query = { key: sessionKey, agentId };
-      const captured = projection.capture(query);
-      expect(captured?.storeTarget.storePath).toBe(secondary);
       const publish = createLifecycleEventBroadcastHandler({
         broadcastToConnIds: context.broadcastToConnIds,
         sessionEventSubscribers: { getAll: context.getSessionEventSubscriberConnIds },
         getSessionRowProjection: () => projection,
       });
-      const target = { sessionKey, agentId };
-      const queued = publish({ ...target, reason: "agent.input.queued", inputIds: [inputId(0)] });
-      const inputOwner = { ...entry, storePath: secondary };
+      const queued = (id: number) => ({ ...target, ...send(id), reason: "agent.input.queued" });
       const staged = { ...target, ...send(1) };
+      if (change !== "store") {
+        const capture = () => captureIncognitoEventOwner(chatCfg, projection, query);
+        const before = capture();
+        emitSessionsChanged(context, { ...target, reason: "patch" });
+        emitSessionsChanged(context, { ...target, ...send(0) });
+        const next = change === "session" ? { sessionId: "new" } : { lifecycleRevision: change };
+        await replaceSessionEntry(target, { ...privateEntry, ...next });
+        const after = capture();
+        expect(before?.record?.entry).toMatchObject(entry);
+        expect(after?.record).toMatchObject({
+          generation: before?.record?.generation,
+          entry: next,
+        });
+        emitSessionsChanged(context, staged);
+        await Promise.all([publish(queued(0), before), publish(queued(1), after)]);
+        const delivered = await flush();
+        const ids = change === "same" ? [inputId(0), inputId(1)] : [inputId(1)];
+        for (const reason of ["send", "agent.input.queued"]) {
+          const notices = delivered.filter((row) => isRecord(row) && row.reason === reason);
+          expect.soft(notices).toMatchObject([{ inputIds: ids }]);
+        }
+        return;
+      }
+      const captured = projection.capture(query);
+      expect(captured?.storeTarget.storePath).toBe(secondary);
+      const waiting = publish(queued(0));
+      const inputOwner = { ...entry, storePath: secondary };
       emitSessionsChanged(context, staged, { rowAlreadyPublished: true, inputOwner });
       seedProjectionRow(sessionKey, { ...entry, updatedAt: 2 }, agentId, primary);
-      await queued;
+      await waiting;
       const stale = { updatedAt: 2, inputIdsIncomplete: true };
       await expectNoIds(stale, stale);
       expect(projection.capture(query)?.storeTarget.storePath).toBe(primary);

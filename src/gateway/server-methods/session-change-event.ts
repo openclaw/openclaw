@@ -11,6 +11,7 @@ import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import {
   drainSessionEventPublications,
   mergeSessionEventInputs,
+  sameGeneration,
   sessionEventInputs,
   type SessionEventInputs,
   sessionEventPublicationRows,
@@ -541,11 +542,7 @@ export function emitSessionsChanged(
   const projection = query ? getSessionRowProjection(context) : undefined;
   const incognito = query ? captureIncognitoEventOwner(cfg, projection, query) : undefined;
   const captured =
-    inputs?.inputIds && query
-      ? incognito
-        ? incognito.record
-        : projection?.capture(query)
-      : undefined;
+    inputs?.inputIds && (incognito ? incognito.record : query && projection?.capture(query));
   const inputOwner = options.inputOwner;
   const sameInputOwner = !inputOwner || matchesInputOwner(inputOwner, captured, projection);
   const inputGeneration = sameInputOwner ? captured?.generation : undefined;
@@ -565,7 +562,8 @@ export function emitSessionsChanged(
       inputs ? item.payload.reason === payload.reason : !item.inputs,
     );
     const previous = index < 0 ? undefined : pending.trailing.splice(index, 1)[0];
-    if (previous?.inputs && inputs) {
+    const same = sameGeneration(previous?.incognito?.record, incognito?.record);
+    if (previous?.inputs && inputs && same) {
       const sameSession =
         previous.scope &&
         previous.payload.sessionId === payload.sessionId &&

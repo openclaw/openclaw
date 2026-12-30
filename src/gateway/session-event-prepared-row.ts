@@ -18,7 +18,12 @@ import {
   type SessionRowReadView,
   withReadySessionRows,
 } from "./session-row-prepared-read.js";
-import type { Lookup, MaterializedRow } from "./session-row-projection-record.js";
+import {
+  isCurrentGeneration,
+  type Lookup,
+  type MaterializedRow,
+  type Row,
+} from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
 const PUBLICATIONS_PER_TURN = 8;
@@ -72,8 +77,12 @@ export function mergeSessionEventInputs(
   return ids.size > CHAT_INPUT_ECHO_MAX_IDS ? { inputIdsIncomplete: true } : { inputIds: [...ids] };
 }
 
+export function sameGeneration(previous?: Row, next?: Row) {
+  return previous ? isCurrentGeneration(previous, next) : !next;
+}
+
 type LifecyclePublication = {
-  generation?: string | symbol;
+  captured?: Row;
   inputs?: SessionEventInputs;
 };
 
@@ -362,7 +371,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
             sessionKey !== undefined &&
             tail !== undefined &&
             tail.coalesceKey === fullCoalesceKey &&
-            tail.lifecycle?.generation === lifecycle?.generation &&
+            sameGeneration(tail.lifecycle?.captured, lifecycle?.captured) &&
             tail.tick === tick
           ) {
             tail.queries = queries;
