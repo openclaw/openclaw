@@ -282,13 +282,11 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
     return;
   }
   mailbox.stalled = false;
-  runWithDiagnosticTraceContext(first.diagnosticTrace, () => {
-    if (selection.prepareDelivery) {
-      void prepareSessionControllerMailboxSelection(mailbox, selection);
-    } else {
-      claimSessionControllerMailboxSelection(mailbox, selection);
-    }
-  });
+  if (selection.prepareDelivery) {
+    void prepareSessionControllerMailboxSelection(mailbox, selection);
+  } else {
+    claimSessionControllerMailboxSelection(mailbox, selection);
+  }
 }
 
 async function prepareSessionControllerMailboxSelection(
@@ -410,13 +408,15 @@ function claimSessionControllerMailboxSelection(
     logSessionControllerSourceClaim(input, "selected");
   }
   notifyGatewayWorkMetricsChanged(first.mailbox.owner.aliases);
-  if (first.ready) {
-    first.ready(claim);
-  } else if (first.task) {
-    first.task(claim);
-  } else {
-    void mailbox.dispatch!(claim);
-  }
+  runWithDiagnosticTraceContext(inputs.at(-1)?.diagnosticTrace, () => {
+    if (first.ready) {
+      first.ready(claim);
+    } else if (first.task) {
+      first.task(claim);
+    } else {
+      void mailbox.dispatch!(claim);
+    }
+  });
 }
 
 function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): void {

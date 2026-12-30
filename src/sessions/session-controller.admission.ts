@@ -202,9 +202,9 @@ export async function withSessionTurn<T>(
     if (params.abortSignal?.aborted) {
       abort();
     }
-    const pending = input
-      ? claimSessionControllerTask(input, materialize)
-      : submitSessionControllerTask(sessionKey, {
+    claim = input
+      ? await claimSessionControllerTask(input, materialize)
+      : await submitSessionControllerTask(sessionKey, {
           target,
           signal: params.abortSignal,
           projectSessionActive: params.projectSessionActive,
@@ -213,11 +213,9 @@ export async function withSessionTurn<T>(
           onSettled: params.onSettled,
           start: materialize,
         });
-    const queued = input && !input.claim;
-    const admitted = await pending;
-    claim = admitted;
+    const admitted = claim;
     return await runOutsideRetiredAsyncWorkScope(() =>
-      queued
+      input?.diagnosticTrace
         ? runWithDiagnosticTraceContext(input.diagnosticTrace, () => invoke(admitted))
         : invoke(admitted),
     );
