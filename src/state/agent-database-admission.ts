@@ -771,7 +771,7 @@ export function listAgentDatabaseAdmissionRefusals(
   return [...agentIds].flatMap((agentId) => currentAdmissionRefusal(key, agentId) ?? []);
 }
 
-export function findRefusalHidingSessions(cfg: OpenClawConfig) {
+function findRefusalHidingSessions(cfg: OpenClawConfig) {
   const configured = new Set(listAgentIds(cfg));
   return listAgentDatabaseAdmissionRefusals().find(({ agentId, code }) =>
     code === "agent-database-held" ? configured.has(agentId) : code !== "agent-deletion",
